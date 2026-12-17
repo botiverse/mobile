@@ -259,6 +259,7 @@ public class KeyValueGameControllerPushToTalkSettingsRepository(
 
 /** Observable state of [GameControllerPushToTalkController]. */
 public data class GameControllerPushToTalkState(
+    val hasConnectedController: Boolean = false,
     val holding: Boolean = false,
     val pendingReleaseFlush: Boolean = false,
     val activeButton: GameControllerButtonId? = null,
@@ -313,6 +314,11 @@ public class GameControllerPushToTalkController(
     public val state: StateFlow<GameControllerPushToTalkState> = stateFlow.asStateFlow()
 
     private var trackedConversationKey: String? = currentConversationKey()
+
+    public fun setHasConnectedController(connected: Boolean) {
+        if (stateFlow.value.hasConnectedController == connected) return
+        stateFlow.value = stateFlow.value.copy(hasConnectedController = connected)
+    }
 
     public fun startBindMode() {
         val current = stateFlow.value
@@ -712,6 +718,10 @@ public object GameControllerPushToTalkRuntime {
 
     public fun resetCustomButton() {
         setCustomButton(null)
+    }
+
+    public fun setHasConnectedController(connected: Boolean) {
+        controller.setHasConnectedController(connected)
     }
 
     public fun startBindMode() {

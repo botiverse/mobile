@@ -12,8 +12,28 @@ import build.raft.app.ThreadComposerEditorOwner
 import build.raft.app.data.RaftProcessForegroundGate
 import build.raft.app.data.VoiceDictationComposerUpdate
 import build.raft.app.data.VoiceDictationStopReason
+import build.raft.app.data.VoiceDictationV2State
 import build.raft.app.thread.ThreadVoiceDictationHost
 import build.raft.app.thread.ThreadVoiceDictationSubmitFlushCoordinator
+
+/**
+ * Returns `true` when the composer can start a new controller-owned push-to-talk dictation session.
+ *
+ * Refuses to start while a non-controller (mic-button) dictation session is already active or
+ * awaiting submit finalization so pressing the controller trigger never adopts or hijacks it.
+ */
+internal fun canStartControllerPushToTalkDictation(
+    hostActive: Boolean,
+    canShow: Boolean,
+    controllerOwnsSession: Boolean,
+    dictationState: VoiceDictationV2State,
+): Boolean {
+    if (!hostActive || !canShow) return false
+    if (!controllerOwnsSession && (dictationState.isActive || dictationState.awaitingSubmitFinal)) {
+        return false
+    }
+    return true
+}
 
 /**
  * Wires the active conversation composer to [GameControllerPushToTalkRuntime]:
@@ -103,7 +123,12 @@ internal fun ThreadComposerGameControllerPushToTalkEffect(
 
                     override fun canStartDictation(): Boolean {
                         val host = currentHost ?: return false
-                        return host.active && host.canShow(composerEditable = currentComposerEnabled)
+                        return canStartControllerPushToTalkDictation(
+                            hostActive = host.active,
+                            canShow = host.canShow(composerEditable = currentComposerEnabled),
+                            controllerOwnsSession = ownedSessionGeneration != null,
+                            dictationState = host.controller.state.value,
+                        )
                     }
 
                     override fun onStartDictation() {

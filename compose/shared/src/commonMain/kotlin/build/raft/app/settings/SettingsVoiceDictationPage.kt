@@ -71,6 +71,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.app.voice.GameControllerPushToTalkPreferences
 import build.raft.app.voice.GameControllerPushToTalkRuntime
 import build.raft.app.voice.raftPlatformSupportsGameControllerPushToTalk
 import build.raft.designsystem.components.RaftRemovableTag
@@ -149,7 +150,22 @@ internal fun rememberSettingsVoiceDictationRowVisible(session: StoredAuthSession
     return !session?.user?.id?.trim().isNullOrEmpty()
 }
 
-/** The page content: the Personal dictionary card. */
+/**
+ * Whether Settings › Voice dictation shows the Game Controller Push-to-Talk card:
+ * hidden on unsupported platforms and for disconnected users on untouched defaults,
+ * immediately shown whenever a controller is connected, and kept visible while disconnected
+ * if the user explicitly customized any setting (`!enabled`, `!autoSendOnRelease`, or a
+ * custom button binding) so they can re-enable or reset it anytime.
+ */
+internal fun shouldShowGameControllerPushToTalkSettings(
+    platformSupported: Boolean,
+    hasConnectedController: Boolean,
+    preferences: GameControllerPushToTalkPreferences,
+): Boolean =
+    platformSupported &&
+        (hasConnectedController || preferences != GameControllerPushToTalkPreferences())
+
+/** The page content: the Personal dictionary card and, when relevant, Game Controller Push-to-Talk. */
 @Composable
 internal fun SettingsVoiceDictationContent(
     session: StoredAuthSession?,
@@ -162,11 +178,25 @@ internal fun SettingsVoiceDictationContent(
     val preferredServerId = remember(current, others) { store.preferredServerId(current, others) }
     var serverSaysDisabled by remember(userId, preferredServerId) { mutableStateOf(false) }
     val canEdit = !serverSaysDisabled
+    val controllerPlatformSupported = raftPlatformSupportsGameControllerPushToTalk()
+    val controllerPrefs by GameControllerPushToTalkRuntime.preferences.collectAsState()
+    val controllerState by GameControllerPushToTalkRuntime.state.collectAsState()
+    val showControllerPushToTalk =
+        shouldShowGameControllerPushToTalkSettings(
+            platformSupported = controllerPlatformSupported,
+            hasConnectedController = controllerState.hasConnectedController,
+            preferences = controllerPrefs,
+        )
 
     LaunchedEffect(userId) {
         if (userId != null) {
             store.markNoticeSeenFromSettings(userId)
             store.load(DataRequestPriority.Visible, force = true)
+        }
+    }
+    if (controllerPlatformSupported) {
+        LaunchedEffect(Unit) {
+            GameControllerPushToTalkRuntime.ensureLoaded()
         }
     }
 
@@ -225,8 +255,8 @@ internal fun SettingsVoiceDictationContent(
                     )
             }
         }
-        if (raftPlatformSupportsGameControllerPushToTalk()) {
-            item {
+        if (showControllerPushToTalk) {
+            item(key = "settings-controller-ptt") {
                 SettingsGameControllerPushToTalkCard()
             }
         }

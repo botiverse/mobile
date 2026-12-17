@@ -1,6 +1,9 @@
 package build.raft.app.voice
 
 import build.raft.app.data.SharedPreferenceStore
+import build.raft.app.data.VoiceDictationV2Phase
+import build.raft.app.data.VoiceDictationV2State
+import build.raft.app.settings.shouldShowGameControllerPushToTalkSettings
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -878,5 +881,174 @@ class GameControllerPushToTalkTest {
         assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = true, controllerKey = "ios:gc:1"))
         assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = false, controllerKey = "ios:gc:1"))
         assertEquals(listOf("start", "stop_auto_send", "start", "cancel_no_send", "start", "stop_auto_send"), threadTarget.events)
+    }
+
+    @Test
+    fun settingsVisibilityRequiresConnectedControllerOrCustomizedPreferencesOnSupportedPlatforms() {
+        val defaultPrefs = GameControllerPushToTalkPreferences()
+
+        // 1. Disconnected with untouched default prefs -> hidden (zero clutter for users without a controller).
+        assertFalse(
+            shouldShowGameControllerPushToTalkSettings(
+                platformSupported = true,
+                hasConnectedController = false,
+                preferences = defaultPrefs,
+            ),
+        )
+
+        // 2. Connected controller -> immediately visible even on default prefs.
+        assertTrue(
+            shouldShowGameControllerPushToTalkSettings(
+                platformSupported = true,
+                hasConnectedController = true,
+                preferences = defaultPrefs,
+            ),
+        )
+
+        // 3. Disconnected after customizing any setting -> stays visible so user can re-enable/reset.
+        assertTrue(
+            shouldShowGameControllerPushToTalkSettings(
+                platformSupported = true,
+                hasConnectedController = false,
+                preferences = defaultPrefs.copy(enabled = false),
+            ),
+        )
+        assertTrue(
+            shouldShowGameControllerPushToTalkSettings(
+                platformSupported = true,
+                hasConnectedController = false,
+                preferences = defaultPrefs.copy(autoSendOnRelease = false),
+            ),
+        )
+        assertTrue(
+            shouldShowGameControllerPushToTalkSettings(
+                platformSupported = true,
+                hasConnectedController = false,
+                preferences = defaultPrefs.copy(customButtonId = "android:keycode:102"),
+            ),
+        )
+
+        // 4. Unsupported platforms -> always hidden regardless of connection or customized preferences.
+        assertFalse(
+            shouldShowGameControllerPushToTalkSettings(
+                platformSupported = false,
+                hasConnectedController = true,
+                preferences = defaultPrefs,
+            ),
+        )
+        assertFalse(
+            shouldShowGameControllerPushToTalkSettings(
+                platformSupported = false,
+                hasConnectedController = false,
+                preferences = defaultPrefs.copy(enabled = false, autoSendOnRelease = false, customButtonId = "ios:gc:Right Shoulder"),
+            ),
+        )
+    }
+
+    @Test
+    fun runtimeTracksConnectedControllerStateAndExcludesKeyboardOrBareDpadSources() {
+        val store = InMemoryPreferenceStore()
+        val repo = KeyValueGameControllerPushToTalkSettingsRepository(store)
+        GameControllerPushToTalkRuntime.resetForTests(repository = repo, foregroundProvider = { true })
+
+        assertFalse(GameControllerPushToTalkRuntime.state.value.hasConnectedController)
+
+        GameControllerPushToTalkRuntime.setHasConnectedController(true)
+        assertTrue(GameControllerPushToTalkRuntime.state.value.hasConnectedController)
+
+        // Updating connection state preserves unrelated flags like bindModeActive.
+        GameControllerPushToTalkRuntime.startBindMode()
+        assertTrue(GameControllerPushToTalkRuntime.state.value.bindModeActive)
+        GameControllerPushToTalkRuntime.setHasConnectedController(false)
+        assertFalse(GameControllerPushToTalkRuntime.state.value.hasConnectedController)
+        assertTrue(GameControllerPushToTalkRuntime.state.value.bindModeActive)
+
+        GameControllerPushToTalkRuntime.setHasConnectedController(true)
+        GameControllerPushToTalkRuntime.resetForTests(repository = repo, foregroundProvider = { true })
+        assertFalse(GameControllerPushToTalkRuntime.state.value.hasConnectedController)
+
+        // Android gamepad/joystick source detection excludes plain keyboards and bare D-pad remotes.
+        assertTrue(isAndroidGamepadOrJoystickSource(ANDROID_INPUT_SOURCE_GAMEPAD))
+        assertTrue(isAndroidGamepadOrJoystickSource(ANDROID_INPUT_SOURCE_JOYSTICK))
+        assertTrue(isAndroidGamepadOrJoystickSource(ANDROID_INPUT_SOURCE_GAMEPAD or ANDROID_INPUT_SOURCE_DPAD))
+        assertFalse(isAndroidGamepadOrJoystickSource(ANDROID_INPUT_SOURCE_KEYBOARD))
+        assertFalse(isAndroidGamepadOrJoystickSource(ANDROID_INPUT_SOURCE_DPAD))
+    }
+
+    @Test
+    fun activeMicButtonDictationIsNeverAdoptedOrHijackedByControllerTrigger() {
+        val idle = VoiceDictationV2State(phase = VoiceDictationV2Phase.Idle)
+        val idleDraining = VoiceDictationV2State(phase = VoiceDictationV2Phase.Idle, hasBackgroundDrain = true)
+        val connecting = VoiceDictationV2State(phase = VoiceDictationV2Phase.Connecting)
+        val listening = VoiceDictationV2State(phase = VoiceDictationV2Phase.Listening)
+        val awaitingFlush = VoiceDictationV2State(phase = VoiceDictationV2Phase.Idle, awaitingSubmitFinal = true)
+
+        assertTrue(canStartControllerPushToTalkDictation(hostActive = true, canShow = true, controllerOwnsSession = false, dictationState = idle))
+        assertTrue(canStartControllerPushToTalkDictation(hostActive = true, canShow = true, controllerOwnsSession = false, dictationState = idleDraining))
+        assertFalse(canStartControllerPushToTalkDictation(hostActive = false, canShow = true, controllerOwnsSession = false, dictationState = idle))
+        assertFalse(canStartControllerPushToTalkDictation(hostActive = true, canShow = false, controllerOwnsSession = false, dictationState = idle))
+        assertFalse(canStartControllerPushToTalkDictation(hostActive = true, canShow = true, controllerOwnsSession = false, dictationState = connecting))
+        assertFalse(canStartControllerPushToTalkDictation(hostActive = true, canShow = true, controllerOwnsSession = false, dictationState = listening))
+        assertFalse(canStartControllerPushToTalkDictation(hostActive = true, canShow = true, controllerOwnsSession = false, dictationState = awaitingFlush))
+        assertTrue(canStartControllerPushToTalkDictation(hostActive = true, canShow = true, controllerOwnsSession = true, dictationState = listening))
+        assertTrue(canStartControllerPushToTalkDictation(hostActive = true, canShow = true, controllerOwnsSession = true, dictationState = awaitingFlush))
+
+        // End-to-end runtime check: pressing & releasing the controller trigger while mic-button
+        // dictation is active must never start, stop, cancel, or auto-send that session.
+        val store = InMemoryPreferenceStore()
+        val repo = KeyValueGameControllerPushToTalkSettingsRepository(store)
+        GameControllerPushToTalkRuntime.resetForTests(repository = repo, foregroundProvider = { true })
+
+        var dictationState = listening
+        val events = mutableListOf<String>()
+        val target =
+            object : GameControllerPushToTalkComposerTarget {
+                override val conversationKey: String = "server1|chanA||inst1|1"
+
+                override fun canStartDictation(): Boolean =
+                    canStartControllerPushToTalkDictation(
+                        hostActive = true,
+                        canShow = true,
+                        controllerOwnsSession = false,
+                        dictationState = dictationState,
+                    )
+
+                override fun onStartDictation() {
+                    events.add("start")
+                }
+
+                override fun onStopDictationKeepDraft() {
+                    events.add("stop_keep_draft")
+                }
+
+                override fun onStopDictationAndAutoSend() {
+                    events.add("stop_auto_send")
+                }
+
+                override fun onCancelDictationNoSend() {
+                    events.add("cancel_no_send")
+                }
+            }
+        GameControllerPushToTalkRuntime.registerComposerTarget(target, isFocused = true)
+
+        // While mic-button dictation is Listening: press and release do nothing.
+        assertFalse(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = true, controllerKey = "ios:gc:1"))
+        assertFalse(GameControllerPushToTalkRuntime.state.value.holding)
+        assertFalse(GameControllerPushToTalkRuntime.state.value.controllerOwnsSession)
+        assertFalse(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = false, controllerKey = "ios:gc:1"))
+        assertTrue(events.isEmpty())
+
+        // Even if mic-button dictation finishes between press and release, the unowned release never sends.
+        dictationState = connecting
+        assertFalse(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = true, controllerKey = "ios:gc:1"))
+        dictationState = idle
+        GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = false, controllerKey = "ios:gc:1")
+        assertTrue(events.isEmpty())
+
+        // Once mic-button dictation is Idle, a fresh controller press & release works cleanly.
+        assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = true, controllerKey = "ios:gc:1"))
+        assertTrue(GameControllerPushToTalkRuntime.state.value.holding)
+        assertTrue(GameControllerPushToTalkRuntime.onIosButtonEvent(IOS_GC_INPUT_BUTTON_SHARE, isPressed = false, controllerKey = "ios:gc:1"))
+        assertEquals(listOf("start", "stop_auto_send"), events)
     }
 }

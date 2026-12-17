@@ -85,6 +85,7 @@ internal object RaftIosGameControllerPushToTalkObserver {
             if (controller != null) {
                 detachController(controller)
             } else {
+                syncAlreadyConnectedControllers()
                 GameControllerPushToTalkRuntime.onControllerDisconnected(null)
             }
         }
@@ -105,6 +106,7 @@ internal object RaftIosGameControllerPushToTalkObserver {
             `object` = null,
             queue = NSOperationQueue.mainQueue,
         ) { _ ->
+            syncAlreadyConnectedControllers()
             GameControllerPushToTalkRuntime.onAppForegroundChanged(true)
         }
 
@@ -112,9 +114,16 @@ internal object RaftIosGameControllerPushToTalkObserver {
     }
 
     private fun syncAlreadyConnectedControllers() {
-        GCController.controllers()
-            .filterIsInstance<GCController>()
-            .forEach(::attachController)
+        val current = GCController.controllers().filterIsInstance<GCController>()
+        attached
+            .filter { entry -> current.none { it === entry.controller } }
+            .forEach { stale -> detachController(stale.controller) }
+        current.forEach(::attachController)
+        syncConnectedControllerState()
+    }
+
+    private fun syncConnectedControllerState() {
+        GameControllerPushToTalkRuntime.setHasConnectedController(attached.isNotEmpty())
     }
 
     private fun attachController(controller: GCController) {
@@ -164,6 +173,7 @@ internal object RaftIosGameControllerPushToTalkObserver {
                 buttons = trackedButtons,
             )
         attached.add(entry)
+        syncConnectedControllerState()
         syncSystemGestureStates(
             entry = entry,
             preferences = GameControllerPushToTalkRuntime.preferences.value,
@@ -180,6 +190,7 @@ internal object RaftIosGameControllerPushToTalkObserver {
     private fun detachController(controller: GCController) {
         val index = attached.indexOfFirst { it.controller === controller }
         if (index < 0) {
+            syncConnectedControllerState()
             GameControllerPushToTalkRuntime.onControllerDisconnected(null)
             return
         }
@@ -188,6 +199,7 @@ internal object RaftIosGameControllerPushToTalkObserver {
             tracked.button.preferredSystemGestureState = GCSystemGestureStateEnabled
             tracked.button.pressedChangedHandler = null
         }
+        syncConnectedControllerState()
         GameControllerPushToTalkRuntime.onControllerDisconnected(entry.controllerKey)
     }
 
