@@ -2,6 +2,10 @@
 
 package build.raft.app.data
 
+import build.raft.app.ActivityConversationDmPeer
+import build.raft.app.ActivityConversationListContext
+import build.raft.app.activityConversationReplyLine
+import build.raft.app.buildActivityDmPeersByPeerId
 import build.raft.app.formatActivityReplyLineLatestSegment
 import build.raft.app.formatActivityReplyLineSenderPrefix
 import build.raft.app.model.ChannelId
@@ -507,5 +511,214 @@ class ActivityLatestRepliesTest {
         assertEquals("artin: hello", formatActivityReplyLineLatestSegment("artin", "hello"))
         assertEquals("artin", formatActivityReplyLineLatestSegment("artin", null))
         assertEquals("You deleted this message (only for you)", formatActivityReplyLineLatestSegment(null, "You deleted this message (only for you)"))
+    }
+
+    @Test
+    fun storeRespectsDiagnosticFeatureFlagOverridesForActivityReplyLine() = runTest {
+        val serverId = ServerId("server-1")
+        val initialRow =
+            channelRow(
+                lastMessageId = "m1",
+                latestMessageReplies = sampleReplies(parentMessageId = "m1", count = 1, latestMessageId = "r1", preview = "first"),
+            )
+        val replyFrame =
+            ThreadUpdated(
+                threadChannelId = ChannelId("thread-m1"),
+                parentChannelId = ChannelId("ch-1"),
+                parentMessageId = MessageId("m1"),
+                replyCount = 2,
+                lastReplyAt = "2026-07-01T00:06:00.000Z",
+                participantIds = emptyList(),
+                latestReply =
+                    ReplyPreview(
+                        messageId = "r2",
+                        seq = 2L,
+                        content = "forced live update",
+                        senderId = "user-artin",
+                        senderType = "user",
+                        senderName = "artin",
+                        createdAt = "2026-07-01T00:06:00.000Z",
+                    ),
+            )
+        val retractedMessage =
+            Message(
+                id = MessageId("r2"),
+                threadId = ThreadId("thread-m1"),
+                channelId = ChannelId("thread-m1"),
+                author = MemberProfile(MemberId("user-artin"), "artin", "artin", MemberKind.Human),
+                body = "This message was retracted.",
+                timestampLabel = "2026-07-01T00:06:00.000Z",
+                deletedAt = "2026-07-01T00:07:00.000Z",
+            )
+        val hiddenEvent = MessageHidden(MessageId("r2"), ChannelId("thread-m1"))
+
+        // Case 1: server flag is OFF, Diagnostics ForceOn enables live thread/retract/hide updates.
+        val serverFlagsOff =
+            SharedServerFeatureFlags(
+                FakeFeatureFlagsApi(
+                    ok("""{"evaluations":[{"key":"$ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY","enabled":false,"reason":"server_rule"}]}""")
+                )
+            )
+        serverFlagsOff.prefetch(serverId)
+        assertFalse(serverFlagsOff.isActivityReplyLineEnabled(serverId))
+
+        val registry =
+            DiagnosticFeatureFlagOverrideRegistry(
+                nowMillis = { 1000L },
+                readStateController = ReadStateV1DiagnosticOverrideController(nowMillis = { 1000L }),
+            )
+        registry.configureEntitlement(true)
+
+        val storeServerOff =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = FakeInboxRepository(initialSnapshots = listOf(snapshot(listOf(initialRow)))),
+                activityReplyLineEnabled = { sid -> resolveEffectiveActivityReplyLineFlag(serverFlagsOff, registry, sid) },
+            )
+        storeServerOff.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        // Mode = Server (server flag OFF) -> zero mutations.
+        storeServerOff.dispatch(SharedActivityIntent.ApplyRealtimeEvent(replyFrame))
+        runCurrent()
+        assertEquals(ActivityLatestRepliesState(), storeServerOff.state.value.latestRepliesState)
+
+        // Mode = ForceOn -> store processes thread:updated, message:updated (retract), and message:hidden.
+        registry.setMode(ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn)
+        storeServerOff.dispatch(SharedActivityIntent.ApplyRealtimeEvent(replyFrame))
+        runCurrent()
+        val forcedLive = assertNotNull(storeServerOff.state.value.latestRepliesState.liveByParentMessageId[MessageId("m1")])
+        assertEquals(2, forcedLive.count)
+        assertEquals("forced live update", forcedLive.latest.preview)
+
+        storeServerOff.dispatch(SharedActivityIntent.ApplyRealtimeEvent(MessageUpdated(retractedMessage)))
+        runCurrent()
+        val forcedRetracted = assertNotNull(storeServerOff.state.value.latestRepliesState.liveByParentMessageId[MessageId("m1")])
+        assertTrue(forcedRetracted.latest.retracted)
+        assertEquals("", forcedRetracted.latest.preview)
+
+        storeServerOff.dispatch(SharedActivityIntent.ApplyRealtimeEvent(hiddenEvent))
+        runCurrent()
+        assertTrue(MessageId("r2") in storeServerOff.state.value.latestRepliesState.hiddenForMeMessageIds)
+
+        // Case 2: server flag is ON, Diagnostics ForceOff suppresses all live transitions.
+        val serverFlagsOn =
+            SharedServerFeatureFlags(
+                FakeFeatureFlagsApi(
+                    ok("""{"evaluations":[{"key":"$ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY","enabled":true,"reason":"server_rule"}]}""")
+                )
+            )
+        serverFlagsOn.prefetch(serverId)
+        assertTrue(serverFlagsOn.isActivityReplyLineEnabled(serverId))
+
+        registry.setMode(ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff)
+        val storeServerOn =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = FakeInboxRepository(initialSnapshots = listOf(snapshot(listOf(initialRow)))),
+                activityReplyLineEnabled = { sid -> resolveEffectiveActivityReplyLineFlag(serverFlagsOn, registry, sid) },
+            )
+        storeServerOn.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        storeServerOn.dispatch(SharedActivityIntent.ApplyRealtimeEvent(replyFrame))
+        storeServerOn.dispatch(SharedActivityIntent.ApplyRealtimeEvent(MessageUpdated(retractedMessage)))
+        storeServerOn.dispatch(SharedActivityIntent.ApplyRealtimeEvent(hiddenEvent))
+        runCurrent()
+        assertEquals(ActivityLatestRepliesState(), storeServerOn.state.value.latestRepliesState)
+
+        // Returning to Server mode re-enables live updates when server flag is ON.
+        registry.setMode(ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.Server)
+        storeServerOn.dispatch(SharedActivityIntent.ApplyRealtimeEvent(replyFrame))
+        runCurrent()
+        assertEquals(
+            2,
+            assertNotNull(storeServerOn.state.value.latestRepliesState.liveByParentMessageId[MessageId("m1")]).count,
+        )
+    }
+
+    @Test
+    fun replierAvatarAndNameUseIndexedDmPeersByPeerId() {
+        val primaryArtin =
+            ActivityConversationDmPeer(
+                peerId = "user-artin",
+                peerIsAgent = false,
+                avatarWireValue = "https://cdn.example/artin-primary.png",
+                displayName = "Artin Primary",
+                activityMuted = false,
+            )
+        val duplicateArtin =
+            ActivityConversationDmPeer(
+                peerId = "user-artin",
+                peerIsAgent = false,
+                avatarWireValue = "https://cdn.example/artin-dup.png",
+                displayName = "Artin Duplicate",
+                activityMuted = false,
+            )
+        val agentPeer =
+            ActivityConversationDmPeer(
+                peerId = "agent-1",
+                peerIsAgent = true,
+                avatarWireValue = "https://cdn.example/agent-dm.png",
+                displayName = "Agent From DM",
+                activityMuted = false,
+            )
+        val blankPeer =
+            ActivityConversationDmPeer(
+                peerId = "",
+                peerIsAgent = false,
+                avatarWireValue = "https://cdn.example/blank.png",
+                displayName = "Ignored",
+                activityMuted = false,
+            )
+        val dmPeersByChannelId =
+            linkedMapOf(
+                "dm-1" to primaryArtin,
+                "dm-2" to duplicateArtin,
+                "dm-agent" to agentPeer,
+                "dm-blank" to blankPeer,
+            )
+
+        val indexed = buildActivityDmPeersByPeerId(dmPeersByChannelId)
+        assertEquals(setOf("user-artin", "agent-1"), indexed.keys)
+        assertEquals(primaryArtin, indexed["user-artin"])
+        assertEquals(agentPeer, indexed["agent-1"])
+
+        val context =
+            ActivityConversationListContext(
+                dmPeersByChannelId = dmPeersByChannelId,
+                activityReplyLineEnabled = true,
+            )
+        assertEquals(indexed, context.dmPeersByPeerId)
+
+        val row =
+            channelRow(
+                lastMessageId = "m1",
+                latestMessageReplies =
+                    sampleReplies(
+                        parentMessageId = "m1",
+                        repliers =
+                            listOf(
+                                LatestMessageReplierRef("user-artin", LatestMessageReplierType.User),
+                                LatestMessageReplierRef("agent-1", LatestMessageReplierType.Agent),
+                            ),
+                        senderType = LatestMessageReplierType.User,
+                        senderId = "user-artin",
+                        senderName = "wire-artin",
+                    ),
+            )
+        val projected =
+            assertNotNull(
+                row.activityConversationReplyLine(
+                    context = context,
+                    senderProfiles = emptyMap(),
+                    muted = false,
+                    latestHiddenForMe = false,
+                    dmPeersByPeerId = indexed,
+                )
+            )
+        assertEquals("Artin Primary", projected.directorySenderName)
+        assertEquals("https://cdn.example/artin-primary.png", projected.repliers[0].avatarIdentity.avatarWireValue)
+        assertEquals("https://cdn.example/agent-dm.png", projected.repliers[1].avatarIdentity.avatarWireValue)
     }
 }

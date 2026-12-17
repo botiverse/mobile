@@ -8539,4 +8539,21 @@
     <string name="settings_controller_ptt_bind_action">ボタンを割り当て</string>
     <string name="settings_controller_ptt_bind_cancel">割り当てをキャンセル</string>
     <string name="settings_controller_ptt_reset_action">デフォルトに戻す</string>
+    <string name="agent_profile_v2_start">起動</string>
+    <string name="agent_profile_v2_group_runs_on">実行先</string>
+    <string name="agent_profile_v2_group_works_in">作業場所</string>
+    <string name="agent_profile_v2_group_about">概要</string>
+    <string name="agent_profile_v2_row_runtime">ランタイムとモデル</string>
+    <string name="agent_profile_v2_row_chats">チャンネルと DM</string>
+    <string name="agent_profile_v2_computer_status">状態</string>
+    <string name="agent_profile_v2_computer_system">システム</string>
+    <string name="agent_profile_v2_computer_version">バージョン</string>
+    <string name="agent_profile_v2_computer_agents">エージェント</string>
+    <string name="agent_profile_v2_computer_open">%1$s を開く</string>
+    <string name="agent_profile_v2_runtime_change">編集</string>
+    <string name="agent_profile_v2_usage_last_7_days">%1$s トークン · 7 日</string>
+    <string name="agent_profile_v2_now_show_all">すべて表示</string>
+    <string name="agent_profile_v2_edit_profile">プロフィールを編集</string>
+    <string name="agent_profile_v2_add_description">説明を追加</string>
+    <string name="agent_profile_v2_update_official_identity">公式アイデンティティに更新</string>
 </resources>

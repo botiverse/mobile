@@ -736,15 +736,30 @@ internal fun SharedHomeActivityScreen(
                 }
             }
         }
-    val effectiveLatestRepliesState =
-        if (activityReplyLineEnabled) state.latestRepliesState else build.raft.app.data.ActivityLatestRepliesState()
-    val conversationList =
+    val baseConversationListContext =
         remember(
             conversationListContext,
             knownLoungesForServer,
             liveAgentNames,
             liveAgentAvatars,
             fallbackDirectoryDmPeers,
+        ) {
+            (conversationListContext ?: ActivityConversationListContext.Empty)
+                .withKnownLounges(knownLoungesForServer)
+                .withLiveAgentNames(liveAgentNames)
+                .withLiveAgentAvatars(liveAgentAvatars)
+                .withFallbackDmPeers(fallbackDirectoryDmPeers)
+        }
+    val dmPeersByPeerId =
+        remember(baseConversationListContext.dmPeersByChannelId) {
+            buildActivityDmPeersByPeerId(baseConversationListContext.dmPeersByChannelId)
+        }
+    val effectiveLatestRepliesState =
+        if (activityReplyLineEnabled) state.latestRepliesState else build.raft.app.data.ActivityLatestRepliesState()
+    val conversationList =
+        remember(
+            baseConversationListContext,
+            dmPeersByPeerId,
             conversationListAgentStatusResolver,
             liveTasksById,
             taskWaitingOnYouEnabled,
@@ -753,23 +768,18 @@ internal fun SharedHomeActivityScreen(
             effectiveLatestRepliesState,
             state.ownerUserId,
         ) {
-            val baseContext =
-                (conversationListContext ?: ActivityConversationListContext.Empty)
-                    .withKnownLounges(knownLoungesForServer)
-                    .withLiveAgentNames(liveAgentNames)
-                    .withLiveAgentAvatars(liveAgentAvatars)
-                    .withFallbackDmPeers(fallbackDirectoryDmPeers)
             ActivityConversationListPresentation(
                 context =
-                    baseContext.copy(
-                        currentMemberId = baseContext.currentMemberId ?: state.ownerUserId?.takeIf { it.isNotBlank() },
+                    baseConversationListContext.copy(
+                        currentMemberId = baseConversationListContext.currentMemberId ?: state.ownerUserId?.takeIf { it.isNotBlank() },
                         liveTasksById = liveTasksById,
                         taskWaitingEnabled = taskWaitingOnYouEnabled,
                         toAnswerWaitingIndex = toAnswerWaitingIndex,
                         activityReplyLineEnabled = activityReplyLineEnabled,
                         latestRepliesState = effectiveLatestRepliesState,
                     ),
-                agentStatusResolver = conversationListAgentStatusResolver
+                agentStatusResolver = conversationListAgentStatusResolver,
+                dmPeersByPeerId = dmPeersByPeerId,
             )
         }
     val activeDraftRecordsFlow =
@@ -3569,6 +3579,7 @@ internal fun SharedActivityList(
                                             selectedFilter = selectedFilter,
                                             senderProfiles = senderProfiles,
                                             dmPeerNames = dmPeerNames,
+                                            dmPeersByPeerId = conversationList.dmPeersByPeerId,
                                         )
                                     }
                                 ActivityConversationListRow(

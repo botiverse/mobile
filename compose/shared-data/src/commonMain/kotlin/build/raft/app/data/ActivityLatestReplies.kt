@@ -5,8 +5,11 @@ import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageType
+import build.raft.app.model.ServerId
 import build.raft.app.model.ThreadUpdated
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
 import kotlinx.serialization.Serializable
 
 /**
@@ -17,6 +20,29 @@ const val ACTIVITY_REPLY_LINE_COUNT_CAP: Int = 1000
 
 /** Maximum distinct recent replier faces shown on the Activity reply line (newest first). */
 const val ACTIVITY_REPLY_LINE_REPLIERS_SHOWN: Int = 3
+
+/**
+ * Read-only evaluation of [ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY] for [serverId] combining the
+ * server flag in [serverFeatureFlags] with any entitled process-local override in [registry].
+ * Safe to call from stores and Compose composition (never writes registry state).
+ */
+fun resolveEffectiveActivityReplyLineFlag(
+    serverFeatureFlags: SharedServerFeatureFlags?,
+    registry: DiagnosticFeatureFlagOverrideRegistry,
+    serverId: String?,
+): Boolean {
+    val normalizedServerId = serverId?.trim().orEmpty()
+    val serverEffective =
+        normalizedServerId.isNotEmpty() &&
+            serverFeatureFlags?.isActivityReplyLineEnabled(ServerId(normalizedServerId)) == true
+    val snapshot = registry.snapshot(ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY)
+    if (!snapshot.entitled) return serverEffective
+    return when (snapshot.mode) {
+        DiagnosticFeatureFlagOverrideMode.ForceOn -> true
+        DiagnosticFeatureFlagOverrideMode.ForceOff -> false
+        DiagnosticFeatureFlagOverrideMode.Server -> serverEffective
+    }
+}
 
 /**
  * Sender types accepted by the Activity reply line (`botiverse/slock`

@@ -8538,4 +8538,21 @@
     <string name="settings_controller_ptt_bind_action">Назначить кнопку геймпада</string>
     <string name="settings_controller_ptt_bind_cancel">Отменить назначение</string>
     <string name="settings_controller_ptt_reset_action">Сбросить по умолчанию</string>
+    <string name="agent_profile_v2_start">Запустить</string>
+    <string name="agent_profile_v2_group_runs_on">Запущен на</string>
+    <string name="agent_profile_v2_group_works_in">Работает в</string>
+    <string name="agent_profile_v2_group_about">О профиле</string>
+    <string name="agent_profile_v2_row_runtime">Среда и модель</string>
+    <string name="agent_profile_v2_row_chats">Каналы и ЛС</string>
+    <string name="agent_profile_v2_computer_status">Статус</string>
+    <string name="agent_profile_v2_computer_system">Система</string>
+    <string name="agent_profile_v2_computer_version">Версия</string>
+    <string name="agent_profile_v2_computer_agents">Агенты</string>
+    <string name="agent_profile_v2_computer_open">Открыть %1$s</string>
+    <string name="agent_profile_v2_runtime_change">Изменить</string>
+    <string name="agent_profile_v2_usage_last_7_days">%1$s токенов · 7 д</string>
+    <string name="agent_profile_v2_now_show_all">Показать все</string>
+    <string name="agent_profile_v2_edit_profile">Изменить профиль</string>
+    <string name="agent_profile_v2_add_description">Добавить описание</string>
+    <string name="agent_profile_v2_update_official_identity">Обновить официальный профиль</string>
 </resources>

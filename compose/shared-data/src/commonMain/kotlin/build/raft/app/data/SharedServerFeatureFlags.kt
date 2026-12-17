@@ -658,6 +658,14 @@ const val LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY: String = "long_message_auto_f
 const val ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY: String = "activity_reply_line_v0"
 
 /**
+ * Grouped Agent Profile v2 (`#wg-mobile-sync:#557`, `#triage:#884`, botiverse/slock
+ * `#19341`/`#19353`/`#19358`/`#19365`/`#19389`/`#19395`): per server, default OFF (unresolved or
+ * missing evaluates false; non-last-known). When OFF or loading, the existing tabbed agent profile
+ * renders unchanged with zero extra fetches.
+ */
+const val AGENT_PROFILE_V2_FEATURE_FLAG_KEY: String = "agent_profile_v2"
+
+/**
  * Client-side H.264 video send compression (`#wg-mobile-sync:#545`, `#raft-architecture:#85`,
  * botiverse/slock `#19202` / `#19282` / `#19285` / `#19289` / `#19299` / `#19331`):
  * per server, default OFF (unresolved or missing evaluates false; non-last-known). When OFF (and
@@ -776,6 +784,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY,
     // Activity 1-line latest reply preview under channel/DM rows (#wg-mobile-sync:#556, slock #19378/#19397, default OFF).
     ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY,
+    // Grouped Agent Profile v2 (#wg-mobile-sync:#557, slock #19341-#19395, default OFF).
+    AGENT_PROFILE_V2_FEATURE_FLAG_KEY,
     // Client-side H.264 video send compression (#wg-mobile-sync:#545, #raft-architecture:#85, default OFF).
     VIDEO_SEND_COMPRESSION_FEATURE_FLAG_KEY,
 )
@@ -1580,6 +1590,14 @@ class SharedServerFeatureFlags(
      */
     fun isActivityReplyLineEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY)
+
+    /**
+     * Grouped Agent Profile v2 (`#wg-mobile-sync:#557`, botiverse/slock `agent_profile_v2`,
+     * `#19341`/`#19353`/`#19358`/`#19365`/`#19389`/`#19395`): per server, default OFF
+     * (unresolved or missing evaluates false).
+     */
+    fun isAgentProfileV2Enabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, AGENT_PROFILE_V2_FEATURE_FLAG_KEY)
 
     /**
      * Client-side H.264 video send compression gate (`#wg-mobile-sync:#545`,

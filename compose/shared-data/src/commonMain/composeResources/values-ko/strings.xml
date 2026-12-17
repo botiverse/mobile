@@ -8538,4 +8538,21 @@
     <string name="settings_controller_ptt_bind_action">컨트롤러 버튼 지정</string>
     <string name="settings_controller_ptt_bind_cancel">지정 취소</string>
     <string name="settings_controller_ptt_reset_action">기본값으로 재설정</string>
+    <string name="agent_profile_v2_start">시작</string>
+    <string name="agent_profile_v2_group_runs_on">실행 위치</string>
+    <string name="agent_profile_v2_group_works_in">활동 위치</string>
+    <string name="agent_profile_v2_group_about">정보</string>
+    <string name="agent_profile_v2_row_runtime">런타임 및 모델</string>
+    <string name="agent_profile_v2_row_chats">채널 및 DM</string>
+    <string name="agent_profile_v2_computer_status">상태</string>
+    <string name="agent_profile_v2_computer_system">시스템</string>
+    <string name="agent_profile_v2_computer_version">버전</string>
+    <string name="agent_profile_v2_computer_agents">에이전트</string>
+    <string name="agent_profile_v2_computer_open">%1$s 열기</string>
+    <string name="agent_profile_v2_runtime_change">편집</string>
+    <string name="agent_profile_v2_usage_last_7_days">%1$s 토큰 · 7일</string>
+    <string name="agent_profile_v2_now_show_all">모두 보기</string>
+    <string name="agent_profile_v2_edit_profile">프로필 편집</string>
+    <string name="agent_profile_v2_add_description">설명 추가</string>
+    <string name="agent_profile_v2_update_official_identity">공식 신원 업데이트</string>
 </resources>

@@ -221,6 +221,18 @@ private val AgentMigrationSectionPaddingY = 16.dp
 private val AgentMigrationBlockGap = 12.dp
 
 /**
+ * Handle allowing the grouped Agent Profile v2 Actions group (`Move to another computer`) to open
+ * the same migration dialog owned by [AgentMigrationSection] inside the Computer accordion panel
+ * (web `AgentMigrationSectionHandle`, slock #19389). Returns false when the section cannot offer
+ * Move right now (move in flight or billing still loading), so the caller expands Computer instead.
+ */
+internal class AgentMigrationSectionController {
+    internal var openHandler: (() -> Boolean)? = null
+
+    fun open(): Boolean = openHandler?.invoke() ?: false
+}
+
+/**
  * Web `AgentMigrationSection`: move the agent to another computer or to the
  * cloud, follow the move, cancel it, and confirm the cloud review. A Pro
  * feature: the title carries the Pro tag and, on a plan without it, the
@@ -234,7 +246,13 @@ internal fun AgentMigrationSection(
     inputs: AgentMigrationSectionInputs,
     modifier: Modifier = Modifier,
     /** The section's own `py-4` bottom; a host list that already spaces its items passes 0. */
-    bottomPadding: Dp = AgentMigrationSectionPaddingY
+    bottomPadding: Dp = AgentMigrationSectionPaddingY,
+    /** True inside the grouped profile's expanding Computer panel (slock #19389/#19395): no heading, inset small Move button. */
+    inPanel: Boolean = false,
+    /** False when kept mounted under a collapsed Computer panel so its dialogs and [controller] stay alive. */
+    visible: Boolean = true,
+    /** Optional handle for triggering the start dialog from the grouped profile's Actions row. */
+    controller: AgentMigrationSectionController? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -266,6 +284,18 @@ internal fun AgentMigrationSection(
         showStartDialog = true
     }
 
+    if (controller != null) {
+        val canOpenNow = !active && state.loaded && (inputs.placesWithoutSource || !inputs.proGateChecking)
+        controller.openHandler = {
+            if (canOpenNow) {
+                openStart(null)
+                true
+            } else {
+                false
+            }
+        }
+    }
+
     LaunchedEffect(computerReturn.pending, pageActive, inputs.pageVisibleTick, active) {
         val (next, shouldReopen) =
             computerReturn.onHostState(
@@ -281,113 +311,175 @@ internal fun AgentMigrationSection(
         }
     }
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        RaftSeparator()
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = AgentMigrationSectionPaddingX,
-                        end = AgentMigrationSectionPaddingX,
-                        top = AgentMigrationSectionPaddingY,
-                        bottom = bottomPadding
-                    )
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                RaftSectionEyebrow(text = stringResource(Res.string.agent_migration_section_title))
-                if (!inputs.placesWithoutSource) RaftProBadge()
+    if (visible) {
+        val showCancelDialog = {
+            inputs.onIntent(AgentMigrationIntent.ClearCancelError)
+            showCancel = true
+        }
+        Column(modifier = modifier.fillMaxWidth()) {
+            if (!inPanel) {
+                RaftSeparator()
             }
-            val showCancelDialog = {
-                inputs.onIntent(AgentMigrationIntent.ClearCancelError)
-                showCancel = true
-            }
-            // An ended move between computers (other than a cancel) folds into one line (web
-            // LastMigration, botiverse/slock #10951); a new migration starts folded again.
-            if (notice != null && (ended == AgentMigrationEnding.Completed || ended == AgentMigrationEnding.Failed)) {
-                key(notice.migrationRef) {
-                    AgentLastMigration(
+            Column(
+                modifier =
+                    if (inPanel) {
+                        Modifier.fillMaxWidth().padding(top = AgentMigrationBlockGap)
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = AgentMigrationSectionPaddingX,
+                                end = AgentMigrationSectionPaddingX,
+                                top = AgentMigrationSectionPaddingY,
+                                bottom = bottomPadding
+                            )
+                    }
+            ) {
+                if (!inPanel) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RaftSectionEyebrow(text = stringResource(Res.string.agent_migration_section_title))
+                        if (!inputs.placesWithoutSource) RaftProBadge()
+                    }
+                }
+                // An ended move between computers (other than a cancel) folds into one line (web
+                // LastMigration, botiverse/slock #10951); a new migration starts folded again.
+                if (notice != null && (ended == AgentMigrationEnding.Completed || ended == AgentMigrationEnding.Failed)) {
+                    key(notice.migrationRef) {
+                        AgentLastMigration(
+                            notice = notice,
+                            state = state,
+                            inputs = inputs,
+                            onShowCancel = showCancelDialog,
+                            modifier = Modifier.padding(top = if (inPanel) 0.dp else AgentMigrationBlockGap)
+                        )
+                    }
+                    val cannotRespond = if (ended == AgentMigrationEnding.Completed && !notice.isHosted) notice.cannotRespondReason else null
+                    if (cannotRespond != null) {
+                        val target = agentMigrationTargetLabel(inputs, notice)
+                        RaftBanner(
+                            title = stringResource(Res.string.agent_migration_cannot_respond_title),
+                            description = agentMigrationCannotRespondMessage(cannotRespond, target),
+                            status = RaftBannerStatus.Warning,
+                            size = RaftBannerSize.Sm,
+                            modifier = Modifier.padding(top = AgentMigrationBlockGap).testTag(AgentMigrationSectionTestTags.CannotRespondBanner)
+                        )
+                    }
+                }
+                // Running moves, moves to the cloud and unsettled cancels keep the progress block.
+                if (notice != null && ended == null) {
+                    AgentMigrationProgressPanel(
                         notice = notice,
                         state = state,
                         inputs = inputs,
                         onShowCancel = showCancelDialog,
+                        modifier = Modifier.padding(top = if (inPanel) 0.dp else AgentMigrationBlockGap)
+                    )
+                }
+                state.statusError?.let { error ->
+                    AgentMigrationActionErrorBanner(
+                        error = error,
+                        context = MigrationErrorContext.Status,
+                        title = stringResource(Res.string.agent_migration_detail_migration_status_unavailable),
                         modifier = Modifier.padding(top = AgentMigrationBlockGap)
                     )
                 }
-                val cannotRespond = if (ended == AgentMigrationEnding.Completed && !notice.isHosted) notice.cannotRespondReason else null
-                if (cannotRespond != null) {
-                    val target = agentMigrationTargetLabel(inputs, notice)
-                    RaftBanner(
-                        title = stringResource(Res.string.agent_migration_cannot_respond_title),
-                        description = agentMigrationCannotRespondMessage(cannotRespond, target),
-                        status = RaftBannerStatus.Warning,
-                        size = RaftBannerSize.Sm,
-                        modifier = Modifier.padding(top = AgentMigrationBlockGap).testTag(AgentMigrationSectionTestTags.CannotRespondBanner)
-                    )
-                }
-            }
-            // Running moves, moves to the cloud and unsettled cancels keep the progress block.
-            if (notice != null && ended == null) {
-                AgentMigrationProgressPanel(
-                    notice = notice,
-                    state = state,
-                    inputs = inputs,
-                    onShowCancel = showCancelDialog,
-                    modifier = Modifier.padding(top = AgentMigrationBlockGap)
-                )
-            }
-            state.statusError?.let { error ->
-                AgentMigrationActionErrorBanner(
-                    error = error,
-                    context = MigrationErrorContext.Status,
-                    title = stringResource(Res.string.agent_migration_detail_migration_status_unavailable),
-                    modifier = Modifier.padding(top = AgentMigrationBlockGap)
-                )
-            }
-            // While a migration runs, the progress block owns the only action (Cancel).
-            if (!active && state.loaded) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = AgentMigrationBlockGap),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Web `mr-auto`: at the start of the line, the buttons at its end.
-                    inputs.onOpenMigrationLog?.let { openLog ->
-                        Box(Modifier.weight(1f)) {
-                            RaftTextLink(
-                                text = stringResource(Res.string.agent_migration_log_view_log),
-                                onClick = openLog,
-                                modifier = Modifier.testTag(AgentMigrationSectionTestTags.LogLink),
-                                style = typography.caption
+                // While a migration runs, the progress block owns the only action (Cancel).
+                if (!active && state.loaded) {
+                    if (inPanel) {
+                        // Web #19395: inside the Computer panel, the log link sits on its own line
+                        // above a small start-aligned Move button at the panel inset.
+                        val hasPreviousBlock = notice != null || state.statusError != null
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(top = if (hasPreviousBlock) AgentMigrationBlockGap else 0.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            inputs.onOpenMigrationLog?.let { openLog ->
+                                RaftTextLink(
+                                    text = stringResource(Res.string.agent_migration_log_view_log),
+                                    onClick = openLog,
+                                    modifier = Modifier.testTag(AgentMigrationSectionTestTags.LogLink),
+                                    style = typography.caption
+                                )
+                            }
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (retryOnTarget) {
+                                    RaftButton(
+                                        text = stringResource(Res.string.agent_migration_detail_try_migration_again),
+                                        onClick = { openStart(notice?.targetMachineId) },
+                                        variant = RaftButtonVariant.Default,
+                                        size = RaftButtonSize.Md,
+                                        enabled = !inputs.proGateChecking
+                                    )
+                                }
+                                RaftButton(
+                                    text =
+                                        stringResource(
+                                            when {
+                                                retryOnTarget -> Res.string.agent_migration_migrate_elsewhere
+                                                notice?.isFailed == true && ended != AgentMigrationEnding.Failed ->
+                                                    Res.string.agent_migration_detail_try_migration_again
+                                                // Pinned to "Move to another computer" inside the panel even with hosted migration on (slock #19389).
+                                                else -> Res.string.agent_migration_detail_start_migration
+                                            }
+                                        ),
+                                    onClick = { openStart(null) },
+                                    variant = RaftButtonVariant.Default,
+                                    size = RaftButtonSize.Md,
+                                    enabled = inputs.placesWithoutSource || !inputs.proGateChecking,
+                                    modifier = Modifier.testTag("agent-profile-computer-move"),
+                                )
+                            }
+                        }
+                    } else {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth().padding(top = AgentMigrationBlockGap),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Web `mr-auto`: at the start of the line, the buttons at its end.
+                            inputs.onOpenMigrationLog?.let { openLog ->
+                                Box(Modifier.weight(1f)) {
+                                    RaftTextLink(
+                                        text = stringResource(Res.string.agent_migration_log_view_log),
+                                        onClick = openLog,
+                                        modifier = Modifier.testTag(AgentMigrationSectionTestTags.LogLink),
+                                        style = typography.caption
+                                    )
+                                }
+                            }
+                            if (retryOnTarget) {
+                                RaftButton(
+                                    text = stringResource(Res.string.agent_migration_detail_try_migration_again),
+                                    onClick = { openStart(notice?.targetMachineId) },
+                                    size = RaftButtonSize.Md,
+                                    enabled = !inputs.proGateChecking
+                                )
+                            }
+                            RaftButton(
+                                text =
+                                    stringResource(
+                                        when {
+                                            retryOnTarget -> Res.string.agent_migration_migrate_elsewhere
+                                            // A failed move to the cloud keeps its single Try Again; a computer move
+                                            // that failed after the switch starts over from where the agent now is.
+                                            notice?.isFailed == true && ended != AgentMigrationEnding.Failed ->
+                                                Res.string.agent_migration_detail_try_migration_again
+                                            inputs.offersHosted -> Res.string.agent_migration_hosted_start_entry
+                                            else -> Res.string.agent_migration_detail_start_migration
+                                        }
+                                    ),
+                                onClick = { openStart(null) },
+                                size = RaftButtonSize.Md,
+                                enabled = inputs.placesWithoutSource || !inputs.proGateChecking
                             )
                         }
                     }
-                    if (retryOnTarget) {
-                        RaftButton(
-                            text = stringResource(Res.string.agent_migration_detail_try_migration_again),
-                            onClick = { openStart(notice?.targetMachineId) },
-                            size = RaftButtonSize.Md,
-                            enabled = !inputs.proGateChecking
-                        )
-                    }
-                    RaftButton(
-                        text =
-                            stringResource(
-                                when {
-                                    retryOnTarget -> Res.string.agent_migration_migrate_elsewhere
-                                    // A failed move to the cloud keeps its single Try Again; a computer move
-                                    // that failed after the switch starts over from where the agent now is.
-                                    notice?.isFailed == true && ended != AgentMigrationEnding.Failed ->
-                                        Res.string.agent_migration_detail_try_migration_again
-                                    inputs.offersHosted -> Res.string.agent_migration_hosted_start_entry
-                                    else -> Res.string.agent_migration_detail_start_migration
-                                }
-                            ),
-                        onClick = { openStart(null) },
-                        size = RaftButtonSize.Md,
-                        enabled = inputs.placesWithoutSource || !inputs.proGateChecking
-                    )
                 }
             }
         }

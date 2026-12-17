@@ -99,6 +99,7 @@ import build.raft.app.memberDetailIdentity
 import build.raft.app.memberDetailIdentityFromWire
 import build.raft.app.memberKindWireValue
 import build.raft.app.members.iconName
+import build.raft.app.members.profilev2.rememberAgentProfileV2Flag
 import build.raft.app.settings.LocalRaftPhoneTabRootBottomInset
 import build.raft.app.settings.toSaveRequest
 import build.raft.app.shell.raftBottomSafeAreaPadding
@@ -1412,6 +1413,13 @@ internal fun MemberDetailPageContent(
                         remember(provider.serverFeatureFlags, current.server.id, serverFeatureFlagRevision) {
                             provider.serverFeatureFlags?.isBottegaRuntimeEnabled(current.server.id) == true
                         }
+                    val agentProfileV2Enabled =
+                        rememberAgentProfileV2Flag(
+                            serverFeatureFlags = provider.serverFeatureFlags,
+                            environmentId = provider.apiEnvironmentStore.current().apiBaseUrl,
+                            accountId = current.currentUserId.orEmpty(),
+                            serverId = current.server.id.value,
+                        )
                     val screenViewEnabled =
                         bottegaRuntimeEnabled &&
                             current.accessMode.allowsPrivateAgentSurfaces &&
@@ -1763,6 +1771,23 @@ internal fun MemberDetailPageContent(
                                     fallbackTimeContext = timeContext,
                                     scope = routeScope,
                                 ),
+                            onOpenCreatorProfile = { creator ->
+                                val pageData =
+                                    payload.toCreatorProfileDetailPageData(
+                                        member = creator,
+                                        sourceServerId = creator.serverId ?: current.server.id,
+                                    )
+                                if (pageData == null) {
+                                    bridge.toast(openProfileFailed)
+                                } else {
+                                    pager.openRaftPage(
+                                        pageName = MEMBER_DETAIL_PAGE,
+                                        pageData = pageData,
+                                        storeScopeOverride = provider.storeScope,
+                                        onMissingScope = { bridge.toast(openProfileFailed) },
+                                    )
+                                }
+                            },
                             onUnavailableAction = { bridge.toast(it) }
                         ),
                         agentDetailActions = agentDetailActions,
@@ -1824,6 +1849,7 @@ internal fun MemberDetailPageContent(
                                 },
                             agentPanelTabOrder = agentPanelTabOrder,
                             agentPanelTabOrderReady = agentTabOrderReady,
+                            agentProfileV2Enabled = agentProfileV2Enabled,
                             onAgentPanelTabOrderChange = { orderedTabs ->
                                 val previousOrder = agentPanelTabOrder
                                 val nextOrder = orderedTabs.toMembersAgentPanelTabOrderWireKeys()
@@ -2828,3 +2854,23 @@ internal fun RaftMemberDetailPayload.toRaftTimeContext(): RaftTimeContext =
         nowEpochMillis = nowEpochMillis,
         timeFormat = timeFormat ?: RaftTimeFormat24Hour,
     )
+
+internal fun RaftMemberDetailPayload.toCreatorProfileDetailPageData(
+    member: MemberProfile,
+    sourceServerId: ServerId?,
+): JSONObject? {
+    val selected = member.id.value.trim().takeIf { it.isNotBlank() } ?: return null
+    return JSONObject().apply {
+        put("pageName", MEMBER_DETAIL_PAGE)
+        put("instanceId", "members-detail-creator-${instanceId.ifBlank { "member" }}-$selected")
+        put("memberId", selected)
+        put("memberKind", member.kind.memberKindWireValue())
+        (sourceServerId ?: identity?.sourceServerId)?.value?.trim()?.takeIf { it.isNotBlank() }?.let {
+            put("sourceServerId", it)
+        }
+        localOffsetMinutes?.let { put("localOffsetMinutes", it) }
+        todayEpochDay?.let { put("todayEpochDay", it) }
+        nowEpochMillis?.let { put("nowEpochMillis", it) }
+        timeFormat?.takeIf { it.isNotBlank() }?.let { put("timeFormat", it) }
+    }
+}

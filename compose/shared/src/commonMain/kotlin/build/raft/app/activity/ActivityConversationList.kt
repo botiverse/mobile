@@ -249,8 +249,35 @@ internal data class ActivityConversationListContext(
      */
     val latestRepliesState: ActivityLatestRepliesState = ActivityLatestRepliesState(),
 ) {
+    /**
+     * O(1) index of [dmPeersByChannelId] keyed by [ActivityConversationDmPeer.peerId] (first peer
+     * in iteration order wins). Lazily derived once per context instance so per-row projections
+     * never linearly scan [dmPeersByChannelId].
+     */
+    val dmPeersByPeerId: Map<String, ActivityConversationDmPeer> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        buildActivityDmPeersByPeerId(dmPeersByChannelId)
+    }
+
     companion object {
         val Empty = ActivityConversationListContext()
+    }
+}
+
+/**
+ * Builds an O(1) lookup from [ActivityConversationDmPeer.peerId] to the first matching DM peer,
+ * preserving [dmPeersByChannelId] iteration order.
+ */
+internal fun buildActivityDmPeersByPeerId(
+    dmPeersByChannelId: Map<String, ActivityConversationDmPeer>,
+): Map<String, ActivityConversationDmPeer> {
+    if (dmPeersByChannelId.isEmpty()) return emptyMap()
+    return buildMap(dmPeersByChannelId.size) {
+        dmPeersByChannelId.values.forEach { peer ->
+            val peerId = peer.peerId?.takeIf { it.isNotEmpty() } ?: return@forEach
+            if (!containsKey(peerId)) {
+                put(peerId, peer)
+            }
+        }
     }
 }
 
@@ -261,6 +288,7 @@ internal data class ActivityConversationListContext(
 internal data class ActivityConversationListPresentation(
     val context: ActivityConversationListContext = ActivityConversationListContext.Empty,
     val agentStatusResolver: RaftAgentStatusResolver = EmptyRaftAgentStatusResolver,
+    val dmPeersByPeerId: Map<String, ActivityConversationDmPeer> = context.dmPeersByPeerId,
 )
 
 /**
@@ -745,6 +773,7 @@ internal fun InboxItem.activityConversationRowModel(
     senderProfiles: Map<String, SharedActivitySenderProfile> = emptyMap(),
     dmPeerNames: Map<String, String> = emptyMap(),
     formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
+    dmPeersByPeerId: Map<String, ActivityConversationDmPeer> = context.dmPeersByPeerId,
 ): ActivityConversationRowModel {
     if (kind == InboxItemKind.Object) {
         return activityObjectRowModel(
@@ -970,6 +999,7 @@ internal fun InboxItem.activityConversationRowModel(
                 senderProfiles = senderProfiles,
                 muted = muted,
                 latestHiddenForMe = latestHidden,
+                dmPeersByPeerId = dmPeersByPeerId,
             ),
     )
 }
