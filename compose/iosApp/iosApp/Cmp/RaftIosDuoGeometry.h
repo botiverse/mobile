@@ -68,4 +68,9 @@ FOUNDATION_EXTERN BOOL RaftIosMakeBarButtonItemsVerticalPreferred(NSArray<UIBarB
 /// Whether [item] has `axisBehavior == .verticalPreferred` (NO where the API does not exist).
 FOUNDATION_EXTERN BOOL RaftIosBarButtonItemIsVerticalPreferred(UIBarButtonItem *item);
 
+/// Configures [navigationItem] for sharing iPhone Duo's vertical bar with the tab bar (prefers
+/// preserving tab bar items when UIKit compresses vertical bar chrome on iOS 27.1+). No-op where
+/// the API does not exist.
+FOUNDATION_EXTERN void RaftIosConfigureNavigationItemForVerticalBar(UINavigationItem *navigationItem);
+
 NS_ASSUME_NONNULL_END

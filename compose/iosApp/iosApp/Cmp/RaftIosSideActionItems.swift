@@ -13,11 +13,22 @@ import shared
 /// the indicator. Delete (`trash`) is a destructive action.
 @available(iOS 27.1, *)
 enum RaftIosSideActionItems {
+    /// Maximum combined slots (navigation buttons + vertical tab bar items) in iPhone Duo's
+    /// vertical bar before buttons collide with tabs (#4581 pt5 / dm:@artin:#127).
+    static let verticalBarSlotBudget = 8
+
     /// Nil when [json] is not a column, or one of the buttons or rows it shows has neither a glyph
     /// the app ships nor a symbol this system has: the host then hands the column back to the page
     /// rather than show an empty or partial one.
+    ///
+    /// When [tabCount] > 0 (a visible system tab bar shares the same vertical strip), buttons plus
+    /// tabs are capped at [maxTotalSlots] (8 by default): primary items (Back) always stay visible,
+    /// and excess trailing actions move into the ⋯ overflow menu in listed order (preserving
+    /// attention indicators and VoiceOver values).
     static func make(
         json: String,
+        tabCount: Int = 0,
+        maxTotalSlots: Int = verticalBarSlotBudget,
         onTap: @escaping (String) -> Void
     ) -> (leading: [UIBarButtonItem], trailing: [UIBarButtonItem])? {
         guard let column = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { return nil }
@@ -40,6 +51,27 @@ enum RaftIosSideActionItems {
         func wantsAttention(_ item: [String: Any]) -> Bool { item["attention"] as? Bool == true }
         func attentionDescription(_ item: [String: Any]) -> String? {
             wantsAttention(item) ? item["attentionDescription"] as? String : nil
+        }
+
+        // Enforce the vertical-bar slot cap when tabs share the strip (or total buttons exceed the
+        // budget): primary items stay, excess visible actions prepend into the ⋯ overflow menu.
+        let effectiveTabs = max(0, tabCount)
+        let buttonBudget = max(0, maxTotalSlots - effectiveTabs)
+        let actionSlots = max(0, buttonBudget - primary.count)
+        let finalVisible: [[String: Any]]
+        let finalOverflow: [[String: Any]]
+        if overflow.isEmpty && visible.count <= actionSlots {
+            finalVisible = visible
+            finalOverflow = []
+        } else if actionSlots == 0 {
+            // Never drop page actions silently: keep ⋯ with every action even when tabs + primary
+            // alone already filled maxTotalSlots.
+            finalVisible = []
+            finalOverflow = visible + overflow
+        } else {
+            let keepVisible = min(visible.count, max(0, actionSlots - 1))
+            finalVisible = Array(visible.prefix(keepVisible))
+            finalOverflow = Array(visible.dropFirst(keepVisible)) + overflow
         }
 
         // A button shows its symbol only (its label is for VoiceOver); a ⋯ row shows both.
@@ -67,13 +99,14 @@ enum RaftIosSideActionItems {
         }
 
         let leading = primary.map(button)
-        var trailing = visible.map(button)
-        if !overflow.isEmpty {
-            let more = UIBarButtonItem(title: nil, image: RaftNativeNavIcon.image(asset: "lucide-ellipsis", symbol: "ellipsis"), primaryAction: nil, menu: UIMenu(children: overflow.map { action($0, titled: true) }))
-            more.accessibilityLabel = column["overflowLabel"] as? String
-            if column["overflowAttention"] as? Bool == true {
+        var trailing = finalVisible.map(button)
+        if !finalOverflow.isEmpty {
+            let more = UIBarButtonItem(title: nil, image: RaftNativeNavIcon.image(asset: "lucide-ellipsis", symbol: "ellipsis"), primaryAction: nil, menu: UIMenu(children: finalOverflow.map { action($0, titled: true) }))
+            more.accessibilityLabel = (column["overflowLabel"] as? String)?.nilIfEmpty
+            let overflowAttention = (column["overflowAttention"] as? Bool == true) || finalOverflow.contains(where: wantsAttention)
+            if overflowAttention {
                 more.badge = MainActor.assumeIsolated { .indicator() }
-                more.accessibilityValue = overflow.compactMap(attentionDescription).joined(separator: ", ").nilIfEmpty
+                more.accessibilityValue = finalOverflow.compactMap(attentionDescription).joined(separator: ", ").nilIfEmpty
             }
             trailing.append(more)
         }

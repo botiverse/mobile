@@ -2,6 +2,12 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /**
+ * Posted (with `object = self.navigationController`) when a page appears or the window's vertical
+ * bar traits change, so the shell's vertical-bar tab host stays synchronized across pushed pages.
+ */
+FOUNDATION_EXTERN NSString *const RaftPageViewControllerNavigationStackDidChangeNotification;
+
+/**
  * The page host on iOS: one per pushed/presented page (the former KuiklyRenderViewController).
  *
  * Hosts the page's Compose Multiplatform view controller as a child (created by

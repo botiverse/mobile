@@ -288,5 +288,68 @@ final class RaftIosTabBarItemMappingTests: XCTestCase {
         // Re-tapping the already-selected App tab with a fresh finger-down opens its action menu.
         XCTAssertTrue(gate.admit(key: appKey, now: 20.40, touchBeganAt: 20.38))
     }
+
+    // MARK: - iPhone Duo vertical bar tab persistence (#4581 pt2 / dm:@artin:#126 & #127)
+
+    func testVerticalBarTabPolicyPersistsOnPushedPagesOnlyWhenSideColumnActive() {
+        // On a pushed conversation on iPhone Duo (side column active), tabs stay visible.
+        XCTAssertTrue(
+            RaftIosVerticalBarTabPolicy.shouldShowTabBar(
+                sideColumnActive: true,
+                hasTabs: true,
+                topPageName: "compose_thread",
+                isAtShellRoot: false,
+                shellRequestsVisible: false
+            )
+        )
+        // Off Duo (or Duo inner portrait with no vertical bar), pushed pages hide the tab bar.
+        XCTAssertFalse(
+            RaftIosVerticalBarTabPolicy.shouldShowTabBar(
+                sideColumnActive: false,
+                hasTabs: true,
+                topPageName: "compose_thread",
+                isAtShellRoot: false,
+                shellRequestsVisible: true
+            )
+        )
+        // Full-screen chrome-less routes hide the vertical tab bar even on Duo.
+        for hiddenPage in ["compose_file_preview", "compose_login", "compose_in_app_browser"] {
+            XCTAssertFalse(
+                RaftIosVerticalBarTabPolicy.shouldShowTabBar(
+                    sideColumnActive: true,
+                    hasTabs: true,
+                    topPageName: hiddenPage,
+                    isAtShellRoot: false,
+                    shellRequestsVisible: true
+                ),
+                "expected hidden tab bar on \(hiddenPage)"
+            )
+        }
+        // At the shell root, Compose cover/drawer visibility always wins.
+        XCTAssertFalse(
+            RaftIosVerticalBarTabPolicy.shouldShowTabBar(
+                sideColumnActive: true,
+                hasTabs: true,
+                topPageName: "compose_slock_app_shell",
+                isAtShellRoot: true,
+                shellRequestsVisible: false
+            )
+        )
+    }
+
+    func testPushedTabTapActionPopsSelectedTabAndSelectsOtherOrPanelTabs() {
+        XCTAssertEqual(
+            RaftIosVerticalBarTabPolicy.pushedTabTapAction(tappedKey: "home", selectedKey: "home", panelTabKey: "more"),
+            .popOnly
+        )
+        XCTAssertEqual(
+            RaftIosVerticalBarTabPolicy.pushedTabTapAction(tappedKey: "activity", selectedKey: "home", panelTabKey: "more"),
+            .popAndSelect
+        )
+        XCTAssertEqual(
+            RaftIosVerticalBarTabPolicy.pushedTabTapAction(tappedKey: "more", selectedKey: "more", panelTabKey: "more"),
+            .popAndSelect
+        )
+    }
 }
 

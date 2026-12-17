@@ -23,6 +23,11 @@ NSNumber * _Nullable RaftIosVerticalBarEdgeValue(UITraitCollection * _Nullable t
     if (traits == nil) {
         return nil;
     }
+#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
+    if (@available(iOS 27.1, *)) {
+        return @((NSUInteger)traits.verticalBarEdge);
+    }
+#endif
     SEL selector = NSSelectorFromString(@"verticalBarEdge");
     if (![traits respondsToSelector:selector]) {
         return nil;
@@ -159,6 +164,29 @@ BOOL RaftIosBarButtonItemIsVerticalPreferred(UIBarButtonItem *item) {
     }
 #endif
     return NO;
+}
+
+void RaftIosConfigureNavigationItemForVerticalBar(UINavigationItem *navigationItem) {
+    if (navigationItem == nil) {
+        return;
+    }
+    // UIVerticalBarCompressionBehavior: 0 automatic, 1 prefersBarItems, 2 prefersTabBar.
+    // Applied via runtime lookup so Xcode 26.6 / 27.0 CI lanes keep compiling while iOS 27.1+
+    // honors tab-bar-preserving compression alongside our deterministic 8-slot cap.
+    SEL selector = NSSelectorFromString(@"setVerticalBarCompressionBehavior:");
+    if (![navigationItem respondsToSelector:selector]) {
+        return;
+    }
+    NSMethodSignature *signature = [navigationItem methodSignatureForSelector:selector];
+    if (signature == nil) {
+        return;
+    }
+    NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
+    invocation.target = navigationItem;
+    invocation.selector = selector;
+    NSInteger prefersTabBar = 2;
+    [invocation setArgument:&prefersTabBar atIndex:2];
+    [invocation invoke];
 }
 
 NS_ASSUME_NONNULL_END

@@ -374,8 +374,9 @@ internal fun RaftSideColumnScaffold(
                 actions = controls.actions,
                 side = posture.stripEdge,
                 width = posture.stripWidth,
-                // Back or the tab bar, never both: a page with Back has no tab bar under it.
-                bottomReserved = if (controls.primary.isEmpty()) posture.nativeTabBarHeight else 0.dp,
+                // On iPhone Duo pushed pages keep the system tab bar in the vertical strip, so
+                // even pages with Back reserve the live native tab bar band when present.
+                bottomReserved = posture.nativeTabBarHeight,
                 keepOut = posture.keepOut,
             )
         }

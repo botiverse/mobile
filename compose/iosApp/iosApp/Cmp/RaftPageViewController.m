@@ -9,6 +9,9 @@
 #import <shared/shared.h>
 #import <math.h>
 
+NSString *const RaftPageViewControllerNavigationStackDidChangeNotification =
+    @"RaftPageViewControllerNavigationStackDidChangeNotification";
+
 static const NSTimeInterval RaftPageMillisPerDay = 86400000.0;
 static const NSTimeInterval RaftPageMillisPerMinute = 60000.0;
 static NSString *const RaftAppShellPageName = @"compose_slock_app_shell";
@@ -453,8 +456,24 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     }
 }
 
+- (void)raftNotifyVerticalBarNavigationChange {
+    if (self.navigationController != nil) {
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:RaftPageViewControllerNavigationStackDidChangeNotification
+                          object:self.navigationController];
+    }
+    SEL refreshSelector = NSSelectorFromString(@"refreshForCurrentVerticalBar");
+    if (self.raftSideActionHost != nil && [self.raftSideActionHost respondsToSelector:refreshSelector]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+        [self.raftSideActionHost performSelector:refreshSelector];
+#pragma clang diagnostic pop
+    }
+}
+
 - (void)raftVerticalBarEdgeTraitsDidChange {
     [self raftPublishAdaptivePaneForCurrentBounds:@"verticalBarEdge"];
+    [self raftNotifyVerticalBarNavigationChange];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -522,6 +541,7 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     // page keeps it hidden and draws its own head, as before.
     [self.navigationController setNavigationBarHidden:![self raftShowsNativeNavBar]
                                              animated:self.raftUsesNativeNavBar ? animated : NO];
+    [self raftNotifyVerticalBarNavigationChange];
 }
 
 - (nullable NSString *)raftTraceSurface {
@@ -662,6 +682,7 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     _raftAdaptivePanePublishingActive = YES;
     [self raftPublishAdaptivePaneForCurrentBounds:@"appear"];
     [self raftPublishWindowInsets];
+    [self raftNotifyVerticalBarNavigationChange];
     [RaftIosComposeScrollEdgeEffects hideInView:self.view];
     [RaftIosNativeMenuTouchGuardInstaller installIfNeededInWindow:self.view.window];
     [RaftIosDisplayLinkJankTracker noteRoute:self.raftPageName operation:@"page_appear"];

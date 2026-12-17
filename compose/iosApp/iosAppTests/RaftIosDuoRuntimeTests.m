@@ -57,4 +57,9 @@
     }
 }
 
+- (void)testConfigureNavigationItemForVerticalBarIsSafeOnAllSdks {
+    UINavigationItem *item = [[UINavigationItem alloc] initWithTitle:@"Thread"];
+    XCTAssertNoThrow(RaftIosConfigureNavigationItemForVerticalBar(item));
+}
+
 @end
