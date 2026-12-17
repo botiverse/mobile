@@ -6046,6 +6046,7 @@
     <string name="agent_status_runtime_sign_in_short">ログインが必要です</string>
     <string name="agent_status_attention_model_unavailable">モデルを利用できません</string>
     <string name="agent_status_attention_needs_restart">再起動が必要です</string>
+    <string name="agent_status_attention_folder_unreachable">フォルダーにアクセスできません</string>
     <string name="agent_status_attention_with_detail">%1$s：%2$s</string>
     <string name="agent_status_runtime_sign_in_detail">%3$s で %2$s にログインするまで、%1$s は起動できません。そのコンピューターでログインするか、%1$s を別のランタイムに切り替えてください。</string>
     <string name="agent_status_credential_plan_model">プランに %1$s が含まれていません</string>
@@ -6112,6 +6113,7 @@
     <string name="agent_status_repeated_failure_paused">起動後、同じ失敗を繰り返しました — 自動起動は一時停止中です。Raft が後で自動的に再試行します。今すぐ試すには、エージェントを再起動してください</string>
     <string name="agent_status_repeated_failure_paused_at">起動後、同じ失敗を繰り返しました — 自動起動は一時停止中です。%1$sに Raft が自動的に再試行します。今すぐ試すには、エージェントを再起動してください</string>
     <string name="agent_status_session_needs_reset">コンテキストが大きすぎ、自動での縮小でも解決しませんでした。セッションをリセットして再起動してください。1 件のメッセージ自体がとても大きい場合は、より大きなコンテキストを持つモデルに切り替えるか、内容を分割してください。</string>
+    <string name="agent_status_agent_folder_unreachable_paused">%1$s — このコンピューターでフォルダーにアクセスできるようになり、エージェントを再起動するまで、自動起動は一時停止されます</string>
     <string name="agent_status_start_timeout_paused">%1$s — 自動起動は一時停止中です。Raft が後で自動的に再試行します。今すぐ再開するには、エージェントを再起動するかモデルを切り替えてください</string>
     <string name="agent_status_start_timeout_paused_at">%1$s — 自動起動は一時停止中です。%2$sに Raft が自動的に再試行します。今すぐ再開するには、エージェントを再起動するかモデルを切り替えてください</string>
     <string name="agent_runtime_error_billing_exhausted">モデルサービスの残高が不足しています</string>

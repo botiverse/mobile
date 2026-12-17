@@ -29,9 +29,10 @@ import build.raft.designsystem.theme.RaftTheme
 
 /**
  * The status copy of a failed start, chosen by its typed reason (web `formatSpawnFailureDetail`,
- * botiverse/slock #13460 + #13462), for the reasons that change brought: `session_needs_reset`,
- * `model_unsupported`, `runtime_repeated_failure`, and the paused `runtime_start_timeout` with its
- * next try. Every other reason keeps the text the app showed before (the daemon's detail).
+ * botiverse/slock #13460 + #13462 + #19426), for the reasons with dedicated mobile copy:
+ * `session_needs_reset`, `model_unsupported`, `runtime_repeated_failure`, and paused
+ * `agent_folder_unreachable` / `runtime_start_timeout` (with its next try). Every other reason
+ * keeps the text the app showed before (the daemon's detail).
  */
 internal sealed interface AgentSpawnFailureCopy {
     /** The context no longer fits the model and shrinking it didn't help (also row C8). */
@@ -42,6 +43,9 @@ internal sealed interface AgentSpawnFailureCopy {
 
     /** Kept failing after starting; paused, Raft tries again by itself ([retryAtMs] when known and ahead). */
     data class RepeatedFailurePaused(val retryAtMs: Long?) : AgentSpawnFailureCopy
+
+    /** The agent's folder on this Computer could not be reached and automatic wakes are paused; [detail] is the daemon's text. */
+    data class AgentFolderUnreachablePaused(val detail: String) : AgentSpawnFailureCopy
 
     /** The start timed out and automatic wakes are paused; [detail] is the daemon's text. */
     data class StartTimeoutPaused(val detail: String, val retryAtMs: Long?) : AgentSpawnFailureCopy
@@ -64,6 +68,9 @@ internal fun agentSpawnFailureCopy(
         "session_needs_reset" -> AgentSpawnFailureCopy.SessionNeedsReset
         "model_unsupported" -> AgentSpawnFailureCopy.ModelUnsupported(spawnFailure.model)
         "runtime_repeated_failure" -> AgentSpawnFailureCopy.RepeatedFailurePaused(retryAtMs)
+        "agent_folder_unreachable" ->
+            daemonDetail.trim().takeIf { spawnFailure.autoRestartPaused && it.isNotEmpty() }
+                ?.let(AgentSpawnFailureCopy::AgentFolderUnreachablePaused)
         // The server tries a start-timeout pause again by itself after a cooldown; unpaused, the
         // daemon's detail stands.
         "runtime_start_timeout" ->
@@ -131,6 +138,8 @@ internal fun agentSpawnFailureCopyText(copy: AgentSpawnFailureCopy, timeContext:
         is AgentSpawnFailureCopy.RepeatedFailurePaused ->
             copy.retryAtMs?.let { stringResource(Res.string.agent_status_repeated_failure_paused_at, time(it)) }
                 ?: stringResource(Res.string.agent_status_repeated_failure_paused)
+        is AgentSpawnFailureCopy.AgentFolderUnreachablePaused ->
+            stringResource(Res.string.agent_status_agent_folder_unreachable_paused, copy.detail)
         is AgentSpawnFailureCopy.StartTimeoutPaused ->
             copy.retryAtMs?.let { stringResource(Res.string.agent_status_start_timeout_paused_at, copy.detail, time(it)) }
                 ?: stringResource(Res.string.agent_status_start_timeout_paused, copy.detail)

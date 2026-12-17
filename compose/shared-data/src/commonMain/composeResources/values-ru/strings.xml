@@ -5795,6 +5795,7 @@
     <string name="agent_status_runtime_sign_in_short">Нужен вход</string>
     <string name="agent_status_attention_model_unavailable">Модель недоступна</string>
     <string name="agent_status_attention_needs_restart">Нужен перезапуск</string>
+    <string name="agent_status_attention_folder_unreachable">Папка недоступна</string>
     <string name="agent_status_attention_with_detail">%1$s: %2$s</string>
     <string name="agent_status_runtime_sign_in_detail">%1$s не запустится, пока не выполнен вход в %2$s на компьютере %3$s. Войдите там или переключите %1$s на другую среду выполнения.</string>
     <string name="agent_status_credential_plan_model">Тариф не включает %1$s</string>
@@ -5861,6 +5862,7 @@
     <string name="agent_status_repeated_failure_paused">После запуска агент раз за разом завершался с одной и той же ошибкой — автоматические пробуждения приостановлены, Raft сам попробует снова позже. Чтобы попробовать сейчас, перезапустите агента</string>
     <string name="agent_status_repeated_failure_paused_at">После запуска агент раз за разом завершался с одной и той же ошибкой — автоматические пробуждения приостановлены, Raft сам попробует снова (следующая попытка: %1$s). Чтобы попробовать сейчас, перезапустите агента</string>
     <string name="agent_status_session_needs_reset">Контекст слишком большой, и автоматическое сокращение не помогло. Сбросьте сеанс и перезапустите агента; если само сообщение очень большое, переключитесь на модель с большим контекстом или разбейте содержимое на части.</string>
+    <string name="agent_status_agent_folder_unreachable_paused">%1$s — автоматические пробуждения приостановлены, пока папка не станет доступна на этом компьютере и вы не перезапустите агента</string>
     <string name="agent_status_start_timeout_paused">%1$s — автоматические пробуждения приостановлены, Raft сам попробует снова позже. Чтобы возобновить работу сейчас, перезапустите агента или смените его модель</string>
     <string name="agent_status_start_timeout_paused_at">%1$s — автоматические пробуждения приостановлены, Raft сам попробует снова (следующая попытка: %2$s). Чтобы возобновить работу сейчас, перезапустите агента или смените его модель</string>
     <string name="agent_runtime_error_billing_exhausted">Недостаточно средств в сервисе модели</string>

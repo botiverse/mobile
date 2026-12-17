@@ -5825,6 +5825,7 @@
     <string name="agent_status_runtime_sign_in_short">Login necessário</string>
     <string name="agent_status_attention_model_unavailable">Modelo indisponível</string>
     <string name="agent_status_attention_needs_restart">Reinício necessário</string>
+    <string name="agent_status_attention_folder_unreachable">Pasta inacessível</string>
     <string name="agent_status_attention_with_detail">%1$s: %2$s</string>
     <string name="agent_status_runtime_sign_in_detail">%1$s só pode iniciar depois que o %2$s estiver conectado em %3$s. Entre nesse computador ou troque %1$s para outro runtime.</string>
     <string name="agent_status_credential_plan_model">O plano não inclui %1$s</string>
@@ -5891,6 +5892,7 @@
     <string name="agent_status_repeated_failure_paused">Depois de iniciar, falhou várias vezes do mesmo jeito — as ativações automáticas estão pausadas; o Raft tenta de novo sozinho mais tarde. Reinicie o agente para tentar agora</string>
     <string name="agent_status_repeated_failure_paused_at">Depois de iniciar, falhou várias vezes do mesmo jeito — as ativações automáticas estão pausadas; o Raft tenta de novo sozinho (próxima tentativa: %1$s). Reinicie o agente para tentar agora</string>
     <string name="agent_status_session_needs_reset">O contexto está grande demais, e reduzi-lo automaticamente não resolveu. Redefina a sessão e reinicie; se uma mensagem for muito grande por si só, troque para um modelo com contexto maior ou divida o conteúdo.</string>
+    <string name="agent_status_agent_folder_unreachable_paused">%1$s — as ativações automáticas ficam pausadas até que a pasta fique acessível neste computador e você reinicie o agente</string>
     <string name="agent_status_start_timeout_paused">%1$s — as ativações automáticas estão pausadas; o Raft tenta de novo sozinho mais tarde. Reinicie o agente ou troque o modelo dele para retomar agora</string>
     <string name="agent_status_start_timeout_paused_at">%1$s — as ativações automáticas estão pausadas; o Raft tenta de novo sozinho (próxima tentativa: %2$s). Reinicie o agente ou troque o modelo dele para retomar agora</string>
     <string name="agent_runtime_error_billing_exhausted">Saldo insuficiente no serviço de modelos</string>

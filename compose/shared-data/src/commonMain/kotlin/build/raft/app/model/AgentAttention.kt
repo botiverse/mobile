@@ -4,8 +4,8 @@ import kotlinx.serialization.Serializable
 
 /**
  * Shared `NON_RETRYABLE_SPAWN_FAILURE_REASONS` (`botiverse/slock` `packages/shared/src/index.ts`):
- * start failures that retrying cannot fix — only a person signing in, fixing runtime/model/env
- * configuration, or resetting the session gets the agent running again.
+ * start failures that retrying cannot fix — only a person signing in, fixing runtime/model/env/
+ * folder configuration, or resetting the session gets the agent running again.
  */
 val NON_RETRYABLE_SPAWN_FAILURE_REASONS: Set<String> =
     setOf(
@@ -16,6 +16,7 @@ val NON_RETRYABLE_SPAWN_FAILURE_REASONS: Set<String> =
         "session_runtime_mismatch",
         "env_var_not_allowed",
         "model_unsupported",
+        "agent_folder_unreachable",
     )
 
 /**

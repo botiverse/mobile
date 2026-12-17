@@ -5825,6 +5825,7 @@
     <string name="agent_status_runtime_sign_in_short">로그인이 필요해요</string>
     <string name="agent_status_attention_model_unavailable">모델을 사용할 수 없어요</string>
     <string name="agent_status_attention_needs_restart">다시 시작해야 해요</string>
+    <string name="agent_status_attention_folder_unreachable">폴더에 접근할 수 없어요</string>
     <string name="agent_status_attention_with_detail">%1$s: %2$s</string>
     <string name="agent_status_runtime_sign_in_detail">%3$s에서 %2$s에 로그인해야 %1$s을(를) 시작할 수 있어요. 그 컴퓨터에서 로그인하거나 %1$s을(를) 다른 런타임으로 바꿔 주세요.</string>
     <string name="agent_status_credential_plan_model">플랜에 %1$s이(가) 포함되어 있지 않아요</string>
@@ -5891,6 +5892,7 @@
     <string name="agent_status_repeated_failure_paused">시작한 뒤 같은 방식으로 계속 실패했어요 — 자동 깨우기가 일시 중지됐어요. Raft가 잠시 후 자동으로 다시 시도해요. 지금 시도하려면 에이전트를 재시작하세요</string>
     <string name="agent_status_repeated_failure_paused_at">시작한 뒤 같은 방식으로 계속 실패했어요 — 자동 깨우기가 일시 중지됐어요. %1$s에 Raft가 자동으로 다시 시도해요. 지금 시도하려면 에이전트를 재시작하세요</string>
     <string name="agent_status_session_needs_reset">컨텍스트가 너무 커서 자동으로 줄여도 해결되지 않았어요. 세션을 초기화한 뒤 재시작하세요. 메시지 하나가 그 자체로 아주 크다면 컨텍스트가 더 큰 모델로 바꾸거나 내용을 나누세요.</string>
+    <string name="agent_status_agent_folder_unreachable_paused">%1$s — 이 컴퓨터에서 폴더에 접근할 수 있게 되고 에이전트를 재시작할 때까지 자동 깨우기가 일시 중지돼요</string>
     <string name="agent_status_start_timeout_paused">%1$s — 자동 깨우기가 일시 중지됐어요. Raft가 잠시 후 자동으로 다시 시도해요. 지금 재개하려면 에이전트를 재시작하거나 모델을 바꾸세요</string>
     <string name="agent_status_start_timeout_paused_at">%1$s — 자동 깨우기가 일시 중지됐어요. %2$s에 Raft가 자동으로 다시 시도해요. 지금 재개하려면 에이전트를 재시작하거나 모델을 바꾸세요</string>
     <string name="agent_runtime_error_billing_exhausted">모델 서비스 잔액이 부족해요</string>

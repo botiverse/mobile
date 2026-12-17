@@ -50,6 +50,10 @@ class AgentStatusRetryTest {
             "the server is still retrying: a tap would race its start"
         )
         assertTrue(needs(AgentStatus.Offline, "runtime_unavailable", AgentSpawnFailure("runtime_not_found", autoRestartPaused = true)))
+        assertTrue(needs(AgentStatus.Offline, "runtime_unavailable", AgentSpawnFailure("agent_folder_unreachable", autoRestartPaused = true)))
+        assertTrue(needs(AgentStatus.Error, "runtime_unavailable", AgentSpawnFailure("agent_folder_unreachable", autoRestartPaused = true)))
+        assertFalse(needs(AgentStatus.Offline, "runtime_unavailable", AgentSpawnFailure("agent_folder_unreachable", autoRestartPaused = false)))
+        assertFalse(needs(AgentStatus.Error, "runtime_unavailable", AgentSpawnFailure("agent_folder_unreachable", autoRestartPaused = false)))
         assertFalse(needs(AgentStatus.Offline, "runtime_unavailable", AgentSpawnFailure("session_needs_reset", autoRestartPaused = true)))
         assertFalse(needs(AgentStatus.Offline, "runtime_unavailable", AgentSpawnFailure("session_runtime_mismatch", autoRestartPaused = true)))
     }

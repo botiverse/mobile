@@ -92,6 +92,37 @@ class AgentSpawnFailureStatusTest {
             AgentSpawnFailureCopy.RepeatedFailurePaused(null),
             agentSpawnFailureCopy(AgentSpawnFailure("runtime_repeated_failure"), "", now),
         )
+        // Folder unreachable (#proj-runtime:#169 / slock#19426): paused with non-blank detail gets
+        // its dedicated folder copy; unpaused or blank detail returns null (no dangling separator).
+        assertEquals(
+            AgentSpawnFailureCopy.AgentFolderUnreachablePaused("This agent's folder on this Computer could not be reached."),
+            agentSpawnFailureCopy(
+                AgentSpawnFailure("agent_folder_unreachable", autoRestartPaused = true),
+                "  This agent's folder on this Computer could not be reached.  ",
+                now,
+            ),
+        )
+        assertNull(
+            agentSpawnFailureCopy(
+                AgentSpawnFailure("agent_folder_unreachable", autoRestartPaused = false),
+                "This agent's folder on this Computer could not be reached.",
+                now,
+            ),
+        )
+        assertNull(
+            agentSpawnFailureCopy(
+                AgentSpawnFailure("agent_folder_unreachable", autoRestartPaused = true),
+                "",
+                now,
+            ),
+        )
+        assertNull(
+            agentSpawnFailureCopy(
+                AgentSpawnFailure("agent_folder_unreachable", autoRestartPaused = true),
+                "   ",
+                now,
+            ),
+        )
     }
 
     @Test
@@ -100,6 +131,7 @@ class AgentSpawnFailureStatusTest {
         assertTrue(agentSpawnFailureOffersChangeModel(AgentSpawnFailure("session_needs_reset")))
         assertFalse(agentSpawnFailureOffersChangeModel(AgentSpawnFailure("runtime_repeated_failure")))
         assertFalse(agentSpawnFailureOffersChangeModel(AgentSpawnFailure("runtime_start_timeout", autoRestartPaused = true)))
+        assertFalse(agentSpawnFailureOffersChangeModel(AgentSpawnFailure("agent_folder_unreachable", autoRestartPaused = true)))
         assertFalse(agentSpawnFailureOffersChangeModel(null))
         // Web `canOpenModelSettings`: whoever may manage the agent, never for an external one.
         assertTrue(membersAgentCanOpenModelSettings(canManage = true, isExternalAgent = false))

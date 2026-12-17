@@ -5825,6 +5825,7 @@
     <string name="agent_status_runtime_sign_in_short">需要登入</string>
     <string name="agent_status_attention_model_unavailable">模型無法使用</string>
     <string name="agent_status_attention_needs_restart">需要重新啟動</string>
+    <string name="agent_status_attention_folder_unreachable">無法存取資料夾</string>
     <string name="agent_status_attention_with_detail">%1$s：%2$s</string>
     <string name="agent_status_runtime_sign_in_detail">%2$s 在 %3$s 上登入後，%1$s 才能啟動。請在那台電腦上登入，或者把 %1$s 換到其他執行環境。</string>
     <string name="agent_status_credential_plan_model">方案不包含 %1$s</string>
@@ -5891,6 +5892,7 @@
     <string name="agent_status_repeated_failure_paused">啟動後多次以同樣的方式失敗——自動喚醒已暫停，Raft 稍後會自動重試；重新啟動 Agent 即可立即重試</string>
     <string name="agent_status_repeated_failure_paused_at">啟動後多次以同樣的方式失敗——自動喚醒已暫停，Raft 會在 %1$s 自動重試；重新啟動 Agent 即可立即重試</string>
     <string name="agent_status_session_needs_reset">上下文太大，自動縮減沒能解決。可以重設工作階段後重新啟動；如果某則訊息本身很大，換一個上下文更大的模型，或把內容拆小。</string>
+    <string name="agent_status_agent_folder_unreachable_paused">%1$s——自動喚醒已暫停；等這台電腦上的資料夾可存取並手動重新啟動 Agent 後即會恢復</string>
     <string name="agent_status_start_timeout_paused">%1$s——自動喚醒已暫停，Raft 稍後會自動重試；重新啟動 Agent 或更換模型即可立即恢復</string>
     <string name="agent_status_start_timeout_paused_at">%1$s——自動喚醒已暫停，Raft 會在 %2$s 自動重試；重新啟動 Agent 或更換模型即可立即恢復</string>
     <string name="agent_runtime_error_billing_exhausted">模型服務餘額不足</string>
