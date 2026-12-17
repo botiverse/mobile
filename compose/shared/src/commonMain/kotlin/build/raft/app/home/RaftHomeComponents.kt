@@ -42,6 +42,7 @@ import build.raft.app.shell.LocalRaftNativeNavBar
 import build.raft.app.shell.LocalRaftNativeNavBarScript
 import build.raft.app.shell.LocalRaftNativeServerSwitcherBridge
 import androidx.compose.ui.AbsoluteAlignment
+import build.raft.app.shell.LocalRaftDuoWideVerticalTabs
 import build.raft.app.shell.LocalRaftSideColumnPosture
 import build.raft.app.shell.raftDuoWideUsesVerticalTabBar
 import build.raft.designsystem.components.RaftSideActionColumnSide
@@ -6888,7 +6889,12 @@ private fun HomeScreenHeaderSlot(
         )
     }
     if (serverSwitcherInTopBar && !raftUnderAppShellTopBar()) {
-        if (homeSidebarShowsStandaloneHeader(duoWideVerticalTabs = raftDuoWideUsesVerticalTabBar(navRailActive = true))) {
+        if (
+            homeSidebarShowsStandaloneHeader(
+                duoWideVerticalTabs =
+                    LocalRaftDuoWideVerticalTabs.current || raftDuoWideUsesVerticalTabBar(navRailActive = true)
+            )
+        ) {
             // iPhone Duo's inner upright screen (raft-design #859): no top bar, so the sidebar has
             // its 56dp head with the destination's name, its seam on the rail header's.
             // The server switcher is the rail's tile, not this head.

@@ -426,6 +426,7 @@ import build.raft.app.shell.LocalAppShellServerStackPageClose
 import build.raft.app.members.LocalMembersRuntimeAccountUsageAccess
 import build.raft.app.shell.LocalRaftAppShellTabSelected
 import build.raft.app.shell.LocalRaftAppShellTopBar
+import build.raft.app.shell.LocalRaftDuoWideVerticalTabs
 import build.raft.app.LocalRaftArtifactOpenStoreScope
 import build.raft.app.LocalRaftBridgeSyncAudience
 import build.raft.app.LocalRaftChannelKinds
@@ -6216,6 +6217,7 @@ private fun RaftAppShellReadyContent(
     val mainRouteSurface: @Composable () -> Unit = {
         CompositionLocalProvider(
             LocalRaftAppShellTopBar provides appShellTopBar.takeIf { navRailActive },
+            LocalRaftDuoWideVerticalTabs provides duoWideVerticalTabs,
             LocalRaftWorkingNow provides workingNowSource,
             // One channel-kind glyph per channel (search, drafts, pickers): this server's Home rows.
             LocalRaftChannelKinds provides rememberRaftChannelKindsState(homeState),

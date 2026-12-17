@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -80,6 +81,16 @@ internal fun raftDuoWideUsesVerticalTabBar(
     sideColumn: Boolean,
     hasNativeTabBar: Boolean,
 ): Boolean = navRailActive && sideColumn && hasNativeTabBar
+
+/**
+ * Whether the enclosing app shell is using iPhone Duo's inner-landscape system vertical tab bar in
+ * place of the left Compose rail ([raftDuoWideUsesVerticalTabBar]).
+ *
+ * Embedded tab child pages rendered via `RaftChildPage` receive a `null`
+ * [LocalRaftNativeTabBarBridge] (so they never claim ownership of the host tab bar), so child
+ * pages inherit this state instead of probing [raftNativeTabBarBridge] directly.
+ */
+internal val LocalRaftDuoWideVerticalTabs = staticCompositionLocalOf { false }
 
 /** [raftDuoWideUsesVerticalTabBar] for the current composition. */
 @Composable
