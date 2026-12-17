@@ -318,7 +318,7 @@ internal fun SharedCreateChannelSlackBridgeSection(
             RaftText(
                 text = stringResource(Res.string.channel_settings_slack_title),
                 style = RaftTheme.typography.headline,
-                color = RaftTheme.colors.foregroundPrimary,
+                color = RaftTheme.colors.foreground,
             )
         }
         val fieldLabel = stringResource(Res.string.channel_settings_slack_channel_label)

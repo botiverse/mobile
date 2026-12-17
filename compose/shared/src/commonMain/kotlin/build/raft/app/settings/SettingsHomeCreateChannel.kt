@@ -600,7 +600,7 @@ internal fun SharedCreateChannelDialog(
                         RaftText(
                             text = displayedError,
                             style = RaftTheme.typography.footnote,
-                            color = RaftTheme.colors.statusDanger,
+                            color = RaftTheme.colors.dangerStrong,
                         )
                         RaftTraceIdNote(errorTraceId)
                     }
