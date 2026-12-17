@@ -1973,10 +1973,19 @@ internal fun AppShellRealtimeSinkAndNetworkEffects(
     val latestReadySession by latestReadySessionState
     var membersAgentDetailRefreshKey by membersAgentDetailRefreshKeyState
     val agentProfileRefreshCoalescer = remember(appShellCoroutineScope, appShellServerMembersStore) {
-        AgentProfileRefreshCoalescer(appShellCoroutineScope) { serverId ->
+        AgentProfileRefreshCoalescer(
+            scope = appShellCoroutineScope,
+            jitterMillis = {
+                kotlin.random.Random.nextLong(
+                    0L,
+                    AgentProfileRefreshCoalescer.DEFAULT_MAX_JITTER_MILLIS + 1L,
+                )
+            },
+        ) { serverId, notStartedBefore ->
             appShellServerMembersStore.refreshAgents(
                 serverId = build.raft.app.model.ServerId(serverId),
-                reason = "realtime_${build.raft.app.data.realtime.RealtimeSocketEvents.AgentUpdated}"
+                reason = "realtime_${build.raft.app.data.realtime.RealtimeSocketEvents.AgentUpdated}",
+                notStartedBefore = notStartedBefore,
             )
         }
     }

@@ -12,6 +12,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlin.time.ComparableTimeMark
 
 class AgentProfileRefreshCoalescerTest {
     @Test
@@ -184,5 +186,79 @@ class AgentProfileRefreshCoalescerTest {
         runCurrent()
         assertEquals(listOf("s1", "s3"), startedReads.sorted())
         assertEquals(emptyList(), completed)
+    }
+
+    @Test
+    fun jitterSpreadsBurstOnTopOfWindowAndSubsequentEventsJoinWithoutPushingBack() = runTest {
+        val reads = mutableListOf<String>()
+        val jitterValues = ArrayDeque(listOf(3_200L, -500L))
+        var jitterDraws = 0
+        val coalescer =
+            AgentProfileRefreshCoalescer(
+                scope = backgroundScope,
+                windowMillis = 1_500L,
+                jitterMillis = {
+                    jitterDraws += 1
+                    jitterValues.removeFirst()
+                },
+            ) { reads += it }
+
+        coalescer.request("s1")
+        assertEquals(1, jitterDraws, "first event draws one jitter wait for the burst")
+
+        // Bare window elapses: jitter keeps the burst spread across clients.
+        advanceTimeBy(1_500L)
+        runCurrent()
+        assertEquals(emptyList(), reads)
+
+        // Additional events during the jitter wait join the scheduled read without drawing again or pushing it back.
+        coalescer.request("s1")
+        advanceTimeBy(3_199L)
+        coalescer.request("s1")
+        runCurrent()
+        assertEquals(1, jitterDraws)
+        assertEquals(emptyList(), reads)
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(listOf("s1"), reads)
+
+        // A new burst after the read started draws fresh jitter; negative values clamp cleanly to 0 ms.
+        coalescer.request("s1")
+        assertEquals(2, jitterDraws)
+        advanceTimeBy(1_499L)
+        runCurrent()
+        assertEquals(listOf("s1"), reads)
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(listOf("s1", "s1"), reads)
+    }
+
+    @Test
+    fun burstAdvancesNotStartedBeforeBoundaryToLatestJoinedEvent() = runTest {
+        val observed = mutableListOf<Pair<String, ComparableTimeMark>>()
+        val coalescer =
+            AgentProfileRefreshCoalescer(
+                scope = backgroundScope,
+                windowMillis = 1_500L,
+                jitterMillis = { 2_000L },
+                timeSource = testScheduler.timeSource,
+            ) { serverId, notStartedBefore ->
+                observed += serverId to notStartedBefore
+            }
+
+        val beforeFirst = testScheduler.timeSource.markNow()
+        coalescer.request("s1")
+        advanceTimeBy(1_000L)
+        val atSecond = testScheduler.timeSource.markNow()
+        coalescer.request("s1")
+        advanceTimeBy(2_500L)
+        runCurrent()
+
+        assertEquals(1, observed.size)
+        assertEquals("s1", observed.single().first)
+        assertTrue(observed.single().second >= atSecond, "joined event must advance notStartedBefore")
+        assertTrue(observed.single().second > beforeFirst)
     }
 }
