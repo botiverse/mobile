@@ -13,9 +13,11 @@ import build.raft.app.data.InboxItem
 import build.raft.app.data.PermissionBlocker
 import build.raft.app.data.RaftFreshnessEvent
 import build.raft.app.data.RaftFreshnessTrigger
+import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.SavedMessageStatusSnapshot
 import build.raft.app.data.SavedStatusRepository
 import build.raft.app.data.ScreenError
+import build.raft.app.data.SelectedServerStore
 import build.raft.app.data.ThreadReplySummariesSnapshot
 import build.raft.app.data.ThreadSnapshot
 import build.raft.app.model.ChannelId
@@ -1592,6 +1594,7 @@ class ThreadDeclarativeReplyHydratorTest {
 
         // 2. Provenance switch while targeted fetch is in flight drops late response cleanly.
         val sessionStore = InMemoryRaftAuthSessionStore(sampleSession())
+        val selectedServerStore = SelectedServerStore(RaftShellStoreScope.create("step3-prov-switch", "server-1"))
         val inFlightStarted = CompletableDeferred<Unit>()
         val inFlightRelease = CompletableDeferred<Unit>()
         val repo =
@@ -1619,6 +1622,7 @@ class ThreadDeclarativeReplyHydratorTest {
                 storeScope = backgroundScope,
                 networkApi = FakeThreadApi(),
                 sessionStore = sessionStore,
+                selectedServerStore = selectedServerStore,
                 cacheEnvironmentIdProvider = { envId },
                 conversationRepository = repo,
                 durableLastKnownReader = Step3DurableReader(cache, syncStore),
@@ -1629,8 +1633,10 @@ class ThreadDeclarativeReplyHydratorTest {
         store.accept(SharedThreadIntent.Start(basePayload()))
         inFlightStarted.await()
 
+        selectedServerStore.select("server-2", serverSlug = null)
         sessionStore.saveSession(sampleSession().copy(selectedServerId = "server-2"))
-        assertNotNull(ds.captureReplyCacheProducerContext())
+        val switchedContext = assertNotNull(ds.captureReplyCacheProducerContext())
+        assertEquals("server-2", switchedContext.provenance.serverId)
         inFlightRelease.complete(Unit)
         advanceUntilIdle()
 
