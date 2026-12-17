@@ -90,8 +90,8 @@ class RaftAdaptiveDetailOpenInitiatorCmpTest {
             val outcome = initiator.initiate(identity, launchPayload, windowFact, requestId = "req-1")
 
             assertEquals(RaftAdaptiveDetailOpenInitiator.Outcome.CommitDispatched, outcome)
-            assertEquals(listOf(RAFT_CMP_MANAGED_EDITOR_REF), preparedRefs)
-            assertEquals(listOf("req-1" to "tok-1"), committed)
+            assertEquals(listOf<Int?>(RAFT_CMP_MANAGED_EDITOR_REF), preparedRefs)
+            assertEquals(listOf<Pair<String, String?>>("req-1" to "tok-1"), committed)
         } finally {
             ackResponder.close()
         }
@@ -158,7 +158,7 @@ class RaftAdaptiveDetailOpenInitiatorCmpTest {
 
             assertEquals(RaftAdaptiveDetailOpenInitiator.Outcome.DraftDrifted, outcome)
             assertTrue(committed.isEmpty())
-            assertEquals(listOf("req-2" to "tok-2"), cancelled)
+            assertEquals(listOf<Pair<String, String?>>("req-2" to "tok-2"), cancelled)
         } finally {
             ackResponder.close()
         }
