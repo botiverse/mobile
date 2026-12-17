@@ -201,10 +201,10 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                         AVAssetReader(asset = asset, error = err.ptr)
                     }
                 reader = assetReader
-                val assetWriter =
+                val assetWriter: AVAssetWriter =
                     memScoped {
                         val err = alloc<ObjCObjectVar<NSError?>>()
-                        AVAssetWriter(URL = outputUrl, fileType = AVFileTypeMPEG4, error = err.ptr)
+                        AVAssetWriter(uRL = outputUrl, fileType = AVFileTypeMPEG4, error = err.ptr)
                     }
                 writer = assetWriter
                 assetWriter.shouldOptimizeForNetworkUse = true
@@ -241,14 +241,14 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                     AVMutableVideoCompositionLayerInstruction.videoCompositionLayerInstructionWithAssetTrack(videoTrack)
                 layerInstruction.setTransform(scaleToOutput, atTime = kCMTimeZero.readValue())
 
-                val instruction = AVMutableVideoCompositionInstruction.videoCompositionInstruction()
+                val instruction = AVMutableVideoCompositionInstruction()
                 instruction.timeRange = CMTimeRangeMake(start = kCMTimeZero.readValue(), duration = asset.duration)
                 instruction.layerInstructions = listOf(layerInstruction)
 
                 val sourceFps = videoTrack.nominalFrameRate.roundToInt().takeIf { it in 1..240 } ?: 30
                 val targetFps = plan.frameRate?.coerceIn(1, sourceFps) ?: sourceFps.coerceAtMost(VIDEO_MAX_FRAME_RATE)
 
-                val videoComposition = AVMutableVideoComposition.videoComposition()
+                val videoComposition = AVMutableVideoComposition()
                 videoComposition.renderSize = CGSizeMake(plan.width.toDouble(), plan.height.toDouble())
                 videoComposition.frameDuration = CMTimeMake(value = 1L, timescale = targetFps)
                 videoComposition.instructions = listOf(instruction)

@@ -800,7 +800,12 @@ class VideoSendCompressionTest {
                             attachmentId = AttachmentId(attachmentUuid),
                             state = "pending",
                             expiresAt = "2026-12-31T23:59:59Z",
-                            upload = AttachmentUploadSessionPut("PUT", "https://r2.test/single", emptyMap()),
+                            upload =
+                                AttachmentUploadSessionPut(
+                                    method = "PUT",
+                                    url = "https://r2.test/single",
+                                    headers = mapOf("Content-Type" to "video/quicktime", "If-None-Match" to "*"),
+                                ),
                         )
                     )
                 }
