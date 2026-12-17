@@ -817,7 +817,7 @@ internal fun MembersAgentRemindersTab(
 }
 
 @Composable
-private fun MembersAgentReminderCard(
+internal fun MembersAgentReminderCard(
     reminder: AgentReminderSummary,
     timeContext: RaftTimeContext,
     onOpenMessageRef: (String) -> Unit
