@@ -839,6 +839,40 @@ class ThreadTaskHandoffCardUiTest {
             onNodeWithText("You answered “Ship Friday” and assigned it back", useUnmergedTree = true).assertExists()
         }
 
+    @Test
+    fun handoffCardUsesNoticeTitleFallbackAndPrefersLiveTaskTitleWhenLoaded() =
+        runRobolectricComposeUiTest {
+            val f = ThreadTaskHandoffFixtures
+            val fallbackOnly =
+                f.line(
+                    "h-fallback",
+                    "2026-11-10T08:00:00.000Z",
+                    f.otter,
+                    f.xx,
+                    "Please check",
+                    taskNumber = 61,
+                    title = "Fallback title from notice",
+                )
+            val liveWins =
+                f.line(
+                    "h-live",
+                    "2026-11-10T08:05:00.000Z",
+                    f.otter,
+                    f.bob,
+                    "Please review",
+                    taskNumber = 62,
+                    title = "Stale title from notice",
+                )
+            timeline(
+                fallbackOnly,
+                liveWins,
+                taskTitles = mapOf(61 to "   ", 62 to "Live title from store"),
+            )
+            onNodeWithText("#61 Fallback title from notice", useUnmergedTree = true).assertExists()
+            onNodeWithText("#62 Live title from store", useUnmergedTree = true).assertExists()
+            onNode(hasText("Stale title from notice", substring = true), useUnmergedTree = true).assertDoesNotExist()
+        }
+
     private companion object {
         const val LINK = "https://example.com/brief"
     }

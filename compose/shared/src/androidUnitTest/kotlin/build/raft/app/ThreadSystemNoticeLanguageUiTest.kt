@@ -341,6 +341,44 @@ class ThreadSystemNoticeLanguageUiTest {
             }
             onNodeWithText("有 2 条任务更新", useUnmergedTree = true).assertExists()
         }
+
+    @Test
+    fun claimReleaseAndUnassignFallBackToNoticeTitleWhenLiveTaskTitleIsMissingAndPreferLiveWhenPresent() =
+        runRobolectricComposeUiTest {
+            val h = ThreadTaskHandoffFixtures
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            val tookWithTitle =
+                h.line(
+                    "t-title",
+                    "2026-11-10T11:50:00.000Z",
+                    h.otter,
+                    h.otter,
+                    previousAssignee = null,
+                    previousAssigneeRecorded = true,
+                    taskNumber = 61,
+                    title = "Carried fallback title",
+                )
+            val releasedWithTitle =
+                h.line(
+                    "u-title",
+                    "2026-11-10T11:51:00.000Z",
+                    h.otter,
+                    null,
+                    previousAssignee = h.otter,
+                    previousAssigneeRecorded = true,
+                    taskNumber = 62,
+                    title = "Old stored title",
+                )
+            // Task #61 has blank live title -> uses carried notice.title; task #62 has live title -> prefers live.
+            rows(
+                tookWithTitle,
+                releasedWithTitle,
+                taskTitles = mapOf(61 to "   ", 62 to "Live renamed title"),
+            )
+            onNodeWithText("📌 Otter 认领了 #61「Carried fallback title」", useUnmergedTree = true).assertExists()
+            onNodeWithText("🔓 Otter 取消认领了 #62「Live renamed title」", useUnmergedTree = true).assertExists()
+            onNode(hasText("Old stored title", substring = true), useUnmergedTree = true).assertDoesNotExist()
+        }
 }
 
 /** The lines [ThreadSystemNoticeLanguageUiTest] and its screenshots draw. */

@@ -288,12 +288,13 @@ class CanonicalMessageV2ActionCardResultTest {
             "[" + listOf(
                 node("m1", 1, null),
                 node("m2", 2, """{"kind":"message-card","revision":1,"card":{"version":1,"root":"r","elements":{"r":{"type":"Text","props":{"text":"hello"}}}}}"""),
-                node("m3", 3, """{"kind":"task-assignment","taskNumber":7,"actor":{"type":"agent","id":"a1"},"assignee":{"type":"agent","id":"a2"}}"""),
+                node("m3", 3, """{"kind":"task-assignment","taskNumber":7,"title":"Ship it","actor":{"type":"agent","id":"a1"},"assignee":{"type":"agent","id":"a2"}}"""),
                 node("m4", 4, """{"kind":"task-status","version":1,"taskNumber":7,"status":"done","actor":{"kind":"agent","id":"$AGENT_ID","fallback":"Reef"},"title":"Ship"}"""),
                 node("m5", 5, """{"kind":"system-notice","version":1,"lines":[{"key":"systemNotice.test.plain","text":{"en":"Channel updated"}}]}"""),
                 node("m6", 6, """{"kind":"future-unknown-kind","version":1,"payload":{"a":1}}"""),
                 node("m7", 7, """{"kind":"channel-membership","version":1,"action":"added","subject":{"kind":"agent","id":"$AGENT_ID","fallback":"Reef"}}"""),
                 node("m8", 8, """{"kind":"channel-rename","version":1,"actor":{"kind":"agent","id":"$AGENT_ID","fallback":"Reef"},"oldName":"old-room","newName":"new-room"}"""),
+                node("m9", 9, """{"kind":"task-created-from-message","version":1,"actor":{"kind":"agent","id":"$AGENT_ID","fallback":"Reef"},"channelName":"proj-mobile","tasks":[{"taskNumber":7,"title":"Ship"}]}"""),
             ).joinToString(",") + "]",
         ) as JsonArray
         val rows = CanonicalMessageV2RestSnapshotFetcher(RecordingNetworkClient(canonicalV2TestPage())).convertPageRows(
@@ -307,9 +308,9 @@ class CanonicalMessageV2ActionCardResultTest {
         assertTrue(rows.rejectedSeqs.isEmpty(), "expected zero rejected seqs, got ${rows.rejectedSeqs}")
         assertEquals(0, rows.rejectedWithoutSeq)
         assertNull(rows.firstRefusal)
-        assertEquals(listOf("m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"), rows.envelopes.map { it.fact.id })
+        assertEquals(listOf("m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9"), rows.envelopes.map { it.fact.id })
         assertEquals(
-            listOf(null, "message-card", "task-assignment", "task-status", "system-notice", "future-unknown-kind", "channel-membership", "channel-rename"),
+            listOf(null, "message-card", "task-assignment", "task-status", "system-notice", "future-unknown-kind", "channel-membership", "channel-rename", "task-created-from-message"),
             rows.envelopes.map { it.fact.actionMetadata?.canonicalActionMetadataKindOrNull() },
         )
 
@@ -324,11 +325,16 @@ class CanonicalMessageV2ActionCardResultTest {
             when (envelope.fact.id) {
                 "m1", "m6" -> assertTrue(projected.metadata.isEmpty(), "expected fallback text for ${envelope.fact.id}")
                 "m2" -> assertNotNull(projected.metadata["messageCard.card"])
-                "m3" -> assertNotNull(taskAssignmentNoticeOf(projected.metadata))
+                "m3" -> assertEquals("Ship it", assertNotNull(taskAssignmentNoticeOf(projected.metadata)).title)
                 "m4" -> assertNotNull(taskStatusNoticeOf(projected.metadata))
                 "m5" -> assertNotNull(systemNoticeOf(projected.metadata))
                 "m7" -> assertNotNull(channelMembershipNoticeOf(projected.metadata))
                 "m8" -> assertNotNull(channelRenameNoticeOf(projected.metadata))
+                "m9" -> {
+                    val created = assertNotNull(taskCreatedFromMessageNoticeOf(projected.metadata))
+                    assertEquals("proj-mobile", created.channelName)
+                    assertEquals(listOf(TaskCreatedFromMessageNoticeItem(7L, "Ship")), created.tasks)
+                }
             }
         }
     }

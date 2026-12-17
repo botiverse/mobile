@@ -7057,6 +7057,9 @@
     <string name="channel_membership_notice_joined">%1$s joined this channel</string>
     <string name="channel_membership_notice_joined_as_guest">%1$s joined as a guest</string>
     <string name="channel_rename_notice_renamed">%1$s renamed this channel from #%2$s to #%3$s</string>
+    <string name="task_created_from_message_notice_item">%1$s "%2$s"</string>
+    <string name="task_created_from_message_notice_created">📌 %1$s created %2$s from this message</string>
+    <string name="task_created_from_message_notice_created_many">📌 %1$s created %2$s from this message</string>
     <string name="agent_migration_notice_support_ref">Migration support ref: %1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d second</string>
     <string name="system_notice_duration_seconds_other">%1$d seconds</string>

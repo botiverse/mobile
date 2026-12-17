@@ -7056,6 +7056,9 @@
     <string name="channel_membership_notice_joined">%1$s がこのチャンネルに参加しました</string>
     <string name="channel_membership_notice_joined_as_guest">%1$s がゲストとして参加しました</string>
     <string name="channel_rename_notice_renamed">%1$s がチャンネル名を #%2$s から #%3$s に変更しました</string>
+    <string name="task_created_from_message_notice_item">%1$s「%2$s」</string>
+    <string name="task_created_from_message_notice_created">📌 %1$s がこのメッセージから %2$sを作成しました</string>
+    <string name="task_created_from_message_notice_created_many">📌 %1$s がこのメッセージから %2$sを作成しました</string>
     <string name="agent_migration_notice_support_ref">移行サポート番号：%1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d 秒</string>
     <string name="system_notice_duration_seconds_other">%1$d 秒</string>

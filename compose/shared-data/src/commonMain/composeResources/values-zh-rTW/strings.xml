@@ -6895,6 +6895,9 @@
     <string name="channel_membership_notice_joined">%1$s 加入了此頻道</string>
     <string name="channel_membership_notice_joined_as_guest">%1$s 以訪客身分加入了此頻道</string>
     <string name="channel_rename_notice_renamed">%1$s 將此頻道名稱從 #%2$s 改為 #%3$s</string>
+    <string name="task_created_from_message_notice_item">%1$s「%2$s」</string>
+    <string name="task_created_from_message_notice_created">📌 %1$s 從這則訊息建立了 %2$s</string>
+    <string name="task_created_from_message_notice_created_many">📌 %1$s 從這則訊息建立了 %2$s</string>
     <string name="agent_migration_notice_support_ref">遷移支援編號：%1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d 秒</string>
     <string name="system_notice_duration_seconds_other">%1$d 秒</string>

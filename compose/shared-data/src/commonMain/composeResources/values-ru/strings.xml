@@ -6895,6 +6895,9 @@
     <string name="channel_membership_notice_joined">Участник %1$s присоединился к этому каналу</string>
     <string name="channel_membership_notice_joined_as_guest">Гость %1$s присоединился к этому каналу</string>
     <string name="channel_rename_notice_renamed">%1$s: канал переименован с #%2$s на #%3$s</string>
+    <string name="task_created_from_message_notice_item">%1$s «%2$s»</string>
+    <string name="task_created_from_message_notice_created">📌 %1$s: из этого сообщения создана задача %2$s</string>
+    <string name="task_created_from_message_notice_created_many">📌 %1$s: из этого сообщения созданы задачи %2$s</string>
     <string name="agent_migration_notice_support_ref">Идентификатор переноса для поддержки: %1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d секунда</string>
     <string name="system_notice_duration_seconds_other">%1$d секунды</string>

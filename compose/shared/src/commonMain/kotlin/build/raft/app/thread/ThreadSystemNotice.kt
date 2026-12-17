@@ -15,6 +15,7 @@ import build.raft.app.data.SystemNoticeDurationParts
 import build.raft.app.data.SystemNoticeSegment
 import build.raft.app.data.TaskAmendNotice
 import build.raft.app.data.TaskAssignmentLine
+import build.raft.app.data.TaskCreatedFromMessageNotice
 import build.raft.app.data.TaskStatusNotice
 import build.raft.app.data.TaskStatusNoticeStatus
 import build.raft.app.data.actionCardDisplayLocale
@@ -23,12 +24,14 @@ import build.raft.app.data.channelMembershipNoticeOf
 import build.raft.app.data.channelRenameNoticeOf
 import build.raft.app.data.claimOrUnassignLine
 import build.raft.app.data.deliveryHoldNoticeOf
+import build.raft.app.data.formatTaskCreatedFromMessageRef
 import build.raft.app.data.readAgentMigrationStarterNotice
 import build.raft.app.data.renderSystemNoticeLine
 import build.raft.app.data.systemNoticeDurationParts
 import build.raft.app.data.systemNoticeOf
 import build.raft.app.data.taskAmendNoticeOf
 import build.raft.app.data.taskAssignmentNoticeOf
+import build.raft.app.data.taskCreatedFromMessageNoticeOf
 import build.raft.app.data.taskStatusNoticeGlyph
 import build.raft.app.data.taskStatusNoticeOf
 import build.raft.app.deliveryHoldNoticeLine
@@ -193,6 +196,35 @@ internal fun channelRenameNoticeLine(notice: ChannelRenameNotice): String {
     return stringResource(Res.string.channel_rename_notice_renamed, actorName, notice.oldName, notice.newName)
 }
 
+/**
+ * A task-created-from-message line ("📌 Alice created #general:#7 \"Fix login\" from this message",
+ * or multiple tasks, or DM "#7") in the reader's language from its `task-created-from-message`
+ * structure (botiverse/slock #19394, web `taskCreatedFromMessageNoticeLine`). The actor is named
+ * strictly within the viewer's own server roster first, else by fallback.
+ */
+@Composable
+internal fun taskCreatedFromMessageNoticeLine(notice: TaskCreatedFromMessageNotice): String {
+    val names = LocalThreadActionCardNames.current
+    val viewerServerId = LocalThreadViewerServerId.current
+    val actorName = resolveTypedSystemNoticeEntityName(notice.actor.toEntityRef(), names, viewerServerId)
+    val items =
+        notice.tasks.map { task ->
+            val ref = formatTaskCreatedFromMessageRef(notice.channelName, task.taskNumber)
+            stringResource(Res.string.task_created_from_message_notice_item, ref, task.title)
+        }
+    var joinedTasks = items.firstOrNull().orEmpty()
+    for (item in items.drop(1)) {
+        joinedTasks = stringResource(Res.string.thread_system_group_list_join, joinedTasks, item)
+    }
+    val resource =
+        if (notice.tasks.size > 1) {
+            Res.string.task_created_from_message_notice_created_many
+        } else {
+            Res.string.task_created_from_message_notice_created
+        }
+    return stringResource(resource, actorName, joinedTasks)
+}
+
 internal data class ResolvedLocalizedSystemNotice(
     val text: String,
     val appendExpandedDetails: Boolean,
@@ -203,6 +235,7 @@ private data class ParsedLocalizedSystemNotice(
     val membership: ChannelMembershipNotice?,
     val rename: ChannelRenameNotice?,
     val taskAmend: TaskAmendNotice?,
+    val taskCreatedFromMessage: TaskCreatedFromMessageNotice?,
     val taskAssignmentLine: TaskAssignmentLine?,
     val taskStatus: TaskStatusNotice?,
     val deliveryHold: DeliveryHoldNotice?,
@@ -214,8 +247,8 @@ private data class ParsedLocalizedSystemNotice(
  * Resolves a system message's localized display text from its structured metadata (or the legacy
  * three-line migration shape when metadata is empty), matching web `MessageItem.tsx` precedence:
  * `channel-announcement` -> `channel-membership` -> `channel-rename` -> `task-amend` ->
- * `task-assignment` (claim/release/unassign) -> `task-status` -> `delivery-hold-notice` ->
- * `system-notice` -> legacy 3-line migration split.
+ * `task-created-from-message` -> `task-assignment` (claim/release/unassign) -> `task-status` ->
+ * `delivery-hold-notice` -> `system-notice` -> legacy 3-line migration split.
  * Returns null when the stored English text should be shown verbatim.
  */
 @Composable
@@ -235,6 +268,7 @@ internal fun resolveLocalizedSystemNotice(
                 membership = if (isSystem) channelMembershipNoticeOf(metadata) else null,
                 rename = if (isSystem) channelRenameNoticeOf(metadata) else null,
                 taskAmend = taskAmendNoticeOf(metadata),
+                taskCreatedFromMessage = if (isSystem) taskCreatedFromMessageNoticeOf(metadata) else null,
                 taskAssignmentLine = if (isSystem) taskAssignmentNoticeOf(metadata)?.claimOrUnassignLine() else null,
                 taskStatus = if (isSystem) taskStatusNoticeOf(metadata) else null,
                 deliveryHold = deliveryHoldNoticeOf(metadata),
@@ -269,6 +303,12 @@ internal fun resolveLocalizedSystemNotice(
         return ResolvedLocalizedSystemNotice(
             text = taskAmendNoticeLine(it),
             appendExpandedDetails = false,
+        )
+    }
+    parsed.taskCreatedFromMessage?.let {
+        return ResolvedLocalizedSystemNotice(
+            text = taskCreatedFromMessageNoticeLine(it),
+            appendExpandedDetails = true,
         )
     }
     parsed.taskAssignmentLine?.let { line ->

@@ -290,6 +290,69 @@ class TaskAssignmentNoticeTest {
     }
 
     @Test
+    fun optionalTitleReadsRoundTripsAndDegradesMalformedWithoutRejectingNotice() {
+        val astral500 = "😀".repeat(TASK_ASSIGNMENT_NOTICE_MAX_TITLE_LENGTH)
+        val astral501 = "😀".repeat(TASK_ASSIGNMENT_NOTICE_MAX_TITLE_LENGTH + 1)
+        val withTitle =
+            """{"kind":"task-assignment","taskNumber":51,"title":"$astral500","actor":${partyJson(otter)},"assignee":${partyJson(otter)},"previousAssignee":null}"""
+        val direct = checkNotNull(read(withTitle))
+        assertEquals(astral500, direct.title)
+        assertEquals(direct, projected(withTitle, coerceInputValues = true))
+        assertEquals(direct, projected(withTitle, coerceInputValues = false))
+        assertEquals(astral500, direct.claimOrUnassignLine()?.title)
+
+        val handoffWithTitle =
+            """{"kind":"task-assignment","taskNumber":51,"title":"Ship Friday","actor":${partyJson(otter)},"assignee":${partyJson(xx)},"reason":"Ready?"}"""
+        assertEquals("Ship Friday", read(handoffWithTitle).asTaskHandoff()?.title)
+        assertEquals("Ship Friday", projected(handoffWithTitle, coerceInputValues = true).asTaskHandoff()?.title)
+
+        val metadata = direct.toMessageMetadata()
+        assertTrue(metadata.keys.all(::isTaskAssignmentNoticeMetadataKey))
+        assertEquals(direct, taskAssignmentNoticeOf(metadata))
+
+        // Wire re-encode preserves optional title and explicit/omitted previousAssignee under both encodeDefaults settings.
+        val omittedPrevWithTitle =
+            """{"kind":"task-assignment","taskNumber":51,"title":"Ship Friday","actor":${partyJson(otter)},"assignee":${partyJson(xx)}}"""
+        for (encodeDefaults in listOf(false, true)) {
+            val wireJson = Json { ignoreUnknownKeys = true; coerceInputValues = true; this.encodeDefaults = encodeDefaults }
+            for (raw in listOf(withTitle, omittedPrevWithTitle)) {
+                val expected = checkNotNull(read(raw))
+                val wire = wireJson.decodeFromString(WireActionCardMetadata.serializer(), raw)
+                val reencoded = wireJson.encodeToString(WireActionCardMetadata.serializer(), wire)
+                assertFalse("\"previousAssigneePresent\"" in reencoded, "encodeDefaults=$encodeDefaults leaked internal flag")
+                val redecoded = wireJson.decodeFromString(WireActionCardMetadata.serializer(), reencoded)
+                assertEquals(expected, taskAssignmentNoticeOf(redecoded.toMessageItemMetadata()), "encodeDefaults=$encodeDefaults raw=$raw")
+            }
+        }
+
+        // Malformed titles degrade cleanly to null without rejecting the task-assignment notice itself.
+        val malformedTitles =
+            listOf(
+                """""""",
+                """"   """",
+                """"\u00A0\u3000"""",
+                """"line1\nline2"""",
+                """"line1\u2028line2"""",
+                """"$astral501"""",
+                "123",
+                "null",
+                """{"nested":true}""",
+            )
+        for (badTitle in malformedTitles) {
+            val raw =
+                """{"kind":"task-assignment","taskNumber":51,"title":$badTitle,"actor":${partyJson(otter)},"assignee":${partyJson(otter)},"previousAssignee":null}"""
+            val parsed = checkNotNull(read(raw)) { "expected notice to survive malformed title $badTitle" }
+            assertNull(parsed.title, "expected null title for $badTitle")
+            assertEquals(parsed, projected(raw, coerceInputValues = true), "coerce=true for $badTitle")
+            assertEquals(parsed, projected(raw, coerceInputValues = false), "coerce=false for $badTitle")
+        }
+
+        // Corrupted projected metadata title degrades to null without breaking notice readback.
+        val corruptedProjected = metadata + ("taskAssignment.title" to "line1\nline2")
+        assertNull(checkNotNull(taskAssignmentNoticeOf(corruptedProjected)).title)
+    }
+
+    @Test
     fun taskHandoffTimelineTracksLatestHasNewerAndReturned() {
         fun line(id: String, notice: TaskAssignmentNotice?) = TaskAssignmentTimelineLine(id, notice)
         val first = line("h1", TaskAssignmentNotice(51, otter, xx, "When to ship?", answers = listOf("Ship Friday", "Wait for Monday")))

@@ -6895,6 +6895,9 @@
     <string name="channel_membership_notice_joined">%1$s se unió a este canal</string>
     <string name="channel_membership_notice_joined_as_guest">%1$s se unió con acceso de invitado</string>
     <string name="channel_rename_notice_renamed">%1$s cambió el nombre de este canal de #%2$s a #%3$s</string>
+    <string name="task_created_from_message_notice_item">%1$s “%2$s”</string>
+    <string name="task_created_from_message_notice_created">📌 %1$s creó %2$s a partir de este mensaje</string>
+    <string name="task_created_from_message_notice_created_many">📌 %1$s creó %2$s a partir de este mensaje</string>
     <string name="agent_migration_notice_support_ref">Referencia de soporte de la migración: %1$s</string>
     <string name="system_notice_duration_seconds_one">%1$d segundo</string>
     <string name="system_notice_duration_seconds_other">%1$d segundos</string>
