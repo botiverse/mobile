@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftAdaptiveDisplay
 import build.raft.app.RaftAdaptivePaneEvent
+import build.raft.app.RaftAdaptiveReservedRegion
+import build.raft.app.RaftAdaptiveReservedRegionKind
 import build.raft.app.RaftAdaptiveSideColumn
 import build.raft.app.RaftColor
 import build.raft.app.RaftContentLucideIcon
@@ -84,10 +86,70 @@ internal data class RaftSideColumnPosture(
      * top bar (raft-design #859 "The inner screen"; Kirby 2026-10-28).
      */
     val duoInner: Boolean = false,
+    /**
+     * Camera (`.occlusion`) reserved regions overlapping the main content canvas (outside any
+     * active side column), in content-canvas-local points.
+     */
+    val contentOcclusionRegions: List<RaftAdaptiveReservedRegion> = emptyList(),
+    /**
+     * Fold hinge (`.division`) reserved regions overlapping the main content canvas, in
+     * content-canvas-local points.
+     */
+    val divisionRegions: List<RaftAdaptiveReservedRegion> = emptyList(),
+    /**
+     * Extra top frame inset needed to keep interactive chrome (headers, popovers, tooltips) clear
+     * of a top-edge `.occlusion` camera region inside the content canvas (e.g. Duo inner portrait).
+     */
+    val contentTopOcclusionInset: Dp = 0.dp,
 ) {
     companion object {
         val None = RaftSideColumnPosture()
     }
+}
+
+private const val MAX_TOP_OCCLUSION_ORIGIN_PT = 44f
+private const val MAX_TOP_OCCLUSION_BOTTOM_PT = 120f
+
+internal fun computeContentReservedRegions(
+    reservedRegions: List<RaftAdaptiveReservedRegion>,
+    contentLeftPt: Float,
+    contentRightPt: Float,
+): Triple<List<RaftAdaptiveReservedRegion>, List<RaftAdaptiveReservedRegion>, Dp> {
+    if (reservedRegions.isEmpty() || contentRightPt <= contentLeftPt) {
+        return Triple(emptyList(), emptyList(), 0.dp)
+    }
+    val occlusions = mutableListOf<RaftAdaptiveReservedRegion>()
+    val divisions = mutableListOf<RaftAdaptiveReservedRegion>()
+    var topOcclusionBottomPt = 0f
+    for (region in reservedRegions) {
+        if (!region.isValid()) continue
+        val overlapLeft = maxOf(region.leftPt, contentLeftPt)
+        val overlapRight = minOf(region.leftPt + region.widthPt, contentRightPt)
+        if (overlapRight <= overlapLeft) continue
+        val local =
+            region.copy(
+                leftPt = overlapLeft - contentLeftPt,
+                widthPt = overlapRight - overlapLeft,
+            )
+        when (region.kind) {
+            RaftAdaptiveReservedRegionKind.Occlusion -> {
+                occlusions += local
+                val bottomPt = region.topPt + region.heightPt
+                if (region.topPt <= MAX_TOP_OCCLUSION_ORIGIN_PT && bottomPt <= MAX_TOP_OCCLUSION_BOTTOM_PT) {
+                    topOcclusionBottomPt = maxOf(topOcclusionBottomPt, bottomPt)
+                }
+            }
+            RaftAdaptiveReservedRegionKind.Division -> {
+                divisions += local
+            }
+            RaftAdaptiveReservedRegionKind.Unknown -> Unit
+        }
+    }
+    return Triple(
+        occlusions.sortedBy { it.topPt },
+        divisions.sortedBy { it.leftPt },
+        topOcclusionBottomPt.coerceAtLeast(0f).dp,
+    )
 }
 
 /**
@@ -99,23 +161,39 @@ internal data class RaftSideColumnPosture(
  */
 internal fun RaftAdaptivePaneEvent.toRaftSideColumnPosture(): RaftSideColumnPosture {
     val duoInner = display == RaftAdaptiveDisplay.DuoInner
-    val noColumn = RaftSideColumnPosture(duoInner = duoInner)
-    if (!sideColumn) return noColumn
-    val side =
-        when (stripEdge) {
-            RaftAdaptiveSideColumn.Left -> RaftSideActionColumnSide.Left
-            RaftAdaptiveSideColumn.Right -> RaftSideActionColumnSide.Right
-            RaftAdaptiveSideColumn.None -> return noColumn
-        }
-    val widthPt = if (stripWidthPt.isFinite() && stripWidthPt > 0f) stripWidthPt else RaftSideActionColumnDefaults.Width.value
     val windowWidthPt = if (density > 0f) widthPx / density else 0f
+    val side =
+        if (!sideColumn) {
+            null
+        } else {
+            when (stripEdge) {
+                RaftAdaptiveSideColumn.Left -> RaftSideActionColumnSide.Left
+                RaftAdaptiveSideColumn.Right -> RaftSideActionColumnSide.Right
+                RaftAdaptiveSideColumn.None -> null
+            }
+        }
+    if (side == null) {
+        val (contentOcclusions, divisions, topOcclusionInset) =
+            computeContentReservedRegions(reservedRegions, contentLeftPt = 0f, contentRightPt = windowWidthPt)
+        return RaftSideColumnPosture(
+            duoInner = duoInner,
+            contentOcclusionRegions = contentOcclusions,
+            divisionRegions = divisions,
+            contentTopOcclusionInset = topOcclusionInset,
+        )
+    }
+    val widthPt = if (stripWidthPt.isFinite() && stripWidthPt > 0f) stripWidthPt else RaftSideActionColumnDefaults.Width.value
     val columnLeft = if (side == RaftSideActionColumnSide.Right) windowWidthPt - widthPt else 0f
     val columnRight = columnLeft + widthPt
+    val contentLeft = if (side == RaftSideActionColumnSide.Left) widthPt else 0f
+    val contentRight = if (side == RaftSideActionColumnSide.Right) windowWidthPt - widthPt else windowWidthPt
     val keepOut =
         reservedRegions
             .filter { it.isValid() && it.leftPt + it.widthPt > columnLeft && it.leftPt < columnRight }
             .sortedBy { it.topPt }
             .map { RaftSideColumnKeepOut(top = it.topPt.coerceAtLeast(0f).dp, bottom = (it.topPt + it.heightPt).dp) }
+    val (contentOcclusions, divisions, topOcclusionInset) =
+        computeContentReservedRegions(reservedRegions, contentLeftPt = contentLeft, contentRightPt = contentRight)
     return RaftSideColumnPosture(
         sideColumn = true,
         stripEdge = side,
@@ -123,6 +201,9 @@ internal fun RaftAdaptivePaneEvent.toRaftSideColumnPosture(): RaftSideColumnPost
         nativeTabBarHeight = (if (nativeTabBarHeightPt.isFinite()) nativeTabBarHeightPt.coerceAtLeast(0f) else 0f).dp,
         keepOut = keepOut,
         duoInner = duoInner,
+        contentOcclusionRegions = contentOcclusions,
+        divisionRegions = divisions,
+        contentTopOcclusionInset = topOcclusionInset,
     )
 }
 
@@ -233,7 +314,19 @@ internal fun RaftSideColumnScaffold(
     val onRight = posture.stripEdge == RaftSideActionColumnSide.Right
     val left = if (column && !onRight) posture.stripWidth else 0.dp
     val right = if (column && onRight) posture.stripWidth else 0.dp
-    val frameInsets = if (column) RaftFrameInsets(top = RaftSideColumnTopInset, left = left, right = right) else LocalRaftFrameInsets.current
+    val baseFrameInsets = LocalRaftFrameInsets.current
+    val frameInsets =
+        when {
+            column ->
+                RaftFrameInsets(
+                    top = maxOf(RaftSideColumnTopInset, posture.contentTopOcclusionInset),
+                    left = left,
+                    right = right,
+                )
+            posture.contentTopOcclusionInset > baseFrameInsets.top ->
+                baseFrameInsets.copy(top = posture.contentTopOcclusionInset)
+            else -> baseFrameInsets
+        }
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier

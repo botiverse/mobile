@@ -2184,9 +2184,9 @@ private fun RaftAppShellReadyContent(
                         request = request,
                         workspaceEnabled = desktopModeOnLargeScreen,
                         session = session,
-                        // Hard off until the native route-token-verified commit action lands
-                        // (task #18, Jony follow-up); keeps the merged protocol inert.
-                        nativeGuardedCommitAvailable = false,
+                        // iOS RaftPageViewController + RaftAdaptiveNavigationSession implement
+                        // route-token-verified synchronous pop with CMP draft + IME fencing.
+                        nativeGuardedCommitAvailable = pager.pageData.isIOS,
                     )
                 if (nextSession != session) {
                     adaptiveWorkspaceStore.update { nextSession }
