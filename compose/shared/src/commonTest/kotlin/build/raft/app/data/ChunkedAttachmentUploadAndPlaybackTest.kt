@@ -954,6 +954,7 @@ class ChunkedAttachmentUploadAndPlaybackTest {
         gateway.onPutPart = { _, _, _, _, _ ->
             inPartPut.complete(Unit)
             CompletableDeferred<Unit>().await()
+            DataResult.Content(AttachmentUploadPartPutOutcome(AttachmentUploadPartPutOutcomeKind.Uploaded, 200))
         }
 
         val uploadJob =
