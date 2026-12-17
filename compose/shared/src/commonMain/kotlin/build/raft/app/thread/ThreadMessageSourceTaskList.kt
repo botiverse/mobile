@@ -37,8 +37,11 @@ import build.raft.app.data.ResolvedActor
 import build.raft.app.localizedLabel
 import build.raft.app.model.MemberKind
 import build.raft.app.model.TaskStatus
+import build.raft.app.raftDeletedAgentAvatar
 import build.raft.app.raftTaskStatus
 import build.raft.app.rememberRaftAgentStatusIndicatorState
+import build.raft.app.rememberTaskAssigneeIsDeletedAgent
+import build.raft.app.resolveTaskAssigneeDisplayName
 import build.raft.app.members.rememberRaftJointActor
 import build.raft.app.LocalToAnswerWaitingIndex
 import build.raft.app.WaitingOnYouTag
@@ -287,15 +290,25 @@ private fun ThreadMessageSourceTaskAssignee(
             memberId = task.assigneeId,
             enabled = onJointChannel && !task.assigneeIsViewer,
         )
+    val deletedAgent =
+        rememberTaskAssigneeIsDeletedAgent(
+            assigneeKind = task.assigneeKind,
+            assigneeId = task.assigneeId,
+            memberAvatarResolver = assigneeResolver,
+            carriedDeletedAt = task.assigneeDeletedAt,
+            jointActor = jointActor,
+        )
     val name =
         threadMessageSourceTaskAssigneeName(
             assigneeIsViewer = task.assigneeIsViewer,
             viewerLabel = stringResource(Res.string.thread_author_you),
             assigneeName = task.assigneeName,
             jointActor = jointActor,
+            isDeletedAgent = deletedAgent,
+            deletedAgentLabel = stringResource(Res.string.tasks_assignee_deleted_agent),
         )
     val agentStatus =
-        if (task.assigneeKind == MemberKind.Agent) {
+        if (!deletedAgent && task.assigneeKind == MemberKind.Agent) {
             rememberRaftAgentStatusIndicatorState(agentStatusResolver, task.assigneeId)
         } else {
             null
@@ -306,13 +319,14 @@ private fun ThreadMessageSourceTaskAssignee(
         viewer = task.assigneeIsViewer,
         avatar = {
             RaftAvatarWithStatus(
-                statusColor = agentStatus?.color,
+                statusColor = if (deletedAgent) null else agentStatus?.color,
                 avatarSize = avatarSize,
                 cutoutColor = RaftTheme.colors.layerCard,
             ) {
                 RaftMemberAvatar(
                     identity = RaftMemberAvatarIdentity(task.assigneeKind, task.assigneeId, serverId = null),
                     label = name,
+                    modifier = if (deletedAgent) Modifier.raftDeletedAgentAvatar() else Modifier,
                     avatarSize = avatarSize,
                     resolver = assigneeResolver,
                 )
@@ -322,19 +336,24 @@ private fun ThreadMessageSourceTaskAssignee(
 }
 
 /**
- * Web `TaskAssignee.tsx` (`slock #14517`): viewer reads "You"; in a joint channel an assignee
- * absent from this server's rosters takes the display name `POST /api/actors/resolve` returned
- * (falling back to handle, then the task's `claimedByName`).
+ * Web `TaskAssignee.tsx` (`slock #14517` + `#19382`): viewer reads "You"; a deleted agent reads
+ * localized "Deleted agent"; in a joint channel an assignee absent from this server's rosters takes
+ * the display name `POST /api/actors/resolve` returned (falling back to handle, then the task's
+ * `claimedByName`).
  */
 internal fun threadMessageSourceTaskAssigneeName(
     assigneeIsViewer: Boolean,
     viewerLabel: String,
     assigneeName: String?,
     jointActor: ResolvedActor?,
-): String {
-    if (assigneeIsViewer) return viewerLabel
-    val actorName =
-        jointActor?.displayName?.trim()?.takeIf { it.isNotEmpty() }
-            ?: jointActor?.name?.trim()?.takeIf { it.isNotEmpty() }
-    return actorName ?: assigneeName.orEmpty()
-}
+    isDeletedAgent: Boolean = false,
+    deletedAgentLabel: String = "",
+): String =
+    resolveTaskAssigneeDisplayName(
+        assigneeIsViewer = assigneeIsViewer,
+        viewerLabel = viewerLabel,
+        isDeletedAgent = isDeletedAgent,
+        deletedAgentLabel = deletedAgentLabel,
+        assigneeName = assigneeName,
+        jointActor = jointActor,
+    )

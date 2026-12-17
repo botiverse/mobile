@@ -7392,6 +7392,7 @@ private fun RaftAppShellReadyContent(
                                         directory = appShellConversationDirectory,
                                         members = tasksServerMembersEntry.members,
                                     ),
+                                serverId = readyServerId,
                             )
                         }
                         // The open pending page follows the board's copy of its task; when its conversation

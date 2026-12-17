@@ -2560,6 +2560,7 @@
     <string name="tasks_assignee_picker_title">負責人</string>
     <string name="tasks_search_assignees">搜尋負責人</string>
     <string name="tasks_assignee_unassigned">未指派</string>
+    <string name="tasks_assignee_deleted_agent">已刪除的 Agent</string>
     <string name="tasks_filter_created_by_me">我建立的</string>
     <string name="tasks_filter_assigned_to_me">指派給我的</string>
     <string name="tasks_detail_task_identifier">任務 #%1$d</string>

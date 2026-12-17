@@ -127,6 +127,7 @@ import build.raft.app.members.RaftMemberAvatarIdentity
 import build.raft.app.members.localized
 import build.raft.app.members.localizedLabel
 import build.raft.app.members.rememberRaftJointActor
+import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.rememberRaftMemberAvatarResolver
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberKind
@@ -148,7 +149,6 @@ import build.raft.app.resources.*
 import build.raft.app.thread.ThreadHeaderViewInChannelLink
 import build.raft.app.thread.key
 import build.raft.app.thread.localizedLabel
-import build.raft.app.thread.threadMessageSourceTaskAssigneeName
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftDescriptionList
 import build.raft.designsystem.components.RaftDescriptionListDirection
@@ -213,6 +213,7 @@ internal data class TaskHeadAssignee(
     val avatarWireValue: String? = null,
     val isViewer: Boolean = false,
     val isJointChannel: Boolean = false,
+    val deletedAt: String? = null,
 )
 
 /** A person referenced by the head (avatar/profile target). */
@@ -314,17 +315,21 @@ internal fun TaskSummary.taskConversationHeadModel(
                 memberDisplayName(member.kind, member.id.value)
                     ?: member.displayName.trim().takeIf { it.isNotBlank() }
             val id = member.id.value.trim()
-            if (id.isNotEmpty() && resolvedName != null) {
-                val channelMember = membersByKey[member.kind to member.id.value]
+            val channelMember = membersByKey[member.kind to member.id.value]
+            val deletedAt =
+                channelMember?.agentDeletedAt?.takeIf { it.isNotBlank() }
+                    ?: member.agentDeletedAt?.takeIf { it.isNotBlank() }
+            if (id.isNotEmpty() && (resolvedName != null || deletedAt != null || member.kind == MemberKind.Agent)) {
                 TaskHeadAssignee(
                     kind = member.kind,
                     id = id,
-                    displayName = resolvedName,
+                    displayName = resolvedName.orEmpty(),
                     avatarWireValue =
                         channelMember?.avatar?.let { channelMember.avatarWireValueForRenderedAvatar() }
                             ?: member.avatarWireValueForRenderedAvatar(),
                     isViewer = member.kind == MemberKind.Human && normalizedViewerId != null && id == normalizedViewerId,
                     isJointChannel = isJointChannel,
+                    deletedAt = deletedAt,
                 )
             } else {
                 null
@@ -673,6 +678,7 @@ internal fun TaskHeadContent(
      * conversation back to its top. Null in [TaskHeadPlacement.FirstRow] and on the pending task page.
      */
     onBackToTop: (() -> Unit)? = null,
+    memberAvatarResolver: RaftMemberAvatarResolver? = null,
 ) {
     val editorOpen = editing?.state?.isOpen == true
     val editOffered =
@@ -702,6 +708,7 @@ internal fun TaskHeadContent(
                 onOpenEarlierDiscussion = onOpenEarlierDiscussion,
                 onOpenAssigneeProfile = onOpenAssigneeProfile,
                 agentStatusResolver = agentStatusResolver,
+                memberAvatarResolver = memberAvatarResolver,
                 assigneePicker = assigneePicker,
             )
             TaskHeadHistorySection(model.history, initiallyHistoryOpen, onRetryHistory)
@@ -909,6 +916,7 @@ private fun TaskHeadFacts(
     onOpenEarlierDiscussion: (() -> Unit)?,
     onOpenAssigneeProfile: ((TaskHeadPerson) -> Unit)?,
     agentStatusResolver: RaftAgentStatusResolver?,
+    memberAvatarResolver: RaftMemberAvatarResolver?,
     assigneePicker: @Composable () -> Unit,
 ) {
     val bar = model.bar
@@ -951,6 +959,7 @@ private fun TaskHeadFacts(
                     serverId = model.avatarServerId,
                     editable = bar.assigneeEditable,
                     agentStatusResolver = agentStatusResolver,
+                    memberAvatarResolver = memberAvatarResolver,
                     onOpenAssignee = onOpenAssignee,
                     onOpenAssigneeProfile = onOpenAssigneeProfile,
                 )
@@ -1038,6 +1047,7 @@ private fun TaskHeadAssigneeValue(
     serverId: String?,
     editable: Boolean,
     agentStatusResolver: RaftAgentStatusResolver?,
+    memberAvatarResolver: RaftMemberAvatarResolver? = null,
     onOpenAssignee: () -> Unit,
     onOpenAssigneeProfile: ((TaskHeadPerson) -> Unit)?,
 ) {
@@ -1078,7 +1088,7 @@ private fun TaskHeadAssigneeValue(
         return
     }
     val jointSurface = assignee.isJointChannel || LocalRaftJointActorSurface.current
-    val avatarResolver = rememberRaftMemberAvatarResolver(serverId)
+    val avatarResolver = memberAvatarResolver ?: rememberRaftMemberAvatarResolver(serverId)
     val jointAvatarResolver = remember(avatarResolver, jointSurface) { avatarResolver.forJointSurface(jointSurface) }
     val jointActor =
         rememberRaftJointActor(
@@ -1087,32 +1097,54 @@ private fun TaskHeadAssigneeValue(
             memberId = assignee.id,
             enabled = jointSurface && !assignee.isViewer,
         )
-    val viewerLabel = stringResource(Res.string.thread_author_you)
-    val label =
-        threadMessageSourceTaskAssigneeName(
-            assigneeIsViewer = assignee.isViewer,
-            viewerLabel = viewerLabel,
-            assigneeName = assignee.displayName,
+    val deletedAgent =
+        rememberTaskAssigneeIsDeletedAgent(
+            assigneeKind = assignee.kind,
+            assigneeId = assignee.id,
+            memberAvatarResolver = jointAvatarResolver,
+            carriedDeletedAt = assignee.deletedAt,
             jointActor = jointActor,
         )
+    val viewerLabel = stringResource(Res.string.thread_author_you)
+    val deletedAgentLabel = stringResource(Res.string.tasks_assignee_deleted_agent)
+    val label =
+        resolveTaskAssigneeDisplayName(
+            assigneeIsViewer = assignee.isViewer,
+            viewerLabel = viewerLabel,
+            isDeletedAgent = deletedAgent,
+            deletedAgentLabel = deletedAgentLabel,
+            assigneeName = assignee.displayName,
+            jointActor = jointActor,
+        ).ifBlank { fallbackName?.takeIf { it.isNotBlank() } ?: unassigned }
     // Web TaskProperties: profile button accessibility label always uses the person's display name,
     // never "Open You's profile".
     val profileName =
-        threadMessageSourceTaskAssigneeName(
+        resolveTaskAssigneeDisplayName(
             assigneeIsViewer = false,
             viewerLabel = "",
+            isDeletedAgent = deletedAgent,
+            deletedAgentLabel = deletedAgentLabel,
             assigneeName = assignee.displayName,
             jointActor = jointActor,
         )
     val agentStatus =
-        agentStatusResolver?.let { resolver ->
-            rememberRaftAgentStatusIndicatorState(
-                agentStatusResolver = resolver,
-                memberId = if (assignee.kind == MemberKind.Agent) assignee.id else null,
-            )
+        if (!deletedAgent && assignee.kind == MemberKind.Agent) {
+            agentStatusResolver?.let { resolver ->
+                rememberRaftAgentStatusIndicatorState(
+                    agentStatusResolver = resolver,
+                    memberId = assignee.id,
+                )
+            }
+        } else {
+            null
         }
     val nameStyle = if (assignee.isViewer) typography.callout.copy(fontWeight = FontWeight.SemiBold) else typography.callout
-    val openProfile = onOpenAssigneeProfile?.let { open -> { open(TaskHeadPerson(assignee.kind, assignee.id, assignee.avatarWireValue)) } }
+    val openProfile =
+        if (deletedAgent) {
+            null
+        } else {
+            onOpenAssigneeProfile?.let { open -> { open(TaskHeadPerson(assignee.kind, assignee.id, assignee.avatarWireValue)) } }
+        }
     val openProfileLabel = stringResource(Res.string.task_head_open_assignee_profile, profileName)
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         val avatarBoxModifier =
@@ -1136,15 +1168,22 @@ private fun TaskHeadAssigneeValue(
                 Modifier.testTag(TaskHeadAssigneeAvatarTestTag)
             }
         Box(avatarBoxModifier, contentAlignment = Alignment.Center) {
+            val avatarModifier = if (deletedAgent) Modifier.raftDeletedAgentAvatar() else Modifier
             val face: @Composable () -> Unit = {
-                RaftAvatarTrigger(avatarSource) {
+                val avatar: @Composable () -> Unit = {
                     RaftMemberAvatar(
                         identity = RaftMemberAvatarIdentity(assignee.kind, assignee.id, serverId),
                         label = label,
+                        modifier = avatarModifier,
                         avatarSize = TaskHeadFactAvatarSize,
                         carriedAvatarWireValue = assignee.avatarWireValue,
                         resolver = jointAvatarResolver,
                     )
+                }
+                if (openProfile != null) {
+                    RaftAvatarTrigger(avatarSource) { avatar() }
+                } else {
+                    avatar()
                 }
             }
             if (agentStatus != null) {
@@ -1618,6 +1657,7 @@ internal fun TaskConversationHeadRoute(
      * ignored outside [TaskHeadPlacement.PullDown].
      */
     onBackToTop: (() -> Unit)? = null,
+    memberAvatarResolver: RaftMemberAvatarResolver? = null,
 ) {
     val probe = LocalTaskHeadCompositionProbe.current
     probe?.onRouteEntered(placement)
@@ -1781,6 +1821,7 @@ internal fun TaskConversationHeadRoute(
                         agentStatusResolver = agentStatusResolver,
                         onOpenAssigneeProfile = onOpenAssigneeProfile,
                         onBackToTop = pullDownBackToTop,
+                        memberAvatarResolver = memberAvatarResolver,
                     )
                 }
             }
@@ -1944,6 +1985,7 @@ internal fun TaskConversationHeadRoute(
                 agentStatusResolver = agentStatusResolver,
                 onOpenAssigneeProfile = onOpenAssigneeProfile,
                 onBackToTop = null,
+                memberAvatarResolver = memberAvatarResolver,
             )
         }
         // A phone's sheet (in place on a wide window: composed in the head above).
@@ -2151,6 +2193,7 @@ internal data class TaskConversationHeaderChrome(
     val assigneeAvatarWireValue: String? = null,
     val assigneeId: String? = null,
     val assigneeIsViewer: Boolean = false,
+    val assigneeDeletedAt: String? = null,
     /** The task's server: the assignee's face reads its member directory. */
     val avatarServerId: String? = null,
     /** Task lives in a joint channel (`task.channelType == "joint"`): remote assignees fall back to actors/resolve. */
@@ -2200,6 +2243,7 @@ internal fun TaskSummary.taskConversationHeaderChrome(
             assignee?.kind == MemberKind.Human &&
                 normalizedViewerId != null &&
                 assignee?.id?.value?.trim() == normalizedViewerId,
+        assigneeDeletedAt = assignee?.agentDeletedAt?.takeIf { it.isNotBlank() },
         avatarServerId = serverId?.trim()?.takeIf { it.isNotEmpty() },
         isJointChannel = parseConversationKindOrNull(channelType) == ConversationKind.Joint,
         summarized = summarized,
@@ -2220,6 +2264,7 @@ internal fun TaskConversationBarTitle(
     modifier: Modifier = Modifier,
     headerStatus: String? = null,
     headerStatusShowDelayMillis: Long = RaftHeaderStatusTitleDefaults.ShowDelayMillis,
+    memberAvatarResolver: RaftMemberAvatarResolver? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -2292,9 +2337,13 @@ internal fun TaskConversationBarTitle(
                 )
                 RaftTaskStatusBadge(chrome.status.raftTaskStatus(), chrome.status.localizedLabel(), size = RaftTaskStatusBadgeSize.Sm)
                 // The face only (Kirby: a cut name says less than the face), named for screen readers.
-                chrome.assigneeName?.let { name ->
+                val barAssigneeName = chrome.assigneeName?.takeIf { it.isNotBlank() }
+                val hasBarAssignee =
+                    barAssigneeName != null ||
+                        (chrome.assigneeKind == MemberKind.Agent && !chrome.assigneeId.isNullOrBlank())
+                if (hasBarAssignee) {
                     val jointSurface = chrome.isJointChannel || LocalRaftJointActorSurface.current
-                    val avatarResolver = rememberRaftMemberAvatarResolver(chrome.avatarServerId)
+                    val avatarResolver = memberAvatarResolver ?: rememberRaftMemberAvatarResolver(chrome.avatarServerId)
                     val jointAvatarResolver =
                         remember(avatarResolver, jointSurface) { avatarResolver.forJointSurface(jointSurface) }
                     val jointActor =
@@ -2302,24 +2351,40 @@ internal fun TaskConversationBarTitle(
                             memberAvatarResolver = jointAvatarResolver,
                             kind = chrome.assigneeKind,
                             memberId = chrome.assigneeId,
-                            enabled = jointSurface,
+                            enabled = jointSurface && !chrome.assigneeIsViewer,
                         )
-                    val viewerLabel = stringResource(Res.string.thread_author_you)
-                    val assigneeLabel =
-                        threadMessageSourceTaskAssigneeName(
-                            assigneeIsViewer = chrome.assigneeIsViewer,
-                            viewerLabel = viewerLabel,
-                            assigneeName = name,
+                    val deletedAgent =
+                        rememberTaskAssigneeIsDeletedAgent(
+                            assigneeKind = chrome.assigneeKind,
+                            assigneeId = chrome.assigneeId,
+                            memberAvatarResolver = jointAvatarResolver,
+                            carriedDeletedAt = chrome.assigneeDeletedAt,
                             jointActor = jointActor,
                         )
-                    RaftMemberAvatar(
-                        identity = RaftMemberAvatarIdentity(chrome.assigneeKind, chrome.assigneeId, chrome.avatarServerId),
-                        label = assigneeLabel,
-                        modifier = Modifier.semantics { contentDescription = assigneeLabel },
-                        avatarSize = RaftAvatarSize.Xs.edge,
-                        carriedAvatarWireValue = chrome.assigneeAvatarWireValue,
-                        resolver = jointAvatarResolver,
-                    )
+                    val viewerLabel = stringResource(Res.string.thread_author_you)
+                    val deletedAgentLabel = stringResource(Res.string.tasks_assignee_deleted_agent)
+                    val assigneeLabel =
+                        resolveTaskAssigneeDisplayName(
+                            assigneeIsViewer = chrome.assigneeIsViewer,
+                            viewerLabel = viewerLabel,
+                            isDeletedAgent = deletedAgent,
+                            deletedAgentLabel = deletedAgentLabel,
+                            assigneeName = barAssigneeName,
+                            jointActor = jointActor,
+                        )
+                    if (assigneeLabel.isNotBlank()) {
+                        RaftMemberAvatar(
+                            identity = RaftMemberAvatarIdentity(chrome.assigneeKind, chrome.assigneeId, chrome.avatarServerId),
+                            label = assigneeLabel,
+                            modifier =
+                                Modifier
+                                    .then(if (deletedAgent) Modifier.raftDeletedAgentAvatar() else Modifier)
+                                    .semantics { contentDescription = assigneeLabel },
+                            avatarSize = RaftAvatarSize.Xs.edge,
+                            carriedAvatarWireValue = chrome.assigneeAvatarWireValue,
+                            resolver = jointAvatarResolver,
+                        )
+                    }
                 }
                 TaskBarChevron(open = chrome.headFloatOpen)
             }

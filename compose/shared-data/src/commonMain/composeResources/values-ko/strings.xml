@@ -2560,6 +2560,7 @@
     <string name="tasks_assignee_picker_title">담당자</string>
     <string name="tasks_search_assignees">담당자 검색</string>
     <string name="tasks_assignee_unassigned">담당자 없음</string>
+    <string name="tasks_assignee_deleted_agent">삭제된 에이전트</string>
     <string name="tasks_filter_created_by_me">내가 만든 작업</string>
     <string name="tasks_filter_assigned_to_me">나에게 할당된 작업</string>
     <string name="tasks_detail_task_identifier">작업 #%1$d</string>

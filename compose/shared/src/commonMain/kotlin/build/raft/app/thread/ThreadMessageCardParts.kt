@@ -69,9 +69,13 @@ import build.raft.app.raftArgbHex
 import build.raft.app.raftAvatarKind
 import build.raft.app.raftFloatingContentClickTarget
 import build.raft.app.raftMemberAvatarCacheSubject
+import build.raft.app.members.EmptyRaftMemberAvatarResolver
+import build.raft.app.members.LocalRaftJointActorSurface
+import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.rememberRaftJointActor
 import build.raft.app.members.rememberRaftMemberAvatarPending
 import build.raft.app.members.rememberRaftMemberAvatarWireValue
+import build.raft.app.rememberTaskAssigneeIsDeletedAgent
 import build.raft.app.model.resolveAvatarSlot
 import build.raft.app.model.ServerId
 import androidx.compose.runtime.Composable
@@ -1182,7 +1186,8 @@ internal fun ThreadMessageFooterMeta(
      * `handleMobileReactionAddClick` opens its quick strip there); null when the message can't be
      * quick-reacted to, where it falls back to the message menu.
      */
-    onShowQuickReactions: ((RaftPopoverAnchor) -> Unit)? = null
+    onShowQuickReactions: ((RaftPopoverAnchor) -> Unit)? = null,
+    memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
 ) {
     val pendingReactionVisuals = LocalThreadPendingReactionVisuals.current
     val hasTask = message.hasThreadTaskFooterMeta()
@@ -1209,7 +1214,34 @@ internal fun ThreadMessageFooterMeta(
         if (hasTask) {
             // raft-ui TaskChip: the number and the assignee are two labels `gap-1.5` apart.
             val untitledTaskLabel = stringResource(Res.string.drafts_row_task_untitled)
-            val labelParts = threadMessageTaskMetaLabelParts(message, resolvedTaskAssigneeName, untitledTaskLabel)
+            val taskAssigneeKind = message.taskAssigneeKind.parsedMemberKindOrNull()
+            val onJointSurface = memberAvatarResolver.jointSurface || LocalRaftJointActorSurface.current
+            val taskJointActor =
+                rememberRaftJointActor(
+                    memberAvatarResolver = memberAvatarResolver,
+                    kind = taskAssigneeKind,
+                    memberId = message.taskAssigneeId,
+                    enabled = onJointSurface && taskAssigneeKind != null && !message.taskAssigneeId.isNullOrBlank(),
+                )
+            val taskAssigneeDeletedAgent =
+                rememberTaskAssigneeIsDeletedAgent(
+                    assigneeKind = taskAssigneeKind,
+                    assigneeId = message.taskAssigneeId,
+                    memberAvatarResolver = memberAvatarResolver,
+                    jointActor = taskJointActor,
+                )
+            val effectiveAssigneeName =
+                taskJointActor?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: taskJointActor?.name?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: resolvedTaskAssigneeName
+            val labelParts =
+                threadMessageTaskMetaLabelParts(
+                    message = message,
+                    resolvedTaskAssigneeName = effectiveAssigneeName,
+                    untitledLabel = untitledTaskLabel,
+                    isDeletedAgent = taskAssigneeDeletedAgent,
+                    deletedAgentLabel = stringResource(Res.string.tasks_assignee_deleted_agent),
+                )
             val selectedStatus = message.taskStatus.threadTaskStatusOption()
             val taskChipClick: ((RaftPopoverAnchor) -> Unit)? =
                 when {
@@ -1507,17 +1539,24 @@ internal fun threadMessageTaskMetaLabelParts(
     message: RaftThreadMessageItem,
     resolvedTaskAssigneeName: String? = null,
     untitledLabel: String,
+    isDeletedAgent: Boolean = false,
+    deletedAgentLabel: String = "",
 ): Pair<String, String?>? {
     val number = message.taskNumber?.let { "#$it" }
-    val assignee =
-        resolvedTaskAssigneeName
-            ?.trim()
-            ?.removePrefix("@")
-            ?.takeIf { it.isNotBlank() }
-    if (number == null && assignee == null && message.taskStatus.isNullOrBlank() && message.taskId.isNullOrBlank()) {
+    val assigneeLabel =
+        if (isDeletedAgent && deletedAgentLabel.isNotBlank()) {
+            deletedAgentLabel
+        } else {
+            resolvedTaskAssigneeName
+                ?.trim()
+                ?.removePrefix("@")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { "@$it" }
+        }
+    if (number == null && assigneeLabel == null && message.taskStatus.isNullOrBlank() && message.taskId.isNullOrBlank()) {
         return null
     }
-    return (number ?: untitledLabel) to assignee?.let { "@$it" }
+    return (number ?: untitledLabel) to assigneeLabel
 }
 
 internal fun String.isDisplaySafeTaskAssigneeName(assigneeId: String? = null): Boolean {

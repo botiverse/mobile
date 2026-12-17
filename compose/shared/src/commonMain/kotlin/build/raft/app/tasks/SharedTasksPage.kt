@@ -1668,6 +1668,7 @@ private fun SharedTasksLoadedBodyContent(
                                         }
                                     },
                                     assigneePicker = cardAssigneePicker,
+                                    serverId = serverId,
                                     onLongPressTask = { task, anchor ->
                                         if (showHeader) {
                                             toggleTaskSelection(task)
@@ -2349,6 +2350,7 @@ private fun SharedTasksBoardColumn(
     selecting: Boolean = false,
     selectedTaskIds: Set<String> = emptySet(),
     dmPeerNameOf: (ChannelId?) -> String? = { null },
+    serverId: String? = null,
 ) {
     val columnListState = rememberLazyListState()
     val scrollToTopRequestFence = remember { AppShellScrollToTopRequestFence(scrollToTopRequest) }
@@ -2457,6 +2459,7 @@ private fun SharedTasksBoardColumn(
                                 selecting = selecting,
                                 selected = task.id.value in selectedTaskIds,
                                 dmPeerName = dmPeerNameOf(task.channelId),
+                                serverId = serverId,
                             )
                         }
                     }
@@ -2579,6 +2582,7 @@ private fun SharedTaskCard(
     selecting: Boolean = false,
     selected: Boolean = false,
     dmPeerName: String? = null,
+    serverId: String? = null,
 ) {
     // Keep a live card coordinate so long-press conversion remains correct after scrolling.
     val rootAnchor =
@@ -2728,12 +2732,16 @@ private fun SharedTaskCard(
                 // Android-only assignee chip (declared divergence). Task #251: it
                 // shrink-wraps its label like Web's InlineBadgeEditor; long display names
                 // are capped and ellipsized.
-                val assigneeDisplayName = task.tasksAssigneeDisplayName()
+                val assigneeLabel =
+                    rememberTaskAssigneeChipOrLegacyLabel(
+                        task = task,
+                        fallbackName = task.tasksAssigneeDisplayName(),
+                        serverId = serverId,
+                    ) ?: stringResource(Res.string.tasks_assignee_unassigned)
                 // The chip's own box: a picker in place anchors to it.
                 Box {
                     RaftAnchoredMetaChip(
-                        label = assigneeDisplayName?.let { "@$it" }
-                            ?: stringResource(Res.string.tasks_assignee_unassigned),
+                        label = assigneeLabel,
                         iconName = null,
                         color = RaftColor.SurfaceWhite,
                         onClick = onAssigneeBadgeClick,

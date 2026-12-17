@@ -849,6 +849,7 @@ internal fun ThreadMessageMenuOverlays(
                     task = linkedTask,
                     assigneeOptions = taskAssigneeOptions,
                     agentStatusResolver = agentStatusResolver,
+                    serverId = LocalThreadViewerServerId.current,
                     onDismiss = { menuState.taskStatusMenuMessageId = null },
                     onStatusSelect = { selectedId ->
                         menuState.taskStatusMenuMessageId = null

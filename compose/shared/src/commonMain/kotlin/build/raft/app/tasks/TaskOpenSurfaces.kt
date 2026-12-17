@@ -80,6 +80,7 @@ import build.raft.app.data.ThreadApiResult
 import build.raft.app.data.toThreadAttachmentCommentsFailureProjection
 import build.raft.app.localizedLabel
 import build.raft.app.members.LocalRaftJointActorSurface
+import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.localizedLabel
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
@@ -591,6 +592,7 @@ internal fun TaskOpenSurfaceHost(
                 task = surface.task,
                 onDismiss = { flow.dismiss() },
                 dmPeerName = dmPeerNameFor(surface.task),
+                serverId = serverId,
             )
         null -> Unit
     }
@@ -1161,14 +1163,19 @@ internal fun TaskPendingConversationPage(
  * it and who has it, and the read-only notice. Posting is not possible.
  */
 @Composable
-internal fun TaskLegacyPanelSheet(task: TaskSummary, onDismiss: () -> Unit, dmPeerName: String? = null) {
+internal fun TaskLegacyPanelSheet(
+    task: TaskSummary,
+    onDismiss: () -> Unit,
+    dmPeerName: String? = null,
+    serverId: String? = null,
+) {
     RaftDialogSheet(
         onDismissRequest = onDismiss,
         title = taskLegacyPanelTitle(task, dmPeerName = dmPeerName),
         commitLabel = null,
         onCommit = {},
     ) {
-        TaskLegacyPanelBody(task, Modifier.weight(1f, fill = false))
+        TaskLegacyPanelBody(task, Modifier.weight(1f, fill = false), serverId = serverId)
     }
 }
 
@@ -1188,10 +1195,22 @@ internal fun taskLegacyPanelTitle(task: TaskSummary, dmPeerName: String? = null)
 
 /** The legacy panel's body (the sheet's content; screenshot tests frame it themselves). */
 @Composable
-internal fun TaskLegacyPanelBody(task: TaskSummary, modifier: Modifier = Modifier) {
+internal fun TaskLegacyPanelBody(
+    task: TaskSummary,
+    modifier: Modifier = Modifier,
+    serverId: String? = null,
+    memberAvatarResolver: RaftMemberAvatarResolver? = null,
+) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val unknown = stringResource(Res.string.task_legacy_unknown)
+    val assigneeLabel =
+        rememberTaskAssigneeChipOrLegacyLabel(
+            task = task,
+            fallbackName = task.assignee?.displayName,
+            serverId = serverId,
+            memberAvatarResolver = memberAvatarResolver,
+        ) ?: stringResource(Res.string.tasks_assignee_unassigned)
     run {
         Column(
             modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -1218,7 +1237,7 @@ internal fun TaskLegacyPanelBody(task: TaskSummary, modifier: Modifier = Modifie
                 LegacyProperty(stringResource(Res.string.task_legacy_created_by), task.creator?.displayName?.let { "@$it" } ?: unknown)
                 LegacyProperty(
                     stringResource(Res.string.task_legacy_assignee),
-                    task.assignee?.displayName?.let { "@$it" } ?: stringResource(Res.string.tasks_assignee_unassigned),
+                    assigneeLabel,
                 )
             }
             RaftBanner(
