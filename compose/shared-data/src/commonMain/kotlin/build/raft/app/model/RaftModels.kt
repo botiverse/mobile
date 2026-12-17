@@ -1201,6 +1201,8 @@ data class Attachment(
     val hasThumbnail: Boolean? = null,
     val presentation: String? = null,
     val sticker: StickerRef? = null,
+    /** Declared video encoding (`"client_compressed"` | `"original"` | unknown future values, #raft-architecture:#85). */
+    val videoEncoding: String? = null,
 )
 
 @Serializable

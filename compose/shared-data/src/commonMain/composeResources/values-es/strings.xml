@@ -991,6 +991,8 @@
     <string name="thread_composer_attachment_upload_failed">No se pudo subir</string>
     <string name="thread_composer_attachment_uploading">Subiendo</string>
     <string name="thread_composer_attachment_checking">Comprobando archivo…</string>
+    <string name="thread_composer_attachment_video_compress_queued">En espera para comprimir</string>
+    <string name="thread_composer_attachment_video_compressing">Comprimiendo %1$s</string>
     <string name="thread_composer_attachment_finishing">Finalizando la subida…</string>
     <string name="thread_composer_attachment_removing">Quitando el archivo adjunto…</string>
     <string name="thread_composer_attachment_discard_failed">No se pudo quitar el archivo. Selecciona Quitar para volver a intentarlo.</string>

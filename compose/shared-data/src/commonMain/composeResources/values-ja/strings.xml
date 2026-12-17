@@ -991,6 +991,8 @@
     <string name="thread_composer_attachment_upload_failed">アップロードに失敗しました</string>
     <string name="thread_composer_attachment_uploading">アップロード中</string>
     <string name="thread_composer_attachment_checking">ファイルを確認中…</string>
+    <string name="thread_composer_attachment_video_compress_queued">圧縮待ち</string>
+    <string name="thread_composer_attachment_video_compressing">圧縮中 %1$s</string>
     <string name="thread_composer_attachment_finishing">アップロードの完了処理中…</string>
     <string name="thread_composer_attachment_removing">添付ファイルを削除しています…</string>
     <string name="thread_composer_attachment_discard_failed">削除できませんでした。「削除」を選んでもう一度お試しください。</string>

@@ -507,6 +507,10 @@ private val CHUNKED_START_OVER_CODES =
     diagnosticsLogger: (String) -> Unit = {},
     delayMillis: suspend (Long) -> Unit = ::delay,
     nowMillis: () -> Long = ::defaultNowMillis,
+    videoEncoding: String? = null,
+    compressedTempFileRef: String? = null,
+    sourceFileName: String? = null,
+    sourceSizeBytes: Long? = null,
 ): DataResult<ChunkedSessionCompleteOutcome> {
     val stats = ChunkedUploadTransferStats()
     val uploadTiming = currentCoroutineContext()[RaftAttachmentUploadTimingRecorder]
@@ -579,6 +583,7 @@ private val CHUNKED_START_OVER_CODES =
                         serverId = serverId,
                         sizeBytes = sizeBytes,
                         computeHeadSha256 = ::headSha256,
+                        expectedVideoEncoding = videoEncoding,
                     )
                 when (match) {
                     ChunkedUploadResumeKeyMatch.Match -> {
@@ -674,6 +679,7 @@ private val CHUNKED_START_OVER_CODES =
             clientRequestId = activeClientRequestId,
             transfer = ATTACHMENT_UPLOAD_TRANSFER_CHUNKED,
             fileLastModifiedMs = null,
+            videoEncoding = videoEncoding,
         )
 
     var createResult = raftUploadControlCall { create(createRequest) }
@@ -762,6 +768,10 @@ private val CHUNKED_START_OVER_CODES =
                         headSha256 = digest,
                         savedAtMs = now,
                         expiresAtMs = expiresAtMs,
+                        videoEncoding = videoEncoding,
+                        compressedTempFileRef = compressedTempFileRef,
+                        sourceFileName = sourceFileName,
+                        sourceSizeBytes = sourceSizeBytes,
                     )
                 )
             }
@@ -1362,7 +1372,7 @@ private fun DataResult<*>.isQuotaOrActiveSessionLimitRefusal(): Boolean {
     return serverCode == "file_upload_quota_exceeded" || code == "file_upload_quota_exceeded"
 }
 
-private suspend fun isExplicitUserChunkedUploadCancellation(caught: CancellationException): Boolean {
+@RaftCoreInternalApi suspend fun isExplicitUserChunkedUploadCancellation(caught: CancellationException): Boolean {
     val context = currentCoroutineContext()
     val jobCancellation = if (!context.isActive) runCatching { context.ensureActive() }.exceptionOrNull() else null
     val tagged = raftUploadCancelledIn(caught, jobCancellation) ?: return false

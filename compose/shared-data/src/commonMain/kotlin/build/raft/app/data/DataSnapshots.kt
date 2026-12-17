@@ -1091,7 +1091,9 @@ enum class ThreadReplySummariesAuthority {
 
 data class AttachmentUploadRequest(
     val channelId: ChannelId,
-    val files: List<PlatformFile>
+    val files: List<PlatformFile>,
+    /** Optional `videoEncoding` (`"client_compressed"` | `"original"`) sent on legacy multipart when `videoCompression` is advertised. */
+    val videoEncoding: String? = null,
 )
 
 /**
@@ -1133,6 +1135,21 @@ data class AttachmentUploadResult(
     val acceptsFileLastModifiedMs: Boolean = false,
 )
 
+/**
+ * Client-side video compression profile advertised by `GET /api/attachments/upload-capabilities`
+ * when `video_send_compression_v0` is enabled (`#raft-architecture:#85`,
+ * `docs/contracts/attachment-chunked-upload.md`).
+ */
+@RaftCoreInternalApi data class AttachmentVideoCompressionCapability(
+    val profile: String,
+    val maxLongSidePx: Int,
+    val videoBitrate: Int,
+    val audioBitrate: Int,
+    val container: String,
+    val videoCodec: String,
+    val audioCodec: String,
+)
+
 data class AttachmentUploadCapabilities(
     val maxBytes: Long,
     /** Server-authoritative direct-session availability.  Never infer this from the route. */
@@ -1144,6 +1161,8 @@ data class AttachmentUploadCapabilities(
     val stickers: StickerLimits? = null,
     /** Present only when chunked upload is enabled for this server; null on older servers / flag OFF. */
     @RaftCoreInternalApi val chunkedUpload: AttachmentChunkedUploadCapability? = null,
+    /** Present only when `video_send_compression_v0` is enabled for this server; null on older servers / flag OFF. */
+    @RaftCoreInternalApi val videoCompression: AttachmentVideoCompressionCapability? = null,
 )
 
 /** Input for the authenticated direct attachment-session create operation. */
@@ -1157,6 +1176,8 @@ data class AttachmentUploadSessionCreateRequest(
     val transfer: String? = null,
     /** Sent only with `transfer == "chunked"` when `acceptsFileLastModifiedMs == true` and mtime >= 0. */
     val fileLastModifiedMs: Long? = null,
+    /** `"client_compressed"` or `"original"`, sent ONLY when `videoCompression` capability is advertised. */
+    val videoEncoding: String? = null,
 )
 
 /** Presigned PUT instructions returned by the server.  [url] is never persisted or logged. */

@@ -991,6 +991,8 @@
     <string name="thread_composer_attachment_upload_failed">Falha no envio</string>
     <string name="thread_composer_attachment_uploading">Enviando</string>
     <string name="thread_composer_attachment_checking">Verificando arquivo…</string>
+    <string name="thread_composer_attachment_video_compress_queued">Aguardando compressão</string>
+    <string name="thread_composer_attachment_video_compressing">Comprimindo %1$s</string>
     <string name="thread_composer_attachment_finishing">Concluindo o envio…</string>
     <string name="thread_composer_attachment_removing">Removendo o anexo…</string>
     <string name="thread_composer_attachment_discard_failed">Não foi possível remover o anexo. Selecione Remover para tentar novamente.</string>

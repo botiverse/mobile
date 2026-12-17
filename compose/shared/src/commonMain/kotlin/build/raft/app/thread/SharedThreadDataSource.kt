@@ -2162,8 +2162,10 @@ internal class SharedThreadDataSource(
     suspend fun uploadAttachments(
         channelId: String,
         files: List<PlatformFile>,
-        onProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null
-    ): DataResult<AttachmentUploadResult> = attachmentTransfers.uploadAttachments(channelId, files, onProgress)
+        onProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null,
+        videoEncoding: String? = null,
+    ): DataResult<AttachmentUploadResult> =
+        attachmentTransfers.uploadAttachments(channelId, files, onProgress, videoEncoding)
 
     suspend fun captureDirectAttachmentUploadOperation(
         diagnosticsLogger: (String) -> Unit = {},

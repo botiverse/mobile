@@ -4,6 +4,10 @@ import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.model.Attachment
 import build.raft.app.model.ChannelId
+import build.raft.app.model.ServerId
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
+import build.raft.app.network.sync.DiagnosticFeatureFlagScope
+import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -171,6 +175,10 @@ import kotlin.random.Random
         onPhase: (ThreadComposerDirectUploadPhase) -> Unit = {},
         onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null,
         capabilities: AttachmentUploadCapabilities? = null,
+        videoEncoding: String? = null,
+        compressedTempFileRef: String? = null,
+        sourceFileName: String? = null,
+        sourceSizeBytes: Long? = null,
     ): DataResult<Attachment> =
         coordinator.uploadOneThreadFile(
             channelId = channelId,
@@ -179,6 +187,10 @@ import kotlin.random.Random
             onPhase = onPhase,
             onUploadProgress = onUploadProgress,
             capabilities = capabilities,
+            videoEncoding = videoEncoding,
+            compressedTempFileRef = compressedTempFileRef,
+            sourceFileName = sourceFileName,
+            sourceSizeBytes = sourceSizeBytes,
         )
 }
 
@@ -280,6 +292,9 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
     private val inFlightRegistry: ChunkedAttachmentUploadInFlightRegistry = RaftProcessInFlightChunkedUploads.registry,
     private val delayMillis: suspend (Long) -> Unit = ::delay,
     private val nowMillis: () -> Long = ::defaultNowMillis,
+    private val videoCompressionCoordinator: VideoSendCompressionCoordinator = RaftProcessVideoSendCompression.coordinator,
+    private val videoCompressionOverrideRegistry: DiagnosticFeatureFlagOverrideRegistry = ProcessDiagnosticFeatureFlagOverrides.registry,
+    private val serverFeatureFlags: SharedServerFeatureFlags? = null,
 ) {
     private companion object {
         /**
@@ -343,15 +358,76 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
             )
         }
 
+        val videoCompressionScope =
+            authority?.let { auth ->
+                DiagnosticFeatureFlagScope(
+                    environmentId = auth.environmentId,
+                    accountId = auth.accountId,
+                    serverId = auth.serverId,
+                )
+            }
+        val effectiveVideoConfig =
+            resolveEffectiveVideoSendCompression(
+                serverCapability = capabilities.videoCompression,
+                serverFlagEnabled =
+                    capabilities.videoCompression != null ||
+                        serverFeatureFlags?.isVideoSendCompressionEnabled(authority?.serverId?.takeIf { it.isNotBlank() }?.let(::ServerId)) == true,
+                scope = videoCompressionScope,
+                overrideRegistry = videoCompressionOverrideRegistry,
+            )
+
+        // When `video_send_compression_v0` is active, compress eligible videos before final size
+        // admission and chunked/direct routing so compressed outputs seamlessly use chunked upload
+        // when >10 MiB and carry accurate filename/mimeType/sizeBytes/videoEncoding.
+        val preparedVideoResultsById = LinkedHashMap<String, VideoSendPreparedResult>()
+        val createdTempRefs = mutableListOf<Pair<String?, String>>()
+        val candidateFiles =
+            if (!effectiveVideoConfig.enabled) {
+                files
+            } else {
+                try {
+                    files.map { rawFile ->
+                        if (!isVideoUploadMime(rawFile.mimeType)) {
+                            rawFile
+                        } else {
+                            val stated =
+                                when (val prep = safeCall("prepare") { gateway.prepare(rawFile.copy(sizeBytes = null)) }) {
+                                    is DataResult.Content -> prep.data
+                                    else -> rawFile
+                                }
+                            val key = "batch:${channelId.value}:${rawFile.id.trim()}"
+                            val preparedVideo =
+                                videoCompressionCoordinator.prepareForUpload(
+                                    file = stated,
+                                    config = effectiveVideoConfig,
+                                    decisionKey = key,
+                                    environmentId = authority?.environmentId.orEmpty(),
+                                    accountId = authority?.accountId.orEmpty(),
+                                    serverId = authority?.serverId.orEmpty(),
+                                )
+                            preparedVideoResultsById[rawFile.id.trim()] = preparedVideo
+                            preparedVideo.tempFileRef?.let { ref -> createdTempRefs += key to ref }
+                            preparedVideo.uploadFile
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    createdTempRefs.forEach { (key, ref) -> videoCompressionCoordinator.release(key, ref) }
+                    throw cancelled
+                }
+            }
+
         // Resolve every file before the first reservation.  A fileRef-only descriptor has no
         // trustworthy caller-provided length, so the gateway must stat it (under the same bound
         // authority) and return a positive verified size.  Preflighting the complete list also
         // prevents a late sibling stat failure from leaving earlier sessions to compensate.
-        val normalizedFilesResult = prepareFiles(files, capabilities.maxBytes)
+        val normalizedFilesResult = prepareFiles(candidateFiles, capabilities.maxBytes)
         val normalizedFiles =
             when (normalizedFilesResult) {
                 is DataResult.Content -> normalizedFilesResult.data
-                else -> return normalizedFilesResult.asBatchFailure("attachment_upload_batch_invalid_request")
+                else -> {
+                    createdTempRefs.forEach { (key, ref) -> videoCompressionCoordinator.release(key, ref) }
+                    return normalizedFilesResult.asBatchFailure("attachment_upload_batch_invalid_request")
+                }
             }
         // Keep reservation ids independently from the parsed response object. A create response
         // can be malformed after the server has already reserved an id; the id must still enter
@@ -365,6 +441,8 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
             for (file in normalizedFiles) {
                 val fileSizeBytes = file.sizeBytes
                     ?: error("prepared direct upload file has no verified size")
+                val preparedVideo = preparedVideoResultsById[file.id.trim()]
+                val wireVideoEncoding = preparedVideo?.videoEncodingForWire
                 if (chunkedCap != null && fileSizeBytes >= chunkedCap.minBytes) {
                     val chunkedResult =
                         gateway.runChunkedUploadLifecycle(
@@ -413,6 +491,8 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
                             diagnosticsLogger = diagnosticsLogger,
                             delayMillis = delayMillis,
                             nowMillis = nowMillis,
+                            videoEncoding = wireVideoEncoding,
+                            compressedTempFileRef = preparedVideo?.tempFileRef,
                         )
                     when (chunkedResult) {
                         is DataResult.Content -> {
@@ -441,6 +521,7 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
                         // value for refs or the exact byte-array length for in-memory files.
                         sizeBytes = fileSizeBytes,
                         clientRequestId = newAttachmentUploadClientRequestId(),
+                        videoEncoding = wireVideoEncoding,
                     )
                 val createAttempt =
                     // A server may accept/create the reservation before the caller is canceled.
@@ -606,6 +687,8 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
                     )
                 )
             )
+        } finally {
+            createdTempRefs.forEach { (key, ref) -> videoCompressionCoordinator.release(key, ref) }
         }
     }
 
@@ -623,6 +706,10 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
         onPhase: (ThreadComposerDirectUploadPhase) -> Unit = {},
         onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null,
         capabilities: AttachmentUploadCapabilities? = null,
+        videoEncoding: String? = null,
+        compressedTempFileRef: String? = null,
+        sourceFileName: String? = null,
+        sourceSizeBytes: Long? = null,
     ): DataResult<Attachment> =
         gateway.uploadOneThreadFile(
             channelId = channelId,
@@ -637,6 +724,10 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
             diagnosticsLogger = diagnosticsLogger,
             delayMillis = delayMillis,
             nowMillis = nowMillis,
+            videoEncoding = videoEncoding,
+            compressedTempFileRef = compressedTempFileRef,
+            sourceFileName = sourceFileName,
+            sourceSizeBytes = sourceSizeBytes,
         )
 
     private suspend fun completeWithWhitelistedRetry(

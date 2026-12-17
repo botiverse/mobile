@@ -61,6 +61,12 @@ import kotlinx.coroutines.withContext
             ids.getOrPut(identity) { newAttachmentUploadClientRequestId() }
         }
 
+    /** Mints and stores a fresh idempotency key (used after evicted compressed temp fallback, #19299). */
+    suspend fun reset(identity: ThreadAttachmentUploadAttemptIdentity): String =
+        mutex.withLock {
+            newAttachmentUploadClientRequestId().also { ids[identity] = it }
+        }
+
     /**
      * Which upload attempt of this picked file starts now: 1, then 2 for its first Retry, ... The
      * `attempt` of `slock.attachment.upload_finished`; counted for as long as this owner lives.
@@ -148,6 +154,10 @@ private val COMPLETE_RETRY_CODES =
     diagnosticsLogger: (String) -> Unit = {},
     delayMillis: suspend (Long) -> Unit = ::delay,
     nowMillis: () -> Long = ::defaultNowMillis,
+    videoEncoding: String? = null,
+    compressedTempFileRef: String? = null,
+    sourceFileName: String? = null,
+    sourceSizeBytes: Long? = null,
 ): DataResult<Attachment> {
     val prepared =
         when (val preparedResult = prepare(file.copy(sizeBytes = null))) {
@@ -190,6 +200,10 @@ private val COMPLETE_RETRY_CODES =
                     diagnosticsLogger = diagnosticsLogger,
                     delayMillis = delayMillis,
                     nowMillis = nowMillis,
+                    videoEncoding = videoEncoding,
+                    compressedTempFileRef = compressedTempFileRef,
+                    sourceFileName = sourceFileName,
+                    sourceSizeBytes = sourceSizeBytes,
                 )
         ) {
             is DataResult.Content -> DataResult.Content(chunkedOutcome.data.attachment)
@@ -208,6 +222,7 @@ private val COMPLETE_RETRY_CODES =
             mimeType = prepared.mimeType.orEmpty().ifBlank { "application/octet-stream" },
             sizeBytes = sizeBytes,
             clientRequestId = clientRequestId,
+            videoEncoding = videoEncoding,
         )
     val created =
         // `control_ms`: the session create, with any token refresh and resend inside it.

@@ -11,6 +11,7 @@ import build.raft.app.data.MOBILE_TEXT_AUTOSPACE_FEATURE_FLAG_KEY
 import build.raft.app.data.MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY
 import build.raft.app.data.SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY
 import build.raft.app.data.THREAD_MARKDOWN_SINGLE_PARAGRAPH_LIGHT_FEATURE_FLAG_KEY
+import build.raft.app.data.VIDEO_SEND_COMPRESSION_FEATURE_FLAG_KEY
 import build.raft.app.data.defaultNowMillis
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -468,6 +469,12 @@ class DiagnosticFeatureFlagOverrideRegistry(
                 nowMillis = nowMillis,
                 expiryScheduler = expiryScheduler,
                 onChanged = { bumpRevision(MOBILE_IOS_NATIVE_TEXT_INPUT_FEATURE_FLAG_KEY) },
+            ),
+            ServerExactDiagnosticFeatureFlagConsumer(
+                key = VIDEO_SEND_COMPRESSION_FEATURE_FLAG_KEY,
+                nowMillis = nowMillis,
+                expiryScheduler = expiryScheduler,
+                onChanged = { bumpRevision(VIDEO_SEND_COMPRESSION_FEATURE_FLAG_KEY) },
             ),
         ).associateBy { it.key }
 

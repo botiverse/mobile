@@ -149,6 +149,7 @@ import build.raft.app.RaftHostStrings
 import build.raft.app.shell.releaseRaftShellStoreScope
 import build.raft.app.selectExternalWebHandlerPackage
 import build.raft.app.core.data.installAndroidAppScopePlatformFileResolver
+import build.raft.app.core.data.installAndroidAppScopeVideoCompressor
 import build.raft.app.core.data.auth.AndroidAuthApiFactory
 import build.raft.app.core.data.auth.AndroidApiServerEnvironment
 import build.raft.app.core.data.auth.AndroidApiServerEnvironmentStore
@@ -4203,6 +4204,7 @@ internal object RaftAdapters {
     fun init(context: Context) {
         installAndroidAppScopeSharedKeyValueStores(context)
         installAndroidAppScopePlatformFileResolver(context)
+        installAndroidAppScopeVideoCompressor(context)
         installAndroidAppScopeEventBus(context)
         AndroidSystemNotificationOpenReadiness.install()
         installAndroidThreadComposerTemporaryFileRetirement(context)

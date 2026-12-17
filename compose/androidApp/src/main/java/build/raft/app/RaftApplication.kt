@@ -11,6 +11,7 @@ import build.raft.webcontainer.WebContainerAndroidKeepAlive
 import build.raft.app.cmp.RaftCmpRouter
 import build.raft.app.compat.pager.RaftPageRegistry
 import build.raft.app.core.data.installAndroidAppScopePlatformFileResolver
+import build.raft.app.core.data.installAndroidAppScopeVideoCompressor
 import build.raft.app.core.data.auth.androidMMKVAuthKeyValueStore
 import build.raft.app.core.data.auth.installAndroidAppScopeSharedKeyValueStores
 import build.raft.app.core.data.diagnostics.AndroidSystemKillReporter
@@ -245,6 +246,7 @@ class RaftApplication : Application() {
         // The font picker is gone (the design system fixes the faces); drop its stored choice.
         raftClearLegacyFontPreference()
         installAndroidAppScopePlatformFileResolver(this)
+        installAndroidAppScopeVideoCompressor(this)
         installAndroidThreadComposerTemporaryFileRetirement(this)
         installAndroidExternalShareInbox(this)
         AndroidDynamicShortcutCoordinator.install(this)

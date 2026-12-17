@@ -5,7 +5,9 @@ import build.raft.app.data.MviDispatchReceipt
 import build.raft.app.data.PlatformFile
 import build.raft.app.data.RaftAttachmentUploadCancelReason
 import build.raft.app.data.RaftUploadCancelled
+import build.raft.app.data.RaftProcessVideoSendCompression
 import build.raft.app.data.SettingsBillingFileUploadQuotaSnapshot
+import build.raft.app.data.VideoCompressionUiProgress
 import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.diagnosticsLabel
 import build.raft.app.members.diagnosticsLabel
@@ -86,6 +88,7 @@ internal data class RaftComposerDraftUpload(
     /** The admission minted by the composer store that launched the upload. */
     val launchAdmission: SharedThreadComposerAttachmentAdmission,
     val transfer: RaftTransferProgress? = null,
+    val compressionProgress: VideoCompressionUiProgress? = null,
     val outcome: RaftComposerDraftUploadOutcome = RaftComposerDraftUploadOutcome.InFlight,
     /** A composer store took the terminal [outcome] (and persisted it with the draft). */
     val delivered: Boolean = false,
@@ -370,7 +373,26 @@ internal class RaftComposerServerUploads(
             if (!upload.inFlight) {
                 upload
             } else {
-                upload.copy(transfer = upload.transfer?.followedBy(transfer) ?: transfer)
+                upload.copy(
+                    transfer = upload.transfer?.followedBy(transfer) ?: transfer,
+                    compressionProgress = null,
+                )
+            }
+        }
+    }
+
+    /** Client-side video compression progress before upload starts; a superseded or removed attempt is ignored. */
+    fun compressionProgress(
+        draftKey: String,
+        localAttachmentId: String,
+        attemptToken: Long,
+        compressionProgress: VideoCompressionUiProgress?,
+    ) {
+        updateAttempt(draftKey, localAttachmentId, attemptToken) { upload ->
+            if (!upload.inFlight) {
+                upload
+            } else {
+                upload.copy(compressionProgress = compressionProgress)
             }
         }
     }
@@ -382,7 +404,7 @@ internal class RaftComposerServerUploads(
         attachments: List<SharedThreadComposerAttachment>,
     ) {
         updateAttempt(draftKey, localAttachmentId, attemptToken) { upload ->
-            if (!upload.inFlight) upload else upload.copy(outcome = RaftComposerDraftUploadOutcome.Succeeded(attachments))
+            if (!upload.inFlight) upload else upload.copy(compressionProgress = null, outcome = RaftComposerDraftUploadOutcome.Succeeded(attachments))
         }
     }
 
@@ -399,6 +421,7 @@ internal class RaftComposerServerUploads(
                 upload
             } else {
                 upload.copy(
+                    compressionProgress = null,
                     outcome =
                         RaftComposerDraftUploadOutcome.Failed(
                             errorCode = errorCode,
@@ -431,6 +454,7 @@ internal class RaftComposerServerUploads(
         val key = normalizeThreadAttachmentUploadDraftKey(draftKey) ?: return
         val id = attachmentId.trim()
         if (id.isBlank()) return
+        RaftProcessVideoSendCompression.coordinator.release(decisionKey = "$key:$id")
         orchestrator.remove(id, key, RaftUploadCancelled(RaftAttachmentUploadCancelReason.UserRemoved))
         state.update { current ->
             val draft = current[key] ?: return@update current
@@ -453,6 +477,9 @@ internal class RaftComposerServerUploads(
      */
     fun retireDraft(draftKey: String?, reason: RaftAttachmentUploadCancelReason): Set<String> {
         val key = normalizeThreadAttachmentUploadDraftKey(draftKey) ?: return emptySet()
+        state.value[key]?.keys?.forEach { localId ->
+            RaftProcessVideoSendCompression.coordinator.release(decisionKey = "$key:$localId")
+        }
         val retired = orchestrator.retireDraft(key, RaftUploadCancelled(reason))
         state.update { current -> current - key }
         val jobsToCancel =
@@ -612,6 +639,18 @@ internal class RaftComposerDraftUploadApplier(
             } ?: return
         when (val outcome = upload.outcome) {
             RaftComposerDraftUploadOutcome.InFlight -> {
+                val currentRow = currentState().uploadedAttachments.firstOrNull { it.id == id }
+                val desiredCompression = upload.compressionProgress
+                if (currentRow?.compressionProgress != desiredCompression) {
+                    acceptWithState(
+                        SharedThreadComposerDraftIntent.UpdateAttachmentCompressionProgress(
+                            attachmentId = id,
+                            compressionProgress = desiredCompression,
+                            expectedDraftKey = draftKey,
+                            expectedAdmission = admission,
+                        )
+                    )
+                }
                 val transfer = upload.transfer ?: return
                 val shown = currentState().uploadedAttachments.firstOrNull { it.id == id }?.uploadTransfer
                 if (shown != null && shown.followedBy(transfer) == shown) return
@@ -721,6 +760,7 @@ internal class RaftComposerDraftUploadApplier(
                 status = "uploading",
                 errorCode = null,
                 uploadTransfer = row.uploadTransfer ?: upload.transfer,
+                compressionProgress = row.compressionProgress ?: upload.compressionProgress,
             )
         val receipt =
             acceptWithState(

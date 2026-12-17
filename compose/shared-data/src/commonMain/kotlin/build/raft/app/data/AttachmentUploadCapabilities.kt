@@ -23,6 +23,10 @@ private const val ATTACHMENT_UPLOAD_MAX_BYTES = 200L * 1024L * 1024L
 @RaftCoreInternalApi const val ATTACHMENT_CHUNKED_UPLOAD_MAX_PARTS = 10_000
 @RaftCoreInternalApi const val ATTACHMENT_CHUNKED_UPLOAD_MAX_PART_URLS_PER_REQUEST = 100
 @RaftCoreInternalApi const val ATTACHMENT_UPLOAD_TRANSFER_CHUNKED = "chunked"
+@RaftCoreInternalApi const val ATTACHMENT_VIDEO_ENCODING_CLIENT_COMPRESSED = "client_compressed"
+@RaftCoreInternalApi const val ATTACHMENT_VIDEO_ENCODING_ORIGINAL = "original"
+@RaftCoreInternalApi val ATTACHMENT_VALID_VIDEO_ENCODINGS: Set<String> =
+    setOf(ATTACHMENT_VIDEO_ENCODING_CLIENT_COMPRESSED, ATTACHMENT_VIDEO_ENCODING_ORIGINAL)
 private const val ATTACHMENT_UPLOAD_MAX_SAFE_EPOCH_MS = 9_007_199_254_740_991L
 private val POSITIVE_DECIMAL_PATTERN = Regex("^[1-9][0-9]*$")
 private const val ATTACHMENT_UPLOAD_URL_MAX_CHARS = 8_192
@@ -95,6 +99,17 @@ private data class AttachmentChunkedUploadCapabilityDto(
 )
 
 @Serializable
+private data class AttachmentVideoCompressionCapabilityDto(
+    val profile: String = "",
+    val maxLongSidePx: Int = 0,
+    val videoBitrate: Int = 0,
+    val audioBitrate: Int = 0,
+    val container: String = "",
+    val videoCodec: String = "",
+    val audioCodec: String = "",
+)
+
+@Serializable
 private data class AttachmentUploadCapabilitiesDto(
     val stickers: StickerLimits? = null,
     val directUploadEnabled: Boolean = false,
@@ -102,6 +117,7 @@ private data class AttachmentUploadCapabilitiesDto(
     val maxBytes: Long = 0L,
     val sessionExpiresInSeconds: Int? = null,
     val chunkedUpload: AttachmentChunkedUploadCapabilityDto? = null,
+    val videoCompression: AttachmentVideoCompressionCapabilityDto? = null,
 )
 
 @Serializable
@@ -188,6 +204,7 @@ private data class AttachmentUploadSessionAttachmentDto(
     val mimeType: String? = null,
     val sizeBytes: Long = -1L,
     val thumbnailUrl: String? = null,
+    val videoEncoding: String? = null,
 )
 
 @Serializable
@@ -253,6 +270,34 @@ private data class AttachmentUploadSessionCompleteDto(
                 acceptsFileLastModifiedMs = raw.acceptsFileLastModifiedMs == true,
             )
         }
+    val videoCompression =
+        dto.videoCompression?.let { raw ->
+            val profile = raw.profile.trim()
+            val container = raw.container.trim()
+            val videoCodec = raw.videoCodec.trim()
+            val audioCodec = raw.audioCodec.trim()
+            if (
+                profile.isNotEmpty() &&
+                raw.maxLongSidePx > 0 &&
+                raw.videoBitrate > 0 &&
+                raw.audioBitrate > 0 &&
+                container.isNotEmpty() &&
+                videoCodec.isNotEmpty() &&
+                audioCodec.isNotEmpty()
+            ) {
+                AttachmentVideoCompressionCapability(
+                    profile = profile,
+                    maxLongSidePx = raw.maxLongSidePx,
+                    videoBitrate = raw.videoBitrate,
+                    audioBitrate = raw.audioBitrate,
+                    container = container,
+                    videoCodec = videoCodec,
+                    audioCodec = audioCodec,
+                )
+            } else {
+                null
+            }
+        }
     return AttachmentUploadCapabilities(
         maxBytes = dto.maxBytes,
         directUploadEnabled = dto.directUploadEnabled,
@@ -260,6 +305,7 @@ private data class AttachmentUploadSessionCompleteDto(
         sessionExpiresInSeconds = dto.sessionExpiresInSeconds,
         stickers = dto.stickers,
         chunkedUpload = chunkedUpload,
+        videoCompression = videoCompression,
     )
 }
 
@@ -270,6 +316,10 @@ private data class AttachmentUploadSessionCompleteDto(
     val lastModifiedMs =
         request.fileLastModifiedMs
             ?.takeIf { transfer == ATTACHMENT_UPLOAD_TRANSFER_CHUNKED && it in 0L..ATTACHMENT_UPLOAD_MAX_SAFE_EPOCH_MS }
+    val videoEncoding =
+        request.videoEncoding
+            ?.trim()
+            ?.takeIf { it in ATTACHMENT_VALID_VIDEO_ENCODINGS }
     return buildJsonObject {
         put("channelId", request.channelId.value)
         put("filename", request.filename)
@@ -277,12 +327,15 @@ private data class AttachmentUploadSessionCompleteDto(
         put("sizeBytes", request.sizeBytes)
         put("clientRequestId", request.clientRequestId)
         // Strict older servers reject unknown/null fields with 400 UPLOAD_INVALID_REQUEST:
-        // emit `transfer` and `fileLastModifiedMs` only when explicitly set.
+        // emit `transfer`, `fileLastModifiedMs`, and `videoEncoding` only when explicitly set.
         if (transfer != null) {
             put("transfer", transfer)
         }
         if (lastModifiedMs != null) {
             put("fileLastModifiedMs", lastModifiedMs)
+        }
+        if (videoEncoding != null) {
+            put("videoEncoding", videoEncoding)
         }
     }.toString()
 }
@@ -556,6 +609,7 @@ private fun AttachmentUploadSessionAttachmentDto.toAttachment(): Attachment {
         sizeLabel = "",
         sizeBytes = sizeBytes,
         thumbnailUrl = thumbnailUrl?.also(::requireValidAttachmentUploadPresignedUrl),
+        videoEncoding = videoEncoding?.trim()?.takeIf { it.isNotEmpty() },
     )
 }
 

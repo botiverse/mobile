@@ -33,6 +33,13 @@ import kotlinx.serialization.json.Json
     val headSha256: String,
     val savedAtMs: Long,
     val expiresAtMs: Long? = null,
+    /** Declared `videoEncoding` (`"client_compressed"` | `"original"` | null), #raft-architecture:#85. */
+    val videoEncoding: String? = null,
+    /** Managed temp compressed file ref for this chunked session, when `videoEncoding == "client_compressed"`. */
+    val compressedTempFileRef: String? = null,
+    /** Original picked file name/size when this entry uploads a compressed video. */
+    val sourceFileName: String? = null,
+    val sourceSizeBytes: Long? = null,
 )
 
 @RaftCoreInternalApi enum class ChunkedUploadResumeKeyMatch {
@@ -299,10 +306,14 @@ private val chunkedResumeStoreJson = Json { ignoreUnknownKeys = true }
     serverId: String,
     sizeBytes: Long,
     computeHeadSha256: suspend (headBytes: Long) -> String?,
+    expectedVideoEncoding: String? = null,
 ): ChunkedUploadResumeKeyMatch {
     val kept = store.get(uploadId, environmentId, accountId, serverId)
         ?: return ChunkedUploadResumeKeyMatch.Missing
     if (kept.sizeBytes != sizeBytes) return ChunkedUploadResumeKeyMatch.Mismatch
+    val normalizedKeptEncoding = kept.videoEncoding?.trim()?.takeIf { it.isNotEmpty() }
+    val normalizedExpectedEncoding = expectedVideoEncoding?.trim()?.takeIf { it.isNotEmpty() }
+    if (normalizedKeptEncoding != normalizedExpectedEncoding) return ChunkedUploadResumeKeyMatch.Mismatch
     val actualHash = computeHeadSha256(kept.headBytes) ?: return ChunkedUploadResumeKeyMatch.Missing
     return if (actualHash.equals(kept.headSha256, ignoreCase = true)) {
         ChunkedUploadResumeKeyMatch.Match

@@ -991,6 +991,8 @@
     <string name="thread_composer_attachment_upload_failed">Не удалось загрузить</string>
     <string name="thread_composer_attachment_uploading">Загрузка</string>
     <string name="thread_composer_attachment_checking">Проверка файла…</string>
+    <string name="thread_composer_attachment_video_compress_queued">Ожидает сжатия</string>
+    <string name="thread_composer_attachment_video_compressing">Сжатие %1$s</string>
     <string name="thread_composer_attachment_finishing">Завершение загрузки…</string>
     <string name="thread_composer_attachment_removing">Удаляем вложение…</string>
     <string name="thread_composer_attachment_discard_failed">Не удалось удалить вложение. Нажмите «Удалить», чтобы повторить попытку.</string>

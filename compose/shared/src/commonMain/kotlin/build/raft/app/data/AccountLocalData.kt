@@ -89,8 +89,9 @@ internal class AccountLocalData(
         threadRepliesSyncStore?.clearMemory()
         threadPayloadStore.clearAll()
         build.raft.app.raftFilePreviewAttachmentUrlCache().clear()
-        // slock #19331: drop the signed-out person's chunked-upload resume keys (other accounts stay).
+        // slock #19331: drop the signed-out person's chunked-upload resume keys and temp compressed videos (other accounts stay).
         RaftProcessChunkedUploadResumeKeys.store.purgeForAccount(environmentId, accountId)
+        RaftProcessVideoSendCompression.coordinator.purgeForAccount(environmentId, accountId)
         clearViewerMemoryCaches()
         mobilePhoneTabCount?.clearMemory()
         // Agent Lounge v0: Lounges are known per server only; another account must not see this one's.
@@ -177,6 +178,7 @@ internal class AccountLocalData(
         }
         reLoginReconciliationGate?.clearForAccount(cleanEnv, cleanAccount)
         RaftProcessChunkedUploadResumeKeys.store.purgeForAccount(cleanEnv, cleanAccount)
+        RaftProcessVideoSendCompression.coordinator.purgeForAccount(cleanEnv, cleanAccount)
         logger("account_signout_local_data_cleared account=$cleanAccount cacheCleared=$cacheCleared outboxCleared=$outboxCleared")
         return cacheCleared
     }
@@ -189,6 +191,7 @@ internal class AccountLocalData(
     suspend fun onServerAccessLost(serverId: String, accountId: String?, messagePartition: DurablePartitionKey) {
         build.raft.app.raftFilePreviewAttachmentUrlCache().clearServer(serverId, accountId)
         RaftProcessChunkedUploadResumeKeys.store.purgeForServer(serverId, accountId)
+        RaftProcessVideoSendCompression.coordinator.purgeForServer(serverId, accountId)
         runCatchingPreservingCancellation { RaftImageCacheHooks.clearAttachmentImageCaches() }
         offlineResourceCache.wipeServer(serverId, accountId)
         jointActorRefStore?.forgetServer(serverId)

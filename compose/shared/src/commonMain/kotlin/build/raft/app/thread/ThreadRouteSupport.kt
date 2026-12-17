@@ -1167,6 +1167,7 @@ internal fun RaftThreadComposerPayload.withThreadComposerDraftState(
                 previewUri = attachment.previewUri,
                 status = attachment.status,
                 uploadTransfer = attachment.uploadTransfer,
+                compressionProgress = attachment.compressionProgress,
                 errorCode = attachment.errorCode,
                 source = attachment.source,
                 externalShareToken = attachment.externalShareToken,

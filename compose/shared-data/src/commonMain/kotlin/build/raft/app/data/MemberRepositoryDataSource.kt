@@ -366,6 +366,17 @@ interface RaftNetworkClient {
     ): HomeNetworkResponse
 }
 
+/** Optional legacy-upload extension that sends the `videoEncoding` multipart field when advertised. */
+@RaftCoreInternalApi interface VideoEncodingAttachmentNetworkClient {
+    suspend fun uploadAttachmentsWithVideoEncoding(
+        priority: DataRequestPriority,
+        channelId: ChannelId,
+        files: List<MultipartFile>,
+        videoEncoding: String?,
+        onProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null,
+    ): HomeNetworkResponse
+}
+
 @RaftCoreInternalApi interface AuthorityBoundRaftNetworkClient {
     suspend fun requestBound(
         priority: DataRequestPriority,
