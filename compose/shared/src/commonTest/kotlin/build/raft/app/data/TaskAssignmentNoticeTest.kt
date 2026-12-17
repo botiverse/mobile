@@ -341,7 +341,7 @@ class TaskAssignmentNoticeTest {
         for (badTitle in malformedTitles) {
             val raw =
                 """{"kind":"task-assignment","taskNumber":51,"title":$badTitle,"actor":${partyJson(otter)},"assignee":${partyJson(otter)},"previousAssignee":null}"""
-            val parsed = checkNotNull(read(raw), "expected notice to survive malformed title $badTitle")
+            val parsed = checkNotNull(read(raw)) { "expected notice to survive malformed title $badTitle" }
             assertNull(parsed.title, "expected null title for $badTitle")
             assertEquals(parsed, projected(raw, coerceInputValues = true), "coerce=true for $badTitle")
             assertEquals(parsed, projected(raw, coerceInputValues = false), "coerce=false for $badTitle")
