@@ -110,8 +110,8 @@ internal fun raftPullProgress(offset: Float, trigger: Float): Float =
  *
  * INFERRED, not checked on a device: CMP 1.12.2 on iPadOS delivers two-finger trackpad and wheel
  * scrolls as [PointerEventType.Scroll] (UIKit has no touches for them, only a pan recognizer's
- * scroll types). A mouse click-drag still arrives as a touch (no `UIApplicationSupportsIndirectInputEvents`),
- * so it pulls like a finger, which is a drag, not a scroll.
+ * scroll types). The iOS app sets `UIApplicationSupportsIndirectInputEvents` (#proj-mobile:#87), so a
+ * mouse or trackpad click-drag arrives as [PointerType.Mouse] and never pulls to refresh.
  */
 internal fun raftPullToRefreshPointerScrolling(
     previous: Boolean,
