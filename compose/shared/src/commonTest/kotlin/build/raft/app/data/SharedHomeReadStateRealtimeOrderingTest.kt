@@ -15,6 +15,7 @@ import build.raft.app.model.Presence
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
 import build.raft.app.model.ThreadId
+import build.raft.app.network.sync.ReadStateV1DiagnosticOverrideController
 import build.raft.app.network.sync.ReadStateV1Fact
 import build.raft.app.network.sync.ReadStateV1ProductionCanary
 import build.raft.app.network.sync.ReadStateV1ProductionOwner
@@ -55,6 +56,7 @@ class SharedHomeReadStateRealtimeOrderingTest {
             store = durable,
             onProjection = { owner, _, fact -> if (project) store.applyReadStateV1Projection(owner, fact) },
             onRebaseline = { _, _, _ -> },
+            diagnostics = ReadStateV1DiagnosticOverrideController { 1_000L },
         )
         val api = ReconcileBlockingHomeApi()
         val session = sampleSession()
@@ -64,6 +66,7 @@ class SharedHomeReadStateRealtimeOrderingTest {
                 sessionStore = InMemoryRaftAuthSessionStore(session),
                 api = api,
                 parseHome = { payload, _ -> DataResult.Content(sampleHome(payload.serverId)) },
+                parseDispatcher = Dispatchers.Unconfined,
             ),
             scope = scope,
             perReceiverStateVersionStore = versionStore,
@@ -199,6 +202,7 @@ class SharedHomeReadStateRealtimeOrderingTest {
                 sessionStore = InMemoryRaftAuthSessionStore(session),
                 api = api,
                 parseHome = { payload, _ -> DataResult.Content(sampleHome(payload.serverId, unreadCount = 3, lastMessageSeq = 10L)) },
+                parseDispatcher = Dispatchers.Unconfined,
             ),
             scope = scope,
             perReceiverStateVersionStore = versionStore,
@@ -236,6 +240,7 @@ class SharedHomeReadStateRealtimeOrderingTest {
             store = durable,
             onProjection = { owner, _, fact -> store.applyReadStateV1Projection(owner, fact) },
             onRebaseline = { _, _, _ -> },
+            diagnostics = ReadStateV1DiagnosticOverrideController { 1_000L },
         )
         val api = ReconcileBlockingHomeApi()
         val session = sampleSession()
@@ -245,6 +250,7 @@ class SharedHomeReadStateRealtimeOrderingTest {
                 sessionStore = InMemoryRaftAuthSessionStore(session),
                 api = api,
                 parseHome = { payload, _ -> DataResult.Content(sampleHome(payload.serverId, unreadCount = 4, lastMessageSeq = 12L)) },
+                parseDispatcher = Dispatchers.Unconfined,
             ),
             scope = scope,
             readReceiptOwnerFactory = { serverId, accountId ->
@@ -301,6 +307,7 @@ class SharedHomeReadStateRealtimeOrderingTest {
                     homeLoads += 1
                     DataResult.Content(sampleHome(payload.serverId, unreadCount = homeLoads, lastMessageSeq = 10L + homeLoads))
                 },
+                parseDispatcher = Dispatchers.Unconfined,
             ),
             scope = scope,
         )
