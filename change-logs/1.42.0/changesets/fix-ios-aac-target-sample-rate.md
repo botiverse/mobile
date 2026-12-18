@@ -4,6 +4,7 @@ area: chat
 platforms: [ios]
 rollout: flag
 flag: video_send_compression_v0
+pull_request: 7029
 ---
 
 ## zh-CN
