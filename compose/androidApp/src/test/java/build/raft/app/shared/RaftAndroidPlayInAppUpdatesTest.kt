@@ -32,6 +32,19 @@ class RaftAndroidPlayInAppUpdatesTest {
     }
 
     @Test
+    fun buildsTestingUrlAndRecognisesOnlyTheOwnTestingUrl() {
+        assertEquals("https://play.google.com/apps/testing/build.raft.app", playTestingUrl("build.raft.app"))
+        assertTrue(isPlayTestingUrl("https://play.google.com/apps/testing/build.raft.app", "build.raft.app"))
+        assertTrue(isPlayTestingUrl("  https://play.google.com/apps/testing/build.raft.app  ", "build.raft.app"))
+        assertTrue(isPlayTestingUrl("https://play.google.com/apps/testing/build.raft.app?hl=en", "build.raft.app"))
+        assertTrue(isPlayTestingUrl("https://play.google.com/apps/testing/build.raft.app#frag", "build.raft.app"))
+        assertFalse(isPlayTestingUrl("https://play.google.com/apps/testing/build.raft.app.other", "build.raft.app"))
+        assertFalse(isPlayTestingUrl("https://play.google.com/store/apps/details?id=build.raft.app", "build.raft.app"))
+        assertFalse(isPlayTestingUrl("https://example.com", "build.raft.app"))
+        assertFalse(isPlayTestingUrl("https://play.google.com/apps/testing/", ""))
+    }
+
+    @Test
     fun mapsAvailableUpdateWithPriorityAndStalenessIntoBridgePayload() {
         val snapshot =
             playSnapshot(
@@ -318,6 +331,13 @@ class RaftAndroidPlayInAppUpdatesTest {
         assertFalse(
             shouldInterceptPlayImmediateUpdate(
                 url = "https://hands.build/releases/raft.apk",
+                packageName = "build.raft.app",
+                minBuildGateDecision = block,
+            )
+        )
+        assertFalse(
+            shouldInterceptPlayImmediateUpdate(
+                url = playTestingUrl("build.raft.app"),
                 packageName = "build.raft.app",
                 minBuildGateDecision = block,
             )
