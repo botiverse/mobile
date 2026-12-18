@@ -1,0 +1,264 @@
+package build.raft.app.data
+
+import build.raft.app.model.MessageId
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+
+/**
+ * Unit tests for Agent Profile Now Card sent-message previews (`botiverse/slock#19515` + `#19525`):
+ * - [AgentActivityTurn.lastSentMessageId] prefers `sentMessageIds.lastOrNull()` (returning null on explicit empty list) and falls back to `lastReplyMessageId` only when `sentMessageIds == null`.
+ * - [AgentSentMessagePreviewReader] 30s re-read window, makeup timer before idle, copy generation fencing, live edit / retraction handling, and transient error retention.
+ * - [resolveSentMessagePlace] local/remote lookup and thread/task parent unwrapping.
+ * - [RaftLocalMessageDeleteOverlay] immediate hide + Undo restore.
+ */
+class AgentSentMessagePreviewReaderTest {
+    private fun turn(
+        id: String,
+        sentMessageIds: List<MessageId>? = null,
+        lastReplyMessageId: MessageId? = null,
+    ): AgentActivityTurn =
+        AgentActivityTurn(
+            id = id,
+            startedAtEpochMillis = 1_000_000L,
+            endedAtEpochMillis = 1_005_000L,
+            outcome = AgentActivityTurnOutcome.Completed,
+            trigger = null,
+            actions = listOf(AgentActivityActionCount(AgentActivityActionKind.RunCommand, 1)),
+            toolCalls = 1,
+            problems = emptyList(),
+            problemCount = 0,
+            messagesSent = sentMessageIds?.size ?: if (lastReplyMessageId != null) 1 else 0,
+            lastReplyMessageId = lastReplyMessageId,
+            sentMessageIds = sentMessageIds,
+        )
+
+    @Test
+    fun lastSentMessageIdRespectsExplicitEmptySentMessageIdsAndFallsBackOnLegacyNull() {
+        val explicit = turn("t1", sentMessageIds = listOf(MessageId("m1"), MessageId("m2")), lastReplyMessageId = MessageId("m1"))
+        assertEquals(MessageId("m2"), explicit.lastSentMessageId)
+
+        // Newer server sent empty list (e.g. every message hidden from viewer): must NOT fall back.
+        val hiddenAll = turn("t2", sentMessageIds = emptyList(), lastReplyMessageId = MessageId("m-legacy"))
+        assertNull(hiddenAll.lastSentMessageId)
+
+        // Older server omitted sentMessageIds: fall back to lastReplyMessageId.
+        val legacy = turn("t3", sentMessageIds = null, lastReplyMessageId = MessageId("m-legacy"))
+        assertEquals(MessageId("m-legacy"), legacy.lastSentMessageId)
+    }
+
+    @Test
+    fun readerRereadsAtThirtySecondsSchedulesMakeupTimerAndFencesOverlappingCopies() = runTest {
+        var now = 100_000L
+        val loads = mutableListOf<MessageId>()
+        val firstGate = CompletableDeferred<AgentActivityTurnReply>()
+        val secondGate = CompletableDeferred<AgentActivityTurnReply>()
+        var loadIndex = 0
+        val reader =
+            AgentSentMessagePreviewReader(
+                scope = backgroundScope,
+                loadReply = { id ->
+                    loads += id
+                    loadIndex += 1
+                    when (loadIndex) {
+                        1 -> firstGate.await()
+                        2 -> secondGate.await()
+                        else -> AgentActivityTurnReply.Loaded(content = "Fresh reply", createdAtEpochMillis = null, channelId = "ch-1")
+                    }
+                },
+                resolvePlace = { SentMessagePlace.Channel("ch-1", "triage") },
+                nowMillis = { now },
+            )
+        val m1 = MessageId("m1")
+        val t1 = listOf(turn("t1", sentMessageIds = listOf(m1)))
+
+        reader.follow(t1)
+        runCurrent()
+        assertEquals(listOf(m1), loads)
+
+        // Live edit lands while the first read is still in flight -> triggers immediate second read.
+        reader.onMessageChanged(m1, content = "Edited while loading")
+        runCurrent()
+        assertEquals(listOf(m1, m1), loads)
+
+        // Newer read finishes first, then older first read lands late -> older copy must be ignored.
+        secondGate.complete(AgentActivityTurnReply.Loaded(content = "**Updated** reply", createdAtEpochMillis = null, channelId = "ch-1"))
+        runCurrent()
+        assertEquals(SentMessagePreview("Updated reply", SentMessagePlace.Channel("ch-1", "triage")), reader.previews.value[m1])
+
+        firstGate.complete(AgentActivityTurnReply.Loaded(content = "Stale older reply", createdAtEpochMillis = null, channelId = "ch-1"))
+        runCurrent()
+        assertEquals("Updated reply", reader.previews.value[m1]?.plainText)
+
+        // Reload 10 s later (before 30 s window): does not read right away, schedules a 20 s makeup timer.
+        now += 10_000L
+        reader.follow(t1)
+        runCurrent()
+        assertEquals(2, loads.size)
+
+        // Makeup timer fires 20 s later (at t = 130_000): re-reads once.
+        now += 20_000L
+        advanceTimeBy(20_000L)
+        runCurrent()
+        assertEquals(3, loads.size)
+        assertEquals("Fresh reply", reader.previews.value[m1]?.plainText)
+
+        reader.clear()
+    }
+
+    @Test
+    fun readerDropsRetractedAndWordlessPermanentlyWhileRetainingPreviewOnTransientFailure() = runTest {
+        var now = 200_000L
+        val loads = mutableListOf<MessageId>()
+        var nextReply: (MessageId) -> AgentActivityTurnReply = { id ->
+            when (id.value) {
+                "m-ok" -> AgentActivityTurnReply.Loaded(content = "Shipped **PR**", createdAtEpochMillis = null, channelId = "ch-dm")
+                "m-img" -> AgentActivityTurnReply.Loaded(content = "![](https://example.com/a.png)", createdAtEpochMillis = null, channelId = "ch-dm")
+                else -> AgentActivityTurnReply.Unavailable
+            }
+        }
+        val reader =
+            AgentSentMessagePreviewReader(
+                scope = backgroundScope,
+                loadReply = { id ->
+                    loads += id
+                    nextReply(id)
+                },
+                resolvePlace = { SentMessagePlace.Dm },
+                nowMillis = { now },
+            )
+        val mOk = MessageId("m-ok")
+        val mImg = MessageId("m-img")
+        val mGone = MessageId("m-gone")
+        val turns = listOf(
+            turn("t1", sentMessageIds = listOf(mOk)),
+            turn("t2", sentMessageIds = listOf(mImg)),
+            turn("t3", sentMessageIds = listOf(mGone)),
+        )
+
+        reader.follow(turns)
+        runCurrent()
+        assertEquals(setOf(mOk), reader.previews.value.keys)
+        assertEquals(SentMessagePreview("Shipped PR", SentMessagePlace.Dm), reader.previews.value[mOk])
+        assertEquals(3, loads.size)
+
+        // After 30 s, only m-ok is re-read; m-img (wordless) & m-gone (4xx/retracted) are permanently skipped.
+        now += AGENT_NOW_SENT_PREVIEW_REREAD_MS
+        nextReply = { AgentActivityTurnReply.Failed }
+        reader.follow(turns)
+        runCurrent()
+        assertEquals(listOf(mOk, mImg, mGone, mOk), loads)
+        // Transient Failed keeps the already-shown preview and allows immediate retry on next reload.
+        assertEquals("Shipped PR", reader.previews.value[mOk]?.plainText)
+
+        nextReply = { _ -> AgentActivityTurnReply.Loaded(content = "After retry", createdAtEpochMillis = null, channelId = "ch-dm") }
+        reader.follow(turns)
+        runCurrent()
+        assertEquals(5, loads.size)
+        assertEquals("After retry", reader.previews.value[mOk]?.plainText)
+
+        // Live edit turns m-ok wordless -> drops immediately and permanently.
+        reader.onMessageChanged(mOk, content = "---")
+        assertNull(reader.previews.value[mOk])
+        now += AGENT_NOW_SENT_PREVIEW_REREAD_MS
+        reader.follow(turns)
+        runCurrent()
+        assertEquals(5, loads.size)
+
+        // Live edit gives previously wordless m-img real words -> re-reads immediately.
+        nextReply = { _ -> AgentActivityTurnReply.Loaded(content = "Now has text", createdAtEpochMillis = null, channelId = "ch-dm") }
+        reader.onMessageChanged(mImg, content = "Now has text")
+        runCurrent()
+        assertEquals(6, loads.size)
+        assertEquals("Now has text", reader.previews.value[mImg]?.plainText)
+
+        // Live retraction drops m-img immediately.
+        reader.onMessageChanged(mImg, content = null, retracted = true)
+        assertNull(reader.previews.value[mImg])
+
+        reader.clear()
+    }
+
+    @Test
+    fun resolveSentMessagePlaceUnwrapsThreadsAndTasksAndHandlesFallbacks() = runTest {
+        val local =
+            mapOf(
+                "dm-1" to AgentNowConversationPlaceInfo("dm-1", isDm = true, isSubConversation = false, name = "DM", parentChannelId = null),
+                "ch-1" to AgentNowConversationPlaceInfo("ch-1", isDm = false, isSubConversation = false, name = "triage", parentChannelId = null),
+                "lounge-1" to AgentNowConversationPlaceInfo("lounge-1", isDm = false, isSubConversation = false, name = "_lounge-abc", parentChannelId = null, loungeAgentId = "agent-reef"),
+                "thread-local" to AgentNowConversationPlaceInfo("thread-local", isDm = false, isSubConversation = true, name = null, parentChannelId = "ch-1"),
+                "task-missing-parent" to AgentNowConversationPlaceInfo("task-missing-parent", isDm = false, isSubConversation = true, name = null, parentChannelId = null),
+            )
+        val remote =
+            mapOf(
+                "task-missing-parent" to AgentNowConversationPlaceInfo("task-missing-parent", isDm = false, isSubConversation = true, name = null, parentChannelId = "dm-remote"),
+                "dm-remote" to AgentNowConversationPlaceInfo("dm-remote", isDm = true, isSubConversation = false, name = null, parentChannelId = null),
+                "remote-ch" to AgentNowConversationPlaceInfo("remote-ch", isDm = false, isSubConversation = false, name = "engineering", parentChannelId = null),
+            )
+
+        assertEquals(SentMessagePlace.Dm, resolveSentMessagePlace("dm-1", local::get, remote::get))
+        assertEquals(SentMessagePlace.Channel("ch-1", "triage"), resolveSentMessagePlace("ch-1", local::get, remote::get))
+        assertEquals(
+            SentMessagePlace.Channel("lounge-1", "_lounge-abc", loungeAgentId = "agent-reef"),
+            resolveSentMessagePlace("lounge-1", local::get, remote::get),
+        )
+        assertEquals(SentMessagePlace.Channel("ch-1", "triage"), resolveSentMessagePlace("thread-local", local::get, remote::get))
+        assertEquals(SentMessagePlace.Dm, resolveSentMessagePlace("task-missing-parent", local::get, remote::get))
+        assertEquals(SentMessagePlace.Channel("remote-ch", "engineering"), resolveSentMessagePlace("remote-ch", local::get, remote::get))
+        assertNull(resolveSentMessagePlace("unknown-id", local::get, remote::get))
+        assertNull(resolveSentMessagePlace(null, local::get, remote::get))
+        assertNull(
+            resolveSentMessagePlace("boom", lookupLocal = { null }, fetchRemote = { error("network down") }),
+        )
+    }
+
+    @Test
+    fun parseAgentNowConversationPlaceInfoSupportsWrappedAndBarePayloads() {
+        val wrapped =
+            parseAgentNowConversationPlaceInfo(
+                """{"channel":{"id":"c-1","type":"thread","name":"t","parentChannelId":"p-1","loungeAgentId":"a-1"}}""",
+            )
+        assertEquals(
+            AgentNowConversationPlaceInfo(
+                id = "c-1",
+                isDm = false,
+                isSubConversation = true,
+                name = "t",
+                parentChannelId = "p-1",
+                loungeAgentId = "a-1",
+            ),
+            wrapped,
+        )
+        val bareDm = parseAgentNowConversationPlaceInfo("""{"id":"dm-9","type":"dm"}""")
+        assertEquals(
+            AgentNowConversationPlaceInfo(id = "dm-9", isDm = true, isSubConversation = false, name = null, parentChannelId = null),
+            bareDm,
+        )
+        assertNull(parseAgentNowConversationPlaceInfo("not json"))
+    }
+
+    @Test
+    fun localMessageDeleteOverlayMarksHidesAndRestoresOnUndo() {
+        val overlay = RaftLocalMessageDeleteOverlay()
+        assertFalse(overlay.state.value.isLocallyDeleted("m1"))
+
+        overlay.markHiddenForMe("m1")
+        assertTrue(overlay.state.value.isLocallyDeleted("m1"))
+
+        overlay.markPendingForEveryone("m2")
+        assertTrue(overlay.state.value.isLocallyDeleted("m2"))
+
+        overlay.clearPending("m2")
+        assertFalse(overlay.state.value.isLocallyDeleted("m2"))
+        assertTrue(overlay.state.value.isLocallyDeleted("m1"))
+
+        overlay.clearAll()
+        assertFalse(overlay.state.value.isLocallyDeleted("m1"))
+    }
+}

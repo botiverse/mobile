@@ -3282,6 +3282,7 @@
     <string name="layout_working_now_title">Trabalhando agora</string>
     <string name="layout_working_now_summary_one">%1$d agente trabalhando</string>
     <string name="layout_working_now_summary_other">%1$d agentes trabalhando</string>
+    <string name="layout_working_now_turn">Há %1$s · %2$s</string>
     <string name="settings_appearance_show_agent_model_title">Mostrar modelo do agente</string>
     <string name="settings_appearance_show_agent_model_description">Mostra o modelo de cada agente ao lado do nome no chat.</string>
     <string name="settings_appearance_show_sender_description_title">Mostrar descrições dos membros</string>
@@ -4611,11 +4612,12 @@
     <string name="member_recent_activity_last_ended">%1$s · último turno terminou: %2$s</string>
     <string name="member_recent_activity_this_turn">%1$s · neste turno: %2$s</string>
     <string name="member_recent_activity_last_turn">Último turno: %1$s · %2$s</string>
-    <string name="member_recent_activity_trigger_in_channel">%1$s · #%2$s</string>
+    <string name="member_recent_activity_trigger_in_channel">%1$s · %2$s</string>
     <string name="member_recent_activity_trigger_dm">DM de %1$s</string>
     <string name="member_recent_activity_trigger_private">um canal privado</string>
     <string name="member_recent_activity_trigger_some_dm">uma DM</string>
     <string name="member_recent_activity_trigger_unknown">uma mensagem</string>
+    <string name="agent_now_sent_in_dm">Mensagem direta</string>
     <string name="member_activity_overview_sent_title_one">Enviou 1 mensagem</string>
     <string name="member_activity_overview_sent_title_other">Enviou %1$d mensagens</string>
     <string name="member_activity_overview_sent_earlier_one">Mostrar 1 anterior</string>
@@ -8563,6 +8565,7 @@
     <string name="agent_profile_v2_runtime_change">Editar</string>
     <string name="agent_profile_v2_usage_last_7_days">%1$s tokens · 7 d</string>
     <string name="agent_profile_v2_now_show_all">Ver tudo</string>
+    <string name="agent_profile_workers_show_all">Mostrar todos (%1$d)</string>
     <string name="agent_profile_v2_edit_profile">Editar perfil</string>
     <string name="agent_profile_v2_add_description">Adicionar uma descrição</string>
     <string name="agent_profile_v2_update_official_identity">Atualizar identidade oficial</string>

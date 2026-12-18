@@ -541,7 +541,7 @@ import build.raft.app.shell.RaftWideNavDirection
 import build.raft.app.shell.RaftWideNavEntry
 import build.raft.app.shell.RaftWideNavHistories
 import build.raft.app.shell.RaftWideNavRequest
-import build.raft.app.RaftWorkingNowSource
+import build.raft.app.rememberHomeRaftWorkingNowSource
 import build.raft.app.shell.RaftWorkspaceDetailRow
 import build.raft.app.RealCreateExternalChannelDataSource
 import build.raft.app.RememberKmmResourceLocaleSeedFromLocalActivity
@@ -6027,27 +6027,16 @@ private fun RaftAppShellReadyContent(
         appShellTopBar = appShellTopBar,
     )
     // Who is working on this server (Live agent activity): the wide top bar and the Home bar read it.
-    val latestThreadTimeContext by rememberUpdatedState(threadTimeContext)
     val workingNowSource =
-        remember(sharedStores, storeScope, readyServerId, createChannelAgentStatusResolver) {
-            readyServerId?.trim()?.takeIf(String::isNotBlank)?.let { serverId ->
-                RaftWorkingNowSource(
-                    serverId = serverId,
-                    items = sharedStores.liveAgentActivity(storeScope).workspaceItemsFlow(serverId),
-                    agentStatusResolver = createChannelAgentStatusResolver,
-                    subscriptions = sharedStores.agentActivitySubscriptions,
-                    onOpenAgent = { agentId ->
-                        val identity =
-                            MemberDetailIdentity(memberId = MemberId(agentId), kind = MemberKind.Agent, sourceServerId = ServerId(serverId))
-                        val pageData = homeSearchMemberDetailPageData(identity, latestThreadTimeContext)
-                        bridge.log("working_now_open_agent agentId=$agentId opened=${pageData != null}")
-                        if (pageData != null) {
-                            pager.openRaftPage(pageName = MEMBER_DETAIL_PAGE, pageData = pageData, storeScopeOverride = storeScope)
-                        }
-                    },
-                )
-            }
-        }
+        rememberHomeRaftWorkingNowSource(
+            sharedStores = sharedStores,
+            storeScope = storeScope,
+            readyServerId = readyServerId,
+            agentStatusResolver = createChannelAgentStatusResolver,
+            threadTimeContext = threadTimeContext,
+            bridge = bridge,
+            pager = pager,
+        )
     val baseRailItems =
         resolveBaseAppShellRailItems(
             navRailActive = navRailActive,

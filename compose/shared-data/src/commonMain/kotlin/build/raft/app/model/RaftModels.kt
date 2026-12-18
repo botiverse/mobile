@@ -1877,7 +1877,11 @@ data class MemberPresenceUpdated(
      * the same [serverSeq], without its label or entries. It never replaces that frame or a newer one
      * (see `shouldReplaceRegisteredPresenceFact`).
      */
-    val coarseState: Boolean = false
+    val coarseState: Boolean = false,
+    /** Daemon heartbeat keepalive on `agent:activity` (`slock#19525`): never signals a new turn. */
+    val isHeartbeat: Boolean = false,
+    /** Refresh replay frame on `agent:activity` (`slock#19525`): never signals a new turn. */
+    val isRefreshOnly: Boolean = false,
 ) : RealtimeEvent
 
 /**

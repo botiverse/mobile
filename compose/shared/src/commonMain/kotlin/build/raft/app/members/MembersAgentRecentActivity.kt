@@ -4,13 +4,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,9 +44,12 @@ import build.raft.app.currentRaftEffectiveDateTimeContext
 import build.raft.app.data.AgentActivityOverviewStatus
 import build.raft.app.data.AgentActivityRecentStep
 import build.raft.app.data.AgentActivityTurn
+import build.raft.app.data.AgentWorkerOpenTimeline
+import build.raft.app.data.SentMessagePreview
 import build.raft.app.data.offsetMinutesAt
 import build.raft.app.model.AgentStatus
 import build.raft.app.model.MemberId
+import build.raft.app.model.MessageId
 import build.raft.app.model.MillisPerDay
 import build.raft.app.model.MillisPerMinute
 import build.raft.app.model.RaftTimeContext
@@ -92,6 +96,12 @@ internal class MembersAgentRecentActivityInputs(
     val timeContext: RaftTimeContext,
     /** Opens the Activity tab (its Overview). */
     val onOpenActivity: () -> Unit,
+    /** Active Workers binding for Profile v1 (`slock#19515`); null when `worker_v1` off or not permitted. */
+    val workers: MembersAgentWorkersBinding? = null,
+    /** Opens Activity › Workers (null) or a specific Worker's timeline (`slock#19515`). */
+    val onOpenWorkers: ((AgentWorkerOpenTimeline?) -> Unit)? = null,
+    /** Presence-reported live Worker count for skeleton height reservation while loading. */
+    val expectedRunningWorkers: Int? = null,
 )
 
 /** Web AgentDetailPanel `showRecentActivity`: the viewer sees the Activity tab and the agent is not archived. */
@@ -141,15 +151,66 @@ internal fun MembersAgentRecentActivity(
     val state by inputs.overview.state.collectAsState()
     // Another agent's turns never show while this one's load (the store is the detail page's).
     val shown = state.takeIf { it.agentId == agentId && it.status == AgentActivityOverviewStatus.Loaded }
-    MembersAgentRecentActivityCard(
-        finished = shown?.finishedTurns.orEmpty(),
-        running = shown?.running,
-        otter = otter,
-        timeContext = inputs.timeContext,
-        onOpenActivity = inputs.onOpenActivity,
-        modifier = modifier,
-        status = status,
-    )
+    val finished = shown?.finishedTurns.orEmpty()
+    val running = shown?.running
+    val sentPreviews =
+        rememberObservedSentMessagePreviews(
+            binding = inputs.overview.sentPreviews,
+            finishedTurns = finished,
+            running = running,
+            reloadSeq = shown?.turnsReloadSeq ?: 0L,
+        )
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        MembersAgentRecentActivityCard(
+            finished = finished,
+            running = running,
+            otter = otter,
+            timeContext = inputs.timeContext,
+            onOpenActivity = inputs.onOpenActivity,
+            sentPreviews = sentPreviews,
+            serverId = inputs.serverId,
+            resolveAgentName = inputs.overview.sentPreviews?.resolveAgentName,
+            status = status,
+        )
+        if (inputs.workers != null && inputs.onOpenWorkers != null) {
+            MembersAgentActiveWorkersSection(
+                agentId = agentId,
+                workers = inputs.workers,
+                onOpenWorkers = inputs.onOpenWorkers,
+                expectedRunningWorkers = inputs.expectedRunningWorkers,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun rememberObservedSentMessagePreviews(
+    binding: MembersAgentNowSentPreviewsBinding?,
+    finishedTurns: List<AgentActivityTurn>,
+    running: AgentActivityTurn? = null,
+    reloadSeq: Long = 0L,
+): Map<MessageId, SentMessagePreview> {
+    if (binding == null) return emptyMap()
+    val shownTurns =
+        remember(finishedTurns, running) {
+            membersAgentNowRows(
+                finished = finishedTurns,
+                running = running,
+                limit = MembersAgentRecentActivityTurns,
+            ).mapNotNull { (it as? MembersAgentNowRow.Turn)?.turn }
+        }
+    LaunchedEffect(binding, shownTurns, reloadSeq) {
+        binding.followTurns(shownTurns)
+    }
+    val rawPreviews by binding.previews.collectAsState()
+    val localDeletes by binding.localDeletes.collectAsState()
+    return remember(rawPreviews, localDeletes) {
+        if (localDeletes.hiddenForMe.isEmpty() && localDeletes.forEveryone.isEmpty()) {
+            rawPreviews
+        } else {
+            rawPreviews.filterKeys { id -> !localDeletes.isLocallyDeleted(id.value) }
+        }
+    }
 }
 
 /**
@@ -166,6 +227,9 @@ internal fun MembersAgentRecentActivityCard(
     timeContext: RaftTimeContext,
     onOpenActivity: () -> Unit,
     modifier: Modifier = Modifier,
+    sentPreviews: Map<MessageId, SentMessagePreview> = emptyMap(),
+    serverId: String? = null,
+    resolveAgentName: ((String) -> String?)? = null,
     status: @Composable () -> Unit,
 ) {
     MembersAgentNowCard(
@@ -176,6 +240,9 @@ internal fun MembersAgentRecentActivityCard(
         modifier = modifier,
         onOpenActivity = onOpenActivity,
         recentRows = MembersAgentRecentActivityTurns,
+        sentPreviews = sentPreviews,
+        serverId = serverId,
+        resolveAgentName = resolveAgentName,
     ) {
         // The status's parts 6dp apart, as under the hero (web AgentStatusBadge).
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) { status() }
@@ -200,6 +267,9 @@ internal fun MembersAgentNowCard(
     modifier: Modifier = Modifier,
     onOpenActivity: (() -> Unit)? = null,
     recentRows: Int = 0,
+    sentPreviews: Map<MessageId, SentMessagePreview> = emptyMap(),
+    serverId: String? = null,
+    resolveAgentName: ((String) -> String?)? = null,
     status: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = RaftTheme.colors
@@ -229,7 +299,7 @@ internal fun MembersAgentNowCard(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     status()
                     focus?.let { turn ->
-                        val trigger = membersActivityOverviewCompactTriggerText(turn.trigger)
+                        val trigger = membersActivityOverviewCompactTriggerText(turn.trigger, serverId, resolveAgentName)
                             ?: stringResource(Res.string.member_recent_activity_trigger_unknown)
                         val actions = membersActivityOverviewActionsText(turn.actions, turn.messagesSent)
                         RaftText(
@@ -249,7 +319,14 @@ internal fun MembersAgentNowCard(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     // Web `border-t border-line-hairline pt-3`.
                     RaftSeparator()
-                    MembersAgentNowRows(rows, timeContext, Modifier.fillMaxWidth().padding(top = 6.dp))
+                    MembersAgentNowRows(
+                        rows = rows,
+                        timeContext = timeContext,
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        sentPreviews = sentPreviews,
+                        serverId = serverId,
+                        resolveAgentName = resolveAgentName,
+                    )
                 }
             }
         }
@@ -378,18 +455,26 @@ internal fun MembersAgentRecentTurnRows(
     rows: List<AgentActivityTurn>,
     timeContext: RaftTimeContext,
     modifier: Modifier = Modifier,
+    sentPreviews: Map<MessageId, SentMessagePreview> = emptyMap(),
+    serverId: String? = null,
+    resolveAgentName: ((String) -> String?)? = null,
 ) {
     MembersAgentNowRows(
         rows = rows.map(MembersAgentNowRow::Turn),
         timeContext = timeContext,
         modifier = modifier,
+        sentPreviews = sentPreviews,
+        serverId = serverId,
+        resolveAgentName = resolveAgentName,
     )
 }
 
 /**
- * Web AgentNowCard lines (botiverse/slock#19440 / rd#1711): running turn steps (`RunningStepRow`,
- * single line with time to the second, no spinner, no divider) followed by finished turns
- * (`RecentTurnRow`, wrapping with badges below the text).
+ * Web AgentNowCard lines (botiverse/slock#19440 / #19515 / #19525 / rd#1711): running turn steps
+ * (`RunningStepRow`, single line with time to the second, no spinner, no divider) followed by
+ * finished turns (`RecentTurnRow`, single line showing where the agent last sent a message and how
+ * it starts, or the action count when nothing readable was sent; compact error/problem badges sit
+ * inline at the end with `"No message sent"` omitted).
  *
  * Every row — step and turn alike — shares one time column sized to the widest measured time label,
  * so a step's `"20:29:48"` and a turn's `"20:25"` (or `"Jun 18, 23:57"`) start their words at the
@@ -400,6 +485,9 @@ internal fun MembersAgentNowRows(
     rows: List<MembersAgentNowRow>,
     timeContext: RaftTimeContext,
     modifier: Modifier = Modifier,
+    sentPreviews: Map<MessageId, SentMessagePreview> = emptyMap(),
+    serverId: String? = null,
+    resolveAgentName: ((String) -> String?)? = null,
 ) {
     Layout(
         // Two children a row, in this order: the time, then the text.
@@ -416,7 +504,13 @@ internal fun MembersAgentNowRows(
                         MembersAgentNowRowTime(
                             text = membersAgentNowTurnTime(row.turn.startedAtEpochMillis, timeContext),
                         )
-                        MembersAgentRecentTurnText(row.turn)
+                        val preview = row.turn.lastSentMessageId?.let(sentPreviews::get)
+                        MembersAgentRecentTurnText(
+                            turn = row.turn,
+                            preview = preview,
+                            serverId = serverId,
+                            resolveAgentName = resolveAgentName,
+                        )
                     }
                 }
             }
@@ -443,8 +537,10 @@ internal fun MembersAgentNowRows(
         layout(constraints.constrainWidth(width), constraints.constrainHeight(height)) {
             var y = 0
             repeat(count) { index ->
-                times[index].placeRelative(0, y)
-                texts[index].placeRelative(timeColumn + gap, y)
+                val timeY = y + ((heights[index] - times[index].height) / 2).coerceAtLeast(0)
+                val textY = y + ((heights[index] - texts[index].height) / 2).coerceAtLeast(0)
+                times[index].placeRelative(0, timeY)
+                texts[index].placeRelative(timeColumn + gap, textY)
                 y += heights[index] + rowGap
             }
         }
@@ -464,8 +560,7 @@ private fun MembersAgentNowRowTime(text: String) {
         color = RaftTheme.colors.foregroundHint,
         maxLines = 1,
         softWrap = false,
-        // The clock sits on the first line's text, wrapped lines start under the text (web #15377).
-        modifier = Modifier.padding(top = 2.dp).testTag(MembersAgentRecentTurnTimeTag),
+        modifier = Modifier.testTag(MembersAgentRecentTurnTimeTag),
     )
 }
 
@@ -566,36 +661,77 @@ private class MembersAgentStepPathLine {
     var displayedText: String? by mutableStateOf(null)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+internal const val MembersAgentNowSentTag = "agent-now-sent"
+
+/** Web `min-h-5.5` (22dp) so rows with and without an inline outcome badge share uniform height. */
+private val MembersAgentNowRowMinHeight = 22.dp
+/** Web `max-w-32` (128dp) cap on the sent-message place label so message words always get room. */
+private val MembersAgentNowSentPlaceMaxWidth = 128.dp
+
 @Composable
-private fun MembersAgentRecentTurnText(turn: AgentActivityTurn) {
+private fun MembersAgentRecentTurnText(
+    turn: AgentActivityTurn,
+    preview: SentMessagePreview?,
+    serverId: String?,
+    resolveAgentName: ((String) -> String?)?,
+) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    val trigger = membersActivityOverviewCompactTriggerText(turn.trigger)
-    Column(
-        modifier = Modifier.testTag(MembersAgentRecentTurnTextTag),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+    Row(
+        modifier = Modifier.heightIn(min = MembersAgentNowRowMinHeight).testTag(MembersAgentRecentTurnTextTag),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (trigger != null) {
-                RaftText(text = trigger, style = typography.callout, color = colors.foreground)
+        if (preview != null) {
+            val placeLabel = membersSentMessagePlaceLabel(preview.place, serverId, resolveAgentName)
+            Row(
+                modifier = Modifier.weight(1f, fill = false).testTag(MembersAgentNowSentTag),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (placeLabel != null) {
+                    RaftText(
+                        text = placeLabel,
+                        style = typography.callout,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = MembersAgentNowSentPlaceMaxWidth),
+                    )
+                    RaftText(
+                        text = " · ",
+                        style = typography.callout,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                RaftText(
+                    text = preview.plainText,
+                    style = typography.callout,
+                    color = colors.foregroundMuted,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
             }
+        } else {
             RaftText(
                 text = membersActivityOverviewActionsText(turn.actions, turn.messagesSent),
                 style = typography.callout,
                 color = colors.foregroundMuted,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
         }
-        if (turn.hasFinishedTurnBadges()) {
-            FlowRow(
+        if (turn.hasFinishedTurnBadges(compact = true)) {
+            Row(
                 modifier = Modifier.testTag(MembersAgentRecentTurnBadgesTag),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 MembersAgentActivityTurnBadges(turn, compact = true)
             }

@@ -629,6 +629,10 @@ internal class RaftSharedStoreProvider private constructor(
     /** [replyCacheAuthContext], typed: destructive followers key on this (architecture review B). */
     private val accountBinding: StateFlow<RaftAccountBinding<ProcessPresenceAuthContext>>,
     private val memberPresenceRealtimeSink: (RealtimePresenceAdmission, MemberPresenceUpdated) -> Unit,
+    /** Non-coarse `agent:activity` realtime signals for open Working Now rows (`slock#19525`). */
+    internal val agentActivityPushSignals: RaftAgentActivityPushSignals = RaftAgentActivityPushSignals(),
+    /** Process-wide local message-delete overlay (`slock#19515`, Undo-aware). */
+    internal val localMessageDeleteOverlay: RaftLocalMessageDeleteOverlay = RaftLocalMessageDeleteOverlay(),
     val composerDraftPersistSlice: SharedThreadComposerDraftPersistSlice,
     private val activityPersistStorage: SharedActivityPersistStorage,
     private val activityPersistSlice: MviPersistSlice<SharedActivityState, SharedActivityIntent>,
@@ -1616,6 +1620,7 @@ internal class RaftSharedStoreProvider private constructor(
         val cleanChannel = channelId.trim()
         val cleanMessage = messageId.trim()
         if (cleanServer.isEmpty() || cleanChannel.isEmpty() || cleanMessage.isEmpty()) return
+        localMessageDeleteOverlay.markHiddenForMe(cleanMessage)
         val session = authStore.readInMemorySessionSnapshot()?.session ?: return
         val accountId = session.user.id.trim().takeIf { it.isNotEmpty() } ?: return
         val environmentId = apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
@@ -6301,6 +6306,8 @@ internal class RaftSharedStoreProvider private constructor(
                     },
                     offlineLists = SharedTasksOfflineLists(offlineResourceCache.resource(TaskListResourceSpec)),
                 )
+            val localMessageDeleteOverlay = RaftLocalMessageDeleteOverlay()
+            val agentActivityPushSignals = RaftAgentActivityPushSignals()
             CoroutineScope(SupervisorJob()).launch {
                 authStore.authSessionEvents.collect { event ->
                     when (event) {
@@ -6308,6 +6315,7 @@ internal class RaftSharedStoreProvider private constructor(
                         is AuthSessionEvent.Cleared -> {
                             tasksDataStore.clearOwnerData()
                             build.raft.app.members.reminders.ReminderAccessRegistry.clear()
+                            localMessageDeleteOverlay.clearAll()
                         }
                         is AuthSessionEvent.BindingMetadataChanged,
                         is AuthSessionEvent.TokensRotated -> Unit
@@ -6597,6 +6605,9 @@ internal class RaftSharedStoreProvider private constructor(
                     currentPresenceAuthContext = { presenceAuthContext.value },
                     registry = processMemberPresenceRegistry,
                     diagnosticsLogger = sharedInfoLogger("SlockPresence", "presence_write_edge"),
+                    onAccepted = { serverId, event ->
+                        agentActivityPushSignals.publish(serverId, event)
+                    },
                 )
             val activityUnreadRealtimeSink =
                 processActivityUnreadRealtimeSink(
@@ -7146,6 +7157,8 @@ internal class RaftSharedStoreProvider private constructor(
                 replyCacheAuthContext = presenceAuthContext,
                 accountBinding = accountBinding,
                 memberPresenceRealtimeSink = memberPresenceRealtimeSink,
+                agentActivityPushSignals = agentActivityPushSignals,
+                localMessageDeleteOverlay = localMessageDeleteOverlay,
                 composerDraftPersistSlice = composerDraftPersistSlice,
                 activityPersistStorage = sharedActivityPersistStorage,
                 activityPersistSlice =

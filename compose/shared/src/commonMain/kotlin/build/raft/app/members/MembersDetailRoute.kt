@@ -378,6 +378,9 @@ internal class MemberDetailRouteProvider(
     val directMessageOpens: build.raft.app.data.RaftDirectMessageOpens = build.raft.app.data.RaftDirectMessageOpens.shared,
     /** Remove member's confirmation: which of the person's Computers go offline (slock #13547). */
     val memberRemovalImpactRepository: build.raft.app.data.MemberRemovalImpactRepository? = null,
+    val networkClient: build.raft.app.data.RaftNetworkClient? = null,
+    val realtimeDomainEventOwner: build.raft.app.data.SharedRealtimeDomainEventOwner? = null,
+    val localMessageDeleteOverlay: build.raft.app.data.RaftLocalMessageDeleteOverlay? = null,
     /**
      * Runs the agent detail cache's write-through of confirmed edits: the route's composition scope (cancelled
      * with the route); a write-through already started finishes ([confirmCachedAgentDetailAsync]).

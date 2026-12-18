@@ -123,6 +123,9 @@ internal fun MembersAgentActivityTab(
     active: Boolean = true,
     /** True once this tab is active or visited; defers overview open/freshness effects on unvisited neighbor pages. */
     fetchEnabled: Boolean = true,
+    /** One-shot request from Profile › Active Workers to land directly on Workers or a Worker's timeline (`slock#19515`). */
+    pendingWorkersRequest: MembersAgentWorkersOpenRequest? = null,
+    onConsumeWorkersRequest: ((Long) -> Unit)? = null,
 ) {
     val copySucceeded =
         diagnosticActionState?.actionKey == "copy" && diagnosticActionState.successLabel != null
@@ -130,7 +133,15 @@ internal fun MembersAgentActivityTab(
     val workersState by (workers?.state ?: fallbackWorkersState).collectAsState()
     val fallbackTimelineState = remember { MutableStateFlow(AgentWorkerTimelineState()) }
     val workerTimelineState by (workers?.timelineState ?: fallbackTimelineState).collectAsState()
-    var chosenActivityView by remember(detail?.agentId) { mutableStateOf(MembersAgentActivityView.Overview) }
+    var chosenActivityView by remember(detail?.agentId) {
+        mutableStateOf(
+            if (workers != null && pendingWorkersRequest != null) {
+                MembersAgentActivityView.Subagents
+            } else {
+                MembersAgentActivityView.Overview
+            }
+        )
+    }
     // Without the Overview (its flag off or unresolved) the Overview choice reads as the raw log;
     // without the Screen binding, a prior Screen choice falls back to Raw too.
     val activityView =
@@ -172,15 +183,36 @@ internal fun MembersAgentActivityTab(
         } else {
             null
         }
-    LaunchedEffect(workers, openWorkerTimeline?.launchId, openWorkerRefreshKey) {
+    val latestWorkers by rememberUpdatedState(workers)
+    val latestOnConsumeWorkersRequest by rememberUpdatedState(onConsumeWorkersRequest)
+    LaunchedEffect(workers?.state, openWorkerTimeline?.launchId, openWorkerRefreshKey) {
         if (openWorkerRefreshKey != null) {
-            workers?.onTimelineIntent?.invoke(AgentWorkerTimelineIntent.SyncRefreshKey(openWorkerRefreshKey))
+            latestWorkers?.onTimelineIntent?.invoke(AgentWorkerTimelineIntent.SyncRefreshKey(openWorkerRefreshKey))
         }
     }
-    LaunchedEffect(workers, detail?.agentId) {
-        val openAgentId = workers?.timelineState?.value?.agentId
+    LaunchedEffect(detail?.agentId, workers?.state, workersState.agentId, pendingWorkersRequest?.id, active) {
+        val request = pendingWorkersRequest ?: return@LaunchedEffect
+        val currentWorkers = latestWorkers ?: return@LaunchedEffect
+        if (!active) return@LaunchedEffect
+        chosenActivityView = MembersAgentActivityView.Subagents
+        openSubagentKey = null
+        val targetTimeline = request.timeline
+        if (targetTimeline != null) {
+            if (currentWorkers.onOpenTimeline != null) {
+                currentWorkers.onOpenTimeline.invoke(targetTimeline)
+            } else {
+                val targetAgentId = detail?.agentId ?: workersState.agentId ?: return@LaunchedEffect
+                currentWorkers.onTimelineIntent?.invoke(AgentWorkerTimelineIntent.Open(targetAgentId, targetTimeline))
+            }
+        } else {
+            currentWorkers.onTimelineIntent?.invoke(AgentWorkerTimelineIntent.Close)
+        }
+        latestOnConsumeWorkersRequest?.invoke(request.id)
+    }
+    LaunchedEffect(workers?.state, detail?.agentId) {
+        val openAgentId = latestWorkers?.timelineState?.value?.agentId
         if (openAgentId != null && openAgentId != detail?.agentId) {
-            workers.onTimelineIntent?.invoke(AgentWorkerTimelineIntent.Close)
+            latestWorkers?.onTimelineIntent?.invoke(AgentWorkerTimelineIntent.Close)
         }
     }
     // A sub-agent's or Worker's detail page is transient: Back returns to the list first.
@@ -204,12 +236,12 @@ internal fun MembersAgentActivityTab(
             workersEnabled = workersEnabled,
         )
     val workersPanelOpen = active && workersEnabled && activityView == MembersAgentActivityView.Subagents && openSubagent == null
-    LaunchedEffect(workers, workersPanelOpen) {
-        workers?.onIntent(AgentWorkersIntent.SetPanelOpen(workersPanelOpen))
+    LaunchedEffect(workers?.state, workersPanelOpen) {
+        latestWorkers?.onIntent(AgentWorkersIntent.SetPanelOpen(workersPanelOpen))
     }
-    DisposableEffect(workers) {
+    DisposableEffect(workers?.state) {
         onDispose {
-            workers?.onIntent(AgentWorkersIntent.SetPanelOpen(false))
+            latestWorkers?.onIntent(AgentWorkersIntent.SetPanelOpen(false))
         }
     }
     val screenViewOpen = active && screen != null && activityView == MembersAgentActivityView.Screen
@@ -222,9 +254,12 @@ internal fun MembersAgentActivityTab(
         }
     }
     val changeView: (MembersAgentActivityView) -> Unit = { next ->
+        val changed = chosenActivityView != next
         chosenActivityView = next
-        openSubagentKey = null
-        workers?.onTimelineIntent?.invoke(AgentWorkerTimelineIntent.Close)
+        if (changed) {
+            openSubagentKey = null
+            workers?.onTimelineIntent?.invoke(AgentWorkerTimelineIntent.Close)
+        }
     }
     if (fetchEnabled && overview != null && detail != null) {
         MembersAgentActivityOverviewEffects(overview, detail.agentId, detail.summary?.activity, serverId)

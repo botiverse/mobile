@@ -127,7 +127,8 @@ import kotlinx.coroutines.flow.map
 @RaftCoreInternalApi fun processMemberPresenceRealtimeSink(
     currentPresenceAuthContext: () -> ProcessPresenceAuthContext?,
     registry: ProcessMemberPresenceRegistry,
-    diagnosticsLogger: (String) -> Unit = {}
+    diagnosticsLogger: (String) -> Unit = {},
+    onAccepted: ((serverId: String, event: MemberPresenceUpdated) -> Unit)? = null,
 ): (RealtimePresenceAdmission, MemberPresenceUpdated) -> Unit = { admission, event ->
     val context = currentPresenceAuthContext()
     val dropReason = when {
@@ -164,6 +165,7 @@ import kotlinx.coroutines.flow.map
                         )
                     }
             )
+            onAccepted?.invoke(owner.serverId, event)
         }
     } else {
         try {

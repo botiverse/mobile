@@ -327,6 +327,15 @@ data class AgentActivityTurn(
      */
     val problemStepCount: Int
         get() = problems.count { it.countsAsProblem }
+
+    /**
+     * Web `lastSentMessageId` (`useSentMessagePreviews.ts`, `slock#19515`): the last message this
+     * turn sent that the viewer can read. When the server returns `sentMessageIds` (even empty),
+     * trust that list; only fall back to [lastReplyMessageId] on older servers where `sentMessageIds`
+     * is null.
+     */
+    val lastSentMessageId: MessageId?
+        get() = if (sentMessageIds != null) sentMessageIds.lastOrNull() else lastReplyMessageId
 }
 
 data class AgentActivityTurnPage(
@@ -669,6 +678,8 @@ class RealAgentActivityOverviewRepository(
     private val logger: (String) -> Unit = {},
     /** Message storage Phase 2c: where a loaded reply's context page is offered; it never changes the result. */
     private val contextPageSink: RaftMessageContextPageSink? = null,
+    /** Explicit server scope for cross-surface readers (e.g. Working Now). */
+    private val serverIdOverride: ServerId? = null,
 ) : AgentActivityOverviewRepository {
     override suspend fun loadTurns(
         priority: DataRequestPriority,
@@ -680,6 +691,7 @@ class RealAgentActivityOverviewRepository(
             priority = priority,
             path = "agents/${agentId.value}/activity-summaries",
             query = listOfNotNull("limit" to limit.toString(), before?.let { "before" to it }),
+            serverIdOverride = serverIdOverride,
         )
         if (response.code == 401 || response.code == 403) {
             val envelope = response.parseHttpErrorEnvelope()
@@ -697,10 +709,11 @@ class RealAgentActivityOverviewRepository(
             return DataResult.Error(
                 ScreenError(
                     code = "activity_summaries_${response.code}",
-                    retryable = response.code == 0 || response.code >= 500,
+                    retryable = response.code == 0 || response.code == 408 || response.code == 429 || response.code >= 500,
                     serverMessage = envelope?.serverMessage,
                     serverCode = envelope?.serverCode,
                     traceId = response.traceId,
+                    httpStatus = response.code.takeIf { it > 0 },
                 )
             )
         }
@@ -757,7 +770,7 @@ class RealAgentActivityOverviewRepository(
             query = listOf("before" to "0", "after" to "0"),
             serverIdOverride = pendingContextPage?.serverId?.let(::ServerId),
         )
-        if (response.code == 401 || response.code == 403 || response.code == 404) {
+        if (response.code in 400..499 && response.code != 408 && response.code != 429) {
             return AgentActivityTurnReply.Unavailable
         }
         val body = response.bodyText?.takeIf { response.isSuccessful && it.isNotBlank() }
@@ -765,9 +778,12 @@ class RealAgentActivityOverviewRepository(
         val payload = parseSharedMessageContext(body, fallbackThreadId = ThreadId(messageId.value))
         val targetId = payload.targetMessageId ?: messageId
         val message = payload.messages.firstOrNull { it.id == targetId } ?: return AgentActivityTurnReply.Unavailable
+        if (!message.deletedAt.isNullOrBlank() || message.hiddenForMe) {
+            return AgentActivityTurnReply.Unavailable
+        }
         pendingContextPage?.offer(body)
         return AgentActivityTurnReply.Loaded(
-            content = message.body,
+            content = messageNotificationText(message.body, message.metadata),
             createdAtEpochMillis = message.createdAtEpochMillis,
             channelId = (message.channelId ?: payload.channelId)?.value?.takeIf { it.isNotBlank() },
         )

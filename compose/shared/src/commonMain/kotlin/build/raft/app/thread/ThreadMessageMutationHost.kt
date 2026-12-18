@@ -6,6 +6,7 @@ import build.raft.app.data.MessageEditResult
 import build.raft.app.data.MessageEditSourceResult
 import build.raft.app.data.MessageHideResult
 import build.raft.app.data.MessageMutationRefusal
+import build.raft.app.data.RaftLocalMessageDeleteOverlay
 import build.raft.app.data.RaftMessageMutationApi
 import build.raft.app.data.RaftPendingMessageDeleteLogoutFlusher
 import build.raft.app.data.ScreenError
@@ -122,6 +123,8 @@ internal class ThreadMessageMutationHost(
     private val newRequestId: () -> String = { Uuid.random().toString() },
     /** Delete → just for me (`PUT /api/messages/:id/hidden`, `slock#18123`), behind `message_edit_delete_v0`. */
     val hideForMeAvailable: Boolean = MESSAGE_HIDE_FOR_ME_ROUTE_READY,
+    /** Process-wide local delete overlay so Agent Profile Now Card hides deleted previews immediately (`slock#19515`). */
+    private val processLocalDeleteOverlay: RaftLocalMessageDeleteOverlay? = null,
 ) {
     private class PendingDeleteEntry(
         val serverId: String,
@@ -656,9 +659,17 @@ internal class ThreadMessageMutationHost(
                     current.copy(hiddenForMe = current.hiddenForMe + messageId)
             }
         }
+        when (choice) {
+            ThreadMessageDeleteChoice.ForEveryone -> processLocalDeleteOverlay?.markPendingForEveryone(messageId)
+            ThreadMessageDeleteChoice.ForMe -> processLocalDeleteOverlay?.markHiddenForMe(messageId)
+        }
     }
 
-    private fun clearPendingLocalDelete(messageId: String, choice: ThreadMessageDeleteChoice) {
+    private fun clearPendingLocalDelete(
+        messageId: String,
+        choice: ThreadMessageDeleteChoice,
+        restoreInProcessOverlay: Boolean = true,
+    ) {
         synchronized(pendingLock) {
             when (choice) {
                 ThreadMessageDeleteChoice.ForEveryone -> awaitingTimelineForEveryone.remove(messageId)
@@ -672,6 +683,9 @@ internal class ThreadMessageMutationHost(
                 ThreadMessageDeleteChoice.ForMe ->
                     if (messageId in current.hiddenForMe) current.copy(hiddenForMe = current.hiddenForMe - messageId) else current
             }
+        }
+        if (restoreInProcessOverlay) {
+            processLocalDeleteOverlay?.clearPending(messageId)
         }
     }
 
@@ -756,7 +770,7 @@ internal class ThreadMessageMutationHost(
             is MessageDeleteResult.Deleted -> {
                 if (sessionGeneration() != sentSessionGeneration) return
                 if (!isActiveServer() || targetServerId != serverId) {
-                    clearPendingLocalDelete(request.messageId, ThreadMessageDeleteChoice.ForEveryone)
+                    clearPendingLocalDelete(request.messageId, ThreadMessageDeleteChoice.ForEveryone, restoreInProcessOverlay = false)
                     return
                 }
                 applyLocal(
@@ -771,7 +785,14 @@ internal class ThreadMessageMutationHost(
             }
             is MessageDeleteResult.Refused -> {
                 if (sessionGeneration() != sentSessionGeneration) return
-                clearPendingLocalDelete(request.messageId, ThreadMessageDeleteChoice.ForEveryone)
+                val alreadyGone =
+                    result.refusal == MessageMutationRefusal.AlreadyDeleted ||
+                        result.refusal == MessageMutationRefusal.NotFound
+                clearPendingLocalDelete(
+                    request.messageId,
+                    ThreadMessageDeleteChoice.ForEveryone,
+                    restoreInProcessOverlay = !alreadyGone,
+                )
                 if (!isActiveServer()) return
                 onRowsRestored?.invoke(listOf(request.messageId))
                 when (val refusal = result.refusal) {
@@ -799,7 +820,7 @@ internal class ThreadMessageMutationHost(
             is MessageHideResult.Done -> {
                 if (sessionGeneration() != sentSessionGeneration) return
                 if (!isActiveServer() || targetServerId != serverId) {
-                    clearPendingLocalDelete(request.messageId, ThreadMessageDeleteChoice.ForMe)
+                    clearPendingLocalDelete(request.messageId, ThreadMessageDeleteChoice.ForMe, restoreInProcessOverlay = false)
                     return
                 }
                 applyLocal(

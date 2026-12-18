@@ -16,6 +16,7 @@ import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -31,10 +32,13 @@ import build.raft.app.data.AgentActivityTurnOutcome
 import build.raft.app.data.AgentActivityTurnTrigger
 import build.raft.app.data.AppLocale
 import build.raft.app.data.RaftTimeZoneRuntime
+import build.raft.app.data.SentMessagePlace
+import build.raft.app.data.SentMessagePreview
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.members.MembersAgentActivityOverviewBinding
 import build.raft.app.members.MembersAgentNowRow
 import build.raft.app.members.MembersAgentNowRows
+import build.raft.app.members.MembersAgentNowSentTag
 import build.raft.app.members.MembersAgentRecentActivityCard
 import build.raft.app.members.MembersAgentRecentStepDetailTag
 import build.raft.app.members.MembersAgentRecentStepPathTag
@@ -45,6 +49,7 @@ import build.raft.app.members.MembersAgentRecentTurnTextTag
 import build.raft.app.members.MembersAgentRecentTurnTimeTag
 import build.raft.app.members.profilev2.AgentProfileV2NowCard
 import build.raft.app.model.MemberId
+import build.raft.app.model.MessageId
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.RaftTimeFormat12Hour
 import build.raft.app.model.RaftTimeFormat24Hour
@@ -72,8 +77,9 @@ import org.robolectric.annotation.GraphicsMode
  *   same x, right of the widest time label, and no label is cut or wrapped.
  * - Web-aligned short date-time format on earlier days ("Nov 21, 11:23" / "11月21日 11:23"), clock
  *   only on today, respecting account `preferredTimezone` and per-instant DST offsets (#251).
- * - Compact status chips ("No message sent") sit on their own line below the summary text, aligned
- *   with the text column even on short rows (#251).
+ * - Compact finished-turn rows (`slock#19515` + `#19525`): omit `"No message sent"` badge, show
+ *   sent-message plain-text previews (`#channel · words`, `DM · words`, Lounge title, or bare words),
+ *   fall back to single-line actions when no readable preview exists, and keep error badges inline.
  */
 @OptIn(ExperimentalTestApi::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -209,46 +215,52 @@ class MembersAgentRecentTurnRowsUiTest {
         }
 
     @Test
-    fun noMessageSentChipSitsOnItsOwnLineBelowSummaryTextEvenOnShortRows() =
+    fun compactFinishedTurnRowsHideNoMessageSentKeepInlineErrorBadgeAndRenderSentMessagePreviews() =
         runRobolectricComposeUiTest {
             val nov21Utc = requireNotNull(parseRaftTimestampEpochMillisOrNull("2026-11-21T16:23:00Z", 0))
-            val jonyRow3 =
-                AgentActivityTurn(
-                    id = "jony-row-3",
-                    startedAtEpochMillis = nov21Utc,
-                    endedAtEpochMillis = nov21Utc + 3_000L,
-                    outcome = AgentActivityTurnOutcome.Completed,
-                    trigger =
-                        AgentActivityTurnTrigger.Visible(
-                            target = "#qa-227-thread-host",
-                            channelId = "c1",
-                            sender = "qa-test33",
-                            messageId = "m1",
-                            display =
-                                AgentActivityTurnTrigger.Display.Channel(
-                                    channelName = "qa-227-thread-host",
-                                    senderName = "qa-test33",
-                                    thread = false,
-                                ),
-                        ),
+            val noMsgRow =
+                sampleTurn("no-msg-completed", nov21Utc).copy(
                     actions = listOf(AgentActivityActionCount(AgentActivityActionKind.RunCommand, 1)),
-                    toolCalls = 1,
-                    problems = emptyList(),
-                    problemCount = 0,
                     messagesSent = 0,
                     lastReplyMessageId = null,
                 )
-            val shortRow =
-                sampleTurn("short-no-msg", nov21Utc).copy(
-                    trigger =
-                        AgentActivityTurnTrigger.Visible(
-                            target = "agent-event:1a2b3c4d",
-                            channelId = null,
-                            sender = null,
-                            messageId = null,
-                            appEvent = AgentActivityTurnTrigger.AppEvent(appName = "Stamp", summary = "CI"),
-                        ),
+            val failedRow =
+                sampleTurn("failed-no-msg", nov21Utc - 60_000L).copy(
+                    outcome = AgentActivityTurnOutcome.Failed,
                     actions = emptyList(),
+                    messagesSent = 0,
+                    lastReplyMessageId = null,
+                )
+            val sentChannelId = MessageId("m-ch")
+            val sentDmId = MessageId("m-dm")
+            val sentLoungeId = MessageId("m-lounge")
+            val sentNoPlaceId = MessageId("m-noplace")
+            val channelRow =
+                sampleTurn("sent-ch", nov21Utc - 120_000L).copy(
+                    messagesSent = 1,
+                    sentMessageIds = listOf(sentChannelId),
+                )
+            val dmRow =
+                sampleTurn("sent-dm", nov21Utc - 180_000L).copy(
+                    messagesSent = 1,
+                    sentMessageIds = listOf(sentDmId),
+                )
+            val loungeRow =
+                sampleTurn("sent-lounge", nov21Utc - 240_000L).copy(
+                    messagesSent = 1,
+                    sentMessageIds = listOf(sentLoungeId),
+                )
+            val noPlaceRow =
+                sampleTurn("sent-noplace", nov21Utc - 300_000L).copy(
+                    messagesSent = 1,
+                    sentMessageIds = listOf(sentNoPlaceId),
+                )
+            val previews =
+                mapOf(
+                    sentChannelId to SentMessagePreview("PR #7035 merged cleanly", SentMessagePlace.Channel("c1", "triage")),
+                    sentDmId to SentMessagePreview("Ready for your review", SentMessagePlace.Dm),
+                    sentLoungeId to SentMessagePreview("Working on tests now", SentMessagePlace.Channel("c2", "_lounge-1", loungeAgentId = "agent-reef")),
+                    sentNoPlaceId to SentMessagePreview("Standalone words only", place = null),
                 )
             val context =
                 RaftTimeContext(
@@ -257,27 +269,50 @@ class MembersAgentRecentTurnRowsUiTest {
                     timeFormat = RaftTimeFormat24Hour,
                     timeZoneId = "America/New_York",
                 )
-            rows(listOf(jonyRow3, shortRow), context)
+            setContent {
+                MigrationFixtureHost {
+                    Box(Modifier.width(318.dp)) {
+                        MembersAgentRecentTurnRows(
+                            rows = listOf(noMsgRow, failedRow, channelRow, dmRow, loungeRow, noPlaceRow),
+                            timeContext = context,
+                            sentPreviews = previews,
+                            serverId = "srv-1",
+                            resolveAgentName = { id -> if (id == "agent-reef") "Reef" else null },
+                        )
+                    }
+                }
+            }
+            waitForIdle()
 
-            val texts = bounds(MembersAgentRecentTurnTextTag)
-            val badgeRows = bounds(MembersAgentRecentTurnBadgesTag)
-            assertEquals(2, texts.size)
-            assertEquals(2, badgeRows.size)
-
-            val ranCommandBounds = onNodeWithText("ran a command", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-            val noToolCallsBounds = onNodeWithText("No tool calls", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-
-            assertTrue(
-                badgeRows[0].top >= ranCommandBounds.bottom,
-                "Row 0 'No message sent' chip must be on its own line below 'ran a command': badges=${badgeRows[0]} actions=$ranCommandBounds",
+            // Completed no-message turn omits "No message sent" badge; only the failed row renders a badge.
+            assertEquals(
+                1,
+                onAllNodesWithTag(MembersAgentRecentTurnBadgesTag, useUnmergedTree = true).fetchSemanticsNodes().size,
+                "Only the failed turn should render a compact badge",
             )
-            assertEquals(texts[0].left, badgeRows[0].left, "Row 0 chip must align with text column")
+            assertTrue(onAllNodesWithText("No message sent", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
 
+            // Failed turn badge sits inline on the same horizontal row as "No tool calls".
+            val failedTextBounds = onNodeWithText("No tool calls", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            val failedBadgeBounds = onNodeWithTag(MembersAgentRecentTurnBadgesTag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
             assertTrue(
-                badgeRows[1].top >= noToolCallsBounds.bottom,
-                "Short row 'No message sent' chip must be on its own line below 'No tool calls': badges=${badgeRows[1]} actions=$noToolCallsBounds",
+                failedBadgeBounds.left >= failedTextBounds.right,
+                "Failed badge must sit inline to the right of actions text: badge=$failedBadgeBounds text=$failedTextBounds",
             )
-            assertEquals(texts[1].left, badgeRows[1].left, "Short row chip must align with text column")
+            assertTrue(
+                failedBadgeBounds.top < failedTextBounds.bottom && failedBadgeBounds.bottom > failedTextBounds.top,
+                "Failed badge must sit on the same row as actions text: badge=$failedBadgeBounds text=$failedTextBounds",
+            )
+
+            // Sent-message preview rows render #channel, DM, Lounge title, and place-less words cleanly.
+            assertEquals(4, onAllNodesWithTag(MembersAgentNowSentTag, useUnmergedTree = true).fetchSemanticsNodes().size)
+            onNodeWithText("#triage", useUnmergedTree = true).fetchSemanticsNode()
+            onNodeWithText("PR #7035 merged cleanly", useUnmergedTree = true).fetchSemanticsNode()
+            onNodeWithText("DM", useUnmergedTree = true).fetchSemanticsNode()
+            onNodeWithText("Ready for your review", useUnmergedTree = true).fetchSemanticsNode()
+            onNodeWithText("Reef's Lounge", useUnmergedTree = true).fetchSemanticsNode()
+            onNodeWithText("Working on tests now", useUnmergedTree = true).fetchSemanticsNode()
+            onNodeWithText("Standalone words only", useUnmergedTree = true).fetchSemanticsNode()
         }
 
     @Test

@@ -856,4 +856,107 @@ class AgentWorkersStoreTest {
         assertEquals(listOf("w2"), store.state.value.workers.map { it.worker })
         assertEquals("#eng:#99", store.state.value.workers.single().objectRef)
     }
+
+    @Test
+    fun workerLabelValidationSortingByStartAndLabelWireParsingMatchSlock19515() {
+        assertEquals("fix-ci", workerLabelOrNull("fix-ci"))
+        assertEquals("review_1", workerLabelOrNull("review_1"))
+        assertNull(workerLabelOrNull("  review_1  "))
+        assertNull(workerLabelOrNull(null))
+        assertNull(workerLabelOrNull("   "))
+        assertNull(workerLabelOrNull("all"))
+        assertNull(workerLabelOrNull("parent"))
+        assertNull(workerLabelOrNull("PARENT"))
+        assertNull(workerLabelOrNull("w1"))
+        assertNull(workerLabelOrNull("w12"))
+        assertNull(workerLabelOrNull("-lead"))
+        assertNull(workerLabelOrNull("a".repeat(25)))
+
+        val rows =
+            listOf(
+                workerRow(worker = "w10").copy(since = "2026-12-18T10:00:00.000Z"),
+                workerRow(worker = "w3").copy(since = "2026-12-18T10:05:00.000Z"),
+                workerRow(worker = "w2").copy(since = "2026-12-18T10:00:00.000Z"),
+                workerRow(worker = "w1").copy(since = "2026-12-18T09:55:00.000Z"),
+            )
+        // Oldest start first; ties broken numerically so w2 precedes w10.
+        assertEquals(listOf("w1", "w2", "w10", "w3"), rows.sortedByStart().map { it.worker })
+
+        val parsed =
+            assertIs<AgentWorkersReadSnapshot.Known>(
+                parseSharedAgentWorkersRead(
+                    """
+                    {
+                      "status": "known",
+                      "receivedAt": "2026-12-18T10:10:00.000Z",
+                      "ageMs": 500,
+                      "stale": false,
+                      "digest": "d-label",
+                      "workers": [
+                        {
+                          "agentId": "agent-1",
+                          "worker": "w4",
+                          "label": "audit-pr",
+                          "conversations": [],
+                          "since": "2026-12-18T10:00:00.000Z",
+                          "state": "starting",
+                          "launchId": "launch-w4"
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+            )
+        val row = parsed.workers.single()
+        assertEquals("audit-pr", row.label)
+        assertEquals(AgentWorkerState.Starting, row.state)
+        assertEquals(AgentWorkerOpenTimeline(launchId = "launch-w4", worker = "w4", objectRef = null), row.toOpenTimelineOrNull())
+        assertNull(row.copy(launchId = null).toOpenTimelineOrNull())
+    }
+
+    @Test
+    fun offlineProfileMakesZeroReadsAndOnlineProfilePollsLiveWorkersWithoutRecentReads() = runTest {
+        var reads = 0
+        var recentReads = 0
+        val fg = MutableStateFlow(true)
+        var now = 1_000_000L
+        val store =
+            AgentWorkersStore(
+                listWorkers = { _, _ -> reads += 1; known() },
+                stopWorker = { _, _ -> DataResult.Content(AgentWorkerStopOutcome.Stopped) },
+                scope = backgroundScope,
+                listRecentWorkers = { _, _, _ -> recentReads += 1; DataResult.Content(emptyList()) },
+                freshness = MutableSharedFlow(),
+                foreground = fg,
+                wallNowMillis = { now },
+                monotonicNowMillis = { now },
+            )
+
+        // Computer offline on Profile: 0 reads even if profile active is toggled.
+        store.dispatch(AgentWorkersIntent.Bind(serverId, agent1, enabled = true, computerOffline = true))
+        store.dispatch(AgentWorkersIntent.SetProfileActive(true))
+        runCurrent()
+        assertEquals(0, reads)
+        assertEquals(0, recentReads)
+
+        // Computer comes online: profile immediately reads live workers and polls every 30 s,
+        // without ever fetching /workers/recent (only Activity › Workers reads recent history).
+        store.dispatch(AgentWorkersIntent.Bind(serverId, agent1, enabled = true, computerOffline = false))
+        runCurrent()
+        assertEquals(1, reads)
+        assertEquals(0, recentReads)
+
+        now += AGENT_WORKERS_PANEL_REREAD_MS
+        advanceTimeBy(AGENT_WORKERS_PANEL_REREAD_MS)
+        runCurrent()
+        assertEquals(2, reads)
+        assertEquals(0, recentReads)
+
+        // Leaving profile stops periodic polling when Activity › Workers panel is closed.
+        store.dispatch(AgentWorkersIntent.SetProfileActive(false))
+        now += AGENT_WORKERS_PANEL_REREAD_MS
+        advanceTimeBy(AGENT_WORKERS_PANEL_REREAD_MS)
+        runCurrent()
+        assertEquals(2, reads)
+    }
 }
