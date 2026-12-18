@@ -263,10 +263,20 @@ class SharedTasksDataSource(
         expectedRevision: Long?,
         reason: String?,
         answers: List<String>,
+    ): DataResult<TaskActionResult> = assignTask(serverId, taskId, assignee, expectedRevision, reason, answers, answerIndex = null)
+
+    override suspend fun assignTask(
+        serverId: ServerId,
+        taskId: TaskId,
+        assignee: MemberProfile?,
+        expectedRevision: Long?,
+        reason: String?,
+        answers: List<String>,
+        answerIndex: Int?,
     ): DataResult<TaskActionResult> {
         invalidateInFlightCounts()
         return try {
-            typedApi.assignTask(serverId, taskId, assignee, expectedRevision, reason, answers)
+            typedApi.assignTask(serverId, taskId, assignee, expectedRevision, reason, answers, answerIndex)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: Throwable) {
@@ -1128,6 +1138,22 @@ fun taskAssignAnswersOrNull(
 }
 
 /**
+ * The tapped hand-back answer's index in the hand-off's stored list (`slock#19317`,
+ * `checkTaskAssignAnswerIndex`). Sent only on a handoff ([assignee] != null) alongside a
+ * non-blank normalized [reason] when [answerIndex] is in `0 until TASK_ASSIGN_ANSWERS_MAX`.
+ */
+fun taskAssignAnswerIndexOrNull(
+    assignee: MemberProfile?,
+    reason: String?,
+    answerIndex: Int?,
+): Int? {
+    if (assignee == null || answerIndex == null) return null
+    if (answerIndex !in 0 until TASK_ASSIGN_ANSWERS_MAX) return null
+    if (taskAssignReasonOrNull(assignee, reason) == null) return null
+    return answerIndex
+}
+
+/**
  * The statuses a task can be created in (slock `TASK_CREATE_STATUSES`, web Create Task's Status
  * field), in that order: Backlog, Todo, In Progress. Todo is the field's default.
  */
@@ -1201,6 +1227,7 @@ fun buildSharedTaskAssignBody(
     expectedRevision: Long?,
     reason: String? = null,
     answers: List<String> = emptyList(),
+    answerIndex: Int? = null,
 ): String {
     val root = buildJsonObject {
         if (assignee == null) {
@@ -1225,6 +1252,9 @@ fun buildSharedTaskAssignBody(
         normalizedReason?.let { put("reason", it) }
         taskAssignAnswersOrNull(assignee, normalizedReason, answers)?.let { list ->
             put("answers", JsonArray(list.map(::JsonPrimitive)))
+        }
+        taskAssignAnswerIndexOrNull(assignee, normalizedReason, answerIndex)?.let { index ->
+            put("answerIndex", index)
         }
     }
     return root.toString()
@@ -1434,6 +1464,7 @@ fun buildSharedTaskAssignBody(
         expectedRevision: Long?,
         reason: String? = null,
         answers: List<String> = emptyList(),
+        answerIndex: Int? = null,
     ): DataResult<TaskActionResult> =
         transport
             .assignTask(
@@ -1444,6 +1475,7 @@ fun buildSharedTaskAssignBody(
                     expectedRevision = expectedRevision,
                     reason = reason,
                     answers = answers,
+                    answerIndex = answerIndex,
                 )
             )
             .toTaskAssignActionResult(diagnostics = diagnosticsLogger)

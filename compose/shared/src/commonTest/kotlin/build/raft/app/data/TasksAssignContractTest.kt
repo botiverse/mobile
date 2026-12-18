@@ -6,7 +6,9 @@ import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
 import build.raft.app.model.TaskId
 import build.raft.app.model.TaskStatus
+import build.raft.app.model.TaskSummary
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -174,6 +176,142 @@ class TasksAssignContractTest {
         assertEquals(
             """{"assignee":{"type":"agent","id":"agent-1"},"expectedRevision":12,"reason":"Pick one","answers":["Yes","No"]}""",
             body,
+        )
+    }
+
+    @Test
+    fun assignBodyIncludesAnswerIndexOnlyWithAssigneeReasonAndValidRange() {
+        // Valid tapped answer with reason sends answerIndex (0..3).
+        assertEquals(
+            """{"assignee":{"type":"agent","id":"agent-1"},"expectedRevision":7,"reason":"Wait for the fix","answerIndex":1}""",
+            buildSharedTaskAssignBody(
+                assignee = agent,
+                expectedRevision = 7L,
+                reason = "Wait for the fix",
+                answerIndex = 1,
+            ),
+        )
+        // Own note (no answerIndex) omits answerIndex.
+        assertEquals(
+            """{"assignee":{"type":"agent","id":"agent-1"},"expectedRevision":7,"reason":"My own note"}""",
+            buildSharedTaskAssignBody(
+                assignee = agent,
+                expectedRevision = 7L,
+                reason = "My own note",
+            ),
+        )
+        // Blank reason drops both reason and answerIndex (server 400s answerIndex without reason).
+        assertEquals(
+            """{"assignee":{"type":"agent","id":"agent-1"},"expectedRevision":7}""",
+            buildSharedTaskAssignBody(
+                assignee = agent,
+                expectedRevision = 7L,
+                reason = "   ",
+                answerIndex = 0,
+            ),
+        )
+        // Unassign drops answerIndex.
+        assertEquals(
+            """{"assignee":null,"expectedRevision":7}""",
+            buildSharedTaskAssignBody(
+                assignee = null,
+                expectedRevision = 7L,
+                reason = "Wait for the fix",
+                answerIndex = 0,
+            ),
+        )
+        // Out-of-range indices (<0 or >= TASK_ASSIGN_ANSWERS_MAX) are dropped so server never 400s.
+        assertEquals(
+            """{"assignee":{"type":"agent","id":"agent-1"},"expectedRevision":7,"reason":"Wait for the fix"}""",
+            buildSharedTaskAssignBody(
+                assignee = agent,
+                expectedRevision = 7L,
+                reason = "Wait for the fix",
+                answerIndex = -1,
+            ),
+        )
+        assertEquals(
+            """{"assignee":{"type":"agent","id":"agent-1"},"expectedRevision":7,"reason":"Wait for the fix"}""",
+            buildSharedTaskAssignBody(
+                assignee = agent,
+                expectedRevision = 7L,
+                reason = "Wait for the fix",
+                answerIndex = TASK_ASSIGN_ANSWERS_MAX,
+            ),
+        )
+    }
+
+    @Test
+    fun handoffAnswerIndexRemapsPastSkippedEntriesAndEnforcesServerCap() {
+        val offeredWithOverlong = listOf("x".repeat(TASK_ASSIGN_ANSWER_MAX_LENGTH + 1), "Ship Friday", "Wait for Monday")
+        val drawn = drawnTaskHandoffAnswers(offeredWithOverlong)
+        assertEquals(listOf("Ship Friday", "Wait for Monday"), drawn)
+        assertEquals(1, taskHandoffAnswerIndexOrNull(offeredWithOverlong, drawn[0]))
+        assertEquals(2, taskHandoffAnswerIndexOrNull(offeredWithOverlong, drawn[1]))
+        assertNull(taskHandoffAnswerIndexOrNull(offeredWithOverlong, "Not offered"))
+        assertNull(taskHandoffAnswerIndexOrNull(null, "Ship Friday"))
+
+        // An answer at stored index >= TASK_ASSIGN_ANSWERS_MAX (4) cannot send an out-of-range index.
+        val pastCap = listOf("x".repeat(81), "x".repeat(82), "x".repeat(83), "x".repeat(84), "Ship Friday")
+        assertEquals(listOf("Ship Friday"), drawnTaskHandoffAnswers(pastCap))
+        assertNull(taskHandoffAnswerIndexOrNull(pastCap, "Ship Friday"))
+    }
+
+    @Test
+    fun handBackTaskForwardsAnswerIndexThroughViewModelRepositoryAndDataSourceToPatchWire() = runTest {
+        val transport = RecordingAssignApi()
+        val dataSource = SharedTasksDataSource(api = transport)
+        val repository = SharedTasksDataRepository(remoteDataSource = dataSource)
+        val authStore =
+            InMemoryRaftAuthSessionStore(
+                StoredAuthSession(
+                    user = StoredAuthUser(id = "user-1", email = "user@slock.ai"),
+                    accessToken = "token",
+                    refreshToken = "refresh",
+                    selectedServerId = "server-1",
+                ),
+            )
+        val viewModel =
+            SharedTasksViewModel(
+                authStore = authStore,
+                dataSource = dataSource,
+                runtimeScopeOverride = backgroundScope,
+                useCase = SharedTasksUseCase(authStore = authStore, repository = repository),
+            )
+        val task =
+            TaskSummary(
+                id = TaskId("task-9"),
+                title = "Task #9: assignee",
+                status = TaskStatus.Todo,
+                updatedAtLabel = "",
+                revision = 7L,
+            )
+
+        assertNull(
+            viewModel.handBackTask(
+                task = task,
+                assignee = agent,
+                expectedRevision = 7L,
+                reason = "Wait for the fix",
+                answerIndex = 2,
+            ),
+        )
+        assertNull(
+            viewModel.handBackTask(
+                task = task,
+                assignee = agent,
+                expectedRevision = 7L,
+                reason = "Custom note",
+                answerIndex = null,
+            ),
+        )
+
+        assertEquals(
+            listOf(
+                TaskId("task-9") to """{"assignee":{"type":"agent","id":"agent-1"},"expectedRevision":7,"reason":"Wait for the fix","answerIndex":2}""",
+                TaskId("task-9") to """{"assignee":{"type":"agent","id":"agent-1"},"expectedRevision":7,"reason":"Custom note"}""",
+            ),
+            transport.calls,
         )
     }
 

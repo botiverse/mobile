@@ -109,6 +109,17 @@ interface SharedTasksRepository {
         answers: List<String>,
     ): DataResult<TaskActionResult> = assignTask(serverId, taskId, assignee, expectedRevision, reason)
 
+    /** Assign with an optional handoff [reason], suggested [answers], and tapped [answerIndex] (`slock#19317`). */
+    suspend fun assignTask(
+        serverId: ServerId,
+        taskId: TaskId,
+        assignee: MemberProfile?,
+        expectedRevision: Long?,
+        reason: String?,
+        answers: List<String>,
+        answerIndex: Int?,
+    ): DataResult<TaskActionResult> = assignTask(serverId, taskId, assignee, expectedRevision, reason, answers)
+
     /**
      * Edit a task's title or description (`PATCH /tasks/:taskId`, TaskAmendApi.kt). [expectedRevision]
      * is the OCC token; the default (fakes) refuses.
@@ -253,8 +264,19 @@ class SharedTasksDataRepository(
         expectedRevision: Long?,
         reason: String?,
         answers: List<String>,
+    ): DataResult<TaskActionResult> =
+        assignTask(serverId, taskId, assignee, expectedRevision, reason, answers, answerIndex = null)
+
+    override suspend fun assignTask(
+        serverId: ServerId,
+        taskId: TaskId,
+        assignee: MemberProfile?,
+        expectedRevision: Long?,
+        reason: String?,
+        answers: List<String>,
+        answerIndex: Int?,
     ): DataResult<TaskActionResult> {
-        val result = remoteDataSource.assignTask(serverId, taskId, assignee, expectedRevision, reason, answers)
+        val result = remoteDataSource.assignTask(serverId, taskId, assignee, expectedRevision, reason, answers, answerIndex)
         if (result is DataResult.Content) {
             localDataSource.upsertTask(serverId, result.data.task)
         }
@@ -399,6 +421,17 @@ interface SharedTasksRemoteDataSource {
         reason: String?,
         answers: List<String>,
     ): DataResult<TaskActionResult> = assignTask(serverId, taskId, assignee, expectedRevision, reason)
+
+    /** Assign with an optional handoff [reason], suggested [answers], and tapped [answerIndex] (`slock#19317`). */
+    suspend fun assignTask(
+        serverId: ServerId,
+        taskId: TaskId,
+        assignee: MemberProfile?,
+        expectedRevision: Long?,
+        reason: String?,
+        answers: List<String>,
+        answerIndex: Int?,
+    ): DataResult<TaskActionResult> = assignTask(serverId, taskId, assignee, expectedRevision, reason, answers)
 
     /**
      * Edit a task's title or description (`PATCH /tasks/:taskId`, TaskAmendApi.kt). [expectedRevision]
