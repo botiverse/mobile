@@ -93,6 +93,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.raft.app.AttachmentCommentImages
 import build.raft.app.Modal
 import build.raft.app.RaftAppRadius
 import build.raft.app.RaftAppSpacing
@@ -100,6 +101,8 @@ import build.raft.app.RaftAppThemeState
 import build.raft.app.RaftAspectFitImagePreviewSurface
 import build.raft.app.RaftColor
 import build.raft.app.RaftFilePreviewDownloadStatusTerms
+import build.raft.app.RaftImageLightbox
+import build.raft.app.RaftImageLightboxRequest
 import build.raft.app.RaftImageThumbnailContentScale
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
@@ -109,6 +112,10 @@ import build.raft.app.RaftModalListShell
 import build.raft.app.RaftMonoFamily
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.RaftType
+import build.raft.app.attachmentCommentDisplayBody
+import build.raft.app.attachmentCommentImageLightboxRequest
+import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.displayableCommentImages
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
@@ -657,12 +664,18 @@ internal fun ThreadAttachmentCommentsSheet(
     onRetry: () -> Unit,
     onSend: () -> Unit,
     onResolve: (ThreadAttachmentCommentItem) -> Unit,
-    onQuote: (ThreadAttachmentCommentItem) -> Unit
+    onQuote: (ThreadAttachmentCommentItem) -> Unit,
+    resolveCommentImageFullUrl: (suspend (String) -> String?)? = null,
+    onCommentImageFullUrlError: ((attachmentId: String, failedUrl: String) -> Unit)? = null,
 ) {
     // Read before entering Modal: its content is rehosted in a native window where the
-    // page host's safe-area locals are gone (same caveat as RaftUnifiedDialog).
+    // page host's safe-area and thread fallback locals are gone (same caveat as RaftUnifiedDialog).
     val topInset = raftWindowTopSafeAreaPadding()
     val bottomInset = raftBottomSafeAreaPadding()
+    val fallbackHost = LocalThreadInlineImageFallbackHost.current
+    var commentImageLightboxRequest by remember(state.attachment.id) {
+        mutableStateOf<RaftImageLightboxRequest?>(null)
+    }
     // Not Kuikly's ModalBottomSheet: its Dialog hard-codes dismissOnClickOutside, which on
     // iOS turns the whole window into one accessibility leaf and hides the comment editor
     // (see raftWindowDialogPlatformProperties). Modal + RaftModalDismissBarrier is the established
@@ -674,6 +687,7 @@ internal fun ThreadAttachmentCommentsSheet(
             onDismiss()
         }
     ) {
+        CompositionLocalProvider(LocalThreadInlineImageFallbackHost provides fallbackHost) {
         val modalDismissKeyboard = rememberRaftKeyboardDismiss()
         val dismissSheet: () -> Unit = {
             modalDismissKeyboard()
@@ -742,11 +756,38 @@ internal fun ThreadAttachmentCommentsSheet(
                         onRetry = onRetry,
                         onSend = onSend,
                         onResolve = onResolve,
-                        onQuote = onQuote
+                        onQuote = onQuote,
+                        onOpenCommentImage = { comment, images, index ->
+                            commentImageLightboxRequest =
+                                attachmentCommentImageLightboxRequest(
+                                    comment = comment,
+                                    images = images,
+                                    index = index,
+                                    inlineImageUrlLookup = { id ->
+                                        fallbackHost?.peekCachedUrl?.invoke(id)
+                                            ?: fallbackHost?.state?.resolvedUrls?.get(id)
+                                    },
+                                )
+                        },
                     )
                 }
             }
         }
+        }
+    }
+    commentImageLightboxRequest?.let { request ->
+        RaftImageLightbox(
+            request = request,
+            resolveFullUrl = { attachmentId ->
+                resolveCommentImageFullUrl?.invoke(attachmentId)
+                    ?: fallbackHost?.peekCachedUrl?.invoke(attachmentId)
+                    ?: fallbackHost?.state?.resolvedUrls?.get(attachmentId)
+            },
+            onFullUrlError = onCommentImageFullUrlError,
+            onDismiss = { commentImageLightboxRequest = null },
+            onDownload = null,
+            onOpenWith = null,
+        )
     }
 }
 
@@ -759,7 +800,8 @@ internal fun ThreadAttachmentCommentsContent(
     onSend: () -> Unit,
     onResolve: (ThreadAttachmentCommentItem) -> Unit,
     onQuote: (ThreadAttachmentCommentItem) -> Unit,
-    compact: Boolean = false
+    compact: Boolean = false,
+    onOpenCommentImage: ((ThreadAttachmentCommentItem, List<RaftThreadAttachmentItem>, Int) -> Unit)? = null,
 ) {
     val userFacingErrorLabels = threadUserFacingErrorLabels()
     val page = state.page
@@ -844,7 +886,8 @@ internal fun ThreadAttachmentCommentsContent(
                                 canComment = viewerCanComment,
                                 resolving = comments[index].id in state.resolvingCommentIds,
                                 onResolve = { onResolve(comments[index]) },
-                                onQuote = { onQuote(comments[index]) }
+                                onQuote = { onQuote(comments[index]) },
+                                onOpenCommentImage = onOpenCommentImage,
                             )
                         }
                     }
@@ -918,9 +961,14 @@ private fun ThreadAttachmentCommentRow(
     canComment: Boolean,
     resolving: Boolean,
     onResolve: () -> Unit,
-    onQuote: () -> Unit
+    onQuote: () -> Unit,
+    onOpenCommentImage: ((ThreadAttachmentCommentItem, List<RaftThreadAttachmentItem>, Int) -> Unit)? = null,
 ) {
     val resolved = comment.isThreadAttachmentCommentResolved()
+    val commentImages = remember(comment.attachments) { comment.displayableCommentImages() }
+    val displayBody = remember(comment.content, commentImages.size) {
+        attachmentCommentDisplayBody(comment.content, commentImages.size)
+    }
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = RaftAppSpacing.Sm, vertical = RaftAppSpacing.Sm),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -951,14 +999,27 @@ private fun ThreadAttachmentCommentRow(
         comment.anchorLabel?.takeIf { it.isNotBlank() }?.let { label ->
             ThreadInlineMetaTag(stringResource(Res.string.thread_comments_anchor, label))
         }
-        Text(
-            text = comment.content,
-            // Web AttachmentCommentsPanel: MessageItemBody text-body (16/24 400).
-            style = RaftType.Body.copy(color = RaftColor.TextBlack),
-            color = RaftColor.TextBlack,
-            maxLines = 4,
-            overflow = TextOverflow.Ellipsis
-        )
+        if (displayBody != null) {
+            Text(
+                text = displayBody,
+                // Web AttachmentCommentsPanel: MessageItemBody text-body (16/24 400).
+                style = RaftType.Body.copy(color = RaftColor.TextBlack),
+                color = RaftColor.TextBlack,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (commentImages.isNotEmpty()) {
+            RaftDesignSystemTheme {
+                AttachmentCommentImages(
+                    images = commentImages,
+                    onOpenImage =
+                        onOpenCommentImage?.let { open ->
+                            { index -> open(comment, commentImages, index) }
+                        },
+                )
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -967,7 +1028,7 @@ private fun ThreadAttachmentCommentRow(
             ThreadAttachmentCommentTinyButton(
                 label = stringResource(Res.string.thread_action_quote),
                 icon = RaftLucideIconName.MessageSquarePlus,
-                enabled = canComment && comment.content.isNotBlank(),
+                enabled = canComment && displayBody != null,
                 onClick = onQuote
             )
             ThreadAttachmentCommentTinyButton(

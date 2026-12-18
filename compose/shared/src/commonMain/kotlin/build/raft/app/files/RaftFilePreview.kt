@@ -18,8 +18,12 @@ import build.raft.app.shell.raftKeyboardInsetExcludesBottomSafeArea
 import build.raft.app.shell.raftShellStoreScope
 import build.raft.app.shell.raftShellStoreScopeOrNull
 import build.raft.app.shell.withRaftShellStoreScope
+import build.raft.app.thread.LocalThreadInlineImageFallbackHost
 import build.raft.app.thread.RaftThreadAttachmentItem
 import build.raft.app.thread.ThreadAttachmentCommentsDialogState
+import build.raft.app.thread.ThreadInlineAttachmentUrlBatcher
+import build.raft.app.thread.ThreadInlineImageFallbackHost
+import build.raft.app.thread.ThreadInlineImageFallbackState
 import build.raft.app.thread.clearAttachmentCommentsError
 import build.raft.app.thread.genericAttachmentMetaLine
 import build.raft.app.thread.icon
@@ -4836,9 +4840,81 @@ private fun RaftFilePreviewStandalonePageContent() {
                         { anchor -> videoCommentJump = videoCommentJump.nextVideoTimestampJump(anchor) ?: videoCommentJump }
                     } else {
                         null
+                    },
+                routeOwnerProvider = { sharedStores.currentAuthenticatedRouteOwner(storeScope) },
+                fetchCommentImageUrls = { ids ->
+                    fetchRaftFilePreviewCommentImageUrls(
+                        operationScope = remoteOperationScope?.takeIf { remoteAuthorityCurrent },
+                        ids = ids,
+                        log = bridge::log,
+                    )
+                },
+                resolveCommentImageFullUrl = { attachmentId ->
+                    resolveRaftFilePreviewCommentImageFullUrl(
+                        operationScope = remoteOperationScope?.takeIf { remoteAuthorityCurrent },
+                        owner = sharedStores.currentAuthenticatedRouteOwner(storeScope)?.normalizedOrNull(),
+                        attachmentId = attachmentId,
+                        log = bridge::log,
+                    )
+                },
+                invalidateCommentImageUrl = { attachmentId, failedUrl ->
+                    sharedStores.currentAuthenticatedRouteOwner(storeScope)?.normalizedOrNull()?.let { owner ->
+                        raftFilePreviewAttachmentUrlCache().invalidate(
+                            key = RaftFilePreviewAttachmentUrlCacheKey(owner, attachmentId.trim(), "inline"),
+                            expectedUrl = failedUrl,
+                        )
                     }
+                },
+                logger = bridge::log,
             )
         }
+    }
+}
+
+private suspend fun fetchRaftFilePreviewCommentImageUrls(
+    operationScope: RaftFilePreviewRemoteOperationScope?,
+    ids: List<String>,
+    log: (String) -> Unit,
+): ThreadApiResult<Map<String, ThreadAttachmentOpenTarget>> {
+    val scope = operationScope ?: return ThreadApiResult.Failure(code = 401)
+    val authorityResult =
+        scope.runThreadApi(diagnosticsLogger = { message -> log("file_preview_comment_image_api $message") }) { threadApi ->
+            threadApi.attachmentUrls(DataRequestPriority.Visible, ids)
+        }
+    return (authorityResult as? DataResult.Content)?.data ?: ThreadApiResult.Failure(code = 401)
+}
+
+private suspend fun resolveRaftFilePreviewCommentImageFullUrl(
+    operationScope: RaftFilePreviewRemoteOperationScope?,
+    owner: AuthenticatedRouteOwner?,
+    attachmentId: String,
+    log: (String) -> Unit,
+): String? {
+    val cleanId = attachmentId.trim()
+    if (cleanId.isEmpty()) return null
+    val cacheKey = owner?.let { RaftFilePreviewAttachmentUrlCacheKey(it, cleanId, "inline") }
+    cacheKey?.let(raftFilePreviewAttachmentUrlCache()::get)?.let { return it }
+    val scope = operationScope ?: return null
+    val authorityResult =
+        scope.runThreadApi(diagnosticsLogger = { message -> log("file_preview_comment_lightbox_api $message") }) { threadApi ->
+            threadApi.attachmentUrl(DataRequestPriority.Foreground, cleanId, disposition = "inline")
+        }
+    return when (val response = (authorityResult as? DataResult.Content)?.data) {
+        is ThreadApiResult.Success -> {
+            if (cacheKey != null) {
+                raftFilePreviewAttachmentUrlCache().putTarget(
+                    key = cacheKey,
+                    target = response.data,
+                    expiresAtEpochMillis = parseRaftTimestampEpochMillisOrNull(response.data.expiresAt),
+                )
+            }
+            response.data.url
+        }
+        is ThreadApiResult.Failure -> {
+            log("file_preview_comment_lightbox status=url_failed attachmentId=${cleanId.take(8)} code=${response.code}")
+            null
+        }
+        null -> null
     }
 }
 
@@ -4855,18 +4931,95 @@ internal fun RaftFilePreviewAttachmentCommentsPanel(
     onSend: () -> Unit,
     onClearAnchor: () -> Unit,
     onAnchorJump: ((ThreadAttachmentCommentAnchor) -> Unit)? = null,
+    routeOwnerProvider: () -> AuthenticatedRouteOwner? = { null },
+    fetchCommentImageUrls: (suspend (List<String>) -> ThreadApiResult<Map<String, ThreadAttachmentOpenTarget>>)? = null,
+    resolveCommentImageFullUrl: (suspend (String) -> String?)? = null,
+    invalidateCommentImageUrl: ((attachmentId: String, failedUrl: String) -> Unit)? = null,
+    logger: (String) -> Unit = {},
     modifier: Modifier = Modifier.fillMaxWidth().raftImeAwareSheetHeight(RaftFilePreviewCommentsSheetHeightFraction)
 ) {
-    RaftAttachmentCommentsPanel(
-        state = state,
-        onDraftChange = onDraftChange,
-        onRetry = onRetry,
-        onSend = onSend,
-        onClose = onClose,
-        onClearAnchor = onClearAnchor,
-        onAnchorJump = onAnchorJump,
-        modifier = modifier
-    )
+    val coroutineScope = rememberCoroutineScope()
+    val currentRouteOwnerProvider by rememberUpdatedState(routeOwnerProvider)
+    val currentFetchCommentImageUrls by rememberUpdatedState(fetchCommentImageUrls)
+    val currentResolveCommentImageFullUrl by rememberUpdatedState(resolveCommentImageFullUrl)
+    val currentInvalidateCommentImageUrl by rememberUpdatedState(invalidateCommentImageUrl)
+    val currentLogger by rememberUpdatedState(logger)
+    val hasFetchCommentImageUrls = fetchCommentImageUrls != null
+    val inlineImageFallbackStateHolder =
+        remember(state.attachment.id) { mutableStateOf(ThreadInlineImageFallbackState()) }
+    val inlineImageBatcher =
+        remember(coroutineScope, state.attachment.id, hasFetchCommentImageUrls) {
+            if (!hasFetchCommentImageUrls) {
+                null
+            } else {
+                ThreadInlineAttachmentUrlBatcher(
+                    coroutineScope = coroutineScope,
+                    ownerProvider = { currentRouteOwnerProvider() },
+                    fetchBatch = { ids ->
+                        currentFetchCommentImageUrls?.invoke(ids) ?: ThreadApiResult.Failure(code = 401)
+                    },
+                    readState = { inlineImageFallbackStateHolder.value },
+                    writeState = { next -> inlineImageFallbackStateHolder.value = next },
+                    logger = { line -> currentLogger(line) },
+                )
+            }
+        }
+    val inlineImageFallbackHost =
+        inlineImageBatcher?.let { batcher ->
+            ThreadInlineImageFallbackHost(
+                state = inlineImageFallbackStateHolder.value,
+                requestFallback = batcher::request,
+                onFallbackError = batcher::invalidateAndRetry,
+                retryFallback = batcher::retry,
+                peekCachedUrl = batcher::peekCachedUrl,
+                peekCachedTarget = batcher::peekCachedTarget,
+                upgradeToThumbnail = batcher::upgradeToThumbnail,
+            )
+        }
+    var commentImageLightboxRequest by remember(state.attachment.id) {
+        mutableStateOf<RaftImageLightboxRequest?>(null)
+    }
+    val effectiveFallbackHost = inlineImageFallbackHost ?: LocalThreadInlineImageFallbackHost.current
+    CompositionLocalProvider(LocalThreadInlineImageFallbackHost provides effectiveFallbackHost) {
+        RaftAttachmentCommentsPanel(
+            state = state,
+            onDraftChange = onDraftChange,
+            onRetry = onRetry,
+            onSend = onSend,
+            onClose = onClose,
+            onClearAnchor = onClearAnchor,
+            onAnchorJump = onAnchorJump,
+            onOpenCommentImage = { comment, images, index ->
+                commentImageLightboxRequest =
+                    attachmentCommentImageLightboxRequest(
+                        comment = comment,
+                        images = images,
+                        index = index,
+                        inlineImageUrlLookup = { id ->
+                            effectiveFallbackHost?.peekCachedUrl?.invoke(id)
+                                ?: effectiveFallbackHost?.state?.resolvedUrls?.get(id)
+                        },
+                    )
+            },
+            modifier = modifier
+        )
+    }
+    commentImageLightboxRequest?.let { request ->
+        RaftImageLightbox(
+            request = request,
+            resolveFullUrl = { attachmentId ->
+                currentResolveCommentImageFullUrl?.invoke(attachmentId)
+                    ?: effectiveFallbackHost?.peekCachedUrl?.invoke(attachmentId)
+                    ?: effectiveFallbackHost?.state?.resolvedUrls?.get(attachmentId)
+            },
+            onFullUrlError = { attachmentId, failedUrl ->
+                currentInvalidateCommentImageUrl?.invoke(attachmentId, failedUrl)
+            },
+            onDismiss = { commentImageLightboxRequest = null },
+            onDownload = null,
+            onOpenWith = null,
+        )
+    }
 }
 
 private const val RaftFilePreviewCommentsSheetHeightFraction = 0.5f

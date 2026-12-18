@@ -2,6 +2,7 @@ package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
 
+import build.raft.app.model.Attachment
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageType
@@ -885,7 +886,9 @@ private data class ThreadReadToSeqRequest(val seq: Long)
     /** The sender's stored avatar (`senderAvatarUrl`): a photo or a person's built pixel avatar. */
     val senderAvatarUrl: String? = null,
     /** The anchor the viewer can jump to; null for anchors it only labels (sections, lines, regions). */
-    val anchor: ThreadAttachmentCommentAnchor? = null
+    val anchor: ThreadAttachmentCommentAnchor? = null,
+    /** Images attached to this comment (`GET /attachments/:id/comments` `attachments`, slock#19510). */
+    val attachments: List<Attachment> = emptyList(),
 )
 
 /**
@@ -1140,6 +1143,8 @@ private data class AttachmentCommentDto(
     val createdAt: String = "",
     val reactions: List<AttachmentCommentReactionDto> = emptyList(),
     val anchor: AttachmentCommentAnchorDto? = null,
+    /** Absent from servers older than slock#19510; defaults cleanly to empty. */
+    val attachments: List<WireAttachment> = emptyList(),
 )
 
 @Serializable
@@ -1246,7 +1251,8 @@ private fun AttachmentCommentDto.toThreadAttachmentCommentItem(): ThreadAttachme
         reactions = reactions.map { it.toThreadAttachmentCommentReaction() },
         anchorLabel = anchor?.toAnchorLabel(),
         anchor = anchor?.toThreadAttachmentCommentAnchor(),
-        senderAvatarUrl = senderAvatarUrl?.takeIf { it.isNotBlank() }
+        senderAvatarUrl = senderAvatarUrl?.takeIf { it.isNotBlank() },
+        attachments = attachments.filter { it.id.isNotBlank() }.map { it.toDomainAttachment() },
     )
 }
 

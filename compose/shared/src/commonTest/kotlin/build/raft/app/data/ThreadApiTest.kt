@@ -167,6 +167,142 @@ class ThreadApiTest {
         assertEquals("comment-1", comment.id)
         assertEquals("line 12", comment.anchorLabel)
         assertEquals("✅", comment.reactions.single().emoji)
+        assertEquals(emptyList(), comment.attachments)
+    }
+
+    @Test
+    fun attachmentCommentsParseAttachmentsAndImageOnlyCommentsAndOlderServerBackCompat() = runBlocking {
+        val api =
+            RaftThreadApiClient(
+                FakeThreadNetworkApi(
+                    attachmentCommentsBody =
+                        """
+                        {
+                          "threadChannelId": "thread-comments",
+                          "viewer": {"canComment": true, "reason": "ok"},
+                          "comments": [
+                            {
+                              "id": "comment-with-images",
+                              "channelId": "thread-comments",
+                              "senderType": "user",
+                              "senderId": "u1",
+                              "senderName": "Scout",
+                              "content": "Compare these frames",
+                              "createdAt": "2026-12-18T19:00:00Z",
+                              "reactions": [],
+                              "attachments": [
+                                {
+                                  "id": "img-1",
+                                  "filename": "frame-1.png",
+                                  "mimeType": "image/png",
+                                  "sizeBytes": 12345,
+                                  "width": 800,
+                                  "height": 600,
+                                  "thumbnailUrl": "https://cdn.example/img-1-thumb.webp",
+                                  "hasThumbnail": true
+                                },
+                                {
+                                  "id": "img-2",
+                                  "filename": "frame-2.jpg",
+                                  "mimeType": "image/jpeg",
+                                  "sizeBytes": 23456,
+                                  "width": 1280,
+                                  "height": 720
+                                },
+                                {
+                                  "id": "img-3",
+                                  "filename": "frame-3.webp",
+                                  "mimeType": "image/webp",
+                                  "sizeBytes": 34567,
+                                  "rasterPreviewUrl": "https://cdn.example/img-3-raster.png"
+                                },
+                                {
+                                  "id": "img-4",
+                                  "filename": "frame-4.gif",
+                                  "mimeType": "image/gif",
+                                  "sizeBytes": 45678
+                                }
+                              ]
+                            },
+                            {
+                              "id": "comment-image-only-empty",
+                              "channelId": "thread-comments",
+                              "senderType": "user",
+                              "senderId": "u2",
+                              "senderName": "Artin",
+                              "content": "",
+                              "createdAt": "2026-12-18T19:01:00Z",
+                              "reactions": [],
+                              "attachments": [
+                                {
+                                  "id": "img-only-1",
+                                  "filename": "shot.png",
+                                  "mimeType": "image/png",
+                                  "sizeBytes": 999
+                                }
+                              ]
+                            },
+                            {
+                              "id": "comment-image-only-placeholder",
+                              "channelId": "thread-comments",
+                              "senderType": "user",
+                              "senderId": "u2",
+                              "senderName": "Artin",
+                              "content": "[1 attachment]",
+                              "createdAt": "2026-12-18T19:02:00Z",
+                              "reactions": [],
+                              "attachments": [
+                                {
+                                  "id": "img-only-2",
+                                  "filename": "shot2.png",
+                                  "mimeType": "image/png",
+                                  "sizeBytes": 1000
+                                }
+                              ]
+                            },
+                            {
+                              "id": "comment-legacy-null",
+                              "channelId": "thread-comments",
+                              "senderType": "user",
+                              "senderId": "u3",
+                              "senderName": "Legacy",
+                              "content": "Older server without attachments",
+                              "createdAt": "2026-12-18T19:03:00Z",
+                              "reactions": [],
+                              "attachments": null
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                )
+            )
+
+        val page = assertIs<ThreadApiResult.Success<ThreadAttachmentCommentsPage>>(api.attachmentComments("att-1")).data
+        assertEquals(4, page.comments.size)
+
+        val withImages = page.comments[0]
+        assertEquals(listOf("img-1", "img-2", "img-3", "img-4"), withImages.attachments.map { it.id.value })
+        val first = withImages.attachments[0]
+        assertEquals("frame-1.png", first.name)
+        assertEquals("image/png", first.mimeType)
+        assertEquals(12345L, first.sizeBytes)
+        assertEquals(800, first.width)
+        assertEquals(600, first.height)
+        assertEquals("https://cdn.example/img-1-thumb.webp", first.thumbnailUrl)
+        assertEquals(true, first.hasThumbnail)
+        assertEquals("https://cdn.example/img-3-raster.png", withImages.attachments[2].rasterPreviewUrl)
+
+        val emptyContent = page.comments[1]
+        assertEquals("comment-image-only-empty", emptyContent.id)
+        assertEquals("", emptyContent.content)
+        assertEquals(listOf("img-only-1"), emptyContent.attachments.map { it.id.value })
+
+        val placeholderContent = page.comments[2]
+        assertEquals("[1 attachment]", placeholderContent.content)
+        assertEquals(listOf("img-only-2"), placeholderContent.attachments.map { it.id.value })
+
+        val legacyNull = page.comments[3]
+        assertEquals(emptyList(), legacyNull.attachments)
     }
 
     @Test

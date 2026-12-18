@@ -16,14 +16,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextStyle
 import build.raft.app.AgentContextViewOverlay
 import build.raft.app.AgentContextViewRequest
+import build.raft.app.RaftFilePreviewAttachmentUrlCacheKey
 import build.raft.app.RaftThreadSurfaceKind
+import build.raft.app.raftFilePreviewAttachmentUrlCache
 import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.SecondFactorStepUpDialog
 import build.raft.app.SharedThreadComposerDraftViewModel
 import build.raft.app.compat.pager.Pager
 import build.raft.app.currentRaftDateTimeContext
 import build.raft.app.currentRaftTimeContextProvider
+import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
+import build.raft.app.data.ThreadApiResult
+import build.raft.app.data.normalizedOrNull
 import build.raft.app.data.QuestionAskActionCardType
 import build.raft.app.data.isPreparedRequestAction
 import build.raft.app.data.SecondFactorStepUpCoordinator
@@ -46,6 +51,7 @@ import build.raft.app.members.MembersAgentComputerKnownState
 import build.raft.app.members.membersAgentComputerKnownState
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ServerId
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.openSettingsComputerPage
 import build.raft.app.settings.openRaftUpgradeDialog
 import build.raft.app.settings.openSettingsBillingPage
@@ -285,7 +291,39 @@ internal fun ThreadRouteDialogs(
                     attachmentCommentsDialogState
                         ?.takeIf { it.attachment.id == dialogState.attachment.id }
                         ?.withQuotedAttachmentComment(comment)
-            }
+            },
+            resolveCommentImageFullUrl = resolveUrl@{ attachmentId ->
+                val cleanId = attachmentId.trim()
+                if (cleanId.isEmpty()) return@resolveUrl null
+                val owner = RaftSharedStoreRegistry.get(bridge).currentAuthenticatedRouteOwner(storeScope)?.normalizedOrNull()
+                val cacheKey = owner?.let { RaftFilePreviewAttachmentUrlCacheKey(it, cleanId, "inline") }
+                cacheKey?.let(raftFilePreviewAttachmentUrlCache()::get)?.let { return@resolveUrl it }
+                when (val response = dataSource.attachmentUrl(DataRequestPriority.Foreground, cleanId, disposition = "inline")) {
+                    is ThreadApiResult.Success -> {
+                        if (cacheKey != null) {
+                            raftFilePreviewAttachmentUrlCache().putTarget(
+                                key = cacheKey,
+                                target = response.data,
+                                expiresAtEpochMillis = parseRaftTimestampEpochMillisOrNull(response.data.expiresAt),
+                            )
+                        }
+                        response.data.url
+                    }
+                    is ThreadApiResult.Failure -> {
+                        bridge.log("thread_comment_image_lightbox status=url_failed attachmentId=${cleanId.take(8)} code=${response.code}")
+                        null
+                    }
+                }
+            },
+            onCommentImageFullUrlError = { attachmentId, failedUrl ->
+                val owner = RaftSharedStoreRegistry.get(bridge).currentAuthenticatedRouteOwner(storeScope)?.normalizedOrNull()
+                if (owner != null) {
+                    raftFilePreviewAttachmentUrlCache().invalidate(
+                        key = RaftFilePreviewAttachmentUrlCacheKey(owner, attachmentId.trim(), "inline"),
+                        expectedUrl = failedUrl,
+                    )
+                }
+            },
         )
     }
     // The dialog follows the live card (realtime / the execute answer), not the one it opened with.

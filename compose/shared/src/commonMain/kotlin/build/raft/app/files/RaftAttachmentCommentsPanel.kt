@@ -1,7 +1,9 @@
 package build.raft.app
 
 import build.raft.app.resources.*
+import build.raft.app.thread.RaftThreadAttachmentItem
 import build.raft.app.thread.ThreadAttachmentCommentsDialogState
+import build.raft.app.thread.ThreadImageAttachmentContent
 import build.raft.app.thread.attachmentCommentsVisibleErrorMessage
 import build.raft.app.thread.icon
 import build.raft.app.thread.key
@@ -33,6 +35,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -45,10 +48,12 @@ import build.raft.app.compat.ui.raftImeAwareBottomPadding
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.ThreadAttachmentCommentAnchor
 import build.raft.app.data.ThreadAttachmentCommentItem
+import build.raft.app.data.messageTextBesideAttachments
 import build.raft.app.markdown.RaftMarkdownBody
 import build.raft.app.markdown.raftTextDirection
 import build.raft.app.markdown.toComposeLayoutDirection
 import build.raft.app.markdown.toComposeTextDirection
+import build.raft.app.model.Attachment
 import build.raft.app.model.MemberKind
 import build.raft.app.model.formatRaftTimestampLabel
 import build.raft.designsystem.components.RaftAvatarSize
@@ -57,6 +62,8 @@ import build.raft.designsystem.components.RaftCloseButton
 import build.raft.designsystem.components.LocalRaftBarButtons
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
+import build.raft.designsystem.components.RaftMessageImageDimensions
+import build.raft.designsystem.components.RaftMessageImageGallery
 import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.text.RaftText
@@ -112,6 +119,8 @@ internal fun RaftAttachmentCommentsPanel(
     onClearAnchor: (() -> Unit)? = null,
     /** A comment's anchor chip was tapped: jump the open preview there (a video seeks to its timestamp). */
     onAnchorJump: ((ThreadAttachmentCommentAnchor) -> Unit)? = null,
+    /** A comment's attached image was tapped: open the enlarged image lightbox without losing the preview. */
+    onOpenCommentImage: ((comment: ThreadAttachmentCommentItem, images: List<RaftThreadAttachmentItem>, index: Int) -> Unit)? = null,
 ) {
     RaftDesignSystemTheme {
         val colors = RaftTheme.colors
@@ -140,7 +149,12 @@ internal fun RaftAttachmentCommentsPanel(
                         .weight(1f)
                         .raftDismissKeyboardOnScroll(isFocused = { composerFocused[0] })
             ) {
-                AttachmentCommentsList(state = state, onRetry = onRetry, onAnchorJump = onAnchorJump)
+                AttachmentCommentsList(
+                    state = state,
+                    onRetry = onRetry,
+                    onAnchorJump = onAnchorJump,
+                    onOpenCommentImage = onOpenCommentImage,
+                )
             }
             AttachmentCommentsDock(
                 state = state,
@@ -225,7 +239,8 @@ private fun AttachmentCommentsHeader(filename: String, onClose: (() -> Unit)?) {
 private fun AttachmentCommentsList(
     state: ThreadAttachmentCommentsDialogState,
     onRetry: () -> Unit,
-    onAnchorJump: ((ThreadAttachmentCommentAnchor) -> Unit)?
+    onAnchorJump: ((ThreadAttachmentCommentAnchor) -> Unit)?,
+    onOpenCommentImage: ((comment: ThreadAttachmentCommentItem, images: List<RaftThreadAttachmentItem>, index: Int) -> Unit)?,
 ) {
     val colors = RaftTheme.colors
     val comments = state.page?.comments.orEmpty().inAttachmentCommentAnchorOrder()
@@ -282,7 +297,8 @@ private fun AttachmentCommentsList(
                     AttachmentCommentCard(
                         comment = comments[index],
                         filename = state.attachment.name,
-                        onAnchorJump = onAnchorJump
+                        onAnchorJump = onAnchorJump,
+                        onOpenCommentImage = onOpenCommentImage,
                     )
                 }
             }
@@ -293,7 +309,8 @@ private fun AttachmentCommentsList(
 private fun AttachmentCommentCard(
     comment: ThreadAttachmentCommentItem,
     filename: String,
-    onAnchorJump: ((ThreadAttachmentCommentAnchor) -> Unit)?
+    onAnchorJump: ((ThreadAttachmentCommentAnchor) -> Unit)?,
+    onOpenCommentImage: ((comment: ThreadAttachmentCommentItem, images: List<RaftThreadAttachmentItem>, index: Int) -> Unit)?,
 ) {
     val colors = RaftTheme.colors
     val shape = RoundedCornerShape(RaftRadius.Container)
@@ -351,13 +368,34 @@ private fun AttachmentCommentCard(
             onClick = jumpAnchor?.let { anchor -> { onAnchorJump?.invoke(anchor) } },
             onClickLabel = stringResource(Res.string.thread_comments_jump_to_location)
         )
-        RaftMarkdownBody(
-            body = comment.content,
-            // Web AttachmentCommentsPanel: MessageItemBody text-body + MarkdownContent (16/24 400).
-            textStyle = RaftType.Body.copy(color = colors.foreground),
-            modifier = Modifier.padding(top = CommentChipLineBoxDescent),
-            minInlineLineHeight = RaftTheme.typography.body.lineHeight
-        )
+        val commentImages = remember(comment.attachments) { comment.displayableCommentImages() }
+        val displayBody = remember(comment.content, commentImages.size) {
+            attachmentCommentDisplayBody(comment.content, commentImages.size)
+        }
+        if (displayBody != null) {
+            RaftMarkdownBody(
+                body = displayBody,
+                // Web AttachmentCommentsPanel: MessageItemBody text-body + MarkdownContent (16/24 400).
+                textStyle = RaftType.Body.copy(color = colors.foreground),
+                modifier = Modifier.padding(top = CommentChipLineBoxDescent),
+                minInlineLineHeight = RaftTheme.typography.body.lineHeight
+            )
+        }
+        if (commentImages.isNotEmpty()) {
+            AttachmentCommentImages(
+                images = commentImages,
+                onOpenImage =
+                    onOpenCommentImage?.let { open ->
+                        { index -> open(comment, commentImages, index) }
+                    },
+                modifier =
+                    if (displayBody == null) {
+                        Modifier.padding(top = CommentChipLineBoxDescent)
+                    } else {
+                        Modifier
+                    }
+            )
+        }
     }
 }
 
@@ -554,6 +592,121 @@ private fun AttachmentCommentComposer(
                 RaftLucideIcon(RaftLucideIconName.Send, modifier = Modifier.size(18.dp), color = raftArgbHex(ink))
             }
         }
+    }
+}
+
+internal const val ATTACHMENT_COMMENT_MAX_IMAGES = 4
+internal const val AttachmentCommentImagesTestTag = "attachment-comment-images"
+
+/**
+ * Displayable comment images, matching server/web `slock#19510`: non-SVG `image/` MIME types
+ * (or generic binary MIME with a non-SVG image filename extension), never SVG or arbitrary files.
+ */
+internal fun Attachment.isDisplayableAttachmentCommentImage(): Boolean {
+    if (id.value.trim().isEmpty()) return false
+    val mime = mimeType.substringBefore(';').trim().lowercase()
+    if (mime.startsWith("image/svg")) return false
+    if (mime.startsWith("image/")) return true
+    if (mime.isEmpty() || mime == "application/octet-stream") {
+        val ext =
+            name
+                .substringBefore('?')
+                .substringBefore('#')
+                .substringAfterLast('.', missingDelimiterValue = "")
+                .lowercase()
+        return ext != "svg" && raftFilePreviewIsImageAttachment(fileName = name, mimeType = "")
+    }
+    return false
+}
+
+internal fun Attachment.toCommentImageAttachmentItem(): RaftThreadAttachmentItem =
+    RaftThreadAttachmentItem(
+        id = id.value.trim(),
+        name = name,
+        mimeType = mimeType,
+        sizeBytes = sizeBytes,
+        sizeLabel = sizeLabel,
+        thumbnailUrl = thumbnailUrl,
+        commentCount = commentCount,
+        width = width,
+        height = height,
+        rasterPreviewUrl = rasterPreviewUrl,
+        hasThumbnail = hasThumbnail,
+        presentation = presentation,
+        sticker = sticker,
+    )
+
+/**
+ * The displayable images of an attachment comment, deduplicated by id and capped at
+ * [ATTACHMENT_COMMENT_MAX_IMAGES] (4, matching `slock#19510`).
+ */
+internal fun ThreadAttachmentCommentItem.displayableCommentImages(): List<RaftThreadAttachmentItem> =
+    attachments
+        .asSequence()
+        .filter { it.isDisplayableAttachmentCommentImage() }
+        .distinctBy { it.id.value.trim() }
+        .take(ATTACHMENT_COMMENT_MAX_IMAGES)
+        .map { it.toCommentImageAttachmentItem() }
+        .toList()
+
+/**
+ * Words rendered above a comment's images (`slock#19510` `AttachmentCommentsPanel.tsx`):
+ * suppresses stored attachments-only placeholders (`"[1 attachment]"`, `"[1 个附件]"`, ...) when
+ * displayable images are shown, and returns null when blank so image-only comments render without
+ * redundant placeholder text or an empty body block.
+ */
+internal fun attachmentCommentDisplayBody(content: String, displayableImageCount: Int): String? =
+    messageTextBesideAttachments(content, displayableImageCount).takeIf { it.isNotBlank() }
+
+/** Builds the enlarged image lightbox request for tapping [index] in a comment's [images]. */
+internal fun attachmentCommentImageLightboxRequest(
+    comment: ThreadAttachmentCommentItem,
+    images: List<RaftThreadAttachmentItem>,
+    index: Int,
+    inlineImageUrlLookup: (String) -> String? = { null },
+): RaftImageLightboxRequest? {
+    if (images.isEmpty()) return null
+    val clampedIndex = index.coerceIn(0, images.lastIndex)
+    return RaftImageLightboxRequest(
+        items =
+            images.map { image ->
+                RaftImageLightboxItem(
+                    attachment = image,
+                    senderName = comment.senderName,
+                    timeLabel = comment.createdAt,
+                    inlinePlaceholderUrl = inlineImageUrlLookup(image.id)?.trim()?.takeIf { it.isNotBlank() },
+                )
+            },
+        index = clampedIndex,
+    )
+}
+
+/**
+ * The images of a comment on an attachment (up to 4, `slock#19510` `AttachmentCommentImages.tsx`):
+ * reuses [RaftMessageImageGallery] and [ThreadImageAttachmentContent] so thumbnails, batch
+ * authenticated URL fallback, animated GIF/WebP playback, and error placeholders match the timeline.
+ */
+@Composable
+internal fun AttachmentCommentImages(
+    images: List<RaftThreadAttachmentItem>,
+    onOpenImage: ((index: Int) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    if (images.isEmpty()) return
+    val dimensions =
+        remember(images) {
+            images.map { RaftMessageImageDimensions(width = it.width, height = it.height) }
+        }
+    RaftMessageImageGallery(
+        images = dimensions,
+        modifier = modifier.testTag(AttachmentCommentImagesTestTag),
+        onClick = onOpenImage,
+        onClickLabel = { index -> images[index].name },
+    ) { layout ->
+        ThreadImageAttachmentContent(
+            attachment = images[layout.index],
+            fit = layout.fit,
+        )
     }
 }
 
