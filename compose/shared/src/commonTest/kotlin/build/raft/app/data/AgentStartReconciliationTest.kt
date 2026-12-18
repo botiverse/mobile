@@ -96,7 +96,8 @@ class AgentStartReconciliationTest {
     }
 
     @Test
-    fun repositoryStartAgentReconciles504WhenLiveRunningArrivedFirstButRejects4xxAndOffline504() = runBlocking {
+    fun repositoryStartAgentReconciles504WhenLiveRunningArrivedFirstButRejects4xxAndOffline504() {
+        runBlocking {
         var liveStatus: AgentStatus? = AgentStatus.Offline
         val startGate = CompletableDeferred<HomeNetworkResponse>()
         var nextResponse: (() -> HomeNetworkResponse)? = null
@@ -180,10 +181,12 @@ class AgentStartReconciliationTest {
         // Error activity 504 STILL fails (error is not live running).
         liveStatus = AgentStatus.Error
         assertIs<DataResult.Error>(repository.startAgent(DataRequestPriority.Foreground, agentId))
+        }
     }
 
     @Test
-    fun repositoryStartAgentReconcilesTransportExceptionWhenLiveWorkingArrivedFirst() = runBlocking {
+    fun repositoryStartAgentReconcilesTransportExceptionWhenLiveWorkingArrivedFirst() {
+        runBlocking {
         var liveStatus: AgentStatus? = AgentStatus.Offline
         val gate = CompletableDeferred<Unit>()
         val network =
@@ -215,10 +218,12 @@ class AgentStartReconciliationTest {
 
         val reconciled = assertIs<DataResult.Content<AgentLifecycleActionResult>>(pending.await())
         assertTrue(reconciled.data.success)
+        }
     }
 
     @Test
-    fun storeReconcilesOrder1Start504AndClearsOrder2StartErrorPermanentlyWhileKeepingStopAndCopyErrors() = runBlocking {
+    fun storeReconcilesOrder1Start504AndClearsOrder2StartErrorPermanentlyWhileKeepingStopAndCopyErrors() {
+        runBlocking {
         val store = SharedAgentDetailStore(logger = {})
         val initialDetail =
             AgentDetailSnapshot(
@@ -338,6 +343,7 @@ class AgentStartReconciliationTest {
         store.dispatch(SharedAgentDetailIntent.ApplyAgentActivityUpdate(presenceEvent(AgentStatus.Thinking, serverSeq = 7L)))
         assertEquals("copy", store.state.value.lastActionResult?.actionKey)
         assertNotNull(store.state.value.lastActionResult?.error)
+        }
     }
 
     @Test

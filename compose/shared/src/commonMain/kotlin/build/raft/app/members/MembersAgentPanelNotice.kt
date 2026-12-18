@@ -18,6 +18,8 @@ import build.raft.app.raftShortTraceId
 import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftCloseButton
+import build.raft.designsystem.components.RaftCloseButtonSize
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftIconButton
@@ -122,16 +124,12 @@ internal fun MembersAgentStartErrorNotice(
                     RaftGlyphIcon(RaftGlyph.Copy, size = 16.dp)
                 }
             }
-            RaftIconButton(
+            RaftCloseButton(
                 onClick = onDismiss,
-                tooltip = stringResource(Res.string.common_close),
-                contentDescription = stringResource(Res.string.common_close),
+                label = stringResource(Res.string.common_close),
+                size = RaftCloseButtonSize.Sm,
                 modifier = Modifier.testTag(MembersAgentStartErrorNoticeTestTags.Dismiss),
-                variant = RaftButtonVariant.Ghost,
-                size = RaftIconButtonSize.Sm,
-            ) {
-                RaftGlyphIcon(RaftGlyph.X, size = 16.dp)
-            }
+            )
         },
     )
 }

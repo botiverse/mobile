@@ -894,7 +894,7 @@ class ReminderRunsUiTest {
                     "zh-cn": "{agent} 设好了提醒 · 每 {every} · 首次 {first}"
                   },
                   "params": {
-                    "agent": { "kind": "agent", "id": "ag-1", "fallback": "rem-agent" },
+                    "agent": { "kind": "agent", "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b", "fallback": "rem-agent" },
                     "every": { "type": "duration", "ms": 1800000 },
                     "first": { "type": "time", "epochMs": 1797595200000 }
                   }
