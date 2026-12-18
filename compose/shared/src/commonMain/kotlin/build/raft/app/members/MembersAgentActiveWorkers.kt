@@ -159,12 +159,13 @@ private fun MembersAgentActiveWorkerRow(
             else ->
                 membersWorkerJoinObjectsLocalized(objects)
         }
+    val sinceEpochMillis = row.sinceEpochMillis
     val value =
         when {
             row.state == AgentWorkerState.Starting ->
                 stringResource(Res.string.member_activity_workers_starting)
-            row.sinceEpochMillis != null && nowMillis > 0L ->
-                membersWorkerSpanText(nowMillis - row.sinceEpochMillis)
+            sinceEpochMillis != null && nowMillis > 0L ->
+                membersWorkerSpanText(nowMillis - sinceEpochMillis)
             else -> null
         }
     RaftListRow(
