@@ -456,6 +456,21 @@ class SharedTaskReplyCountLoaderTest {
             store.projection("server-1", scope).tasks.single().conversationReplyCount,
             "user-A's in-flight reply count must not pollute user-B",
         )
+
+        // Case C: matching owner identity applies backfilled counts cleanly without deadlock.
+        val loaderC =
+            SharedTaskReplyCountLoader(
+                scope = this,
+                fetchCounts = { _, _, _ -> ChannelTaskReplyCountsResult.Counts(mapOf(TaskId("task-1") to 11)) },
+                applyCounts = { serverId, counts, expectedOwner ->
+                    store.applyTaskConversationReplyCounts(serverId, counts, expectedOwner)
+                },
+                ownerIdentityProvider = { activeOwner },
+                batchDelayMillis = 0L,
+            )
+        loaderC.request("server-1", ch1, TaskId("task-1"))
+        loaderC.flushAndJoin()
+        assertEquals(11, store.projection("server-1", scope).tasks.single().conversationReplyCount)
     }
 
     @Test

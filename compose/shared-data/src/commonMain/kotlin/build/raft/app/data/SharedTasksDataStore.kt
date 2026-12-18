@@ -2063,7 +2063,7 @@ private data class ExactChannelSnapshotFreshness(
         if (counts.isEmpty()) return false
         val normalizedExpectedOwner = expectedOwnerIdentity?.trim()?.takeIf { it.isNotEmpty() }
         return loadMutex.withLock {
-            if (normalizedExpectedOwner != null && currentOwnerSnapshot().identity != normalizedExpectedOwner) {
+            if (normalizedExpectedOwner != null && ownerIdentity != normalizedExpectedOwner) {
                 return@withLock false
             }
             val current = state.value

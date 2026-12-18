@@ -333,8 +333,11 @@ sealed interface ChannelTaskReplyCountsResult {
             if (!isStillCurrent(channelKey, batchEpoch, expectedReset, expectedServerGen)) return
             when (result) {
                 is ChannelTaskReplyCountsResult.Counts -> {
-                    if (result.counts.isNotEmpty()) {
+                    if (
+                        result.counts.isNotEmpty() &&
                         applyCounts(channelKey.serverId, result.counts, expectedOwnerIdentity)
+                    ) {
+                        Unit
                     }
                 }
                 ChannelTaskReplyCountsResult.Unsupported -> {
