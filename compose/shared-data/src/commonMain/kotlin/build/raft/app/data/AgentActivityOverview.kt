@@ -9,6 +9,7 @@ import build.raft.app.model.ThreadId
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /*
@@ -33,6 +34,10 @@ import kotlinx.serialization.json.JsonObject
  * - A turn that ended on the runtime's provider usage limit carries `usageLimit: { resetsAt? }`
  *   (`ActivityTurnUsageLimit`, botiverse/slock f273c7d6ff #13050; the server keeps it as the
  *   daemon sent it, `readDaemonTurnSummary`). Turns from older Computers have none.
+ * - Newer servers (botiverse/slock 2fa3909e58 #19440) also attach optional `recentSteps` on
+ *   `current` (`ActivityRunningTurnStep[]`, newest first, at most 3): the running turn's latest
+ *   tool calls as the raw Activity log titles them (`id`, `title`, optional `detail`, `startedAt`).
+ *   Older servers omit it.
  */
 
 private val activityOverviewJson = Json {
@@ -108,6 +113,15 @@ private val activityOverviewJson = Json {
     val resetsAt: Long? = null,
 )
 
+/** `ActivityRunningTurnStep`: one recent tool call of the running turn (`current.recentSteps`). */
+@Serializable
+@RaftCoreInternalApi data class ActivityTurnRecentStepWire(
+    val id: String,
+    val title: String,
+    val detail: String? = null,
+    val startedAt: Long,
+)
+
 @Serializable
 @RaftCoreInternalApi data class ActivityTurnSummaryWire(
     /** Row id from the server (absent from older servers). */
@@ -134,6 +148,8 @@ private val activityOverviewJson = Json {
     val lastText: String? = null,
     /** The turn ended on the provider usage limit; absent otherwise and from older producers. */
     val usageLimit: ActivityTurnUsageLimitWire? = null,
+    /** The running turn's newest tool calls (`current` only, newest first, max 3); decoded per-element so one malformed step never drops `current`. */
+    val recentSteps: JsonElement? = null,
 )
 
 /** slock `ACTIVITY_TURN_OUTCOMES`. */
@@ -256,6 +272,18 @@ data class AgentActivityAppEvent(
     val deliveredAtEpochMillis: Long,
 )
 
+/**
+ * One step of the running turn (`ActivityRunningTurnStep`, botiverse/slock 2fa3909e58 #19440):
+ * a tool call titled by its raw Activity log label (`title`), optional input (`detail`), and
+ * start time (`startedAtEpochMillis`). Only populated on `current` (newest first, max 3).
+ */
+data class AgentActivityRecentStep(
+    val id: String,
+    val title: String,
+    val detail: String? = null,
+    val startedAtEpochMillis: Long,
+)
+
 data class AgentActivityTurn(
     val id: String?,
     val startedAtEpochMillis: Long,
@@ -286,6 +314,8 @@ data class AgentActivityTurn(
     val lastText: String? = null,
     /** The turn ended on the provider usage limit; null otherwise and from older Computers. */
     val usageLimit: AgentActivityTurnUsageLimit? = null,
+    /** The running turn's newest tool calls (`current.recentSteps`, newest first, max 3); empty on finished turns or older servers. */
+    val recentSteps: List<AgentActivityRecentStep> = emptyList(),
 ) {
     /** Stable list key: the row id, or the time span for an older server; the running turn has its own. */
     val key: String
@@ -392,7 +422,7 @@ fun parseSharedAgentActivityTurnPage(
             }
     }
     val current = page.current?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.let { element ->
-        decodeTurnSummary(element)?.takeIf { it.running == true }?.toDomain(running = true)
+        decodeTurnSummary(element)?.takeIf { it.running == true }?.toDomain(running = true, diagnostics = diagnostics)
             ?: run {
                 diagnostics("activity_summaries_current_dropped")
                 null
@@ -401,10 +431,44 @@ fun parseSharedAgentActivityTurnPage(
     return AgentActivityTurnPage(turns = turns, next = page.next?.takeIf { it.isNotBlank() }, current = current)
 }
 
-private fun decodeTurnSummary(element: kotlinx.serialization.json.JsonElement): ActivityTurnSummaryWire? =
+private fun decodeTurnSummary(element: JsonElement): ActivityTurnSummaryWire? =
     runCatching { activityOverviewJson.decodeFromJsonElement(ActivityTurnSummaryWire.serializer(), element) }.getOrNull()
 
-private fun ActivityTurnSummaryWire.toDomain(running: Boolean): AgentActivityTurn =
+private fun parseRecentSteps(
+    raw: JsonElement?,
+    diagnostics: (String) -> Unit,
+): List<AgentActivityRecentStep> {
+    if (raw == null || raw is kotlinx.serialization.json.JsonNull) return emptyList()
+    val array = raw as? JsonArray ?: run {
+        diagnostics("activity_summaries_recent_steps_not_array")
+        return emptyList()
+    }
+    return array.mapIndexedNotNull { index, element ->
+        decodeRecentStep(element) ?: run {
+            diagnostics("activity_summaries_recent_step_dropped index=$index")
+            null
+        }
+    }
+}
+
+private fun decodeRecentStep(element: JsonElement): AgentActivityRecentStep? {
+    val wire = runCatching {
+        activityOverviewJson.decodeFromJsonElement(ActivityTurnRecentStepWire.serializer(), element)
+    }.getOrNull() ?: return null
+    val id = wire.id.takeIf { it.isNotBlank() } ?: return null
+    val title = wire.title.takeIf { it.isNotBlank() } ?: return null
+    return AgentActivityRecentStep(
+        id = id,
+        title = title,
+        detail = wire.detail?.takeIf { it.isNotBlank() },
+        startedAtEpochMillis = wire.startedAt,
+    )
+}
+
+private fun ActivityTurnSummaryWire.toDomain(
+    running: Boolean,
+    diagnostics: (String) -> Unit = {},
+): AgentActivityTurn =
     AgentActivityTurn(
         id = id?.takeIf { it.isNotBlank() },
         startedAtEpochMillis = startedAt,
@@ -441,6 +505,7 @@ private fun ActivityTurnSummaryWire.toDomain(running: Boolean): AgentActivityTur
         lastText = lastText?.takeIf { it.isNotBlank() },
         running = running,
         usageLimit = usageLimit?.let { AgentActivityTurnUsageLimit(resetsAtEpochMillis = it.resetsAt) },
+        recentSteps = if (running) parseRecentSteps(recentSteps, diagnostics) else emptyList(),
     )
 
 private fun ActivityTurnTriggerWire.toDomain(): AgentActivityTurnTrigger =

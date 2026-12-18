@@ -21,10 +21,11 @@ import build.raft.app.members.MembersAgentActivityOverviewBinding
 import build.raft.app.members.MembersAgentActivityOverviewEffects
 import build.raft.app.members.MembersAgentComputerOfflineCard
 import build.raft.app.members.MembersAgentComputerOfflineCardState
+import build.raft.app.members.MembersAgentNowRows
 import build.raft.app.members.MembersAgentRecentActivityTurns
-import build.raft.app.members.MembersAgentRecentTurnRows
 import build.raft.app.members.membersActivityOverviewActionsText
 import build.raft.app.members.membersActivityOverviewCompactTriggerText
+import build.raft.app.members.membersAgentNowRows
 import build.raft.app.members.rememberMemberDetailMotionSettled
 import build.raft.app.model.MemberId
 import build.raft.app.model.RaftTimeContext
@@ -94,7 +95,7 @@ internal fun AgentProfileV2NowCard(
     val focus = running ?: finished.firstOrNull()
     val rows =
         if (onOpenActivity != null) {
-            finished.drop(if (running != null) 0 else 1).take(MembersAgentRecentActivityTurns)
+            membersAgentNowRows(finished = finished, running = running, limit = MembersAgentRecentActivityTurns)
         } else {
             emptyList()
         }
@@ -152,7 +153,7 @@ internal fun AgentProfileV2NowCard(
             if (rows.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     RaftSeparator()
-                    MembersAgentRecentTurnRows(
+                    MembersAgentNowRows(
                         rows = rows,
                         timeContext = timeContext,
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
