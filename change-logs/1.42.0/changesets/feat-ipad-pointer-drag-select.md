@@ -2,7 +2,7 @@
 type: added
 area: thread
 platforms: [ios]
-pull_request: 0
+pull_request: 7028
 rollout: full
 ---
 
