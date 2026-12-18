@@ -1,6 +1,7 @@
 package build.raft.app.members
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -12,16 +13,35 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import build.raft.app.currentRaftEffectiveDateTimeContext
 import build.raft.app.data.AgentActivityOverviewStatus
+import build.raft.app.data.AgentActivityRecentStep
 import build.raft.app.data.AgentActivityTurn
 import build.raft.app.data.offsetMinutesAt
 import build.raft.app.model.AgentStatus
@@ -29,9 +49,12 @@ import build.raft.app.model.MemberId
 import build.raft.app.model.MillisPerDay
 import build.raft.app.model.MillisPerMinute
 import build.raft.app.model.RaftTimeContext
+import build.raft.app.model.civilDateFromEpochDay
 import build.raft.app.model.floorDiv
 import build.raft.app.model.formatRaftLocalClock
+import build.raft.app.model.formatRaftTimestampClockWithSeconds
 import build.raft.app.raftLocalizedShortDateTime
+import build.raft.app.raftLocalizedShortMonth
 import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftCard
 import build.raft.designsystem.components.RaftGlyph
@@ -42,7 +65,9 @@ import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.RaftStepStatus
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.text.forCjkLineBox
 import build.raft.designsystem.theme.RaftTheme
+import kotlin.math.roundToInt
 
 /*
  * The agent profile's "Recent activity" (web packages/web/src/features/agent/AgentRecentActivity.tsx
@@ -180,8 +205,7 @@ internal fun MembersAgentNowCard(
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val focus = running ?: finished.firstOrNull()
-    // Without a running turn the newest finished one is the focus line's: the rows start after it.
-    val rows = if (recentRows > 0) finished.drop(if (running != null) 0 else 1).take(recentRows) else emptyList()
+    val rows = membersAgentNowRows(finished = finished, running = running, limit = recentRows)
     RaftCard(modifier = modifier.fillMaxWidth().testTag("agent-now-card")) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (onOpenActivity != null) {
@@ -225,17 +249,85 @@ internal fun MembersAgentNowCard(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     // Web `border-t border-line-hairline pt-3`.
                     RaftSeparator()
-                    MembersAgentRecentTurnRows(rows, timeContext, Modifier.fillMaxWidth().padding(top = 6.dp))
+                    MembersAgentNowRows(rows, timeContext, Modifier.fillMaxWidth().padding(top = 6.dp))
                 }
             }
         }
     }
 }
 
-/** The rows' time labels, texts, and badge rows, for tests. */
+/** One line under the Now card's focus line: a running turn's recent step, or a finished turn. */
+internal sealed interface MembersAgentNowRow {
+    data class Step(val step: AgentActivityRecentStep) : MembersAgentNowRow
+
+    data class Turn(val turn: AgentActivityTurn) : MembersAgentNowRow
+}
+
+/**
+ * Resolves the Now card's lines (at most [limit], rd#1711 / botiverse/slock#19440):
+ * - While a turn runs (`running != null`): `running.recentSteps` first (newest first, up to [limit]),
+ *   then the newest [finished] turns to fill the remaining slots.
+ * - Idle (`running == null`): [finished] after the focus turn (`finished[0]`), up to [limit].
+ */
+internal fun membersAgentNowRows(
+    finished: List<AgentActivityTurn>,
+    running: AgentActivityTurn?,
+    limit: Int = MembersAgentRecentActivityTurns,
+): List<MembersAgentNowRow> {
+    if (limit <= 0) return emptyList()
+    if (running == null) {
+        return finished.drop(1).take(limit).map(MembersAgentNowRow::Turn)
+    }
+    val steps = running.recentSteps.take(limit).map(MembersAgentNowRow::Step)
+    val remaining = (limit - steps.size).coerceAtLeast(0)
+    val turns = finished.take(remaining).map(MembersAgentNowRow::Turn)
+    return steps + turns
+}
+
+/** The rows' time labels, texts, step parts, and badge rows, for tests. */
 internal const val MembersAgentRecentTurnTimeTag = "agent-now-row-time"
 internal const val MembersAgentRecentTurnTextTag = "agent-now-row"
 internal const val MembersAgentRecentTurnBadgesTag = "agent-now-row-badges"
+internal const val MembersAgentRecentStepTitleTag = "agent-now-step-title"
+internal const val MembersAgentRecentStepDetailTag = "agent-now-step-detail"
+internal const val MembersAgentRecentStepPathTag = "agent-now-step-path"
+
+/**
+ * Web `AgentNowCard` `StepDetail`: a detail with `/` and no whitespace is a file path and truncates
+ * from the start to keep its filename tail (`"…er/src/routes/agents.ts"`); anything else
+ * (a command, search query, etc.) truncates at the end.
+ */
+internal fun isMembersAgentStepPath(detail: String): Boolean =
+    detail.contains('/') && detail.none { it.isWhitespace() }
+
+/**
+ * Truncates [path] from the start to the longest suffix that fits after `"…"` (or returns [path]
+ * untouched when it fits). [fits] must hold for shorter strings whenever it holds for longer ones.
+ * Never splits a UTF-16 surrogate pair.
+ */
+internal fun membersAgentStartEllipsized(
+    path: String,
+    fits: (String) -> Boolean,
+): String {
+    if (fits(path)) return path
+    fun cut(keep: Int): String {
+        var start = path.length - keep
+        if (start in 1 until path.length && path[start].isLowSurrogate()) start++
+        return "…" + path.substring(start)
+    }
+    var low = 0
+    var high = path.length - 1
+    while (low < high) {
+        val mid = (low + high + 1) / 2
+        if (fits(cut(mid))) low = mid else high = mid - 1
+    }
+    return cut(low)
+}
+
+private val StepSingleLineWhitespaceRegex = Regex("\\s+")
+
+internal fun normalizeMembersAgentStepSingleLine(text: String): String =
+    text.trim().replace(StepSingleLineWhitespaceRegex, " ")
 
 /**
  * Web `AgentNowCard` `useTurnTime` (`packages/web/src/components/agent/AgentNowCard.tsx`):
@@ -258,16 +350,28 @@ internal fun membersAgentNowTurnTime(epochMillis: Long, timeContext: RaftTimeCon
 }
 
 /**
- * Web AgentNowCard `RecentTurnRow`, one per turn: its time, who woke it, what it did, and its
- * compact badges. artin 2026-11-18 (#wg-mobile-sync:c1493fb5): on a phone the row wraps instead of
- * truncating, so nothing is cut to "…"; the badges sit on their own line below the text, aligned
- * with the text, not the clock (#wg-mobile-sync:#251).
- *
- * The rows share one time column, as wide as the widest label measured here (its font, the font
- * scale and the time format as they are), so every row's text starts at the same x when a turn of
- * another day carries its date ("Nov 20, 23:57" above "00:18"). The web's row sizes each label on
- * its own (AgentNowCard.tsx `RecentTurnRow`, `shrink-0 whitespace-nowrap`); the labels stay left
- * aligned as there.
+ * Step time formatted to the second (web `AgentNowCard` `RunningStepRow`, botiverse/slock#19440):
+ * clock with seconds today (`"20:29:48"` / `"08:29:48 PM"`), else localized short month/day and
+ * clock with seconds, respecting [RaftTimeContext] timezone, per-instant DST, and 12h/24h format.
+ */
+@Composable
+internal fun membersAgentNowStepTime(epochMillis: Long, timeContext: RaftTimeContext): String {
+    val context = currentRaftEffectiveDateTimeContext(timeContext)
+    val today = context.resolvedTodayEpochDay()
+    val offsetMinutes = context.offsetMinutesAt(epochMillis)
+    val stepDay = floorDiv(epochMillis + offsetMinutes.toLong() * MillisPerMinute, MillisPerDay)
+    val clock = formatRaftTimestampClockWithSeconds(epochMillis, offsetMinutes, context.timeFormat)
+    return if (today == null || stepDay == today) {
+        clock
+    } else {
+        val date = civilDateFromEpochDay(stepDay)
+        val monthDay = stringResource(Res.string.settings_compact_month_day, raftLocalizedShortMonth(date.month), date.day)
+        stringResource(Res.string.raft_short_date_time, monthDay, clock)
+    }
+}
+
+/**
+ * Web AgentNowCard `RecentTurnRow` rows alone (convenience delegate over [MembersAgentNowRows]).
  */
 @Composable
 internal fun MembersAgentRecentTurnRows(
@@ -275,12 +379,46 @@ internal fun MembersAgentRecentTurnRows(
     timeContext: RaftTimeContext,
     modifier: Modifier = Modifier,
 ) {
+    MembersAgentNowRows(
+        rows = rows.map(MembersAgentNowRow::Turn),
+        timeContext = timeContext,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Web AgentNowCard lines (botiverse/slock#19440 / rd#1711): running turn steps (`RunningStepRow`,
+ * single line with time to the second, no spinner, no divider) followed by finished turns
+ * (`RecentTurnRow`, wrapping with badges below the text).
+ *
+ * Every row — step and turn alike — shares one time column sized to the widest measured time label,
+ * so a step's `"20:29:48"` and a turn's `"20:25"` (or `"Jun 18, 23:57"`) start their words at the
+ * same x.
+ */
+@Composable
+internal fun MembersAgentNowRows(
+    rows: List<MembersAgentNowRow>,
+    timeContext: RaftTimeContext,
+    modifier: Modifier = Modifier,
+) {
     Layout(
         // Two children a row, in this order: the time, then the text.
         content = {
-            rows.forEach { turn ->
-                MembersAgentRecentTurnTime(turn, timeContext)
-                MembersAgentRecentTurnText(turn)
+            rows.forEach { row ->
+                when (row) {
+                    is MembersAgentNowRow.Step -> {
+                        MembersAgentNowRowTime(
+                            text = membersAgentNowStepTime(row.step.startedAtEpochMillis, timeContext),
+                        )
+                        MembersAgentRecentStepText(row.step)
+                    }
+                    is MembersAgentNowRow.Turn -> {
+                        MembersAgentNowRowTime(
+                            text = membersAgentNowTurnTime(row.turn.startedAtEpochMillis, timeContext),
+                        )
+                        MembersAgentRecentTurnText(row.turn)
+                    }
+                }
             }
         },
         modifier = modifier,
@@ -313,14 +451,15 @@ internal fun MembersAgentRecentTurnRows(
     }
 }
 
-/** Web `gap-2` between the time and the text, and `stack-y-1.5` between rows. */
+/** Web `gap-2` between the time and the text, `gap-y-1.5` between rows, and `gap-1` between step title and detail. */
 private val MembersAgentRecentTurnTimeGap = 8.dp
 private val MembersAgentRecentTurnRowGap = 6.dp
+private val MembersAgentRecentStepPartGap = 4.dp
 
 @Composable
-private fun MembersAgentRecentTurnTime(turn: AgentActivityTurn, timeContext: RaftTimeContext) {
+private fun MembersAgentNowRowTime(text: String) {
     RaftText(
-        text = membersAgentNowTurnTime(turn.startedAtEpochMillis, timeContext),
+        text = text,
         style = RaftTheme.typography.monoMeta,
         color = RaftTheme.colors.foregroundHint,
         maxLines = 1,
@@ -328,6 +467,103 @@ private fun MembersAgentRecentTurnTime(turn: AgentActivityTurn, timeContext: Raf
         // The clock sits on the first line's text, wrapped lines start under the text (web #15377).
         modifier = Modifier.padding(top = 2.dp).testTag(MembersAgentRecentTurnTimeTag),
     )
+}
+
+@Composable
+private fun MembersAgentRecentStepText(step: AgentActivityRecentStep) {
+    val colors = RaftTheme.colors
+    val typography = RaftTheme.typography
+    Row(
+        modifier = Modifier.testTag(MembersAgentRecentTurnTextTag),
+        horizontalArrangement = Arrangement.spacedBy(MembersAgentRecentStepPartGap),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RaftText(
+            text = normalizeMembersAgentStepSingleLine(step.title),
+            style = typography.callout,
+            color = colors.foreground,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag(MembersAgentRecentStepTitleTag),
+        )
+        step.detail?.let { detail ->
+            if (isMembersAgentStepPath(detail)) {
+                MembersAgentStepPathText(
+                    path = detail,
+                    style = typography.callout,
+                    color = colors.foregroundMuted,
+                    modifier = Modifier.weight(1f, fill = false).testTag(MembersAgentRecentStepPathTag),
+                )
+            } else {
+                RaftText(
+                    text = normalizeMembersAgentStepSingleLine(detail),
+                    style = typography.callout,
+                    color = colors.foregroundMuted,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false).testTag(MembersAgentRecentStepDetailTag),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Single-line path truncated from the start so the filename tail stays visible across Android, iOS,
+ * and Desktop (Skia ignores [TextOverflow.StartEllipsis] and draws an end ellipsis, so measuring
+ * in layout and drawing the longest fitting suffix after `"…"` keeps every platform identical).
+ */
+@Composable
+private fun MembersAgentStepPathText(
+    path: String,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val drawStyle = style.merge(TextStyle(color = color, textDirection = TextDirection.Ltr)).forCjkLineBox(path)
+    val measurer = rememberTextMeasurer()
+    val shown = remember(path, drawStyle) { MembersAgentStepPathLine() }
+    Box(
+        modifier
+            .semantics {
+                text = AnnotatedString(shown.displayedText ?: path)
+                contentDescription = path
+            }
+            .layout { measurable, constraints ->
+                val room = constraints.maxWidth
+                if (constraints.hasBoundedWidth && room <= 0) {
+                    shown.result = null
+                    shown.displayedText = ""
+                    val placeable = measurable.measure(Constraints.fixed(0, 0))
+                    return@layout layout(0, constraints.constrainHeight(0)) { placeable.place(0, 0) }
+                }
+                fun measure(line: String) = measurer.measure(line, drawStyle, maxLines = 1, softWrap = false)
+                val line =
+                    if (!constraints.hasBoundedWidth) {
+                        path
+                    } else {
+                        membersAgentStartEllipsized(path) { measure(it).size.width <= room }
+                    }
+                val result = measure(line)
+                shown.result = result
+                shown.displayedText = line
+                val placeable = measurable.measure(Constraints.fixed(0, 0))
+                layout(
+                    width = constraints.constrainWidth(result.size.width),
+                    height = constraints.constrainHeight(result.size.height),
+                    alignmentLines = mapOf(FirstBaseline to result.firstBaseline.roundToInt()),
+                ) { placeable.place(0, 0) }
+            }
+            .clipToBounds()
+            .drawBehind { shown.result?.let { drawText(it) } },
+    )
+}
+
+private class MembersAgentStepPathLine {
+    var result: TextLayoutResult? by mutableStateOf(null)
+    var displayedText: String? by mutableStateOf(null)
 }
 
 @OptIn(ExperimentalLayoutApi::class)

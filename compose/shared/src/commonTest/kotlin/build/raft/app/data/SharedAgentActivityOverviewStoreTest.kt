@@ -793,4 +793,45 @@ class SharedAgentActivityOverviewStoreTest {
         repository.calls[2].result.complete(page(turn("t1", 1_000)))
         runCurrent()
     }
+
+    @Test
+    fun runningRecentStepsSurviveSnapshotCacheAndReplaceAtomicallyOnReload() = runTest {
+        val repository = FakeRepository()
+        val cache = AgentActivityOverviewSnapshotCache()
+        val cacheKey: (MemberId) -> AgentActivityOverviewCacheKey = { id ->
+            AgentActivityOverviewCacheKey("https://raft.example", "acct-1", "srv-1", id)
+        }
+        val step1 = AgentActivityRecentStep(id = "r1:0", title = "Reading file", detail = "src/a.ts", startedAtEpochMillis = 10_000L)
+        val step2 = AgentActivityRecentStep(id = "r2:0", title = "Running command", detail = "pnpm test", startedAtEpochMillis = 20_000L)
+        val running1 = turn("run-1", 10_500L).copy(running = true, outcome = AgentActivityTurnOutcome.Unknown, recentSteps = listOf(step1))
+        val running2 = turn("run-1", 20_500L).copy(running = true, outcome = AgentActivityTurnOutcome.Unknown, recentSteps = listOf(step2, step1))
+
+        val firstStore = SharedAgentActivityOverviewStore(
+            repository = repository,
+            scope = backgroundScope,
+            snapshotCache = cache,
+            cacheKeyFor = cacheKey,
+        )
+        firstStore.dispatch(AgentActivityOverviewIntent.Open(agent))
+        runCurrent()
+        repository.calls.last().result.complete(DataResult.Content(AgentActivityTurnPage(turns = listOf(turn("t1", 5_000L)), next = null, current = running1)))
+        runCurrent()
+        assertEquals(listOf(step1), firstStore.state.value.running?.recentSteps)
+
+        // Warm reopen from snapshot cache preserves `running.recentSteps` on Frame 1, then reload replaces `running` + `turns` together.
+        val reopenedStore = SharedAgentActivityOverviewStore(
+            repository = repository,
+            scope = backgroundScope,
+            snapshotCache = cache,
+            cacheKeyFor = cacheKey,
+            initialAgentId = agent,
+        )
+        assertEquals(listOf(step1), reopenedStore.state.value.running?.recentSteps)
+        reopenedStore.dispatch(AgentActivityOverviewIntent.Open(agent))
+        runCurrent()
+        repository.calls.last().result.complete(DataResult.Content(AgentActivityTurnPage(turns = listOf(turn("t2", 15_000L), turn("t1", 5_000L)), next = null, current = running2)))
+        runCurrent()
+        assertEquals(listOf(step2, step1), reopenedStore.state.value.running?.recentSteps)
+        assertEquals(listOf("t2", "t1"), reopenedStore.state.value.turns.map { it.id })
+    }
 }

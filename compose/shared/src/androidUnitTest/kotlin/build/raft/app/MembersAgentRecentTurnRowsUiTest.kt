@@ -3,41 +3,62 @@ package build.raft.app
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.AgentActivityActionCount
 import build.raft.app.data.AgentActivityActionKind
+import build.raft.app.data.AgentActivityOverviewState
+import build.raft.app.data.AgentActivityOverviewStatus
+import build.raft.app.data.AgentActivityRecentStep
 import build.raft.app.data.AgentActivityTurn
 import build.raft.app.data.AgentActivityTurnOutcome
 import build.raft.app.data.AgentActivityTurnTrigger
 import build.raft.app.data.AppLocale
 import build.raft.app.data.RaftTimeZoneRuntime
 import build.raft.app.data.stringDescLocaleType
+import build.raft.app.members.MembersAgentActivityOverviewBinding
+import build.raft.app.members.MembersAgentNowRow
+import build.raft.app.members.MembersAgentNowRows
+import build.raft.app.members.MembersAgentRecentActivityCard
+import build.raft.app.members.MembersAgentRecentStepDetailTag
+import build.raft.app.members.MembersAgentRecentStepPathTag
+import build.raft.app.members.MembersAgentRecentStepTitleTag
 import build.raft.app.members.MembersAgentRecentTurnBadgesTag
 import build.raft.app.members.MembersAgentRecentTurnRows
 import build.raft.app.members.MembersAgentRecentTurnTextTag
 import build.raft.app.members.MembersAgentRecentTurnTimeTag
+import build.raft.app.members.profilev2.AgentProfileV2NowCard
+import build.raft.app.model.MemberId
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.RaftTimeFormat12Hour
 import build.raft.app.model.RaftTimeFormat24Hour
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.model.raftEpochDayForDate
 import build.raft.app.resources.StringDesc
+import build.raft.designsystem.components.RaftStepStatus
+import build.raft.designsystem.text.RaftText
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -257,6 +278,208 @@ class MembersAgentRecentTurnRowsUiTest {
                 "Short row 'No message sent' chip must be on its own line below 'No tool calls': badges=${badgeRows[1]} actions=$noToolCallsBounds",
             )
             assertEquals(texts[1].left, badgeRows[1].left, "Short row chip must align with text column")
+        }
+
+    @Test
+    fun runningStepsShareTimeColumnShowSecondsAndStartEllipsizePaths() =
+        runRobolectricComposeUiTest {
+            val baseUtc = requireNotNull(parseRaftTimestampEpochMillisOrNull("2026-06-19T12:25:00Z", 0)) // 20:25:00 UTC+8
+            val longCommand = "pnpm --filter @botiverse/raft-server exec vitest run src/routes/agents.api.test.ts -t \"activity-summaries\""
+            val longPath = "packages/server/src/routes/agentActivityOverview/agents.ts"
+            val rows = listOf(
+                MembersAgentNowRow.Step(
+                    AgentActivityRecentStep(
+                        id = "row-7:0",
+                        title = "Running command",
+                        detail = longCommand,
+                        startedAtEpochMillis = baseUtc + 4 * 60_000L + 48_000L, // 20:29:48
+                    )
+                ),
+                MembersAgentNowRow.Step(
+                    AgentActivityRecentStep(
+                        id = "row-6:0",
+                        title = "Editing file",
+                        detail = longPath,
+                        startedAtEpochMillis = baseUtc + 4 * 60_000L + 20_000L, // 20:29:20
+                    )
+                ),
+                MembersAgentNowRow.Turn(sampleTurn("t1", baseUtc)), // 20:25
+            )
+            var activeContext by mutableStateOf(
+                RaftTimeContext(
+                    localOffsetMinutes = 8 * 60,
+                    todayEpochDay = raftEpochDayForDate(2026, 6, 19),
+                    timeFormat = RaftTimeFormat24Hour,
+                )
+            )
+            setContent {
+                MigrationFixtureHost {
+                    Box(Modifier.width(318.dp)) {
+                        MembersAgentNowRows(rows = rows, timeContext = activeContext)
+                    }
+                }
+            }
+            waitForIdle()
+
+            // Shared single time column across step rows (HH:mm:ss) and turn row (HH:mm).
+            assertOneTextColumn()
+            val timeNodes = onAllNodesWithTag(MembersAgentRecentTurnTimeTag, useUnmergedTree = true)
+            timeNodes[0].assertTextEquals("20:29:48")
+            timeNodes[1].assertTextEquals("20:29:20")
+            timeNodes[2].assertTextEquals("20:25")
+
+            // Path detail keeps filename tail behind leading ellipsis; full path stays in contentDescription.
+            val pathNode = onNodeWithTag(MembersAgentRecentStepPathTag, useUnmergedTree = true).fetchSemanticsNode()
+            val renderedPath = pathNode.config[SemanticsProperties.Text].single().text
+            assertTrue(renderedPath.startsWith("…"), "Expected start-ellipsized path, got: $renderedPath")
+            assertTrue(renderedPath.endsWith("agents.ts"), "Expected filename tail preserved, got: $renderedPath")
+            assertEquals(listOf(longPath), pathNode.config[SemanticsProperties.ContentDescription])
+
+            // Command detail stays on a single line (same height as title) and sits inside the row bounds.
+            val titleBounds = onAllNodesWithTag(MembersAgentRecentStepTitleTag, useUnmergedTree = true)[0].fetchSemanticsNode().boundsInRoot
+            val commandNode = onNodeWithTag(MembersAgentRecentStepDetailTag, useUnmergedTree = true).fetchSemanticsNode()
+            assertTrue(
+                kotlin.math.abs(titleBounds.height - commandNode.boundsInRoot.height) <= 1f,
+                "Command step must stay on one line: title=$titleBounds detail=${commandNode.boundsInRoot}",
+            )
+            assertTrue(commandNode.boundsInRoot.left > titleBounds.right, "Command detail sits after title")
+
+            // Step rows are not individually clickable.
+            val rowNodes = onAllNodesWithTag(MembersAgentRecentTurnTextTag, useUnmergedTree = true).fetchSemanticsNodes()
+            assertEquals(3, rowNodes.size)
+            rowNodes.forEach { node ->
+                assertFalse(SemanticsActions.OnClick in node.config, "Now card rows must not be individually clickable")
+            }
+
+            // 12-hour format and cross-day localized short date + seconds.
+            activeContext = activeContext.copy(timeFormat = RaftTimeFormat12Hour)
+            waitForIdle()
+            timeNodes[0].assertTextEquals("08:29:48 PM")
+            timeNodes[1].assertTextEquals("08:29:20 PM")
+            timeNodes[2].assertTextEquals("08:25 PM")
+
+            activeContext = activeContext.copy(
+                todayEpochDay = raftEpochDayForDate(2026, 6, 20),
+                timeFormat = RaftTimeFormat24Hour,
+            )
+            waitForIdle()
+            timeNodes[0].assertTextEquals("Jun 19, 20:29:48")
+            timeNodes[1].assertTextEquals("Jun 19, 20:29:20")
+            timeNodes[2].assertTextEquals("Jun 19, 20:25")
+        }
+
+    @Test
+    fun v1AndV2NowCardsFillThreeRowsWithStepsThenFinishedTurnsAndKeepIdleUnchanged() =
+        runRobolectricComposeUiTest {
+            val agentId = MemberId("agent-steps-ui")
+            val baseUtc = requireNotNull(parseRaftTimestampEpochMillisOrNull("2026-06-19T12:25:00Z", 0))
+            val timeContext = RaftTimeContext(
+                localOffsetMinutes = 8 * 60,
+                todayEpochDay = raftEpochDayForDate(2026, 6, 19),
+                timeFormat = RaftTimeFormat24Hour,
+            )
+            val finished = listOf(
+                sampleTurn("t1", baseUtc - 60_000L),
+                sampleTurn("t2", baseUtc - 120_000L),
+                sampleTurn("t3", baseUtc - 180_000L),
+                sampleTurn("t4", baseUtc - 240_000L),
+            )
+            fun step(n: Int) = AgentActivityRecentStep(
+                id = "row-$n:0",
+                title = "Running command",
+                detail = "step $n",
+                startedAtEpochMillis = baseUtc + n * 1_000L,
+            )
+            fun running(vararg steps: AgentActivityRecentStep) =
+                sampleTurn("run-1", baseUtc).copy(
+                    running = true,
+                    outcome = AgentActivityTurnOutcome.Unknown,
+                    recentSteps = steps.toList(),
+                )
+
+            var useV2 by mutableStateOf(false)
+            val overviewState = MutableStateFlow(
+                AgentActivityOverviewState(
+                    agentId = agentId,
+                    turns = finished,
+                    status = AgentActivityOverviewStatus.Loaded,
+                    running = running(step(1)),
+                )
+            )
+            var openedActivity = 0
+
+            setContent {
+                val current by overviewState.collectAsState()
+                MigrationFixtureHost {
+                    Box(Modifier.width(350.dp)) {
+                        if (useV2) {
+                            AgentProfileV2NowCard(
+                                agentId = agentId,
+                                liveActivity = if (current.running != null) "working" else "online",
+                                serverId = "srv-1",
+                                otter = if (current.running != null) RaftStepStatus.Process else RaftStepStatus.Wait,
+                                timeContext = timeContext,
+                                activityOverview = MembersAgentActivityOverviewBinding(overviewState) {},
+                                onOpenActivity = { openedActivity += 1 },
+                                showStartButton = false,
+                                startInProgress = false,
+                                onStartAgent = {},
+                                computerOfflineCard = null,
+                                onOpenComputer = null,
+                                onCopyComputerCommand = null,
+                            ) {
+                                RaftText("Working")
+                            }
+                        } else {
+                            MembersAgentRecentActivityCard(
+                                finished = current.finishedTurns,
+                                running = current.running,
+                                otter = if (current.running != null) RaftStepStatus.Process else RaftStepStatus.Wait,
+                                timeContext = timeContext,
+                                onOpenActivity = { openedActivity += 1 },
+                            ) {
+                                RaftText("Working")
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (v2 in listOf(false, true)) {
+                useV2 = v2
+                // 1 step -> 1 step + 2 finished turns = 3 rows.
+                overviewState.value = overviewState.value.copy(running = running(step(1)))
+                waitForIdle()
+                assertEquals(3, onAllNodesWithTag(MembersAgentRecentTurnTextTag, useUnmergedTree = true).fetchSemanticsNodes().size, "v2=$v2 (1 step)")
+                assertEquals(1, onAllNodesWithTag(MembersAgentRecentStepTitleTag, useUnmergedTree = true).fetchSemanticsNodes().size, "v2=$v2 (1 step)")
+
+                // 2 steps -> 2 steps + 1 finished turn = 3 rows.
+                overviewState.value = overviewState.value.copy(running = running(step(2), step(1)))
+                waitForIdle()
+                assertEquals(3, onAllNodesWithTag(MembersAgentRecentTurnTextTag, useUnmergedTree = true).fetchSemanticsNodes().size, "v2=$v2 (2 steps)")
+                assertEquals(2, onAllNodesWithTag(MembersAgentRecentStepTitleTag, useUnmergedTree = true).fetchSemanticsNodes().size, "v2=$v2 (2 steps)")
+
+                // 5 steps -> capped at 3 newest steps, 0 turns.
+                overviewState.value = overviewState.value.copy(running = running(step(5), step(4), step(3), step(2), step(1)))
+                waitForIdle()
+                assertEquals(3, onAllNodesWithTag(MembersAgentRecentTurnTextTag, useUnmergedTree = true).fetchSemanticsNodes().size, "v2=$v2 (5 steps)")
+                assertEquals(3, onAllNodesWithTag(MembersAgentRecentStepTitleTag, useUnmergedTree = true).fetchSemanticsNodes().size, "v2=$v2 (5 steps)")
+                val stepDetails = onAllNodesWithTag(MembersAgentRecentStepDetailTag, useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .map { it.config[SemanticsProperties.Text].single().text }
+                assertEquals(listOf("step 5", "step 4", "step 3"), stepDetails, "v2=$v2")
+
+                // Idle -> 0 steps + 3 finished turns after focus turn.
+                overviewState.value = overviewState.value.copy(running = null)
+                waitForIdle()
+                assertEquals(3, onAllNodesWithTag(MembersAgentRecentTurnTextTag, useUnmergedTree = true).fetchSemanticsNodes().size, "v2=$v2 (idle)")
+                assertEquals(0, onAllNodesWithTag(MembersAgentRecentStepTitleTag, useUnmergedTree = true).fetchSemanticsNodes().size, "v2=$v2 (idle)")
+
+                // Card / header still opens Activity.
+                val beforeClicks = openedActivity
+                onNodeWithTag(if (v2) "agent-profile-now" else "agent-now-open-activity").performClick()
+                assertEquals(beforeClicks + 1, openedActivity, "v2=$v2 opens Activity")
+            }
         }
 
     private fun sampleTurn(id: String, startedAt: Long): AgentActivityTurn =

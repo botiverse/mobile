@@ -289,6 +289,83 @@ class AgentActivityOverviewParserTest {
         )
     }
 
+    /**
+     * `current.recentSteps` as the server returns it (botiverse/slock 2fa3909e58 #19440):
+     * - Newest first, max 3, optional `detail` (blank treated as absent), only on `current`.
+     * - Absent on older servers (`emptyList()`).
+     * - Malformed step entries (or a non-array `recentSteps`) are dropped without dropping `current`.
+     */
+    @Test
+    fun parsesCurrentRecentStepsAndDropsMalformedEntriesWithoutBreakingCurrent() {
+        val t = 1_781_870_400_000L
+        val currentWithSteps = """
+            {"v":1,"running":true,"startedAt":$t,"endedAt":${t + 60_000},
+             "actions":[{"kind":"run_command","count":1},{"kind":"read_file","count":1}],"toolCalls":2,
+             "problems":[],"problemCount":0,"messagesSent":0,
+             "recentSteps":[
+               {"id":"row-7:0","title":"Running command","detail":"pnpm test","startedAt":${t + 48_000}},
+               {"id":"row-6:0","title":"Reading file","startedAt":${t + 20_000}},
+               {"id":"row-5:0","title":"Editing file","detail":"   ","startedAt":${t + 10_000}}
+             ]}
+        """.trimIndent()
+        val withStepsPage = assertIsNotNull(parseSharedAgentActivityTurnPage("""{"summaries":[],"current":$currentWithSteps}"""))
+        val current = assertIsNotNull(withStepsPage.current)
+        assertEquals(
+            listOf(
+                AgentActivityRecentStep(id = "row-7:0", title = "Running command", detail = "pnpm test", startedAtEpochMillis = t + 48_000),
+                AgentActivityRecentStep(id = "row-6:0", title = "Reading file", detail = null, startedAtEpochMillis = t + 20_000),
+                AgentActivityRecentStep(id = "row-5:0", title = "Editing file", detail = null, startedAtEpochMillis = t + 10_000),
+            ),
+            current.recentSteps,
+        )
+
+        // Older servers omit `recentSteps` on `current`; finished turns never carry `recentSteps`.
+        val olderCurrent = """
+            {"v":1,"running":true,"startedAt":$t,"endedAt":${t + 5_000},
+             "actions":[],"toolCalls":0,"problems":[],"problemCount":0,"messagesSent":0}
+        """.trimIndent()
+        val finishedWithBogusSteps = base(1, 2, null).removeSuffix("}") +
+            ""","recentSteps":[{"id":"r1:0","title":"Running command","startedAt":1}]}"""
+        val olderPage = assertIsNotNull(parseSharedAgentActivityTurnPage("""{"summaries":[$finishedWithBogusSteps],"current":$olderCurrent}"""))
+        assertEquals(emptyList(), assertIsNotNull(olderPage.current).recentSteps)
+        assertEquals(emptyList(), olderPage.turns.single().recentSteps)
+
+        // Malformed step entries are dropped individually without failing `current`.
+        val diagnostics = mutableListOf<String>()
+        val mixedStepsCurrent = """
+            {"v":1,"running":true,"startedAt":$t,"endedAt":${t + 5_000},
+             "actions":[],"toolCalls":1,"problems":[],"problemCount":0,"messagesSent":0,
+             "recentSteps":[
+               {"id":"ok:0","title":"Reading file","detail":"src/a.ts","startedAt":${t + 2_000}},
+               {"id":"missing-time:0","title":"Running command"},
+               {"id":"   ","title":"Blank id","startedAt":${t + 1_000}},
+               {"id":"blank-title:0","title":" ","startedAt":${t + 1_000}},
+               "not-an-object",
+               {"id":"ok:1","title":"Running command","startedAt":${t + 1_000}}
+             ]}
+        """.trimIndent()
+        val mixedPage = assertIsNotNull(
+            parseSharedAgentActivityTurnPage("""{"summaries":[],"current":$mixedStepsCurrent}""") { diagnostics += it }
+        )
+        assertEquals(
+            listOf(
+                AgentActivityRecentStep(id = "ok:0", title = "Reading file", detail = "src/a.ts", startedAtEpochMillis = t + 2_000),
+                AgentActivityRecentStep(id = "ok:1", title = "Running command", detail = null, startedAtEpochMillis = t + 1_000),
+            ),
+            assertIsNotNull(mixedPage.current).recentSteps,
+        )
+        assertEquals(4, diagnostics.count { it.startsWith("activity_summaries_recent_step_dropped") })
+
+        // Even a non-array `recentSteps` leaves `current` intact with empty steps.
+        val nonArrayCurrent = """
+            {"v":1,"running":true,"startedAt":$t,"endedAt":${t + 5_000},
+             "actions":[],"toolCalls":0,"problems":[],"problemCount":0,"messagesSent":0,
+             "recentSteps":{"bad":true}}
+        """.trimIndent()
+        val nonArrayPage = assertIsNotNull(parseSharedAgentActivityTurnPage("""{"summaries":[],"current":$nonArrayCurrent}"""))
+        assertEquals(emptyList(), assertIsNotNull(nonArrayPage.current).recentSteps)
+    }
+
     private fun <T : Any> assertIsNotNull(value: T?): T {
         kotlin.test.assertNotNull(value)
         return value
