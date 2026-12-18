@@ -5,11 +5,13 @@ import build.raft.app.data.AgentActivityTurn
 import build.raft.app.data.AgentActivityTurnOutcome
 import build.raft.app.members.MembersActivityOverviewDurationParts
 import build.raft.app.members.MembersActivityOverviewNewTurnAction
+import build.raft.app.members.MembersActivityOverviewNewestItems
 import build.raft.app.members.MembersAgentNowRow
 import build.raft.app.members.isMembersAgentStepPath
 import build.raft.app.members.membersActivityOverviewClockRange
 import build.raft.app.members.membersActivityOverviewDurationParts
 import build.raft.app.members.membersActivityOverviewNewTurnAction
+import build.raft.app.members.membersActivityOverviewNewestItems
 import build.raft.app.members.membersAgentNowRows
 import build.raft.app.members.membersAgentStartEllipsized
 import build.raft.app.members.normalizeMembersAgentStepSingleLine
@@ -20,7 +22,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** Web AgentActivityOverview helpers (formatTurnDuration, formatClockRange, intl list). */
+/** Web AgentActivityOverview helpers (formatTurnDuration, formatClockRange, overviewNewestItems). */
 class MembersAgentActivityOverviewFormatTest {
     // 2026-06-19, UTC+8 (the visual fixture day).
     private val context = RaftTimeContext(localOffsetMinutes = 480, todayEpochDay = 20623L)
@@ -142,4 +144,51 @@ class MembersAgentActivityOverviewFormatTest {
             is MembersAgentNowRow.Step -> "step:${row.step.id}"
             is MembersAgentNowRow.Turn -> "turn:${row.turn.id}"
         }
+
+    @Test
+    fun newestItemsFoldOlderItemsAboveAndIncludeUnlistedPastFiftyCap() {
+        val twelve = (1..12).map { "m$it" }
+        assertEquals(
+            MembersActivityOverviewNewestItems(earlier = 9, visible = listOf("m10", "m11", "m12"), inRawLog = 0),
+            membersActivityOverviewNewestItems(twelve, shown = 3, expanded = false),
+        )
+        assertEquals(
+            MembersActivityOverviewNewestItems(earlier = 0, visible = twelve, inRawLog = 0),
+            membersActivityOverviewNewestItems(twelve, shown = 3, expanded = true),
+        )
+        // A running turn gaining a new item keeps the newest 3 in view without growing height.
+        val thirteen = twelve + "m13"
+        assertEquals(
+            MembersActivityOverviewNewestItems(earlier = 10, visible = listOf("m11", "m12", "m13"), inRawLog = 0),
+            membersActivityOverviewNewestItems(thirteen, shown = 3, expanded = false),
+        )
+        // At or under the shown threshold: all visible, nothing folded.
+        assertEquals(
+            MembersActivityOverviewNewestItems(earlier = 0, visible = listOf("a", "b", "c"), inRawLog = 0),
+            membersActivityOverviewNewestItems(listOf("a", "b", "c"), shown = 3, expanded = false),
+        )
+        assertEquals(
+            MembersActivityOverviewNewestItems(earlier = 0, visible = emptyList<String>(), inRawLog = 0),
+            membersActivityOverviewNewestItems(emptyList(), shown = 3, expanded = false),
+        )
+        // Past the server's 50-item cap: collapsed fold counts unlisted older items too; expanded moves them to inRawLog.
+        val fiftySent = (6..55).map { "m$it" }
+        assertEquals(
+            MembersActivityOverviewNewestItems(earlier = 52, visible = listOf("m53", "m54", "m55"), inRawLog = 0),
+            membersActivityOverviewNewestItems(fiftySent, shown = 3, expanded = false, total = 55),
+        )
+        assertEquals(
+            MembersActivityOverviewNewestItems(earlier = 0, visible = fiftySent, inRawLog = 5),
+            membersActivityOverviewNewestItems(fiftySent, shown = 3, expanded = true, total = 55),
+        )
+        val fiftyEvents = (8..57).map { "e$it" }
+        assertEquals(
+            MembersActivityOverviewNewestItems(earlier = 52, visible = listOf("e53", "e54", "e55", "e56", "e57"), inRawLog = 0),
+            membersActivityOverviewNewestItems(fiftyEvents, shown = 5, expanded = false, total = 57),
+        )
+        assertEquals(
+            MembersActivityOverviewNewestItems(earlier = 0, visible = fiftyEvents, inRawLog = 7),
+            membersActivityOverviewNewestItems(fiftyEvents, shown = 5, expanded = true, total = 57),
+        )
+    }
 }
