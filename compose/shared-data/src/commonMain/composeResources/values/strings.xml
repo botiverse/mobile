@@ -994,6 +994,8 @@
     <string name="thread_composer_attachment_upload_failed">Upload failed</string>
     <string name="thread_composer_attachment_uploading">Uploading</string>
     <string name="thread_composer_attachment_checking">Checking file…</string>
+    <string name="thread_composer_attachment_video_compress_queued">Waiting to compress</string>
+    <string name="thread_composer_attachment_video_compressing">Compressing %1$s</string>
     <string name="thread_composer_attachment_finishing">Finishing upload…</string>
     <string name="thread_composer_attachment_removing">Removing attachment…</string>
     <string name="thread_composer_attachment_discard_failed">Removal failed. Choose Remove to try again.</string>

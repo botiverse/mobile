@@ -178,6 +178,13 @@ import kotlinx.serialization.json.put
         val chunkedResumed: Boolean? = null,
         val chunkedConcurrency: Int? = null,
         val chunkedStaleRelease: String? = null,
+        /** Client video compression stats (null when video compression is inactive or non-video). */
+        val videoEncoding: String? = null,
+        val videoOriginalReason: String? = null,
+        val videoProfile: String? = null,
+        val compressMs: Long? = null,
+        val videoInputBytes: Long? = null,
+        val videoRatioPct: Int? = null,
     )
 
     private val lock = SynchronizedObject()
@@ -197,6 +204,12 @@ import kotlinx.serialization.json.put
     private var chunkedResumed: Boolean? = null
     private var chunkedConcurrency: Int? = null
     private var chunkedStaleRelease: String? = null
+    private var videoEncoding: String? = null
+    private var videoOriginalReason: String? = null
+    private var videoProfile: String? = null
+    private var compressMs: Long? = null
+    private var videoInputBytes: Long? = null
+    private var videoRatioPct: Int? = null
 
     private fun now(): Long? = runCatching(elapsedMs).getOrNull()
 
@@ -277,6 +290,31 @@ import kotlinx.serialization.json.put
         }
     }
 
+    /** Records video compression outcome for `slock.attachment.upload_finished` (no ids/names). */
+    fun recordVideoCompression(
+        encoding: String,
+        originalReason: String?,
+        profile: String?,
+        compressMs: Long?,
+        inputBytes: Long?,
+        outputBytes: Long?,
+    ) {
+        val ratioPct =
+            if (inputBytes != null && inputBytes > 0L && outputBytes != null && outputBytes > 0L && encoding == ATTACHMENT_VIDEO_ENCODING_CLIENT_COMPRESSED) {
+                kotlin.math.round((outputBytes.toDouble() * 100.0) / inputBytes.toDouble()).toInt().coerceIn(1, 1000)
+            } else {
+                null
+            }
+        synchronized(lock) {
+            this.videoEncoding = encoding
+            this.videoOriginalReason = originalReason
+            this.videoProfile = profile
+            this.compressMs = compressMs?.coerceAtLeast(0L)
+            this.videoInputBytes = inputBytes?.takeIf { it > 0L }
+            this.videoRatioPct = ratioPct
+        }
+    }
+
     fun snapshot(): Snapshot =
         synchronized(lock) {
             val first = firstProgressAtMs
@@ -295,6 +333,12 @@ import kotlinx.serialization.json.put
                 chunkedResumed = chunkedResumed,
                 chunkedConcurrency = chunkedConcurrency,
                 chunkedStaleRelease = chunkedStaleRelease,
+                videoEncoding = videoEncoding,
+                videoOriginalReason = videoOriginalReason,
+                videoProfile = videoProfile,
+                compressMs = compressMs,
+                videoInputBytes = videoInputBytes,
+                videoRatioPct = videoRatioPct,
             )
         }
 }
@@ -382,6 +426,12 @@ import kotlinx.serialization.json.put
     val chunkedResumed: Boolean? = null,
     val chunkedConcurrency: Int? = null,
     val chunkedStaleRelease: String? = null,
+    val videoEncoding: String? = null,
+    val videoOriginalReason: String? = null,
+    val videoProfile: String? = null,
+    val compressMs: Long? = null,
+    val videoInputBytes: Long? = null,
+    val videoRatioPct: Int? = null,
 )
 
 /** Web `directPutSizeBucket`. */
@@ -578,6 +628,12 @@ private val RaftAttachmentUploadTransportErrorPattern = Regex("""^[A-Za-z][A-Za-
             finished.chunkedConcurrency?.let { put("concurrency", it) }
             finished.chunkedStaleRelease?.let { put("stale_release", it) }
         }
+        finished.videoEncoding?.let { put("video_encoding", it) }
+        finished.videoOriginalReason?.let { put("video_original_reason", it) }
+        finished.videoProfile?.let { put("video_profile", it) }
+        finished.compressMs?.let { put("compress_ms", it) }
+        finished.videoInputBytes?.takeIf { it > 0L }?.let { put("video_input_bytes_bucket", raftAttachmentUploadSizeBucket(it)) }
+        finished.videoRatioPct?.let { put("video_ratio_pct", it) }
     }
 }
 
@@ -696,6 +752,12 @@ private val RaftAttachmentUploadTransportErrorPattern = Regex("""^[A-Za-z][A-Za-
                         chunkedResumed = timing.chunkedResumed,
                         chunkedConcurrency = timing.chunkedConcurrency,
                         chunkedStaleRelease = timing.chunkedStaleRelease,
+                        videoEncoding = timing.videoEncoding,
+                        videoOriginalReason = timing.videoOriginalReason,
+                        videoProfile = timing.videoProfile,
+                        compressMs = timing.compressMs,
+                        videoInputBytes = timing.videoInputBytes,
+                        videoRatioPct = timing.videoRatioPct,
                     )
                 )
             log(raftAttachmentUploadFinishedLogLine(attrs, recorder.traceIds.traceId))

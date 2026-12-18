@@ -1732,8 +1732,17 @@ class RealConversationRepository private constructor(
             emptyReason = EmptyReason.NoMessages,
             block = {
                 val files = request.files.map { it.toMultipartFile() }
+                val videoEncodingClient = networkClient as? VideoEncodingAttachmentNetworkClient
                 val progressive = networkClient as? ProgressiveAttachmentNetworkClient
-                if (onProgress != null && progressive != null) {
+                if (request.videoEncoding != null && videoEncodingClient != null) {
+                    videoEncodingClient.uploadAttachmentsWithVideoEncoding(
+                        priority = DataRequestPriority.Foreground,
+                        channelId = request.channelId,
+                        files = files,
+                        videoEncoding = request.videoEncoding,
+                        onProgress = onProgress,
+                    )
+                } else if (onProgress != null && progressive != null) {
                     progressive.uploadAttachmentsWithProgress(
                         priority = DataRequestPriority.Foreground,
                         channelId = request.channelId,

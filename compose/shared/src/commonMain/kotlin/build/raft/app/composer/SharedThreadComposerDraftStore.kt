@@ -2971,6 +2971,18 @@ private fun SharedThreadComposerDraftState.isAdmissibleAttachmentProgress(
         matchesAttachmentAdmission(admission)
 }
 
+private fun SharedThreadComposerDraftState.isAdmissibleAttachmentCompressionProgress(
+    intent: SharedThreadComposerDraftIntent.UpdateAttachmentCompressionProgress
+): Boolean {
+    val strict = intent.expectedDraftKey != null || intent.expectedAdmission != null
+    if (!strict) return true
+    val expectedKey = normalizeThreadAttachmentUploadDraftKey(intent.expectedDraftKey) ?: return false
+    if (normalizeThreadAttachmentUploadDraftKey(draftKey) != expectedKey) return false
+    val admission = intent.expectedAdmission ?: return false
+    return admission.localAttachmentId.trim() == intent.attachmentId.trim() &&
+        matchesAttachmentAdmission(admission)
+}
+
 private fun SharedThreadComposerDraftIntent.toThreadComposerDraftIntentDiagnosticsLabel(): String =
     when (this) {
         is SharedThreadComposerDraftIntent.Start -> "Start"
@@ -3006,6 +3018,7 @@ private fun SharedThreadComposerDraftIntent.toThreadComposerDraftIntentDiagnosti
         is SharedThreadComposerDraftIntent.MarkAttachmentDiscardFailed -> "MarkAttachmentDiscardFailed"
         is SharedThreadComposerDraftIntent.MarkOrphanedDiscardsFailed -> "MarkOrphanedDiscardsFailed"
         is SharedThreadComposerDraftIntent.UpdateAttachmentUploadProgress -> "UpdateAttachmentUploadProgress"
+        is SharedThreadComposerDraftIntent.UpdateAttachmentCompressionProgress -> "UpdateAttachmentCompressionProgress"
         is SharedThreadComposerDraftIntent.RemoveAttachment -> "RemoveAttachment"
         is SharedThreadComposerDraftIntent.RetryAttachment -> "RetryAttachment"
         is SharedThreadComposerDraftIntent.ReorderAttachments -> "ReorderAttachments"
@@ -3151,6 +3164,13 @@ internal sealed interface SharedThreadComposerDraftIntent {
         /** Scope progress to the draft and local-row generation which emitted it. */
         val expectedDraftKey: String? = null,
         val expectedAdmission: SharedThreadComposerAttachmentAdmission? = null
+    ) : SharedThreadComposerDraftIntent
+    /** Client-side video compression state before upload starts; null clears the compression phase. */
+    data class UpdateAttachmentCompressionProgress(
+        val attachmentId: String,
+        val compressionProgress: build.raft.app.data.VideoCompressionUiProgress?,
+        val expectedDraftKey: String? = null,
+        val expectedAdmission: SharedThreadComposerAttachmentAdmission? = null,
     ) : SharedThreadComposerDraftIntent
     data class RemoveAttachment(
         val id: String,
@@ -3825,8 +3845,29 @@ internal class SharedThreadComposerDraftStore(
                                 ) {
                                     // Samples hop dispatchers on their way here: never rewind.
                                     attachment.copy(
-                                        uploadTransfer = attachment.uploadTransfer?.followedBy(intent.transfer) ?: intent.transfer
+                                        uploadTransfer = attachment.uploadTransfer?.followedBy(intent.transfer) ?: intent.transfer,
+                                        compressionProgress = null,
                                     )
+                                } else {
+                                    attachment
+                                }
+                            }
+                    )
+                }
+            }
+            is SharedThreadComposerDraftIntent.UpdateAttachmentCompressionProgress -> {
+                if (!current.isAdmissibleAttachmentCompressionProgress(intent)) {
+                    current
+                } else {
+                    current.copy(
+                        syncNonce = current.syncNonce + 1,
+                        uploadedAttachments =
+                            current.uploadedAttachments.map { attachment ->
+                                if (
+                                    attachment.id == intent.attachmentId &&
+                                    attachment.status == "uploading"
+                                ) {
+                                    attachment.copy(compressionProgress = intent.compressionProgress)
                                 } else {
                                     attachment
                                 }

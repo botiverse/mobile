@@ -994,6 +994,8 @@
     <string name="thread_composer_attachment_upload_failed">上传失败</string>
     <string name="thread_composer_attachment_uploading">上传中</string>
     <string name="thread_composer_attachment_checking">正在检查文件…</string>
+    <string name="thread_composer_attachment_video_compress_queued">等待压缩</string>
+    <string name="thread_composer_attachment_video_compressing">压缩中 %1$s</string>
     <string name="thread_composer_attachment_finishing">正在完成上传…</string>
     <string name="thread_composer_attachment_removing">正在移除附件…</string>
     <string name="thread_composer_attachment_discard_failed">移除失败。请选择“移除”重试。</string>

@@ -85,7 +85,7 @@ import kotlin.time.TimeSource
     private val serviceNoticeStore: ServiceNoticeStore? = null,
     private val primaryRetrySleep: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
     private val primaryRetryRandom: () -> Double = { kotlin.random.Random.nextDouble() },
-) : RaftNetworkClient, AuthorityBoundRaftNetworkClient, ProgressiveAttachmentNetworkClient {
+) : RaftNetworkClient, AuthorityBoundRaftNetworkClient, ProgressiveAttachmentNetworkClient, VideoEncodingAttachmentNetworkClient {
     override fun currentApiBaseUrl(): String = currentBaseUrl()
 
     private fun authMiddleware(authBaseUrl: String = currentBaseUrl()): RaftNetworkAuthMiddleware =
@@ -998,7 +998,24 @@ import kotlin.time.TimeSource
             channelId = channelId,
             files = files,
             expectedAuthority = null,
-            onProgress = onProgress
+            onProgress = onProgress,
+            videoEncoding = null,
+        )
+
+    override suspend fun uploadAttachmentsWithVideoEncoding(
+        priority: DataRequestPriority,
+        channelId: ChannelId,
+        files: List<MultipartFile>,
+        videoEncoding: String?,
+        onProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+    ): HomeNetworkResponse =
+        uploadAttachmentsInternal(
+            priority = priority,
+            channelId = channelId,
+            files = files,
+            expectedAuthority = null,
+            onProgress = onProgress,
+            videoEncoding = videoEncoding,
         )
 
     override suspend fun uploadAttachmentsBound(
@@ -1450,7 +1467,8 @@ import kotlin.time.TimeSource
         channelId: ChannelId,
         files: List<MultipartFile>,
         expectedAuthority: RaftExpectedAuthBinding?,
-        onProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?
+        onProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+        videoEncoding: String? = null,
     ): HomeNetworkResponse {
         val capturedServerScope = if (expectedAuthority == null) captureCurrentServerScope() else null
         val resolvedFiles = files.preparePlatformFileStreams().getOrElse { return it }
@@ -1459,12 +1477,20 @@ import kotlin.time.TimeSource
         val uploadTiming = currentCoroutineContext()[RaftAttachmentUploadTimingRecorder]
         // As on the direct route (the session create call): before the request queues for a slot.
         uploadTiming?.uploadRequestStarting(RaftAttachmentUploadRouteLegacy)
+        val normalizedVideoEncoding = videoEncoding?.trim()?.takeIf { it in ATTACHMENT_VALID_VIDEO_ENCODINGS }
+        val fields =
+            buildMap {
+                put("channelId", channelId.value)
+                if (normalizedVideoEncoding != null) {
+                    put("videoEncoding", normalizedVideoEncoding)
+                }
+            }
         return uploadMultipart(
             priority = priority,
             path = "attachments/upload",
             category = "attachments_upload",
             diagnosticPath = "attachments/upload",
-            fields = mapOf("channelId" to channelId.value),
+            fields = fields,
             files = resolvedFiles,
             requestBytes = resolvedFiles.uploadByteEstimate(),
             key = "attachments/upload",

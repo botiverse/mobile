@@ -40,7 +40,8 @@ internal class ThreadAttachmentTransfers(
     suspend fun uploadAttachments(
         channelId: String,
         files: List<PlatformFile>,
-        onProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null
+        onProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)? = null,
+        videoEncoding: String? = null,
     ): DataResult<AttachmentUploadResult> {
         val repository =
             conversationRepository
@@ -54,7 +55,8 @@ internal class ThreadAttachmentTransfers(
         val request =
             AttachmentUploadRequest(
                 channelId = ChannelId(channelId),
-                files = files
+                files = files,
+                videoEncoding = videoEncoding,
             )
         val progressive = repository as? ProgressiveConversationAttachmentUploader
         return if (onProgress != null && progressive != null) {

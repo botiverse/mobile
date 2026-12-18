@@ -1570,11 +1570,13 @@ internal data class RaftPendingAttachmentItem(
     val externalShareAccountId: String? = null,
     val externalShareServerId: String? = null,
     /** The upload meter's state; null until the upload starts sending. Not serialized. */
-    @Transient val uploadTransfer: RaftTransferProgress? = null
+    @Transient val uploadTransfer: RaftTransferProgress? = null,
+    /** Client-side video compression state before upload starts; null outside compression. */
+    @Transient val compressionProgress: build.raft.app.data.VideoCompressionUiProgress? = null,
 ) {
     /** What the tray shows for this attachment's upload; null when it is ready. */
     val uploadDisplay: RaftComposerUploadDisplay?
-        get() = raftComposerUploadDisplay(status, uploadTransfer)
+        get() = raftComposerUploadDisplay(status, uploadTransfer, compressionProgress)
 }
 
 @Serializable
@@ -7043,6 +7045,8 @@ private fun ComposerAttachmentPreviewChip(
 private fun RaftComposerUploadPhase.toComposerAttachmentPhase(): RaftComposerAttachmentPhase =
     when (this) {
         RaftComposerUploadPhase.Checking -> RaftComposerAttachmentPhase.Checking
+        RaftComposerUploadPhase.CompressingQueued -> RaftComposerAttachmentPhase.Checking
+        RaftComposerUploadPhase.Compressing -> RaftComposerAttachmentPhase.Uploading
         RaftComposerUploadPhase.Uploading -> RaftComposerAttachmentPhase.Uploading
         RaftComposerUploadPhase.Finishing -> RaftComposerAttachmentPhase.Finishing
         RaftComposerUploadPhase.Removing -> RaftComposerAttachmentPhase.Checking

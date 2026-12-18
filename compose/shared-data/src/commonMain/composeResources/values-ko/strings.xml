@@ -994,6 +994,8 @@
     <string name="thread_composer_attachment_upload_failed">업로드 실패</string>
     <string name="thread_composer_attachment_uploading">업로드 중</string>
     <string name="thread_composer_attachment_checking">파일 확인 중…</string>
+    <string name="thread_composer_attachment_video_compress_queued">압축 대기 중</string>
+    <string name="thread_composer_attachment_video_compressing">압축 중 %1$s</string>
     <string name="thread_composer_attachment_finishing">업로드 마무리 중…</string>
     <string name="thread_composer_attachment_removing">첨부 파일을 제거하는 중…</string>
     <string name="thread_composer_attachment_discard_failed">제거하지 못했습니다. 제거를 선택해 다시 시도하세요.</string>
