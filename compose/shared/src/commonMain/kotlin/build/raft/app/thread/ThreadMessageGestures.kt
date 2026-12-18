@@ -329,6 +329,7 @@ internal fun Modifier.threadMessageLongPressActions(
     onShowActions: (RaftPopoverAnchor) -> Unit,
     onInputReady: ((String) -> Unit)? = null,
     deferLongPressAt: ((Offset) -> Boolean)? = null,
+    deferTouchBodyToSelection: Boolean = true,
     isInPlaceSelectionTaken: (() -> Boolean)? = null,
     onPointerDown: ((Offset, PointerType) -> Unit)? = null,
     onDoubleTap: ((RaftPopoverAnchor) -> Unit)? = null,
@@ -347,6 +348,7 @@ internal fun Modifier.threadMessageLongPressActions(
                 onShowActions = onShowActions,
                 onInputReady = onInputReady,
                 deferLongPressAt = deferLongPressAt,
+                deferTouchBodyToSelection = deferTouchBodyToSelection,
                 isInPlaceSelectionTaken = isInPlaceSelectionTaken,
                 onPointerDown = onPointerDown,
                 onDoubleTap = onDoubleTap,
@@ -474,8 +476,13 @@ internal fun Modifier.threadMessageLongPressActions(
                     // gesture owner, so a replacement composition updates the existing handler.
                     val pressCallbacks = gestureOwner.callbacksSnapshot(compositionLease)
                     pressCallbacks?.onInputReady?.invoke(messageId)
-                    // In-place selection owns presses on the message body: no row press feedback.
-                    if (pressCallbacks?.deferLongPressAt?.invoke(downPosition) == true) return@detectTapGestures
+                    // In-place selection owns touch presses on the message body only when touch selection is enabled.
+                    if (
+                        pressCallbacks?.deferTouchBodyToSelection == true &&
+                            pressCallbacks.deferLongPressAt?.invoke(downPosition) == true
+                    ) {
+                        return@detectTapGestures
+                    }
                     // A press on (or right by) an inline control is the control's: no row press feedback.
                     val minTouchTarget = ThreadMessageInlineControlMinTouchTarget.toSize()
                     val maxSlop = ThreadMessageInlineControlMaxSlop.toPx()
@@ -544,7 +551,7 @@ internal fun Modifier.threadMessageLongPressActions(
                         val doubleTapAvailable =
                             callbacks.onDoubleTap != null &&
                                 gestureOwner.lastDownFromTouch &&
-                                callbacks.deferLongPressAt?.invoke(gestureOwner.lastDownPosition) != true
+                                (!callbacks.deferTouchBodyToSelection || callbacks.deferLongPressAt?.invoke(gestureOwner.lastDownPosition) != true)
                         val completesDoubleTap =
                             doubleTapAvailable && !selectionShowingAtDown &&
                                 gestureOwner.doubleTapTracker.onTap(
@@ -610,7 +617,9 @@ internal fun Modifier.threadMessageLongPressActions(
                     val longPressRoute =
                         threadMessageLongPressRoute(
                             inPlaceSelectionEnabled = callbacks.deferLongPressAt != null,
-                            pressOnSelectableBody = callbacks.deferLongPressAt?.invoke(localOffset) == true
+                            pressOnSelectableBody = callbacks.deferLongPressAt?.invoke(localOffset) == true,
+                            pointerOnlySelection = !callbacks.deferTouchBodyToSelection,
+                            fromTouch = gestureOwner.lastDownFromTouch,
                         )
                     if (longPressRoute == ThreadMessageLongPressRoute.InPlaceSelection) {
                         if (callbacks.isInPlaceSelectionTaken == null || !gestureOwner.lastDownFromTouch) {
@@ -747,6 +756,9 @@ internal data class ThreadMessageLongPressCallbacks(
     val onInputReady: ((String) -> Unit)? = null,
     // In-place text selection (New Message Menu toggle): body presses belong to the selection.
     val deferLongPressAt: ((Offset) -> Boolean)? = null,
+    // False in pointer-only mode (desktop, iPad with hardware mouse/trackpad) so finger press wash,
+    // double-tap reactions, and long-press message menu remain untouched on the message body.
+    val deferTouchBodyToSelection: Boolean = true,
     // True once in-place selection or a link long-press actually claimed the body press; if false
     // after the long-press frame, the press hit a non-text gap and falls back to the row menu.
     val isInPlaceSelectionTaken: (() -> Boolean)? = null,

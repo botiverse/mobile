@@ -116,11 +116,32 @@ internal interface ThreadInPlaceSelectionTarget {
  * button is let go ([threadInPlaceSelectionToolbarKind], artin 2026-11-01).
  */
 internal class ThreadInPlaceTextSelectionHost(
-    val enabled: Boolean,
+    enabled: Boolean,
     val copyText: (String) -> Unit,
     /** Select Text sheet copy: copies to clipboard and shows a brief "Copied" toast. */
     val copyTextWithToast: (String) -> Unit = copyText,
+    /**
+     * True when in-place selection is strictly for pointer input (mouse/trackpad drag,
+     * double-click, Cmd+C) and must leave finger touch gestures (long-press message menu,
+     * double-tap reactions, press feedback) completely untouched (#proj-mobile:#87).
+     */
+    val pointerOnly: Boolean = false,
 ) {
+    private var enabledState by mutableStateOf(enabled)
+
+    val enabled: Boolean
+        get() = enabledState
+
+    internal fun setEnabled(value: Boolean) {
+        if (enabledState == value) return
+        enabledState = value
+        if (!value) {
+            active?.clear()
+            active = null
+            contextMenuSelectionCopy = null
+        }
+    }
+
     private var active: ThreadInPlaceSelectionTarget? = null
 
     /**
@@ -233,12 +254,17 @@ internal class ThreadInPlaceTextSelectionHost(
     /**
      * A pointer went down on a message row. Returns true when a selection was showing anywhere:
      * that gesture is a dismissal and its tap must not also run the row action (open thread).
-     * A press inside the selected body is left to Compose (handles, adjusting the selection).
+     * A press inside the selected body is left to Compose (handles, adjusting the selection),
+     * except a finger press in [pointerOnly] mode which clears the mouse selection at once.
      */
-    internal fun onRowPointerDown(messageId: String, insideBody: Boolean): Boolean {
+    internal fun onRowPointerDown(
+        messageId: String,
+        insideBody: Boolean,
+        fromTouch: Boolean = false,
+    ): Boolean {
         val current = active ?: return false
         if (!current.hasSelection) return false
-        if (current.messageId == messageId && insideBody) return true
+        if (current.messageId == messageId && insideBody && !(pointerOnly && fromTouch)) return true
         current.clear()
         return true
     }
@@ -308,6 +334,17 @@ internal fun threadInPlaceSelectionWidensToWholeMessage(
     coversAll: Boolean,
 ): Boolean = startedByTouch && !coversAll
 
+/**
+ * Whether a newly created selection must be dropped immediately: either a link long-press owns
+ * the gesture, or the host is [pointerOnly] (mouse/trackpad selection on iPad/desktop) and the
+ * press came from a finger (`PointerType.Touch`).
+ */
+internal fun threadInPlaceSelectionDropsTouchSelection(
+    linkLongPressOwnsGesture: Boolean,
+    pointerOnly: Boolean,
+    startedByTouch: Boolean,
+): Boolean = linkLongPressOwnsGesture || (pointerOnly && startedByTouch)
+
 /** Which toolbar a message's in-place selection shows this frame. */
 internal enum class ThreadInPlaceSelectionToolbarKind {
     None,
@@ -329,11 +366,12 @@ internal fun threadInPlaceSelectionToolbarKind(
     hasSelection: Boolean,
     mouseSelectionEnded: Boolean,
     platformToolbarRequested: Boolean,
+    pointerOnly: Boolean = false,
 ): ThreadInPlaceSelectionToolbarKind =
     when {
         !pageActive || !hasSelection -> ThreadInPlaceSelectionToolbarKind.None
         mouseSelectionEnded -> ThreadInPlaceSelectionToolbarKind.SelectionToolbar
-        platformToolbarRequested -> ThreadInPlaceSelectionToolbarKind.MessageMenu
+        !pointerOnly && platformToolbarRequested -> ThreadInPlaceSelectionToolbarKind.MessageMenu
         else -> ThreadInPlaceSelectionToolbarKind.None
     }
 
@@ -371,12 +409,19 @@ internal enum class ThreadMessageLongPressRoute {
     InPlaceSelection
 }
 
-/** Toggle off (or a press off the body) keeps today's long-press → message menu. */
+/**
+ * Toggle off (or a press off the body) keeps today's long-press -> message menu.
+ * In [pointerOnlySelection] mode (iPad with hardware mouse/trackpad, desktop), finger long-presses
+ * ([fromTouch] == true) always open the message menu while mouse presses on the body defer to
+ * in-place pointer selection.
+ */
 internal fun threadMessageLongPressRoute(
     inPlaceSelectionEnabled: Boolean,
     pressOnSelectableBody: Boolean,
+    pointerOnlySelection: Boolean = false,
+    fromTouch: Boolean = true,
 ): ThreadMessageLongPressRoute =
-    if (inPlaceSelectionEnabled && pressOnSelectableBody) {
+    if (inPlaceSelectionEnabled && pressOnSelectableBody && (!pointerOnlySelection || !fromTouch)) {
         ThreadMessageLongPressRoute.InPlaceSelection
     } else {
         ThreadMessageLongPressRoute.MessageMenu
@@ -644,7 +689,7 @@ internal class ThreadInPlaceSelectionController(
 
     /** Legacy TextToolbar path: [rootRect] is in root coordinates; store it body-relative. */
     internal fun showMenuAtRootRect(rootRect: Rect) {
-        if (linkLongPressOwnsGesture) return
+        if (linkLongPressOwnsGesture || host.pointerOnly) return
         val body = bodyCoordinates?.takeIf { it.isAttached } ?: return
         val topLeft = body.localPositionOf(body.findRootCoordinates(), rootRect.topLeft)
         menuDataProvider = null
@@ -654,7 +699,7 @@ internal class ThreadInPlaceSelectionController(
 
     /** New context-menu path (Android default): keep the live provider and re-query each frame. */
     internal fun showMenuFromProvider(dataProvider: TextContextMenuDataProvider): Boolean {
-        if (linkLongPressOwnsGesture) return false
+        if (linkLongPressOwnsGesture || host.pointerOnly) return false
         if (bodyCoordinates?.isAttached != true) return false
         menuRectInBody = null
         menuDataProvider = dataProvider
@@ -807,7 +852,7 @@ internal fun ThreadInPlaceSelectableBody(
             SelectionContainer(
                 controller.selectionState,
                 bodyPositionModifier
-                    .threadInPlaceMouseSelectionEnd(controller),
+                    .threadInPlaceMouseSelectionEnd(controller, host.pointerOnly),
             ) {
                 content()
             }
@@ -836,9 +881,15 @@ internal fun ThreadInPlaceSelectableBody(
     // Only for a finger: a mouse selection appears on the first drag move, and widening it there
     // moved its anchor to the message start for the rest of the drag (artin, 2026-10-29).
     LaunchedEffect(controller, hasSelection) {
-        if (hasSelection && controller.linkLongPressOwnsGesture) {
-            // A long press on a link opened the message menu; the selection it also started is dropped.
-            diagnosticsLogger("thread_in_place_selection_link_long_press_clear messageId=${controller.messageId}")
+        if (
+            hasSelection &&
+                threadInPlaceSelectionDropsTouchSelection(
+                    linkLongPressOwnsGesture = controller.linkLongPressOwnsGesture,
+                    pointerOnly = host.pointerOnly,
+                    startedByTouch = controller.lastPointerDownFromTouch,
+                )
+        ) {
+            diagnosticsLogger("thread_in_place_selection_touch_clear messageId=${controller.messageId}")
             controller.clear()
             return@LaunchedEffect
         }
@@ -872,6 +923,7 @@ internal fun ThreadInPlaceSelectableBody(
             hasSelection = controller.hasSelection,
             mouseSelectionEnded = controller.mouseSelectionEnded,
             platformToolbarRequested = controller.menuRequested,
+            pointerOnly = host.pointerOnly,
         )
     if (toolbarKind != ThreadInPlaceSelectionToolbarKind.None) {
         DisposableEffect(host) {
@@ -1022,30 +1074,45 @@ internal fun ThreadInPlaceSelectionToolbar(
 
 /**
  * Watches the body's presses without consuming them (selection keeps its gestures): any press
- * resets the mouse toolbar, and letting go of a primary mouse press records where, which shows
- * the toolbar if that gesture left a selection.
+ * resets the mouse toolbar, records whether the press came from a finger, and letting go of a
+ * primary mouse press records where, which shows the toolbar if that gesture left a selection.
+ * In [pointerOnly] mode, clears any touch-triggered selection before it can linger.
  */
-private fun Modifier.threadInPlaceMouseSelectionEnd(controller: ThreadInPlaceSelectionController): Modifier =
-    pointerInput(controller) {
+private fun Modifier.threadInPlaceMouseSelectionEnd(
+    controller: ThreadInPlaceSelectionController,
+    pointerOnly: Boolean,
+): Modifier =
+    pointerInput(controller, pointerOnly) {
         awaitPointerEventScope {
             var primaryMousePress = false
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 when (event.type) {
                     PointerEventType.Press -> {
+                        val pointerTypes = event.changes.map { it.type }
+                        controller.lastPointerDownFromTouch =
+                            pointerTypes.isNotEmpty() && pointerTypes.all { it.raftIsTouchLike() }
                         primaryMousePress =
                             threadInPlaceSelectionPressIsPrimaryMouse(
-                                pointerTypes = event.changes.map { it.type },
+                                pointerTypes = pointerTypes,
                                 primaryPressed = event.buttons.isPrimaryPressed
                             )
                         controller.onBodyPointerPress()
                     }
-                    PointerEventType.Release ->
+                    PointerEventType.Move ->
+                        if (pointerOnly && controller.lastPointerDownFromTouch && controller.hasSelection) {
+                            controller.clear()
+                        }
+                    PointerEventType.Release -> {
+                        if (pointerOnly && controller.lastPointerDownFromTouch && controller.hasSelection) {
+                            controller.clear()
+                        }
                         if (primaryMousePress && !event.buttons.isPrimaryPressed) {
                             primaryMousePress = false
                             val change = event.changes.firstOrNull()
                             if (change != null) controller.onBodyMouseRelease(change.position)
                         }
+                    }
                 }
             }
         }

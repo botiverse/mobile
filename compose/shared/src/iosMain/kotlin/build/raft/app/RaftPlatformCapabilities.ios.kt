@@ -32,7 +32,13 @@ internal actual fun raftPlatformAppShellChildPagePrewarmMode(): AppShellChildPag
 internal actual fun raftPlatformLargeScreenPossible(): Boolean =
     raftIosIsAppOnMac || UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad
 
-internal actual fun raftPlatformMessageTextPointerSelectable(): Boolean = false
+// Read at every call, not once: RaftIosHardwarePointerState.connected is snapshot state, so a
+// thread page follows a Magic Keyboard trackpad or Bluetooth mouse being attached or detached.
+internal actual fun raftPlatformMessageTextPointerSelectable(): Boolean =
+    raftIosMessageTextPointerSelectable(
+        onMac = raftIosIsAppOnMac,
+        hardwarePointerConnected = RaftIosHardwarePointerState.connected,
+    )
 
 internal actual fun raftPlatformHasFinePointer(): Boolean = false
 

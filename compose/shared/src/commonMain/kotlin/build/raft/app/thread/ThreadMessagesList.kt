@@ -2810,10 +2810,9 @@ private fun ThreadMessagesListContent(
                 remember(longMessageCollapseController, inPlaceSelectionViewportHost) {
                     Modifier.onPlaced { coordinates ->
                         longMessageCollapseController.onViewportPlaced(coordinates)
-                        if (inPlaceSelectionViewportHost?.enabled == true) {
-                            // In-place selection bar stays inside the list's visible viewport.
-                            inPlaceSelectionViewportHost.onViewportPlaced(coordinates)
-                        }
+                        // Plain-field capture when idle (zero snapshot writes); keeps the list's
+                        // viewport ready if a hardware pointer connects mid-session (#proj-mobile:#87).
+                        inPlaceSelectionViewportHost?.onViewportPlaced(coordinates)
                     }
                 }
             LazyColumn(

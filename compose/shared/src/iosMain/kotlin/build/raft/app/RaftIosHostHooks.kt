@@ -333,6 +333,8 @@ object RaftIosHostHooks {
         if (raftPlatformIsiOSAppOnMac()) RaftPointerInputState.assumeNoTouchScreen()
         // An attached hardware keyboard (iPad): the "Enter sends" default and the keyboard inset follow it.
         RaftIosHardwareKeyboardState.install()
+        // An attached hardware mouse or trackpad (iPad): pointer drag-to-select follows it.
+        RaftIosHardwarePointerState.install()
         // OS game controller push-to-talk (GameController.framework, zero CoreBluetooth / zero polling).
         RaftIosGameControllerPushToTalkObserver.install()
         // Settings > Appearance > Theme: the app-scope stores are installed (RaftIosAppScopeMMKV)

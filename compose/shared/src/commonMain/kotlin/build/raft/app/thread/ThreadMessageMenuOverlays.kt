@@ -258,7 +258,7 @@ internal fun ThreadMessageMenuOverlays(
                 ),
             originReplyMetadata = renderPayload.originMessage?.let(replyMetadataByParentId::threadReplyMetadataFor)
         ).toThreadNewMessageMenuActionAvailability(message, replyMetadata)
-    if (inPlaceSelectionMenuHost?.enabled == true) {
+    if (inPlaceSelectionMenuHost?.enabled == true && !inPlaceSelectionMenuHost.pointerOnly) {
         val selectionMenu: @Composable (ThreadInPlaceSelectionMenuRequest) -> Unit = { request ->
             renderPayload.threadActionMessage(request.messageId, linkedTasksProjection)?.let { message ->
                 val replyMetadata = replyMetadataByParentId.threadReplyMetadataFor(message)
