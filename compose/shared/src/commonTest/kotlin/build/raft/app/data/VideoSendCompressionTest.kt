@@ -963,6 +963,501 @@ class VideoSendCompressionTest {
         assertEquals(listOf("image:photo.jpg", "video:clip.mp4"), completionOrder)
         Unit
     }
+
+    @Test
+    fun isoBmffMp3InMp4FixtureSkipsCompressionAndEmitsUnreadableAudioTrackTelemetry() = runBlocking {
+        // Exact clip2-mp3.mp4 layout: ftyp + moov(mvhd + vide trak + soun trak w/ mp4a/esds 0x6b MP3) + mdat
+        val mp3EsdsPayload =
+            byteArrayOf(
+                0x00, 0x00, 0x00, 0x00, // FullBox version/flags
+                0x03, 0x19, // ES_DescrTag, length
+                0x00, 0x02, 0x00, // ES_ID, flags
+                0x04, 0x11, // DecoderConfigDescrTag, length
+                0x6B, // objectTypeIndication = 0x6b (MPEG-1 Audio / MP3)
+                0x15, // streamType = audio
+                0x00, 0x00, 0x00, // bufferSizeDB
+                0x00, 0x01, 0xF4.toByte(), 0x00, // maxBitrate
+                0x00, 0x01, 0xF4.toByte(), 0x00, // avgBitrate
+                0x06, 0x01, 0x02, // SLConfigDescrTag
+            )
+        val mp4aEntry =
+            isoBox(
+                "mp4a",
+                ByteArray(28) + isoBox("esds", mp3EsdsPayload),
+            )
+        val soundStsd = isoFullBox("stsd", ByteArray(4) { if (it == 3) 1 else 0 } + mp4aEntry)
+        val videTrak = isoTrakBox(handlerType = "vide", extraMinfChild = isoBox("stbl", ByteArray(8)))
+        val sounTrak = isoTrakBox(handlerType = "soun", extraMinfChild = isoBox("stbl", soundStsd))
+        val mp3InMp4Bytes =
+            concatBytes(
+                isoFtypBox(),
+                isoBox("moov", concatBytes(isoBox("mvhd", ByteArray(32)), videTrak, sounTrak)),
+                isoBox("mdat", ByteArray(64) { 0x5A }),
+            )
+
+        val probeFoundAudio = isoBmffHasAudioTrack(mp3InMp4Bytes)
+        assertTrue(probeFoundAudio, "MP3-in-MP4 fixture with hdlr='soun' must be detected as having audio")
+
+        // Plan must immediately return Original("unreadable_audio_track") for BOTH large HEVC (would Encode)
+        // and small AVC (would otherwise return already_small).
+        val largeFacts =
+            VideoSourceFacts(
+                sizeBytes = 40_000_000L,
+                durationSec = 10.0,
+                video = VideoTrackFacts(VideoSourceCodec.HEVC, 3840, 2160, hdr = false, frameRate = 30.0),
+                audio = null,
+                containerHasUnreadableAudioTrack = probeFoundAudio,
+            )
+        val largePlan = assertIs<VideoCompressPlan.Original>(planVideoCompression(largeFacts, profileV1))
+        assertEquals("unreadable_audio_track", largePlan.reason)
+
+        val smallAvcFacts =
+            VideoSourceFacts(
+                sizeBytes = 2_000_000L,
+                durationSec = 10.0,
+                video = VideoTrackFacts(VideoSourceCodec.AVC, 1280, 720, hdr = false, frameRate = 30.0),
+                audio = null,
+                containerHasUnreadableAudioTrack = probeFoundAudio,
+            )
+        val smallPlan = assertIs<VideoCompressPlan.Original>(planVideoCompression(smallAvcFacts, profileV1))
+        assertEquals("unreadable_audio_track", smallPlan.reason)
+
+        // Coordinator prepares original untouched file + emits video_original_reason=unreadable_audio_track
+        val fakeCompressor = FakePlatformVideoCompressor()
+        fakeCompressor.nextFacts = largeFacts
+        val videoCoordinator = VideoSendCompressionCoordinator(compressorProvider = { fakeCompressor })
+        val enabledConfig =
+            EffectiveVideoSendCompressionConfig(
+                enabled = true,
+                capability = profileV1,
+                declareVideoEncodingOnWire = true,
+            )
+        val pickedFile =
+            PlatformFile(
+                id = "local-mp3-mp4",
+                fileName = "clip2-mp3.mp4",
+                mimeType = "video/mp4",
+                sizeBytes = 40_000_000L,
+                fileRef = "file:///picked/clip2-mp3.mp4",
+            )
+        val prepared =
+            videoCoordinator.prepareForUpload(
+                file = pickedFile,
+                config = enabledConfig,
+                decisionKey = "draft:clip2-mp3",
+                environmentId = "prod",
+                accountId = "acct-1",
+                serverId = "srv-1",
+            )
+        assertEquals(0, fakeCompressor.compressCount, "encoder must not run when container has unreadable audio track")
+        assertEquals(pickedFile, prepared.uploadFile)
+        assertEquals(ATTACHMENT_VIDEO_ENCODING_ORIGINAL, prepared.effectiveEncoding)
+        assertEquals(ATTACHMENT_VIDEO_ENCODING_ORIGINAL, prepared.videoEncodingForWire)
+        assertEquals("unreadable_audio_track", prepared.originalReason)
+        assertNull(prepared.tempFileRef)
+
+        val timingRecorder = RaftAttachmentUploadTimingRecorder(elapsedMs = { 500L })
+        timingRecorder.recordVideoCompression(
+            encoding = assertNotNull(prepared.effectiveEncoding),
+            originalReason = prepared.originalReason,
+            profile = prepared.profile,
+            compressMs = prepared.compressMs,
+            inputBytes = prepared.inputSizeBytes,
+            outputBytes = prepared.outputSizeBytes,
+        )
+        val snap = timingRecorder.snapshot()
+        assertEquals(ATTACHMENT_VIDEO_ENCODING_ORIGINAL, snap.videoEncoding)
+        assertEquals("unreadable_audio_track", snap.videoOriginalReason)
+        val attrs =
+            raftAttachmentUploadFinishedAttrs(
+                RaftAttachmentUploadFinished(
+                    route = RaftAttachmentUploadRouteDirect,
+                    attempt = 1,
+                    sizeBytes = 40_000_000L,
+                    durationMs = 500L,
+                    videoEncoding = snap.videoEncoding,
+                    videoOriginalReason = snap.videoOriginalReason,
+                    videoProfile = snap.videoProfile,
+                    compressMs = snap.compressMs,
+                    videoInputBytes = snap.videoInputBytes,
+                    videoRatioPct = snap.videoRatioPct,
+                )
+            )
+        assertEquals("original", attrs["video_encoding"]?.jsonPrimitive?.content)
+        assertEquals("unreadable_audio_track", attrs["video_original_reason"]?.jsonPrimitive?.content)
+        val logLine = raftAttachmentUploadFinishedLogLine(attrs, timingRecorder.traceIds.traceId)
+        assertTrue(logLine.startsWith("thread_composer_attachment_upload_finished "))
+        assertTrue("video_original_reason=unreadable_audio_track" in logLine)
+
+        // DirectAttachmentUploadCoordinator also uploads the original untouched file with videoEncoding="original".
+        var capturedCreate: AttachmentUploadSessionCreateRequest? = null
+        var uploadedFileRef: String? = null
+        val uploadUuid = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val attachmentUuid = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        val gateway =
+            object : DirectAttachmentUploadSessionGateway {
+                override suspend fun capabilities(): DataResult<AttachmentUploadCapabilities> =
+                    DataResult.Content(
+                        AttachmentUploadCapabilities(
+                            maxBytes = 200_000_000L,
+                            directUploadEnabled = true,
+                            directUploadThresholdBytes = 10L,
+                            videoCompression = profileV1,
+                        )
+                    )
+
+                override suspend fun prepare(file: PlatformFile): DataResult<PlatformFile> =
+                    DataResult.Content(file.copy(sizeBytes = 40_000_000L))
+
+                override suspend fun create(request: AttachmentUploadSessionCreateRequest): DataResult<AttachmentUploadSessionCreateResult> {
+                    capturedCreate = request
+                    return DataResult.Content(
+                        AttachmentUploadSessionCreateResult(
+                            uploadId = uploadUuid,
+                            attachmentId = AttachmentId(attachmentUuid),
+                            state = "pending",
+                            expiresAt = "2026-12-31T23:59:59Z",
+                            upload =
+                                AttachmentUploadSessionPut(
+                                    method = "PUT",
+                                    url = "https://r2.test/original-mp3-mp4",
+                                    headers = mapOf("Content-Type" to "video/mp4", "If-None-Match" to "*"),
+                                ),
+                        )
+                    )
+                }
+
+                override suspend fun put(
+                    upload: AttachmentUploadSessionPut,
+                    file: PlatformFile,
+                    onUploadProgress: ((RaftWireTransferProgress) -> Unit)?,
+                ): DataResult<Unit> {
+                    uploadedFileRef = file.fileRef
+                    return DataResult.Content(Unit)
+                }
+
+                override suspend fun complete(uploadId: String): DataResult<AttachmentUploadSessionCompleteResult> =
+                    DataResult.Content(
+                        AttachmentUploadSessionCompleteResult(
+                            uploadId = uploadId,
+                            state = "completed",
+                            attachment =
+                                Attachment(
+                                    id = AttachmentId(attachmentUuid),
+                                    name = "clip2-mp3.mp4",
+                                    mimeType = "video/mp4",
+                                    sizeLabel = "40 MB",
+                                    sizeBytes = 40_000_000L,
+                                    videoEncoding = ATTACHMENT_VIDEO_ENCODING_ORIGINAL,
+                                ),
+                        )
+                    )
+
+                override suspend fun cancel(uploadId: String): DataResult<AttachmentUploadSessionView> =
+                    DataResult.Content(AttachmentUploadSessionView(uploadId, "canceled", "2026-12-31T23:59:59Z"))
+
+                override suspend fun status(uploadId: String): DataResult<AttachmentUploadSessionView> =
+                    DataResult.Content(AttachmentUploadSessionView(uploadId, "canceled", "2026-12-31T23:59:59Z"))
+            }
+
+        var now = 20_000L
+        val overrideRegistry =
+            DiagnosticFeatureFlagOverrideRegistry(
+                nowMillis = { now },
+                readStateController = ReadStateV1DiagnosticOverrideController { now },
+            )
+        val authority =
+            RaftExpectedAuthBinding(
+                accountId = "acct-1",
+                accessToken = "tok",
+                refreshToken = "ref",
+                serverId = "srv-1",
+                environmentId = "prod",
+            )
+        val directCoordinator =
+            DirectAttachmentUploadCoordinator(
+                gateway = gateway,
+                authority = authority,
+                nowMillis = { now },
+                videoCompressionCoordinator = videoCoordinator,
+                videoCompressionOverrideRegistry = overrideRegistry,
+            )
+        val uploadResult = directCoordinator.upload(ChannelId("ch-1"), listOf(pickedFile))
+        assertIs<DataResult.Content<DirectAttachmentUploadBatch>>(uploadResult)
+        assertEquals(0, fakeCompressor.compressCount, "encoder must not run when container has unreadable audio track")
+        assertEquals("file:///picked/clip2-mp3.mp4", uploadedFileRef, "original untouched file must be uploaded")
+        val create = assertNotNull(capturedCreate)
+        assertEquals("clip2-mp3.mp4", create.filename)
+        assertEquals("video/mp4", create.mimeType)
+        assertEquals(40_000_000L, create.sizeBytes)
+        assertEquals(ATTACHMENT_VIDEO_ENCODING_ORIGINAL, create.videoEncoding)
+        Unit
+    }
+
+    @Test
+    fun isoBmffMoovAtEndAndLargeSizeSkipsMdatWithoutReadingPayload() {
+        val ftyp = isoFtypBox()
+        val mdatPayloadSize = 4096
+        val mdat = isoBox("mdat", ByteArray(mdatPayloadSize) { 0x7E })
+        val moov =
+            isoBox(
+                "moov",
+                concatBytes(
+                    isoBox("mvhd", ByteArray(32)),
+                    isoTrakBox("vide"),
+                    isoTrakBox("soun"),
+                ),
+            )
+        val fullBytes = concatBytes(ftyp, mdat, moov)
+        val mdatPayloadStart = ftyp.size.toLong() + 8L
+        val mdatEnd = ftyp.size.toLong() + mdat.size.toLong()
+
+        val readRanges = mutableListOf<LongRange>()
+        val trackingSource =
+            object : IsoBmffRandomAccessSource {
+                override val sizeBytes: Long = fullBytes.size.toLong()
+
+                override fun readAt(offset: Long, length: Int): ByteArray? {
+                    if (offset < 0L || length <= 0 || offset >= sizeBytes) return null
+                    val start = offset.toInt()
+                    val end = minOf(fullBytes.size, start + length)
+                    readRanges += offset until end.toLong()
+                    return fullBytes.copyOfRange(start, end)
+                }
+            }
+
+        assertTrue(isoBmffHasAudioTrack(trackingSource), "moov-at-end must detect soun track")
+        val touchedMdatPayload =
+            readRanges.any { range ->
+                // Header reads at ftyp.size (up to 16 bytes) may inspect the 8-byte largesize lookahead;
+                // the bulk of mdat payload must never be read.
+                range.last >= mdatPayloadStart + 8L && range.first < mdatEnd
+            }
+        assertFalse(touchedMdatPayload, "random-access probe must seek over mdat instead of reading payload: $readRanges")
+
+        // Virtual 5 GiB mdat using 64-bit largesize (size == 1) followed by size == 0 (to EOF) moov.
+        val virtualMdatSize = 5_000_000_000L
+        val virtualMdatHeader = isoLargeBoxHeader("mdat", virtualMdatSize)
+        val moovPayload = concatBytes(isoBox("mvhd", ByteArray(16)), isoTrakBox("soun"))
+        val moovSizeZeroBox = concatBytes(isoSizeZeroBoxHeader("moov"), moovPayload)
+        val moovStart = ftyp.size.toLong() + virtualMdatSize
+        val totalVirtualSize = moovStart + moovSizeZeroBox.size.toLong()
+        val virtualLargeSource =
+            object : IsoBmffRandomAccessSource {
+                override val sizeBytes: Long = totalVirtualSize
+
+                override fun readAt(offset: Long, length: Int): ByteArray? {
+                    if (offset < 0L || length <= 0 || offset >= sizeBytes) return null
+                    val ftypEnd = ftyp.size.toLong()
+                    val mdatHeaderEnd = ftypEnd + virtualMdatHeader.size.toLong()
+                    return when {
+                        offset < ftypEnd -> {
+                            val start = offset.toInt()
+                            val end = minOf(ftyp.size, start + length)
+                            ftyp.copyOfRange(start, end)
+                        }
+                        offset < mdatHeaderEnd -> {
+                            val start = (offset - ftypEnd).toInt()
+                            val end = minOf(virtualMdatHeader.size, start + length)
+                            virtualMdatHeader.copyOfRange(start, end)
+                        }
+                        offset >= moovStart -> {
+                            val start = (offset - moovStart).toInt()
+                            val end = minOf(moovSizeZeroBox.size, start + length)
+                            moovSizeZeroBox.copyOfRange(start, end)
+                        }
+                        else -> error("probe attempted to read inside virtual 5 GiB mdat at offset=$offset")
+                    }
+                }
+            }
+        assertTrue(isoBmffHasAudioTrack(virtualLargeSource), "64-bit largesize mdat + size=0 moov must detect soun track")
+    }
+
+    @Test
+    fun isoBmffVideoOnlyMp4AllowsNormalSilentCompression() {
+        val videoOnlyBytes =
+            concatBytes(
+                isoFtypBox(),
+                isoBox("moov", concatBytes(isoBox("mvhd", ByteArray(32)), isoTrakBox("vide"))),
+                isoBox("mdat", ByteArray(128)),
+            )
+        val hasAudio = isoBmffHasAudioTrack(videoOnlyBytes)
+        assertFalse(hasAudio, "video-only MP4 must not be flagged as having an unreadable audio track")
+
+        val silentFacts =
+            VideoSourceFacts(
+                sizeBytes = 40_000_000L,
+                durationSec = 10.0,
+                video = VideoTrackFacts(VideoSourceCodec.HEVC, 3840, 2160, hdr = false, frameRate = 30.0),
+                audio = null,
+                containerHasUnreadableAudioTrack = hasAudio,
+            )
+        val plan = assertIs<VideoCompressPlan.Encode>(planVideoCompression(silentFacts, profileV1))
+        assertEquals(VideoAudioPlan.None, plan.audio)
+    }
+
+    @Test
+    fun isoBmffMalformedTruncatedAndGarbageInputsFailSafelyFalse() {
+        assertFalse(isoBmffHasAudioTrack(ByteArray(0)))
+        assertFalse(isoBmffHasAudioTrack(byteArrayOf(0x00, 0x00, 0x00)))
+        // Non-MP4 PNG / EBML / plain text garbage
+        assertFalse(isoBmffHasAudioTrack(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00)))
+        assertFalse(isoBmffHasAudioTrack("not a video file at all".encodeToByteArray()))
+
+        // Truncated moov (declared size exceeds EOF)
+        val truncatedMoov =
+            concatBytes(
+                isoFtypBox(),
+                byteArrayOf(0x00, 0x00, 0x04, 0x00, 'm'.code.toByte(), 'o'.code.toByte(), 'o'.code.toByte(), 'v'.code.toByte()),
+                ByteArray(16),
+            )
+        assertFalse(isoBmffHasAudioTrack(truncatedMoov))
+
+        // Invalid box size in 2..7
+        val invalidSize =
+            concatBytes(
+                isoFtypBox(),
+                byteArrayOf(0x00, 0x00, 0x00, 0x03, 'm'.code.toByte(), 'o'.code.toByte(), 'o'.code.toByte(), 'v'.code.toByte()),
+            )
+        assertFalse(isoBmffHasAudioTrack(invalidSize))
+
+        // Corrupt 64-bit largesize (< 16 and negative signed 64-bit)
+        val tinyLargeSize = concatBytes(isoFtypBox(), isoLargeBoxHeader("moov", 8L), ByteArray(32))
+        assertFalse(isoBmffHasAudioTrack(tinyLargeSize))
+        val negativeLargeSize = concatBytes(isoFtypBox(), isoLargeBoxHeader("moov", -1L), ByteArray(32))
+        assertFalse(isoBmffHasAudioTrack(negativeLargeSize))
+
+        // Truncated hdlr (< 12 bytes payload)
+        val shortHdlr =
+            concatBytes(
+                isoFtypBox(),
+                isoBox("moov", isoBox("trak", isoBox("mdia", isoBox("hdlr", ByteArray(8))))),
+            )
+        assertFalse(isoBmffHasAudioTrack(shortHdlr))
+
+        // Hop-limit bound: hundreds of tiny free boxes before moov must terminate cleanly
+        val freeBoxes = ByteArray(300 * 8)
+        for (i in 0 until 300) {
+            val base = i * 8
+            freeBoxes[base + 3] = 8
+            freeBoxes[base + 4] = 'f'.code.toByte()
+            freeBoxes[base + 5] = 'r'.code.toByte()
+            freeBoxes[base + 6] = 'e'.code.toByte()
+            freeBoxes[base + 7] = 'e'.code.toByte()
+        }
+        val boundedStress =
+            concatBytes(
+                isoFtypBox(),
+                freeBoxes,
+                isoBox("moov", isoTrakBox("soun")),
+            )
+        assertFalse(isoBmffHasAudioTrack(boundedStress))
+    }
+
+    @Test
+    fun normalizeAacTargetSampleRateCoversStandardClampedAndFallbackRates() {
+        assertEquals(48000.0, normalizeAacTargetSampleRate(48000.0))
+        assertEquals(48000.0, normalizeAacTargetSampleRate(96000.0))
+        assertEquals(44100.0, normalizeAacTargetSampleRate(44100.0))
+        assertEquals(32000.0, normalizeAacTargetSampleRate(32000.0))
+        assertEquals(24000.0, normalizeAacTargetSampleRate(24000.0))
+        assertEquals(22050.0, normalizeAacTargetSampleRate(22050.0))
+        assertEquals(16000.0, normalizeAacTargetSampleRate(16000.0))
+        assertEquals(12000.0, normalizeAacTargetSampleRate(12000.0))
+        assertEquals(11025.0, normalizeAacTargetSampleRate(11025.0))
+        assertEquals(8000.0, normalizeAacTargetSampleRate(8000.0))
+        assertEquals(44100.0, normalizeAacTargetSampleRate(30000.0))
+        assertEquals(44100.0, normalizeAacTargetSampleRate(0.0))
+        assertEquals(44100.0, normalizeAacTargetSampleRate(-1.0))
+        assertEquals(44100.0, normalizeAacTargetSampleRate(Double.NaN))
+        assertEquals(44100.0, normalizeAacTargetSampleRate(Double.POSITIVE_INFINITY))
+        assertEquals(44100.0, normalizeAacTargetSampleRate(null))
+    }
+
+    private fun isoFtypBox(): ByteArray =
+        isoBox(
+            "ftyp",
+            concatBytes(
+                "isom".encodeToByteArray(),
+                byteArrayOf(0x00, 0x00, 0x02, 0x00),
+                "isomiso2avc1mp41".encodeToByteArray(),
+            ),
+        )
+
+    private fun isoTrakBox(handlerType: String, extraMinfChild: ByteArray = ByteArray(0)): ByteArray {
+        val hdlrPayload =
+            concatBytes(
+                ByteArray(4), // version + flags
+                ByteArray(4), // pre_defined / component_type
+                handlerType.encodeToByteArray(),
+                ByteArray(12), // reserved
+                byteArrayOf(0x00), // empty C-string name
+            )
+        val mdiaPayload =
+            concatBytes(
+                isoBox("mdhd", ByteArray(24)),
+                isoBox("hdlr", hdlrPayload),
+                if (extraMinfChild.isNotEmpty()) isoBox("minf", extraMinfChild) else ByteArray(0),
+            )
+        return isoBox(
+            "trak",
+            concatBytes(
+                isoBox("tkhd", ByteArray(24)),
+                isoBox("mdia", mdiaPayload),
+            ),
+        )
+    }
+
+    private fun isoBox(type: String, payload: ByteArray): ByteArray {
+        require(type.length == 4)
+        val totalSize = 8 + payload.size
+        val out = ByteArray(totalSize)
+        out[0] = ((totalSize ushr 24) and 0xFF).toByte()
+        out[1] = ((totalSize ushr 16) and 0xFF).toByte()
+        out[2] = ((totalSize ushr 8) and 0xFF).toByte()
+        out[3] = (totalSize and 0xFF).toByte()
+        for (i in 0 until 4) {
+            out[4 + i] = type[i].code.toByte()
+        }
+        payload.copyInto(out, destinationOffset = 8)
+        return out
+    }
+
+    private fun isoFullBox(type: String, bodyAfterVersionFlags: ByteArray): ByteArray =
+        isoBox(type, ByteArray(4) + bodyAfterVersionFlags)
+
+    private fun isoLargeBoxHeader(type: String, largeSize: Long): ByteArray {
+        require(type.length == 4)
+        val out = ByteArray(16)
+        out[3] = 1
+        for (i in 0 until 4) {
+            out[4 + i] = type[i].code.toByte()
+        }
+        for (i in 0 until 8) {
+            out[8 + i] = ((largeSize ushr (56 - i * 8)) and 0xFFL).toByte()
+        }
+        return out
+    }
+
+    private fun isoSizeZeroBoxHeader(type: String): ByteArray {
+        require(type.length == 4)
+        val out = ByteArray(8)
+        for (i in 0 until 4) {
+            out[4 + i] = type[i].code.toByte()
+        }
+        return out
+    }
+
+    private fun concatBytes(vararg parts: ByteArray): ByteArray {
+        val total = parts.sumOf { it.size }
+        val out = ByteArray(total)
+        var pos = 0
+        for (part in parts) {
+            part.copyInto(out, destinationOffset = pos)
+            pos += part.size
+        }
+        return out
+    }
 }
 
 private class FakePlatformVideoCompressor : RaftPlatformVideoCompressor {
