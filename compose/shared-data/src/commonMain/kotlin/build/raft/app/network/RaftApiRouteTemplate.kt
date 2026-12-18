@@ -39,7 +39,7 @@ import build.raft.app.RaftCoreInternalApi
     "pricing", "private-network-access", "private-network-grants", "probe", "probes", "proc-jobs", "product-analytics-settings", "product-feedback", "profile",
     "prompt-events", "providers", "public", "public-search", "public-visibility", "push", "push-tokens", "quote",
     "raftbench", "read", "read-all", "readers", "reconfirm", "redemption", "refresh", "regenerate-secret", "registration",
-    "register", "reject", "release-notes", "reminders", "request-approval", "request-publish", "requests",
+    "register", "reject", "release-notes", "reminders", "reply-counts", "request-approval", "request-publish", "requests",
     "request-unpublish", "renew", "rescan", "resend", "resend-verification", "reset", "reset-password", "resolve",
     "restart", "restore", "resume-all-agents", "retry", "revoke", "revoke-others", "role", "rotate-key", "rotate-secret",
     "rpc", "rules", "runtime-options", "runtimes", "saved", "scope-attestation", "scopes", "search", "seat-blocked",

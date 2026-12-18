@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -349,6 +350,13 @@ private data class SharedTasksDataStoreState(
     val channelSnapshotStatuses: Map<SharedTasksChannelKey, SharedTasksDataStoreStatus> = emptyMap(),
     val channelSnapshotRevisions: Map<SharedTasksChannelKey, Long> = emptyMap(),
     /**
+     * Per-channel live snapshot commit counter (`2L, 3L, ...` on each committed `Channel` snapshot;
+     * absent while only an offline stand-in is shown). Used by [SharedTasksDataStore.liveChannelReplyCountEpochFlow]
+     * so visible rows retry reply-count hydration after live loads/refreshes without looping on
+     * reply-count-only updates or unrelated channel traffic.
+     */
+    val channelLiveRefreshCounts: Map<SharedTasksChannelKey, Long> = emptyMap(),
+    /**
      * Read-only disk-cached channel snapshots pre-warmed before a durable conversation first frame
      * (#proj-mobile:#687). Consulted ONLY when both [channelSnapshots] and [serverSnapshots] are
      * absent; never persisted back, never treated as authoritative, and dropped as soon as any
@@ -544,7 +552,11 @@ private fun SharedTasksDataStoreState.foldCanonicalTask(
         )
     }
     val selectedFact =
-        (if (acceptsIncoming) incomingFact else currentFact).withViewerConversationFollow(incomingFact, currentFact)
+        (if (acceptsIncoming) incomingFact else currentFact).withViewerConversationFollow(
+            incoming = incomingFact,
+            current = currentFact,
+            preferIncomingReplyCount = acceptsIncoming || revisionOrder == 0,
+        )
     // A viewer-local follow value from the incoming copy updates the fact even when its revision
     // does not win (the channel list after a `task:created` of the same revision).
     val factChanged = acceptsIncoming || selectedFact != currentFact
@@ -575,8 +587,21 @@ private fun SharedTasksDataStoreState.foldCanonicalTask(
  * / `task:updated` frames go to the whole audience and the server board and the status / assign
  * answers omit it, so a copy without it keeps the value already known instead of erasing it.
  */
-private fun TaskSummary.withViewerConversationFollow(incoming: TaskSummary, current: TaskSummary?): TaskSummary {
+private fun TaskSummary.withViewerConversationFollow(
+    incoming: TaskSummary,
+    current: TaskSummary?,
+    preferIncomingReplyCount: Boolean = true,
+): TaskSummary {
     val followed = incoming.conversationFollowed ?: current?.conversationFollowed
+    // `GET /api/tasks/channel/:id` and `sync/changes` task rows omit `conversationReplyCount`
+    // (`null` = unknown, not `0`; slock#19439). Carry forward any count already known so reloads do
+    // not erase it, while still respecting an explicit `0` returned by single-task/server reads.
+    val nextReplyCount =
+        if (preferIncomingReplyCount) {
+            incoming.conversationReplyCount ?: current?.conversationReplyCount
+        } else {
+            current?.conversationReplyCount
+        }
     // The message a task hangs under never changes; a copy without the field (an older frame or
     // answer) keeps the one already known, so the task does not drop out of the list under its message.
     val known = listOf(this, incoming, current).firstOrNull { it?.sourceMessageReported == true }
@@ -641,6 +666,7 @@ private fun TaskSummary.withViewerConversationFollow(incoming: TaskSummary, curr
         }
     return if (
         conversationFollowed == followed &&
+        conversationReplyCount == nextReplyCount &&
         conversationUnreadCount == unreadCount &&
         conversationUnreadReported == unreadReported &&
         sourceMessageId == source &&
@@ -660,6 +686,7 @@ private fun TaskSummary.withViewerConversationFollow(incoming: TaskSummary, curr
     } else {
         copy(
             conversationFollowed = followed,
+            conversationReplyCount = nextReplyCount,
             conversationUnreadCount = unreadCount,
             conversationUnreadReported = unreadReported,
             sourceMessageId = source,
@@ -748,6 +775,44 @@ private fun Map<SharedTasksChannelKey, TaskSnapshot>.reprojectChannelTask(
             snapshot.upsert(fact.withTaskProjectionRoute(routes[SharedTasksTaskKey(key.serverId, fact.id)]))
         }
     }
+
+private fun Map<String, TaskSnapshot>.reprojectServerTasksBatch(
+    factsById: Map<TaskId, TaskSummary>,
+    routes: Map<SharedTasksTaskKey, SharedTasksProjectionRoute>,
+): Map<String, TaskSnapshot> =
+    mapValues { (serverId, snapshot) ->
+        snapshot.replaceFactsForServer(serverId, factsById, routes)
+    }
+
+private fun Map<SharedTasksChannelKey, TaskSnapshot>.reprojectChannelTasksBatch(
+    factsById: Map<TaskId, TaskSummary>,
+    routes: Map<SharedTasksTaskKey, SharedTasksProjectionRoute>,
+): Map<SharedTasksChannelKey, TaskSnapshot> =
+    mapValues { (key, snapshot) ->
+        snapshot.replaceFactsForServer(key.serverId, factsById, routes)
+    }
+
+/** Single O(N) pass preserving [TaskSnapshot.summaryCounts] (reply counts never change task status). */
+private fun TaskSnapshot.replaceFactsForServer(
+    serverId: String,
+    factsById: Map<TaskId, TaskSummary>,
+    routes: Map<SharedTasksTaskKey, SharedTasksProjectionRoute>,
+): TaskSnapshot {
+    var changed = false
+    val nextTasks =
+        tasks.map { existing ->
+            val updatedFact = factsById[existing.id] ?: return@map existing
+            val route = routes[SharedTasksTaskKey(serverId, existing.id)] ?: return@map existing
+            val projected = updatedFact.withTaskProjectionRoute(route)
+            if (projected == existing) {
+                existing
+            } else {
+                changed = true
+                projected
+            }
+        }
+    return if (changed) copy(tasks = nextTasks) else this
+}
 
 private fun <K> Map<K, TaskSnapshot>.removeTaskFromAll(taskId: TaskId): Map<K, TaskSnapshot> =
     mapValues { (_, snapshot) -> snapshot.remove(taskId) }
@@ -1297,6 +1362,7 @@ private data class ExactChannelSnapshotFreshness(
                 channelSnapshots = current.channelSnapshots.filterKeys { it.serverId != normalizedServerId },
                 channelSnapshotStatuses = current.channelSnapshotStatuses.filterKeys { it.serverId != normalizedServerId },
                 channelSnapshotRevisions = current.channelSnapshotRevisions.filterKeys { it.serverId != normalizedServerId },
+                channelLiveRefreshCounts = current.channelLiveRefreshCounts.filterKeys { it.serverId != normalizedServerId },
                 offlineChannelStandIns = current.offlineChannelStandIns.filterKeys { it.serverId != normalizedServerId },
                 taskMutations = current.taskMutations.filterKeys { it.serverId != normalizedServerId },
                 statusMutations = current.statusMutations.filterKeys { it.serverId != normalizedServerId },
@@ -1524,6 +1590,9 @@ private data class ExactChannelSnapshotFreshness(
                                 (channelKey to SharedTasksDataStoreStatus.Loaded),
                         channelSnapshotRevisions =
                             base.channelSnapshotRevisions + (channelKey to channelSnapshotRevision),
+                        channelLiveRefreshCounts =
+                            base.channelLiveRefreshCounts +
+                                (channelKey to ((base.channelLiveRefreshCounts[channelKey] ?: 1L) + 1L)),
                         offlineChannelStandIns = base.offlineChannelStandIns - channelKey,
                         projectionRevision = nextProjectionRevision
                     )
@@ -1911,15 +1980,21 @@ private data class ExactChannelSnapshotFreshness(
                 incrementUnread &&
                     fact.conversationFollowed != false &&
                     (fact.conversationUnreadCount != null || fact.conversationFollowed == true)
+            // slock#19439 (web taskStore.ts): an unknown reply count (`null`) stays unknown
+            // ("one more than unknown is not 1") until `/reply-counts` or a full read fills it.
+            val nextReplyCount = fact.conversationReplyCount?.plus(1)
+            if (nextReplyCount == fact.conversationReplyCount && !shouldIncrementUnread) {
+                return@withLock false
+            }
             val bumped =
                 if (shouldIncrementUnread) {
                     fact.copy(
-                        conversationReplyCount = fact.conversationReplyCount + 1,
+                        conversationReplyCount = nextReplyCount,
                         conversationUnreadCount = (fact.conversationUnreadCount ?: 0) + 1,
                         conversationUnreadReported = true,
                     )
                 } else {
-                    fact.copy(conversationReplyCount = fact.conversationReplyCount + 1)
+                    fact.copy(conversationReplyCount = nextReplyCount)
                 }
             val current = state.value
             state.value =
@@ -1927,6 +2002,86 @@ private data class ExactChannelSnapshotFreshness(
                     canonicalTaskFacts = current.canonicalTaskFacts + (taskId to bumped),
                     serverSnapshots = current.serverSnapshots.reprojectServerTask(bumped, current.taskProjectionRoutes),
                     channelSnapshots = current.channelSnapshots.reprojectChannelTask(bumped, current.taskProjectionRoutes),
+                )
+            true
+        }
+    }
+
+    /**
+     * Per-channel live snapshot epoch for reply-count hydration (`slock#19439`):
+     * - `0L` while only an offline stand-in (or nothing) is loaded for `(serverId, channelId)` so
+     *   stand-in rows wait for live `canonicalTaskFacts` before requesting `/reply-counts`.
+     * - `1L` when live data is present via server/realtime upserts before a channel snapshot load.
+     * - `2L, 3L, ...` incremented strictly on each live `Channel` snapshot commit (initial live
+     *   load, pull-to-refresh, reconnect, post-join reload) — never bumped by reply-count hydration
+     *   or unrelated channels' traffic.
+     */
+    @RaftCoreInternalApi fun liveChannelReplyCountEpochFlow(serverId: String, channelId: ChannelId): Flow<Long> {
+        val normalizedServerId = serverId.normalizedTasksStoreId() ?: return flowOf(0L)
+        val normalizedChannelId = channelId.value.normalizedTasksStoreId() ?: return flowOf(0L)
+        val key = SharedTasksChannelKey(normalizedServerId, normalizedChannelId)
+        return state
+            .map { current -> current.liveChannelReplyCountEpoch(normalizedServerId, key) }
+            .distinctUntilChanged()
+    }
+
+    @RaftCoreInternalApi fun currentLiveChannelReplyCountEpoch(serverId: String, channelId: ChannelId): Long {
+        val normalizedServerId = serverId.normalizedTasksStoreId() ?: return 0L
+        val normalizedChannelId = channelId.value.normalizedTasksStoreId() ?: return 0L
+        return state.value.liveChannelReplyCountEpoch(
+            normalizedServerId,
+            SharedTasksChannelKey(normalizedServerId, normalizedChannelId),
+        )
+    }
+
+    private fun SharedTasksDataStoreState.liveChannelReplyCountEpoch(
+        normalizedServerId: String,
+        channelKey: SharedTasksChannelKey,
+    ): Long {
+        val explicitChannelLoads = channelLiveRefreshCounts[channelKey] ?: 0L
+        if (explicitChannelLoads > 0L) return explicitChannelLoads
+        return if (channelSnapshots[channelKey] != null || serverSnapshots[normalizedServerId] != null) 1L else 0L
+    }
+
+    /**
+     * Backfills `conversationReplyCount` for channel tasks whose count was omitted by
+     * `GET /api/tasks/channel/:id` (slock#19439, web `setTaskConversationReplyCounts`).
+     *
+     * Only tasks already routed for [serverId] (`taskProjectionRoutes`) are updated, and by default
+     * ([overwriteKnown] == false) a count already known (e.g. filled by a newer `task:updated`,
+     * single-task read, or [bumpTaskConversationReplyCount] while `/reply-counts` was in flight)
+     * is not overwritten. Snapshots are updated in a single O(N) pass per snapshot.
+     */
+    suspend fun applyTaskConversationReplyCounts(
+        serverId: String,
+        counts: Map<TaskId, Int>,
+        expectedOwnerIdentity: String? = null,
+        overwriteKnown: Boolean = false,
+    ): Boolean {
+        bindCurrentOwnerIdentity()
+        val normalizedServerId = serverId.normalizedTasksStoreId() ?: return false
+        if (counts.isEmpty()) return false
+        val normalizedExpectedOwner = expectedOwnerIdentity?.trim()?.takeIf { it.isNotEmpty() }
+        return loadMutex.withLock {
+            if (normalizedExpectedOwner != null && currentOwnerSnapshot().identity != normalizedExpectedOwner) {
+                return@withLock false
+            }
+            val current = state.value
+            val updatedById = LinkedHashMap<TaskId, TaskSummary>()
+            counts.forEach { (taskId, rawCount) ->
+                val count = rawCount.coerceAtLeast(0)
+                if (SharedTasksTaskKey(normalizedServerId, taskId) !in current.taskProjectionRoutes) return@forEach
+                val fact = current.canonicalTaskFacts[taskId] ?: return@forEach
+                if (!overwriteKnown && fact.conversationReplyCount != null) return@forEach
+                if (fact.conversationReplyCount == count) return@forEach
+                updatedById[taskId] = fact.copy(conversationReplyCount = count)
+            }
+            if (updatedById.isEmpty()) return@withLock false
+            state.value =
+                current.copy(
+                    canonicalTaskFacts = current.canonicalTaskFacts + updatedById,
+                    serverSnapshots = current.serverSnapshots.reprojectServerTasksBatch(updatedById, current.taskProjectionRoutes),
+                    channelSnapshots = current.channelSnapshots.reprojectChannelTasksBatch(updatedById, current.taskProjectionRoutes),
                 )
             true
         }
@@ -2156,6 +2311,7 @@ private data class ExactChannelSnapshotFreshness(
                         channelSnapshots = current.channelSnapshots.filterKeys(keepChannel),
                         channelSnapshotStatuses = current.channelSnapshotStatuses.filterKeys(keepChannel),
                         channelSnapshotRevisions = current.channelSnapshotRevisions.filterKeys(keepChannel),
+                        channelLiveRefreshCounts = current.channelLiveRefreshCounts.filterKeys(keepChannel),
                         offlineChannelStandIns = current.offlineChannelStandIns.filterKeys(keepChannel),
                         statusMutations = nextStatusMutations,
                         taskProjectionRoutes = nextRoutes,

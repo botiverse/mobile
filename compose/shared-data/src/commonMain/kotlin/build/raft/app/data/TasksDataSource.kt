@@ -163,6 +163,46 @@ class SharedTasksDataSource(
             DataResult.Error(ScreenError(code = "tasks_network", retryable = true))
         }
 
+    /**
+     * Batch-fetches `conversationReplyCount` for channel tasks whose count was omitted by
+     * `GET /api/tasks/channel/:channelId` (slock#19439). Splits into batches of at most
+     * [TASK_REPLY_COUNTS_MAX_IDS] (100), forwards cross-server [serverId], and stops early on
+     * `404`/`405`/`501` ([ChannelTaskReplyCountsResult.Unsupported]) so older servers degrade silently.
+     */
+    override suspend fun loadChannelTaskReplyCounts(
+        serverId: ServerId,
+        channelId: ChannelId,
+        taskIds: List<TaskId>,
+        priority: DataRequestPriority
+    ): ChannelTaskReplyCountsResult {
+        val uniqueIds =
+            taskIds.mapNotNull { id ->
+                id.value.trim().takeIf(String::isNotEmpty)?.let(::TaskId)
+            }.distinct()
+        if (uniqueIds.isEmpty()) return ChannelTaskReplyCountsResult.Counts(emptyMap())
+        val merged = LinkedHashMap<TaskId, Int>(uniqueIds.size)
+        for (batch in uniqueIds.chunked(TASK_REPLY_COUNTS_MAX_IDS)) {
+            val batchResult =
+                try {
+                    typedApi.channelTaskReplyCounts(serverId, channelId, batch, priority)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Throwable) {
+                    ChannelTaskReplyCountsResult.Error(code = "tasks_reply_counts_network", retryable = true)
+                }
+            when (batchResult) {
+                is ChannelTaskReplyCountsResult.Counts -> merged.putAll(batchResult.counts)
+                ChannelTaskReplyCountsResult.Unsupported ->
+                    return if (merged.isEmpty()) ChannelTaskReplyCountsResult.Unsupported else ChannelTaskReplyCountsResult.Counts(merged)
+                ChannelTaskReplyCountsResult.ChannelNotFound ->
+                    return if (merged.isEmpty()) ChannelTaskReplyCountsResult.ChannelNotFound else ChannelTaskReplyCountsResult.Counts(merged)
+                is ChannelTaskReplyCountsResult.Error ->
+                    return if (merged.isEmpty()) batchResult else ChannelTaskReplyCountsResult.Counts(merged)
+            }
+        }
+        return ChannelTaskReplyCountsResult.Counts(merged)
+    }
+
     suspend fun loadChannelTaskByNumber(
         serverId: ServerId,
         channelId: ChannelId,
@@ -623,6 +663,19 @@ private suspend fun RaftNetworkClient.updateTaskStatus(
     ): HomeNetworkResponse =
         networkClient.request(priority, "tasks/channel/${channelId.value}", serverIdOverride = serverId)
 
+    override suspend fun channelTaskReplyCounts(
+        serverId: ServerId,
+        channelId: ChannelId,
+        taskIds: List<TaskId>,
+        priority: DataRequestPriority
+    ): HomeNetworkResponse =
+        networkClient.request(
+            priority = priority,
+            path = "tasks/channel/${channelId.value}/reply-counts",
+            serverIdOverride = serverId,
+            query = listOf("taskIds" to taskIds.joinToString(",") { it.value }),
+        )
+
     override suspend fun taskByNumber(
         channelId: ChannelId,
         taskNumber: Int,
@@ -853,6 +906,13 @@ interface RaftTasksApi {
     suspend fun channelTasks(
         serverId: ServerId,
         channelId: ChannelId,
+        priority: DataRequestPriority
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
+    /** `GET /api/tasks/channel/:channelId/reply-counts?taskIds=...` (slock#19439, max 100 ids). */
+    suspend fun channelTaskReplyCounts(
+        serverId: ServerId,
+        channelId: ChannelId,
+        taskIds: List<TaskId>,
         priority: DataRequestPriority
     ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
     suspend fun taskByNumber(channelId: ChannelId, taskNumber: Int, priority: DataRequestPriority): HomeNetworkResponse =
@@ -1270,6 +1330,15 @@ fun buildSharedTaskAssignBody(
             source = "tasks_channel",
             diagnosticsLogger = diagnosticsLogger
         )
+
+    /** Single batch (`<= 100` ids) of `GET /api/tasks/channel/:channelId/reply-counts` (slock#19439). */
+    suspend fun channelTaskReplyCounts(
+        serverId: ServerId,
+        channelId: ChannelId,
+        taskIds: List<TaskId>,
+        priority: DataRequestPriority = DataRequestPriority.Background
+    ): ChannelTaskReplyCountsResult =
+        transport.channelTaskReplyCounts(serverId, channelId, taskIds, priority).toChannelTaskReplyCountsResult()
 
     suspend fun taskByNumber(
         serverId: ServerId,
@@ -1889,7 +1958,7 @@ private fun HomeNetworkResponse.tasksServerErrorTextOrNull(): String? =
         sourceRecorded = sourceRecorded,
         conversationChannelId = resolvedConversationChannelId?.let(::ChannelId),
         conversationAnchored = taskV2,
-        conversationReplyCount = conversationReplyCount?.coerceAtLeast(0) ?: 0,
+        conversationReplyCount = conversationReplyCount?.coerceAtLeast(0),
         isLegacy = isLegacy == true,
         conversationFollowed = conversationFollowed,
         createdAt = createdAt?.trim()?.takeIf { it.isNotBlank() },

@@ -2,7 +2,9 @@ package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.strictProjectionDiagnosticsLogger
+import build.raft.app.model.TaskId
 import build.raft.app.model.TaskSummary
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 
@@ -83,4 +85,49 @@ fun parseSharedServerTasksPagePayload(
             ?: return null
     if (wire.id.isBlank()) return null
     return wire.toTaskSummary(diagnostics)
+}
+
+@Serializable
+private data class ChannelTaskReplyCountsEnvelope(
+    val counts: Map<String, Int>? = null,
+)
+
+@Serializable
+private data class ChannelTaskReplyCountsErrorEnvelope(
+    val code: String? = null,
+)
+
+/**
+ * Parses `GET /api/tasks/channel/:channelId/reply-counts?taskIds=...` (slock#19439):
+ * `{ counts: { [taskId]: n } }`. Returns `null` when the envelope is malformed or omits `counts`;
+ * skips blank keys and negative values.
+ */
+@RaftCoreInternalApi fun parseSharedChannelTaskReplyCountsPayload(body: String): Map<TaskId, Int>? {
+    val envelope =
+        runCatching { taskParserJson.decodeFromString<ChannelTaskReplyCountsEnvelope>(body) }.getOrNull()
+            ?: return null
+    val rawCounts = envelope.counts ?: return null
+    val parsed = LinkedHashMap<TaskId, Int>(rawCounts.size)
+    rawCounts.forEach { (rawId, count) ->
+        val cleanId = rawId.trim()
+        if (cleanId.isNotEmpty() && count >= 0) {
+            parsed[TaskId(cleanId)] = count
+        }
+    }
+    return parsed
+}
+
+/**
+ * True when a 404 body is the server's structured `TASK_CHANNEL_NOT_FOUND_HUMAN_REFUSAL`
+ * (`{"code":"task_channel_not_found",...}`), distinguishing a channel visibility refusal
+ * (recoverable after joining the channel) from an older server lacking the `/reply-counts` route.
+ */
+@RaftCoreInternalApi fun isTaskChannelNotFoundErrorBody(body: String?): Boolean {
+    val raw = body?.trim()?.takeIf(String::isNotEmpty) ?: return false
+    val code =
+        runCatching { taskParserJson.decodeFromString<ChannelTaskReplyCountsErrorEnvelope>(raw) }
+            .getOrNull()
+            ?.code
+            ?.trim()
+    return code == "task_channel_not_found"
 }

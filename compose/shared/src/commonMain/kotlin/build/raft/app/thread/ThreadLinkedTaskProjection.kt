@@ -5,6 +5,7 @@ import build.raft.app.data.SharedTasksDataStoreStatus
 import build.raft.app.data.SharedTasksProjectionSlice
 import build.raft.app.data.SharedTasksRouteIntent
 import build.raft.app.data.TasksUiState
+import build.raft.app.data.needsConversationReplyCount
 import build.raft.app.get
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberKind
@@ -123,6 +124,10 @@ internal data class ThreadMessageSourceTaskItem(
     val messageId: String? = null,
     /** Task v2 conversation channel id (authoritative key for To-answer waiting lookup). */
     val conversationChannelId: String? = null,
+    /** Owning channel id (used to batch-fetch omitted reply counts on visible rows, slock#19439). */
+    val channelId: String? = null,
+    /** True when `conversationReplyCount` was omitted and this row should ask `/reply-counts` once visible. */
+    val replyCountUnknown: Boolean = false,
 )
 
 internal fun TaskSummary.toThreadMessageSourceTaskItem(viewerUserId: String?): ThreadMessageSourceTaskItem {
@@ -144,6 +149,8 @@ internal fun TaskSummary.toThreadMessageSourceTaskItem(viewerUserId: String?): T
         assigneeDeletedAt = person?.agentDeletedAt?.takeIf { it.isNotBlank() },
         messageId = (hostMessageId ?: messageId)?.value,
         conversationChannelId = conversationChannelId?.value,
+        channelId = channelId?.value,
+        replyCountUnknown = needsConversationReplyCount(),
     )
 }
 

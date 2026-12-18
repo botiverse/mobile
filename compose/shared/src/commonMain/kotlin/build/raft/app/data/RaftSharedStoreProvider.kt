@@ -1393,6 +1393,7 @@ internal class RaftSharedStoreProvider private constructor(
                 // Quote replies' resolved quotes, cached quoted permalinks, and composer quote metadata: per viewer, session only.
                 if (resolvedQuotesStoreLazy.isInitialized()) resolvedQuotesStore.clearAll()
                 if (agentContextViewStatusStoreLazy.isInitialized()) agentContextViewStatusStore.clearAll()
+                if (taskReplyCountLoaderLazy.isInitialized()) taskReplyCountLoader.reset()
                 quotedPermalinkCache.clear()
                 build.raft.app.ThreadComposerQuoteMetaCache.clear()
                 // The Artifact viewer's headers, floating windows, and kept WebViews (Tenny's cache rule 1).
@@ -1976,6 +1977,49 @@ internal class RaftSharedStoreProvider private constructor(
     private val syncTasksDataSource: SharedTasksDataSource by lazy {
         SharedTasksDataSource(api = NetworkRaftTasksApi(networkClient))
     }
+
+    /**
+     * Micro-batched loader for `GET /api/tasks/channel/:channelId/reply-counts?taskIds=...`
+     * (slock#19439): visible channel task rows whose `conversationReplyCount` was omitted ask here
+     * instead of scanning every discussion on channel open.
+     */
+    private val taskReplyCountLoaderLazy = lazy {
+        SharedTaskReplyCountLoader(
+            scope = RaftStoreThreading.newScope(),
+            fetchCounts = { serverId, channelId, taskIds ->
+                syncTasksDataSource.loadChannelTaskReplyCounts(
+                    serverId = serverId,
+                    channelId = channelId,
+                    taskIds = taskIds,
+                    priority = DataRequestPriority.Background,
+                )
+            },
+            applyCounts = { serverId, counts, expectedOwnerIdentity ->
+                tasksDataStore.applyTaskConversationReplyCounts(
+                    serverId = serverId,
+                    counts = counts,
+                    expectedOwnerIdentity = expectedOwnerIdentity,
+                )
+            },
+            ownerIdentityProvider = {
+                authStore.readSession()?.let { session ->
+                    "${apiEnvironmentStore.current().apiBaseUrl.trimEnd('/')}|${session.user.id}"
+                }
+            },
+        ).also { loader ->
+            threadSendScope.launch {
+                authStore.authSessionEvents.collect { event ->
+                    when (event) {
+                        is AuthSessionEvent.Authenticated,
+                        is AuthSessionEvent.Cleared -> loader.reset()
+                        is AuthSessionEvent.BindingMetadataChanged,
+                        is AuthSessionEvent.TokensRotated -> Unit
+                    }
+                }
+            }
+        }
+    }
+    internal val taskReplyCountLoader: SharedTaskReplyCountLoader by taskReplyCountLoaderLazy
 
     /**
      * The sync reloads that failed, for the next pull to read again. Shared with the Home and
@@ -4021,6 +4065,7 @@ internal class RaftSharedStoreProvider private constructor(
                 shellRuntimeAccountUsageStores.entries().forEach { (_, store) -> store.dropServerSync(grant.serverId) }
                 // Tasks lists leave memory before the offline wipe below, so the offline mirror cannot store them again.
                 tasksDataStore.dropServer(grant.serverId)
+                if (taskReplyCountLoaderLazy.isInitialized()) taskReplyCountLoader.clearServer(grant.serverId)
                 syncCursorStore.clearServer(grant.serverId, lostAccountId)
                 syncTransientRetry.cancelWhere(reason = "server_access_lost") { it.serverId == grant.serverId }
                 syncRetryAfter.cancelWhere(reason = "server_access_lost") { it.serverId == grant.serverId }

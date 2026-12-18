@@ -1342,7 +1342,12 @@ data class TaskSummary(
     val conversationChannelId: ChannelId? = null,
     /** Task v2: the discussion is the task's own conversation (exists, or is created on first use). */
     val conversationAnchored: Boolean = false,
-    val conversationReplyCount: Int = 0,
+    /**
+     * Task v2: number of messages in the task's own conversation. `null` = omitted/unknown
+     * (`GET /api/tasks/channel/:id` and `sync/changes` task rows since slock#19439); `0` =
+     * explicitly zero. Kept nullable so channel refreshes preserve already-known counts.
+     */
+    val conversationReplyCount: Int? = null,
     /** A pre-message orphan task: neither a host message nor a conversation. */
     val isLegacy: Boolean = false,
     /**

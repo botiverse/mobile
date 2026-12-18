@@ -2253,7 +2253,7 @@ private fun TaskInfoWireDto.toDomain(
         sourceRecorded = sourceRecorded,
         conversationChannelId = conversationChannelId?.takeIf { it.isNotBlank() }?.let(::ChannelId),
         conversationAnchored = taskV2,
-        conversationReplyCount = conversationReplyCount?.coerceAtLeast(0) ?: 0,
+        conversationReplyCount = conversationReplyCount?.coerceAtLeast(0),
         isLegacy = isLegacy == true,
         createdAt = createdAt?.trim()?.takeIf { it.isNotBlank() },
         claimedAt = claimedAt?.trim()?.takeIf { it.isNotBlank() },

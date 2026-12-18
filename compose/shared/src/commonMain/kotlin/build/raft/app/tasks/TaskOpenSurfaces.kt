@@ -1419,7 +1419,7 @@ internal fun launchTasksTabTaskOpen(
                             if (!isStillActive()) return@launch
                             if (
                                 detail.error.code == build.raft.app.data.TaskByNumberNotFoundErrorCode ||
-                                storedTask.conversationReplyCount > 0
+                                (storedTask.conversationReplyCount ?: 0) > 0
                             ) {
                                 onLoadError(detail.error)
                                 return@launch

@@ -53,6 +53,10 @@ class MobileHttpClientErrorTraceTest {
             raftMobileApiRouteTemplate("https://api.raft.build/api/attachments/att_123/draft"),
         )
         assertEquals(
+            "/api/tasks/channel/:id/reply-counts",
+            raftMobileApiRouteTemplate("https://api.raft.build/api/tasks/channel/ch_019abc/reply-counts?taskIds=t1,t2"),
+        )
+        assertEquals(
             ":other",
             raftMobileApiRouteTemplate("https://bucket.r2.test/obj/key?X-Amz-Signature=secret"),
         )
