@@ -121,6 +121,7 @@ data class RaftMessageCard(
             .ifEmpty { meta.deliveryHoldNotice()?.toMessageMetadata().orEmpty() }
             .ifEmpty { meta.delegatedReceiptMetadata() }
             .ifEmpty { meta.systemNotice()?.toMessageMetadata().orEmpty() }
+            .ifEmpty { meta.systemNoticeSubject()?.toMessageMetadata().orEmpty() }
 }
 
 /** The card revision a projected message carries; null when it is not a card message. */

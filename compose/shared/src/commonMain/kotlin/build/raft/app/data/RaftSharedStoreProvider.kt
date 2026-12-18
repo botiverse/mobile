@@ -1170,6 +1170,7 @@ internal class RaftSharedStoreProvider private constructor(
 
     /** Realtime `agent:workers:changed` for open Agent Detail › Workers panels. */
     internal val agentWorkersChangedSignals: RaftAgentWorkersChangedSignals = RaftAgentWorkersChangedSignals()
+    internal val agentRemindersChangedSignals: RaftAgentRemindersChangedSignals = RaftAgentRemindersChangedSignals()
 
     /**
      * Realtime `channel:members-updated`: every members store reloads its held list or drops a stored one
@@ -6295,7 +6296,10 @@ internal class RaftSharedStoreProvider private constructor(
                 authStore.authSessionEvents.collect { event ->
                     when (event) {
                         is AuthSessionEvent.Authenticated,
-                        is AuthSessionEvent.Cleared -> tasksDataStore.clearOwnerData()
+                        is AuthSessionEvent.Cleared -> {
+                            tasksDataStore.clearOwnerData()
+                            build.raft.app.members.reminders.ReminderAccessRegistry.clear()
+                        }
                         is AuthSessionEvent.BindingMetadataChanged,
                         is AuthSessionEvent.TokensRotated -> Unit
                     }
@@ -7201,6 +7205,9 @@ internal class RaftSharedStoreProvider private constructor(
                         }
                         owner.installMachinesRealtimeSink { serverId, event ->
                             provider.onMachinesRealtimeEvent(serverId, event.reason)
+                        }
+                        owner.installRemindersRealtimeSink { serverId, event ->
+                            provider.agentRemindersChangedSignals.publish(serverId, event)
                         }
                         owner.installTaskUpdatedSink { serverId, previous, task ->
                             provider.onTaskUpdatedRealtimeEvent(serverId, previous, task)

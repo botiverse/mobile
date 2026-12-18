@@ -100,6 +100,8 @@ import build.raft.app.memberDetailIdentityFromWire
 import build.raft.app.memberKindWireValue
 import build.raft.app.members.iconName
 import build.raft.app.members.profilev2.rememberAgentProfileV2Flag
+import build.raft.app.members.reminders.rememberMemberDetailReminderRunsInputs
+import build.raft.app.members.reminders.rememberReminderRunsFlag
 import build.raft.app.settings.LocalRaftPhoneTabRootBottomInset
 import build.raft.app.settings.toSaveRequest
 import build.raft.app.shell.raftBottomSafeAreaPadding
@@ -333,6 +335,12 @@ private fun rememberMemberDetailRouteProvider(
                 build.raft.app.data.RaftManagedMcpConnectNetworkApi(networkClient)
             )
         }
+    val tasksDataSource =
+        remember(networkClient) {
+            build.raft.app.data.SharedTasksDataSource(
+                api = build.raft.app.data.NetworkRaftTasksApi(networkClient)
+            )
+        }
     val avatarNativeCache =
         remember(bridge, scope) {
             BridgeRaftAvatarNativeCache(
@@ -363,7 +371,8 @@ private fun rememberMemberDetailRouteProvider(
         runtimeAccountUsageStore,
         activityOverviewRepository,
         agentControlsApi,
-        managedMcpConnectApiClient
+        managedMcpConnectApiClient,
+        tasksDataSource,
     ) {
         MemberDetailRouteProvider(
             cacheScope = cacheScope,
@@ -401,6 +410,8 @@ private fun rememberMemberDetailRouteProvider(
             agentDetailCache = sharedStores.agentDetailCache,
             agentUpdatedSignals = sharedStores.agentUpdatedSignals,
             agentWorkersChangedSignals = sharedStores.agentWorkersChangedSignals,
+            agentRemindersChangedSignals = sharedStores.agentRemindersChangedSignals,
+            tasksDataSource = tasksDataSource,
             accountBinding = { sharedStores.currentAccountBindingOrNull() },
             memberRemovalImpactRepository = build.raft.app.data.NetworkMemberRemovalImpactRepository(networkClient)
         )
@@ -1420,6 +1431,43 @@ internal fun MemberDetailPageContent(
                             accountId = current.currentUserId.orEmpty(),
                             serverId = current.server.id.value,
                         )
+                    val reminderRunsEnabled =
+                        rememberReminderRunsFlag(
+                            serverFeatureFlags = provider.serverFeatureFlags,
+                            environmentId = provider.apiEnvironmentStore.current().apiBaseUrl,
+                            accountId = current.currentUserId.orEmpty(),
+                            serverId = current.server.id.value,
+                        )
+                    val reminderRunsInputs =
+                        rememberMemberDetailReminderRunsInputs(
+                            provider = provider,
+                            pager = pager,
+                            bridge = bridge,
+                            serverId = current.server.id,
+                            agentId = member.id,
+                            agentName =
+                                selectedAgentDetail.summary?.displayName?.takeIf { it.isNotBlank() }
+                                    ?: member.displayName.ifBlank { member.handle },
+                            detail = selectedAgentDetail,
+                            canViewPrivate = current.viewerSeesPrivateAgentSurfaces(selectedAgentDetail),
+                            deleted =
+                                !selectedAgentDetail.summary?.deletedAt.isNullOrBlank() ||
+                                    !member.agentDeletedAt.isNullOrBlank(),
+                            appManaged =
+                                !selectedAgentDetail.summary?.managedByAppInstallId.isNullOrBlank() ||
+                                    !member.managedByAppInstallId.isNullOrBlank(),
+                            bounded =
+                                !current.accessMode.allowsPrivateAgentSurfaces ||
+                                    (selectedAgentDetail.summary?.profileProjection?.takeIf { it.isNotBlank() }
+                                        ?: member.profileProjection) == "channel_summary",
+                            reminderRunsEnabled = reminderRunsEnabled,
+                            pageVisible = pageVisible,
+                            pageVisibleTick = pageVisibleTick,
+                            detailRefreshKey = localAgentDetailRefreshKey,
+                            timeContext = timeContextProvider.current ?: timeContext,
+                            serverMembersState = serverMembersState,
+                            openTaskFailedToast = reminderOpenError,
+                        )
                     val screenViewEnabled =
                         bottegaRuntimeEnabled &&
                             current.accessMode.allowsPrivateAgentSurfaces &&
@@ -1847,6 +1895,13 @@ internal fun MemberDetailPageContent(
                                 } else {
                                     MembersAgentDetailTab.Profile
                                 },
+                            initialReminderId =
+                                if (current.accessMode.allowsPrivateAgentSurfaces) {
+                                    payload.initialReminderId
+                                } else {
+                                    null
+                                },
+                            reminderRuns = reminderRunsInputs,
                             agentPanelTabOrder = agentPanelTabOrder,
                             agentPanelTabOrderReady = agentTabOrderReady,
                             agentProfileV2Enabled = agentProfileV2Enabled,
@@ -2524,12 +2579,16 @@ internal fun JSONObject.toRaftMemberDetailPayload(): RaftMemberDetailPayload {
         agentPanelTabOrder = payload.optStringArray("agentPanelTabOrder"),
         sourceServerName = payload.optNullableString("sourceServerName"),
         profileChannelId = payload.optNullableString(MemberDetailProfileChannelIdKey),
-        openRuntimeEditor = payload.optBoolean(MemberDetailOpenRuntimeEditorKey)
+        openRuntimeEditor = payload.optBoolean(MemberDetailOpenRuntimeEditorKey),
+        initialReminderId = payload.optNullableString(MemberDetailInitialReminderIdKey),
     )
 }
 
 /** Page-data key of [RaftMemberDetailPayload.openRuntimeEditor]. */
 internal const val MemberDetailOpenRuntimeEditorKey = "openRuntimeEditor"
+
+/** Page-data key of [RaftMemberDetailPayload.initialReminderId] (`reminder_runs_v0`). */
+internal const val MemberDetailInitialReminderIdKey = "initialReminderId"
 
 private fun JSONObject.optNullableString(key: String): String? =
     optString(key).takeIf { it.isNotBlank() && it != "null" }

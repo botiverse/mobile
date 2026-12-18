@@ -676,6 +676,16 @@ const val AGENT_PROFILE_V2_FEATURE_FLAG_KEY: String = "agent_profile_v2"
  */
 const val VIDEO_SEND_COMPRESSION_FEATURE_FLAG_KEY: String = "video_send_compression_v0"
 
+/**
+ * Reminder run history on the agent profile (`#wg-mobile-sync:#566`, `#raft-architecture:#91`,
+ * botiverse/slock `#19463` `346742ea` / `#19465` `fd01b335`, `REMINDER_RUNS_FEATURE_FLAG_KEY`):
+ * per server, default OFF (unresolved or missing evaluates false; non-last-known). When OFF, the
+ * agent Reminders list requests `status=scheduled` only, shows legacy reminder cards with no run
+ * states or 7-day fired section, makes zero `/api/reminders/:id/runs` requests, and keeps reminder
+ * system notices plain text.
+ */
+const val REMINDER_RUNS_FEATURE_FLAG_KEY: String = "reminder_runs_v0"
+
 val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY,
     MOBILE_THREAD_PAGE_SIZE_FEATURE_FLAG_KEY,
@@ -790,6 +800,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     AGENT_PROFILE_V2_FEATURE_FLAG_KEY,
     // Client-side H.264 video send compression (#wg-mobile-sync:#545, #raft-architecture:#85, default OFF).
     VIDEO_SEND_COMPRESSION_FEATURE_FLAG_KEY,
+    // Reminder run history on the agent profile (#wg-mobile-sync:#566, slock #19463/#19465, default OFF).
+    REMINDER_RUNS_FEATURE_FLAG_KEY,
 )
 
 /**
@@ -1616,6 +1628,14 @@ class SharedServerFeatureFlags(
      */
     fun isVideoSendCompressionEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, VIDEO_SEND_COMPRESSION_FEATURE_FLAG_KEY)
+
+    /**
+     * Reminder run history on the agent profile (`#wg-mobile-sync:#566`, `#raft-architecture:#91`,
+     * botiverse/slock `reminder_runs_v0`, `#19463`/`#19465`): per server, default OFF (unresolved
+     * or missing evaluates false).
+     */
+    fun isReminderRunsEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, REMINDER_RUNS_FEATURE_FLAG_KEY)
 
     /**
      * Composer streaming voice dictation gate (`#wg-mobile-sync:#334`, botiverse/slock

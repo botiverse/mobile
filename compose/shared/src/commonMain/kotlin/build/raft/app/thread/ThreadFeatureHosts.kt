@@ -770,6 +770,17 @@ internal fun rememberThreadProvidedValues(
             // The Add Reaction picker keeps its skin tone and frequently used emoji per account.
             LocalRaftEmojiPickerOwnerKey provides messageBodyOwnerKey,
             LocalThreadActionCardNames provides actionCardNames,
+            LocalThreadReminderNoticeHost provides
+                rememberThreadReminderNoticeHost(
+                    sharedStores = sharedStores,
+                    storeScope = storeScope,
+                    bridge = bridge,
+                    currentSession = currentSession,
+                    currentServerId = currentServerId,
+                    headerProjectionServerId = headerProjectionServerId,
+                    renderedThread = renderedThread,
+                    threadServerMembersEntry = threadServerMembersEntry,
+                ),
             LocalPendingMentionTargetMap provides
                 rememberThreadPendingMentionTargetMap(
                     serverMembersEntry = threadServerMembersEntry,

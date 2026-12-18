@@ -577,6 +577,27 @@ interface MemberRepository {
         priority: DataRequestPriority,
         agentId: MemberId
     ): DataResult<AgentReminderSnapshot>
+    /**
+     * `GET /api/reminders?ownerAgentId=...&status=...`: when [includeFired] is true (gated on
+     * `reminder_runs_v0`, botiverse/slock `#19463`), requests `status=scheduled,fired` so recently
+     * fired one-time reminders and run metadata (`lastRun`, `missed`, `managedBy`,
+     * `reminderAppInstalled`) are returned. Default delegates to [getAgentReminders] for fakes.
+     */
+    suspend fun getAgentReminders(
+        priority: DataRequestPriority,
+        agentId: MemberId,
+        includeFired: Boolean,
+    ): DataResult<AgentReminderSnapshot> = getAgentReminders(priority, agentId)
+    /**
+     * `GET /api/reminders/:id/runs?limit=...&before=...` (`reminder_runs_v0`, botiverse/slock
+     * `#19463` `346742ea`). Returns `DataResult.NoPermission` on HTTP 403.
+     */
+    suspend fun getReminderRuns(
+        priority: DataRequestPriority,
+        reminderId: String,
+        before: String? = null,
+        limit: Int = 20,
+    ): DataResult<AgentReminderRunsPage> = DataResult.Empty(EmptyReason.NoMembers)
     suspend fun getAgentActivity(
         priority: DataRequestPriority,
         agentId: MemberId

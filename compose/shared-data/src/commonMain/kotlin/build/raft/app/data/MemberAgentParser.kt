@@ -475,8 +475,46 @@ private fun WireAgentChannelMembership.toDomain(): AgentChannelSummary =
     )
 
 @Serializable
-private data class WireAgentRemindersResponse(
-    val reminders: List<WireAgentReminder> = emptyList(),
+private data class WireReminderRecurrence(
+    val kind: String,
+    val description: String,
+    val everyMs: Long? = null,
+    val hour: Int? = null,
+    val minute: Int? = null,
+    val timeZone: String? = null,
+    val weekdays: List<Int>? = null,
+)
+
+@Serializable
+private data class WireReminderMissed(
+    val dueAt: String,
+)
+
+@Serializable
+private data class WireReminderRunTask(
+    val id: String,
+    val channelId: String,
+    val channelType: String,
+    val taskNumber: Int,
+    val ref: String? = null,
+    val title: String,
+    val status: String,
+    val conversationChannelId: String? = null,
+    val legacy: Boolean = false,
+)
+
+@Serializable
+private data class WireReminderRun(
+    val runId: String,
+    val ownerAgentId: String,
+    val scheduledAt: String,
+    val firedAt: String,
+    val timing: String,
+    val lateByMs: Long = 0L,
+    val skippedSlots: Int? = null,
+    val handledAt: String? = null,
+    val tasks: List<WireReminderRunTask>? = null,
+    val hiddenTaskCount: Int? = null,
 )
 
 @Serializable
@@ -491,36 +529,133 @@ private data class WireAgentReminder(
     val createdAt: String? = null,
     val status: String? = null,
     val recurrence: WireReminderRecurrence? = null,
+    val lastRun: WireReminderRun? = null,
+    val missed: WireReminderMissed? = null,
 )
 
-@Serializable
-private data class WireReminderRecurrence(
-    val kind: String,
-    val description: String,
-)
-
+/**
+ * Parses `GET /api/reminders` (`ReminderListResponse`, `packages/shared/src/index.ts`,
+ * botiverse/slock `#19463` `346742ea`). Inspects each raw JSON object for the presence of
+ * `"lastRun"` so an explicit `null` ("Hasn't gone off yet") is distinguished from absent run
+ * fields on flag-OFF / older servers.
+ */
 fun parseSharedAgentReminders(
     bodyText: String,
     agentId: MemberId,
 ): AgentReminderSnapshot? = runCatching {
+    val root = memberAgentJson.parseToJsonElement(bodyText) as? JsonObject ?: return null
+    val rawReminders = root["reminders"] as? JsonArray ?: return null
+    val managedBy =
+        when ((root["managedBy"] as? JsonPrimitive)?.contentOrNull) {
+            "builtin" -> ReminderManagedBy.Builtin
+            "reminder_app" -> ReminderManagedBy.ReminderApp
+            else -> null
+        }
+    val reminderAppInstalled = (root["reminderAppInstalled"] as? JsonPrimitive)?.booleanOrNull == true
+    val parsed = ArrayList<AgentReminderSummary>(rawReminders.size)
+    for (element in rawReminders) {
+        val obj = element as? JsonObject
+        val decoded =
+            obj?.let {
+                runCatching { memberAgentJson.decodeFromJsonElement(WireAgentReminder.serializer(), it) }.getOrNull()
+            }
+        if (obj == null || decoded == null) {
+            reportProjectionRowDropped(source = "agent_reminders", reason = "malformed_row")
+            continue
+        }
+        parsed.add(decoded.toDomain(hasRunFields = obj.containsKey("lastRun")))
+    }
+    if (rawReminders.isNotEmpty() && parsed.isEmpty()) return null
     AgentReminderSnapshot(
         agentId = agentId,
-        reminders = memberAgentJson.decodeFromString(WireAgentRemindersResponse.serializer(), bodyText)
-            .reminders
-            .map { it.toDomain() },
+        reminders = parsed,
+        managedBy = managedBy,
+        reminderAppInstalled = reminderAppInstalled,
+        loadState = AgentRemindersLoadState.Loaded,
     )
 }.getOrNull()
 
-private fun WireAgentReminder.toDomain(): AgentReminderSummary =
+/**
+ * Parses `GET /api/reminders/:id/runs` (`ReminderRunsPage`, `packages/shared/src/index.ts`,
+ * botiverse/slock `#19463` `346742ea`). Decodes row by row and refuses only when the server
+ * returned rows and none decoded.
+ */
+fun parseSharedReminderRunsPage(bodyText: String): AgentReminderRunsPage? = runCatching {
+    val root = memberAgentJson.parseToJsonElement(bodyText) as? JsonObject ?: return null
+    val rawRuns = root["runs"] as? JsonArray ?: return null
+    val parsed = ArrayList<AgentReminderRun>(rawRuns.size)
+    for (element in rawRuns) {
+        val decoded =
+            runCatching { memberAgentJson.decodeFromJsonElement(WireReminderRun.serializer(), element) }.getOrNull()
+        if (decoded == null) {
+            reportProjectionRowDropped(source = "reminder_runs", reason = "malformed_row")
+            continue
+        }
+        parsed.add(decoded.toDomain())
+    }
+    if (rawRuns.isNotEmpty() && parsed.isEmpty()) return null
+    val nextCursor =
+        (root["nextCursor"] as? JsonPrimitive)
+            ?.takeIf { it.isString }
+            ?.contentOrNull
+            ?.takeIf { it.isNotEmpty() }
+    AgentReminderRunsPage(runs = parsed, nextCursor = nextCursor)
+}.getOrNull()
+
+private fun WireReminderRecurrence.toDomain(): AgentReminderRecurrence =
+    AgentReminderRecurrence(
+        kind = kind,
+        description = description,
+        everyMs = everyMs,
+        hour = hour,
+        minute = minute,
+        timeZone = timeZone?.takeIf { it.isNotBlank() },
+        weekdays = weekdays,
+    )
+
+private fun WireReminderRunTask.toDomain(): AgentReminderRunTask =
+    AgentReminderRunTask(
+        id = id,
+        channelId = channelId,
+        channelType = channelType,
+        taskNumber = taskNumber,
+        ref = ref?.takeIf { it.isNotBlank() },
+        title = title,
+        status = status,
+        conversationChannelId = conversationChannelId?.takeIf { it.isNotBlank() },
+        legacy = legacy,
+    )
+
+private fun WireReminderRun.toDomain(): AgentReminderRun =
+    AgentReminderRun(
+        runId = runId,
+        ownerAgentId = ownerAgentId,
+        scheduledAt = scheduledAt,
+        firedAt = firedAt,
+        timing = timing,
+        lateByMs = lateByMs.coerceAtLeast(0L),
+        skippedSlots = skippedSlots,
+        handledAt = handledAt?.takeIf { it.isNotBlank() },
+        tasks = tasks.orEmpty().map { it.toDomain() },
+        hiddenTaskCount = (hiddenTaskCount ?: 0).coerceAtLeast(0),
+    )
+
+private fun WireAgentReminder.toDomain(hasRunFields: Boolean): AgentReminderSummary =
     AgentReminderSummary(
         id = reminderId,
         title = title,
         fireAt = fireAt,
+        firedAt = firedAt?.takeIf { it.isNotBlank() },
+        createdAt = createdAt?.takeIf { it.isNotBlank() },
         recurrenceDescription = recurrence?.description,
-        messageRef = msgRef,
-        messagePermalink = msgPermalink,
+        recurrence = recurrence?.toDomain(),
+        messageRef = msgRef?.takeIf { it.isNotBlank() },
+        messagePermalink = msgPermalink?.takeIf { it.isNotBlank() },
         ownerAgentId = ownerAgentId,
         status = status,
+        hasRunFields = hasRunFields,
+        lastRun = lastRun?.toDomain(),
+        missed = missed?.takeIf { it.dueAt.isNotBlank() }?.let { AgentReminderMissed(dueAt = it.dueAt) },
     )
 
 @Serializable

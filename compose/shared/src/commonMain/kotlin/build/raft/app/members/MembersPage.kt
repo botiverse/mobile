@@ -181,6 +181,8 @@ internal data class RaftMemberDetailPayload(
      * Edit runtime config dialog open, as soon as it can open.
      */
     val openRuntimeEditor: Boolean = false,
+    /** Opened by a reminder system notice (`reminder_runs_v0`): initial reminder detail over Reminders in Profile v2. */
+    val initialReminderId: String? = null,
 )
 
 @Serializable

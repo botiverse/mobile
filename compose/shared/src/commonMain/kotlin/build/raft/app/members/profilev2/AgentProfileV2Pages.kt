@@ -3,7 +3,10 @@ package build.raft.app.members.profilev2
 import build.raft.app.data.AGENT_PROFILE_V2_FEATURE_FLAG_KEY
 import build.raft.app.data.AgentAppLoginLoadState
 import build.raft.app.data.AgentDetailSnapshot
+import build.raft.app.data.AgentRemindersLoadState
 import build.raft.app.data.AgentSkillsState
+import build.raft.app.members.reminders.ReminderRowSummary
+import build.raft.app.members.reminders.reminderRowSummary
 import build.raft.app.data.AgentUsageRange
 import build.raft.app.data.AgentUsageResponse
 import build.raft.app.data.AgentUsageSummary
@@ -209,6 +212,25 @@ internal fun agentProfileV2ChatCount(detail: AgentDetailSnapshot?): Int? {
 internal fun agentProfileV2ReminderCount(detail: AgentDetailSnapshot?): Int? {
     if (detail == null || detail.fromSeed) return null
     return detail.reminders.size
+}
+
+/**
+ * Reminders row summary for Agent Profile v2 (`reminder_runs_v0`, web `useReminderRowSummary`):
+ * returns null while detail is absent/seeded, while the list is loading or errored, or while
+ * `runsOn` is enabled and the `status=scheduled,fired` response has not landed yet.
+ */
+internal fun agentProfileV2ReminderSummary(
+    detail: AgentDetailSnapshot?,
+    runsOn: Boolean,
+    nowMs: Long,
+): ReminderRowSummary? {
+    if (detail == null || detail.fromSeed) return null
+    val snapshot = detail.remindersSnapshot
+    if (snapshot != null && (snapshot.loadState == AgentRemindersLoadState.Loading || snapshot.loadState == AgentRemindersLoadState.Error)) {
+        return null
+    }
+    if (runsOn && snapshot?.includesFired != true) return null
+    return reminderRowSummary(items = detail.reminders, runsOn = runsOn, nowMs = nowMs)
 }
 
 /**

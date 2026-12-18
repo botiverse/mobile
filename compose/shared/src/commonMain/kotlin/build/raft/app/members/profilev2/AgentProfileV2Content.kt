@@ -35,6 +35,10 @@ import build.raft.app.MembersAgentLifecycleAction
 import build.raft.app.MembersExternalAgentConnectionCard
 import build.raft.app.RaftAgentStatusIndicatorState
 import build.raft.app.RaftAppSpacing
+import build.raft.app.RaftBackHandler
+import build.raft.app.data.AgentRemindersLoadState
+import build.raft.app.members.reminders.MembersAgentRemindersRunsInputs
+import build.raft.app.members.reminders.ReminderDetailPage
 import build.raft.app.assistant.AssistantProfilePausedNotice
 import build.raft.app.currentRaftTimeContextProvider
 import build.raft.app.data.AGENT_PROFILE_V2_FEATURE_FLAG_KEY
@@ -249,6 +253,7 @@ internal class AgentProfileV2Inputs(
     val runtimeEditorOpenRequested: Boolean,
     val onRequestOpenRuntimeEditor: () -> Unit,
     val onRuntimeEditorOpenRequestHandled: () -> Unit,
+    val reminderRuns: MembersAgentRemindersRunsInputs? = null,
 )
 
 /**
@@ -280,6 +285,9 @@ internal fun AgentProfileV2Content(
                 )
             )
         }
+    val reminderRunsEnabled = inputs.reminderRuns?.enabled == true
+    val cleanInitialReminderId =
+        inputs.presentation.initialReminderId?.trim()?.takeIf { it.isNotEmpty() }
     var pushedPage by remember(member.id.value, inputs.presentation.initialAgentTab, inputs.presentation.openRuntimeEditor) {
         mutableStateOf(
             when {
@@ -288,8 +296,81 @@ internal fun AgentProfileV2Content(
             }
         )
     }
+    var pushedReminderId by remember(
+        member.id.value,
+        inputs.presentation.initialAgentTab,
+        cleanInitialReminderId,
+    ) {
+        mutableStateOf(
+            cleanInitialReminderId?.takeIf {
+                reminderRunsEnabled &&
+                    pushedPage == AgentProfileV2Page.Reminders
+            }
+        )
+    }
+    var pendingInitialTabConsumed by remember(
+        member.id.value,
+        inputs.presentation.initialAgentTab,
+        inputs.presentation.openRuntimeEditor,
+        cleanInitialReminderId,
+    ) {
+        mutableStateOf(pushedPage != null)
+    }
+    var pendingInitialReminderConsumed by remember(
+        member.id.value,
+        cleanInitialReminderId,
+    ) {
+        mutableStateOf(cleanInitialReminderId == null || pushedReminderId != null)
+    }
+    // Deferred deep-link consumption: handles frame-1 roster seeds where creatorId has not landed yet
+    // (non-admin agent creator) and async reminder_runs_v0 flag resolution without overriding manual
+    // user navigation or re-pushing after Back.
+    LaunchedEffect(
+        member.id.value,
+        visiblePages,
+        reminderRunsEnabled,
+        inputs.presentation.initialAgentTab,
+        inputs.presentation.openRuntimeEditor,
+        cleanInitialReminderId,
+    ) {
+        if (!pendingInitialTabConsumed) {
+            val targetPage =
+                when {
+                    inputs.presentation.openRuntimeEditor && AgentProfileV2Page.Runtime in visiblePages ->
+                        AgentProfileV2Page.Runtime
+                    else -> initialAgentProfileV2Page(inputs.presentation.initialAgentTab, visiblePages)
+                }
+            if (targetPage != null) {
+                pushedPage = targetPage
+                pendingInitialTabConsumed = true
+            }
+        }
+        if (
+            !pendingInitialReminderConsumed &&
+            cleanInitialReminderId != null &&
+            reminderRunsEnabled &&
+            AgentProfileV2Page.Reminders in visiblePages
+        ) {
+            pushedPage = AgentProfileV2Page.Reminders
+            pushedReminderId = cleanInitialReminderId
+            pendingInitialTabConsumed = true
+            pendingInitialReminderConsumed = true
+        }
+    }
     if (pushedPage != null && pushedPage !in visiblePages) {
         pushedPage = null
+        pushedReminderId = null
+    }
+    if (pushedReminderId != null && (pushedPage != AgentProfileV2Page.Reminders || !reminderRunsEnabled)) {
+        pushedReminderId = null
+    }
+    RaftBackHandler(
+        enabled = pushedReminderId != null,
+        label = "agent_profile_v2_reminder_detail",
+    ) {
+        pendingInitialTabConsumed = true
+        pendingInitialReminderConsumed = true
+        pushedReminderId = null
     }
 
     val reportAgentTab = LocalRaftProfileAgentTabReport.current
@@ -378,9 +459,13 @@ internal fun AgentProfileV2Content(
                 usageShown = usageShown,
                 usage7dValue = usage7dValue,
                 onPushPage = { target ->
+                    pendingInitialTabConsumed = true
+                    pendingInitialReminderConsumed = true
                     if (target in visiblePages) pushedPage = target
                 },
                 onOpenModelSettings = {
+                    pendingInitialTabConsumed = true
+                    pendingInitialReminderConsumed = true
                     if (AgentProfileV2Page.Runtime in visiblePages) {
                         pushedPage = AgentProfileV2Page.Runtime
                         inputs.onRequestOpenRuntimeEditor()
@@ -391,10 +476,29 @@ internal fun AgentProfileV2Content(
         } else {
             AgentProfileV2PushedPage(
                 page = currentPage,
+                pushedReminderId = pushedReminderId,
                 inputs = inputs,
                 summary = summary,
-                onBack = { pushedPage = null },
+                onBack = {
+                    pendingInitialTabConsumed = true
+                    pendingInitialReminderConsumed = true
+                    if (pushedReminderId != null) {
+                        pushedReminderId = null
+                    } else {
+                        pushedPage = null
+                    }
+                },
+                onOpenReminder = { reminderId ->
+                    pendingInitialTabConsumed = true
+                    pendingInitialReminderConsumed = true
+                    if (reminderRunsEnabled && AgentProfileV2Page.Reminders in visiblePages) {
+                        pushedPage = AgentProfileV2Page.Reminders
+                        pushedReminderId = reminderId
+                    }
+                },
                 onOpenModelSettings = {
+                    pendingInitialTabConsumed = true
+                    pendingInitialReminderConsumed = true
                     if (AgentProfileV2Page.Runtime in visiblePages) {
                         pushedPage = AgentProfileV2Page.Runtime
                         inputs.onRequestOpenRuntimeEditor()
@@ -711,7 +815,12 @@ private fun ColumnScope.AgentProfileV2RootPage(
                 memberAvatarResolver = inputs.memberAvatarResolver,
                 timeContext = inputs.timeContext,
                 chatCount = agentProfileV2ChatCount(detail),
-                reminderCount = agentProfileV2ReminderCount(detail),
+                reminderSummary =
+                    agentProfileV2ReminderSummary(
+                        detail = detail,
+                        runsOn = inputs.reminderRuns?.enabled == true,
+                        nowMs = inputs.reminderRuns?.nowEpochMillis ?: defaultNowMillis(),
+                    ),
                 skillsCount = agentProfileV2SkillsCount(detail),
                 appsCount = agentProfileV2AppsCount(detail),
                 usageShown = usageShown,
@@ -852,13 +961,49 @@ private fun ColumnScope.AgentProfileV2RootPage(
 @Composable
 private fun ColumnScope.AgentProfileV2PushedPage(
     page: AgentProfileV2Page,
+    pushedReminderId: String?,
     inputs: AgentProfileV2Inputs,
     summary: AgentDetailSummary?,
     onBack: () -> Unit,
+    onOpenReminder: (String) -> Unit,
     onOpenModelSettings: () -> Unit,
 ) {
     val member = inputs.member
     val detail = inputs.detail
+    if (page == AgentProfileV2Page.Reminders && pushedReminderId != null && inputs.reminderRuns?.enabled == true) {
+        val runsInputs = inputs.reminderRuns
+        val snapshot = detail?.remindersSnapshot
+        val reminder = detail?.reminders?.firstOrNull { it.id == pushedReminderId }
+        val remindersLoading =
+            detail == null ||
+                detail.fromSeed ||
+                snapshot == null ||
+                snapshot.loadState == AgentRemindersLoadState.Loading ||
+                (!snapshot.includesFired && snapshot.loadState != AgentRemindersLoadState.Error)
+        AgentProfileV2PushedPageHeader(
+            title = stringResource(Res.string.member_tab_reminders),
+            onBack = onBack,
+        )
+        Box(modifier = Modifier.weight(1f).fillMaxWidth().testTag("agent-profile-page-reminder")) {
+            key(pushedReminderId) {
+                ReminderDetailPage(
+                    reminderId = pushedReminderId,
+                    reminder = reminder,
+                    loading = remindersLoading,
+                    error = snapshot?.error.takeIf { snapshot?.loadState == AgentRemindersLoadState.Error },
+                    onRetryList = runsInputs.onRetryList,
+                    managedBy = snapshot?.managedBy,
+                    timeContext = inputs.timeContext,
+                    nowEpochMillis = runsInputs.nowEpochMillis,
+                    onOpenMessageRef = inputs.actions.onOpenReminderMessage,
+                    loadRuns = runsInputs.loadRuns,
+                    resolveDmPeerName = runsInputs.resolveDmPeerName,
+                    onOpenTask = runsInputs.onOpenTask,
+                )
+            }
+        }
+        return
+    }
     val title =
         when (page) {
             AgentProfileV2Page.Activity -> stringResource(Res.string.member_tab_activity)
@@ -1039,6 +1184,7 @@ private fun ColumnScope.AgentProfileV2PushedPage(
                             detail = detail,
                             timeContext = inputs.timeContext,
                             onOpenMessageRef = inputs.actions.onOpenReminderMessage,
+                            runsInputs = inputs.reminderRuns?.withOnOpenReminder(onOpenReminder),
                             modifier = Modifier.padding(horizontal = MembersPageInset),
                         )
                     }

@@ -228,6 +228,15 @@ import kotlinx.coroutines.flow.update
     /** In-place skills re-read after Retry (`GET /agents/:id/skills`): replaces only the skills snapshot. */
     data class SetAgentSkills(val agentId: MemberId, val skills: AgentSkillsSnapshot) : SharedAgentDetailIntent
 
+    /** Replaces the agent's reminders snapshot cleanly (including when empty after cancel/filter, `reminder_runs_v0`). */
+    data class SetAgentReminders(val agentId: MemberId, val snapshot: AgentReminderSnapshot) : SharedAgentDetailIntent
+
+    /** Marks reminders loading (optionally clearing stale rows on scope/flag switch). */
+    data class SetAgentRemindersLoading(val agentId: MemberId, val clearExisting: Boolean = false) : SharedAgentDetailIntent
+
+    /** Marks reminders load failed (for Retry banner on Reminders list and missing Reminder detail page). */
+    data class SetAgentRemindersError(val agentId: MemberId, val error: ScreenError) : SharedAgentDetailIntent
+
     /** That re-read failed: the list keeps what it shows, with [error] over it. */
     data class SetAgentAppLoginsRefreshFailed(val agentId: MemberId, val error: ScreenError) : SharedAgentDetailIntent
 
@@ -470,6 +479,24 @@ import kotlinx.coroutines.flow.update
                 current.withAgentAppLogins(intent.agentId) { intent.appLogins }
             is SharedAgentDetailIntent.SetAgentSkills ->
                 current.withAgentSkills(intent.agentId) { intent.skills }
+            is SharedAgentDetailIntent.SetAgentReminders ->
+                current.withAgentReminders(intent.agentId) { intent.snapshot }
+            is SharedAgentDetailIntent.SetAgentRemindersLoading ->
+                current.withAgentReminders(intent.agentId) { existing ->
+                    if (intent.clearExisting) {
+                        AgentReminderSnapshot(
+                            agentId = intent.agentId,
+                            reminders = emptyList(),
+                            loadState = AgentRemindersLoadState.Loading,
+                        )
+                    } else {
+                        existing.copy(loadState = AgentRemindersLoadState.Loading, error = null)
+                    }
+                }
+            is SharedAgentDetailIntent.SetAgentRemindersError ->
+                current.withAgentReminders(intent.agentId) { existing ->
+                    existing.copy(loadState = AgentRemindersLoadState.Error, error = intent.error)
+                }
             is SharedAgentDetailIntent.SetAgentAppLoginsRefreshFailed ->
                 current.withAgentAppLogins(intent.agentId) { it.copy(refreshError = intent.error) }
             is SharedAgentDetailIntent.ApplyAgentActivityUpdate ->
@@ -730,6 +757,21 @@ private fun SharedAgentDetailState.withAgentSkills(
     return if (next == shown.skills) this else copy(detail = shown.copy(skills = next))
 }
 
+private fun SharedAgentDetailState.withAgentReminders(
+    agentId: MemberId,
+    change: (AgentReminderSnapshot) -> AgentReminderSnapshot
+): SharedAgentDetailState {
+    val shown = detail?.takeIf { this.agentId == agentId && it.agentId == agentId } ?: return this
+    val currentSnapshot =
+        shown.remindersSnapshot ?: AgentReminderSnapshot(agentId = agentId, reminders = shown.reminders)
+    val next = change(currentSnapshot)
+    return if (next == shown.remindersSnapshot && next.reminders == shown.reminders) {
+        this
+    } else {
+        copy(detail = shown.copy(reminders = next.reminders, remindersSnapshot = next))
+    }
+}
+
 private fun SharedAgentDetailState.acceptsDetailResult(
     owner: SharedAgentDetailOwner?,
     profileGeneration: Long
@@ -883,10 +925,21 @@ private fun AgentDetailSnapshot.withExistingAgentDetailSections(
     existing: AgentDetailSnapshot
 ): AgentDetailSnapshot {
     if (existing.agentId != agentId) return this
+    val keepExistingRemindersSnapshot =
+        existing.remindersSnapshot != null &&
+            (remindersSnapshot == null || (existing.remindersSnapshot.includesFired && !remindersSnapshot.includesFired))
+    val resolvedRemindersSnapshot = if (keepExistingRemindersSnapshot) existing.remindersSnapshot else remindersSnapshot
+    val resolvedReminders =
+        when {
+            keepExistingRemindersSnapshot -> existing.remindersSnapshot?.reminders ?: existing.reminders
+            remindersSnapshot != null -> remindersSnapshot.reminders
+            else -> reminders.ifEmpty { existing.reminders }
+        }
     return copy(
         directMessages = directMessages.ifEmpty { existing.directMessages },
         channels = channels.ifEmpty { existing.channels },
-        reminders = reminders.ifEmpty { existing.reminders },
+        reminders = resolvedReminders,
+        remindersSnapshot = resolvedRemindersSnapshot,
         activity = activity.ifEmpty { existing.activity },
         skills =
             skills

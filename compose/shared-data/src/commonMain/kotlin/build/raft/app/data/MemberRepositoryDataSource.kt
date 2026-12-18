@@ -791,6 +791,20 @@ private suspend fun RaftNetworkClient.reminders(
 ): HomeNetworkResponse =
     request(priority, "reminders", query = listOf("ownerAgentId" to ownerAgentId.value, "status" to status))
 
+private suspend fun RaftNetworkClient.reminderRuns(
+    priority: DataRequestPriority,
+    reminderId: String,
+    before: String? = null,
+    limit: Int = 20,
+): HomeNetworkResponse {
+    val query =
+        buildList {
+            add("limit" to limit.coerceIn(1, 50).toString())
+            before?.trim()?.takeIf { it.isNotEmpty() }?.let { add("before" to it) }
+        }
+    return request(priority, "reminders/${reminderId.percentEncode()}/runs", query = query)
+}
+
 private suspend fun RaftNetworkClient.agentActivityLog(
     priority: DataRequestPriority,
     agentId: MemberId,
@@ -1115,6 +1129,23 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
         val externalStatus = externalStatusRequest?.await()
         val skills = skillsRequest?.await()
         val appLogins = appLoginsRequest.await()
+        val remindersSnapshot =
+            when (reminders) {
+                is DataResult.Content -> reminders.data
+                is DataResult.Error ->
+                    AgentReminderSnapshot(
+                        agentId = agentId,
+                        reminders = emptyList(),
+                        loadState = AgentRemindersLoadState.Error,
+                        error = reminders.error,
+                    )
+                else ->
+                    AgentReminderSnapshot(
+                        agentId = agentId,
+                        reminders = emptyList(),
+                        loadState = AgentRemindersLoadState.Loaded,
+                    )
+            }
         when {
             summary is DataResult.Content ->
                 DataResult.Content(
@@ -1123,7 +1154,8 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
                         summary = summary.data.toAgentDetailSummary(),
                         directMessages = directMessages.contentOrNull()?.directMessages.orEmpty(),
                         channels = channels.contentOrNull()?.channels.orEmpty(),
-                        reminders = reminders.contentOrNull()?.reminders.orEmpty(),
+                        reminders = remindersSnapshot.reminders,
+                        remindersSnapshot = remindersSnapshot,
                         activity = activity.contentOrNull()?.activity.orEmpty(),
                         skills =
                             when (skills) {
@@ -1177,15 +1209,44 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
         )
     }
 
-    override suspend fun getAgentReminders(priority: DataRequestPriority, agentId: MemberId): DataResult<AgentReminderSnapshot> {
+    override suspend fun getAgentReminders(priority: DataRequestPriority, agentId: MemberId): DataResult<AgentReminderSnapshot> =
+        getAgentReminders(priority, agentId, includeFired = false)
+
+    override suspend fun getAgentReminders(
+        priority: DataRequestPriority,
+        agentId: MemberId,
+        includeFired: Boolean,
+    ): DataResult<AgentReminderSnapshot> {
         currentContext() ?: return authRequired()
+        val statusParam = if (includeFired) "scheduled,fired" else "scheduled"
         return executeMember(
             emptyReason = EmptyReason.NoMembers,
-            block = { networkClient.reminders(priority, agentId) },
+            block = { networkClient.reminders(priority, agentId, status = statusParam) },
             source = "agent_reminders",
             mapper = { bodyText ->
-                parseSharedAgentReminders(bodyText, agentId)
-                    ?: throw IllegalStateException("Agent reminders response missing reminders")
+                (parseSharedAgentReminders(bodyText, agentId)
+                    ?: throw IllegalStateException("Agent reminders response missing reminders"))
+                    .copy(includesFired = includeFired)
+            }
+        )
+    }
+
+    override suspend fun getReminderRuns(
+        priority: DataRequestPriority,
+        reminderId: String,
+        before: String?,
+        limit: Int,
+    ): DataResult<AgentReminderRunsPage> {
+        currentContext() ?: return authRequired()
+        val cleanId = reminderId.trim()
+        if (cleanId.isEmpty()) return DataResult.Empty(EmptyReason.NoMembers)
+        return executeMember(
+            emptyReason = EmptyReason.NoMembers,
+            block = { networkClient.reminderRuns(priority, cleanId, before = before, limit = limit) },
+            source = "reminder_runs",
+            mapper = { bodyText ->
+                parseSharedReminderRunsPage(bodyText)
+                    ?: throw IllegalStateException("Reminder runs response missing runs")
             }
         )
     }

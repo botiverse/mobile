@@ -19,7 +19,12 @@ import androidx.compose.ui.layout.layout
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.model.delegatedGroupKey
 import build.raft.app.markdown.ThreadMarkdownTag
+import build.raft.app.data.SystemNoticeSubject
 import build.raft.app.data.WORKER_ENDED_RECORD_SUBTYPE
+import build.raft.app.data.systemNoticeSubjectOf
+import build.raft.designsystem.components.RaftTextLink
+import build.raft.designsystem.components.RaftTextLinkVariant
+import androidx.compose.ui.platform.testTag
 import build.raft.app.fill
 import build.raft.app.get
 import build.raft.app.iconName
@@ -176,16 +181,36 @@ internal fun ThreadSystemMessageRow(
                 else -> message.systemContentSummary()
             }
         }
+    val reminderSubject =
+        remember(localizedNotice?.subject, message.metadata, message.isSystemMessage()) {
+            val candidate =
+                localizedNotice?.subject
+                    ?: if (message.isSystemMessage()) systemNoticeSubjectOf(message.metadata) else null
+            candidate as? SystemNoticeSubject.Reminder
+        }
+    // Mount reminder-notice observers only when the notice actually names a reminder (web SystemNoticeReminderLink).
+    val openReminderNotice: (() -> Unit)? =
+        if (reminderSubject != null) {
+            rememberReminderNoticeLinkAction(reminderSubject)
+        } else {
+            null
+        }
     Row(
         modifier =
             Modifier.fillMaxWidth()
                 .background(RaftColor.SurfaceWhite)
-                .raftClickable(
-                    onClick = {
-                        expanded = !expanded
-                        if (expanded) onExpand?.invoke()
-                    },
-                    tier = RaftHoverTier.Subtle
+                .then(
+                    if (openReminderNotice == null) {
+                        Modifier.raftClickable(
+                            onClick = {
+                                expanded = !expanded
+                                if (expanded) onExpand?.invoke()
+                            },
+                            tier = RaftHoverTier.Subtle
+                        )
+                    } else {
+                        Modifier
+                    }
                 )
                 .raftSafeAreaHorizontalPadding()
                 // raft-ui SystemMessage `pt-timeline-lead pb-timeline-row`: an event line starts a
@@ -214,16 +239,27 @@ internal fun ThreadSystemMessageRow(
                     Modifier.widthIn(max = timestampLayout.maxWidthDp.dp).wrapContentWidth()
                 }
         )
-        Text(
-            text = systemBody,
-            style = RaftType.Caption.copy(color = ThreadSystemMessageBodyColor),
-            color = ThreadSystemMessageBodyColor,
-            textAlign = TextAlign.Center,
-            maxLines = if (expanded) Int.MAX_VALUE else 1,
-            overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
-            // Let short timestamp/body groups stay centered; long bodies still use the remaining width.
-            modifier = Modifier.weight(1f, fill = false)
-        )
+        if (openReminderNotice != null) {
+            RaftTextLink(
+                text = systemBody,
+                onClick = openReminderNotice,
+                variant = RaftTextLinkVariant.Muted,
+                style = RaftType.Caption.copy(color = ThreadSystemMessageBodyColor),
+                maxLines = 1,
+                modifier = Modifier.weight(1f, fill = false).testTag("system-notice-reminder-link"),
+            )
+        } else {
+            Text(
+                text = systemBody,
+                style = RaftType.Caption.copy(color = ThreadSystemMessageBodyColor),
+                color = ThreadSystemMessageBodyColor,
+                textAlign = TextAlign.Center,
+                maxLines = if (expanded) Int.MAX_VALUE else 1,
+                overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                // Let short timestamp/body groups stay centered; long bodies still use the remaining width.
+                modifier = Modifier.weight(1f, fill = false)
+            )
+        }
     }
 }
 

@@ -553,7 +553,7 @@ class RealtimeEventMapper(
             RealtimeSocketEvents.ReminderFired,
             RealtimeSocketEvents.ReminderScheduled,
             RealtimeSocketEvents.ReminderCanceled ->
-                decodeSubjectRefresh(element, RealtimeRefreshScope.Reminders, eventName)
+                decodeReminderRefresh(element, eventName)
             RealtimeSocketEvents.SyncResumeResponse ->
                 decodeOrNull(SyncResumeResponseDto.serializer(), element)?.toDomainOrRecovery(diagnosticsLogger)
                     ?.let { mapped -> if (mapped is SyncResumeResponse) mapped.withResumeCanonical(element) else mapped }
@@ -757,6 +757,35 @@ class RealtimeEventMapper(
                     ?.let(::MemberId)
                     ?: stringField(element, "memberId")?.let(::MemberId)
         )
+
+    /**
+     * `reminder:fired` (`{ reminderId, ownerAgentId, ... }`), `reminder:canceled`
+     * (`{ reminderId, ownerAgentId }`), and `reminder:scheduled` (`{ reminder: { reminderId,
+     * ownerAgentId, ... } }`, slock `packages/server/src/apps/reminder/realtime.ts`): preserve both
+     * `ownerAgentId` (`memberId`) and `reminderId` (`subjectId`) so an open agent profile reloads
+     * quietly only when its own reminders change.
+     */
+    private fun decodeReminderRefresh(
+        element: JsonObject,
+        reason: String,
+    ): RealtimeRefreshRequired {
+        val nestedReminder = element["reminder"] as? JsonObject
+        val ownerAgentId =
+            stringField(element, "ownerAgentId")
+                ?: nestedReminder?.let { stringField(it, "ownerAgentId") }
+                ?: stringField(element, "agentId")
+        val reminderId =
+            stringField(element, "reminderId")
+                ?: nestedReminder?.let { stringField(it, "reminderId") }
+                ?: stringField(element, "id")
+        return RealtimeRefreshRequired(
+            scope = RealtimeRefreshScope.Reminders,
+            reason = reason,
+            serverId = stringField(element, "serverId")?.let(::ServerId),
+            memberId = ownerAgentId?.let(::MemberId),
+            subjectId = reminderId,
+        )
+    }
 
     private fun decodeSubjectRefresh(
         element: JsonObject,

@@ -816,7 +816,21 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                 put("kind", JsonPrimitive(SYSTEM_NOTICE_KIND))
                 version?.let { put("version", JsonPrimitive(it)) }
                 lines?.let { put("lines", it) }
+                subject?.let { put("subject", it) }
             }
+        )
+    )
+}
+
+/** The standalone `subject` of a generic system notice (valid even when `lines` fail to parse). */
+@RaftCoreInternalApi fun WireActionCardMetadata.systemNoticeSubject(): SystemNoticeSubject? {
+    if (kind != SYSTEM_NOTICE_KIND || subject == null) return null
+    return readSystemNoticeSubject(
+        JsonObject(
+            mapOf(
+                "kind" to JsonPrimitive(SYSTEM_NOTICE_KIND),
+                "subject" to subject,
+            )
         )
     )
 }
