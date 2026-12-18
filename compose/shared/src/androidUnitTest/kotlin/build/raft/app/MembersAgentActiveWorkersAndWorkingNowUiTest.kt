@@ -175,7 +175,7 @@ class MembersAgentActiveWorkersAndWorkingNowUiTest {
             // Row without launchId (w2) is non-interactive; row with launchId (w1) opens timeline directly on first tap.
             assertFalse(SemanticsActions.OnClick in w2Node.config)
             onNodeWithTag(membersAgentActiveWorkerRowTag("w1"), useUnmergedTree = true).performClick()
-            assertEquals(listOf(AgentWorkerOpenTimeline("launch-w1", "w1", "#eng:#7")), opened)
+            assertEquals<List<AgentWorkerOpenTimeline?>>(listOf(AgentWorkerOpenTimeline("launch-w1", "w1", "#eng:#7")), opened)
 
             // "Show all 4" opens the Workers list (timeline == null).
             onNodeWithTag(MembersAgentActiveWorkersShowAllTag, useUnmergedTree = true).performClick()

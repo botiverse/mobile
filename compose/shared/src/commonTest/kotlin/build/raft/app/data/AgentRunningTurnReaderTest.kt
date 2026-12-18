@@ -316,7 +316,7 @@ class AgentRunningTurnReaderTest {
             serverId,
             MemberPresenceUpdated(
                 memberId = MemberId(agentId),
-                presence = Presence.Online,
+                presence = Presence.Active,
                 agentStatus = AgentStatus.Working,
                 coarseState = true,
             ),
@@ -329,7 +329,7 @@ class AgentRunningTurnReaderTest {
             serverId,
             MemberPresenceUpdated(
                 memberId = MemberId(agentId),
-                presence = Presence.Online,
+                presence = Presence.Active,
                 agentStatus = AgentStatus.Thinking,
                 detailKind = AGENT_RUNNING_TURN_START_KIND,
                 coarseState = false,

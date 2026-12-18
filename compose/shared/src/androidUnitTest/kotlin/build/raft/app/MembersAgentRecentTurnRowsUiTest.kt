@@ -454,7 +454,7 @@ class MembersAgentRecentTurnRowsUiTest {
                                 serverId = "srv-1",
                                 otter = if (current.running != null) RaftStepStatus.Process else RaftStepStatus.Wait,
                                 timeContext = timeContext,
-                                activityOverview = MembersAgentActivityOverviewBinding(overviewState) {},
+                                activityOverview = MembersAgentActivityOverviewBinding(state = overviewState, onIntent = {}),
                                 onOpenActivity = { openedActivity += 1 },
                                 showStartButton = false,
                                 startInProgress = false,
