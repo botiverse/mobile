@@ -320,6 +320,14 @@ private class RealtimeGuardedSinkRegistration(
         machinesRealtimeSink = sink
     }
 
+    // `RealtimeRefreshScope.Reminders` (`reminder:fired`, `reminder:scheduled`, `reminder:canceled`):
+    // nudges open Agent Detail › Reminders panels to quietly re-read reminders (`reminder_runs_v0`).
+    private var remindersRealtimeSink: ((serverId: String, event: RealtimeRefreshRequired) -> Unit)? = null
+
+    fun installRemindersRealtimeSink(sink: (serverId: String, event: RealtimeRefreshRequired) -> Unit) {
+        remindersRealtimeSink = sink
+    }
+
     // `task:updated` accepted by SharedTasksDataStore: carries the prior canonical fact (captured
     // atomically before upsert) alongside the incoming task so Activity can re-read a listed task
     // row when a new waiting-on-you hold lands (`task_waiting_on_you_v0`, slock #16759 / #17085).
@@ -593,6 +601,12 @@ private class RealtimeGuardedSinkRegistration(
                 val eventServerId = acceptedEvent.serverId?.value?.trim()
                 if (eventServerId.isNullOrEmpty() || eventServerId == serverId) {
                     machinesRealtimeSink?.invoke(serverId, acceptedEvent)
+                }
+            }
+            if (acceptedEvent is RealtimeRefreshRequired && acceptedEvent.scope == RealtimeRefreshScope.Reminders) {
+                val eventServerId = acceptedEvent.serverId?.value?.trim()
+                if (eventServerId.isNullOrEmpty() || eventServerId == serverId) {
+                    remindersRealtimeSink?.invoke(serverId, acceptedEvent)
                 }
             }
         }

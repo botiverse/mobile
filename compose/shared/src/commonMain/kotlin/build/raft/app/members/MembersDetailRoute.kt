@@ -368,6 +368,10 @@ internal class MemberDetailRouteProvider(
     val agentUpdatedSignals: build.raft.app.data.RaftAgentUpdatedSignals? = null,
     /** Realtime `agent:workers:changed`: the open Activity › Workers panel refreshes live. */
     val agentWorkersChangedSignals: build.raft.app.data.RaftAgentWorkersChangedSignals? = null,
+    /** Realtime `reminder:*`: the open Reminders panel refreshes quietly (`reminder_runs_v0`). */
+    val agentRemindersChangedSignals: build.raft.app.data.RaftAgentRemindersChangedSignals? = null,
+    /** Tasks data source for resolving task conversations clicked from reminder run history. */
+    val tasksDataSource: build.raft.app.data.SharedTasksDataSource? = null,
     /** Synchronous (environment, account) of the process auth binding, for first-frame reads. */
     val accountBinding: () -> Pair<String, String>? = { null },
     /** DM opens: Home's DM at once, else one request per server + peer for any number of taps. */

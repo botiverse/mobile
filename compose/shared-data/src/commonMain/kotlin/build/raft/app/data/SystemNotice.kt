@@ -60,8 +60,23 @@ data class SystemNoticeLine(
     val params: Map<String, SystemNoticeParam> = emptyMap(),
 )
 
+/**
+ * What a system notice is about, when a client can open it (botiverse/slock `#19465` `fd01b335`,
+ * `docs/contracts/system-notice.md`): one reminder of an agent (`ownerAgentId`'s). Optional; an
+ * older reader ignores it.
+ */
+sealed interface SystemNoticeSubject {
+    data class Reminder(
+        val reminderId: String,
+        val ownerAgentId: String,
+    ) : SystemNoticeSubject
+}
+
 /** `SystemNoticeMetadata` (kind and version are fixed): line i is the row's `content` line i in the reader's language. */
-data class SystemNotice(val lines: List<SystemNoticeLine>)
+data class SystemNotice(
+    val lines: List<SystemNoticeLine>,
+    val subject: SystemNoticeSubject? = null,
+)
 
 private val SystemNoticeKey = Regex("^systemNotice(\\.[A-Za-z0-9_]{1,64}){1,6}$")
 private val SystemNoticeParamName = Regex("^[a-zA-Z][a-zA-Z0-9_]{0,31}$")
@@ -138,11 +153,30 @@ private fun readSystemNoticeLine(value: JsonElement): SystemNoticeLine? {
     return SystemNoticeLine(key = key, text = text, params = params)
 }
 
+private const val SystemNoticeMaxSubjectIdLength: Int = 200
+
+/**
+ * `readSystemNoticeSubject` (`packages/shared/src/systemNotice.ts`): a system notice's `subject`,
+ * read on its own (the lines need not read: a reader may still open what a notice in `content` is
+ * about). Returns null for another `actionMetadata` kind, no subject, an unknown subject kind, or
+ * a malformed one; never a reason to refuse the notice.
+ */
+fun readSystemNoticeSubject(actionMetadata: JsonElement?): SystemNoticeSubject? {
+    val metadata = actionMetadata as? JsonObject ?: return null
+    if (metadata["kind"].cardString() != SYSTEM_NOTICE_KIND) return null
+    val subject = metadata["subject"] as? JsonObject ?: return null
+    if (subject["kind"].cardString() != "reminder") return null
+    val reminderId = subject["reminderId"].cardString()?.takeIf { it.isNotEmpty() && it.length <= SystemNoticeMaxSubjectIdLength } ?: return null
+    val ownerAgentId = subject["ownerAgentId"].cardString()?.takeIf { it.isNotEmpty() && it.length <= SystemNoticeMaxSubjectIdLength } ?: return null
+    return SystemNoticeSubject.Reminder(reminderId = reminderId, ownerAgentId = ownerAgentId)
+}
+
 /**
  * `readSystemNotice`, rule for rule: the notice in a system message's `actionMetadata`; null for
  * anything else, another version, no lines or more than [SystemNoticeLimits.MAX_LINES], or any
  * line it cannot read (the App then shows the row's `content`). Lenient only where the reader
- * loses nothing: an unknown or unusable non-English locale is dropped, unknown keys are ignored.
+ * loses nothing: an unknown or unusable non-English locale is dropped, an unknown or malformed
+ * subject is dropped, unknown keys are ignored.
  */
 fun readSystemNotice(actionMetadata: JsonElement?): SystemNotice? {
     val metadata = actionMetadata as? JsonObject ?: return null
@@ -151,7 +185,8 @@ fun readSystemNotice(actionMetadata: JsonElement?): SystemNotice? {
     if (version.cardString() != null || version.cardSafeInteger() != SYSTEM_NOTICE_VERSION.toLong()) return null
     val rawLines = metadata["lines"] as? kotlinx.serialization.json.JsonArray ?: return null
     if (rawLines.isEmpty() || rawLines.size > SystemNoticeLimits.MAX_LINES) return null
-    return SystemNotice(rawLines.map { readSystemNoticeLine(it) ?: return null })
+    val parsedLines = rawLines.map { readSystemNoticeLine(it) ?: return null }
+    return SystemNotice(lines = parsedLines, subject = readSystemNoticeSubject(metadata))
 }
 
 // ---------------------------------------------------------------------------
@@ -230,15 +265,28 @@ fun systemNoticeDurationParts(ms: Long): SystemNoticeDurationParts {
 // ---------------------------------------------------------------------------
 // Back to JSON (the projected message's metadata string, and the shared vectors' `parsed`).
 
-/** The notice as its metadata JSON (`{kind, version, lines}`), only what the reader kept. */
+/** The notice as its metadata JSON (`{kind, version, lines, subject?}`), only what the reader kept. */
 fun SystemNotice.toJsonObject(): JsonObject =
     JsonObject(
-        mapOf(
-            "kind" to JsonPrimitive(SYSTEM_NOTICE_KIND),
-            "version" to JsonPrimitive(SYSTEM_NOTICE_VERSION),
-            "lines" to kotlinx.serialization.json.JsonArray(lines.map { it.toJsonObject() }),
-        )
+        buildMap {
+            put("kind", JsonPrimitive(SYSTEM_NOTICE_KIND))
+            put("version", JsonPrimitive(SYSTEM_NOTICE_VERSION))
+            put("lines", kotlinx.serialization.json.JsonArray(lines.map { it.toJsonObject() }))
+            subject?.let { put("subject", it.toJsonObject()) }
+        }
     )
+
+private fun SystemNoticeSubject.toJsonObject(): JsonObject =
+    when (this) {
+        is SystemNoticeSubject.Reminder ->
+            JsonObject(
+                mapOf(
+                    "kind" to JsonPrimitive("reminder"),
+                    "reminderId" to JsonPrimitive(reminderId),
+                    "ownerAgentId" to JsonPrimitive(ownerAgentId),
+                )
+            )
+    }
 
 private fun SystemNoticeLine.toJsonObject(): JsonObject =
     JsonObject(
@@ -275,15 +323,38 @@ fun ActionCardSpecEntityRef.toSystemNoticeJson(): JsonObject =
  * delegated-send receipt (AssistantDmCards.kt), and is read back where the line is drawn.
  */
 private const val SystemNoticeMetadataKey = "systemNotice.json"
+private const val SystemNoticeSubjectMetadataKey = "systemNoticeSubject.json"
 
 /** Whether [key] is the notice's metadata string (left out of a system line's details). */
-@RaftCoreInternalApi fun isSystemNoticeMetadataKey(key: String): Boolean = key == SystemNoticeMetadataKey
+@RaftCoreInternalApi fun isSystemNoticeMetadataKey(key: String): Boolean =
+    key == SystemNoticeMetadataKey || key == SystemNoticeSubjectMetadataKey
 
 /** The metadata string a system notice projects to. */
 fun SystemNotice.toMessageMetadata(): Map<String, String> = mapOf(SystemNoticeMetadataKey to toJsonObject().toString())
+
+/** The metadata string a standalone system notice subject projects to when lines could not be parsed. */
+fun SystemNoticeSubject.toMessageMetadata(): Map<String, String> =
+    mapOf(
+        SystemNoticeSubjectMetadataKey to
+            JsonObject(
+                mapOf(
+                    "kind" to JsonPrimitive(SYSTEM_NOTICE_KIND),
+                    "subject" to toJsonObject(),
+                )
+            ).toString()
+    )
 
 /** The notice a projected message's metadata carries; null for any other message (or one that no longer reads). */
 fun systemNoticeOf(metadata: Map<String, String>): SystemNotice? {
     val json = metadata[SystemNoticeMetadataKey] ?: return null
     return readSystemNotice(runCatching { Json.parseToJsonElement(json) }.getOrNull())
+}
+
+/** The subject a projected system notice carries (even when its lines could not be parsed). */
+fun systemNoticeSubjectOf(metadata: Map<String, String>): SystemNoticeSubject? {
+    metadata[SystemNoticeMetadataKey]?.let { json ->
+        readSystemNoticeSubject(runCatching { Json.parseToJsonElement(json) }.getOrNull())?.let { return it }
+    }
+    val subjectJson = metadata[SystemNoticeSubjectMetadataKey] ?: return null
+    return readSystemNoticeSubject(runCatching { Json.parseToJsonElement(subjectJson) }.getOrNull())
 }

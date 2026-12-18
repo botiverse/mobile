@@ -45,6 +45,10 @@ import build.raft.app.data.AgentDetailSummary
 import build.raft.app.data.AgentChannelSummary
 import build.raft.app.data.AgentDmSummary
 import build.raft.app.data.AgentReminderSummary
+import build.raft.app.data.AgentRemindersLoadState
+import build.raft.app.members.reminders.MembersAgentRemindersRunsInputs
+import build.raft.app.members.reminders.ReminderRunsList
+import build.raft.designsystem.components.RaftSkeleton
 import build.raft.app.data.AgentSkillGroup
 import build.raft.app.data.AgentSkillPathGroup
 import build.raft.app.data.AgentSkillsState
@@ -792,23 +796,83 @@ internal fun MembersAgentRemindersTab(
     detail: AgentDetailSnapshot?,
     timeContext: RaftTimeContext,
     onOpenMessageRef: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    runsInputs: MembersAgentRemindersRunsInputs? = null,
 ) {
     val rows = detail?.reminders.orEmpty()
+    val emptyState: @Composable () -> Unit = {
+        RaftEmptyState(
+            title = stringResource(Res.string.member_state_no_reminders),
+            description = stringResource(Res.string.member_hint_no_scheduled_reminders),
+            icon = { RaftContentLucideIcon(RaftLucideIconName.AlarmClock, size = RaftEmptyStateDefaults.IconSize) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 220.dp, max = 520.dp)
+                .fillMaxSize()
+        )
+    }
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (rows.isEmpty()) {
-            RaftEmptyState(
-                title = stringResource(Res.string.member_state_no_reminders),
-                description = stringResource(Res.string.member_hint_no_scheduled_reminders),
-                icon = { RaftContentLucideIcon(RaftLucideIconName.AlarmClock, size = RaftEmptyStateDefaults.IconSize) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 220.dp, max = 520.dp)
-                    .fillMaxSize()
-            )
+        if (runsInputs != null && runsInputs.enabled) {
+            val snapshot = detail?.remindersSnapshot
+            val isLoading =
+                snapshot == null ||
+                    snapshot.loadState == AgentRemindersLoadState.Loading ||
+                    (!snapshot.includesFired && snapshot.loadState != AgentRemindersLoadState.Error)
+            when {
+                snapshot?.loadState == AgentRemindersLoadState.Error -> {
+                    val error = snapshot.error
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        RaftBanner(
+                            description =
+                                error?.serverMessage?.takeIf { it.isNotBlank() }
+                                    ?: stringResource(Res.string.agent_reminders_load_failed),
+                            status = RaftBannerStatus.Warning,
+                            size = RaftBannerSize.Sm,
+                            action =
+                                runsInputs.onRetryList?.let { retry ->
+                                    {
+                                        RaftButton(
+                                            text = stringResource(Res.string.common_retry),
+                                            onClick = retry,
+                                            variant = RaftButtonVariant.Default,
+                                            size = RaftButtonSize.Md,
+                                        )
+                                    }
+                                },
+                            modifier = Modifier.fillMaxWidth().testTag("agent-reminders-error"),
+                        )
+                        RaftTraceIdNote(traceId = error?.traceId)
+                    }
+                }
+                isLoading -> {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().testTag("agent-reminders-loading"),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        repeat(3) {
+                            RaftSkeleton(Modifier.fillMaxWidth().height(52.dp))
+                        }
+                    }
+                }
+                else -> {
+                    ReminderRunsList(
+                        reminders = rows,
+                        managedBy = snapshot?.managedBy,
+                        reminderAppInstalled = snapshot?.reminderAppInstalled == true,
+                        agentName = runsInputs.agentName,
+                        timeContext = timeContext,
+                        nowEpochMillis = runsInputs.nowEpochMillis,
+                        empty = emptyState,
+                        onOpenReminder = runsInputs.onOpenReminder,
+                        onOpenMessageRef = onOpenMessageRef,
+                    )
+                }
+            }
+        } else if (rows.isEmpty()) {
+            emptyState()
         } else {
             rows.take(8).forEach { reminder ->
                 MembersAgentReminderCard(reminder, timeContext, onOpenMessageRef)

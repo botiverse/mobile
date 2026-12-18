@@ -35,6 +35,7 @@ import build.raft.app.members.iconName
 import build.raft.app.members.localized
 import build.raft.app.members.profilev2.AgentProfileV2Content
 import build.raft.app.members.profilev2.AgentProfileV2Inputs
+import build.raft.app.members.reminders.MembersAgentRemindersRunsInputs
 import build.raft.app.data.AgentTurnStopFeedback
 import build.raft.app.data.AgentSubagentStopFeedback
 import build.raft.app.data.AgentSubagentStopIntent
@@ -398,6 +399,10 @@ internal class MembersAgentDetailPresentation(
     val bottomSafeArea: androidx.compose.ui.unit.Dp = 0.dp,
     val initialVisualMode: MembersAgentDetailVisualMode = MembersAgentDetailVisualMode.Profile,
     val initialAgentTab: MembersAgentDetailTab? = null,
+    /** Opened from a reminder system notice (`reminder_runs_v0`): pushes that reminder over Reminders in Profile v2. */
+    val initialReminderId: String? = null,
+    /** Reminder runs view inputs when `reminder_runs_v0` is enabled. */
+    val reminderRuns: MembersAgentRemindersRunsInputs? = null,
     /** A Members row's Edit agent: open the runtime editor once it can (as Change model does). */
     val openRuntimeEditor: Boolean = false,
     val agentPanelTabOrder: List<String> = emptyList(),
@@ -1498,6 +1503,7 @@ internal fun MembersDetailContent(
                             runtimeEditorOpenRequested = runtimeEditorOpenRequested,
                             onRequestOpenRuntimeEditor = { runtimeEditorOpenRequested = true },
                             onRuntimeEditorOpenRequestHandled = { runtimeEditorOpenRequested = false },
+                            reminderRuns = presentation.reminderRuns,
                         ),
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -1859,6 +1865,7 @@ internal fun MembersDetailContent(
                                             detail = detail,
                                             timeContext = timeContext,
                                             onOpenMessageRef = onOpenReminderMessage,
+                                            runsInputs = presentation.reminderRuns?.withOnOpenReminder(null),
                                             modifier = Modifier.padding(horizontal = MembersPageInset)
                                         )
                                     MembersAgentDetailTab.Workspace ->

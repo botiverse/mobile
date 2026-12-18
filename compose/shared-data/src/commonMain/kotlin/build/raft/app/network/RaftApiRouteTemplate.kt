@@ -42,7 +42,7 @@ import build.raft.app.RaftCoreInternalApi
     "register", "reject", "release-notes", "reminders", "reply-counts", "request-approval", "request-publish", "requests",
     "request-unpublish", "renew", "rescan", "resend", "resend-verification", "reset", "reset-password", "resolve",
     "restart", "restore", "resume-all-agents", "retry", "revoke", "revoke-others", "role", "rotate-key", "rotate-secret",
-    "rpc", "rules", "runtime-options", "runtimes", "saved", "scope-attestation", "scopes", "search", "seat-blocked",
+    "rpc", "rules", "runs", "runtime-options", "runtimes", "saved", "scope-attestation", "scopes", "search", "seat-blocked",
     "seat-join-blocks", "seat-pack-quantity", "seat-request", "seat-requests", "seats", "seats-added", "second-factor",
     "seen", "send-create-agent-card", "server", "server-connect-requests", "server-vouch", "servers", "settle",
     "setting-changes", "sessions", "settings", "setup", "setup-handoff", "setup-projection", "setup-reset",

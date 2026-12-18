@@ -1402,6 +1402,12 @@ data class AgentDetailSnapshot(
     val externalStatus: ExternalAgentStatusSnapshot? = null,
     /** True when constructed locally from a roster [MemberProfile] before `GET /agents/:id` resolves. */
     val fromSeed: Boolean = false,
+    /**
+     * Full reminder list snapshot carrying run-history metadata (`managedBy`,
+     * `reminderAppInstalled`, `includesFired`, load state, error; `reminder_runs_v0`,
+     * botiverse/slock `#19463`/`#19465`). Null on seeded/offline snapshots until loaded.
+     */
+    val remindersSnapshot: AgentReminderSnapshot? = null,
 )
 
 /**
@@ -1654,9 +1660,28 @@ data class AgentChannelSnapshot(
     val channels: List<AgentChannelSummary>
 )
 
+/** Which system runs this server's reminders (`GET /api/reminders` `managedBy`, slock #19463). */
+enum class ReminderManagedBy {
+    Builtin,
+    ReminderApp,
+}
+
+/** Load state for an agent's reminders list (`reminder_runs_v0`). */
+enum class AgentRemindersLoadState {
+    Idle,
+    Loading,
+    Loaded,
+    Error,
+}
+
 data class AgentReminderSnapshot(
     val agentId: MemberId,
-    val reminders: List<AgentReminderSummary>
+    val reminders: List<AgentReminderSummary>,
+    val managedBy: ReminderManagedBy? = null,
+    val reminderAppInstalled: Boolean = false,
+    val includesFired: Boolean = false,
+    val loadState: AgentRemindersLoadState = AgentRemindersLoadState.Loaded,
+    val error: ScreenError? = null,
 )
 
 /**
@@ -1820,6 +1845,55 @@ data class AgentChannelSummary(
     val loungeAgent: ChannelLoungeAgent? = null,
 )
 
+/** Structured recurrence rule on `ReminderSummary.recurrence` (slock #19463 `346742ea`). */
+data class AgentReminderRecurrence(
+    val kind: String,
+    val description: String,
+    val everyMs: Long? = null,
+    val hour: Int? = null,
+    val minute: Int? = null,
+    val timeZone: String? = null,
+    val weekdays: List<Int>? = null,
+)
+
+/** Active missed slot on `ReminderSummary.missed` (slock #19463). */
+data class AgentReminderMissed(
+    val dueAt: String,
+)
+
+/** One task created during the turn after a reminder fired (`ReminderRunTask`, slock #19463). */
+data class AgentReminderRunTask(
+    val id: String,
+    val channelId: String,
+    val channelType: String,
+    val taskNumber: Int,
+    val ref: String? = null,
+    val title: String,
+    val status: String,
+    val conversationChannelId: String? = null,
+    val legacy: Boolean = false,
+)
+
+/** One settled fire of a reminder (`ReminderRun`, slock #19463). */
+data class AgentReminderRun(
+    val runId: String,
+    val ownerAgentId: String,
+    val scheduledAt: String,
+    val firedAt: String,
+    val timing: String,
+    val lateByMs: Long,
+    val skippedSlots: Int? = null,
+    val handledAt: String? = null,
+    val tasks: List<AgentReminderRunTask> = emptyList(),
+    val hiddenTaskCount: Int = 0,
+)
+
+/** Paged response of `GET /api/reminders/:id/runs` (`ReminderRunsPage`, slock #19463). */
+data class AgentReminderRunsPage(
+    val runs: List<AgentReminderRun>,
+    val nextCursor: String? = null,
+)
+
 data class AgentReminderSummary(
     val id: String,
     val title: String,
@@ -1828,7 +1902,18 @@ data class AgentReminderSummary(
     val messageRef: String? = null,
     val messagePermalink: String? = null,
     val ownerAgentId: String? = null,
-    val status: String? = null
+    val status: String? = null,
+    val firedAt: String? = null,
+    val createdAt: String? = null,
+    val recurrence: AgentReminderRecurrence? = null,
+    /**
+     * True when the server included `"lastRun"` in the wire JSON (even when explicitly `null`),
+     * distinguishing flag-ON `"lastRun": null` ("Hasn't gone off yet") from flag-OFF / older
+     * servers omitting run fields altogether.
+     */
+    val hasRunFields: Boolean = false,
+    val lastRun: AgentReminderRun? = null,
+    val missed: AgentReminderMissed? = null,
 )
 
 data class AgentActivityEntry(

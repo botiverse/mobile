@@ -15,6 +15,7 @@ import build.raft.app.data.DeliveryHoldNotice
 import build.raft.app.data.SystemNotice
 import build.raft.app.data.SystemNoticeDurationParts
 import build.raft.app.data.SystemNoticeSegment
+import build.raft.app.data.SystemNoticeSubject
 import build.raft.app.data.TaskAmendNotice
 import build.raft.app.data.TaskAssignmentLine
 import build.raft.app.data.TaskCreatedFromMessageNotice
@@ -363,6 +364,7 @@ internal fun workerEndedNoticeLine(notice: WorkerEndedNotice): String {
 internal data class ResolvedLocalizedSystemNotice(
     val text: String,
     val appendExpandedDetails: Boolean,
+    val subject: SystemNoticeSubject? = null,
 )
 
 private data class ParsedLocalizedSystemNotice(
@@ -478,6 +480,7 @@ internal fun resolveLocalizedSystemNotice(
         return ResolvedLocalizedSystemNotice(
             text = systemNoticeText(it, timeContext = timeContext),
             appendExpandedDetails = true,
+            subject = it.subject,
         )
     }
     parsed.starterNotice?.let {

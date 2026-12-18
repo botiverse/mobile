@@ -17,8 +17,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import build.raft.app.members.reminders.ReminderRowSummary
+import build.raft.designsystem.components.RaftStatusDot
+import build.raft.designsystem.components.RaftStatusSize
+import build.raft.designsystem.components.RaftStatusVariant
 import build.raft.app.MembersAgentLifecycleAction
 import build.raft.app.RaftAgentStatusIndicatorState
 import build.raft.app.RaftComputersIcon
@@ -106,7 +111,7 @@ internal fun AgentProfileV2Rows(
     memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
     timeContext: RaftTimeContext,
     chatCount: Int?,
-    reminderCount: Int?,
+    reminderSummary: ReminderRowSummary?,
     skillsCount: Int?,
     appsCount: Int?,
     usageShown: Boolean,
@@ -141,7 +146,7 @@ internal fun AgentProfileV2Rows(
             AgentProfileV2WorksInGroup(
                 pages = pages,
                 chatCount = chatCount,
-                reminderCount = reminderCount,
+                reminderSummary = reminderSummary,
                 skillsCount = skillsCount,
                 appsCount = appsCount,
                 usageShown = usageShown,
@@ -193,10 +198,10 @@ private fun AgentProfileV2Group(
 }
 
 @Composable
-private fun AgentProfileV2WorksInGroup(
+internal fun AgentProfileV2WorksInGroup(
     pages: Set<AgentProfileV2Page>,
     chatCount: Int?,
-    reminderCount: Int?,
+    reminderSummary: ReminderRowSummary?,
     skillsCount: Int?,
     appsCount: Int?,
     usageShown: Boolean,
@@ -221,14 +226,46 @@ private fun AgentProfileV2WorksInGroup(
                 hasRow = true
             }
             if (AgentProfileV2Page.Reminders in pages) {
-                AgentProfileV2NavRow(
-                    icon = RaftLucideIconName.AlarmClock,
-                    title = stringResource(Res.string.member_tab_reminders),
-                    value = reminderCount?.toString(),
-                    divider = hasRow,
-                    testTag = "agent-profile-row-reminders",
-                    onClick = { onOpenPage(AgentProfileV2Page.Reminders) },
-                )
+                if (reminderSummary != null && reminderSummary.needsLook) {
+                    val warningLabel = stringResource(Res.string.agent_reminder_runs_row_needs_look)
+                    RaftListRow(
+                        title = stringResource(Res.string.member_tab_reminders),
+                        variant = RaftListRowVariant.Plain,
+                        onClick = { onOpenPage(AgentProfileV2Page.Reminders) },
+                        divider = hasRow,
+                        leading = { RaftComputersIcon(RaftLucideIconName.AlarmClock, size = LocalRaftListRowIconSize.current) },
+                        trailing = {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.testTag("agent-profile-row-reminders-warning"),
+                            ) {
+                                RaftStatusDot(
+                                    variant = RaftStatusVariant.Warning,
+                                    size = RaftStatusSize.Sm,
+                                    contentDescription = warningLabel,
+                                )
+                                RaftText(
+                                    text = reminderSummary.count.toString(),
+                                    style = RaftTheme.typography.callout.copy(fontWeight = FontWeight.SemiBold),
+                                    color = RaftTheme.colors.warningStrong,
+                                    maxLines = 1,
+                                )
+                            }
+                            RaftListRowChevron()
+                        },
+                        modifier = Modifier.testTag("agent-profile-row-reminders"),
+                    )
+                } else {
+                    AgentProfileV2NavRow(
+                        icon = RaftLucideIconName.AlarmClock,
+                        title = stringResource(Res.string.member_tab_reminders),
+                        value = reminderSummary?.count?.toString(),
+                        divider = hasRow,
+                        testTag = "agent-profile-row-reminders",
+                        onClick = { onOpenPage(AgentProfileV2Page.Reminders) },
+                    )
+                }
                 hasRow = true
             }
             if (AgentProfileV2Page.Workspace in pages) {
