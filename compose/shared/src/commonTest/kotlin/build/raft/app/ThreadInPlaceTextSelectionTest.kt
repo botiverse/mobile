@@ -2,6 +2,7 @@ package build.raft.app
 
 import build.raft.app.resources.*
 import build.raft.app.thread.RaftThreadMessageItem
+import build.raft.app.thread.ThreadContextMenuSelectionCopy
 import build.raft.app.thread.ThreadInPlaceSelectionBackOwner
 import build.raft.app.thread.ThreadInPlaceSelectionTapDecision
 import build.raft.app.thread.ThreadInPlaceSelectionTarget
@@ -15,13 +16,17 @@ import build.raft.app.thread.threadInPlaceSelectionBackOwner
 import build.raft.app.thread.threadInPlaceSelectionBarOffset
 import build.raft.app.thread.threadInPlaceSelectionCopyText
 import build.raft.app.thread.threadInPlaceSelectionCoversAll
+import build.raft.app.thread.threadInPlaceSelectionDropsTouchSelection
 import build.raft.app.thread.threadInPlaceSelectionMenuAvailability
+import build.raft.app.thread.threadInPlaceSelectionPressIsPrimaryMouse
 import build.raft.app.thread.threadInPlaceSelectionTapDecision
 import build.raft.app.thread.threadInPlaceSelectionToolbarKind
 import build.raft.app.thread.threadInPlaceSelectionVisibleAnchor
 import build.raft.app.thread.threadInPlaceSelectionWidensToWholeMessage
 import build.raft.app.thread.threadMessageLongPressRoute
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import kotlin.test.Test
@@ -294,5 +299,132 @@ class ThreadInPlaceTextSelectionTest {
             ThreadInPlaceSelectionToolbarKind.None,
             threadInPlaceSelectionToolbarKind(pageActive = false, hasSelection = true, mouseSelectionEnded = true, platformToolbarRequested = false)
         )
+    }
+
+    @Test
+    fun pointerOnlyModeKeepsTouchLongPressOnMessageMenuAndDefersMouseBodyPress() {
+        assertEquals(
+            ThreadMessageLongPressRoute.MessageMenu,
+            threadMessageLongPressRoute(
+                inPlaceSelectionEnabled = true,
+                pressOnSelectableBody = true,
+                pointerOnlySelection = true,
+                fromTouch = true,
+            ),
+            "finger long-press on iPad with a mouse attached must still open the message action sheet",
+        )
+        assertEquals(
+            ThreadMessageLongPressRoute.InPlaceSelection,
+            threadMessageLongPressRoute(
+                inPlaceSelectionEnabled = true,
+                pressOnSelectableBody = true,
+                pointerOnlySelection = true,
+                fromTouch = false,
+            ),
+            "mouse press-and-hold on the body stays with pointer selection",
+        )
+        assertEquals(
+            ThreadMessageLongPressRoute.MessageMenu,
+            threadMessageLongPressRoute(
+                inPlaceSelectionEnabled = true,
+                pressOnSelectableBody = false,
+                pointerOnlySelection = true,
+                fromTouch = false,
+            ),
+        )
+    }
+
+    @Test
+    fun pointerOnlyModeDropsTouchSelectionAndSuppressesLegacyTouchToolbar() {
+        assertTrue(
+            threadInPlaceSelectionDropsTouchSelection(
+                linkLongPressOwnsGesture = false,
+                pointerOnly = true,
+                startedByTouch = true,
+            ),
+        )
+        assertFalse(
+            threadInPlaceSelectionDropsTouchSelection(
+                linkLongPressOwnsGesture = false,
+                pointerOnly = true,
+                startedByTouch = false,
+            ),
+        )
+        assertFalse(
+            threadInPlaceSelectionDropsTouchSelection(
+                linkLongPressOwnsGesture = false,
+                pointerOnly = false,
+                startedByTouch = true,
+            ),
+        )
+        assertTrue(
+            threadInPlaceSelectionDropsTouchSelection(
+                linkLongPressOwnsGesture = true,
+                pointerOnly = false,
+                startedByTouch = true,
+            ),
+        )
+        assertEquals(
+            ThreadInPlaceSelectionToolbarKind.SelectionToolbar,
+            threadInPlaceSelectionToolbarKind(
+                pageActive = true,
+                hasSelection = true,
+                mouseSelectionEnded = true,
+                platformToolbarRequested = false,
+                pointerOnly = true,
+            ),
+        )
+        assertEquals(
+            ThreadInPlaceSelectionToolbarKind.None,
+            threadInPlaceSelectionToolbarKind(
+                pageActive = true,
+                hasSelection = true,
+                mouseSelectionEnded = false,
+                platformToolbarRequested = true,
+                pointerOnly = true,
+            ),
+            "pointer-only mode never shows the retired Compact touch selection menu",
+        )
+        assertTrue(threadInPlaceSelectionPressIsPrimaryMouse(listOf(PointerType.Mouse), primaryPressed = true))
+        assertFalse(threadInPlaceSelectionPressIsPrimaryMouse(listOf(PointerType.Touch), primaryPressed = true))
+        assertFalse(threadInPlaceSelectionPressIsPrimaryMouse(listOf(PointerType.Mouse), primaryPressed = false))
+    }
+
+    @Test
+    fun pointerOnlyHostDynamicToggleClearsSelectionAndPreservesViewport() {
+        val host = ThreadInPlaceTextSelectionHost(enabled = false, copyText = {}, pointerOnly = true)
+        val viewportBounds = Rect(0f, 120f, 1024f, 700f)
+
+        // Viewport captured while touch-only stays buffered until a pointer attaches and activates.
+        host.updateViewport(viewportBounds)
+        assertFalse(host.enabled)
+        assertEquals(null, host.viewportInWindow)
+
+        host.setEnabled(true)
+        assertTrue(host.enabled)
+
+        val selection = FakeSelection(messageId = "m1", hasSelection = true)
+        host.activate(selection)
+        assertEquals(viewportBounds, host.viewportInWindow)
+
+        // In pointer-only mode, a finger tap even inside the selected body clears the mouse selection.
+        assertTrue(host.onRowPointerDown("m1", insideBody = true, fromTouch = true))
+        assertEquals(1, selection.cleared)
+        assertFalse(selection.hasSelection)
+
+        // Disconnecting the mouse/trackpad clears any active selection and right-click copy snapshot.
+        val activeSelection = FakeSelection(messageId = "m2", hasSelection = true)
+        host.activate(activeSelection)
+        host.contextMenuSelectionCopy =
+            ThreadContextMenuSelectionCopy(
+                messageId = "m2",
+                anchor = RaftPopoverAnchor.forRootOffset(Offset(10f, 20f)),
+                text = "selected",
+            )
+        host.setEnabled(false)
+        assertFalse(host.enabled)
+        assertEquals(1, activeSelection.cleared)
+        assertFalse(activeSelection.hasSelection)
+        assertEquals(null, host.contextMenuSelectionCopy)
     }
 }

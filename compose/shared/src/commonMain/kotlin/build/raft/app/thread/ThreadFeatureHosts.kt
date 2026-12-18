@@ -2,6 +2,7 @@ package build.raft.app.thread
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ProvidedValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -177,15 +178,17 @@ internal fun rememberThreadFeatureHosts(
     realtimeEvents: RaftRealtimeEvents? = null,
     onUserDictationStart: (() -> Unit)? = null,
 ): ThreadFeatureHosts {
-    // #proj-mobile:#425: in-place SelectionContainer stays on pointer-selectable desktops (mouse
-    // drag, double-click, Cmd+C, like the web). On touch (Android/iOS), finger long-press always
-    // routes cleanly to the multi-detent message action sheet without competing with body selection;
-    // partial text selection lives inside the sheet's native Select Text mode.
+    // #proj-mobile:#425 / #proj-mobile:#87: in-place SelectionContainer stays on pointer-selectable
+    // surfaces (desktop, Designed-for-iPad on Mac, and iPad with a hardware mouse/trackpad attached)
+    // for mouse drag, double-click, and Cmd+C. In pointerOnly mode, finger touch gestures (long-press
+    // action sheet, double-tap reactions, press wash, pull-to-refresh) remain untouched even when a
+    // mouse or trackpad is attached on iPad; partial touch selection lives inside Select Text mode.
     val inPlaceSelectionEnabled = raftPlatformMessageTextPointerSelectable()
     val inPlaceTextSelectionHost =
-        remember(inPlaceSelectionEnabled, bridge, copiedLabel) {
+        remember(bridge, copiedLabel) {
             ThreadInPlaceTextSelectionHost(
                 enabled = inPlaceSelectionEnabled,
+                pointerOnly = true,
                 // Web: copying a selection shows nothing (artin 2026-11-02).
                 copyText = { text -> bridge.copyToPasteboard(text) },
                 copyTextWithToast = { text ->
@@ -194,6 +197,9 @@ internal fun rememberThreadFeatureHosts(
                 },
             )
         }
+    SideEffect {
+        inPlaceTextSelectionHost.setEnabled(inPlaceSelectionEnabled)
+    }
     // read_receipts_v0: other participants' read positions for this page's scope (null = no hydrate).
     val peerReadReceipts =
         rememberThreadPeerReadReceipts(

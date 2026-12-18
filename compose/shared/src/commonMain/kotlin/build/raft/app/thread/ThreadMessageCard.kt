@@ -1,7 +1,9 @@
 package build.raft.app.thread
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.ui.layout.LayoutCoordinates
 
 import build.raft.app.links.extractFirstQuotedRaftPermalink
 import build.raft.app.links.raftPermalinkHostnames
@@ -1407,6 +1409,7 @@ private fun ThreadMessageCardContent(
         remember(message.id, messageIndex) {
             threadMessagePerformanceKey(message.id, messageIndex)
         }
+    val latestRowCoordinates = remember(message.id) { arrayOfNulls<LayoutCoordinates>(1) }
     val inPlaceSelection =
         rememberThreadInPlaceSelectionController(
             messageId = message.id,
@@ -1414,6 +1417,11 @@ private fun ThreadMessageCardContent(
                 interactive && !shareSelectionActive && !rowRetracted &&
                     threadMessageUsesFullRowLongPressActions(shareSelectionActive)
         )
+    SideEffect {
+        if (inPlaceSelection != null && inPlaceSelection.rowCoordinates == null) {
+            inPlaceSelection.rowCoordinates = latestRowCoordinates[0]
+        }
+    }
     // stdrc, 2026-10-29 (#proj-raft-ui:911ccc08): a single tap opens the message's thread, with
     // or without replies; a double tap shows its quick reaction bar where it can be reacted to.
     // Finger taps only: a mouse, trackpad or stylus click leaves the row alone and selects text
@@ -1558,6 +1566,7 @@ private fun ThreadMessageCardContent(
                 .raftPointerHover(rowHoverSource, enabled = interactive)
                 .raftPointerHoverPosition(enabled = hoverToolbar != null) { rowPointerOver = it != null }
                 .onPlaced { coordinates ->
+                    latestRowCoordinates[0] = coordinates
                     childContextMenus.rowCoordinates = coordinates
                     inlineControls.rowCoordinates = coordinates
                     inPlaceSelection?.rowCoordinates = coordinates
@@ -1631,6 +1640,7 @@ private fun ThreadMessageCardContent(
                                 inPlaceSelection?.let { selection ->
                                     { offset -> selection.bodyContainsRowOffset(offset) }
                                 },
+                            deferTouchBodyToSelection = inPlaceSelectionHost?.pointerOnly != true,
                             isInPlaceSelectionTaken =
                                 inPlaceSelection?.let { selection ->
                                     { selection.hasSelection || selection.linkLongPressOwnsGesture }
@@ -1638,12 +1648,14 @@ private fun ThreadMessageCardContent(
                             onPointerDown =
                                 inPlaceSelection?.let { selection ->
                                     { offset, pointerType ->
-                                        selection.lastPointerDownFromTouch = pointerType.raftIsTouchLike()
+                                        val fromTouch = pointerType.raftIsTouchLike()
+                                        selection.lastPointerDownFromTouch = fromTouch
                                         selection.linkLongPressOwnsGesture = false
                                         selection.dismissalGestureInFlight =
                                             inPlaceSelectionHost?.onRowPointerDown(
                                                 messageId = message.id,
-                                                insideBody = selection.bodyContainsRowOffset(offset)
+                                                insideBody = selection.bodyContainsRowOffset(offset),
+                                                fromTouch = fromTouch,
                                             ) == true
                                     }
                                 }
