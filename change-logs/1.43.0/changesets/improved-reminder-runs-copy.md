@@ -2,6 +2,7 @@
 type: improved
 area: agents
 platforms: [android, ios, desktop]
+pull_request: 7033
 rollout: flag
 flag: reminder_runs_v0
 ---

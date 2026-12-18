@@ -2,6 +2,7 @@
 type: fixed
 area: messaging
 platforms: [android, ios, desktop]
+pull_request: 7033
 rollout: full
 ---
 
