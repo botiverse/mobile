@@ -2,6 +2,7 @@
 type: improved
 area: settings
 platforms: [android]
+pull_request: 7036
 rollout: full
 ---
 
