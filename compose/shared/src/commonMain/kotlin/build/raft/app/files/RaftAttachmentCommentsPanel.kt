@@ -599,8 +599,8 @@ internal const val ATTACHMENT_COMMENT_MAX_IMAGES = 4
 internal const val AttachmentCommentImagesTestTag = "attachment-comment-images"
 
 /**
- * Displayable comment images, matching server/web `slock#19510`: non-SVG `image/*` (or generic
- * binary MIME with a non-SVG image filename extension), never SVG or arbitrary files.
+ * Displayable comment images, matching server/web `slock#19510`: non-SVG `image/` MIME types
+ * (or generic binary MIME with a non-SVG image filename extension), never SVG or arbitrary files.
  */
 internal fun Attachment.isDisplayableAttachmentCommentImage(): Boolean {
     if (id.value.trim().isEmpty()) return false
