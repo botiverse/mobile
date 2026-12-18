@@ -21,9 +21,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
@@ -583,6 +585,8 @@ class ThreadLongMessageAutoFoldUiTest {
             assertTrue(observedAutoFold)
             onAllNodesWithTag(RAFT_LONG_MESSAGE_TOGGLE_TAG).assertCountEquals(1)
             onAllNodesWithTag(RAFT_MARKDOWN_CODE_BLOCK_TOGGLE_TAG).assertCountEquals(1)
+            // Force a draw pass so drawWithContent executes on both collapsed body and code block.
+            onRoot().captureToImage()
             // Opaque backdrop scrim path used on both body and code block -> zero saveLayer / Paint allocations.
             assertEquals(RaftLongMessageFadeDrawMode.OpaqueScrim, controller.lastBodyFadeDrawModeForTest)
             assertNull(controller.lastBodyFadeSaveLayerRectForTest)
@@ -642,6 +646,8 @@ class ThreadLongMessageAutoFoldUiTest {
 
             waitForIdle()
             onAllNodesWithTag(RAFT_LONG_MESSAGE_TOGGLE_TAG).assertCountEquals(1)
+            // Force a draw pass so drawWithContent executes the strip-only saveLayer fallback.
+            onRoot().captureToImage()
             assertEquals(RaftLongMessageFadeDrawMode.StripSaveLayer, controller.lastBodyFadeDrawModeForTest)
             assertTrue(controller.hasFadePaintAllocatedForTest())
             val stripRect = assertNotNull(controller.lastBodyFadeSaveLayerRectForTest)
