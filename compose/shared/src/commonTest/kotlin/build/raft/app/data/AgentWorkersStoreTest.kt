@@ -27,6 +27,7 @@ class AgentWorkersStoreTest {
         worker: String = "w1",
         objectRef: String = "#eng:#7",
         state: AgentWorkerState = AgentWorkerState.Running,
+        since: String = "2026-11-23T10:00:00.000Z",
     ): AgentWorkerRow =
         AgentWorkerRow(
             agentId = agentId,
@@ -34,7 +35,7 @@ class AgentWorkersStoreTest {
             objectRef = objectRef,
             objectKind = AgentWorkerObjectKind.Task,
             model = "claude-opus-5-5",
-            since = "2026-11-23T10:00:00.000Z",
+            since = since,
             state = state,
             launchId = "worker-$worker-abc",
         )
@@ -874,10 +875,10 @@ class AgentWorkersStoreTest {
 
         val rows =
             listOf(
-                workerRow(worker = "w10").copy(since = "2026-12-18T10:00:00.000Z"),
-                workerRow(worker = "w3").copy(since = "2026-12-18T10:05:00.000Z"),
-                workerRow(worker = "w2").copy(since = "2026-12-18T10:00:00.000Z"),
-                workerRow(worker = "w1").copy(since = "2026-12-18T09:55:00.000Z"),
+                workerRow(worker = "w10", since = "2026-12-18T10:00:00.000Z"),
+                workerRow(worker = "w3", since = "2026-12-18T10:05:00.000Z"),
+                workerRow(worker = "w2", since = "2026-12-18T10:00:00.000Z"),
+                workerRow(worker = "w1", since = "2026-12-18T09:55:00.000Z"),
             )
         // Oldest start first; ties broken numerically so w2 precedes w10.
         assertEquals(listOf("w1", "w2", "w10", "w3"), rows.sortedByStart().map { it.worker })

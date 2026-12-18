@@ -131,8 +131,16 @@ class RaftMarkdownPreviewTextTest {
             markdownToUnformattedPreviewTextOrNull("Shipped the fix.[^1]\r\n\r\n[^1]: details here\r\n"),
         )
         assertEquals(
-            "Keep [^missing] and `[^1]`",
+            "Keep [^missing] and [^1]",
             markdownToUnformattedPreviewTextOrNull("Keep [^missing] and `[^1]`[^1]\n\n[^1]: note"),
+        )
+        assertEquals(
+            "[WIP] Shipped fix",
+            markdownToUnformattedPreviewTextOrNull("[WIP] Shipped fix"),
+        )
+        assertEquals(
+            "docs",
+            markdownToUnformattedPreviewTextOrNull("[docs]\n\n[docs]: https://example.com"),
         )
         assertEquals(
             "[^1]: in code",
