@@ -25,8 +25,8 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * Generic system notices (botiverse/slock #19029) in the timeline, English and Chinese, light and
  * dark: a completed migration (agent, duration, support ref), a failed one (three lines), a time
- * param, and a notice of another version that shows its stored English text. Rows are collapsed
- * (one line each), as the timeline first shows them. CJK goldens are recorded by CI
+ * param, and a notice of another version that shows its stored English text. Rows wrap centered
+ * rather than clipping at one line (botiverse/slock #19499). CJK goldens are recorded by CI
  * ([RaftRobolectricScreenshot]).
  */
 @RunWith(RobolectricTestRunner::class)

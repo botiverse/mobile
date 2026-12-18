@@ -8574,6 +8574,8 @@
     <string name="agent_reminder_runs_schedule_next">%1$s · 次回 %2$s</string>
     <string name="agent_reminder_runs_once">1 回のみ · %1$s</string>
     <string name="agent_reminder_runs_schedule_interval">%1$s ごと</string>
+    <string name="agent_reminder_runs_schedule_hourly">毎時</string>
+    <string name="agent_reminder_runs_schedule_every_day">毎日</string>
     <string name="agent_reminder_runs_schedule_daily">毎日 %1$s</string>
     <string name="agent_reminder_runs_schedule_weekly">毎週%1$s %2$s</string>
     <string name="agent_reminder_runs_schedule_time_zone">%1$s（%2$s）</string>
@@ -8593,6 +8595,7 @@
     <string name="agent_reminder_runs_detail_not_found">このリマインダーはもう存在しません。</string>
     <string name="agent_reminder_runs_heading">実行履歴</string>
     <string name="agent_reminder_runs_scheduled_for">予定 %1$s</string>
+    <string name="agent_reminder_runs_scheduled_for_day">予定 %1$s %2$s</string>
     <string name="agent_reminder_runs_load_more">以前を読み込む</string>
     <string name="agent_reminder_runs_end">これ以前の実行履歴はありません。実行履歴は 30 日間保持されます。</string>
     <string name="agent_reminder_runs_none_recent">直近 30 日間の実行履歴はありません</string>
@@ -8603,8 +8606,10 @@
     <string name="agent_reminder_runs_tasks_hidden_more">ほか %1$d 件（表示権限なし）</string>
     <string name="agent_reminder_runs_tasks_hidden_only_one">実行後のターンでタスク %1$d 件を作成（表示権限なし）</string>
     <string name="agent_reminder_runs_tasks_hidden_only_other">実行後のターンでタスク %1$d 件を作成（表示権限なし）</string>
-    <string name="agent_reminder_runs_date_with_year">%3$d年%1$s%2$d日</string>
+    <string name="agent_reminder_runs_date_with_year">%3$d年%1$s月%2$d日</string>
     <string name="agent_reminder_runs_when_today_at">今日の%1$s</string>
     <string name="agent_reminder_runs_when_tomorrow_at">明日の%1$s</string>
     <string name="agent_reminder_runs_when_date_at">%1$sの%2$s</string>
+    <string name="agent_reminder_runs_duration_days_one">%1$d 日</string>
+    <string name="agent_reminder_runs_duration_days_other">%1$d 日</string>
 </resources>

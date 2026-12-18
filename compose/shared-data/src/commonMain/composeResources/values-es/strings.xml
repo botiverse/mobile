@@ -8573,6 +8573,8 @@
     <string name="agent_reminder_runs_schedule_next">%1$s · próximo %2$s</string>
     <string name="agent_reminder_runs_once">Una vez · %1$s</string>
     <string name="agent_reminder_runs_schedule_interval">Cada %1$s</string>
+    <string name="agent_reminder_runs_schedule_hourly">Cada hora</string>
+    <string name="agent_reminder_runs_schedule_every_day">Todos los días</string>
     <string name="agent_reminder_runs_schedule_daily">Todos los días a las %1$s</string>
     <string name="agent_reminder_runs_schedule_weekly">Cada %1$s a las %2$s</string>
     <string name="agent_reminder_runs_schedule_time_zone">%1$s (%2$s)</string>
@@ -8592,6 +8594,7 @@
     <string name="agent_reminder_runs_detail_not_found">Este recordatorio ya no está aquí.</string>
     <string name="agent_reminder_runs_heading">Ejecuciones</string>
     <string name="agent_reminder_runs_scheduled_for">previsto %1$s</string>
+    <string name="agent_reminder_runs_scheduled_for_day">previsto %1$s, %2$s</string>
     <string name="agent_reminder_runs_load_more">Cargar anteriores</string>
     <string name="agent_reminder_runs_end">No hay ejecuciones anteriores. Las ejecuciones se conservan durante 30 días.</string>
     <string name="agent_reminder_runs_none_recent">No hay ejecuciones en los últimos 30 días</string>
@@ -8606,4 +8609,6 @@
     <string name="agent_reminder_runs_when_today_at">hoy a las %1$s</string>
     <string name="agent_reminder_runs_when_tomorrow_at">mañana a las %1$s</string>
     <string name="agent_reminder_runs_when_date_at">%1$s a las %2$s</string>
+    <string name="agent_reminder_runs_duration_days_one">%1$d día</string>
+    <string name="agent_reminder_runs_duration_days_other">%1$d días</string>
 </resources>

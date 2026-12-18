@@ -1,6 +1,7 @@
 package build.raft.app.members.reminders
 
 import androidx.compose.runtime.Composable
+import build.raft.app.data.AgentReminderRun
 import build.raft.app.data.AgentReminderSummary
 import build.raft.app.data.ProcessRaftDatetimeFoundationOwner
 import build.raft.app.data.offsetMinutesAt
@@ -16,15 +17,41 @@ import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.model.raftEpochDayForDate
 import build.raft.app.raftLocalizedShortMonth
 import build.raft.app.resources.*
-import build.raft.app.thread.systemNoticeDurationText
 
 /**
  * Localized copy & time formatters for reminder runs (`reminder_runs_v0`, mirrored from
- * `botiverse/slock` `fd01b335` `packages/web/src/features/agent/reminders/reminderRunsCopy.ts`).
+ * `botiverse/slock` `5933e90c` `packages/web/src/features/agent/reminders/reminderRunsCopy.ts`).
  */
 
 private const val MILLIS_PER_MINUTE: Long = 60_000L
+private const val MILLIS_PER_HOUR: Long = 3_600_000L
 private const val MILLIS_PER_DAY: Long = 86_400_000L
+
+/**
+ * Whole-unit localized duration (web `formatReminderDuration`, `botiverse/slock#19493`):
+ * seconds under a minute, minutes under an hour, hours and minutes under a day, else days and hours.
+ */
+@Composable
+internal fun formatReminderDuration(ms: Long): String {
+    val parts = reminderDurationParts(ms)
+    val builder = StringBuilder()
+    for ((index, part) in parts.withIndex()) {
+        if (index > 0) builder.append(' ')
+        val res =
+            when (part.unit) {
+                ReminderDurationUnit.Second ->
+                    if (part.value == 1) Res.string.system_notice_duration_seconds_one else Res.string.system_notice_duration_seconds_other
+                ReminderDurationUnit.Minute ->
+                    if (part.value == 1) Res.string.system_notice_duration_minutes_one else Res.string.system_notice_duration_minutes_other
+                ReminderDurationUnit.Hour ->
+                    if (part.value == 1) Res.string.system_notice_duration_hours_one else Res.string.system_notice_duration_hours_other
+                ReminderDurationUnit.Day ->
+                    if (part.value == 1) Res.string.agent_reminder_runs_duration_days_one else Res.string.agent_reminder_runs_duration_days_other
+            }
+        builder.append(stringResource(res, part.value))
+    }
+    return builder.toString()
+}
 
 private fun isZhOrJaLocale(localeTag: String): Boolean {
     val lower = localeTag.lowercase()
@@ -103,12 +130,7 @@ internal fun reminderViewerTimeZoneId(timeContext: RaftTimeContext): String =
 internal fun formatReminderDate(
     date: RaftCivilDate,
     sameYear: Boolean,
-    localeTag: String = rememberRaftUiLocaleTag(),
 ): String {
-    if (isZhOrJaLocale(localeTag)) {
-        val monthDay = "${date.month}-${date.day}"
-        return if (sameYear) monthDay else "${date.year}-$monthDay"
-    }
     val shortMonth = raftLocalizedShortMonth(date.month)
     return if (sameYear) {
         stringResource(Res.string.settings_compact_month_day, shortMonth, date.day)
@@ -122,12 +144,36 @@ internal fun formatReminderDate(
     iso: String,
     timeContext: RaftTimeContext,
     nowEpochMillis: Long,
-    localeTag: String = rememberRaftUiLocaleTag(),
 ): String {
     val epochMillis = parseRaftTimestampEpochMillisOrNull(iso) ?: return iso
     val date = reminderCivilDateAt(epochMillis, timeContext)
     val nowDate = reminderCivilDateAt(nowEpochMillis, timeContext)
-    return formatReminderDate(date = date, sameYear = date.year == nowDate.year, localeTag = localeTag)
+    return formatReminderDate(date = date, sameYear = date.year == nowDate.year)
+}
+
+/**
+ * When a late run was due: its clock ("due 23:02" / "原定 23:02"), naming its day when that isn't
+ * the day it fired on in the viewer's time zone ("due Dec 17, 23:02" / "原定 12月17日 23:02").
+ */
+@Composable
+internal fun formatRunScheduledFor(
+    run: AgentReminderRun,
+    timeContext: RaftTimeContext,
+    nowEpochMillis: Long,
+): String {
+    val time = formatReminderClockAt(run.scheduledAt, timeContext)
+    val scheduledMs = parseRaftTimestampEpochMillisOrNull(run.scheduledAt)
+    val firedMs = parseRaftTimestampEpochMillisOrNull(run.firedAt)
+    if (scheduledMs != null && firedMs != null) {
+        val scheduledDate = reminderCivilDateAt(scheduledMs, timeContext)
+        val firedDate = reminderCivilDateAt(firedMs, timeContext)
+        if (scheduledDate != firedDate) {
+            val nowDate = reminderCivilDateAt(nowEpochMillis, timeContext)
+            val dateText = formatReminderDate(date = scheduledDate, sameYear = scheduledDate.year == nowDate.year)
+            return stringResource(Res.string.agent_reminder_runs_scheduled_for_day, dateText, time)
+        }
+    }
+    return stringResource(Res.string.agent_reminder_runs_scheduled_for, time)
 }
 
 /** Day heading for a run group: Today, Yesterday, else the date. */
@@ -136,7 +182,6 @@ internal fun formatRunDayHeading(
     dayKey: String,
     timeContext: RaftTimeContext,
     nowEpochMillis: Long,
-    localeTag: String = rememberRaftUiLocaleTag(),
 ): String {
     val todayDate = reminderCivilDateAt(nowEpochMillis, timeContext)
     val todayKey = formatCalendarDayKey(todayDate)
@@ -146,7 +191,7 @@ internal fun formatRunDayHeading(
         return stringResource(Res.string.activity_list_day_yesterday)
     }
     val parsed = parseCalendarDayKeyOrNull(dayKey) ?: return dayKey
-    return formatReminderDate(date = parsed, sameYear = parsed.year == todayDate.year, localeTag = localeTag)
+    return formatReminderDate(date = parsed, sameYear = parsed.year == todayDate.year)
 }
 
 /** When a reminder fires next/last: "today at 10:30", "tomorrow at 9:00", else "{date} at {time}". */
@@ -155,7 +200,6 @@ internal fun formatReminderWhen(
     iso: String,
     timeContext: RaftTimeContext,
     nowEpochMillis: Long,
-    localeTag: String = rememberRaftUiLocaleTag(),
 ): String {
     val epochMillis = parseRaftTimestampEpochMillisOrNull(iso) ?: return iso
     val date = reminderCivilDateAt(epochMillis, timeContext)
@@ -173,7 +217,7 @@ internal fun formatReminderWhen(
     if (date == tomorrow) {
         return stringResource(Res.string.agent_reminder_runs_when_tomorrow_at, clock)
     }
-    val datePart = formatReminderDate(date = date, sameYear = date.year == today.year, localeTag = localeTag)
+    val datePart = formatReminderDate(date = date, sameYear = date.year == today.year)
     return stringResource(Res.string.agent_reminder_runs_when_date_at, datePart, clock)
 }
 
@@ -221,9 +265,13 @@ internal fun formatReminderSchedule(
             text
         }
     return when (schedule) {
-        is ReminderSchedule.Once -> formatReminderWhen(schedule.at, timeContext, nowEpochMillis, localeTag)
+        is ReminderSchedule.Once -> formatReminderWhen(schedule.at, timeContext, nowEpochMillis)
         is ReminderSchedule.Interval ->
-            stringResource(Res.string.agent_reminder_runs_schedule_interval, systemNoticeDurationText(schedule.ms))
+            when (schedule.ms) {
+                MILLIS_PER_HOUR -> stringResource(Res.string.agent_reminder_runs_schedule_hourly)
+                MILLIS_PER_DAY -> stringResource(Res.string.agent_reminder_runs_schedule_every_day)
+                else -> stringResource(Res.string.agent_reminder_runs_schedule_interval, formatReminderDuration(schedule.ms))
+            }
         is ReminderSchedule.Daily ->
             withZone(
                 stringResource(
@@ -257,7 +305,7 @@ internal fun formatRunState(state: ReminderRunState): String =
                 }
             )
         is ReminderRunState.Late -> {
-            val duration = systemNoticeDurationText(state.lateByMs)
+            val duration = formatReminderDuration(state.lateByMs)
             if (state.skippedSlots > 0) {
                 val res =
                     when {
@@ -285,7 +333,6 @@ internal fun formatReminderRowState(
     state: ReminderRowState,
     timeContext: RaftTimeContext,
     nowEpochMillis: Long,
-    localeTag: String = rememberRaftUiLocaleTag(),
 ): String? =
     when (state) {
         ReminderRowState.None -> null
@@ -293,7 +340,7 @@ internal fun formatReminderRowState(
         is ReminderRowState.MissedSince ->
             stringResource(
                 Res.string.agent_reminder_runs_state_missed_since,
-                formatReminderDate(state.dueAt, timeContext, nowEpochMillis, localeTag),
+                formatReminderDate(state.dueAt, timeContext, nowEpochMillis),
             )
         ReminderRowState.NeverRan -> stringResource(Res.string.agent_reminder_runs_state_never_ran)
         is ReminderRowState.Ran -> formatRunState(state.run)
@@ -309,11 +356,14 @@ internal fun reminderScheduleLine(
     val schedule = reminderSchedule(reminder)
     if (schedule is ReminderSchedule.Once) {
         val targetIso = if (reminder.status == "fired") reminder.firedAt ?: reminder.fireAt else reminder.fireAt
-        return formatReminderWhen(targetIso.orEmpty(), timeContext, nowEpochMillis, localeTag)
+        return formatReminderWhen(targetIso.orEmpty(), timeContext, nowEpochMillis)
+    }
+    if (reminder.missed != null) {
+        return formatReminderSchedule(schedule, timeContext, nowEpochMillis, localeTag)
     }
     return stringResource(
         Res.string.agent_reminder_runs_schedule_next,
         formatReminderSchedule(schedule, timeContext, nowEpochMillis, localeTag),
-        formatReminderWhen(reminder.fireAt.orEmpty(), timeContext, nowEpochMillis, localeTag),
+        formatReminderWhen(reminder.fireAt.orEmpty(), timeContext, nowEpochMillis),
     )
 }

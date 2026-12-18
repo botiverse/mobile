@@ -244,8 +244,7 @@ internal fun ThreadSystemMessageRow(
                 text = systemBody,
                 onClick = openReminderNotice,
                 variant = RaftTextLinkVariant.Muted,
-                style = RaftType.Caption.copy(color = ThreadSystemMessageBodyColor),
-                maxLines = 1,
+                style = RaftType.Caption.copy(color = ThreadSystemMessageBodyColor, textAlign = TextAlign.Center),
                 modifier = Modifier.weight(1f, fill = false).testTag("system-notice-reminder-link"),
             )
         } else {
@@ -254,9 +253,9 @@ internal fun ThreadSystemMessageRow(
                 style = RaftType.Caption.copy(color = ThreadSystemMessageBodyColor),
                 color = ThreadSystemMessageBodyColor,
                 textAlign = TextAlign.Center,
-                maxLines = if (expanded) Int.MAX_VALUE else 1,
-                overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
-                // Let short timestamp/body groups stay centered; long bodies still use the remaining width.
+                maxLines = Int.MAX_VALUE,
+                overflow = TextOverflow.Clip,
+                // Let short timestamp/body groups stay centered; long bodies wrap centered instead of clipping their end (slock#19499).
                 modifier = Modifier.weight(1f, fill = false)
             )
         }
