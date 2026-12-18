@@ -68,14 +68,15 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Short-phone header rule (#proj-mobile:#596, raft-design #1644 `short-head:`, Kirby 2026-12-08
- * #proj-mobile:e87c283e):
- * - Phone screens under 700dp tall (iPhone SE 375x667, iPhone Duo outer 466x678) use a 48dp head
- *   (`RaftControlMetrics.MobilePhoneShortHead`) with 27dp `Sm` head avatar.
- * - Standard phones (390x844) keep the 56dp head and 35dp `Md` head avatar.
+ * Phone header rule by orientation (artin 2026-12-18 #proj-mobile:158c7b17, replacing
+ * raft-design #1644's `< 700dp` rule):
+ * - In the phone layout, a screen held sideways (iPhone SE 667x375, iPhone Duo outer 678x466)
+ *   uses a 48dp head (`RaftControlMetrics.MobilePhoneShortHead`) with 27dp `Sm` head avatar.
+ * - Held upright, every phone (iPhone SE 375x667, iPhone Duo outer 466x678, standard 390x844)
+ *   keeps the 56dp head and 35dp `Md` head avatar.
  * - When the title + subtitle do not fit vertically (e.g. Duo outer's 12pt side-column top inset
- *   leaving 35dp inside the 48dp head, or large Dynamic Type on iPhone SE), the subtitle drops
- *   cleanly and only the title is shown.
+ *   leaving 35dp inside the 48dp head, or large Dynamic Type), the subtitle drops cleanly and
+ *   only the title is shown.
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -103,8 +104,8 @@ class ShortPhoneHeaderUiTest {
     }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
-    fun iphoneSeUses48DpHeaderAndKeepsSubtitleWhenItFits() =
+    @Config(sdk = [34], qualifiers = "w667dp-h375dp-land-xhdpi")
+    fun iphoneSeSidewaysUses48DpHeaderAndKeepsSubtitleWhenItFits() =
         runRobolectricComposeUiTest {
             var resolvedHeadHeight = 0.dp
             var resolvedAvatar = RaftAvatarSize.Md
@@ -124,14 +125,14 @@ class ShortPhoneHeaderUiTest {
             }
             assertEquals(48.dp, resolvedHeadHeight)
             assertEquals(RaftAvatarSize.Sm, resolvedAvatar)
-            assertNearDp(48f, headerHeightDp, "iPhone SE channel header height")
+            assertNearDp(48f, headerHeightDp, "iPhone SE sideways channel header height")
             onNodeWithText("proj-mobile").assertIsDisplayed()
             onNodeWithText("Mobile app releases and Duo layout").assertIsDisplayed()
         }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
-    fun iphoneSeDropsSubtitleWhenLargeTextExceeds48DpHead() =
+    @Config(sdk = [34], qualifiers = "w667dp-h375dp-land-xhdpi")
+    fun iphoneSeSidewaysDropsSubtitleWhenLargeTextExceeds48DpHead() =
         runRobolectricComposeUiTest {
             setContent {
                 val base = LocalDensity.current
@@ -146,8 +147,8 @@ class ShortPhoneHeaderUiTest {
         }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w466dp-h678dp-xhdpi")
-    fun duoOuterScreenUses48DpTotalHeadAndDropsSubtitleWhenTopInsetLeaves35Dp() =
+    @Config(sdk = [34], qualifiers = "w678dp-h466dp-land-xhdpi")
+    fun duoOuterSidewaysUses48DpTotalHeadAndDropsSubtitleWhenTopInsetLeaves35Dp() =
         runRobolectricComposeUiTest {
             var resolvedHeadHeight = 0.dp
             var headerHeightDp = 0f
@@ -166,14 +167,14 @@ class ShortPhoneHeaderUiTest {
                 }
             }
             assertEquals(48.dp, resolvedHeadHeight)
-            assertNearDp(48f, headerHeightDp, "Duo outer total header height (12pt top inset inside 48pt)")
+            assertNearDp(48f, headerHeightDp, "Duo outer sideways total header height (12pt top inset inside 48pt)")
             onNodeWithText("proj-mobile").assertIsDisplayed()
             onNodeWithText("Mobile app releases and Duo layout").assertDoesNotExist()
         }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w466dp-h678dp-xhdpi")
-    fun duoOuterPanelBackHeaderUses48DpTotalHeadAndDropsSubtitle() =
+    @Config(sdk = [34], qualifiers = "w678dp-h466dp-land-xhdpi")
+    fun duoOuterSidewaysPanelBackHeaderUses48DpTotalHeadAndDropsSubtitle() =
         runRobolectricComposeUiTest {
             var headerHeightDp = 0f
             setContent {
@@ -193,14 +194,14 @@ class ShortPhoneHeaderUiTest {
                     }
                 }
             }
-            assertNearDp(48f, headerHeightDp, "Duo outer RaftPanelBackHeader height")
+            assertNearDp(48f, headerHeightDp, "Duo outer sideways RaftPanelBackHeader height")
             onNodeWithText("Drafts").assertIsDisplayed()
             onNodeWithText("3 unsent messages").assertDoesNotExist()
         }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w466dp-h678dp-xhdpi")
-    fun duoOuterArtifactsHomeUses48DpHeadAndDropsCountLine() =
+    @Config(sdk = [34], qualifiers = "w678dp-h466dp-land-xhdpi")
+    fun duoOuterSidewaysArtifactsHomeUses48DpHeadAndDropsCountLine() =
         runRobolectricComposeUiTest {
             var resolvedHeadHeight = 0.dp
             setContent {
@@ -228,8 +229,8 @@ class ShortPhoneHeaderUiTest {
         }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
-    fun iphoneSeArtifactsHomeUses48DpHeadAndKeepsCountLine() =
+    @Config(sdk = [34], qualifiers = "w667dp-h375dp-land-xhdpi")
+    fun iphoneSeSidewaysArtifactsHomeUses48DpHeadAndKeepsCountLine() =
         runRobolectricComposeUiTest {
             var resolvedHeadHeight = 0.dp
             setContent {
@@ -255,8 +256,8 @@ class ShortPhoneHeaderUiTest {
         }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
-    fun iphoneSeArtifactViewerBarUses48DpHead() =
+    @Config(sdk = [34], qualifiers = "w667dp-h375dp-land-xhdpi")
+    fun iphoneSeSidewaysArtifactViewerBarUses48DpHead() =
         runRobolectricComposeUiTest {
             var resolvedHeadHeight = 0.dp
             var contentTopDp = 0f
@@ -284,11 +285,11 @@ class ShortPhoneHeaderUiTest {
                 }
             }
             assertEquals(48.dp, resolvedHeadHeight)
-            assertNearDp(48f, contentTopDp, "iPhone SE Artifact viewer bar height")
+            assertNearDp(48f, contentTopDp, "iPhone SE sideways Artifact viewer bar height")
         }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
+    @Config(sdk = [34], qualifiers = "w667dp-h375dp-land-xhdpi")
     fun nestedThemeWithSameCompactScaleInheritsPinnedShortHead() =
         runRobolectricComposeUiTest {
             var innerHeadHeight = 0.dp
@@ -301,6 +302,57 @@ class ShortPhoneHeaderUiTest {
                 }
             }
             assertEquals(56.dp, innerHeadHeight)
+        }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
+    fun iphoneSeUprightKeeps56DpHeader() =
+        runRobolectricComposeUiTest {
+            var resolvedHeadHeight = 0.dp
+            var resolvedAvatar = RaftAvatarSize.Sm
+            var headerHeightDp = 0f
+            setContent {
+                val density = LocalDensity.current
+                Host {
+                    val controls = RaftTheme.controls
+                    SideEffect {
+                        resolvedHeadHeight = controls.headHeight
+                        resolvedAvatar = controls.headAvatar
+                    }
+                    Box(Modifier.onGloballyPositioned { headerHeightDp = with(density) { it.size.height.toDp().value } }) {
+                        SampleChannelHeader(applyTopSafeArea = false)
+                    }
+                }
+            }
+            assertEquals(56.dp, resolvedHeadHeight)
+            assertEquals(RaftAvatarSize.Md, resolvedAvatar)
+            assertNearDp(56f, headerHeightDp, "iPhone SE upright channel header height")
+            onNodeWithText("proj-mobile").assertIsDisplayed()
+        }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w466dp-h678dp-xhdpi")
+    fun duoOuterUprightUses56DpTotalHead() =
+        runRobolectricComposeUiTest {
+            var resolvedHeadHeight = 0.dp
+            var headerHeightDp = 0f
+            setContent {
+                val density = LocalDensity.current
+                Host {
+                    val controls = RaftTheme.controls
+                    SideEffect { resolvedHeadHeight = controls.headHeight }
+                    RaftSideColumnScaffold(posture = duoOuterPosture) {
+                        Column(Modifier.fillMaxSize()) {
+                            Box(Modifier.onGloballyPositioned { headerHeightDp = with(density) { it.size.height.toDp().value } }) {
+                                SampleChannelHeader(applyTopSafeArea = true)
+                            }
+                        }
+                    }
+                }
+            }
+            assertEquals(56.dp, resolvedHeadHeight)
+            assertNearDp(56f, headerHeightDp, "Duo outer upright total header height (12pt top inset inside 56pt)")
+            onNodeWithText("proj-mobile").assertIsDisplayed()
         }
 
     @Test

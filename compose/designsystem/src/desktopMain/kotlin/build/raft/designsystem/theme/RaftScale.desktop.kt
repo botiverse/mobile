@@ -3,6 +3,7 @@ package build.raft.designsystem.theme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import java.awt.GraphicsEnvironment
 
 /**
@@ -15,7 +16,7 @@ actual fun raftPlatformInitialPointerInput(): RaftPointerInput =
 /** A desktop window always has a size before it composes; no guess. */
 internal actual fun raftPlatformUnmeasuredWindowWidth(): Dp? = null
 
-/** Desktop does not apply the short-phone screen-height rule. */
+/** Desktop does not apply the phone head rule. */
 @Composable
 @ReadOnlyComposable
-internal actual fun raftPlatformScreenHeight(): Dp? = null
+internal actual fun raftPlatformScreenSize(): DpSize? = null

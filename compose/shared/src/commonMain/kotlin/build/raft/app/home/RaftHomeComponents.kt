@@ -3026,7 +3026,7 @@ private fun RaftStructuralHomeShellContent(
                     ),
             )
     // #595: beside the side column on a phone, its 12pt top inset is the head's air above.
-    val homeHeadHeight = homeTitlebarHeadHeight(controlsHeadHeight, bellInColumn)
+    val homeHeadHeight = controlsHeadHeight
     val homeHeadTopOverlap = if (bellInColumn) raftHeadTopInsetOverlap(overlayTopSafeArea) else 0.dp
     val dismissNotificationCenterForFocusLoss = {
         if (notificationCenterExpanded) {
@@ -5919,29 +5919,6 @@ internal fun homeServerSwitcherPanelTopOffset(
     homeShellHeaderHeight(topSafeArea, topInsetOverlap, headerHeight) + HomeServerSwitcherTopGap
 
 /**
- * The Home head: [headerHeight] (56dp on a standard phone, 48dp on a short phone under 700dp),
- * on the yellow frame, or beside the Duo side column on paper, where [topInsetOverlap] of the
- * column's 12pt top inset is the row's air above ([raftHeadTopInsetOverlap]).
- */
-/**
- * Effective height of [HomeTitlebar]: standard phone headers follow `RaftTheme.controls.headHeight`
- * (48dp on short phones under 700dp tall, 56dp otherwise). Beside iPhone Duo's side column
- * ([bellInColumn] == true), the status bar sits in the side column instead of above the header and
- * [raftHeadTopInsetOverlap] folds the 12pt corner inset into the header itself, so shrinking to
- * 48dp leaves the switcher tile cramped against the bottom seam; keep at least
- * [RaftAppSize.PageHeaderHeight] (56dp) for clean top and bottom breathing room.
- */
-internal fun homeTitlebarHeadHeight(
-    controlsHeadHeight: Dp,
-    bellInColumn: Boolean,
-): Dp =
-    if (bellInColumn) {
-        maxOf(controlsHeadHeight, RaftAppSize.PageHeaderHeight)
-    } else {
-        controlsHeadHeight
-    }
-
-/**
  * Whether Home's wide sidebar draws its standalone `"Home"` [RaftTopPageHeader] when there is no
  * wide app top bar: true on iPhone Duo inner upright (where the left Compose rail is drawn and the
  * header seam aligns with the rail header), false on iPhone Duo inner landscape
@@ -7016,7 +6993,7 @@ private fun HomeTitlebar(
     onNotificationToggle: () -> Unit
 ) {
     val background = if (bellInColumn) RaftColor.Canvas else RaftColor.Frame
-    val headHeight = homeTitlebarHeadHeight(RaftTheme.controls.headHeight, bellInColumn)
+    val headHeight = RaftTheme.controls.headHeight
     val topInsetOverlap = if (bellInColumn) raftHeadTopInsetOverlap(topSafeArea) else 0.dp
     val totalHeight = homeShellHeaderHeight(topSafeArea, topInsetOverlap, headHeight)
     val availableContentHeight = (totalHeight - RaftAppStroke.Thin).coerceAtLeast(0.dp)

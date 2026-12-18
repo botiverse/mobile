@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 
 /** A touch screen until a mouse or trackpad is used ([raftTrackPointerInput]). */
@@ -21,14 +22,14 @@ internal actual fun raftPlatformUnmeasuredWindowWidth(): Dp? =
     Resources.getSystem().configuration.screenWidthDp.takeIf { it > 0 }?.dp
 
 /**
- * The physical display height in dp (orientation aware, immune to status/navigation bars and IME).
+ * The physical display size in dp (orientation aware, immune to status/navigation bars and IME).
  * Reads [LocalConfiguration] so orientation changes trigger recomposition. Uses the display's own
  * density (falling back to [LocalDensity]) so local density overrides in tests/subtrees cannot skew
- * physical screen height, and guards [WindowManager] access for non-visual contexts (LayoutLib).
+ * the physical screen size, and guards [WindowManager] access for non-visual contexts (LayoutLib).
  */
 @Composable
 @ReadOnlyComposable
-internal actual fun raftPlatformScreenHeight(): Dp? {
+internal actual fun raftPlatformScreenSize(): DpSize? {
     val configuration = LocalConfiguration.current
     val context = LocalContext.current
     val fallbackDensity = LocalDensity.current.density
@@ -38,19 +39,25 @@ internal actual fun raftPlatformScreenHeight(): Dp? {
         val wm = runCatching { context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager }.getOrNull()
         if (wm != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val heightPx = runCatching { wm.maximumWindowMetrics.bounds.height() }.getOrNull() ?: 0
-                if (heightPx > 0) return (heightPx / displayDensity).dp
+                val bounds = runCatching { wm.maximumWindowMetrics.bounds }.getOrNull()
+                if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                    return DpSize((bounds.width() / displayDensity).dp, (bounds.height() / displayDensity).dp)
+                }
             } else {
                 @Suppress("DEPRECATION")
                 val realMetrics =
                     runCatching { DisplayMetrics().also { wm.defaultDisplay?.getRealMetrics(it) } }.getOrNull()
-                if (realMetrics != null && realMetrics.heightPixels > 0) {
+                if (realMetrics != null && realMetrics.widthPixels > 0 && realMetrics.heightPixels > 0) {
                     val realDensity = realMetrics.density.takeIf { it > 0f } ?: displayDensity
-                    return (realMetrics.heightPixels / realDensity).dp
+                    return DpSize((realMetrics.widthPixels / realDensity).dp, (realMetrics.heightPixels / realDensity).dp)
                 }
             }
         }
-        if (displayMetrics.heightPixels > 0) return (displayMetrics.heightPixels / displayDensity).dp
+        if (displayMetrics.widthPixels > 0 && displayMetrics.heightPixels > 0) {
+            return DpSize((displayMetrics.widthPixels / displayDensity).dp, (displayMetrics.heightPixels / displayDensity).dp)
+        }
     }
-    return configuration.screenHeightDp.takeIf { it > 0 }?.dp
+    val width = configuration.screenWidthDp
+    val height = configuration.screenHeightDp
+    return if (width > 0 && height > 0) DpSize(width.dp, height.dp) else null
 }

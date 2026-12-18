@@ -180,13 +180,12 @@ class RaftSideColumnPostureTest {
     }
 
     @Test
-    fun `duo outer Home header keeps 56dp height while regular short phones keep 48dp`() {
-        val duoOuterHead = homeTitlebarHeadHeight(controlsHeadHeight = 48.dp, bellInColumn = true)
-        assertEquals(56.dp, duoOuterHead)
-        assertEquals(56.dp, homeShellHeaderHeight(topSafeArea = 12.dp, topInsetOverlap = 12.dp, headerHeight = duoOuterHead))
-        // Regular short phone (iPhone SE) and standard phone stay unchanged.
-        assertEquals(48.dp, homeTitlebarHeadHeight(controlsHeadHeight = 48.dp, bellInColumn = false))
-        assertEquals(56.dp, homeTitlebarHeadHeight(controlsHeadHeight = 56.dp, bellInColumn = false))
+    fun `duo outer Home header folds the 12pt column inset into the phone head`() {
+        // Duo outer upright takes the phone's 56dp head like every upright phone (no Home-only
+        // override); the side column's 12pt top inset sits inside it.
+        assertEquals(56.dp, homeShellHeaderHeight(topSafeArea = 12.dp, topInsetOverlap = 12.dp, headerHeight = 56.dp))
+        // Held sideways the phone head is 48dp, Home included.
+        assertEquals(48.dp, homeShellHeaderHeight(topSafeArea = 12.dp, topInsetOverlap = 12.dp, headerHeight = 48.dp))
     }
 
     @Test
