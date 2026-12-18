@@ -417,7 +417,8 @@ private data class ProcessPresenceCurrentProjectionStamp(
 
 @RaftCoreInternalApi data class ProcessPresenceOwnerSnapshot(
     val facts: Map<String, MemberPresenceUpdated>,
-    val transport: ProcessPresenceTransportEpoch?
+    val transport: ProcessPresenceTransportEpoch?,
+    val carriedOverMemberIds: Set<String> = emptySet(),
 )
 
 /**
@@ -497,7 +498,8 @@ private data class ProcessPresenceCurrentProjectionStamp(
             .map { current ->
                 ProcessPresenceOwnerSnapshot(
                     facts = current.partitions[owner].orEmpty(),
-                    transport = current.transportEpochs[owner]
+                    transport = current.transportEpochs[owner],
+                    carriedOverMemberIds = current.carriedOverMembers[owner].orEmpty(),
                 )
             }
             .distinctUntilChanged()
@@ -510,7 +512,8 @@ private data class ProcessPresenceCurrentProjectionStamp(
         snapshot.value.let { current ->
             ProcessPresenceOwnerSnapshot(
                 facts = current.partitions[owner].orEmpty(),
-                transport = current.transportEpochs[owner]
+                transport = current.transportEpochs[owner],
+                carriedOverMemberIds = current.carriedOverMembers[owner].orEmpty(),
             )
         }
 

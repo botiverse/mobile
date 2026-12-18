@@ -54,6 +54,8 @@ import kotlinx.coroutines.flow.update
     val agentActivityObservedAt: Map<MemberId, Long> = emptyMap(),
     val agentActivityVersions: Map<MemberId, Long> = emptyMap(),
     val agentActivitySeq: Map<MemberId, Long> = emptyMap(),
+    /** Latest live activity status received over realtime (`ApplyAgentActivityUpdate`, non-seen). */
+    val liveAgentActivity: Map<MemberId, AgentStatus> = emptyMap(),
     /**
      * Bumped by every [SharedAgentDetailIntent.ResetAgentActivitySeq] (a realtime reconnect /
      * reconcile rebaseline). Lets an observer tell that a rebaseline happened even when
@@ -250,7 +252,8 @@ import kotlinx.coroutines.flow.update
     data class FinishLifecycleAction(
         val actionKey: String,
         val successLabel: String? = null,
-        val error: ScreenError? = null
+        val error: ScreenError? = null,
+        val reconciledStartedAgentId: MemberId? = null,
     ) : SharedAgentDetailIntent
     data class StartDiagnosticAction(val actionKey: String) : SharedAgentDetailIntent
     data class FinishDiagnosticAction(
@@ -282,7 +285,8 @@ import kotlinx.coroutines.flow.update
 
 @RaftCoreInternalApi class SharedAgentDetailStore(
     private val logger: (String) -> Unit = {},
-    initialState: SharedAgentDetailState = SharedAgentDetailState()
+    initialState: SharedAgentDetailState = SharedAgentDetailState(),
+    private val liveAgentActivityProvider: ((MemberId) -> AgentStatus?)? = null,
 ) {
     private val _state = MutableStateFlow(initialState)
     val state: StateFlow<SharedAgentDetailState> = _state.asStateFlow()
@@ -300,7 +304,11 @@ import kotlinx.coroutines.flow.update
      * route dispatches stays in the route. [closeRouteStore] when the route leaves composition.
      */
     fun openRouteStore(): SharedAgentDetailStore {
-        val routeStore = SharedAgentDetailStore(logger = logger, initialState = _state.value)
+        val routeStore = SharedAgentDetailStore(
+            logger = logger,
+            initialState = _state.value,
+            liveAgentActivityProvider = liveAgentActivityProvider,
+        )
         routeStores.update { it + routeStore }
         return routeStore
     }
@@ -329,7 +337,7 @@ import kotlinx.coroutines.flow.update
                         agentRealtimeActivityLogs = current.agentRealtimeActivityLogs,
                         agentActivityObservedAt = current.agentActivityObservedAt,
                         agentActivityVersions = current.agentActivityVersions,
-                        agentActivitySeq = current.agentActivitySeq
+                        agentActivitySeq = current.agentActivitySeq,
                     )
                 }
             is SharedAgentDetailIntent.SeedDetailFromMember -> current.seedDetailFromMember(intent.member)
@@ -338,7 +346,7 @@ import kotlinx.coroutines.flow.update
                 agentRealtimeActivityLogs = current.agentRealtimeActivityLogs,
                 agentActivityObservedAt = current.agentActivityObservedAt,
                 agentActivityVersions = current.agentActivityVersions,
-                agentActivitySeq = current.agentActivitySeq
+                agentActivitySeq = current.agentActivitySeq,
             )
 
             is SharedAgentDetailIntent.SetDetailLoading ->
@@ -503,7 +511,8 @@ import kotlinx.coroutines.flow.update
                 current.applyAgentActivityUpdate(intent.event, intent.observedAtMillis)
             SharedAgentDetailIntent.ResetAgentActivitySeq -> current.copy(
                 agentActivitySeq = emptyMap(),
-                agentActivitySeqEpoch = current.agentActivitySeqEpoch + 1
+                agentActivitySeqEpoch = current.agentActivitySeqEpoch + 1,
+                liveAgentActivity = emptyMap(),
             )
 
             is SharedAgentDetailIntent.StartLifecycleAction -> current.copy(
@@ -511,14 +520,30 @@ import kotlinx.coroutines.flow.update
                 pendingConfirmation = null,
                 lastActionResult = null
             )
-            is SharedAgentDetailIntent.FinishLifecycleAction -> current.copy(
-                lifecycleActionInFlight = null,
-                lastActionResult = SharedAgentDetailActionResult(
-                    actionKey = intent.actionKey,
-                    successLabel = intent.successLabel,
-                    error = intent.error
+            is SharedAgentDetailIntent.FinishLifecycleAction -> {
+                val reconciledId = intent.reconciledStartedAgentId
+                val updatedDetail =
+                    if (reconciledId != null && current.agentId == reconciledId && current.detail?.agentId == reconciledId) {
+                        val summary = current.detail.summary
+                        val normalizedStatus = summary?.status?.trim()?.lowercase()
+                        if (summary != null && (normalizedStatus == null || normalizedStatus == "stopped" || normalizedStatus == "inactive" || normalizedStatus == "offline")) {
+                            current.detail.copy(summary = summary.copy(status = "active"))
+                        } else {
+                            current.detail
+                        }
+                    } else {
+                        current.detail
+                    }
+                current.copy(
+                    detail = updatedDetail,
+                    lifecycleActionInFlight = null,
+                    lastActionResult = SharedAgentDetailActionResult(
+                        actionKey = intent.actionKey,
+                        successLabel = intent.successLabel,
+                        error = intent.error
+                    )
                 )
-            )
+            }
             is SharedAgentDetailIntent.StartDiagnosticAction -> current.copy(
                 diagnosticActionInFlight = intent.actionKey,
                 lastActionResult = null
@@ -614,10 +639,11 @@ import kotlinx.coroutines.flow.update
         agentId: MemberId,
         action: MembersAgentLifecycleAction,
         actions: SharedAgentDetailActions,
-        workspaceChoice: AgentArchiveWorkspaceChoice = AgentArchiveWorkspaceChoice.Keep
+        workspaceChoice: AgentArchiveWorkspaceChoice = AgentArchiveWorkspaceChoice.Keep,
+        liveActivityFallback: (() -> AgentStatus?)? = null,
     ): DataResult<AgentLifecycleActionResult> {
         dispatch(SharedAgentDetailIntent.StartLifecycleAction(action.actionKey))
-        val result =
+        val rawResult =
             try {
                 actions.runLifecycleAction(agentId, action, workspaceChoice)
             } catch (cancellation: CancellationException) {
@@ -625,27 +651,56 @@ import kotlinx.coroutines.flow.update
             } catch (_: Throwable) {
                 DataResult.Error(ScreenError("agent_${action.actionKey}_failed"))
             }
+        val liveStatus =
+            _state.value.liveAgentActivity[agentId]
+                ?: liveAgentActivityProvider?.invoke(agentId)
+                ?: liveActivityFallback?.invoke()
+        val result =
+            if (action == MembersAgentLifecycleAction.Start) {
+                reconcileAgentStartResult(agentId = agentId, result = rawResult, liveActivity = liveStatus)
+            } else {
+                rawResult
+            }
+        val reconciledStarted =
+            action == MembersAgentLifecycleAction.Start &&
+                rawResult !== result &&
+                result is DataResult.Content &&
+                result.data.success
         val error = result.lifecycleError(action)
         dispatch(
             SharedAgentDetailIntent.FinishLifecycleAction(
                 actionKey = action.actionKey,
                 successLabel = action.successLabel.takeIf { error == null },
-                error = error
+                error = error,
+                reconciledStartedAgentId = agentId.takeIf { reconciledStarted },
             )
         )
         return result
     }
 
     /** [successLabel] is the caller's localized confirmation; the store carries no UI text of its own. */
-    fun copyDiagnostics(diagnostics: String, actions: SharedAgentDetailActions, successLabel: String) {
+    fun copyDiagnostics(diagnostics: String, actions: SharedAgentDetailActions, successLabel: String): Boolean {
         dispatch(SharedAgentDetailIntent.StartDiagnosticAction("copy"))
-        actions.copyDiagnostics(diagnostics)
-        dispatch(
-            SharedAgentDetailIntent.FinishDiagnosticAction(
-                actionKey = "copy",
-                successLabel = successLabel
+        return try {
+            actions.copyDiagnostics(diagnostics)
+            dispatch(
+                SharedAgentDetailIntent.FinishDiagnosticAction(
+                    actionKey = "copy",
+                    successLabel = successLabel
+                )
             )
-        )
+            true
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            dispatch(
+                SharedAgentDetailIntent.FinishDiagnosticAction(
+                    actionKey = "copy",
+                    error = ScreenError("agent_copy_diagnostics_failed")
+                )
+            )
+            false
+        }
     }
 
     /** [successLabel] is the caller's localized confirmation; the store carries no UI text of its own. */
@@ -688,7 +743,15 @@ import kotlinx.coroutines.flow.update
                 if (data.success) null else ScreenError("agent_${action.actionKey}_failed")
             is DataResult.Empty -> ScreenError(reason.name, retryable = false)
             is DataResult.Error -> error
-            is DataResult.NoPermission -> ScreenError(blocker.code, retryable = false)
+            is DataResult.NoPermission ->
+                ScreenError(
+                    code = blocker.code,
+                    retryable = false,
+                    serverMessage = blocker.serverMessage,
+                    serverCode = blocker.serverCode,
+                    traceId = blocker.traceId,
+                    httpStatus = if (blocker.isAuthSessionBlocker()) 401 else 403,
+                )
         }
 }
 
@@ -720,13 +783,32 @@ private fun SharedAgentDetailState.applyAgentActivityUpdate(
         } else {
             detail
         }
+    val nextLiveAgentActivity =
+        if (!isSeenEvent && event.agentStatus != null) {
+            liveAgentActivity + (agentId to event.agentStatus)
+        } else {
+            liveAgentActivity
+        }
+    val nextLastActionResult =
+        if (
+            !isSeenEvent &&
+            lastActionResult?.actionKey == MembersAgentLifecycleAction.Start.actionKey &&
+            lastActionResult.error != null &&
+            isAgentLiveRunningActivity(event.agentStatus)
+        ) {
+            null
+        } else {
+            lastActionResult
+        }
     return copy(
         detail = nextDetail,
         agentActivityLogs = agentActivityLogs.withAgentActivityLog(agentId, nextActivityLog),
         agentRealtimeActivityLogs = agentRealtimeActivityLogs.withAgentActivityLog(agentId, nextRealtimeActivityLog),
         agentActivityObservedAt = agentActivityObservedAt + (agentId to observedAtMillis),
         agentActivityVersions = agentActivityVersions + (agentId to ((agentActivityVersions[agentId] ?: 0L) + 1L)),
-        agentActivitySeq = event.serverSeq?.let { agentActivitySeq + (agentId to it) } ?: agentActivitySeq
+        agentActivitySeq = event.serverSeq?.let { agentActivitySeq + (agentId to it) } ?: agentActivitySeq,
+        liveAgentActivity = nextLiveAgentActivity,
+        lastActionResult = nextLastActionResult,
     )
 }
 
@@ -837,7 +919,8 @@ private fun SharedAgentDetailState.withoutCachedAgentActivity(agentId: MemberId)
         agentRealtimeActivityLogs = agentRealtimeActivityLogs - agentId,
         agentActivityObservedAt = agentActivityObservedAt - agentId,
         agentActivityVersions = agentActivityVersions - agentId,
-        agentActivitySeq = agentActivitySeq - agentId
+        agentActivitySeq = agentActivitySeq - agentId,
+        liveAgentActivity = liveAgentActivity - agentId,
     )
 
 private fun MemberProfile.toAgentDetailSeed(activity: List<AgentActivityEntry>): AgentDetailSnapshot {

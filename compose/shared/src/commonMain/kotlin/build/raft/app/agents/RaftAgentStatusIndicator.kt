@@ -125,6 +125,8 @@ internal data class RaftAgentStatusIndicatorState(
     val appliedReasoningEffort: String? = null,
     /** Human creator user id from the roster, for edit-permission checks on retired-runtime notices. */
     val creatorUserId: String? = null,
+    /** True when [status] comes from a carried-over pre-reconnect presence fact (not a fresh live event). */
+    val carriedOver: Boolean = false,
 )
 
 /** React parity: external agents caption as "External" (agentStore.ts resolveAgentDisplayState). */
@@ -394,6 +396,7 @@ internal fun SharedServerMemberStatus.toRaftAgentStatusIndicatorState(
             serviceTier = serviceTier,
             appliedReasoningEffort = appliedReasoningEffort,
             creatorUserId = creatorUserId,
+            carriedOver = carriedOver,
         )
     // Web resolveAgentDisplayState (#17124): blocked readiness (except computer_offline) or an
     // offline non-stopped agent with a non-retryable stored failed start always paints the error light.

@@ -2251,6 +2251,9 @@
     <string name="member_archive_error_migration_active">工作区正在迁移中，迁移完成后再试。</string>
     <string name="member_dialog_confirm_unassign">确定要从“%1$s”取消分配计算机吗？</string>
     <string name="member_error_reset_agent">没能重置 Agent，请重试。</string>
+    <string name="member_error_start_agent">无法启动 Agent，请重试。</string>
+    <string name="member_error_stop_agent">停止 Agent 失败</string>
+    <string name="member_error_copy_diagnostic_info">复制诊断信息失败</string>
     <string name="member_error_action_unavailable">Agent 管理不可用。</string>
     <string name="member_error_issue_unavailable">Agent 问题上报不可用。</string>
     <string name="member_error_avatar_edit_unavailable">Agent 头像编辑不可用。</string>

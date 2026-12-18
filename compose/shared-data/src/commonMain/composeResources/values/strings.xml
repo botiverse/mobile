@@ -2255,6 +2255,9 @@
     <string name="member_archive_error_migration_active">A workspace migration is in progress. Try again after it finishes.</string>
     <string name="member_dialog_confirm_unassign">Are you sure you want to unassign the Computer from "%1$s"?</string>
     <string name="member_error_reset_agent">Couldn't reset the agent. Try again.</string>
+    <string name="member_error_start_agent">Couldn't start the agent. Try again.</string>
+    <string name="member_error_stop_agent">Failed to stop agent</string>
+    <string name="member_error_copy_diagnostic_info">Failed to copy diagnostic info</string>
     <string name="member_error_action_unavailable">Agent management is not available.</string>
     <string name="member_error_issue_unavailable">Agent issue reporting is not available.</string>
     <string name="member_error_avatar_edit_unavailable">Agent avatar editing is not available.</string>

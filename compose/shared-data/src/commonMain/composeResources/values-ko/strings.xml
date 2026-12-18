@@ -2251,6 +2251,9 @@
     <string name="member_archive_error_migration_active">워크스페이스 마이그레이션이 진행 중이에요. 완료된 후 다시 시도해 주세요.</string>
     <string name="member_dialog_confirm_unassign">‘%1$s’에서 컴퓨터 할당을 해제할까요?</string>
     <string name="member_error_reset_agent">에이전트를 초기화하지 못했어요. 다시 시도해 주세요.</string>
+    <string name="member_error_start_agent">에이전트를 시작하지 못했어요. 다시 시도해 주세요.</string>
+    <string name="member_error_stop_agent">에이전트를 중지하지 못했어요</string>
+    <string name="member_error_copy_diagnostic_info">진단 정보를 복사하지 못했어요</string>
     <string name="member_error_action_unavailable">에이전트 관리를 사용할 수 없어요.</string>
     <string name="member_error_issue_unavailable">에이전트 문제 신고를 사용할 수 없어요.</string>
     <string name="member_error_avatar_edit_unavailable">에이전트 아바타를 편집할 수 없어요.</string>

@@ -14,6 +14,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
@@ -990,6 +992,13 @@ class ReminderRunsUiTest {
         // Caption lineHeight is 16dp; wrapped multi-line text is strictly taller than 24dp.
         val linkNode = onNodeWithTag("system-notice-reminder-link").assertIsDisplayed()
         assertTrue(linkNode.getUnclippedBoundsInRoot().height > 24.dp, "reminder link must wrap instead of clipping to 1 line")
+        val linkText =
+            linkNode.fetchSemanticsNode().config
+                .getOrNull(SemanticsProperties.Text)
+                ?.joinToString("") { it.text }
+                .orEmpty()
+        assertTrue(linkText.contains("\u00a0· "), "system-notice separators must bind to preceding words (slock#19502): $linkText")
+        assertFalse(linkText.contains(" · "), "unbound ' · ' separator must not appear in system-notice text: $linkText")
         linkNode.performClick()
         assertEquals(listOf("ag-1" to "rem-wrap-1"), opened)
 

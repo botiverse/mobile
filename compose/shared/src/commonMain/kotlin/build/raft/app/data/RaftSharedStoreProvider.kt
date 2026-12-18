@@ -62,6 +62,7 @@ import build.raft.app.model.PerReceiverReadStateChanged
 import build.raft.app.model.RealtimeEvent
 import build.raft.app.model.RealtimeRefreshRequired
 import build.raft.app.model.RealtimeRefreshScope
+import build.raft.app.model.AgentStatus
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
 import build.raft.app.model.MemberId
@@ -5139,6 +5140,14 @@ internal class RaftSharedStoreProvider private constructor(
         val clean = serverId.trim().takeIf { it.isNotBlank() } ?: return
         val repository = serverModelLabelCatalogRepository(scopesForServer(clean).firstOrNull() ?: RaftShellStoreScope.Legacy)
         repository.refreshAfterLiveDetect(clean)
+    }
+
+    override fun currentLiveAgentActivity(serverId: ServerId, agentId: MemberId): AgentStatus? {
+        val account = (accountBinding.value as? RaftAccountBinding.SignedIn)?.account ?: return null
+        val owner = account.ownerFor(serverId.value) ?: return null
+        val cleanAgentId = agentId.value.trim().takeIf { it.isNotEmpty() } ?: return null
+        if (cleanAgentId in processMemberPresenceRegistry.carriedOverMemberIds(owner)) return null
+        return processMemberPresenceRegistry.factFor(owner, cleanAgentId)?.agentStatus
     }
 
     fun createAgentFormStore(scope: RaftShellStoreScope): SharedCreateAgentFormStore =

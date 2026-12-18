@@ -88,6 +88,8 @@ import build.raft.app.members.MembersAgentDiagnosticActionState
 import build.raft.app.members.MembersAgentHostedRuntimeSection
 import build.raft.app.members.MembersAgentMigrationBinding
 import build.raft.app.members.MembersAgentOfflineComputerInputs
+import build.raft.app.members.MembersAgentPanelNotice
+import build.raft.app.members.MembersAgentStartErrorNotice
 import build.raft.app.members.MembersAgentProfileEditAuthority
 import build.raft.app.members.MembersAgentProfileEditInputs
 import build.raft.app.members.MembersAgentProfileInset
@@ -223,6 +225,8 @@ internal class AgentProfileV2Inputs(
     val migrationState: AgentMigrationState,
     val runtimeErrorDisplay: AgentRuntimeErrorDisplay?,
     val runtimeErrorText: String?,
+    val panelNotice: MembersAgentPanelNotice? = null,
+    val onDismissPanelNotice: () -> Unit = {},
     val lifecycleInFlight: String?,
     val effectiveDiagnosticActionState: MembersAgentDiagnosticActionState?,
     val reportIssueOffered: Boolean,
@@ -640,6 +644,13 @@ private fun ColumnScope.AgentProfileV2RootPage(
         onOpenLounge = loungeOpener,
         loungeOpening = inputs.actions.loungeOpening,
     )
+
+    if (inputs.panelNotice != null) {
+        MembersAgentStartErrorNotice(
+            notice = inputs.panelNotice,
+            onDismiss = inputs.onDismissPanelNotice,
+        )
+    }
 
     if (runtimeErrorBanner != null) {
         MembersAgentRuntimeErrorBanner(

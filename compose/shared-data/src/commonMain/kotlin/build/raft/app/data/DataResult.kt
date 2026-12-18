@@ -111,6 +111,11 @@ data class ScreenError(
      * Null for a request that got no response.
      */
     val traceId: String? = RaftFailedRequestTraceIds.recent(),
+    /**
+     * HTTP status code of the failing response when known (e.g. `409`, `504`). Null for
+     * transport/client failures without an HTTP status or callers that do not track it.
+     */
+    val httpStatus: Int? = null,
 )
 
 data class PermissionBlocker(

@@ -2251,6 +2251,9 @@
     <string name="member_archive_error_migration_active">Há uma migração do espaço de trabalho em andamento. Tente novamente quando ela terminar.</string>
     <string name="member_dialog_confirm_unassign">Tem certeza de que deseja remover a atribuição do computador de “%1$s”?</string>
     <string name="member_error_reset_agent">Não foi possível redefinir o agente. Tente de novo.</string>
+    <string name="member_error_start_agent">Não foi possível iniciar o agente. Tente novamente.</string>
+    <string name="member_error_stop_agent">Não foi possível parar o agente</string>
+    <string name="member_error_copy_diagnostic_info">Não foi possível copiar as informações de diagnóstico</string>
     <string name="member_error_action_unavailable">O gerenciamento de agentes não está disponível.</string>
     <string name="member_error_issue_unavailable">Não é possível relatar problemas do agente.</string>
     <string name="member_error_avatar_edit_unavailable">Não é possível editar o avatar do agente.</string>

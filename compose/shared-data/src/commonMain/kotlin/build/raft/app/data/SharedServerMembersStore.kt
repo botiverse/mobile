@@ -531,6 +531,8 @@ data class SharedServerMemberStatus(
     val appliedReasoningEffort: String? = null,
     /** Human creator user id from the roster (`creator.id` when `creatorType == "user"`). */
     val creatorUserId: String? = null,
+    /** True when [status] comes from a pre-reconnect carried-over presence fact rather than a fresh post-connect event. */
+    val carriedOver: Boolean = false,
 )
 
 /**
@@ -2247,6 +2249,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                 readiness = if (resolution.authoritative) member?.agentReadiness else null,
             )
         } else {
+            val carriedOver = presenceFact != null && memberId in presenceOwnerSnapshot.carriedOverMemberIds
             applySeedOnlyOfflinePolicy(
                 resolved =
                     member.toSharedServerMemberStatus(
@@ -2256,7 +2259,9 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                         authoritativeReadiness = resolution.authoritative,
                     ),
                 seedOnly = !resolution.authoritative && presenceFact == null
-            )
+            )?.let { resolved ->
+                if (carriedOver) resolved.copy(carriedOver = true) else resolved
+            }
         }
     }
 
