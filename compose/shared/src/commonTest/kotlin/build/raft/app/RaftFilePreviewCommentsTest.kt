@@ -1,6 +1,8 @@
 package build.raft.app
 
 import build.raft.app.data.ThreadAttachmentCommentItem
+import build.raft.app.model.Attachment
+import build.raft.app.model.AttachmentId
 import build.raft.app.thread.RaftThreadAttachmentItem
 import build.raft.app.thread.ThreadAttachmentCommentsDialogState
 import build.raft.app.thread.ThreadUserFacingErrorLabels
@@ -173,5 +175,124 @@ class RaftFilePreviewCommentsTest {
         }
         // Video keeps its comments dialog (web has timestamp comments, a follow-up here), never the viewer.
         assertTrue(item("demo.mp4", "video/mp4").supportsThreadAttachmentComments())
+    }
+
+    private fun commentAttachment(
+        id: String,
+        name: String,
+        mimeType: String,
+        width: Int? = null,
+        height: Int? = null,
+        thumbnailUrl: String? = null,
+    ) =
+        Attachment(
+            id = AttachmentId(id),
+            name = name,
+            mimeType = mimeType,
+            sizeLabel = "",
+            sizeBytes = 1024L,
+            thumbnailUrl = thumbnailUrl,
+            width = width,
+            height = height,
+        )
+
+    @Test
+    fun commentImagesFilterNonSvgImagesDeduplicateAndCapAtFour() {
+        val comment =
+            ThreadAttachmentCommentItem(
+                id = "c-images",
+                channelId = "t-1",
+                senderType = "user",
+                senderId = "u-1",
+                senderName = "Scout",
+                content = "[5 attachments]",
+                createdAt = "2026-12-18T19:00:00Z",
+                reactions = emptyList(),
+                attachments =
+                    listOf(
+                        commentAttachment("img-1", "one.png", "image/png", 800, 600, "https://cdn/1.webp"),
+                        commentAttachment("img-svg", "vector.svg", "image/svg+xml"),
+                        commentAttachment("img-svg-ext", "vector2.svg", "application/octet-stream"),
+                        commentAttachment("doc-pdf", "notes.pdf", "application/pdf"),
+                        commentAttachment("fake-txt", "looks.png", "text/plain"),
+                        commentAttachment("   ", "blank.png", "image/png"),
+                        commentAttachment("img-2", "two.jpg", "image/jpeg; charset=binary"),
+                        commentAttachment("img-2", "two-dup.jpg", "image/jpeg"),
+                        commentAttachment("img-3", "three.heic", "application/octet-stream"),
+                        commentAttachment("img-4", "four.webp", "image/webp"),
+                        commentAttachment("img-5", "five.png", "image/png"),
+                    ),
+            )
+
+        val images = comment.displayableCommentImages()
+        assertEquals(ATTACHMENT_COMMENT_MAX_IMAGES, images.size)
+        assertEquals(listOf("img-1", "img-2", "img-3", "img-4"), images.map { it.id })
+        assertEquals(800, images[0].width)
+        assertEquals(600, images[0].height)
+        assertEquals("https://cdn/1.webp", images[0].thumbnailUrl)
+    }
+
+    @Test
+    fun commentDisplayBodySuppressesAttachmentsOnlyPlaceholderOnlyWhenImagesAreShown() {
+        // Image-only comments with stored placeholders or empty content render no body text.
+        assertNull(attachmentCommentDisplayBody("[1 attachment]", displayableImageCount = 1))
+        assertNull(attachmentCommentDisplayBody("[2 attachments]", displayableImageCount = 2))
+        assertNull(attachmentCommentDisplayBody("[1 个附件]", displayableImageCount = 1))
+        assertNull(attachmentCommentDisplayBody("[2 個附件]", displayableImageCount = 2))
+        assertNull(attachmentCommentDisplayBody("[添付ファイル 1 件]", displayableImageCount = 1))
+        assertNull(attachmentCommentDisplayBody("", displayableImageCount = 1))
+        assertNull(attachmentCommentDisplayBody("   ", displayableImageCount = 1))
+
+        // Real words beside images are preserved verbatim.
+        assertEquals("Check the frame at 0:12", attachmentCommentDisplayBody("Check the frame at 0:12", displayableImageCount = 2))
+        assertEquals("    indented code", attachmentCommentDisplayBody("    indented code", displayableImageCount = 1))
+
+        // Without displayable images (older server or filtered non-image), placeholder text stays as fallback.
+        assertEquals("[1 attachment]", attachmentCommentDisplayBody("[1 attachment]", displayableImageCount = 0))
+    }
+
+    @Test
+    fun commentImageLightboxRequestPreservesAllImagesAndClampsTappedIndex() {
+        val comment =
+            ThreadAttachmentCommentItem(
+                id = "c-lb",
+                channelId = "t-1",
+                senderType = "user",
+                senderId = "u-1",
+                senderName = "Artin",
+                content = "Frames",
+                createdAt = "2026-12-18T19:05:00Z",
+                reactions = emptyList(),
+                attachments =
+                    listOf(
+                        commentAttachment("img-1", "a.png", "image/png", thumbnailUrl = "https://cdn/a.webp"),
+                        commentAttachment("img-2", "b.png", "image/png"),
+                    ),
+            )
+        val images = comment.displayableCommentImages()
+
+        assertNull(attachmentCommentImageLightboxRequest(comment, emptyList(), index = 0))
+
+        val request =
+            attachmentCommentImageLightboxRequest(
+                comment = comment,
+                images = images,
+                index = 1,
+                inlineImageUrlLookup = { id -> if (id == "img-2") "https://signed/b.png" else null },
+            )
+        assertNotNull(request)
+        assertEquals(1, request.index)
+        assertEquals(listOf("img-1", "img-2"), request.items.map { it.attachment.id })
+        assertEquals("Artin", request.items[0].senderName)
+        assertEquals("2026-12-18T19:05:00Z", request.items[0].timeLabel)
+        assertNull(request.items[0].inlinePlaceholderUrl)
+        assertEquals("https://signed/b.png", request.items[1].inlinePlaceholderUrl)
+
+        val clampedHigh = attachmentCommentImageLightboxRequest(comment, images, index = 9)
+        assertNotNull(clampedHigh)
+        assertEquals(1, clampedHigh.index)
+        val clampedLow = attachmentCommentImageLightboxRequest(comment, images, index = -3)
+        assertNotNull(clampedLow)
+        assertEquals(0, clampedLow.index)
     }
 }
