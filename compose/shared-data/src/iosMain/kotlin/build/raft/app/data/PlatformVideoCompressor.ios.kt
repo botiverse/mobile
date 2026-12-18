@@ -108,6 +108,7 @@ import platform.Foundation.NSNumber
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 import platform.Foundation.NSUUID
+import platform.Foundation.fileHandleForReadingAtPath
 import platform.Foundation.timeIntervalSince1970
 import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 
