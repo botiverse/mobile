@@ -1212,14 +1212,8 @@ private fun ThreadMessagesListContent(
     val expandRevealOwner = remember(threadInstanceKey) { ThreadExpandRevealOwner() }
     // Long-message collapse: expanded ids, code-block expansion LRU, sticky Collapse arbitration,
     // and thresholds live for the whole thread open so rows keep state across scroll recycling.
-    val longMessageAutoFoldServerId =
-        (LocalThreadViewerServerId.current ?: adaptiveStoreScope.initialServerId)?.trim()?.takeIf { it.isNotEmpty() }
     val longMessageAutoFoldEnabled =
-        data.longMessageAutoFoldEnabledOverride
-            ?: rememberLongMessageAutoFoldFlag(
-                provider = adaptiveSharedStores,
-                serverId = longMessageAutoFoldServerId,
-            )
+        data.longMessageAutoFoldEnabledOverride ?: rememberLongMessageAutoFoldEnabled()
     val longMessageCollapseController =
         remember(threadInstanceKey) {
             RaftLongMessageCollapseController(

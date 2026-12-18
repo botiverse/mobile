@@ -30,7 +30,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.runtime.Stable
@@ -4215,8 +4214,9 @@ private fun RaftMarkdownCodeBlockContent(
             }
         }
 
-    // Independent chat code-block fold (slock#19321, long_message_auto_fold_v0): null everywhere
-    // outside chat message bodies (attachments, documents, quotes, forwards, Mermaid, share capture).
+    // Independent chat code-block fold (slock#19321, Appearance "Fold long messages"): null
+    // everywhere outside chat message bodies (attachments, documents, quotes, forwards, Mermaid,
+    // share capture).
     val collapseHost = LocalRaftCodeBlockCollapseHost.current?.takeUnless { fitWidth }
     if (collapseHost == null) {
         surfaceContent(RaftMarkdownCodeSurfaceVerticalInset, null)
@@ -4558,8 +4558,9 @@ private fun RaftMarkdownCodeSurface(
                     codeTextBox()
                 }
             } else {
+                val codeBlockBackgroundColor = RaftMarkdownCodeBlockBackground
                 val drawFadeModifier =
-                    remember(collapseClip.host, collapseClip.layoutState, collapseClip.fadePx) {
+                    remember(collapseClip.layoutState, collapseClip.fadePx, codeBlockBackgroundColor) {
                         Modifier.drawWithContent {
                             if (!collapseClip.layoutState.clipped) {
                                 drawContent()
@@ -4568,17 +4569,20 @@ private fun RaftMarkdownCodeSurface(
                             val width = size.width
                             val height = size.height
                             clipRect(0f, 0f, width, height) {
-                                val canvas = drawContext.canvas
-                                canvas.saveLayer(Rect(0f, 0f, width, height), collapseClip.host.fadePaint())
                                 this@drawWithContent.drawContent()
                                 val fade = minOf(collapseClip.fadePx, height)
-                                drawRect(
-                                    brush = collapseClip.layoutState.fade.fadeBrushFor(height, fade),
-                                    topLeft = Offset(0f, height - fade),
-                                    size = Size(width, fade),
-                                    blendMode = BlendMode.DstIn,
-                                )
-                                canvas.restore()
+                                if (fade > 0f) {
+                                    drawRect(
+                                        brush =
+                                            collapseClip.layoutState.fade.fadeBrushFor(
+                                                height = height,
+                                                fade = fade,
+                                                fadeBackgroundColor = codeBlockBackgroundColor,
+                                            ),
+                                        topLeft = Offset(0f, height - fade),
+                                        size = Size(width, fade),
+                                    )
+                                }
                             }
                         }
                     }

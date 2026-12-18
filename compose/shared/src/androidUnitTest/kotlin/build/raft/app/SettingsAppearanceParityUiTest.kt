@@ -122,6 +122,11 @@ class SettingsAppearanceParityUiTest {
             onNodeWithText("Enter to send").assertDoesNotExist()
             // Retired Beta toggle is no longer shown in Settings (#proj-mobile:#593).
             onNodeWithText("New message menu").assertDoesNotExist()
+            // Repurposed "Fold long messages" switch displays Kirby's settled hint (#proj-chat:#76).
+            onNodeWithText("Fold long messages").assertExists()
+            onNodeWithText(
+                "Messages taller than a screen and long code blocks fold until you open them.",
+            ).assertExists()
 
             // Keyboard section with Send messages with (Enter / Ctrl+Enter) + Keyboard shortcuts.
             onNodeWithTag(SettingsAppearanceKeyboardSectionTag).assertExists()

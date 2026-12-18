@@ -1,19 +1,21 @@
 package build.raft.app
 
+import androidx.compose.ui.graphics.Color
 import build.raft.app.data.HomeChannelRow
 import build.raft.app.data.HomeDirectMessageRow
 import build.raft.app.data.HomeSnapshot
 import build.raft.app.data.InMemoryRaftKeyValueStore
 import build.raft.app.data.KeyValueChatLayoutPreferenceStore
-import build.raft.app.data.LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY
 import build.raft.app.data.REGISTERED_SERVER_FEATURE_FLAG_KEYS
-import build.raft.app.data.SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS
+import build.raft.app.data.RAFT_LONG_MESSAGE_COLLAPSE_GLOBAL_REVISION_KEY
 import build.raft.app.data.RaftAgentLounge
+import build.raft.app.data.RaftLongMessageCollapseConversationPreference
 import build.raft.app.data.RaftLongMessageCollapsePreferenceStore
+import build.raft.app.data.RaftMessageDisplayPrefs
+import build.raft.app.data.RaftMessageDisplayPrefsStore
 import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.StoredAuthUser
-import build.raft.app.data.raftLongMessageCollapseEffective
 import build.raft.app.data.raftLongMessageCollapseOverrideKey
 import build.raft.app.data.raftLongMessageCollapseParseOverride
 import build.raft.app.model.ChannelId
@@ -26,7 +28,6 @@ import build.raft.app.model.Presence
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
 import build.raft.app.model.ThreadId
-import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
 import build.raft.app.network.sync.ReadStateV1DiagnosticOverrideController
 import build.raft.app.resources.parseRaftPluralForms
@@ -34,6 +35,7 @@ import build.raft.app.resources.raftPluralFormFor
 import build.raft.app.thread.RaftCodeBlockExpansionCacheLimit
 import build.raft.app.thread.RaftLongMessageBodyLayoutState
 import build.raft.app.thread.RaftLongMessageCollapseController
+import build.raft.app.thread.RaftLongMessageCollapseConversationSetting
 import build.raft.app.thread.RaftLongMessageRawScrollRequest
 import build.raft.app.thread.RaftStickyCollapseCandidate
 import build.raft.app.thread.RaftThreadScreenPayload
@@ -50,7 +52,6 @@ import build.raft.app.thread.raftLongMessageFadeHeightPx
 import build.raft.app.thread.raftLongMessageMayExceedCollapseThreshold
 import build.raft.app.thread.raftLongMessageSearchHitInBody
 import build.raft.app.thread.raftLongMessageToggleScrollPlan
-import build.raft.app.thread.resolveLongMessageAutoFoldFlag
 import build.raft.app.thread.selectStickyCollapseTarget
 import build.raft.app.thread.threadQuoteReplyBlocksFromRenderSegments
 import kotlinx.coroutines.runBlocking
@@ -158,19 +159,79 @@ class RaftLongMessageCollapseTest {
         assertEquals(RaftLongMessageRawScrollRequest(rawIndex = 4, scrollOffset = 900), plan.rawScrollRequest)
     }
 
-    // --- effective setting -----------------------------------------------------------------
+    // --- effective setting (decoupled Appearance + per-channel) ----------------------------
 
     @Test
-    fun effectiveSettingIsOverrideElseGlobal() {
-        assertTrue(raftLongMessageCollapseEffective(globalEnabled = true, channelOverride = null))
-        assertFalse(raftLongMessageCollapseEffective(globalEnabled = false, channelOverride = null))
-        assertFalse(raftLongMessageCollapseEffective(globalEnabled = true, channelOverride = false))
-        assertTrue(raftLongMessageCollapseEffective(globalEnabled = false, channelOverride = true))
+    fun appearanceSettingAndPerChannelFoldSoonerAreIndependentAndDefaultOff() = runBlocking {
+        val kv = InMemoryRaftKeyValueStore()
+        val store = RaftLongMessageCollapsePreferenceStore(kv)
+        val chatLayout = KeyValueChatLayoutPreferenceStore(kv)
+
+        // Both default OFF.
+        assertFalse(store.readGlobalEnabled())
+        assertFalse(store.readLocalChannelEnabled("srv-1", "ch-1"))
+        assertFalse(store.readConversation("srv-1", "ch-1").effective)
+
+        // Turning Appearance "Fold long messages" ON does NOT turn on per-channel 320dp mode.
+        chatLayout.saveLongMessageCollapseEnabled(true)
+        assertTrue(store.readGlobalEnabled())
+        assertFalse(store.readLocalChannelEnabled("srv-1", "ch-1"))
+        assertFalse(store.readConversation("srv-1", "ch-1").effective)
+        assertFalse(
+            RaftLongMessageCollapseConversationSetting(
+                preference = store.readConversation("srv-1", "ch-1"),
+                available = true,
+                onSetEnabled = {},
+            ).effective,
+        )
+
+        // Turning per-channel "Fold messages sooner" ON is scoped to that server + channel.
+        chatLayout.saveLongMessageCollapseEnabled(false)
+        val enabled = store.setConversationEnabled("srv-1", "ch-1", enabled = true)
+        assertTrue(enabled.localChannelEnabled)
+        assertTrue(enabled.effective)
+        assertEquals("on", kv.getString(raftLongMessageCollapseOverrideKey("srv-1", "ch-1")))
+        assertFalse(store.readConversation("srv-1", "ch-2").effective)
+        assertFalse(store.readConversation("srv-2", "ch-1").effective)
+
+        // Toggling Appearance ON and back OFF does NOT void or alter per-channel settings.
+        chatLayout.saveLongMessageCollapseEnabled(true)
+        assertTrue(store.readLocalChannelEnabled("srv-1", "ch-1"))
+        assertTrue(store.readConversation("srv-1", "ch-1").effective)
+        assertFalse(store.readConversation("srv-1", "ch-2").effective)
+
+        chatLayout.saveLongMessageCollapseEnabled(false)
+        assertTrue(store.readLocalChannelEnabled("srv-1", "ch-1"))
+        assertTrue(store.readConversation("srv-1", "ch-1").effective)
+
+        // Turning per-channel OFF clears its key regardless of Appearance state.
+        chatLayout.saveLongMessageCollapseEnabled(true)
+        val disabled = store.setConversationEnabled("srv-1", "ch-1", enabled = false)
+        assertFalse(disabled.localChannelEnabled)
+        assertFalse(disabled.effective)
+        assertNull(kv.getString(raftLongMessageCollapseOverrideKey("srv-1", "ch-1")))
+
+        // Account value wins over device-local per-channel state when present.
+        assertTrue(
+            RaftLongMessageCollapseConversationSetting(
+                preference = RaftLongMessageCollapseConversationPreference(globalEnabled = false, channelOverride = null),
+                available = true,
+                onSetEnabled = {},
+                accountEnabled = true,
+            ).effective,
+        )
+        assertFalse(
+            RaftLongMessageCollapseConversationSetting(
+                preference = RaftLongMessageCollapseConversationPreference(globalEnabled = true, channelOverride = true),
+                available = true,
+                onSetEnabled = {},
+                accountEnabled = false,
+            ).effective,
+        )
     }
 
     @Test
     fun globalDefaultsOffButAnExplicitChoiceIsKept() {
-        // Web #10275 (artin 2026-10-27): long messages show in full unless a person turns collapsing on.
         val fresh = RaftLongMessageCollapsePreferenceStore(InMemoryRaftKeyValueStore())
         assertFalse(fresh.readGlobalEnabled())
         val optedIn = RaftLongMessageCollapsePreferenceStore(globalOnStore())
@@ -183,67 +244,60 @@ class RaftLongMessageCollapseTest {
     }
 
     @Test
-    fun perConversationOverrideIsKeyedByServerAndChannel() = runBlocking {
-        val kv = globalOnStore() // these cases start from a global ON switch
+    fun migrateToAccountOnceDoesNotMigrateAppearanceOnIntoPerChannelCompactMode() = runBlocking {
+        val kv = globalOnStore()
         val store = RaftLongMessageCollapsePreferenceStore(kv)
-        val chatLayout = KeyValueChatLayoutPreferenceStore(kv)
-
-        val off = store.setConversationEnabled("srv-1", "ch-1", enabled = false)
-        assertEquals(false, off.channelOverride)
-        assertFalse(off.effective)
-        assertEquals("off@0", kv.getString(raftLongMessageCollapseOverrideKey("srv-1", "ch-1")))
-        // Other channel / other server follow the global switch.
-        assertTrue(store.readConversation("srv-1", "ch-2").effective)
-        assertTrue(store.readConversation("srv-2", "ch-1").effective)
-
-        // Setting the channel back to the global value clears the override.
-        val follow = store.setConversationEnabled("srv-1", "ch-1", enabled = true)
-        assertTrue(follow.followsGlobal)
-        assertNull(kv.getString(raftLongMessageCollapseOverrideKey("srv-1", "ch-1")))
-
-        // Global off: the other channel follows; an ON override set now is live.
-        chatLayout.saveLongMessageCollapseEnabled(false)
-        assertFalse(store.readConversation("srv-1", "ch-2").effective)
-        val on = store.setConversationEnabled("srv-1", "ch-1", enabled = true)
-        assertEquals(true, on.channelOverride)
-        assertTrue(on.effective)
-    }
-
-    @Test
-    fun globalChangeVoidsOverridesAndTheyStayVoidWhenGlobalChangesBack() = runBlocking {
-        val kv = globalOnStore() // these cases start from a global ON switch
-        val store = RaftLongMessageCollapsePreferenceStore(kv)
-        val chatLayout = KeyValueChatLayoutPreferenceStore(kv)
-        store.setConversationEnabled("srv", "ch", enabled = false) // global on, channel off
-
-        chatLayout.saveLongMessageCollapseEnabled(false) // global now equals the override
-        val afterOff = store.readConversation("srv", "ch")
-        assertTrue(afterOff.followsGlobal)
-        assertFalse(afterOff.effective)
-
-        chatLayout.saveLongMessageCollapseEnabled(true) // and back: the channel follows, now on
-        val afterOn = store.readConversation("srv", "ch")
-        assertTrue(afterOn.followsGlobal)
-        assertTrue(afterOn.effective)
-        // Reads are pure; the void entry is removed by the explicit prune.
-        assertEquals("off@0", kv.getString(raftLongMessageCollapseOverrideKey("srv", "ch")))
-        store.pruneVoidOverride("srv", "ch")
-        assertNull(kv.getString(raftLongMessageCollapseOverrideKey("srv", "ch")))
-    }
-
-    @Test
-    fun bareOnOffOverridesFromTheFirstReleaseStayLiveAtRevisionZero() = runBlocking {
-        val kv =
-            InMemoryRaftKeyValueStore(
-                mapOf(GlobalCollapseKey to "true", raftLongMessageCollapseOverrideKey("srv", "ch") to "off")
+        val previousApiProvider = RaftMessageDisplayPrefsStore.apiProvider
+        var patchAttempts = 0
+        RaftMessageDisplayPrefsStore.apiProvider = {
+            patchAttempts += 1
+            null
+        }
+        try {
+            // Appearance is ON, but channel has NO explicit per-channel opt-in -> must not write to account.
+            store.migrateToAccountOnce(
+                serverId = "srv-1",
+                channelId = "ch-1",
+                account = RaftMessageDisplayPrefs(collapseLongMessages = false, prefsVersion = 0L),
             )
-        val store = RaftLongMessageCollapsePreferenceStore(kv)
-        assertEquals(false, store.readChannelOverride("srv", "ch"))
-        store.pruneVoidOverride("srv", "ch")
-        assertEquals("off", kv.getString(raftLongMessageCollapseOverrideKey("srv", "ch")))
-        // The next global change voids it like any other override.
-        KeyValueChatLayoutPreferenceStore(kv).saveLongMessageCollapseEnabled(false)
-        assertNull(store.readChannelOverride("srv", "ch"))
+            assertEquals(0, patchAttempts)
+        } finally {
+            RaftMessageDisplayPrefsStore.apiProvider = previousApiProvider
+        }
+    }
+
+    @Test
+    fun legacyOverrideEntriesRespectHistoricalVoidStateAndPruneCleanly() = runBlocking {
+        // Legacy "off@0" is treated as OFF and pruned on housekeeping.
+        val offKv =
+            InMemoryRaftKeyValueStore(
+                mapOf(GlobalCollapseKey to "true", raftLongMessageCollapseOverrideKey("srv", "ch") to "off@0")
+            )
+        val offStore = RaftLongMessageCollapsePreferenceStore(offKv)
+        assertFalse(offStore.readLocalChannelEnabled("srv", "ch"))
+        offStore.pruneVoidOverride("srv", "ch")
+        assertNull(offKv.getString(raftLongMessageCollapseOverrideKey("srv", "ch")))
+
+        // Legacy live "on@0" at revision 0 stays live even when Appearance toggles.
+        val liveOnKv =
+            InMemoryRaftKeyValueStore(
+                mapOf(raftLongMessageCollapseOverrideKey("srv", "ch") to "on@0")
+            )
+        val liveOnStore = RaftLongMessageCollapsePreferenceStore(liveOnKv)
+        assertTrue(liveOnStore.readLocalChannelEnabled("srv", "ch"))
+        KeyValueChatLayoutPreferenceStore(liveOnKv).saveLongMessageCollapseEnabled(true)
+        assertTrue(liveOnStore.readLocalChannelEnabled("srv", "ch"))
+
+        // Legacy already-voided "on@0" at revision 1 does not resurrect.
+        val voidedOnKv =
+            InMemoryRaftKeyValueStore(
+                mapOf(
+                    RAFT_LONG_MESSAGE_COLLAPSE_GLOBAL_REVISION_KEY to "1",
+                    raftLongMessageCollapseOverrideKey("srv", "ch") to "on@0",
+                )
+            )
+        val voidedOnStore = RaftLongMessageCollapsePreferenceStore(voidedOnKv)
+        assertFalse(voidedOnStore.readLocalChannelEnabled("srv", "ch"))
         assertNull(raftLongMessageCollapseParseOverride("maybe"))
         assertNull(raftLongMessageCollapseParseOverride("on@x"))
     }
@@ -614,6 +668,17 @@ class RaftLongMessageCollapseTest {
         val brush3 = layoutState.fadeBrushFor(height = 800f, fade = 144f)
         assertSame(brush1, brush2, "same geometry must reuse cached fade Brush")
         assertNotSame(brush1, brush3, "height change must rebuild fade Brush")
+
+        // Opaque surface scrim brushes cache by (height, fade, fadeBackgroundColor).
+        val scrim1 = layoutState.fadeBrushFor(height = 960f, fade = 144f, fadeBackgroundColor = Color.White)
+        val scrim2 = layoutState.fadeBrushFor(height = 960f, fade = 144f, fadeBackgroundColor = Color.White)
+        val scrimDark = layoutState.fadeBrushFor(height = 960f, fade = 144f, fadeBackgroundColor = Color.Black)
+        val fallbackTranslucent = layoutState.fadeBrushFor(height = 960f, fade = 144f, fadeBackgroundColor = Color.White.copy(alpha = 0.5f))
+        val fallbackNull = layoutState.fadeBrushFor(height = 960f, fade = 144f, fadeBackgroundColor = null)
+        assertSame(scrim1, scrim2, "same opaque color and geometry must reuse cached scrim Brush")
+        assertNotSame(scrim1, scrimDark, "surface color change must rebuild scrim Brush")
+        assertNotSame(scrimDark, fallbackTranslucent, "translucent color must switch to fallback alpha mask")
+        assertSame(fallbackTranslucent, fallbackNull, "translucent color and null share fallback mask key")
     }
 
     @Test
@@ -700,25 +765,16 @@ class RaftLongMessageCollapseTest {
         )
     }
 
-    // --- long_message_auto_fold_v0 parity (slock#19321/#19328/#19336, #proj-chat:#76) ------
+    // --- Appearance "Fold long messages" (slock#19321/#19328/#19336, #proj-chat:#76) -------
 
     @Test
-    fun autoFoldFeatureFlagIsRegisteredDefaultOffAndSupportsDiagnosticOverrides() {
-        assertTrue(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+    fun longMessageAutoFoldServerFlagIsRetiredAndUnregistered() {
+        assertFalse("long_message_auto_fold_v0" in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
         assertEquals(REGISTERED_SERVER_FEATURE_FLAG_KEYS.distinct(), REGISTERED_SERVER_FEATURE_FLAG_KEYS)
-        assertFalse(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
 
         val now = { 1_000L }
         val registry = DiagnosticFeatureFlagOverrideRegistry(now, ReadStateV1DiagnosticOverrideController(now))
-        assertTrue(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY in registry.supportedKeys)
-        assertFalse(resolveLongMessageAutoFoldFlag(serverFeatureFlags = null, registry = registry, serverId = "srv-1"))
-
-        registry.configureEntitlement(true)
-        registry.setMode(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn)
-        assertTrue(resolveLongMessageAutoFoldFlag(serverFeatureFlags = null, registry = registry, serverId = "srv-1"))
-
-        registry.setMode(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff)
-        assertFalse(resolveLongMessageAutoFoldFlag(serverFeatureFlags = null, registry = registry, serverId = "srv-1"))
+        assertFalse("long_message_auto_fold_v0" in registry.supportedKeys)
     }
 
     @Test

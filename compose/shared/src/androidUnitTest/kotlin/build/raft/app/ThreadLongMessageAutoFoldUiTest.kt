@@ -21,9 +21,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
@@ -36,8 +38,14 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.PagerManager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.InMemoryRaftKeyValueStore
+import build.raft.app.data.KeyValueChatLayoutPreferenceStore
 import build.raft.app.data.RaftDisplayPreferenceRuntime
+import build.raft.app.data.RaftLocalPreferenceStore
+import build.raft.app.data.RaftLongMessageCollapsePreferenceRevision
+import build.raft.app.data.RaftSharedKeyValueStoreProvider
 import build.raft.app.data.SharedPreferenceStore
+import build.raft.app.data.raftSharedPreferenceStore
 import build.raft.app.markdown.RAFT_MARKDOWN_CODE_BLOCK_SURFACE_TAG
 import build.raft.app.markdown.RAFT_MARKDOWN_CODE_BLOCK_TOGGLE_TAG
 import build.raft.app.markdown.RaftMarkdownBody
@@ -47,15 +55,22 @@ import build.raft.app.thread.RAFT_LONG_MESSAGE_STICKY_COLLAPSE_BUTTON_TAG
 import build.raft.app.thread.RAFT_LONG_MESSAGE_TOGGLE_TAG
 import build.raft.app.thread.RaftLongMessageCollapseController
 import build.raft.app.thread.RaftLongMessageCollapsibleBody
+import build.raft.app.thread.RaftLongMessageFadeDrawMode
 import build.raft.app.thread.ThreadAgentTypingLineHeight
 import build.raft.app.thread.ThreadListViewport
 import build.raft.app.thread.ThreadQuoteReplyBody
 import build.raft.app.thread.ThreadStickyCollapseBarOverlay
 import build.raft.app.thread.raftLongMessageCollapseViewport
+import build.raft.app.thread.rememberLongMessageAutoFoldEnabled
 import com.tencent.kuiklybase.markdown.compose.LocalRaftMarkdownFitWidth
+import kotlinx.coroutines.runBlocking
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -80,6 +95,7 @@ class ThreadLongMessageAutoFoldUiTest {
     }
 
     private val store = MemoryStore()
+    private lateinit var kvStore: InMemoryRaftKeyValueStore
     private val livePager =
         object : Pager() {}.apply {
             pagerId = "thread-long-message-auto-fold-ui-test"
@@ -89,7 +105,10 @@ class ThreadLongMessageAutoFoldUiTest {
 
     @BeforeTest
     fun setUp() {
+        kvStore = InMemoryRaftKeyValueStore()
+        RaftSharedKeyValueStoreProvider.installAppScopeFactory(RaftLocalPreferenceStore.KuiklyNamespace) { kvStore }
         RaftDisplayPreferenceRuntime.resetForTest(store)
+        RaftLongMessageCollapsePreferenceRevision.bump()
         PagerManager.register(livePager)
     }
 
@@ -97,6 +116,8 @@ class ThreadLongMessageAutoFoldUiTest {
     fun tearDown() {
         PagerManager.unregister(livePager)
         RaftDisplayPreferenceRuntime.resetForTest(null)
+        RaftSharedKeyValueStoreProvider.clearAppScopeFactoryForTests()
+        RaftLongMessageCollapsePreferenceRevision.bump()
     }
 
     private fun tallCodeMarkdown(lines: Int = 60): String =
@@ -501,5 +522,137 @@ class ThreadLongMessageAutoFoldUiTest {
             val restoredBounds = onNodeWithTag(RAFT_MARKDOWN_CODE_BLOCK_SURFACE_TAG).getUnclippedBoundsInRoot()
             val restoredHeightDp = (restoredBounds.bottom - restoredBounds.top).value
             assertTrue(restoredHeightDp > 900f, "expected expanded code block > 900dp after scroll-back, was $restoredHeightDp")
+        }
+
+    @Test
+    fun appearancePreferenceDefaultsOffAndReactivelyDrivesAutoFoldWithoutServerFlags() =
+        runRobolectricComposeUiTest {
+            val prose = (1..45).joinToString("\n\n") { "Paragraph $it with enough text to exceed six hundred dp." }
+            val body = tallCodeMarkdown(60) + "\n\n" + prose
+            val controller = RaftLongMessageCollapseController(initialAutoFoldEnabled = false, initialCompactMode = false)
+            var observedAutoFold = true
+
+            setContent {
+                val pager = remember { livePager }
+                val autoFoldEnabled = rememberLongMessageAutoFoldEnabled()
+                observedAutoFold = autoFoldEnabled
+                CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                    RaftDesignSystemTheme {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(RaftColor.Canvas)
+                                .raftLongMessageCollapseViewport(
+                                    controller = controller,
+                                    verticalContentPaddingPx = 0,
+                                    autoFoldEnabled = autoFoldEnabled,
+                                    compactMode = false,
+                                )
+                        ) {
+                            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                                RaftLongMessageCollapsibleBody(
+                                    controller = controller.takeIf { autoFoldEnabled },
+                                    messageId = "msg-pref",
+                                    contentKey = "msg-pref:v1",
+                                    alignEnd = false,
+                                    fadeBackgroundColor = RaftColor.Canvas,
+                                    onToggle = {
+                                        controller.setExpanded("msg-pref", !controller.isExpanded("msg-pref"))
+                                    },
+                                ) {
+                                    RaftMarkdownBody(body = body, isTagValid = { false })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            waitForIdle()
+            // Default OFF: zero folding, zero toggles, zero fade Paint allocated.
+            assertFalse(observedAutoFold)
+            onAllNodesWithTag(RAFT_LONG_MESSAGE_TOGGLE_TAG).assertCountEquals(0)
+            onAllNodesWithTag(RAFT_MARKDOWN_CODE_BLOCK_TOGGLE_TAG).assertCountEquals(0)
+            assertFalse(controller.hasFadePaintAllocatedForTest())
+
+            // Turning Appearance "Fold long messages" ON reactively activates 600dp body + 360dp code block fold.
+            runOnIdle {
+                runBlocking {
+                    KeyValueChatLayoutPreferenceStore(raftSharedPreferenceStore()).saveLongMessageCollapseEnabled(true)
+                }
+            }
+            waitForIdle()
+            assertTrue(observedAutoFold)
+            onAllNodesWithTag(RAFT_LONG_MESSAGE_TOGGLE_TAG).assertCountEquals(1)
+            onAllNodesWithTag(RAFT_MARKDOWN_CODE_BLOCK_TOGGLE_TAG).assertCountEquals(1)
+            // Force a draw pass so drawWithContent executes on both collapsed body and code block.
+            onRoot().captureToImage()
+            // Opaque backdrop scrim path used on both body and code block -> zero saveLayer / Paint allocations.
+            assertEquals(RaftLongMessageFadeDrawMode.OpaqueScrim, controller.lastBodyFadeDrawModeForTest)
+            assertNull(controller.lastBodyFadeSaveLayerRectForTest)
+            assertFalse(controller.hasFadePaintAllocatedForTest())
+
+            // Turning Appearance back OFF disables auto-fold cleanly.
+            runOnIdle {
+                runBlocking {
+                    KeyValueChatLayoutPreferenceStore(raftSharedPreferenceStore()).saveLongMessageCollapseEnabled(false)
+                }
+            }
+            waitForIdle()
+            assertFalse(observedAutoFold)
+            onAllNodesWithTag(RAFT_LONG_MESSAGE_TOGGLE_TAG).assertCountEquals(0)
+            onAllNodesWithTag(RAFT_MARKDOWN_CODE_BLOCK_TOGGLE_TAG).assertCountEquals(0)
+        }
+
+    @Test
+    fun collapsedBodyNullFadeBackgroundFallsBackToBottomStripSaveLayerOnly() =
+        runRobolectricComposeUiTest {
+            val prose = (1..45).joinToString("\n\n") { "Paragraph $it with enough text to exceed six hundred dp." }
+            val controller = RaftLongMessageCollapseController(initialAutoFoldEnabled = true, initialCompactMode = false)
+
+            setContent {
+                val pager = remember { livePager }
+                CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                    RaftDesignSystemTheme {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(RaftColor.Canvas)
+                                .raftLongMessageCollapseViewport(
+                                    controller = controller,
+                                    verticalContentPaddingPx = 0,
+                                    autoFoldEnabled = true,
+                                    compactMode = false,
+                                )
+                        ) {
+                            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                                RaftLongMessageCollapsibleBody(
+                                    controller = controller,
+                                    messageId = "msg-fallback",
+                                    contentKey = "msg-fallback:v1",
+                                    alignEnd = false,
+                                    fadeBackgroundColor = null,
+                                    onToggle = {
+                                        controller.setExpanded("msg-fallback", !controller.isExpanded("msg-fallback"))
+                                    },
+                                ) {
+                                    RaftMarkdownBody(body = prose, isTagValid = { false })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            waitForIdle()
+            onAllNodesWithTag(RAFT_LONG_MESSAGE_TOGGLE_TAG).assertCountEquals(1)
+            // Force a draw pass so drawWithContent executes the strip-only saveLayer fallback.
+            onRoot().captureToImage()
+            assertEquals(RaftLongMessageFadeDrawMode.StripSaveLayer, controller.lastBodyFadeDrawModeForTest)
+            assertTrue(controller.hasFadePaintAllocatedForTest())
+            val stripRect = assertNotNull(controller.lastBodyFadeSaveLayerRectForTest)
+            // saveLayer must ONLY cover the bottom fade strip (48dp), never 0..height (600dp).
+            assertTrue(stripRect.top > 0f, "strip saveLayer must start below top, was $stripRect")
+            assertTrue(stripRect.height < controller.thresholdPx * 0.25f, "strip saveLayer must be a small bottom band, was $stripRect vs threshold=${controller.thresholdPx}")
         }
 }

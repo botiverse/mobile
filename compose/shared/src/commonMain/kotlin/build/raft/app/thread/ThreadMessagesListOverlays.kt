@@ -54,7 +54,7 @@ import build.raft.app.currentRaftDateTimeContext
 private const val ThreadMessageListEndFadeZIndex = 1f
 /** Over the messages, under the jump pills and the inline search bar's popups. */
 private const val ThreadAgentTypingLineZIndex = 1.5f
-/** Viewport-bottom opaque Collapse bar (`long_message_auto_fold_v0`): over status row, under jump pills. */
+/** Viewport-bottom opaque Collapse bar (Appearance "Fold long messages"): over status row, under jump pills. */
 private const val ThreadStickyCollapseBarZIndex = 2f
 /** Above the list rows and the inline search bar's neighbours, as the old floating pills. */
 private const val ThreadJumpControlsZIndex = 5f
@@ -335,7 +335,7 @@ private data class StickyCollapseScrollSnapshot(
 )
 
 /**
- * Restartable leaf hosting the viewport-bottom opaque `Collapse` bar (`long_message_auto_fold_v0`,
+ * Restartable leaf hosting the viewport-bottom opaque `Collapse` bar (Appearance "Fold long messages",
  * `raft-design#1695`, `#proj-chat:#76`). Sits above the composer / status row / floating mention
  * card and below the bottom jump pills so nothing overlaps. Observes list scroll ONLY while at
  * least one expanded overflowing message or chat code block is mounted (`controller.hasStickyCandidates`).

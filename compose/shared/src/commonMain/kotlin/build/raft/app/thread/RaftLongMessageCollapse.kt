@@ -7,7 +7,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -16,7 +15,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +31,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -45,10 +44,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.available
-import build.raft.app.data.LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY
 import build.raft.app.data.RaftLongMessageCollapseConversationPreference
-import build.raft.app.data.RaftLongMessageCollapseDetailKind
-import build.raft.app.data.raftLongMessageCollapseDetailKind
 import build.raft.app.data.RaftLongMessageCollapsePreferenceRevision
 import build.raft.app.data.RaftLongMessageCollapsePreferenceStore
 import build.raft.app.data.raftSharedPreferenceStore
@@ -57,17 +53,9 @@ import build.raft.app.data.RaftAgentLounge
 import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.RaftMessageDisplayPrefsResult
 import build.raft.app.data.RaftMessageDisplayPrefsStore
-import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.SharedHomeContentState
-import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.raftMessageDisplayPrefsKey
 import build.raft.app.model.ChannelId
-import build.raft.app.model.ServerId
-import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
-import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
-import build.raft.app.network.sync.DiagnosticFeatureFlagScope
-import build.raft.app.network.sync.DiagnosticFeatureFlagScopeKind
-import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -93,10 +81,10 @@ import kotlin.math.roundToInt
 /** Height a collapsed body is clipped to in compact opt-in / legacy mode (dp); web: 320px. */
 internal const val RaftLongMessageCollapseMaxHeightDp = 320
 
-/** Default wall-of-text guardrail height when `long_message_auto_fold_v0` is enabled (dp); web: 600px. */
+/** Wall-of-text guardrail height when Appearance "Fold long messages" is enabled (dp); web: 600px. */
 internal const val RaftLongMessageAutoFoldMaxHeightDp = 600
 
-/** Height a collapsed chat code block is clipped to when `long_message_auto_fold_v0` is enabled (dp); web: 360px. */
+/** Height a collapsed chat code block is clipped to when Appearance "Fold long messages" is enabled (dp); web: 360px. */
 internal const val RaftCodeBlockCollapseMaxHeightDp = 360
 
 /** Share of the thread viewport height a collapsed body may take at most (short viewports). */
@@ -140,102 +128,15 @@ internal const val RAFT_LONG_MESSAGE_STICKY_COLLAPSE_BUTTON_TAG = "long-message-
 internal const val RaftCodeBlockExpansionCacheLimit = 200
 
 /**
- * Read-only evaluation of [LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY] for [serverId] + diagnostics
- * override [registry]. Safe to call in composition (never writes registry state).
- */
-internal fun resolveLongMessageAutoFoldFlag(
-    serverFeatureFlags: SharedServerFeatureFlags?,
-    registry: DiagnosticFeatureFlagOverrideRegistry,
-    serverId: String?,
-): Boolean {
-    val normalizedServerId = serverId?.trim().orEmpty()
-    val serverEffective =
-        normalizedServerId.isNotEmpty() &&
-            serverFeatureFlags?.isEnabled(ServerId(normalizedServerId), LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY) == true
-    val snapshot = registry.snapshot(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY)
-    if (!snapshot.entitled) return serverEffective
-    return when (snapshot.mode) {
-        DiagnosticFeatureFlagOverrideMode.ForceOn -> true
-        DiagnosticFeatureFlagOverrideMode.ForceOff -> false
-        DiagnosticFeatureFlagOverrideMode.Server -> serverEffective
-    }
-}
-
-/** Records the diagnostics override decision off composition when diagnostics are entitled. */
-internal fun recordLongMessageAutoFoldFlagDecision(
-    serverFeatureFlags: SharedServerFeatureFlags?,
-    registry: DiagnosticFeatureFlagOverrideRegistry,
-    environmentId: String,
-    accountId: String,
-    serverId: String,
-) {
-    val scope =
-        DiagnosticFeatureFlagScope(
-            environmentId = environmentId.trim().trimEnd('/'),
-            accountId = accountId.trim(),
-            serverId = serverId.trim(),
-        )
-    if (!scope.isValidFor(DiagnosticFeatureFlagScopeKind.ServerExact)) return
-    if (!registry.snapshot(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY).entitled) return
-    val serverEffective =
-        serverFeatureFlags?.isEnabled(ServerId(scope.serverId), LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY) == true
-    registry.decide(key = LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY, serverEffective = serverEffective, scope = scope)
-}
-
-/**
- * Observes [LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY] for [serverId] plus local diagnostics overrides.
+ * Observes the per-device Appearance "Fold long messages" setting (default OFF). When ON, enables
+ * the 600dp / 80% wall-of-text fold, independent 360dp / 60% chat code-block fold, and bottom
+ * sticky Collapse bar.
  */
 @Composable
-internal fun rememberLongMessageAutoFoldFlag(
-    provider: RaftSharedStoreProvider?,
-    serverId: String?,
-): Boolean {
-    val flags = provider?.serverFeatureFlags
-    val flagRevision = flags?.snapshotRevision?.collectAsState()?.value ?: 0L
-    val overrideRevisions =
-        remember { ProcessDiagnosticFeatureFlagOverrides.registry.revisionFor(LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY) }
-    val overrideRevision by overrideRevisions.collectAsState()
-    var sessionRevision by remember(provider) { mutableLongStateOf(0L) }
-    LaunchedEffect(provider) {
-        provider?.authStore?.sessionChanges?.collect { sessionRevision += 1L }
-    }
-    val scope =
-        remember(provider, serverId, sessionRevision) {
-            readLongMessageAutoFoldScope(provider, serverId)
-        }
-    LaunchedEffect(provider, scope, flagRevision) {
-        recordLongMessageAutoFoldFlagDecision(
-            serverFeatureFlags = flags,
-            registry = ProcessDiagnosticFeatureFlagOverrides.registry,
-            environmentId = scope.environmentId,
-            accountId = scope.accountId,
-            serverId = scope.serverId,
-        )
-    }
-    return remember(flags, scope.serverId, flagRevision, overrideRevision) {
-        resolveLongMessageAutoFoldFlag(
-            serverFeatureFlags = flags,
-            registry = ProcessDiagnosticFeatureFlagOverrides.registry,
-            serverId = scope.serverId,
-        )
-    }
-}
-
-private fun readLongMessageAutoFoldScope(
-    provider: RaftSharedStoreProvider?,
-    serverId: String?,
-): DiagnosticFeatureFlagScope {
-    val session = runCatching { provider?.authStore?.readCommittedSessionSnapshot() }.getOrNull()
-    val effectiveServerId =
-        serverId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: session?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: session?.servers?.firstOrNull()?.id?.trim().orEmpty()
-    val environmentId = runCatching { provider?.apiEnvironmentStore?.current()?.apiBaseUrl }.getOrNull().orEmpty()
-    return DiagnosticFeatureFlagScope(
-        environmentId = environmentId.trim().trimEnd('/'),
-        accountId = session?.user?.id?.trim().orEmpty(),
-        serverId = effectiveServerId,
-    )
+internal fun rememberLongMessageAutoFoldEnabled(): Boolean {
+    val store = remember { RaftLongMessageCollapsePreferenceStore(raftSharedPreferenceStore()) }
+    val revision by RaftLongMessageCollapsePreferenceRevision.revision.collectAsState()
+    return remember(store, revision) { store.readGlobalEnabled() }
 }
 
 /** Width x height of the thread viewport that caps the threshold (px). */
@@ -593,7 +494,7 @@ internal fun selectStickyCollapseTarget(
 /**
  * Context contract bridging chat message bodies (`RaftLongMessageCollapsibleBody`) and Markdown
  * fenced/indented code blocks (`RaftMarkdownCodeBlockContent`). Null outside chat message bodies
- * (or when `long_message_auto_fold_v0` is OFF), so document/attachment previews, quoted replies,
+ * (or when Appearance "Fold long messages" is OFF), so document/attachment previews, quoted replies,
  * forwarded bundles, Mermaid fallbacks, and share captures never fold code blocks.
  */
 @Stable
@@ -603,7 +504,6 @@ internal interface RaftCodeBlockCollapseHost {
     val thresholdPx: Int
     val collapseGeneration: Int
     val messageHasStickyCollapse: Boolean
-    fun fadePaint(): Paint
     fun isExpanded(cacheKey: String): Boolean
     fun registerExpandedOverflowingChild(cacheKey: String)
     fun unregisterExpandedOverflowingChild(cacheKey: String)
@@ -751,6 +651,9 @@ internal class RaftLongMessageCollapseController(
     internal fun expandedCodeBlockCountForTest(): Int = expandedCodeBlocks.size
 
     internal fun hasFadePaintAllocatedForTest(): Boolean = cachedFadePaint != null
+
+    internal var lastBodyFadeDrawModeForTest: RaftLongMessageFadeDrawMode = RaftLongMessageFadeDrawMode.None
+    internal var lastBodyFadeSaveLayerRectForTest: Rect? = null
 
     /**
      * Updates the active feature flag ([autoFoldEnabled]) and per-conversation compact preference
@@ -1233,6 +1136,12 @@ private fun raftLongMessageCollapseViewportModifier(
         layout(placeable.width, placeable.height) { placeable.place(0, 0) }
     }
 
+internal enum class RaftLongMessageFadeDrawMode {
+    None,
+    OpaqueScrim,
+    StripSaveLayer,
+}
+
 internal class RaftLongMessageBodyLayoutState {
     var collapsible: Boolean = false
     // Plain Boolean rather than MutableState: Measure runs strictly before Draw in the same frame,
@@ -1241,22 +1150,112 @@ internal class RaftLongMessageBodyLayoutState {
     var clipped: Boolean = false
     private var fadeBrushHeight: Float = -1f
     private var fadeBrushFade: Float = -1f
+    private var fadeBrushBackgroundColor: Color = Color.Unspecified
     private var fadeBrush: Brush? = null
 
-    fun fadeBrushFor(height: Float, fade: Float): Brush {
+    /**
+     * Returns a cached bottom-fade [Brush] keyed by `(height, fade, fadeBackgroundColor)`:
+     * - Opaque [fadeBackgroundColor] (`alpha >= 1f`): vertical gradient scrim from transparent to
+     *   [fadeBackgroundColor] drawn directly over content with zero `saveLayer`.
+     * - Null or translucent [fadeBackgroundColor]: `BlendMode.DstIn` alpha mask used by the
+     *   bottom-strip-only `saveLayer` fallback.
+     */
+    fun fadeBrushFor(height: Float, fade: Float, fadeBackgroundColor: Color? = null): Brush {
+        val keyColor =
+            if (fadeBackgroundColor != null && fadeBackgroundColor.alpha >= 1f) {
+                fadeBackgroundColor
+            } else {
+                Color.Unspecified
+            }
         val existing = fadeBrush
-        if (existing != null && fadeBrushHeight == height && fadeBrushFade == fade) {
+        if (
+            existing != null &&
+                fadeBrushHeight == height &&
+                fadeBrushFade == fade &&
+                fadeBrushBackgroundColor == keyColor
+        ) {
             return existing
         }
-        return Brush.verticalGradient(
-            0f to Color.Black, // raft-color: DstIn alpha mask, not a visible colour
-            1f to Color.Transparent,
-            startY = height - fade,
-            endY = height
+        return (
+            if (keyColor != Color.Unspecified) {
+                Brush.verticalGradient(
+                    0f to keyColor.copy(alpha = 0f),
+                    1f to keyColor,
+                    startY = height - fade,
+                    endY = height,
+                )
+            } else {
+                Brush.verticalGradient(
+                    0f to Color.Black, // raft-color: DstIn alpha mask, not a visible colour
+                    1f to Color.Transparent,
+                    startY = height - fade,
+                    endY = height,
+                )
+            }
         ).also {
             fadeBrushHeight = height
             fadeBrushFade = fade
+            fadeBrushBackgroundColor = keyColor
             fadeBrush = it
+        }
+    }
+}
+
+internal fun ContentDrawScope.drawRaftLongMessageClippedFade(
+    controller: RaftLongMessageCollapseController,
+    layoutState: RaftLongMessageBodyLayoutState,
+    fadePx: Float,
+    fadeBackgroundColor: Color?,
+) {
+    if (!layoutState.clipped) {
+        controller.lastBodyFadeDrawModeForTest = RaftLongMessageFadeDrawMode.None
+        controller.lastBodyFadeSaveLayerRectForTest = null
+        drawContent()
+        return
+    }
+    val width = size.width
+    val height = size.height
+    val fade = minOf(fadePx, height)
+    if (fadeBackgroundColor != null && fadeBackgroundColor.alpha >= 1f) {
+        controller.lastBodyFadeDrawModeForTest = RaftLongMessageFadeDrawMode.OpaqueScrim
+        controller.lastBodyFadeSaveLayerRectForTest = null
+        clipRect(0f, 0f, width, height) {
+            this@drawRaftLongMessageClippedFade.drawContent()
+            if (fade > 0f) {
+                drawRect(
+                    brush = layoutState.fadeBrushFor(height, fade, fadeBackgroundColor),
+                    topLeft = Offset(0f, height - fade),
+                    size = Size(width, fade),
+                )
+            }
+        }
+    } else {
+        // Fallback when container backdrop is unknown/translucent: draw the top region directly
+        // and limit `saveLayer` strictly to the bottom `fade` strip (never full `0..height`).
+        controller.lastBodyFadeDrawModeForTest = RaftLongMessageFadeDrawMode.StripSaveLayer
+        val fadeTop = (height - fade).coerceAtLeast(0f)
+        if (fadeTop > 0f) {
+            clipRect(0f, 0f, width, fadeTop) {
+                this@drawRaftLongMessageClippedFade.drawContent()
+            }
+        }
+        if (fade > 0f) {
+            val stripRect = Rect(0f, fadeTop, width, height)
+            controller.lastBodyFadeSaveLayerRectForTest = stripRect
+            clipRect(0f, fadeTop, width, height) {
+                val canvas = drawContext.canvas
+                canvas.saveLayer(stripRect, controller.fadePaint())
+                this@drawRaftLongMessageClippedFade.drawContent()
+                drawRect(
+                    brush = layoutState.fadeBrushFor(height, fade, null),
+                    topLeft = Offset(0f, fadeTop),
+                    size = Size(width, fade),
+                    blendMode = BlendMode.DstIn,
+                )
+                canvas.restore()
+            }
+        } else {
+            controller.lastBodyFadeSaveLayerRectForTest = null
         }
     }
 }
@@ -1276,6 +1275,7 @@ internal fun RaftLongMessageCollapsibleBody(
     onToggle: () -> Unit,
     bodyIdentityKey: String = contentKey,
     hasBilingualOriginalBody: Boolean = false,
+    fadeBackgroundColor: Color? = null,
     onCodeBlockExpand: (outerWasCollapsed: Boolean, heightGrowPx: Int) -> Unit = { _, _ -> },
     onCodeBlockCollapse: (codeBlockTopInWindowPx: Float?, heightShrinkPx: Int) -> Unit = { _, _ -> },
     content: @Composable () -> Unit
@@ -1340,7 +1340,6 @@ internal fun RaftLongMessageCollapsibleBody(
                         get() = controller.collapseGeneration(messageId)
                     override val messageHasStickyCollapse: Boolean
                         get() = outerHasStickyCollapseState.value
-                    override fun fadePaint(): Paint = controller.fadePaint()
                     override fun isExpanded(cacheKey: String): Boolean = controller.isCodeBlockExpanded(cacheKey)
                     override fun registerExpandedOverflowingChild(cacheKey: String) {
                         controller.registerExpandedOverflowingChild(messageId, cacheKey)
@@ -1388,27 +1387,14 @@ internal fun RaftLongMessageCollapsibleBody(
         }
     val layoutState = remember(contentKey) { RaftLongMessageBodyLayoutState() }
     val drawFadeModifier =
-        remember(controller, layoutState, fadePx) {
+        remember(controller, layoutState, fadePx, fadeBackgroundColor) {
             Modifier.drawWithContent {
-                if (!layoutState.clipped) {
-                    drawContent()
-                    return@drawWithContent
-                }
-                val width = size.width
-                val height = size.height
-                clipRect(0f, 0f, width, height) {
-                    val canvas = drawContext.canvas
-                    canvas.saveLayer(Rect(0f, 0f, width, height), controller.fadePaint())
-                    this@drawWithContent.drawContent()
-                    val fade = minOf(fadePx, height)
-                    drawRect(
-                        brush = layoutState.fadeBrushFor(height, fade),
-                        topLeft = Offset(0f, height - fade),
-                        size = Size(width, fade),
-                        blendMode = BlendMode.DstIn
-                    )
-                    canvas.restore()
-                }
+                drawRaftLongMessageClippedFade(
+                    controller = controller,
+                    layoutState = layoutState,
+                    fadePx = fadePx,
+                    fadeBackgroundColor = fadeBackgroundColor,
+                )
             }
         }
     val outerCollapseCallback = remember(latestOnToggle) { { latestOnToggle.value() } }
@@ -1654,10 +1640,11 @@ internal fun RaftThreadScreenPayload.longMessageCollapseConversationId(
 }
 
 /**
- * One conversation's collapse switch as a settings row and the thread read it. [accountEnabled]
- * is the account's value (web `message-display-settings`, the same on every device) once it is
- * known; until then, and where the server keeps none (a thread, an older server), the
- * device-local [preference] applies.
+ * One conversation's "Fold messages sooner" (320dp) switch as a settings row and the thread read
+ * it. [accountEnabled] is the account's value (web `message-display-settings`, the same on every
+ * device) once it is known; until then, and where the server keeps none (a thread, an older
+ * server), the device-local [preference]'s per-channel setting (`localChannelEnabled`, default
+ * `false`) applies — independently of the device-wide Appearance "Fold long messages" setting.
  */
 @Stable
 internal class RaftLongMessageCollapseConversationSetting(
@@ -1666,7 +1653,7 @@ internal class RaftLongMessageCollapseConversationSetting(
     val onSetEnabled: (Boolean) -> Unit,
     val accountEnabled: Boolean? = null,
 ) {
-    val effective: Boolean get() = accountEnabled ?: preference.effective
+    val effective: Boolean get() = accountEnabled ?: preference.localChannelEnabled
 }
 
 @Composable
@@ -1706,7 +1693,7 @@ internal fun rememberRaftLongMessageCollapseConversationSetting(
             }.collectAsState(initialAccountEnabled)
         }
     // Read the account's value once the push transition settles; the first time, move this
-    // device's value there (raftLongMessageCollapseMigrationWrite).
+    // device's explicit per-channel value there (raftLongMessageCollapseMigrationWrite).
     ThreadAfterMotionEffect(store, serverId, conversationId) {
         if (serverId.isNullOrBlank() || conversationId.isNullOrBlank()) return@ThreadAfterMotionEffect
         val loaded = RaftMessageDisplayPrefsStore.refresh(serverId, conversationId)
@@ -1728,14 +1715,3 @@ internal fun rememberRaftLongMessageCollapseConversationSetting(
         )
     }
 }
-
-@Composable
-internal fun RaftLongMessageCollapseConversationPreference.localizedDetail(): String =
-    stringResource(
-        when (raftLongMessageCollapseDetailKind(globalEnabled, channelOverride)) {
-            RaftLongMessageCollapseDetailKind.FollowsGlobalOn -> Res.string.conversation_long_message_collapse_follows_global_on
-            RaftLongMessageCollapseDetailKind.FollowsGlobalOff -> Res.string.conversation_long_message_collapse_follows_global_off
-            RaftLongMessageCollapseDetailKind.OverrideOn -> Res.string.conversation_long_message_collapse_override_on
-            RaftLongMessageCollapseDetailKind.OverrideOff -> Res.string.conversation_long_message_collapse_override_off
-        }
-    )

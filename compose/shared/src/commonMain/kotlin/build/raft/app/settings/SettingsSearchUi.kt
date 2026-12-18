@@ -132,6 +132,12 @@ internal val RaftSettingsSearchCopies: Map<String, RaftSettingsSearchCopy> =
                 Res.string.settings_appearance_hide_empty_sidebar_sections_title,
                 section = Res.string.settings_appearance_title,
             ),
+        "fold-long-messages" to
+            RaftSettingsSearchCopy(
+                Res.string.settings_mobile_long_message_collapse,
+                Res.string.settings_mobile_long_message_collapse_detail,
+                Res.string.settings_appearance_title,
+            ),
         "send-with" to
             RaftSettingsSearchCopy(
                 Res.string.settings_appearance_send_key_title,

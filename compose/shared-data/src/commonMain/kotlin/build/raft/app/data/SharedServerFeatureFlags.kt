@@ -638,15 +638,9 @@ object RaftEarlyAccessPolicyHost {
  */
 @RaftCoreInternalApi const val TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY: String = "task_handback_answers_v0"
 
-/**
- * Automatic long-message wall-of-text fold (`600dp / 80%`) + independent chat code-block fold
- * (`360dp / 60%`) + viewport-bottom opaque `Collapse` bar (`#wg-mobile-sync:#551`, `#proj-chat:#76`,
- * botiverse/slock `#19321`/`#19328`/`#19336`, `LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY`):
- * per server, default OFF (unresolved or missing evaluates false; non-last-known). When OFF,
- * threads keep the legacy opt-in 320dp per-channel/global collapse switch with no default 600dp
- * fold, no code-block fold, and no pinned Collapse overlay.
- */
-const val LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY: String = "long_message_auto_fold_v0"
+// long_message_auto_fold_v0 is no longer read (1.42, #proj-chat:#76 / raft-design#1713): wall-of-text
+// folding (600dp / 80%), chat code-block folding (360dp / 60%), and the bottom sticky Collapse bar
+// are now controlled by the per-device Appearance setting ("Fold long messages", default OFF).
 
 /**
  * Activity reply line under a channel or DM row's latest message (`#wg-mobile-sync:#556`,
@@ -788,8 +782,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MOBILE_SYNC_RESUME_REFRESH_FEATURE_FLAG_KEY,
     // Task hand-off card one-tap answers & hand-back actions (#proj-mobile:#689, slock #19242, default OFF).
     TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY,
-    // Automatic long-message fold (600dp/80%) + chat code-block fold (360dp/60%) (#wg-mobile-sync:#551, slock #19321, default OFF).
-    LONG_MESSAGE_AUTO_FOLD_FEATURE_FLAG_KEY,
     // Activity 1-line latest reply preview under channel/DM rows (#wg-mobile-sync:#556, slock #19378/#19397, default OFF).
     ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY,
     // Activity 2-tier latest replies preview A/B under activity_reply_line_v0 (#wg-mobile-sync:#561, slock #19414/#19417, default OFF).
