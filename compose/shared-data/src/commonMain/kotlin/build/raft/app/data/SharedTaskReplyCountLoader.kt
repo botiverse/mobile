@@ -221,38 +221,42 @@ sealed interface ChannelTaskReplyCountsResult {
     fun clearServer(serverId: String) {
         val cleanServerId = serverId.trim()
         if (cleanServerId.isEmpty()) return
-        val jobsToCancel: List<Job>
-        synchronized(lock) {
-            serverGenerations[cleanServerId] = (serverGenerations[cleanServerId] ?: 0L) + 1L
-            queued.keys.removeAll { it.serverId == cleanServerId }
-            queuedChannelEpochs.keys.removeAll { it.serverId == cleanServerId }
-            inFlightOrQueued.removeAll { it.serverId == cleanServerId }
-            unsupportedChannels.removeAll { it.serverId == cleanServerId }
-            channelAccessBlockedAtEpoch.keys.removeAll { it.serverId == cleanServerId }
-            jobsToCancel = activeJobs.entries.mapNotNull { (job, jobServerId) -> if (jobServerId == cleanServerId) job else null }
-            jobsToCancel.forEach { activeJobs.remove(it) }
-        }
+        val jobsToCancel =
+            synchronized(lock) {
+                serverGenerations[cleanServerId] = (serverGenerations[cleanServerId] ?: 0L) + 1L
+                queued.keys.removeAll { it.serverId == cleanServerId }
+                queuedChannelEpochs.keys.removeAll { it.serverId == cleanServerId }
+                inFlightOrQueued.removeAll { it.serverId == cleanServerId }
+                unsupportedChannels.removeAll { it.serverId == cleanServerId }
+                channelAccessBlockedAtEpoch.keys.removeAll { it.serverId == cleanServerId }
+                val matching =
+                    activeJobs.entries.mapNotNull { (job, jobServerId) -> if (jobServerId == cleanServerId) job else null }
+                matching.forEach { activeJobs.remove(it) }
+                matching
+            }
         jobsToCancel.forEach { it.cancel() }
     }
 
     /** Resets all queued, in-flight, and unsupported-channel state (sign-out / account switch). */
     fun reset() {
-        val jobsToCancel: List<Job>
-        synchronized(lock) {
-            resetGeneration += 1L
-            serverGenerations.clear()
-            queued.clear()
-            queuedChannelEpochs.clear()
-            inFlightOrQueued.clear()
-            unsupportedChannels.clear()
-            channelAccessBlockedAtEpoch.clear()
-            jobsToCancel = buildList {
-                flushJob?.let(::add)
-                addAll(activeJobs.keys)
+        val jobsToCancel =
+            synchronized(lock) {
+                resetGeneration += 1L
+                serverGenerations.clear()
+                queued.clear()
+                queuedChannelEpochs.clear()
+                inFlightOrQueued.clear()
+                unsupportedChannels.clear()
+                channelAccessBlockedAtEpoch.clear()
+                val pending =
+                    buildList {
+                        flushJob?.let(::add)
+                        addAll(activeJobs.keys)
+                    }
+                flushJob = null
+                activeJobs.clear()
+                pending
             }
-            flushJob = null
-            activeJobs.clear()
-        }
         jobsToCancel.forEach { it.cancel() }
     }
 
