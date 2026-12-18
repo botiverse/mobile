@@ -188,9 +188,8 @@ val LocalRaftSurfaceColor = staticCompositionLocalOf { Color.Unspecified }
  * either to pin it for the subtree (tests, previews).
  *
  * [shortHead] pins whether a phone layout ([RaftScale.Compact]) takes the 48dp short head
- * (`header-height-short`, raft-design #1644 `short-head:`). Null (the default) inherits the
- * enclosing theme's, or auto-detects from the platform screen height (`< 700dp`, e.g. iPhone SE
- * 667 and iPhone Duo outer 678).
+ * (`header-height-short`). Null (the default) inherits the enclosing theme's, or follows how the
+ * screen is held ([RaftScale.isLandscapePhoneScreen]): 48dp sideways, 56dp upright.
  *
  * This is not a Material theme: components read [RaftTheme], never `MaterialTheme`.
  */

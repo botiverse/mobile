@@ -999,8 +999,8 @@ internal fun raftHeaderIconGlyphSize(): Dp =
 /**
  * Stacks [primary] and [secondary] (separated by [gap]) while both fit vertically inside the
  * header's bounded content height; omits [secondary] from composition when a short header
- * (`< 56dp`, e.g. a 48dp short phone head whose Duo side-column top inset leaves 35dp, or large
- * Dynamic Type on a 48dp short phone head; Kirby 2026-12-08, #proj-mobile:e87c283e) cannot fit
+ * (`< 56dp`, e.g. a 48dp sideways phone head whose Duo side-column top inset leaves 35dp, or large
+ * Dynamic Type on a 48dp sideways phone head; Kirby 2026-12-08, #proj-mobile:e87c283e) cannot fit
  * both lines. Standard 56dp phone headers always keep both lines. When [secondaryFirst] is true,
  * [secondary] sits above [primary] while [primary] still stays if only one line fits.
  */

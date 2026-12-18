@@ -15,6 +15,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.tokens.RaftRadius
@@ -48,16 +49,14 @@ enum class RaftScale {
         fun of(windowWidth: Dp): RaftScale = if (windowWidth >= WideMinWidth) Wide else Compact
 
         /**
-         * Screen height below which a phone layout ([Compact]) takes the 48dp short head
-         * (`header-height-short`, raft-design #1644 `short-head:`, Kirby 2026-12-08
-         * #proj-mobile:e87c283e): iPhone SE (667) and iPhone Duo's outer screen (678) get 48dp;
-         * standard phones (~844) keep 56dp.
+         * Whether a phone layout ([Compact]) on a screen [screenSize] big takes the 48dp short head
+         * (`header-height-short`): held sideways (wider than tall) it does, held upright it keeps
+         * 56dp, whatever the screen's height (artin 2026-12-18 #proj-mobile:158c7b17, replacing
+         * raft-design #1644's `< 700dp` rule: iPhone SE 375x667 and iPhone Duo's outer 466x678
+         * upright are 56dp again, and match every other phone). An unmeasured screen keeps 56dp.
          */
-        val ShortPhoneMaxScreenHeight: Dp = 700.dp
-
-        /** Whether a phone screen [screenHeight] tall takes the short head (`< 700dp`). */
-        fun isShortPhoneScreen(screenHeight: Dp): Boolean =
-            screenHeight > 0.dp && screenHeight < ShortPhoneMaxScreenHeight
+        fun isLandscapePhoneScreen(screenSize: DpSize): Boolean =
+            screenSize.height > 0.dp && screenSize.width > screenSize.height
     }
 }
 
@@ -93,10 +92,9 @@ fun raftComponentTokens(scale: RaftScale, pointerInput: RaftPointerInput): RaftU
  * sit in the 48 head with 6 above and below: raft-ui's `wideTouch` context (raft-ui 0.103.4, raft-design
  * #1416: `header-height` 48, `bar-button-size` 36, `bar-icon-size` 20).
  *
- * In the phone layout ([RaftScale.Compact]), when [shortHead] is true (a phone screen shorter than
- * [RaftScale.ShortPhoneMaxScreenHeight], 700dp — raft-design #1644 `short-head:`: iPhone SE 667,
- * iPhone Duo outer 678), headers take [RaftControlMetrics.MobilePhoneShortHead] (48dp head with
- * 27dp `Sm` head avatar, keeping phone 44dp bar buttons).
+ * In the phone layout ([RaftScale.Compact]), when [shortHead] is true (the phone is held sideways,
+ * [RaftScale.isLandscapePhoneScreen]), headers take [RaftControlMetrics.MobilePhoneShortHead] (48dp
+ * head with 27dp `Sm` head avatar, keeping phone 44dp bar buttons); held upright they keep 56dp.
  */
 fun raftControlMetrics(
     scale: RaftScale,
@@ -274,8 +272,8 @@ data class RaftControlMetrics(
         val Mobile = of(RaftUiComponentTokens.Touch)
 
         /**
-         * The touch context on a short phone screen ([RaftScale.Compact] shorter than
-         * [RaftScale.ShortPhoneMaxScreenHeight], raft-design #1644 `short-head:`): 48dp head
+         * The touch context on a phone held sideways ([RaftScale.Compact],
+         * [RaftScale.isLandscapePhoneScreen]): 48dp head
          * (`headerHeightShort`) and 27dp `Sm` head avatar matching the location tile, while phone
          * bar buttons stay 44dp and phone sidebar rows keep their touch height.
          */
@@ -424,25 +422,23 @@ internal fun raftAutoScale(): RaftScale {
 internal expect fun raftPlatformUnmeasuredWindowWidth(): Dp?
 
 /**
- * Whether a phone layout ([RaftScale.Compact]) should use the 48dp short head based on the
- * platform's physical screen height ([RaftScale.isShortPhoneScreen], raft-design #1644). Reads
- * screen height rather than window height so the software keyboard or browser chrome never shrinks
- * headers on a standard phone.
+ * Whether a phone layout ([RaftScale.Compact]) should use the 48dp short head: when the physical
+ * screen is held sideways ([RaftScale.isLandscapePhoneScreen]). Reads the screen rather than the
+ * window so the software keyboard or browser chrome never turns an upright phone sideways.
  */
 @Composable
 @ReadOnlyComposable
 internal fun raftAutoShortHead(scale: RaftScale): Boolean {
     if (scale != RaftScale.Compact) return false
-    val screenHeight = raftPlatformScreenHeight() ?: return false
-    return RaftScale.isShortPhoneScreen(screenHeight)
+    val screenSize = raftPlatformScreenSize() ?: return false
+    return RaftScale.isLandscapePhoneScreen(screenSize)
 }
 
 /**
- * The physical screen height in dp/pt (orientation aware): iOS `UIScreen.mainScreen.bounds`,
+ * The physical screen size in dp/pt (orientation aware): iOS `UIScreen.mainScreen.bounds`,
  * Android display bounds (immune to status/navigation bars and IME), or null on desktop where
- * short-phone detection does not apply.
+ * the phone head rule does not apply.
  */
 @Composable
 @ReadOnlyComposable
-internal expect fun raftPlatformScreenHeight(): Dp?
-
+internal expect fun raftPlatformScreenSize(): DpSize?

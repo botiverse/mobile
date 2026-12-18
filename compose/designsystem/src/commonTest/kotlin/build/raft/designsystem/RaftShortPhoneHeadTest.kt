@@ -1,5 +1,6 @@
 package build.raft.designsystem
 
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.theme.RaftControlMetrics
@@ -12,21 +13,24 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Short-phone header sizing (raft-design #1644 `short-head:`, Kirby 2026-12-08
- * #proj-mobile:e87c283e): in the phone layout ([RaftScale.Compact]), screens shorter than 700dp
- * (iPhone SE 667, iPhone Duo outer 678) take the 48dp short head with 27dp `Sm` head avatar while
- * keeping 44dp phone bar buttons; standard phones (~844) stay 56dp.
+ * Phone header sizing by orientation (artin 2026-12-18 #proj-mobile:158c7b17, replacing
+ * raft-design #1644's `< 700dp` rule): in the phone layout ([RaftScale.Compact]), a screen held
+ * sideways takes the 48dp short head with 27dp `Sm` head avatar while keeping 44dp phone bar
+ * buttons; held upright every phone (iPhone SE, iPhone Duo outer, standard) keeps 56dp.
  */
 class RaftShortPhoneHeadTest {
     @Test
-    fun shortPhoneScreenHeightThresholdIsStrictlyUnder700Dp() {
-        assertEquals(700.dp, RaftScale.ShortPhoneMaxScreenHeight)
-        assertTrue(RaftScale.isShortPhoneScreen(667.dp), "iPhone SE (667dp)")
-        assertTrue(RaftScale.isShortPhoneScreen(678.dp), "iPhone Duo outer (678dp)")
-        assertTrue(RaftScale.isShortPhoneScreen(699.dp), "699dp is under 700dp")
-        assertFalse(RaftScale.isShortPhoneScreen(700.dp), "700dp keeps standard 56dp head")
-        assertFalse(RaftScale.isShortPhoneScreen(844.dp), "standard iPhone (844dp)")
-        assertFalse(RaftScale.isShortPhoneScreen(0.dp), "unmeasured 0dp does not shrink head")
+    fun phoneTakesShortHeadOnlyWhenHeldSideways() {
+        assertFalse(RaftScale.isLandscapePhoneScreen(DpSize(375.dp, 667.dp)), "iPhone SE upright")
+        assertFalse(RaftScale.isLandscapePhoneScreen(DpSize(466.dp, 678.dp)), "iPhone Duo outer upright")
+        assertFalse(RaftScale.isLandscapePhoneScreen(DpSize(669.dp, 700.dp)), "iPhone Duo inner upright")
+        assertFalse(RaftScale.isLandscapePhoneScreen(DpSize(390.dp, 844.dp)), "standard iPhone upright")
+        assertFalse(RaftScale.isLandscapePhoneScreen(DpSize(500.dp, 500.dp)), "a square screen counts as upright")
+        assertTrue(RaftScale.isLandscapePhoneScreen(DpSize(667.dp, 375.dp)), "iPhone SE sideways")
+        assertTrue(RaftScale.isLandscapePhoneScreen(DpSize(678.dp, 466.dp)), "iPhone Duo outer sideways")
+        assertTrue(RaftScale.isLandscapePhoneScreen(DpSize(844.dp, 390.dp)), "standard iPhone sideways")
+        assertFalse(RaftScale.isLandscapePhoneScreen(DpSize(0.dp, 0.dp)), "unmeasured screen keeps 56dp")
+        assertFalse(RaftScale.isLandscapePhoneScreen(DpSize(390.dp, 0.dp)), "unmeasured height keeps 56dp")
     }
 
     @Test

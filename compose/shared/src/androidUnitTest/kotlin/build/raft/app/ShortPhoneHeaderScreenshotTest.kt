@@ -66,10 +66,11 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Short-phone 48dp header screenshots (#proj-mobile:#596, raft-design #1644 `short-head:`):
- * - iPhone SE (375x667, < 700dp): Home, Channel (48dp head keeps subtitle), Artifacts list (48dp
+ * Phone 48dp header screenshots, a phone held sideways (artin 2026-12-18 #proj-mobile:158c7b17;
+ * upright phones keep 56dp, covered by [ShortPhoneHeaderUiTest]):
+ * - iPhone SE sideways (667x375): Home, Channel (48dp head keeps subtitle), Artifacts list (48dp
  *   head keeps count line), and Artifact viewer bar (48dp head).
- * - iPhone Duo outer screen (466x678, < 700dp): Artifacts list (48dp total head with 12pt side-
+ * - iPhone Duo outer screen sideways (678x466): Artifacts list (48dp total head with 12pt side-
  *   column top inset, drops count line cleanly) and Artifact viewer bar (48dp total head).
  * Verify / record as [RaftRobolectricScreenshot].
  */
@@ -99,27 +100,27 @@ class ShortPhoneHeaderScreenshotTest {
     }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
+    @Config(sdk = [34], qualifiers = "w667dp-h375dp-land-xhdpi")
     fun iphoneSeHome() = capture("short-phone.se.home") { SamplePhoneHome(topSafeArea = 20.dp) }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
+    @Config(sdk = [34], qualifiers = "w667dp-h375dp-land-xhdpi")
     fun iphoneSeChannel() = capture("short-phone.se.channel") { SamplePhoneChannel(applyTopSafeArea = false) }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
+    @Config(sdk = [34], qualifiers = "w667dp-h375dp-land-xhdpi")
     fun iphoneSeArtifacts() = capture("short-phone.se.artifacts") { SampleArtifactsHome() }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w375dp-h667dp-xhdpi")
+    @Config(sdk = [34], qualifiers = "w667dp-h375dp-land-xhdpi")
     fun iphoneSeArtifactViewer() = capture("short-phone.se.artifact-viewer") { SampleArtifactViewer(topSafeArea = 20.dp) }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w466dp-h678dp-xhdpi")
+    @Config(sdk = [34], qualifiers = "w678dp-h466dp-land-xhdpi")
     fun duoOuterArtifacts() = captureDuoOuter("short-phone.duo-outer.artifacts") { SampleArtifactsHome() }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w466dp-h678dp-xhdpi")
+    @Config(sdk = [34], qualifiers = "w678dp-h466dp-land-xhdpi")
     fun duoOuterArtifactViewer() =
         captureDuoOuter("short-phone.duo-outer.artifact-viewer") {
             SampleArtifactViewer(topSafeArea = raftTopSafeAreaPadding())
