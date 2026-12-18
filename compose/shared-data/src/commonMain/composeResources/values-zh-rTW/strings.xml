@@ -2251,6 +2251,9 @@
     <string name="member_archive_error_migration_active">工作區正在移轉中，請在完成後再試一次。</string>
     <string name="member_dialog_confirm_unassign">確定要取消「%1$s」的電腦指派嗎？</string>
     <string name="member_error_reset_agent">無法重設 Agent，請再試一次。</string>
+    <string name="member_error_start_agent">無法啟動 Agent，請再試一次。</string>
+    <string name="member_error_stop_agent">無法停止 Agent</string>
+    <string name="member_error_copy_diagnostic_info">無法複製診斷資訊</string>
     <string name="member_error_action_unavailable">無法使用 Agent 管理功能。</string>
     <string name="member_error_issue_unavailable">無法使用 Agent 問題回報功能。</string>
     <string name="member_error_avatar_edit_unavailable">無法編輯 Agent 大頭貼。</string>

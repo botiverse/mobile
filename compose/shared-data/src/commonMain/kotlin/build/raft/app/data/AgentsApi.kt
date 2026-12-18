@@ -542,8 +542,16 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
         }
     }
 
-    suspend fun stopAgent(agentId: MemberId): DataResult<AgentCommandResult> =
-        transport.stopAgent(agentId).mapAgentsCommand("agent_stop_contract_mismatch", diagnosticsLogger)
+    suspend fun stopAgent(agentId: MemberId): DataResult<AgentCommandResult> {
+        val response = transport.stopAgent(agentId)
+        val mapped = response.mapAgentsCommand("agent_stop_contract_mismatch", diagnosticsLogger)
+        val serverCode = response.serverErrorCodeOrNull()
+        return if (mapped is DataResult.Error && serverCode != null) {
+            DataResult.Error(mapped.error.copy(serverCode = serverCode))
+        } else {
+            mapped
+        }
+    }
 
     suspend fun resetAgent(agentId: MemberId, body: String): DataResult<AgentCommandResult> =
         transport.resetAgent(agentId, body).mapAgentsCommand("agent_reset_contract_mismatch", diagnosticsLogger)
@@ -1104,11 +1112,18 @@ private class AgentsContractMismatchException : IllegalStateException()
 
 private fun <T> HomeNetworkResponse.toAgentsDataError(): DataResult<T> {
     val serverMessage = serverErrorTextOrNull()
+    val httpStatus = code.takeIf { it > 0 }
     // Two-step verification on: a credential mint answers with the step-up challenge
     // (SecondFactorStepUpCoordinator runs "Verify it's you", then the request once more).
     secondFactorStepUpChallengeOrNull()?.let { challenge ->
         return DataResult.Error(
-            ScreenError(code = "second_factor_required", retryable = false, serverMessage = serverMessage, secondFactorStepUp = challenge)
+            ScreenError(
+                code = "second_factor_required",
+                retryable = false,
+                serverMessage = serverMessage,
+                secondFactorStepUp = challenge,
+                httpStatus = httpStatus,
+            )
         )
     }
     return when (code) {
@@ -1130,7 +1145,12 @@ private fun <T> HomeNetworkResponse.toAgentsDataError(): DataResult<T> {
             )
         in 500..599 ->
             DataResult.Error(
-                ScreenError(code = "server_unavailable", retryable = true, serverMessage = serverMessage)
+                ScreenError(
+                    code = "server_unavailable",
+                    retryable = true,
+                    serverMessage = serverMessage,
+                    httpStatus = httpStatus,
+                )
             )
         else ->
             DataResult.Error(
@@ -1138,7 +1158,8 @@ private fun <T> HomeNetworkResponse.toAgentsDataError(): DataResult<T> {
                     code = runtimeFormIssueCodeOrNull() ?: agentNameConflictCodeOrNull() ?: "http_$code",
                     retryable = code != 404,
                     serverMessage = serverMessage,
-                    formFieldKeys = runtimeFormV2ServerError(bodyText ?: errorBodyText)?.fieldKeys.orEmpty()
+                    formFieldKeys = runtimeFormV2ServerError(bodyText ?: errorBodyText)?.fieldKeys.orEmpty(),
+                    httpStatus = httpStatus,
                 )
             )
     }

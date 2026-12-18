@@ -77,6 +77,9 @@ import build.raft.app.data.SharedAgentDetailActions
 import build.raft.app.data.SharedAgentDetailIntent
 import build.raft.app.data.SharedAgentDetailStore
 import build.raft.app.data.SharedAgentIssueReportRequest
+import build.raft.app.data.isAuthSessionBlocker
+import build.raft.app.data.isMachineOfflineRefusal
+import build.raft.app.data.reconcileAgentStartResult
 import build.raft.app.data.ScreenError
 import build.raft.app.data.SettingsServerActionResult
 import build.raft.app.data.RaftAgentsApiClient
@@ -100,11 +103,13 @@ import build.raft.app.model.RaftTimeContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -119,6 +124,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import build.raft.app.compat.pager.LocalActivity
 import androidx.compose.ui.unit.dp
 import build.raft.app.AgentMigrationComputer
@@ -539,6 +545,9 @@ internal fun MembersDetailContent(
     val avatarEditingUnavailable = stringResource(Res.string.member_error_avatar_edit_unavailable)
     val permissionErrorTemplate = membersStringTemplate(Res.string.member_error_permission)
     val diagnosticsCopied = stringResource(Res.string.member_action_diagnostics_copied)
+    val startFailedFallback = stringResource(Res.string.member_error_start_agent)
+    val stopFailedFallback = stringResource(Res.string.member_error_stop_agent)
+    val copyDiagnosticsFailed = stringResource(Res.string.member_error_copy_diagnostic_info)
     val issueReported = stringResource(Res.string.member_action_issue_reported)
     val issueReportTitle = stringResource(Res.string.member_report_issue_title_for_agent, member.displayName)
     val issueTicketRetryFailed = stringResource(Res.string.member_report_issue_retry_ticket_failed)
@@ -801,6 +810,27 @@ internal fun MembersDetailContent(
     var actionState by remember(member.id.value, initialVisualMode) {
         mutableStateOf<MembersAgentActionState?>(null)
     }
+    var panelNotice by remember(member.id.value) { mutableStateOf<MembersAgentPanelNotice?>(null) }
+    val liveManagedActivityStatus =
+        if (isExternalAgent) {
+            null
+        } else {
+            agentStatusObservedState
+                ?.takeUnless { it.external || it.likelyOnline || it.carriedOver }
+                ?.status
+                ?: storeState.liveAgentActivity[member.id]
+        }
+    val activePanelNotice = panelNotice.reconciledFor(member.id, liveManagedActivityStatus)
+    SideEffect {
+        if (panelNotice != activePanelNotice) {
+            panelNotice = activePanelNotice
+        }
+    }
+    val latestMemberId by rememberUpdatedState(member.id)
+    val latestLiveManagedActivityStatus by rememberUpdatedState(liveManagedActivityStatus)
+    val latestStartFailedFallback by rememberUpdatedState(startFailedFallback)
+    val latestStopFailedFallback by rememberUpdatedState(stopFailedFallback)
+    val latestComputerOfflineCardHolder = remember(member.id.value) { arrayOfNulls<MembersAgentComputerOfflineCardState>(1) }
     var diagnosticActionState by remember(member.id.value) { mutableStateOf<MembersAgentDiagnosticActionState?>(null) }
     var pendingConfirmation by remember(member.id.value) {
         mutableStateOf<MembersAgentLifecycleAction?>(null)
@@ -1131,25 +1161,80 @@ internal fun MembersDetailContent(
             }
             return
         }
+        val targetAgentId = member.id
         scope.launch {
             pendingConfirmation = null
+            if (action == MembersAgentLifecycleAction.Start || action == MembersAgentLifecycleAction.Stop) {
+                panelNotice = null
+            }
             actionState = MembersAgentActionState(action, inProgress = true)
-            val result =
+            val rawResult =
                 if (sharedAgentDetailStore != null && agentDetailActions != null) {
-                    sharedAgentDetailStore.runLifecycleAction(member.id, action, agentDetailActions, workspaceChoice)
+                    sharedAgentDetailStore.runLifecycleAction(
+                        agentId = targetAgentId,
+                        action = action,
+                        actions = agentDetailActions,
+                        workspaceChoice = workspaceChoice,
+                        liveActivityFallback = { latestLiveManagedActivityStatus.takeIf { latestMemberId == targetAgentId } },
+                    )
                 } else {
                     try {
-                        requireNotNull(callback).invoke(member.id, action, workspaceChoice)
+                        requireNotNull(callback).invoke(targetAgentId, action, workspaceChoice)
                     } catch (cancellation: CancellationException) {
                         throw cancellation
                     } catch (_: Throwable) {
                         DataResult.Error(ScreenError("agent_${action.actionKey}_failed"))
                     }
                 }
+            val result =
+                if (action == MembersAgentLifecycleAction.Start) {
+                    reconcileAgentStartResult(
+                        agentId = targetAgentId,
+                        result = rawResult,
+                        liveActivity = latestLiveManagedActivityStatus,
+                    )
+                } else {
+                    rawResult
+                }
+            if (latestMemberId != targetAgentId) return@launch
             val error = result.membersLifecycleError(action)
             if (error == null && action.isRestartResetDialogAction()) {
                 restartResetDialogOpen = false
                 restartResetSelection = MembersAgentLifecycleAction.Restart
+            }
+            when (action) {
+                MembersAgentLifecycleAction.Start -> {
+                    panelNotice =
+                        when {
+                            error == null -> null
+                            error.code == "agent_start_in_flight" -> panelNotice
+                            error.isMachineOfflineRefusal() && latestComputerOfflineCardHolder[0] != null -> null
+                            else ->
+                                MembersAgentPanelNotice(
+                                    agentId = targetAgentId,
+                                    kind = MembersAgentPanelNoticeKind.Start,
+                                    message = membersAgentStartRefusalText(error, latestStartFailedFallback),
+                                    traceId = error.traceId,
+                                    error = error,
+                                ).reconciledFor(targetAgentId, latestLiveManagedActivityStatus)
+                        }
+                }
+                MembersAgentLifecycleAction.Stop -> {
+                    panelNotice =
+                        when {
+                            error == null -> null
+                            error.code == "agent_stop_in_flight" -> panelNotice
+                            else ->
+                                MembersAgentPanelNotice(
+                                    agentId = targetAgentId,
+                                    kind = MembersAgentPanelNoticeKind.Other,
+                                    message = membersAgentStopRefusalText(error, latestStopFailedFallback),
+                                    traceId = error.traceId,
+                                    error = error,
+                                )
+                        }
+                }
+                else -> Unit
             }
             actionState =
                 MembersAgentActionState(
@@ -1192,6 +1277,7 @@ internal fun MembersDetailContent(
         } else {
             null
         }
+    latestComputerOfflineCardHolder[0] = computerOfflineCard
     val computerRevokedNote =
         if (member.kind == MemberKind.Agent) {
             resolveMembersAgentComputerRevokedNoteState(
@@ -1243,15 +1329,37 @@ internal fun MembersDetailContent(
     }
     fun copyDiagnostics() {
         val diagnostics = buildMembersAgentDiagnostics(member, detail, agentStatusIndicatorState)
-        if (sharedAgentDetailStore != null && agentDetailActions != null) {
-            sharedAgentDetailStore.copyDiagnostics(diagnostics, agentDetailActions, diagnosticsCopied)
-        } else {
-            onCopyAgentDiagnostics(diagnostics)
-            diagnosticActionState =
-                MembersAgentDiagnosticActionState(
-                    actionKey = "copy",
-                    inProgress = false,
-                    successLabel = diagnosticsCopied
+        val copied =
+            if (sharedAgentDetailStore != null && agentDetailActions != null) {
+                sharedAgentDetailStore.copyDiagnostics(diagnostics, agentDetailActions, diagnosticsCopied)
+            } else {
+                try {
+                    onCopyAgentDiagnostics(diagnostics)
+                    diagnosticActionState =
+                        MembersAgentDiagnosticActionState(
+                            actionKey = "copy",
+                            inProgress = false,
+                            successLabel = diagnosticsCopied
+                        )
+                    true
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Throwable) {
+                    diagnosticActionState =
+                        MembersAgentDiagnosticActionState(
+                            actionKey = "copy",
+                            inProgress = false,
+                            error = ScreenError("agent_copy_diagnostics_failed")
+                        )
+                    false
+                }
+            }
+        if (!copied) {
+            panelNotice =
+                MembersAgentPanelNotice(
+                    agentId = member.id,
+                    kind = MembersAgentPanelNoticeKind.Other,
+                    message = copyDiagnosticsFailed,
                 )
         }
     }
@@ -1471,6 +1579,8 @@ internal fun MembersDetailContent(
                             migrationState = migrationState,
                             runtimeErrorDisplay = runtimeErrorDisplay,
                             runtimeErrorText = runtimeErrorText,
+                            panelNotice = activePanelNotice,
+                            onDismissPanelNotice = { panelNotice = null },
                             lifecycleInFlight = lifecycleInFlight,
                             effectiveDiagnosticActionState = effectiveDiagnosticActionState,
                             reportIssueOffered = reportIssueOffered,
@@ -1553,6 +1663,12 @@ internal fun MembersDetailContent(
                             managementMenuOpen = true
                         }
                     }
+                )
+            }
+            if (member.kind == MemberKind.Agent && activePanelNotice != null) {
+                MembersAgentStartErrorNotice(
+                    notice = activePanelNotice,
+                    onDismiss = { panelNotice = null },
                 )
             }
             val runtimeErrorBanner =
@@ -1689,7 +1805,7 @@ internal fun MembersDetailContent(
                     } else {
                         LazyColumn(
                             state = agentTabListStates.getValue(pageTab),
-                            modifier = Modifier.fillMaxSize().raftSafeAreaHorizontalPadding(),
+                            modifier = Modifier.fillMaxSize().raftSafeAreaHorizontalPadding().testTag("member-detail-tab-scroll-${pageTab.name.lowercase()}"),
                             verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Md),
                         ) {
                             // Web AgentWorkspace's path bar sits right under the tabs: no spacer.
@@ -2257,7 +2373,15 @@ internal fun DataResult<AgentLifecycleActionResult>.membersLifecycleError(action
             if (data.success) null else ScreenError("agent_${action.actionKey}_failed")
         is DataResult.Empty -> ScreenError(reason.name, retryable = false)
         is DataResult.Error -> error
-        is DataResult.NoPermission -> ScreenError(blocker.code, retryable = false)
+        is DataResult.NoPermission ->
+            ScreenError(
+                code = blocker.code,
+                retryable = false,
+                serverMessage = blocker.serverMessage,
+                serverCode = blocker.serverCode,
+                traceId = blocker.traceId,
+                httpStatus = if (blocker.isAuthSessionBlocker()) 401 else 403,
+            )
     }
 
 internal data class MembersManagementMenuItemSpec(

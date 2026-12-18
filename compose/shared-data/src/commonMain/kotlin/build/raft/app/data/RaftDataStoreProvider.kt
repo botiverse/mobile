@@ -1,6 +1,9 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.model.AgentStatus
+import build.raft.app.model.MemberId
+import build.raft.app.model.ServerId
 
 import kotlin.concurrent.Volatile
 
@@ -26,6 +29,13 @@ import kotlin.concurrent.Volatile
     fun createAuthDataSourceForCurrentEnvironment(
         avatarCacheNativeCache: RaftAvatarNativeCache = UnsupportedRaftAvatarNativeCache,
     ): SharedAuthDataSource
+
+    /**
+     * Latest live (non-carried-over) agent activity status from the process presence registry
+     * for [agentId] on [serverId], or null when unknown. Used to reconcile uncertain Start
+     * timeouts (e.g. 504) once the Computer already pushed live running activity (#triage:#922).
+     */
+    fun currentLiveAgentActivity(serverId: ServerId, agentId: MemberId): AgentStatus? = null
 }
 
 /**

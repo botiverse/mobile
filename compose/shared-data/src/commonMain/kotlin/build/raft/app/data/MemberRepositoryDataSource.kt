@@ -6,6 +6,7 @@ import build.raft.app.raftAvatarDiagnosticsHash
 
 import build.raft.app.data.runtimeform.v2.runtimeFormV2ServerError
 import build.raft.app.data.runtimeform.v2.withRuntimeFormV2
+import build.raft.app.model.AgentStatus
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
@@ -884,6 +885,8 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
     /** In-memory roster lookup (e.g. the shared server-members store); must never fetch. */
     private val cachedMembersProvider: (ServerId) -> List<MemberProfile> = { emptyList() },
     private val channelAuthorityStore: SharedChannelAuthorityStore?,
+    /** Live agent activity lookup for Start timeout reconciliation (#triage:#922); null falls back to [RaftDataStoreRegistry]. */
+    private val liveAgentActivityProvider: ((ServerId, MemberId) -> AgentStatus?)? = null,
 ) : MemberRepository {
     @OptIn(RaftCoreInternalApi::class)
     constructor(
@@ -899,9 +902,13 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
         logger = logger,
         cachedMembersProvider = cachedMembersProvider,
         channelAuthorityStore = null,
+        liveAgentActivityProvider = null,
     )
     private fun resolvedChannelAuthorityStore(): SharedChannelAuthorityStore? =
         channelAuthorityStore ?: RaftDataStoreRegistry.currentOrNull()?.channelAuthorityStore
+    private fun resolvedLiveAgentActivity(serverId: ServerId, agentId: MemberId): AgentStatus? =
+        liveAgentActivityProvider?.invoke(serverId, agentId)
+            ?: RaftDataStoreRegistry.currentOrNull()?.currentLiveAgentActivity(serverId, agentId)
     private val agentsApiClient = RaftAgentsApiClient(
         transport = RaftAgentsNetworkApi(networkClient),
         diagnosticsLogger = { message -> logger("agents_api $message") }
@@ -1545,10 +1552,22 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
         priority: DataRequestPriority,
         agentId: MemberId
     ): DataResult<AgentLifecycleActionResult> {
-        currentContext() ?: return authRequired()
+        val context = currentContext() ?: return authRequired()
         if (agentId.value.isBlank()) return DataResult.Empty(EmptyReason.NoMembers)
         return executeAgentLifecycleAction(agentId, "start") {
-            agentsApiClient.startAgent(agentId).toLifecycleActionResult(agentId = agentId, action = "start")
+            val raw =
+                try {
+                    agentsApiClient.startAgent(agentId).toLifecycleActionResult(agentId = agentId, action = "start")
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Throwable) {
+                    DataResult.Error(ScreenError("agent_start_failed"))
+                }
+            reconcileAgentStartResult(
+                agentId = agentId,
+                result = raw,
+                liveActivity = resolvedLiveAgentActivity(context.server.id, agentId),
+            )
         }
     }
 

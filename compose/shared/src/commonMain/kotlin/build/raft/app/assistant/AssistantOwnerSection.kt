@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
@@ -18,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,11 +54,16 @@ import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.assistantOwnerNotesCanSave
 import build.raft.app.data.assistantOwnerNotesShowsCounter
 import build.raft.app.data.assistantOwnerNotesTooLong
+import build.raft.app.data.isAgentLiveRunningActivity
+import build.raft.app.data.isAuthSessionBlocker
 import build.raft.app.data.myAssistantState
+import build.raft.app.data.reconcileAgentStartResult
 import build.raft.app.data.rememberServerFeatureLatched
 import build.raft.app.model.MemberId
 import build.raft.app.model.ServerId
 import build.raft.app.raftRelativeTimestampLabel
+import build.raft.app.rememberRaftAgentStatusIndicatorState
+import build.raft.app.rememberRaftScopedAgentStatusResolver
 import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftBanner
 import build.raft.designsystem.components.RaftBannerSize
@@ -967,6 +974,19 @@ private fun AssistantOwnerPausedNoticeBody(
     var startedFrom by remember(agentId) { mutableStateOf<String?>(null) }
     var starting by remember(agentId) { mutableStateOf(false) }
     var failure by remember(agentId) { mutableStateOf<ScreenError?>(null) }
+    val statusResolver = rememberRaftScopedAgentStatusResolver(owner.serverMembersStore, owner.serverId)
+    val liveActivityStatus =
+        rememberRaftAgentStatusIndicatorState(statusResolver, agentId.trim())
+            ?.takeUnless { it.external || it.likelyOnline || it.carriedOver }
+            ?.status
+    val activeFailure = if (isAgentLiveRunningActivity(liveActivityStatus)) null else failure
+    SideEffect {
+        if (failure != null && activeFailure == null) {
+            failure = null
+        }
+    }
+    val latestLiveActivityStatus by rememberUpdatedState(liveActivityStatus)
+    val latestAgentId by rememberUpdatedState(agentId)
     val scope = rememberCoroutineScope()
     val revokedMessage = stringResource(Res.string.agent_status_computer_access_revoked)
     val noComputerMessage = stringResource(Res.string.member_machine_no_computer_assigned)
@@ -975,23 +995,32 @@ private fun AssistantOwnerPausedNoticeBody(
     AssistantPausedBanner(
         line = assistantPausedLine(pausedAt, rostered?.assistantPausedByName),
         starting = starting,
-        failed = failure != null,
-        failureTraceId = failure?.traceId,
+        failed = activeFailure != null,
+        failureTraceId = activeFailure?.traceId,
         onStart =
             start?.let {
                 {
                     if (!starting) {
+                        val targetAgentId = agentId
+                        val targetMemberId = MemberId(agentId.trim())
                         starting = true
                         failure = null
                         scope.launch {
-                            val result =
+                            val rawResult =
                                 try {
-                                    start(MemberId(agentId.trim()))
+                                    start(targetMemberId)
                                 } catch (cancellation: CancellationException) {
                                     throw cancellation
                                 } catch (_: Throwable) {
                                     DataResult.Error(ScreenError("agent_start_failed", traceId = null))
                                 }
+                            val result =
+                                reconcileAgentStartResult(
+                                    agentId = targetMemberId,
+                                    result = rawResult,
+                                    liveActivity = latestLiveActivityStatus,
+                                )
+                            if (latestAgentId != targetAgentId) return@launch
                             starting = false
                             val error = assistantStartError(result)
                             when {
@@ -1007,7 +1036,7 @@ private fun AssistantOwnerPausedNoticeBody(
                                 // The profile's own Start is on its way; its answer updates the roster.
                                 error.code == AssistantStartInFlightCode -> Unit
                                 else -> {
-                                    failure = error
+                                    failure = if (isAgentLiveRunningActivity(latestLiveActivityStatus)) null else error
                                     val refusal = assistantStartRefusal(error) ?: return@launch
                                     owner.onErrorToast(
                                         when (refusal) {
@@ -1052,7 +1081,15 @@ internal fun assistantStartError(result: DataResult<AgentLifecycleActionResult>)
         is DataResult.Content -> if (result.data.success) null else ScreenError("agent_start_failed", traceId = null)
         is DataResult.Empty -> ScreenError(result.reason.name, retryable = false, traceId = null)
         is DataResult.Error -> result.error
-        is DataResult.NoPermission -> ScreenError(result.blocker.code, retryable = false, traceId = result.blocker.traceId)
+        is DataResult.NoPermission ->
+            ScreenError(
+                code = result.blocker.code,
+                retryable = false,
+                serverMessage = result.blocker.serverMessage,
+                serverCode = result.blocker.serverCode,
+                traceId = result.blocker.traceId,
+                httpStatus = if (result.blocker.isAuthSessionBlocker()) 401 else 403,
+            )
     }
 
 /**

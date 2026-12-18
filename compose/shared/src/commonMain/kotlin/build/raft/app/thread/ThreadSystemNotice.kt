@@ -86,6 +86,14 @@ internal fun systemNoticeText(
     return text.toString()
 }
 
+/**
+ * A `" · "` separator keeps to the words before it: a line that wraps breaks
+ * after the dot, never before, so no line starts with `"·"` (web
+ * `bindSeparators` in `systemNoticeCopy.ts`, botiverse/slock #19502).
+ */
+internal fun bindSystemNoticeSeparators(text: String): String =
+    text.replace(" · ", "\u00a0· ")
+
 /** Web `formatSystemNoticeDuration`: seconds under a minute, minutes under 90, else hours to one decimal. */
 @Composable
 internal fun systemNoticeDurationText(ms: Long): String =
@@ -478,7 +486,7 @@ internal fun resolveLocalizedSystemNotice(
     }
     parsed.systemNotice?.let {
         return ResolvedLocalizedSystemNotice(
-            text = systemNoticeText(it, timeContext = timeContext),
+            text = bindSystemNoticeSeparators(systemNoticeText(it, timeContext = timeContext)),
             appendExpandedDetails = true,
             subject = it.subject,
         )

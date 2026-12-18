@@ -2251,6 +2251,9 @@
     <string name="member_archive_error_migration_active">Идёт перенос рабочего пространства. Попробуйте ещё раз, когда он завершится.</string>
     <string name="member_dialog_confirm_unassign">Отвязать компьютер от агента «%1$s»?</string>
     <string name="member_error_reset_agent">Не удалось сбросить агента. Попробуйте ещё раз.</string>
+    <string name="member_error_start_agent">Не удалось запустить агента. Попробуйте ещё раз.</string>
+    <string name="member_error_stop_agent">Не удалось остановить агента</string>
+    <string name="member_error_copy_diagnostic_info">Не удалось скопировать диагностические данные</string>
     <string name="member_error_action_unavailable">Управление агентом недоступно.</string>
     <string name="member_error_issue_unavailable">Отправка отчётов о проблемах агента недоступна.</string>
     <string name="member_error_avatar_edit_unavailable">Изменение аватара агента недоступно.</string>
