@@ -111,6 +111,7 @@ private fun ReminderRunTaskChip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // The chip keeps its whole ref; only the title beside it truncates (`botiverse/slock#19493`).
         Row(
             modifier =
                 Modifier
@@ -149,6 +150,7 @@ private fun ReminderRunTaskChip(
             color = colors.foregroundMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
     }
 }
@@ -232,11 +234,12 @@ private fun ReminderPlainGroupRow(
     }
 }
 
-/** One settled fire row (web `ReminderRunRow.tsx`): mono bold time (+ due time if late), state, tasks. */
+/** One settled fire row (web `ReminderRunRow.tsx`): mono bold time (+ due time/date if late), state, tasks. */
 @Composable
 internal fun ReminderRunRow(
     run: AgentReminderRun,
     timeContext: RaftTimeContext,
+    nowEpochMillis: Long,
     divider: Boolean,
     resolveDmPeerName: ((channelId: String) -> String?)?,
     onOpenTask: ((AgentReminderRunTask) -> Unit)?,
@@ -245,9 +248,11 @@ internal fun ReminderRunRow(
     val tone = remember(state) { reminderRunTone(state) }
     val tasksLine = remember(run) { runTasksLine(run) }
     val firedClock = remember(run.firedAt, timeContext) { formatReminderClockAt(run.firedAt, timeContext) }
-    val scheduledClock =
-        remember(run.scheduledAt, timeContext, state) {
-            if (state is ReminderRunState.Late) formatReminderClockAt(run.scheduledAt, timeContext) else null
+    val scheduledText =
+        if (state is ReminderRunState.Late) {
+            formatRunScheduledFor(run, timeContext, nowEpochMillis)
+        } else {
+            null
         }
     val stateText = formatRunState(state)
     ReminderPlainGroupRow(
@@ -265,9 +270,9 @@ internal fun ReminderRunRow(
                     color = RaftTheme.colors.foreground,
                     modifier = Modifier.testTag("reminder-run-time"),
                 )
-                if (scheduledClock != null) {
+                if (scheduledText != null) {
                     RaftText(
-                        text = stringResource(Res.string.agent_reminder_runs_scheduled_for, scheduledClock),
+                        text = scheduledText,
                         style = RaftTheme.typography.monoMeta,
                         color = RaftTheme.colors.foregroundMuted,
                         modifier = Modifier.testTag("reminder-run-scheduled"),
@@ -646,6 +651,7 @@ internal fun ReminderDetailPage(
                                         ReminderRunRow(
                                             run = run,
                                             timeContext = timeContext,
+                                            nowEpochMillis = nowEpochMillis,
                                             divider = index > 0,
                                             resolveDmPeerName = resolveDmPeerName,
                                             onOpenTask = onOpenTask,

@@ -42,6 +42,8 @@ import build.raft.app.members.reminders.EmptyRunsState
 import build.raft.app.members.reminders.REMINDER_FIRED_ONCE_KEEP_MS
 import build.raft.app.members.reminders.REMINDER_MISSED_LONG_MS
 import build.raft.app.members.reminders.ReminderAccessRegistry
+import build.raft.app.members.reminders.ReminderDurationPart
+import build.raft.app.members.reminders.ReminderDurationUnit
 import build.raft.app.members.reminders.ReminderRowState
 import build.raft.app.members.reminders.ReminderRunState
 import build.raft.app.members.reminders.ReminderRunsAction
@@ -59,6 +61,7 @@ import build.raft.app.members.reminders.formatReminderRunTaskLabel
 import build.raft.app.members.reminders.groupRunsByDay
 import build.raft.app.members.reminders.nextRunsCursor
 import build.raft.app.members.reminders.reduceReminderRuns
+import build.raft.app.members.reminders.reminderDurationParts
 import build.raft.app.members.reminders.reminderRowState
 import build.raft.app.members.reminders.reminderRowSummary
 import build.raft.app.members.reminders.reminderRowTone
@@ -598,6 +601,22 @@ class ReminderRunsModelTest {
             reminderSchedule(AgentReminderSummary("s1", "t", recurrenceDescription = "every 30m")),
         )
         assertEquals(
+            ReminderSchedule.Interval(3_600_000L),
+            reminderSchedule(AgentReminderSummary("s1h-m", "t", recurrenceDescription = "every 60m")),
+        )
+        assertEquals(
+            ReminderSchedule.Interval(3_600_000L),
+            reminderSchedule(AgentReminderSummary("s1h", "t", recurrenceDescription = "every 1h")),
+        )
+        assertEquals(
+            ReminderSchedule.Interval(86_400_000L),
+            reminderSchedule(AgentReminderSummary("s1d-h", "t", recurrenceDescription = "every 24h")),
+        )
+        assertEquals(
+            ReminderSchedule.Interval(86_400_000L),
+            reminderSchedule(AgentReminderSummary("s1d", "t", recurrenceDescription = "every 1d")),
+        )
+        assertEquals(
             ReminderSchedule.Daily(9, 0, "Asia/Shanghai"),
             reminderSchedule(AgentReminderSummary("s2", "t", recurrenceDescription = "daily at 09:00 Asia/Shanghai")),
         )
@@ -694,5 +713,53 @@ class ReminderRunsModelTest {
         assertEquals(RaftCivilDate(2024, 2, 29), stepReminderCivilDate(RaftCivilDate(2024, 3, 1), -1L))
         assertEquals(RaftCivilDate(2026, 12, 31), stepReminderCivilDate(RaftCivilDate(2027, 1, 1), -1L))
         assertEquals(RaftCivilDate(2027, 1, 1), stepReminderCivilDate(RaftCivilDate(2026, 12, 31), 1L))
+    }
+
+    @Test
+    fun reminderDurationPartsUsesWholeUnitsAcrossEveryThreshold() {
+        val minute = 60_000L
+        val hour = 60L * minute
+
+        // Under 1 minute: seconds, minimum 1 (never 0 seconds or 0 minutes).
+        assertEquals(listOf(ReminderDurationPart(1, ReminderDurationUnit.Second)), reminderDurationParts(-5_000L))
+        assertEquals(listOf(ReminderDurationPart(1, ReminderDurationUnit.Second)), reminderDurationParts(0L))
+        assertEquals(listOf(ReminderDurationPart(1, ReminderDurationUnit.Second)), reminderDurationParts(400L))
+        assertEquals(listOf(ReminderDurationPart(30, ReminderDurationUnit.Second)), reminderDurationParts(30_000L))
+        assertEquals(listOf(ReminderDurationPart(60, ReminderDurationUnit.Second)), reminderDurationParts(59_500L))
+
+        // Under 60 rounded minutes: minutes.
+        assertEquals(listOf(ReminderDurationPart(1, ReminderDurationUnit.Minute)), reminderDurationParts(60_000L))
+        assertEquals(listOf(ReminderDurationPart(45, ReminderDurationUnit.Minute)), reminderDurationParts(45 * minute))
+        // Rounds to 60 minutes -> promoted to 1 hour with 0 minutes dropped.
+        assertEquals(listOf(ReminderDurationPart(1, ReminderDurationUnit.Hour)), reminderDurationParts(59 * minute + 40_000L))
+
+        // Under 24 hours: hours + remaining minutes (omitting 0 minutes).
+        assertEquals(listOf(ReminderDurationPart(2, ReminderDurationUnit.Hour)), reminderDurationParts(2 * hour))
+        assertEquals(
+            listOf(ReminderDurationPart(1, ReminderDurationUnit.Hour), ReminderDurationPart(1, ReminderDurationUnit.Minute)),
+            reminderDurationParts(hour + minute),
+        )
+        assertEquals(
+            listOf(ReminderDurationPart(18, ReminderDurationUnit.Hour), ReminderDurationPart(6, ReminderDurationUnit.Minute)),
+            reminderDurationParts(18 * hour + 6 * minute),
+        )
+        // Rounds to 1440 minutes (24h) -> promoted to 1 day with 0 hours dropped.
+        assertEquals(listOf(ReminderDurationPart(1, ReminderDurationUnit.Day)), reminderDurationParts(23 * hour + 59 * minute + 40_000L))
+
+        // 24 hours or more: days + rounded remaining hours (omitting 0 hours).
+        assertEquals(listOf(ReminderDurationPart(1, ReminderDurationUnit.Day)), reminderDurationParts(24 * hour))
+        assertEquals(
+            listOf(ReminderDurationPart(1, ReminderDurationUnit.Day), ReminderDurationPart(2, ReminderDurationUnit.Hour)),
+            reminderDurationParts(26 * hour + 20 * minute),
+        )
+        assertEquals(
+            listOf(ReminderDurationPart(1, ReminderDurationUnit.Day), ReminderDurationPart(3, ReminderDurationUnit.Hour)),
+            reminderDurationParts(26 * hour + 30 * minute),
+        )
+        assertEquals(listOf(ReminderDurationPart(2, ReminderDurationUnit.Day)), reminderDurationParts(48 * hour))
+        assertEquals(
+            listOf(ReminderDurationPart(2, ReminderDurationUnit.Day), ReminderDurationPart(3, ReminderDurationUnit.Hour)),
+            reminderDurationParts(51 * hour),
+        )
     }
 }

@@ -15,7 +15,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftColor
 import build.raft.app.RaftMonoFamily
@@ -110,7 +109,7 @@ internal fun MembersAgentActivityOperatorEvents(
     }
 }
 
-/** raft-ui `SystemMessage`: time · text, centered, one line; Raft's own restarts at 60%. */
+/** raft-ui `SystemMessage`: time · text, centered and wrapping (`botiverse/slock#19499`); Raft's own restarts at 60%. */
 @Composable
 private fun MembersAgentActivityOperatorEventLine(event: AgentOperatorEvent, timeContext: RaftTimeContext) {
     val timeColor = RaftColor.TextBlack.copy(alpha = 0.4f)
@@ -137,8 +136,6 @@ private fun MembersAgentActivityOperatorEventLine(event: AgentOperatorEvent, tim
             style = RaftType.Caption,
             color = bodyColor,
             textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
     }

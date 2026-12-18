@@ -20,7 +20,8 @@ import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 
 private const val MINUTE_MS: Long = 60_000L
 private const val HOUR_MS: Long = 60L * MINUTE_MS
-private const val DAY_MS: Long = 24L * HOUR_MS
+private const val MINUTES_PER_DAY: Long = 24L * 60L
+private const val DAY_MS: Long = MINUTES_PER_DAY * MINUTE_MS
 
 /** A reminder missed this long ago or more reads "hasn't gone off since <date>" instead of "computer may be offline". */
 internal const val REMINDER_MISSED_LONG_MS: Long = DAY_MS
@@ -30,6 +31,61 @@ internal const val REMINDER_FIRED_ONCE_KEEP_MS: Long = 7L * DAY_MS
 
 /** Runs read per page (`GET /api/reminders/:id/runs?limit=20`). */
 internal const val REMINDER_RUNS_PAGE_SIZE: Int = 20
+
+/** Whole-unit duration breakdown for reminder intervals and late spans (`botiverse/slock#19493`). */
+internal enum class ReminderDurationUnit {
+    Second,
+    Minute,
+    Hour,
+    Day,
+}
+
+internal data class ReminderDurationPart(
+    val value: Int,
+    val unit: ReminderDurationUnit,
+)
+
+/**
+ * Splits a millisecond span into whole localized units matching web `formatReminderDuration`:
+ * - under 1 minute: rounded seconds (minimum 1, never "0 minutes");
+ * - under 60 rounded minutes: minutes;
+ * - under 24 hours: hours and remaining minutes (omitting 0 minutes);
+ * - 24 hours or more: days and remaining rounded hours (omitting 0 hours).
+ */
+internal fun reminderDurationParts(ms: Long): List<ReminderDurationPart> {
+    val safeMs = ms.coerceAtLeast(0L)
+    if (safeMs < MINUTE_MS) {
+        val seconds = ((safeMs + 500L) / 1_000L).coerceAtLeast(1L).toInt()
+        return listOf(ReminderDurationPart(seconds, ReminderDurationUnit.Second))
+    }
+    val minutes = safeMs / MINUTE_MS + if (safeMs % MINUTE_MS >= MINUTE_MS / 2L) 1L else 0L
+    if (minutes < 60L) {
+        return listOf(ReminderDurationPart(minutes.toInt(), ReminderDurationUnit.Minute))
+    }
+    if (minutes < MINUTES_PER_DAY) {
+        val hours = (minutes / 60L).toInt()
+        val remMinutes = (minutes % 60L).toInt()
+        return if (remMinutes > 0) {
+            listOf(
+                ReminderDurationPart(hours, ReminderDurationUnit.Hour),
+                ReminderDurationPart(remMinutes, ReminderDurationUnit.Minute),
+            )
+        } else {
+            listOf(ReminderDurationPart(hours, ReminderDurationUnit.Hour))
+        }
+    }
+    val totalHours = minutes / 60L + if (minutes % 60L >= 30L) 1L else 0L
+    val days = (totalHours / 24L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    val remHours = (totalHours % 24L).toInt()
+    return if (remHours > 0) {
+        listOf(
+            ReminderDurationPart(days, ReminderDurationUnit.Day),
+            ReminderDurationPart(remHours, ReminderDurationUnit.Hour),
+        )
+    } else {
+        listOf(ReminderDurationPart(days, ReminderDurationUnit.Day))
+    }
+}
 
 /** Dot and ink tone: success (on time, handled), neutral (on time, unhandled), warning (late or missed), muted (never ran). */
 internal enum class ReminderTone {

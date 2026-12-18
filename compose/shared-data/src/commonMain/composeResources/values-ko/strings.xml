@@ -8573,6 +8573,8 @@
     <string name="agent_reminder_runs_schedule_next">%1$s · 다음 %2$s</string>
     <string name="agent_reminder_runs_once">한 번 · %1$s</string>
     <string name="agent_reminder_runs_schedule_interval">%1$s마다</string>
+    <string name="agent_reminder_runs_schedule_hourly">매시간</string>
+    <string name="agent_reminder_runs_schedule_every_day">매일</string>
     <string name="agent_reminder_runs_schedule_daily">매일 %1$s</string>
     <string name="agent_reminder_runs_schedule_weekly">매주 %1$s %2$s</string>
     <string name="agent_reminder_runs_schedule_time_zone">%1$s (%2$s)</string>
@@ -8592,6 +8594,7 @@
     <string name="agent_reminder_runs_detail_not_found">이 리마인더는 더 이상 존재하지 않아요.</string>
     <string name="agent_reminder_runs_heading">실행 기록</string>
     <string name="agent_reminder_runs_scheduled_for">예정 %1$s</string>
+    <string name="agent_reminder_runs_scheduled_for_day">예정 %1$s %2$s</string>
     <string name="agent_reminder_runs_load_more">이전 기록 불러오기</string>
     <string name="agent_reminder_runs_end">더 이전 기록이 없어요. 실행 기록은 30일간 보관돼요.</string>
     <string name="agent_reminder_runs_none_recent">최근 30일간 실행 기록이 없어요</string>
@@ -8606,4 +8609,6 @@
     <string name="agent_reminder_runs_when_today_at">오늘 %1$s</string>
     <string name="agent_reminder_runs_when_tomorrow_at">내일 %1$s</string>
     <string name="agent_reminder_runs_when_date_at">%1$s %2$s</string>
+    <string name="agent_reminder_runs_duration_days_one">%1$d일</string>
+    <string name="agent_reminder_runs_duration_days_other">%1$d일</string>
 </resources>

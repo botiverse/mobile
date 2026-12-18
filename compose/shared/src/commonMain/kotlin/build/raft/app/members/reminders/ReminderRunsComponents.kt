@@ -76,8 +76,9 @@ internal fun ReminderStateWords(
 }
 
 /**
- * "Set in #channel · 12-12": linked to the anchor message when `messagePermalink` is present,
- * plain muted text otherwise, hidden when `messageRef` is null/blank (web `ReminderSetInLink.tsx`).
+ * "Set in #channel · Dec 12" / "在 #channel 设置 · 12月12日": linked to the anchor message when
+ * `messagePermalink` is present, plain muted text otherwise, hidden when `messageRef` is null/blank
+ * (web `ReminderSetInLink.tsx`).
  */
 @Composable
 internal fun ReminderSetInLink(

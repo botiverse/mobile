@@ -8573,6 +8573,8 @@
     <string name="agent_reminder_runs_schedule_next">%1$s · 下次 %2$s</string>
     <string name="agent_reminder_runs_once">一次 · %1$s</string>
     <string name="agent_reminder_runs_schedule_interval">每 %1$s</string>
+    <string name="agent_reminder_runs_schedule_hourly">每小時</string>
+    <string name="agent_reminder_runs_schedule_every_day">每天</string>
     <string name="agent_reminder_runs_schedule_daily">每天 %1$s</string>
     <string name="agent_reminder_runs_schedule_weekly">每%1$s %2$s</string>
     <string name="agent_reminder_runs_schedule_time_zone">%1$s（%2$s）</string>
@@ -8592,6 +8594,7 @@
     <string name="agent_reminder_runs_detail_not_found">這個提醒已經不在了。</string>
     <string name="agent_reminder_runs_heading">執行紀錄</string>
     <string name="agent_reminder_runs_scheduled_for">原定 %1$s</string>
+    <string name="agent_reminder_runs_scheduled_for_day">原定 %1$s %2$s</string>
     <string name="agent_reminder_runs_load_more">載入更早的</string>
     <string name="agent_reminder_runs_end">沒有更早的了。執行紀錄保留 30 天</string>
     <string name="agent_reminder_runs_none_recent">近 30 天沒有執行紀錄</string>
@@ -8606,4 +8609,6 @@
     <string name="agent_reminder_runs_when_today_at">今天 %1$s</string>
     <string name="agent_reminder_runs_when_tomorrow_at">明天 %1$s</string>
     <string name="agent_reminder_runs_when_date_at">%1$s %2$s</string>
+    <string name="agent_reminder_runs_duration_days_one">%1$d 天</string>
+    <string name="agent_reminder_runs_duration_days_other">%1$d 天</string>
 </resources>

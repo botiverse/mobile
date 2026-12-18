@@ -2,21 +2,30 @@
 
 package build.raft.app
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.PageData
@@ -25,6 +34,9 @@ import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.AgentDetailSummary
+import build.raft.app.data.AgentOperatorEvent
+import build.raft.app.data.AgentOperatorEventActor
+import build.raft.app.data.AgentOperatorEventKind
 import build.raft.app.data.AgentReminderMissed
 import build.raft.app.data.AgentReminderRecurrence
 import build.raft.app.data.AgentReminderRun
@@ -41,6 +53,7 @@ import build.raft.app.data.ScreenError
 import build.raft.app.data.WireActionCardMetadata
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.data.toMessageItemMetadata
+import build.raft.app.members.MembersAgentActivityOperatorEvents
 import build.raft.app.members.MembersAgentRemindersTab
 import build.raft.app.members.profilev2.AgentProfileV2Page
 import build.raft.app.members.profilev2.AgentProfileV2PushedPageHeader
@@ -49,6 +62,13 @@ import build.raft.app.members.reminders.MembersAgentRemindersRunsInputs
 import build.raft.app.members.reminders.ReminderAccessRegistry
 import build.raft.app.members.reminders.ReminderDetailPage
 import build.raft.app.members.reminders.ReminderRowSummary
+import build.raft.app.members.reminders.formatReminderDuration
+import build.raft.app.members.reminders.formatReminderSchedule
+import build.raft.app.members.reminders.formatRunDayHeading
+import build.raft.app.members.reminders.formatRunScheduledFor
+import build.raft.app.members.reminders.reminderSchedule
+import build.raft.app.members.reminders.reminderScheduleLine
+import build.raft.designsystem.text.RaftText
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
@@ -627,5 +647,356 @@ class ReminderRunsUiTest {
         // Back from detail returns to Reminders list (depth-2 stack).
         onNodeWithTag("agent-profile-v2-pushed-back").assertIsDisplayed().performClick()
         onNodeWithTag("reminder-row-rem-page").assertIsDisplayed()
+    }
+
+    @Test
+    fun polishCopyCoversWholeDurationsCrossDayDueDatesHourlyDailyMissedScheduleAndDateStyle() = runRobolectricComposeUiTest {
+        val shanghai =
+            RaftTimeContext(
+                localOffsetMinutes = 8 * 60,
+                todayEpochDay = 20_805L,
+                nowEpochMillis = fixedNowMs, // 2026-12-18 18:00 Asia/Shanghai
+                timeFormat = "24h",
+                timeZoneId = "Asia/Shanghai",
+            )
+        val minute = 60_000L
+        val hour = 60L * minute
+        val lateCrossDay =
+            AgentReminderRun(
+                runId = "run-cross",
+                ownerAgentId = "ag-1",
+                scheduledAt = "2026-12-17T15:02:00Z", // 2026-12-17 23:02 Shanghai
+                firedAt = "2026-12-18T09:08:00Z", // 2026-12-18 17:08 Shanghai
+                timing = "late",
+                lateByMs = 18 * hour + 6 * minute,
+                skippedSlots = 36,
+                handledAt = "2026-12-18T09:08:10Z",
+            )
+        val lateSameDay =
+            AgentReminderRun(
+                runId = "run-same",
+                ownerAgentId = "ag-1",
+                scheduledAt = "2026-12-17T22:30:00Z", // 2026-12-18 06:30 Shanghai
+                firedAt = "2026-12-18T00:30:00Z", // 2026-12-18 08:30 Shanghai
+                timing = "late",
+                lateByMs = 2 * hour,
+                handledAt = "2026-12-18T00:31:00Z",
+            )
+        val latePrevYear =
+            AgentReminderRun(
+                runId = "run-prev-year",
+                ownerAgentId = "ag-1",
+                scheduledAt = "2025-12-31T15:00:00Z", // 2025-12-31 23:00 Shanghai
+                firedAt = "2026-01-01T02:00:00Z", // 2026-01-01 10:00 Shanghai
+                timing = "late",
+                lateByMs = 11 * hour,
+            )
+        val missedDaily =
+            AgentReminderSummary(
+                id = "rem-missed-daily",
+                title = "Daily digest",
+                fireAt = "2026-12-16T00:30:00Z",
+                status = "scheduled",
+                recurrence = AgentReminderRecurrence("daily", "daily at 08:30 Asia/Shanghai", hour = 8, minute = 30, timeZone = "Asia/Shanghai"),
+                hasRunFields = true,
+                missed = AgentReminderMissed("2026-12-16T00:30:00Z"),
+            )
+        val hourlyReminder =
+            AgentReminderSummary(
+                id = "rem-hourly",
+                title = "Hourly check",
+                fireAt = "2026-12-18T11:00:00Z",
+                status = "scheduled",
+                recurrence = AgentReminderRecurrence("interval", "every 60m", everyMs = hour),
+                hasRunFields = true,
+            )
+        val everyDayReminder =
+            AgentReminderSummary(
+                id = "rem-daily-int",
+                title = "24h check",
+                fireAt = "2026-12-19T10:00:00Z",
+                status = "scheduled",
+                recurrence = AgentReminderRecurrence("interval", "every 24h", everyMs = 24 * hour),
+                hasRunFields = true,
+            )
+        val ninetyMinReminder =
+            AgentReminderSummary(
+                id = "rem-90m",
+                title = "90m check",
+                fireAt = "2026-12-18T11:30:00Z",
+                status = "scheduled",
+                recurrence = AgentReminderRecurrence("interval", "every 90m", everyMs = 90 * minute),
+                hasRunFields = true,
+            )
+
+        var activeLocale by mutableStateOf(AppLocale.SimplifiedChinese)
+        StringDesc.localeType = activeLocale.stringDescLocaleType
+
+        setContent {
+            key(activeLocale) {
+                RaftDesignSystemTheme {
+                    Column {
+                        RaftText(formatReminderDuration(18 * hour + 6 * minute), modifier = Modifier.testTag("dur-18h6m"))
+                        RaftText(formatReminderDuration(24 * hour), modifier = Modifier.testTag("dur-1d"))
+                        RaftText(formatReminderDuration(51 * hour), modifier = Modifier.testTag("dur-51h"))
+                        RaftText(formatReminderDuration(120 * hour), modifier = Modifier.testTag("dur-5d"))
+                        RaftText(formatReminderDuration(21 * 24 * hour), modifier = Modifier.testTag("dur-21d"))
+                        RaftText(formatRunScheduledFor(lateCrossDay, shanghai, fixedNowMs), modifier = Modifier.testTag("sched-cross"))
+                        RaftText(formatRunScheduledFor(lateSameDay, shanghai, fixedNowMs), modifier = Modifier.testTag("sched-same"))
+                        RaftText(formatRunScheduledFor(latePrevYear, shanghai, fixedNowMs), modifier = Modifier.testTag("sched-prev-year"))
+                        RaftText(formatRunDayHeading("2026-12-15", shanghai, fixedNowMs), modifier = Modifier.testTag("day-same-year"))
+                        RaftText(formatRunDayHeading("2025-12-31", shanghai, fixedNowMs), modifier = Modifier.testTag("day-prev-year"))
+                        RaftText(reminderScheduleLine(missedDaily, shanghai, fixedNowMs), modifier = Modifier.testTag("missed-line"))
+                        RaftText(formatReminderSchedule(reminderSchedule(hourlyReminder), shanghai, fixedNowMs), modifier = Modifier.testTag("sched-hourly"))
+                        RaftText(formatReminderSchedule(reminderSchedule(everyDayReminder), shanghai, fixedNowMs), modifier = Modifier.testTag("sched-everyday"))
+                        RaftText(formatReminderSchedule(reminderSchedule(ninetyMinReminder), shanghai, fixedNowMs), modifier = Modifier.testTag("sched-90m"))
+                    }
+                }
+            }
+        }
+
+        // Simplified Chinese checks (exact parity with botiverse/slock#19493).
+        onNodeWithTag("dur-18h6m").assertTextEquals("18 小时 6 分钟")
+        onNodeWithTag("dur-51h").assertTextEquals("2 天 3 小时")
+        onNodeWithTag("sched-cross").assertTextEquals("原定 12月17日 23:02")
+        onNodeWithTag("sched-same").assertTextEquals("原定 06:30")
+        onNodeWithTag("sched-prev-year").assertTextEquals("原定 2025年12月31日 23:00")
+        onNodeWithTag("day-same-year").assertTextEquals("12月15日")
+        onNodeWithTag("day-prev-year").assertTextEquals("2025年12月31日")
+        onNodeWithTag("missed-line").assertTextEquals("每天 08:30")
+        onNodeWithTag("sched-hourly").assertTextEquals("每小时")
+        onNodeWithTag("sched-everyday").assertTextEquals("每天")
+        onNodeWithTag("sched-90m").assertTextEquals("每 1 小时 30 分钟")
+
+        // Switch to English.
+        runOnIdle {
+            StringDesc.localeType = AppLocale.English.stringDescLocaleType
+            activeLocale = AppLocale.English
+        }
+        waitForIdle()
+        onNodeWithTag("dur-18h6m").assertTextEquals("18 hours 6 minutes")
+        onNodeWithTag("dur-51h").assertTextEquals("2 days 3 hours")
+        onNodeWithTag("sched-cross").assertTextEquals("due Dec 17, 23:02")
+        onNodeWithTag("sched-same").assertTextEquals("due 06:30")
+        onNodeWithTag("sched-prev-year").assertTextEquals("due Dec 31, 2025, 23:00")
+        onNodeWithTag("missed-line").assertTextEquals("Daily at 08:30")
+        onNodeWithTag("sched-hourly").assertTextEquals("Hourly")
+        onNodeWithTag("sched-everyday").assertTextEquals("Every day")
+        onNodeWithTag("sched-90m").assertTextEquals("Every 1 hour 30 minutes")
+
+        // Switch to Japanese (verifies fixed agent_reminder_runs_date_with_year includes 月).
+        runOnIdle {
+            StringDesc.localeType = AppLocale.Japanese.stringDescLocaleType
+            activeLocale = AppLocale.Japanese
+        }
+        waitForIdle()
+        onNodeWithTag("sched-prev-year").assertTextEquals("予定 2025年12月31日 23:00")
+        onNodeWithTag("day-same-year").assertTextEquals("12月15日")
+        onNodeWithTag("day-prev-year").assertTextEquals("2025年12月31日")
+        onNodeWithTag("sched-hourly").assertTextEquals("毎時")
+        onNodeWithTag("sched-everyday").assertTextEquals("毎日")
+
+        // Switch to Russian (verifies ru.json plural rules for days: 1 день / 2 дня / 5 дней / 21 день).
+        runOnIdle {
+            StringDesc.localeType = AppLocale.Russian.stringDescLocaleType
+            activeLocale = AppLocale.Russian
+        }
+        waitForIdle()
+        onNodeWithTag("dur-1d").assertTextEquals("1 день")
+        onNodeWithTag("dur-51h").assertTextEquals("2 дня 3 часа")
+        onNodeWithTag("dur-5d").assertTextEquals("5 дней")
+        onNodeWithTag("dur-21d").assertTextEquals("21 день")
+        onNodeWithTag("sched-hourly").assertTextEquals("Каждый час")
+        onNodeWithTag("sched-everyday").assertTextEquals("Каждый день")
+    }
+
+    @Test
+    fun missedDetailHeaderOmitsNextAndTaskChipKeepsFullRefBesideLongTitle() = runRobolectricComposeUiTest {
+        StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+        val reminder =
+            AgentReminderSummary(
+                id = "rem-missed-detail",
+                title = "CI 巡检",
+                fireAt = "2026-12-18T09:00:00Z",
+                createdAt = "2026-12-12T08:00:00Z",
+                status = "scheduled",
+                messageRef = "#proj-frontend:m1",
+                messagePermalink = "https://app.raft.build/s/raft/c/proj-frontend/m/m1",
+                recurrence = AgentReminderRecurrence("interval", "every 30m", everyMs = 30 * 60_000L),
+                hasRunFields = true,
+                missed = AgentReminderMissed("2026-12-18T09:00:00Z"),
+            )
+        val crossDayRun =
+            AgentReminderRun(
+                runId = "run-task-chip",
+                ownerAgentId = "ag-1",
+                scheduledAt = "2026-12-17T22:02:00Z",
+                firedAt = "2026-12-18T08:08:00Z",
+                timing = "late",
+                lateByMs = (10 * 60 + 6) * 60_000L,
+                skippedSlots = 20,
+                handledAt = "2026-12-18T08:09:00Z",
+                tasks =
+                    listOf(
+                        AgentReminderRunTask(
+                            id = "task-long",
+                            channelId = "ch-1",
+                            channelType = "channel",
+                            taskNumber = 79,
+                            ref = "#proj-frontend:#79",
+                            title = "A very long task title that must truncate cleanly while keeping the task reference chip completely intact",
+                            status = "in_progress",
+                            conversationChannelId = "conv-79",
+                            legacy = false,
+                        )
+                    ),
+            )
+
+        setContent {
+            RaftDesignSystemTheme {
+                ReminderDetailPage(
+                    reminderId = reminder.id,
+                    reminder = reminder,
+                    loading = false,
+                    error = null,
+                    onRetryList = null,
+                    managedBy = ReminderManagedBy.Builtin,
+                    timeContext = utcTime,
+                    nowEpochMillis = fixedNowMs,
+                    onOpenMessageRef = {},
+                    loadRuns = { _, _, _ -> DataResult.Content(AgentReminderRunsPage(listOf(crossDayRun), nextCursor = null)) },
+                )
+            }
+        }
+
+        // Missed reminder header omits "· 下次 ..." and uses unified Chinese date "12月12日".
+        onNodeWithTag("reminder-detail-schedule").assertTextEquals("每 30 分钟")
+        onNodeWithTag("reminder-set-in").assertTextEquals("在 #proj-frontend 设置 · 12月12日")
+        onNodeWithTag("reminder-run-scheduled").assertTextEquals("原定 12月17日 22:02")
+        onNodeWithText("晚了 10 小时 6 分钟，补响 · 跳过了 20 次 · 已处理").assertIsDisplayed()
+        onNodeWithTag("reminder-run-task-chip-task-long").assertIsDisplayed()
+        onNodeWithText("#proj-frontend:#79").assertIsDisplayed()
+    }
+
+    @Test
+    fun systemNoticeReminderLinkPlainSystemLineAndOperatorEventWrapInNarrowPane() = runRobolectricComposeUiTest {
+        val reminderSetMeta = """
+            {
+              "kind": "system-notice",
+              "version": 1,
+              "lines": [
+                {
+                  "key": "systemNotice.reminder.set.interval",
+                  "text": {
+                    "en": "{agent} set a reminder · every {every} · first {first}",
+                    "zh-cn": "{agent} 设好了提醒 · 每 {every} · 首次 {first}"
+                  },
+                  "params": {
+                    "agent": { "kind": "agent", "id": "ag-1", "fallback": "rem-agent" },
+                    "every": { "type": "duration", "ms": 1800000 },
+                    "first": { "type": "time", "epochMs": 1797595200000 }
+                  }
+                }
+              ],
+              "subject": {
+                "kind": "reminder",
+                "reminderId": "rem-wrap-1",
+                "ownerAgentId": "ag-1"
+              }
+            }
+        """.trimIndent()
+        val wireMeta = Json { ignoreUnknownKeys = true }.decodeFromString(WireActionCardMetadata.serializer(), reminderSetMeta)
+        val reminderMessage =
+            RaftThreadMessageItem(
+                id = "msg-wrap-link",
+                authorId = "system",
+                authorName = "System",
+                body = "rem-agent set a reminder · every 30 minutes · first Dec 18, 12:00",
+                timestampLabel = "2026-12-18T10:00:00Z",
+                messageType = "system",
+                metadata = wireMeta.toMessageItemMetadata(),
+            )
+        val longPlainSystem =
+            RaftThreadMessageItem(
+                id = "msg-wrap-plain",
+                authorId = "system",
+                authorName = "System",
+                body = "Migration completed: rem-agent moved from old-workstation-box to new-production-cluster in 16 minutes.",
+                timestampLabel = "2026-12-18T10:05:00Z",
+                messageType = "system",
+            )
+        val longOperatorEvent =
+            AgentOperatorEvent(
+                id = "op-wrap-1",
+                atEpochMillis = fixedNowMs,
+                kind = AgentOperatorEventKind.MigrationStarted,
+                actor = AgentOperatorEventActor.User("Administrator"),
+                fromComputer = "old-workstation-box-east",
+                toComputer = "new-production-cluster-west",
+            )
+        val agent =
+            MemberProfile(
+                id = MemberId("ag-1"),
+                displayName = "rem-agent",
+                handle = "rem-agent",
+                kind = MemberKind.Agent,
+                serverId = ServerId("srv-1"),
+                agentCreatorUserId = "user-1",
+                agentCreatorType = "human",
+            )
+        val opened = mutableListOf<Pair<String, String>>()
+
+        setContent {
+            val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+            CompositionLocalProvider(
+                LocalActivity provides RaftPageActivity(pager),
+                LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = "user-1"),
+                LocalThreadActionCardNames provides ThreadActionCardNameLookup.None,
+                LocalThreadViewerServerId provides "srv-1",
+                LocalThreadReminderNoticeHost provides
+                    ThreadReminderNoticeHost(
+                        reminderRunsEnabled = true,
+                        currentUserId = "user-1",
+                        currentServerId = "srv-1",
+                        canEditAgents = false,
+                        findAgent = { id -> if (id == "ag-1") agent else null },
+                        onOpenReminder = { agId, remId -> opened.add(agId to remId) },
+                    ),
+            ) {
+                RaftDesignSystemTheme {
+                    ThreadTaskHandoffFixtures.WithTime {
+                        // 220dp narrow pane forces wrapping on all three system-line surfaces (botiverse/slock#19499).
+                        Box(Modifier.width(220.dp)) {
+                            Column {
+                                ThreadSystemMessageRow(
+                                    message = reminderMessage,
+                                    timestampValue = "2026-12-18T10:00:00Z",
+                                )
+                                ThreadSystemMessageRow(
+                                    message = longPlainSystem,
+                                    timestampValue = "2026-12-18T10:05:00Z",
+                                )
+                                MembersAgentActivityOperatorEvents(
+                                    events = listOf(longOperatorEvent),
+                                    timeContext = utcTime,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Caption lineHeight is 16dp; wrapped multi-line text is strictly taller than 24dp.
+        val linkNode = onNodeWithTag("system-notice-reminder-link").assertIsDisplayed()
+        assertTrue(linkNode.getUnclippedBoundsInRoot().height > 24.dp, "reminder link must wrap instead of clipping to 1 line")
+        linkNode.performClick()
+        assertEquals(listOf("ag-1" to "rem-wrap-1"), opened)
+
+        val plainNode = onNode(hasText("Migration completed:", substring = true), useUnmergedTree = true).assertIsDisplayed()
+        assertTrue(plainNode.getUnclippedBoundsInRoot().height > 24.dp, "plain system line must wrap instead of clipping to 1 line")
+
+        val opNode = onNodeWithTag("activity-overview-operator-event").assertIsDisplayed()
+        assertTrue(opNode.getUnclippedBoundsInRoot().height > 28.dp, "operator event line must wrap instead of clipping to 1 line")
     }
 }
