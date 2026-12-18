@@ -366,6 +366,19 @@ internal fun isPlayListingUrl(url: String, packageName: String): Boolean {
     return normalized == expectedListing || normalized.startsWith("$expectedListing&")
 }
 
+internal fun playTestingUrl(packageName: String): String =
+    "https://play.google.com/apps/testing/${packageName.trim()}"
+
+internal fun isPlayTestingUrl(url: String, packageName: String): Boolean {
+    val pkg = packageName.trim()
+    if (pkg.isEmpty()) return false
+    val normalized = url.trim()
+    val expectedTesting = playTestingUrl(pkg)
+    return normalized == expectedTesting ||
+        normalized.startsWith("$expectedTesting?") ||
+        normalized.startsWith("$expectedTesting#")
+}
+
 internal fun shouldInterceptPlayImmediateUpdate(
     url: String,
     packageName: String,

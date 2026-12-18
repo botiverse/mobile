@@ -8635,6 +8635,10 @@ internal class RaftBridgeModule(
             !BuildConfig.HANDS_APK_UPDATE_ENABLED &&
                 mimeType == null &&
                 isPlayListingUrl(url = url, packageName = appContext.packageName)
+        val isPlayBetaOptIn =
+            !BuildConfig.HANDS_APK_UPDATE_ENABLED &&
+                mimeType == null &&
+                isPlayTestingUrl(url = url, packageName = appContext.packageName)
         if (
             !BuildConfig.HANDS_APK_UPDATE_ENABLED &&
             hostActivity != null &&
@@ -8656,21 +8660,28 @@ internal class RaftBridgeModule(
             openPlayStoreListing(appContext.packageName)
             return null
         }
+        if (isPlayBetaOptIn) {
+            openPlayStoreListing(packageName = appContext.packageName, webFallbackUrl = url)
+            return null
+        }
         openUrlDirectly(url = url, mimeType = mimeType, inBrowser = inBrowser)
         return null
     }
 
     /**
-     * Opens this app's Play listing for updating: the Play Store app first, then the https listing in
-     * an external browser (never a Custom Tab), then the in-app browser.
+     * Opens this app's Play listing: the Play Store app first, then [webFallbackUrl] in an external
+     * browser (never a Custom Tab), then the in-app browser.
      */
-    private fun openPlayStoreListing(packageName: String) {
+    private fun openPlayStoreListing(
+        packageName: String,
+        webFallbackUrl: String = playListingUrl(packageName),
+    ) {
         val hostActivity = activity?.takeUnless { it.isFinishing || it.isDestroyed }
         val marketIntent =
             Intent(Intent.ACTION_VIEW, Uri.parse(playStoreMarketUri(packageName)))
                 .setPackage(PLAY_STORE_PACKAGE)
                 .apply { if (hostActivity == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-        val webUrl = playListingUrl(packageName)
+        val webUrl = webFallbackUrl.trim().ifBlank { playListingUrl(packageName) }
         val webIntent =
             androidExternalBrowserIntent(appContext, Uri.parse(webUrl))
                 ?.apply { if (hostActivity == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
