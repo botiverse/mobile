@@ -43,8 +43,12 @@ import build.raft.app.rememberRaftAgentStatusIndicatorState
 import build.raft.app.rememberTaskAssigneeIsDeletedAgent
 import build.raft.app.resolveTaskAssigneeDisplayName
 import build.raft.app.members.rememberRaftJointActor
+import build.raft.app.LocalSharedFollowedTaskUnread
 import build.raft.app.LocalToAnswerWaitingIndex
+import build.raft.app.RequestTaskReplyCountEffect
 import build.raft.app.WaitingOnYouTag
+import build.raft.app.model.ChannelId
+import build.raft.app.model.TaskId
 import build.raft.app.toAnswerWaitingTagText
 import build.raft.app.resources.*
 import build.raft.app.thread.localizedLabel
@@ -161,6 +165,12 @@ private fun ThreadMessageSourceTaskListRow(
     onOpenTask: (String) -> Unit,
 ) {
     key(task.taskId) {
+        RequestTaskReplyCountEffect(
+            serverId = LocalSharedFollowedTaskUnread.current.serverId,
+            channelId = task.channelId?.let(::ChannelId),
+            taskId = TaskId(task.taskId),
+            needed = task.replyCountUnknown,
+        )
         val number = task.taskNumber?.toString().orEmpty()
         val waitingCount =
             LocalToAnswerWaitingIndex.current.waitingInTask(

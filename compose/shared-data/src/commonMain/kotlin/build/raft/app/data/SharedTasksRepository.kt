@@ -64,6 +64,14 @@ interface SharedTasksRepository {
         priority: DataRequestPriority
     ): ServerTaskCountsResult = ServerTaskCountsResult.Error(code = "tasks_counts_unsupported")
 
+    /** See [SharedTasksRemoteDataSource.loadChannelTaskReplyCounts]. */
+    suspend fun loadChannelTaskReplyCounts(
+        serverId: ServerId,
+        channelId: ChannelId,
+        taskIds: List<TaskId>,
+        priority: DataRequestPriority = DataRequestPriority.Background
+    ): ChannelTaskReplyCountsResult = ChannelTaskReplyCountsResult.Unsupported
+
     suspend fun updateTaskStatus(serverId: ServerId, taskId: TaskId, status: TaskStatus): DataResult<TaskActionResult>
 
     /** A move into Backlog with its [reason] (slock #12962); the default (fakes) drops the reason. */
@@ -195,6 +203,13 @@ class SharedTasksDataRepository(
         filters: ServerTaskBoardFilters,
         priority: DataRequestPriority
     ): ServerTaskCountsResult = remoteDataSource.loadServerTaskCounts(serverId, filters, priority)
+
+    override suspend fun loadChannelTaskReplyCounts(
+        serverId: ServerId,
+        channelId: ChannelId,
+        taskIds: List<TaskId>,
+        priority: DataRequestPriority
+    ): ChannelTaskReplyCountsResult = remoteDataSource.loadChannelTaskReplyCounts(serverId, channelId, taskIds, priority)
 
     override suspend fun updateTaskStatus(
         serverId: ServerId,
@@ -343,6 +358,14 @@ interface SharedTasksRemoteDataSource {
         filter: TaskFilter = TaskFilter(),
         priority: DataRequestPriority = DataRequestPriority.Visible
     ): DataResult<TaskSnapshot>
+
+    /** See [SharedTasksRemoteDataSource.loadChannelTaskReplyCounts]. */
+    suspend fun loadChannelTaskReplyCounts(
+        serverId: ServerId,
+        channelId: ChannelId,
+        taskIds: List<TaskId>,
+        priority: DataRequestPriority = DataRequestPriority.Background
+    ): ChannelTaskReplyCountsResult = ChannelTaskReplyCountsResult.Unsupported
 
     suspend fun updateTaskStatus(serverId: ServerId, taskId: TaskId, status: TaskStatus): DataResult<TaskActionResult>
 

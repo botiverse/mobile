@@ -563,7 +563,12 @@ class SharedTasksQueryStore(
         // Patch the rows the lanes list (never with an older revision, never losing a known source sender).
         var tasks = current.tasks
         current.tasks.forEach { (id, row) ->
-            val fresh = byId[id]?.withKnownSourceSender(row)?.withKnownConversationUnread(row) ?: return@forEach
+            val fresh =
+                byId[id]
+                    ?.withKnownSourceSender(row)
+                    ?.withKnownConversationUnread(row)
+                    ?.withKnownConversationReplyCount(row)
+                    ?: return@forEach
             val older = fresh.revision != null && row.revision != null && fresh.revision < row.revision
             if (fresh != row && !older) tasks = tasks + (id to fresh)
         }
@@ -579,12 +584,15 @@ class SharedTasksQueryStore(
         val changed =
             byId.values.filter { task ->
                 val id = task.id.value
-                previous[id] != task && current.tasks[id] != task
+                val prior = previous[id]
+                // Pure reply-count / unread / follow deltas never affect lane membership or server
+                // counts (already patched on listed rows above), so skip lane rereads & count refreshes.
+                prior != task && current.tasks[id] != task && task.hasNonReplyMetaChangeFrom(prior)
             }
         var laneStates = current.laneStates
         // Many at once (or a bulk list read landing) is not a live edit: patch shown rows only,
         // without triggering spurious `/api/tasks/server/counts` refreshes during open/loadMore.
-        val isLiveChange = !bulk && changed.size <= LiveBatchLimit
+        val isLiveChange = !bulk && changed.isNotEmpty() && changed.size <= LiveBatchLimit
         if (isLiveChange) {
             val compare = tasksQueryComparator(current.query.sort)
             current.lanes.forEach { lane ->
@@ -616,17 +624,7 @@ class SharedTasksQueryStore(
         }
         val next = current.copy(tasks = tasks, laneStates = laneStates)
         if (next != current) mutableState.value = next
-        val hasCountRelevantChange =
-            changed.any { task ->
-                val prior = previous[task.id.value]
-                prior == null ||
-                    prior.copy(
-                        conversationUnreadCount = task.conversationUnreadCount,
-                        conversationUnreadReported = task.conversationUnreadReported,
-                        conversationFollowed = task.conversationFollowed,
-                    ) != task
-            }
-        if ((isLiveChange && hasCountRelevantChange) || (!bulk && left.isNotEmpty())) {
+        if (isLiveChange || (!bulk && left.isNotEmpty())) {
             countsLiveRevision++
             if (visible) scheduleCountsRefresh() else pendingCountsRefreshWhileHidden = true
         }
@@ -1244,6 +1242,30 @@ private fun mergeOrderedRows(a: List<TaskSummary>, b: List<TaskSummary>, compare
 @RaftCoreInternalApi fun TaskSummary.withKnownConversationUnread(read: TaskSummary): TaskSummary =
     if (!conversationUnreadReported && read.conversationUnreadReported) {
         copy(conversationUnreadCount = read.conversationUnreadCount, conversationUnreadReported = true)
+    } else {
+        this
+    }
+
+/**
+ * True when [this] differs from [prior] in anything beyond reply-count / unread / viewer follow
+ * metadata (none of which affect lane filters, sort order, or `/api/tasks/server/counts`).
+ */
+private fun TaskSummary.hasNonReplyMetaChangeFrom(prior: TaskSummary?): Boolean =
+    prior == null ||
+        prior.copy(
+            conversationReplyCount = conversationReplyCount,
+            conversationUnreadCount = conversationUnreadCount,
+            conversationUnreadReported = conversationUnreadReported,
+            conversationFollowed = conversationFollowed,
+        ) != this
+
+/**
+ * A row whose `conversationReplyCount` was omitted (`null`, slock#19439 channel/sync read) keeps
+ * the count a board page or `/reply-counts` already read.
+ */
+@RaftCoreInternalApi fun TaskSummary.withKnownConversationReplyCount(read: TaskSummary): TaskSummary =
+    if (conversationReplyCount == null && read.conversationReplyCount != null) {
+        copy(conversationReplyCount = read.conversationReplyCount)
     } else {
         this
     }

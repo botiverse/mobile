@@ -90,6 +90,7 @@ class ThreadMessageSourceTasksTest {
                         assigneeIsViewer = false,
                         messageId = null,
                         conversationChannelId = "conv-t-11",
+                        channelId = "channel-1",
                     ),
                 ),
                 Case(
@@ -108,6 +109,7 @@ class ThreadMessageSourceTasksTest {
                         assigneeIsViewer = true,
                         messageId = null,
                         conversationChannelId = "conv-t-12",
+                        channelId = "channel-1",
                     ),
                 ),
                 Case(
@@ -126,6 +128,27 @@ class ThreadMessageSourceTasksTest {
                         assigneeIsViewer = false,
                         messageId = "msg-b",
                         conversationChannelId = null,
+                        channelId = "channel-1",
+                    ),
+                ),
+                Case(
+                    "v2 task with omitted reply count marks row unknown for lazy fetch",
+                    taskJson(id = "t-13", number = 13, source = "msg-a", replies = null, status = "todo"),
+                    viewer = "user-1",
+                    ThreadMessageSourceTaskItem(
+                        taskId = "t-13",
+                        taskNumber = 13,
+                        title = "Task 13",
+                        status = TaskStatus.Todo,
+                        replyCount = 0,
+                        assigneeId = null,
+                        assigneeKind = null,
+                        assigneeName = null,
+                        assigneeIsViewer = false,
+                        messageId = null,
+                        conversationChannelId = "conv-t-13",
+                        channelId = "channel-1",
+                        replyCountUnknown = true,
                     ),
                 ),
             )
@@ -170,7 +193,7 @@ class ThreadMessageSourceTasksTest {
         host: String? = null,
         anchored: Boolean = true,
         conversation: String? = "conv-$id",
-        replies: Int = 0,
+        replies: Int? = 0,
         status: String = "in_progress",
         claimedType: String? = null,
         claimedId: String? = null,
@@ -182,7 +205,7 @@ class ThreadMessageSourceTasksTest {
     ): String =
         """
         {"id":"$id","messageId":"${host ?: id}","hostMessageId":${host.json()},${if (reportSource) "\"sourceMessageId\":${source.json()}," else ""}
-         "conversationReplyCount":$replies,"conversationChannelId":${conversation.json()},"conversationAnchored":$anchored,
+         ${if (replies != null) "\"conversationReplyCount\":$replies," else ""}"conversationChannelId":${conversation.json()},"conversationAnchored":$anchored,
          "channelId":"channel-1","channelName":"general","channelType":"$channelType","taskNumber":$number,
          "title":"Task $number","description":null,"status":"$status",
          "createdByType":"user","createdById":"user-1","createdByName":"artin","createdByHandle":"artin",

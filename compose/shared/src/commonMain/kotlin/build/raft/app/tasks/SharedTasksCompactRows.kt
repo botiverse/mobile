@@ -53,7 +53,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.formatTaskConversationRef
+import build.raft.app.data.needsConversationReplyCount
 import build.raft.app.data.tasksSourceLabel
+import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.designsystem.tokens.RaftUiPalette
 import build.raft.app.data.tasksAssigneeDisplayName
@@ -204,6 +206,7 @@ internal fun SharedTasksCompactRow(
     timeContext: RaftTimeContext? = null,
     viewerId: String? = null,
     serverId: String? = null,
+    fallbackChannelId: ChannelId? = null,
     captureLongPressAnchor: Boolean = true,
     onLongPress: ((RaftPopoverAnchor) -> Unit)? = null,
     selecting: Boolean = false,
@@ -251,6 +254,12 @@ internal fun SharedTasksCompactRow(
     val leadingRef = task.tasksCompactLeadingRef(showChannel = showChannel, narrow = narrow, dmPeerName = dmPeerName)
     val channelTag = task.tasksCompactChannelTag(showChannel = showChannel, narrow = narrow, dmPeerName = dmPeerName)
     val replyCount = task.taskCardReplyCount() ?: 0
+    RequestTaskReplyCountEffect(
+        serverId = serverId ?: LocalSharedFollowedTaskUnread.current.serverId,
+        channelId = task.channelId ?: fallbackChannelId,
+        taskId = task.id,
+        needed = task.needsConversationReplyCount(),
+    )
     val repliesUnread = LocalSharedFollowedTaskUnread.current.rememberShowsConversationUnread(task, fallbackServerId = serverId)
     val waitingCount = LocalToAnswerWaitingIndex.current.waitingInTask(task)
     val statusLabel = task.status.localizedLabel()

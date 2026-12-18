@@ -60,6 +60,7 @@ import build.raft.app.members.localizedLabel
 import build.raft.app.markdown.raftTaskStatusOutline
 import build.raft.app.markdown.raftTaskStatusPixelStyle
 import build.raft.app.data.KeyValueTasksViewPreferenceRepository
+import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.ScreenLoadState
 import build.raft.app.data.RaftAgentLounge
 import build.raft.app.data.RaftAgentLounges
@@ -100,6 +101,7 @@ import build.raft.app.data.boardColumns
 import build.raft.app.data.inConversationSectionOrder
 import build.raft.app.data.isCreatingTasksFor
 import build.raft.app.data.LocalTaskChannelWriteCheck
+import build.raft.app.data.needsConversationReplyCount
 import build.raft.app.data.reduce
 import build.raft.app.data.raftSharedPreferenceStore
 import build.raft.app.data.tasksAssigneeDisplayName
@@ -114,6 +116,7 @@ import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.RaftTimeContext
+import build.raft.app.model.TaskId
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.model.showsConversationUnread
@@ -1669,6 +1672,7 @@ private fun SharedTasksLoadedBodyContent(
                                     },
                                     assigneePicker = cardAssigneePicker,
                                     serverId = serverId,
+                                    fallbackChannelId = createTasksChannelId,
                                     onLongPressTask = { task, anchor ->
                                         if (showHeader) {
                                             toggleTaskSelection(task)
@@ -1803,6 +1807,7 @@ private fun SharedTasksLoadedBodyContent(
                                                 surfaceInset = surfaceInset,
                                                 timeContext = timeContext,
                                                 serverId = serverId,
+                                                fallbackChannelId = createTasksChannelId,
                                                 captureLongPressAnchor = !listModeListState.isScrollInProgress,
                                                 dmPeerName = dmPeerNameOf(task.channelId),
                                                 onClick = {
@@ -1860,6 +1865,7 @@ private fun SharedTasksLoadedBodyContent(
                                                 surfaceInset = surfaceInset,
                                                 timeContext = timeContext,
                                                 serverId = serverId,
+                                                fallbackChannelId = createTasksChannelId,
                                                 captureLongPressAnchor = !listModeListState.isScrollInProgress,
                                                 dmPeerName = dmPeerNameOf(task.channelId),
                                                 onClick = { onOpenTask?.invoke(task) },
@@ -2351,6 +2357,7 @@ private fun SharedTasksBoardColumn(
     selectedTaskIds: Set<String> = emptySet(),
     dmPeerNameOf: (ChannelId?) -> String? = { null },
     serverId: String? = null,
+    fallbackChannelId: ChannelId? = null,
 ) {
     val columnListState = rememberLazyListState()
     val scrollToTopRequestFence = remember { AppShellScrollToTopRequestFence(scrollToTopRequest) }
@@ -2460,6 +2467,7 @@ private fun SharedTasksBoardColumn(
                                 selected = task.id.value in selectedTaskIds,
                                 dmPeerName = dmPeerNameOf(task.channelId),
                                 serverId = serverId,
+                                fallbackChannelId = fallbackChannelId,
                             )
                         }
                     }
@@ -2583,6 +2591,7 @@ private fun SharedTaskCard(
     selected: Boolean = false,
     dmPeerName: String? = null,
     serverId: String? = null,
+    fallbackChannelId: ChannelId? = null,
 ) {
     // Keep a live card coordinate so long-press conversion remains correct after scrolling.
     val rootAnchor =
@@ -2762,6 +2771,12 @@ private fun SharedTaskCard(
                     assigneePicker()
                 }
                 val replyCount = task.taskCardReplyCount()
+                RequestTaskReplyCountEffect(
+                    serverId = serverId ?: LocalSharedFollowedTaskUnread.current.serverId,
+                    channelId = task.channelId ?: fallbackChannelId,
+                    taskId = task.id,
+                    needed = task.needsConversationReplyCount(),
+                )
                 val repliesUnread = LocalSharedFollowedTaskUnread.current.rememberShowsConversationUnread(task)
                 if (replyCount != null || repliesUnread) {
                     Spacer(Modifier.weight(1f))
@@ -2787,9 +2802,46 @@ private fun SharedTaskCard(
  * omits `conversationChannelId`, so non-legacy Task v2 rows still show their `conversationReplyCount`.
  */
 internal fun TaskSummary.taskCardReplyCount(): Int? =
-    conversationReplyCount.takeIf { count ->
+    conversationReplyCount?.takeIf { count ->
         count > 0 && (conversationChannelId != null || (!conversationDetailsLoaded && !isLegacy))
     }
+
+/**
+ * Requests a missing `conversationReplyCount` for a visible channel task row (slock#19439).
+ *
+ * Waits while `liveEpoch == 0L` (offline stand-in before live `canonicalTaskFacts` commit) so
+ * stand-in rows do not drop counts or suppress the post-load fetch. Keyed on `(loader, serverId,
+ * channelId, taskId, liveEpoch)` while [needed] is true:
+ * - Server-omitted rows (deleted/moved) stay quiet because `/reply-counts` hydration does not
+ *   bump `liveEpoch`.
+ * - Pull-to-refresh, reconnect, and post-join live reloads bump `liveEpoch` for that channel so
+ *   rows that hit a transient error or pre-join channel-visibility 404 recover cleanly.
+ */
+@Composable
+internal fun RequestTaskReplyCountEffect(
+    serverId: String?,
+    channelId: ChannelId?,
+    taskId: TaskId,
+    needed: Boolean,
+) {
+    if (!needed) return
+    val stores = RaftSharedStoreRegistry.currentOrNull() ?: return
+    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+    val cleanChannelId = channelId?.value?.trim()?.takeIf { it.isNotEmpty() } ?: return
+    val cleanTaskId = taskId.value.trim().takeIf { it.isNotEmpty() } ?: return
+    val resolvedChannelId = ChannelId(cleanChannelId)
+    val liveEpoch by
+        remember(stores.tasksDataStore, cleanServerId, cleanChannelId) {
+            stores.tasksDataStore.liveChannelReplyCountEpochFlow(cleanServerId, resolvedChannelId)
+        }.collectAsState(
+            initial = stores.tasksDataStore.currentLiveChannelReplyCountEpoch(cleanServerId, resolvedChannelId),
+        )
+    if (liveEpoch <= 0L) return
+    val loader = stores.taskReplyCountLoader
+    LaunchedEffect(loader, cleanServerId, cleanChannelId, cleanTaskId, liveEpoch) {
+        loader.request(cleanServerId, resolvedChannelId, TaskId(cleanTaskId), channelLiveEpoch = liveEpoch)
+    }
+}
 
 /**
  * web `ReplyCount`: the pink unread pixel while [unread] (a followed conversation with something
