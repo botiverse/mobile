@@ -22,8 +22,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.hapticfeedback.HapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
@@ -35,7 +33,6 @@ import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
@@ -838,14 +835,11 @@ internal fun ThreadInPlaceSelectableBody(
     // frame from reading a CompositionLocal while its node is detached (third_party/compose-foundation-1.13.1,
     // ThreadSelectableTextStackMoveUiTest). iOS hosts its pages natively, and desktop's stack keeps one scene
     // across a push or pop ([RaftStackScene]), so neither moves the page.
-    val parentHaptics = LocalHapticFeedback.current
-    val selectionHaptics = if (host.pointerOnly) NoOpThreadSelectionHapticFeedback else parentHaptics
     CompositionLocalProvider(
         LocalTextToolbar provides textToolbar,
         LocalTextContextMenuToolbarProvider provides contextMenuProvider,
         LocalTextSelectionColors provides selectionColors,
         LocalRaftMarkdownLinkDragSelection provides linkDragSelection,
-        LocalHapticFeedback provides selectionHaptics,
     ) {
         // Ctrl/Cmd+C and the system text menu copy through the clipboard, not copySelection: clean them too.
         RaftCleanCopyClipboardScope {
@@ -860,13 +854,7 @@ internal fun ThreadInPlaceSelectableBody(
                 bodyPositionModifier
                     .threadInPlaceMouseSelectionEnd(controller, host.pointerOnly),
             ) {
-                if (host.pointerOnly) {
-                    CompositionLocalProvider(LocalHapticFeedback provides parentHaptics) {
-                        content()
-                    }
-                } else {
-                    content()
-                }
+                content()
             }
         }
     }
@@ -1082,10 +1070,6 @@ internal fun ThreadInPlaceSelectionToolbar(
             )
         }
     }
-}
-
-private object NoOpThreadSelectionHapticFeedback : HapticFeedback {
-    override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Unit
 }
 
 /**
