@@ -162,6 +162,13 @@ import kotlinx.coroutines.sync.Mutex
     val durationSec: Double,
     val video: VideoTrackFacts?,
     val audio: AudioTrackFacts?,
+    /**
+     * True when the platform demuxer reported zero audio tracks yet the container itself declares
+     * an audio track (e.g. `mp3`-in-`mp4` with `hdlr='soun'` on iOS where AVFoundation returns 0
+     * `AVMediaTypeAudio` tracks). Forces fail-open upload of the original file instead of a muted
+     * re-encode.
+     */
+    val containerHasUnreadableAudioTrack: Boolean = false,
 )
 
 @RaftCoreInternalApi sealed interface VideoAudioPlan {
@@ -248,6 +255,27 @@ private fun planAudio(
     )
 }
 
+private val STANDARD_AAC_SAMPLE_RATES: Set<Double> =
+    setOf(8000.0, 11025.0, 12000.0, 16000.0, 22050.0, 24000.0, 32000.0, 44100.0, 48000.0)
+
+/**
+ * Normalizes a source audio track's sample rate to a valid AAC target rate:
+ * clamps rates `>= 48000 Hz` to `48000.0`, preserves other standard AAC rates, and falls back to
+ * `44100.0` when unavailable or non-standard.
+ */
+@RaftCoreInternalApi fun normalizeAacTargetSampleRate(sourceSampleRate: Double?): Double {
+    if (sourceSampleRate == null || !sourceSampleRate.isFinite() || sourceSampleRate <= 0.0) {
+        return 44100.0
+    }
+    if (sourceSampleRate >= 48000.0) {
+        return 48000.0
+    }
+    if (sourceSampleRate in STANDARD_AAC_SAMPLE_RATES) {
+        return sourceSampleRate
+    }
+    return 44100.0
+}
+
 /**
  * Pure compression decision matching web `packages/web/src/utils/videoCompressPlan.ts`:
  * runs before decoding any frames and decides either [VideoCompressPlan.Original] (with reason)
@@ -258,6 +286,9 @@ private fun planAudio(
     capability: AttachmentVideoCompressionCapability,
     allowHdr: Boolean = false,
 ): VideoCompressPlan {
+    if (facts.containerHasUnreadableAudioTrack) {
+        return VideoCompressPlan.Original("unreadable_audio_track")
+    }
     val video = facts.video
     if (
         video == null ||

@@ -7,10 +7,13 @@ import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
+import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.readValue
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.useContents
@@ -33,6 +36,7 @@ import platform.AVFAudio.AVNumberOfChannelsKey
 import platform.AVFAudio.AVSampleRateKey
 import platform.AVFoundation.AVAssetReader
 import platform.AVFoundation.AVAssetReaderStatusCancelled
+import platform.AVFoundation.AVAssetReaderStatusCompleted
 import platform.AVFoundation.AVAssetReaderStatusFailed
 import platform.AVFoundation.AVAssetReaderStatusReading
 import platform.AVFoundation.AVAssetReaderStatusUnknown
@@ -66,9 +70,11 @@ import platform.AVFoundation.AVVideoWidthKey
 import platform.AVFoundation.estimatedDataRate
 import platform.AVFoundation.formatDescriptions
 import platform.AVFoundation.hasMediaCharacteristic
+import platform.AVFoundation.isDecodable
 import platform.AVFoundation.naturalSize
 import platform.AVFoundation.nominalFrameRate
 import platform.AVFoundation.preferredTransform
+import platform.AVFoundation.timeRange
 import platform.AVFoundation.tracksWithMediaType
 import platform.CoreFoundation.CFGetTypeID
 import platform.CoreFoundation.CFRelease
@@ -79,6 +85,8 @@ import platform.CoreGraphics.CGAffineTransformMakeTranslation
 import platform.CoreGraphics.CGRectApplyAffineTransform
 import platform.CoreGraphics.CGRectMake
 import platform.CoreGraphics.CGSizeMake
+import platform.CoreMedia.CMAudioFormatDescriptionGetStreamBasicDescription
+import platform.CoreMedia.CMFormatDescriptionGetMediaSubType
 import platform.CoreMedia.CMFormatDescriptionGetMediaType
 import platform.CoreMedia.CMFormatDescriptionGetTypeID
 import platform.CoreMedia.CMFormatDescriptionRef
@@ -91,6 +99,7 @@ import platform.CoreMedia.kCMTimeZero
 import platform.Foundation.CFBridgingRetain
 import platform.Foundation.NSDate
 import platform.Foundation.NSError
+import platform.Foundation.NSFileHandle
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileModificationDate
 import platform.Foundation.NSFileSize
@@ -99,6 +108,7 @@ import platform.Foundation.NSNumber
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 import platform.Foundation.NSUUID
+import platform.Foundation.fileHandleForReadingAtPath
 import platform.Foundation.timeIntervalSince1970
 import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 
@@ -167,11 +177,15 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                         )
                     }
 
+                val containerHasUnreadableAudioTrack =
+                    audioTrack == null && hasIsoBmffAudioTrackAtPath(path, sizeBytes)
+
                 VideoSourceFacts(
                     sizeBytes = sizeBytes,
                     durationSec = durationSec,
                     video = videoFacts,
                     audio = audioFacts,
+                    containerHasUnreadableAudioTrack = containerHasUnreadableAudioTrack,
                 )
             } catch (_: Throwable) {
                 null
@@ -217,6 +231,7 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
             // trigger an uncatchable Obj-C NSInternalInconsistencyException.
             val backgroundLock = SynchronizedObject()
             var backgrounded = false
+            var finishWritingStarted = false
             var finishContinuation: CancellableContinuation<Boolean>? = null
             val backgroundObserver =
                 NSNotificationCenter.defaultCenter.addObserverForName(
@@ -234,6 +249,7 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                     }
                 }
             fun isBackgrounded(): Boolean = synchronized(backgroundLock) { backgrounded }
+            fun hasFinishWritingStarted(): Boolean = synchronized(backgroundLock) { finishWritingStarted }
 
             var reader: AVAssetReader? = null
             var writer: AVAssetWriter? = null
@@ -241,7 +257,7 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
 
             fun abortAndCleanup(reason: String): PlatformVideoCompressOutput {
                 safeCancelReader(reader)
-                safeCancelWriter(writer)
+                safeCancelWriter(writer, finishWritingStarted = hasFinishWritingStarted())
                 deleteTempFile(outputPath)
                 return PlatformVideoCompressOutput.FallbackOriginal(reason)
             }
@@ -249,6 +265,13 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
             try {
                 if (isBackgrounded()) {
                     return@withContext abortAndCleanup("encode_error")
+                }
+                if (plan.audio is VideoAudioPlan.None) {
+                    val inputPath = scoped.url.path
+                    val inputSizeBytes = inputPath?.let(::fileSizeAtPath) ?: file.sizeBytes?.takeIf { it > 0L }
+                    if (inputPath != null && inputSizeBytes != null && hasIsoBmffAudioTrackAtPath(inputPath, inputSizeBytes)) {
+                        return@withContext abortAndCleanup("unreadable_audio_track")
+                    }
                 }
                 val asset = AVURLAsset.URLAssetWithURL(scoped.url, options = null)
                 val durationSec = CMTimeGetSeconds(asset.duration).takeIf { it.isFinite() && it > 0.0 }
@@ -405,9 +428,10 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                                 rOut to wIn
                             }
                             is VideoAudioPlan.Encode -> {
-                                if (audioPlan.bitrate <= 0 || audioPlan.channels !in 1..2) {
+                                if (audioPlan.bitrate <= 0 || audioPlan.channels !in 1..2 || !audioTrack.isDecodable()) {
                                     return@withContext abortAndCleanup("encode_error")
                                 }
+                                val targetSampleRate = parseIosAudioSampleRate(audioTrack.formatDescriptions)
                                 val pcmSettings: Map<Any?, Any?> =
                                     mapOf(
                                         AVFormatIDKey to AUDIO_FORMAT_LINEAR_PCM,
@@ -415,13 +439,15 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                                         AVLinearPCMIsBigEndianKey to false,
                                         AVLinearPCMIsFloatKey to false,
                                         AVLinearPCMIsNonInterleaved to false,
+                                        AVSampleRateKey to targetSampleRate,
+                                        AVNumberOfChannelsKey to audioPlan.channels,
                                     )
                                 val aacSettings: Map<Any?, Any?> =
                                     mapOf(
                                         AVFormatIDKey to AUDIO_FORMAT_MPEG4_AAC,
                                         AVEncoderBitRateKey to audioPlan.bitrate,
                                         AVNumberOfChannelsKey to audioPlan.channels,
-                                        AVSampleRateKey to 44100.0,
+                                        AVSampleRateKey to targetSampleRate,
                                     )
                                 if (!assetWriter.canApplyOutputSettings(aacSettings, forMediaType = AVMediaTypeAudio)) {
                                     return@withContext abortAndCleanup("encode_error")
@@ -460,6 +486,8 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
 
                 var videoDone = false
                 var audioDone = audioReaderOutput == null || audioWriterInput == null
+                var videoSamplesWritten = 0L
+                var audioSamplesWritten = 0L
                 var lastReportedPercent = -1
 
                 while (!videoDone || !audioDone) {
@@ -488,6 +516,7 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                             if (!appended) {
                                 return@withContext abortAndCleanup("encode_error")
                             }
+                            videoSamplesWritten += 1L
                             if (ptsSec.isFinite() && ptsSec >= 0.0) {
                                 val pct = ((ptsSec / durationSec) * 99.0).roundToInt().coerceIn(0, 99)
                                 if (pct > lastReportedPercent) {
@@ -520,6 +549,7 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                             if (!appended) {
                                 return@withContext abortAndCleanup("encode_error")
                             }
+                            audioSamplesWritten += 1L
                         } else {
                             if (assetWriter.status != AVAssetWriterStatusWriting || isBackgrounded()) {
                                 return@withContext abortAndCleanup("encode_error")
@@ -544,22 +574,29 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                     }
                 }
 
-                if (isBackgrounded() || assetWriter.status != AVAssetWriterStatusWriting) {
+                if (
+                    isBackgrounded() ||
+                    assetReader.status != AVAssetReaderStatusCompleted ||
+                    assetWriter.status != AVAssetWriterStatusWriting ||
+                    videoSamplesWritten <= 0L ||
+                    (plan.audio !is VideoAudioPlan.None && audioSamplesWritten <= 0L)
+                ) {
                     return@withContext abortAndCleanup("encode_error")
                 }
 
                 val finishedNormally =
                     suspendCancellableCoroutine<Boolean> { cont ->
-                        val alreadyBg =
+                        val shouldSkip =
                             synchronized(backgroundLock) {
-                                if (backgrounded) {
+                                if (backgrounded || !cont.isActive) {
                                     true
                                 } else {
                                     finishContinuation = cont
+                                    finishWritingStarted = true
                                     false
                                 }
                             }
-                        if (alreadyBg) {
+                        if (shouldSkip) {
                             if (cont.isActive) cont.resume(false)
                             return@suspendCancellableCoroutine
                         }
@@ -583,11 +620,16 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
 
                 if (!finishedNormally || isBackgrounded() || assetWriter.status != AVAssetWriterStatusCompleted) {
                     safeCancelReader(assetReader)
+                    safeCancelWriter(writer, finishWritingStarted = hasFinishWritingStarted())
                     deleteTempFile(outputPath)
                     return@withContext PlatformVideoCompressOutput.FallbackOriginal("encode_error")
                 }
                 val outSize = fileSizeAtPath(outputPath)
                 if (outSize == null || outSize <= 0L) {
+                    deleteTempFile(outputPath)
+                    return@withContext PlatformVideoCompressOutput.FallbackOriginal("encode_error")
+                }
+                if (!verifyCompressedOutputTracks(outputUrl, expectAudio = plan.audio !is VideoAudioPlan.None)) {
                     deleteTempFile(outputPath)
                     return@withContext PlatformVideoCompressOutput.FallbackOriginal("encode_error")
                 }
@@ -598,7 +640,7 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
                 )
             } catch (cancelled: CancellationException) {
                 safeCancelReader(reader)
-                safeCancelWriter(writer)
+                safeCancelWriter(writer, finishWritingStarted = hasFinishWritingStarted())
                 deleteTempFile(outputPath)
                 throw cancelled
             } catch (_: Throwable) {
@@ -616,11 +658,40 @@ private class RaftIosPlatformVideoCompressor : RaftPlatformVideoCompressor {
         }
     }
 
-    private fun safeCancelWriter(writer: AVAssetWriter?) {
+    private fun safeCancelWriter(
+        writer: AVAssetWriter?,
+        finishWritingStarted: Boolean,
+    ) {
+        if (finishWritingStarted) return
         if (writer != null && writer.status == AVAssetWriterStatusWriting) {
             runCatching { writer.cancelWriting() }
         }
     }
+
+    private fun verifyCompressedOutputTracks(
+        outputUrl: NSURL,
+        expectAudio: Boolean,
+    ): Boolean {
+        val outAsset = AVURLAsset.URLAssetWithURL(outputUrl, options = null)
+        val outVideoTrack = outAsset.tracksWithMediaType(AVMediaTypeVideo).firstOrNull() as? AVAssetTrack
+            ?: return false
+        val videoDurationSec = trackDurationSec(outVideoTrack)
+        if (!videoDurationSec.isFinite() || videoDurationSec <= 0.0) {
+            return false
+        }
+        if (expectAudio) {
+            val outAudioTrack = outAsset.tracksWithMediaType(AVMediaTypeAudio).firstOrNull() as? AVAssetTrack
+                ?: return false
+            val audioDurationSec = trackDurationSec(outAudioTrack)
+            if (!audioDurationSec.isFinite() || audioDurationSec <= 0.0) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun trackDurationSec(track: AVAssetTrack): Double =
+        track.timeRange.useContents { CMTimeGetSeconds(duration.readValue()) }
 
     override suspend fun tempFileExists(fileRef: String): Boolean =
         withContext(Dispatchers.IO) {
@@ -728,22 +799,101 @@ private fun openScopedFileUrl(fileRef: String): ScopedIosVideoUrl? {
     }
 }
 
-private fun parseIosAudioCodec(formatDescriptions: List<*>): String {
-    val text = formatDescriptions.firstOrNull()?.toString()?.lowercase().orEmpty()
-    return when {
-        "'aac '" in text || "'mp4a'" in text -> "aac"
-        "'opus'" in text -> "opus"
-        "'mp3 '" in text || "'.mp3'" in text -> "mp3"
-        "'alac'" in text -> "alac"
-        "'lpcm'" in text -> "pcm"
-        else -> "other"
+private const val AUDIO_FORMAT_MPEG4_AAC_FOURCC: UInt = 0x61616320u
+private const val AUDIO_FORMAT_MPEG_LAYER_3_FOURCC: UInt = 0x2e6d7033u
+private const val AUDIO_FORMAT_OPUS_FOURCC: UInt = 0x6f707573u
+private const val AUDIO_FORMAT_APPLE_LOSSLESS_FOURCC: UInt = 0x616c6163u
+private const val AUDIO_FORMAT_LINEAR_PCM_FOURCC: UInt = 0x6c70636du
+
+private fun <T> withAudioFormatDescription(
+    formatDescriptions: List<*>,
+    block: (CMFormatDescriptionRef) -> T,
+): T? {
+    for (raw in formatDescriptions) {
+        if (raw == null) continue
+        val retainedRef = CFBridgingRetain(raw) ?: continue
+        try {
+            if (CFGetTypeID(retainedRef) != CMFormatDescriptionGetTypeID()) continue
+            val formatDesc: CMFormatDescriptionRef = retainedRef.reinterpret()
+            if (CMFormatDescriptionGetMediaType(formatDesc) != kCMMediaType_Audio) continue
+            return block(formatDesc)
+        } finally {
+            CFRelease(retainedRef)
+        }
     }
+    return null
 }
 
-private val IOS_CHANNELS_REGEX = Regex("""mChannelsPerFrame:\s*(\d+)""")
+private fun mapIosAudioFourCc(fourCc: UInt): String? =
+    when (fourCc) {
+        AUDIO_FORMAT_MPEG4_AAC_FOURCC -> "aac"
+        AUDIO_FORMAT_MPEG_LAYER_3_FOURCC -> "mp3"
+        AUDIO_FORMAT_OPUS_FOURCC -> "opus"
+        AUDIO_FORMAT_APPLE_LOSSLESS_FOURCC -> "alac"
+        AUDIO_FORMAT_LINEAR_PCM_FOURCC -> "pcm"
+        else -> null
+    }
 
-private fun parseIosAudioChannels(formatDescriptions: List<*>): Int {
-    val text = formatDescriptions.firstOrNull()?.toString().orEmpty()
-    val parsed = IOS_CHANNELS_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
-    return parsed?.takeIf { it > 0 } ?: 2
+private fun parseIosAudioCodec(formatDescriptions: List<*>): String =
+    withAudioFormatDescription(formatDescriptions) { formatDesc ->
+        val asbdFormatId = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)?.pointed?.mFormatID
+        val subType = CMFormatDescriptionGetMediaSubType(formatDesc)
+        (asbdFormatId?.let(::mapIosAudioFourCc))
+            ?: mapIosAudioFourCc(subType)
+            ?: "other"
+    } ?: "other"
+
+private fun parseIosAudioChannels(formatDescriptions: List<*>): Int =
+    withAudioFormatDescription(formatDescriptions) { formatDesc ->
+        CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)
+            ?.pointed
+            ?.mChannelsPerFrame
+            ?.toInt()
+            ?.takeIf { it > 0 }
+    } ?: 2
+
+private fun parseIosAudioSampleRate(formatDescriptions: List<*>): Double {
+    val rawRate =
+        withAudioFormatDescription(formatDescriptions) { formatDesc ->
+            CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)?.pointed?.mSampleRate
+        }
+    return normalizeAacTargetSampleRate(rawRate)
+}
+
+private fun hasIsoBmffAudioTrackAtPath(
+    path: String,
+    sizeBytes: Long,
+): Boolean {
+    if (sizeBytes < 8L) return false
+    val handle = NSFileHandle.fileHandleForReadingAtPath(path) ?: return false
+    return try {
+        val source =
+            object : IsoBmffRandomAccessSource {
+                override val sizeBytes: Long = sizeBytes
+
+                override fun readAt(offset: Long, length: Int): ByteArray? {
+                    if (offset < 0L || length <= 0 || offset >= sizeBytes) return null
+                    val clampedLength = minOf(length.toLong(), sizeBytes - offset).toInt()
+                    val data =
+                        memScoped {
+                            val seekErr = alloc<ObjCObjectVar<NSError?>>()
+                            if (!handle.seekToOffset(offset.toULong(), error = seekErr.ptr)) {
+                                null
+                            } else {
+                                val readErr = alloc<ObjCObjectVar<NSError?>>()
+                                handle.readDataUpToLength(clampedLength.toULong(), error = readErr.ptr)
+                            }
+                        } ?: return null
+                    val actualLength = data.length.toInt().coerceAtMost(clampedLength)
+                    if (actualLength <= 0) return ByteArray(0)
+                    val ptr = data.bytes ?: return null
+                    return ptr.reinterpret<ByteVar>().readBytes(actualLength)
+                }
+            }
+        isoBmffHasAudioTrack(source)
+    } catch (_: Throwable) {
+        false
+    } finally {
+        runCatching { handle.closeAndReturnError(null) }
+    }
 }
