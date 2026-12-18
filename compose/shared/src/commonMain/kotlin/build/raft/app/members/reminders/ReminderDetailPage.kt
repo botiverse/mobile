@@ -8,8 +8,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -329,9 +329,9 @@ internal fun ReminderDetailPage(
     if (reminder == null) {
         LazyColumn(
             modifier = modifier.fillMaxSize().raftSafeAreaHorizontalPadding().testTag("reminder-detail-missing"),
+            contentPadding = PaddingValues(top = RaftAppSpacing.Sm, bottom = 120.dp),
             verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Md),
         ) {
-            item { Spacer(Modifier.height(RaftAppSpacing.Sm)) }
             item(key = "missing-state") {
                 Box(modifier = Modifier.fillMaxWidth().padding(horizontal = MembersAgentProfileInset)) {
                     when {
@@ -350,8 +350,8 @@ internal fun ReminderDetailPage(
                                                 RaftButton(
                                                     text = stringResource(Res.string.common_retry),
                                                     onClick = retry,
-                                                    variant = RaftButtonVariant.Outline,
-                                                    size = RaftButtonSize.Sm,
+                                                    variant = RaftButtonVariant.Default,
+                                                    size = RaftButtonSize.Md,
                                                 )
                                             }
                                         },
@@ -371,7 +371,6 @@ internal fun ReminderDetailPage(
                     }
                 }
             }
-            item { Spacer(Modifier.height(120.dp)) }
         }
         return
     }
@@ -512,6 +511,7 @@ internal fun ReminderDetailPage(
 
     LazyColumn(
         modifier = modifier.fillMaxSize().raftSafeAreaHorizontalPadding().testTag("reminder-detail"),
+        contentPadding = PaddingValues(bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
     ) {
         item(key = "detail-header-$reminderId") {
@@ -586,8 +586,8 @@ internal fun ReminderDetailPage(
                                 RaftButton(
                                     text = stringResource(Res.string.common_retry),
                                     onClick = { reloadNonce += 1 },
-                                    variant = RaftButtonVariant.Outline,
-                                    size = RaftButtonSize.Sm,
+                                    variant = RaftButtonVariant.Default,
+                                    size = RaftButtonSize.Md,
                                 )
                             },
                             modifier = Modifier.fillMaxWidth().testTag("reminder-runs-error"),
@@ -685,7 +685,8 @@ internal fun ReminderDetailPage(
                                 RaftButton(
                                     text = stringResource(Res.string.agent_reminder_runs_load_more),
                                     onClick = { loadMoreRuns() },
-                                    variant = RaftButtonVariant.Outline,
+                                    variant = RaftButtonVariant.Default,
+                                    size = RaftButtonSize.Md,
                                     loading = current.loadingMore,
                                     modifier = Modifier.testTag("reminder-runs-load-more"),
                                 )
@@ -702,10 +703,6 @@ internal fun ReminderDetailPage(
                     }
                 }
             }
-        }
-
-        item(key = "runs-bottom-spacer") {
-            Spacer(Modifier.height(120.dp))
         }
     }
 }

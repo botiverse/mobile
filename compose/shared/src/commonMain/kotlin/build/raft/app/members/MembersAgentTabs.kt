@@ -837,8 +837,8 @@ internal fun MembersAgentRemindersTab(
                                         RaftButton(
                                             text = stringResource(Res.string.common_retry),
                                             onClick = retry,
-                                            variant = RaftButtonVariant.Outline,
-                                            size = RaftButtonSize.Sm,
+                                            variant = RaftButtonVariant.Default,
+                                            size = RaftButtonSize.Md,
                                         )
                                     }
                                 },
