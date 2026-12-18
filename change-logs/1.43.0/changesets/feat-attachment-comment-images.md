@@ -2,6 +2,7 @@
 type: added
 area: messaging
 platforms: [android, ios]
+pull_request: 7037
 rollout: full
 ---
 
