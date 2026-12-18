@@ -696,7 +696,7 @@ class ThreadTaskHandoffCardUiTest {
                         enabled = false,
                         task = liveTaskHeldBy(f.xx),
                         canWriteChannel = true,
-                        onAssignBack = { _, _, _, _, _ -> null },
+                        onAssignBack = { _, _, _, _, _, _ -> null },
                     ),
             )
             onNodeWithTag(TaskHandbackAnswersTag, useUnmergedTree = true).assertDoesNotExist()
@@ -710,7 +710,13 @@ class ThreadTaskHandoffCardUiTest {
     fun handbackHolderOneTapAnswerAndOptionalNoteSendExpectedRevision() =
         runRobolectricComposeUiTest {
             val f = ThreadTaskHandoffFixtures
-            val calls = mutableListOf<Triple<String, Long, String?>>()
+            data class AssignBackCall(
+                val giverId: String,
+                val expectedRevision: Long,
+                val reason: String?,
+                val answerIndex: Int?,
+            )
+            val calls = mutableListOf<AssignBackCall>()
             val handoff =
                 f.line(
                     "h1",
@@ -728,8 +734,8 @@ class ThreadTaskHandoffCardUiTest {
                         enabled = true,
                         task = liveTaskHeldBy(f.xx, revision = 12L),
                         canWriteChannel = true,
-                        onAssignBack = { _, giver, _, expectedRevision, reason ->
-                            calls += Triple(giver.id, expectedRevision, reason)
+                        onAssignBack = { _, giver, _, expectedRevision, reason, answerIndex ->
+                            calls += AssignBackCall(giver.id, expectedRevision, reason, answerIndex)
                             null
                         },
                     ),
@@ -737,9 +743,19 @@ class ThreadTaskHandoffCardUiTest {
             onNodeWithTag(TaskHandbackAnswersTag, useUnmergedTree = true).assertExists()
             onNodeWithTag("$TaskHandbackAnswerButtonTag-0", useUnmergedTree = true).performClick()
             waitForIdle()
-            assertEquals(listOf<Triple<String, Long, String?>>(Triple(f.otter.id, 12L, "Ship Friday")), calls)
+            assertEquals(listOf(AssignBackCall(f.otter.id, 12L, "Ship Friday", 0)), calls)
 
-            // Assign back opens optional note; cancel closes it; confirming submits trimmed note.
+            onNodeWithTag("$TaskHandbackAnswerButtonTag-1", useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(
+                listOf(
+                    AssignBackCall(f.otter.id, 12L, "Ship Friday", 0),
+                    AssignBackCall(f.otter.id, 12L, "Wait for Monday", 1),
+                ),
+                calls,
+            )
+
+            // Assign back opens optional note; cancel closes it; confirming submits trimmed note without answerIndex.
             onNodeWithTag(TaskHandbackAssignBackTag, useUnmergedTree = true).performClick()
             waitForIdle()
             onNodeWithTag(TaskHandbackNoteTag, useUnmergedTree = true).assertExists()
@@ -753,12 +769,47 @@ class ThreadTaskHandoffCardUiTest {
             onNodeWithTag(TaskHandbackNoteConfirmTag, useUnmergedTree = true).performClick()
             waitForIdle()
             assertEquals(
-                listOf<Triple<String, Long, String?>>(
-                    Triple(f.otter.id, 12L, "Ship Friday"),
-                    Triple(f.otter.id, 12L, "Need another day"),
+                listOf(
+                    AssignBackCall(f.otter.id, 12L, "Ship Friday", 0),
+                    AssignBackCall(f.otter.id, 12L, "Wait for Monday", 1),
+                    AssignBackCall(f.otter.id, 12L, "Need another day", null),
                 ),
                 calls,
             )
+        }
+
+    @Test
+    fun handbackSkippedOverlongAnswerKeepsStoredIndexOfRemainingAnswers() =
+        runRobolectricComposeUiTest {
+            val f = ThreadTaskHandoffFixtures
+            val calls = mutableListOf<Pair<String?, Int?>>()
+            val handoff =
+                f.line(
+                    "h1",
+                    "2026-11-10T08:00:00.000Z",
+                    f.otter,
+                    f.xx,
+                    "When to ship?",
+                    answers = listOf("x".repeat(81), "Ship Friday", "Wait for Monday"),
+                )
+            timeline(
+                handoff,
+                viewerUserId = f.xx.id,
+                handbackHost =
+                    ThreadTaskHandbackHost(
+                        enabled = true,
+                        task = liveTaskHeldBy(f.xx, revision = 12L),
+                        canWriteChannel = true,
+                        onAssignBack = { _, _, _, _, reason, answerIndex ->
+                            calls += reason to answerIndex
+                            null
+                        },
+                    ),
+            )
+            // First drawn button is "Ship Friday", whose stored place in notice.answers is 1 (past skipped index 0).
+            onNodeWithTag("$TaskHandbackAnswerButtonTag-0", useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(listOf<Pair<String?, Int?>>("Ship Friday" to 1), calls)
         }
 
     @Test
@@ -774,7 +825,7 @@ class ThreadTaskHandoffCardUiTest {
                         enabled = true,
                         task = liveTaskHeldBy(f.xx, revision = null),
                         canWriteChannel = true,
-                        onAssignBack = { _, _, _, _, _ -> null },
+                        onAssignBack = { _, _, _, _, _, _ -> null },
                     ),
             )
             onNodeWithTag(TaskHandbackAnswersTag, useUnmergedTree = true).assertDoesNotExist()
@@ -802,7 +853,7 @@ class ThreadTaskHandoffCardUiTest {
                         enabled = true,
                         task = liveTaskHeldBy(f.xx),
                         canWriteChannel = true,
-                        onAssignBack = { _, _, _, _, _ -> null },
+                        onAssignBack = { _, _, _, _, _, _ -> null },
                     ),
             )
             onNodeWithTag(TaskHandbackWaitingStatusTag, useUnmergedTree = true).assertExists()

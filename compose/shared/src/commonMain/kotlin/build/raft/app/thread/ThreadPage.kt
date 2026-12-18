@@ -5129,7 +5129,7 @@ private fun SharedThreadRouteContentContent(
                     canWriteChannel = taskHandbackCanWriteChannel,
                     onAssignBack =
                         if (taskConversationTasksViewModel != null || tasksViewModel != null) {
-                            { task, giver, giverDisplayName, expectedRevision, reason ->
+                            { task, giver, giverDisplayName, expectedRevision, reason, answerIndex ->
                                 val vm =
                                     if (taskConversationTask?.id == task.id) {
                                         taskConversationTasksViewModel ?: tasksViewModel
@@ -5156,6 +5156,7 @@ private fun SharedThreadRouteContentContent(
                                         assignee = targetMember,
                                         expectedRevision = expectedRevision,
                                         reason = reason,
+                                        answerIndex = answerIndex,
                                     )
                                 }
                             }

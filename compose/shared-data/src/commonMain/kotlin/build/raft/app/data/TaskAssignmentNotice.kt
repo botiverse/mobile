@@ -148,6 +148,19 @@ fun drawnTaskHandoffAnswers(answers: List<String>?): List<String> {
         .toList()
 }
 
+/**
+ * Place of a tapped drawn [answer] in the hand-off's stored [offeredAnswers] list
+ * (`0 until TASK_ASSIGN_ANSWERS_MAX`, web `TaskHandoffCardActions.tsx` `handleAnswerClick`,
+ * `slock#19317` / `#wg-task-v2:#45`). Returns `null` when absent or past the server cap (so an
+ * over-length stored entry skipped by [drawnTaskHandoffAnswers] preserves the remaining answers'
+ * stored indices without ever sending an out-of-range index).
+ */
+fun taskHandoffAnswerIndexOrNull(offeredAnswers: List<String>?, answer: String): Int? {
+    if (offeredAnswers.isNullOrEmpty()) return null
+    val index = offeredAnswers.indexOf(answer)
+    return index.takeIf { it in 0 until TASK_ASSIGN_ANSWERS_MAX }
+}
+
 /** Shared `readTaskAssignmentNoticeParty`: a party (`actor`, `assignee`, …) of a task line's structure; null when malformed. */
 internal fun readTaskAssignmentNoticeParty(value: JsonElement?): TaskAssignmentNoticeParty? {
     val party = value as? JsonObject ?: return null

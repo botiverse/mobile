@@ -1879,6 +1879,7 @@ sealed interface TasksPresentationIntent {
         assignee: MemberProfile,
         expectedRevision: Long?,
         reason: String? = null,
+        answerIndex: Int? = null,
     ): ScreenError? {
         if (state.value.standIn) {
             diagnosticsLogger("tasks_handback_skip reason=offline_stand_in taskId=${task.id.value}")
@@ -1896,6 +1897,7 @@ sealed interface TasksPresentationIntent {
                         assignee = assignee,
                         expectedRevision = expectedRevision,
                         reason = reason,
+                        answerIndex = answerIndex,
                     )
                 } catch (cancellation: CancellationException) {
                     throw cancellation

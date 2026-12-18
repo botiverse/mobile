@@ -74,6 +74,7 @@ import build.raft.app.data.asTaskHandoff
 import build.raft.app.data.drawnTaskHandoffAnswers
 import build.raft.app.data.sameParty
 import build.raft.app.data.taskAssignmentNoticeOf
+import build.raft.app.data.taskHandoffAnswerIndexOrNull
 import build.raft.app.data.taskHandoffTimeline
 import build.raft.app.members.explicitAvatarWireValue
 import build.raft.app.currentRaftDateTimeContext
@@ -172,6 +173,7 @@ internal data class ThreadTaskHandbackHost(
             giverDisplayName: String,
             expectedRevision: Long,
             reason: String?,
+            answerIndex: Int?,
         ) -> ScreenError?
     )? = null,
     val onAssignBackFailed: ((title: String, error: ScreenError) -> Unit)? = null,
@@ -916,7 +918,7 @@ private fun TaskHandbackHolderActions(
     answers: List<String>,
     giverName: String,
     stateKey: String,
-    onAssignBack: suspend (TaskSummary, TaskAssignmentNoticeParty, String, Long, String?) -> ScreenError?,
+    onAssignBack: suspend (TaskSummary, TaskAssignmentNoticeParty, String, Long, String?, Int?) -> ScreenError?,
     onAssignBackFailed: ((title: String, error: ScreenError) -> Unit)?,
 ) {
     var note by remember(stateKey) { mutableStateOf<String?>(null) }
@@ -925,7 +927,7 @@ private fun TaskHandbackHolderActions(
     val failedTitle = stringResource(Res.string.task_handback_back_failed, giverName)
     val fallbackErrorToast = rememberRaftErrorToast()
 
-    fun submitAssignBack(reason: String?, key: String) {
+    fun submitAssignBack(reason: String?, key: String, answerIndex: Int? = null) {
         if (busyKey != null) return
         busyKey = key
         coroutineScope.launch {
@@ -937,6 +939,7 @@ private fun TaskHandbackHolderActions(
                         giverName,
                         expectedRevision,
                         reason?.trim()?.takeIf { it.isNotEmpty() },
+                        answerIndex,
                     )
                 if (error != null) {
                     if (onAssignBackFailed != null) {
@@ -1026,7 +1029,13 @@ private fun TaskHandbackHolderActions(
                     val key = "answer:$index"
                     RaftButton(
                         text = answer,
-                        onClick = { submitAssignBack(answer, key) },
+                        onClick = {
+                            submitAssignBack(
+                                reason = answer,
+                                key = key,
+                                answerIndex = taskHandoffAnswerIndexOrNull(notice.answers, answer),
+                            )
+                        },
                         enabled = busyKey == null || busyKey == key,
                         loading = busyKey == key,
                         variant = RaftButtonVariant.Default,
