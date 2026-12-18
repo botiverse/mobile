@@ -1097,8 +1097,8 @@
     <string name="channel_settings_status_joint">外部</string>
     <string name="channel_settings_section_detail">选择此频道在侧栏中所在的分区。</string>
     <string name="channel_settings_section_detail_dm">选择这里在侧栏中所在的分区。</string>
-    <string name="channel_settings_collapse_detail">超过预览高度的消息折叠在「显示更多」开关后。关闭后此频道的长消息始终完整显示。</string>
-    <string name="channel_settings_collapse_detail_dm">超过预览高度的消息折叠在「显示更多」开关后。关闭后这里的长消息始终完整显示。</string>
+    <string name="channel_settings_collapse_detail">在这个频道里，消息超过约 15 行就折叠。</string>
+    <string name="channel_settings_collapse_detail_dm">在这个对话里，消息超过约 15 行就折叠。</string>
     <string name="channel_settings_slack_title">连接到 Slack</string>
     <string name="channel_settings_slack_channel_label">Slack 频道</string>
     <string name="channel_settings_slack_detail">可选择将此 Raft 频道与一个尚未占用的 Slack 频道配对。</string>
@@ -3362,12 +3362,8 @@
     <string name="settings_badge_beta">Beta</string>
     <string name="settings_mobile_compact_detail">同一发送者连续发送消息时隐藏重复头像。按住消息行时会显示消息时间。</string>
     <string name="settings_mobile_long_message_collapse">折叠长消息</string>
-    <string name="settings_mobile_long_message_collapse_detail">长消息会折叠为预览，点「展开全文」查看完整内容。各频道和私信可在各自的设置中单独开关。</string>
-    <string name="conversation_long_message_collapse">折叠长消息</string>
-    <string name="conversation_long_message_collapse_follows_global_on">跟随默认设置：开</string>
-    <string name="conversation_long_message_collapse_follows_global_off">跟随默认设置：关</string>
-    <string name="conversation_long_message_collapse_override_on">仅这里开启（默认设置为关）</string>
-    <string name="conversation_long_message_collapse_override_off">仅这里关闭（默认设置为开）</string>
+    <string name="settings_mobile_long_message_collapse_detail">超过一屏的消息和长代码块会折叠，点开即可看全部。</string>
+    <string name="conversation_long_message_collapse">提前折叠消息</string>
     <string name="settings_mobile_composer_key">回车键发送</string>
     <string name="settings_mobile_composer_key_detail">关掉后回车换行</string>
     <string name="settings_mobile_composer_key_detail_hardware_keyboard">关掉后回车换行。Shift+回车始终换行。</string>

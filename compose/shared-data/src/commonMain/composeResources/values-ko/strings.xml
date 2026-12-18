@@ -1097,8 +1097,8 @@
     <string name="channel_settings_status_joint">외부</string>
     <string name="channel_settings_section_detail">이 채널을 사이드바의 어느 섹션에 표시할지 선택해요.</string>
     <string name="channel_settings_section_detail_dm">이 대화를 사이드바의 어느 섹션에 표시할지 선택해요.</string>
-    <string name="channel_settings_collapse_detail">미리보기 높이보다 긴 메시지를 접고 ‘더 보기’로 펼칠 수 있게 해요. 끄면 이 채널에서는 항상 메시지 전체를 보여줘요.</string>
-    <string name="channel_settings_collapse_detail_dm">미리보기 높이보다 긴 메시지를 접고 ‘더 보기’로 펼칠 수 있게 해요. 끄면 이 대화에서는 항상 메시지 전체를 보여줘요.</string>
+    <string name="channel_settings_collapse_detail">이 채널에서는 메시지가 약 15줄을 넘으면 접혀요.</string>
+    <string name="channel_settings_collapse_detail_dm">이 대화에서는 메시지가 약 15줄을 넘으면 접혀요.</string>
     <string name="channel_settings_slack_title">Slack에 연결</string>
     <string name="channel_settings_slack_channel_label">Slack 채널</string>
     <string name="channel_settings_slack_detail">원하면 이 Raft 채널을 사용 가능한 Slack 채널 하나와 연결할 수 있어요.</string>
@@ -3359,12 +3359,8 @@
     <string name="settings_badge_beta">베타</string>
     <string name="settings_mobile_compact_detail">같은 보낸 사람이 연속으로 보낸 메시지에서 반복되는 아바타를 숨겨요. 행을 길게 누르면 메시지 시간을 볼 수 있어요.</string>
     <string name="settings_mobile_long_message_collapse">긴 메시지 접기</string>
-    <string name="settings_mobile_long_message_collapse_detail">긴 메시지를 미리보기로 접고 ‘더 보기’ 링크로 펼칠 수 있게 해요. 채널이나 DM마다 각 설정에서 따로 바꿀 수 있어요.</string>
-    <string name="conversation_long_message_collapse">긴 메시지 접기</string>
-    <string name="conversation_long_message_collapse_follows_global_on">기본 설정을 따름: 켜짐</string>
-    <string name="conversation_long_message_collapse_follows_global_off">기본 설정을 따름: 꺼짐</string>
-    <string name="conversation_long_message_collapse_override_on">이 대화에서만 켜짐 (기본 설정은 꺼짐)</string>
-    <string name="conversation_long_message_collapse_override_off">이 대화에서만 꺼짐 (기본 설정은 켜짐)</string>
+    <string name="settings_mobile_long_message_collapse_detail">화면보다 긴 메시지와 긴 코드 블록을 접어 두고, 열면 전체를 볼 수 있어요.</string>
+    <string name="conversation_long_message_collapse">메시지 더 일찍 접기</string>
     <string name="settings_mobile_composer_key">Enter 키로 보내기</string>
     <string name="settings_mobile_composer_key_detail">끄면 Enter 키로 줄을 바꿔요.</string>
     <string name="settings_mobile_composer_key_detail_hardware_keyboard">끄면 Enter 키로 줄을 바꿔요. Shift+Enter는 항상 줄을 바꿔요.</string>

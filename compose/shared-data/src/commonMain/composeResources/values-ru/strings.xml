@@ -1097,8 +1097,8 @@
     <string name="channel_settings_status_joint">Внешний</string>
     <string name="channel_settings_section_detail">Выберите, в каком разделе боковой панели будет этот канал.</string>
     <string name="channel_settings_section_detail_dm">Выберите, в каком разделе боковой панели будет этот чат.</string>
-    <string name="channel_settings_collapse_detail">Сообщения выше области предпросмотра сворачиваются под кнопку «Показать полностью». Отключите, чтобы в этом канале длинные сообщения всегда были видны целиком.</string>
-    <string name="channel_settings_collapse_detail_dm">Сообщения выше области предпросмотра сворачиваются под кнопку «Показать полностью». Отключите, чтобы в этом чате длинные сообщения всегда были видны целиком.</string>
+    <string name="channel_settings_collapse_detail">В этом канале сообщения сворачиваются примерно после 15 строк.</string>
+    <string name="channel_settings_collapse_detail_dm">В этом чате сообщения сворачиваются примерно после 15 строк.</string>
     <string name="channel_settings_slack_title">Подключение к Slack</string>
     <string name="channel_settings_slack_channel_label">Канал Slack</string>
     <string name="channel_settings_slack_detail">При желании свяжите этот канал Raft с одним свободным каналом Slack.</string>
@@ -3359,12 +3359,8 @@
     <string name="settings_badge_beta">Бета</string>
     <string name="settings_mobile_compact_detail">Скрывать повторяющиеся аватары в сообщениях подряд от одного отправителя. Чтобы увидеть время сообщения, нажмите на строку и удерживайте.</string>
     <string name="settings_mobile_long_message_collapse">Сворачивать длинные сообщения</string>
-    <string name="settings_mobile_long_message_collapse_detail">Длинные сообщения сворачиваются до предпросмотра под кнопку «Показать полностью». Для отдельного канала или личного чата это можно изменить в его настройках.</string>
-    <string name="conversation_long_message_collapse">Сворачивать длинные сообщения</string>
-    <string name="conversation_long_message_collapse_follows_global_on">Как по умолчанию: включено</string>
-    <string name="conversation_long_message_collapse_follows_global_off">Как по умолчанию: выключено</string>
-    <string name="conversation_long_message_collapse_override_on">Включено только для этого чата (по умолчанию выключено)</string>
-    <string name="conversation_long_message_collapse_override_off">Выключено только для этого чата (по умолчанию включено)</string>
+    <string name="settings_mobile_long_message_collapse_detail">Сообщения выше экрана и длинные блоки кода сворачиваются, пока вы их не раскроете.</string>
+    <string name="conversation_long_message_collapse">Сворачивать сообщения раньше</string>
     <string name="settings_mobile_composer_key">Отправка по Enter</string>
     <string name="settings_mobile_composer_key_detail">Если выключить, Enter переносит строку.</string>
     <string name="settings_mobile_composer_key_detail_hardware_keyboard">Если выключить, Enter переносит строку. Shift+Enter всегда переносит строку.</string>

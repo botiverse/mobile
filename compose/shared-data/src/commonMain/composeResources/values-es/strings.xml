@@ -1097,8 +1097,8 @@
     <string name="channel_settings_status_joint">Externo</string>
     <string name="channel_settings_section_detail">Elige dónde aparece este canal en tu barra lateral.</string>
     <string name="channel_settings_section_detail_dm">Elige dónde aparece esta conversación en tu barra lateral.</string>
-    <string name="channel_settings_collapse_detail">Los mensajes más altos que la vista previa se contraen tras un botón “Mostrar más”. Desactívalo para ver siempre los mensajes completos en este canal.</string>
-    <string name="channel_settings_collapse_detail_dm">Los mensajes más altos que la vista previa se contraen tras un botón “Mostrar más”. Desactívalo para ver siempre los mensajes completos en esta conversación.</string>
+    <string name="channel_settings_collapse_detail">En este canal, los mensajes se contraen después de unas 15 líneas.</string>
+    <string name="channel_settings_collapse_detail_dm">En esta conversación, los mensajes se contraen después de unas 15 líneas.</string>
     <string name="channel_settings_slack_title">Conectar con Slack</string>
     <string name="channel_settings_slack_channel_label">Canal de Slack</string>
     <string name="channel_settings_slack_detail">Opcionalmente, vincula este canal de Raft con un canal de Slack disponible.</string>
@@ -3359,12 +3359,8 @@
     <string name="settings_badge_beta">Beta</string>
     <string name="settings_mobile_compact_detail">Oculta los avatares repetidos en mensajes consecutivos del mismo remitente. Mantén presionada una fila para ver la hora del mensaje.</string>
     <string name="settings_mobile_long_message_collapse">Contraer mensajes largos</string>
-    <string name="settings_mobile_long_message_collapse_detail">Recorta los mensajes largos a una vista previa con un enlace “Mostrar más”. Cada canal o MD puede cambiar esto en su configuración.</string>
-    <string name="conversation_long_message_collapse">Contraer mensajes largos</string>
-    <string name="conversation_long_message_collapse_follows_global_on">Según tu configuración predeterminada: activado</string>
-    <string name="conversation_long_message_collapse_follows_global_off">Según tu configuración predeterminada: desactivado</string>
-    <string name="conversation_long_message_collapse_override_on">Activado solo en esta conversación (tu valor predeterminado es desactivado)</string>
-    <string name="conversation_long_message_collapse_override_off">Desactivado solo en esta conversación (tu valor predeterminado es activado)</string>
+    <string name="settings_mobile_long_message_collapse_detail">Los mensajes más altos que una pantalla y los bloques de código largos se contraen hasta que los abres.</string>
+    <string name="conversation_long_message_collapse">Contraer mensajes antes</string>
     <string name="settings_mobile_composer_key">Enviar con Enter</string>
     <string name="settings_mobile_composer_key_detail">Desactívalo para que Enter inserte un salto de línea.</string>
     <string name="settings_mobile_composer_key_detail_hardware_keyboard">Desactívalo para que Enter inserte un salto de línea. Shift+Enter siempre inserta un salto de línea.</string>

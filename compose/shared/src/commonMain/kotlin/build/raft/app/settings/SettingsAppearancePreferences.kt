@@ -199,10 +199,12 @@ internal fun SettingsAppearanceAppRows(
     )
     SettingsAppearanceToggleRow(
         title = stringResource(Res.string.settings_mobile_long_message_collapse),
+        description = stringResource(Res.string.settings_mobile_long_message_collapse_detail),
         preference = snapshot.longMessageCollapse,
         action = MOBILE_ACTION_LONG_MESSAGE_COLLAPSE,
         actionState = actionState,
         divider = true,
+        anchorId = "fold-long-messages",
         onCheckedChange = actions.onLongMessageCollapseChange,
     )
     if (!visibility.keyboardSendKey) {
@@ -323,6 +325,7 @@ private fun SettingsAppearanceToggleRow(
     actionState: SharedSettingsActionState?,
     divider: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    description: String? = null,
     beta: Boolean = false,
     anchorId: String? = null,
     modifier: Modifier = Modifier,
@@ -332,6 +335,7 @@ private fun SettingsAppearanceToggleRow(
         checked = preference.enabled,
         onCheckedChange = onCheckedChange,
         divider = divider,
+        description = description,
         anchorId = anchorId,
         beta = beta,
         enabled = preference.available && !actionState.busyWith(action),

@@ -3453,7 +3453,7 @@ private fun SharedThreadRouteContentContent(
             onBack = onBack,
         )
     val taskParentChannelId = taskConversation.parentChannelId?.value
-    // Effective "Collapse long messages": this conversation's device-local override ?: the global switch.
+    // Per-channel "Fold messages sooner" (320dp): account value or device-local channel setting (independent of Appearance).
     val longMessageCollapseConversationSetting =
         rememberRaftLongMessageCollapseConversationSetting(
             serverId = currentSession?.currentServerId,

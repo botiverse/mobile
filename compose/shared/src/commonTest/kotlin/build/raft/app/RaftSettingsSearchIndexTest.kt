@@ -33,7 +33,7 @@ class RaftSettingsSearchIndexTest {
         listOf(
             "display-name", "username", "email", "password", "passkeys", "two-step", "sign-out", "delete-account",
             "display-language", "translation-mode", "time-format", "timezone", "message-font-size",
-            "live-agent-activity", "show-agent-model", "show-sender-description", "hide-empty-sidebar-sections", "send-with",
+            "live-agent-activity", "show-agent-model", "show-sender-description", "hide-empty-sidebar-sections", "fold-long-messages", "send-with",
             "push-notifications", "pause-notifications", "quiet-hours", "notification-preview", "notification-sound",
             "notification-followed-thread-replies",
             "voice-dictation-microphone", "voice-dictation-personal-dictionary",

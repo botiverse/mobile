@@ -1097,8 +1097,8 @@
     <string name="channel_settings_status_joint">外部</string>
     <string name="channel_settings_section_detail">選擇此頻道在側邊欄中所在的區段。</string>
     <string name="channel_settings_section_detail_dm">選擇此對話在側邊欄中所在的區段。</string>
-    <string name="channel_settings_collapse_detail">超過預覽高度的訊息會收合，需按「展開全文」才會完整顯示。關閉後，此頻道一律顯示完整訊息。</string>
-    <string name="channel_settings_collapse_detail_dm">超過預覽高度的訊息會收合，需按「展開全文」才會完整顯示。關閉後，此對話一律顯示完整訊息。</string>
+    <string name="channel_settings_collapse_detail">在這個頻道裡，訊息超過約 15 行就收合。</string>
+    <string name="channel_settings_collapse_detail_dm">在這個對話裡，訊息超過約 15 行就收合。</string>
     <string name="channel_settings_slack_title">連結到 Slack</string>
     <string name="channel_settings_slack_channel_label">Slack 頻道</string>
     <string name="channel_settings_slack_detail">可選擇將此 Raft 頻道與一個可用的 Slack 頻道配對。</string>
@@ -3359,12 +3359,8 @@
     <string name="settings_badge_beta">Beta</string>
     <string name="settings_mobile_compact_detail">同一位傳送者連續傳送訊息時隱藏重複的大頭貼。長按訊息列即可查看訊息時間。</string>
     <string name="settings_mobile_long_message_collapse">收合長訊息</string>
-    <string name="settings_mobile_long_message_collapse_detail">長訊息會收合為預覽，按「展開全文」即可查看完整內容。各頻道和私訊可在各自的設定中單獨切換。</string>
-    <string name="conversation_long_message_collapse">收合長訊息</string>
-    <string name="conversation_long_message_collapse_follows_global_on">依照預設設定：開啟</string>
-    <string name="conversation_long_message_collapse_follows_global_off">依照預設設定：關閉</string>
-    <string name="conversation_long_message_collapse_override_on">僅此對話開啟（預設設定為關閉）</string>
-    <string name="conversation_long_message_collapse_override_off">僅此對話關閉（預設設定為開啟）</string>
+    <string name="settings_mobile_long_message_collapse_detail">超過一個畫面的訊息和長程式碼區塊會收合，點開即可查看全部。</string>
+    <string name="conversation_long_message_collapse">提前收合訊息</string>
     <string name="settings_mobile_composer_key">Enter 鍵傳送</string>
     <string name="settings_mobile_composer_key_detail">關掉後 Enter 鍵換行</string>
     <string name="settings_mobile_composer_key_detail_hardware_keyboard">關掉後 Enter 鍵換行。Shift+Enter 一律換行。</string>

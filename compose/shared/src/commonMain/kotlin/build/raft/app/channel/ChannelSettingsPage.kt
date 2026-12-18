@@ -2662,7 +2662,7 @@ private fun ChannelPreferencesSection(
         if (longMessageCollapseSetting.available) {
             ChannelPreferenceRow(
                 title = stringResource(Res.string.conversation_long_message_collapse),
-                detail = null,
+                detail = stringResource(Res.string.channel_settings_collapse_detail),
                 checked = longMessageCollapseSetting.effective,
                 enabled = true,
                 divider = true,

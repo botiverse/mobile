@@ -1097,8 +1097,8 @@
     <string name="channel_settings_status_joint">External</string>
     <string name="channel_settings_section_detail">Choose where this channel appears in your sidebar.</string>
     <string name="channel_settings_section_detail_dm">Choose where this conversation appears in your sidebar.</string>
-    <string name="channel_settings_collapse_detail">Fold messages taller than the preview height behind a Show more toggle. Turn off to always show full messages in this channel.</string>
-    <string name="channel_settings_collapse_detail_dm">Fold messages taller than the preview height behind a Show more toggle. Turn off to always show full messages in this conversation.</string>
+    <string name="channel_settings_collapse_detail">In this channel, messages fold after about 15 lines.</string>
+    <string name="channel_settings_collapse_detail_dm">In this conversation, messages fold after about 15 lines.</string>
     <string name="channel_settings_slack_title">Connect to Slack</string>
     <string name="channel_settings_slack_channel_label">Slack channel</string>
     <string name="channel_settings_slack_detail">Optionally pair this Raft channel with one available Slack channel.</string>
@@ -3362,13 +3362,9 @@
     <string name="settings_mobile_new_message_menu_detail">Press and hold a message to show quick reactions and common actions in a compact two-row menu. Turn it off to use the classic message menu.</string>
     <string name="settings_badge_beta">Beta</string>
     <string name="settings_mobile_compact_detail">Hide repeated avatars for consecutive messages from the same sender. Press and hold a row to see its message time.</string>
-    <string name="settings_mobile_long_message_collapse">Collapse long messages</string>
-    <string name="settings_mobile_long_message_collapse_detail">Clip long messages to a preview behind a Show more link. Each channel or DM can override this in its settings.</string>
-    <string name="conversation_long_message_collapse">Collapse long messages</string>
-    <string name="conversation_long_message_collapse_follows_global_on">Following your default: on</string>
-    <string name="conversation_long_message_collapse_follows_global_off">Following your default: off</string>
-    <string name="conversation_long_message_collapse_override_on">On for this conversation only (your default is off)</string>
-    <string name="conversation_long_message_collapse_override_off">Off for this conversation only (your default is on)</string>
+    <string name="settings_mobile_long_message_collapse">Fold long messages</string>
+    <string name="settings_mobile_long_message_collapse_detail">Messages taller than a screen and long code blocks fold until you open them.</string>
+    <string name="conversation_long_message_collapse">Fold messages sooner</string>
     <string name="settings_mobile_composer_key">Enter to send</string>
     <string name="settings_mobile_composer_key_detail">Turn off to make Enter start a new line.</string>
     <string name="settings_mobile_composer_key_detail_hardware_keyboard">Turn off to make Enter start a new line. Shift+Enter always starts a new line.</string>

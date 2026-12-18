@@ -1675,11 +1675,12 @@ private fun ThreadMessageCardContent(
                 }
             // The delegated face's ring paints the row's surface, hover included (read only then, so
             // other rows don't recompose as the hover fades).
+            val baseRowSurface = rowFill.compositeOver(RaftColor.Canvas)
             val rowSurface =
                 if (message.delegatedBy != null) {
-                    rowHover.value.compositeOver(rowFill.compositeOver(RaftColor.Canvas))
+                    rowHover.value.compositeOver(baseRowSurface)
                 } else {
-                    rowFill.compositeOver(RaftColor.Canvas)
+                    baseRowSurface
                 }
             val rowHoverModifier =
                 remember(rowHover) {
@@ -2188,12 +2189,27 @@ private fun ThreadMessageCardContent(
                                             } else {
                                                 onCodeBlockCollapse
                                             }
+                                        val fadeBackgroundColor =
+                                            if (effectiveLongMessageCollapse != null) {
+                                                val hoverSurface =
+                                                    if (rowHoverEnabled) {
+                                                        rowHover.value.compositeOver(baseRowSurface)
+                                                    } else {
+                                                        baseRowSurface
+                                                    }
+                                                val capSurface =
+                                                    (geometryTints?.capTint ?: Color.Transparent).compositeOver(hoverSurface)
+                                                (geometryTints?.bodyTint ?: Color.Transparent).compositeOver(capSurface)
+                                            } else {
+                                                null
+                                            }
                                         RaftLongMessageCollapsibleBody(
                                             controller = effectiveLongMessageCollapse,
                                             messageId = message.id,
                                             contentKey = longMessageContentKey,
                                             bodyIdentityKey = longMessageBodyIdentityKey,
                                             hasBilingualOriginalBody = hasBilingualOriginalBody,
+                                            fadeBackgroundColor = fadeBackgroundColor,
                                             alignEnd = alignOwnMessageRight,
                                             onToggle = onToggleLongMessageGated,
                                             onCodeBlockExpand = onCodeBlockExpandGated,

@@ -192,6 +192,15 @@ internal val RaftSettingsSearchEntries: List<RaftSettingsSearchEntry> =
             Appearance,
         ),
         RaftSettingsSearchEntry(
+            "fold-long-messages",
+            "appearance",
+            words(
+                listOf("fold", "collapse", "long messages", "code blocks", "auto fold"),
+                listOf("折叠", "收起", "长消息", "代码块"),
+            ),
+            Appearance,
+        ),
+        RaftSettingsSearchEntry(
             "send-with",
             "appearance",
             words(
