@@ -4,6 +4,7 @@ area: tasks
 platforms: [android, ios, desktop]
 rollout: flag
 flag: task_handback_answers_v0
+pull_request: 7027
 ---
 
 ## zh-CN
