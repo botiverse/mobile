@@ -255,13 +255,18 @@ private fun planAudio(
     )
 }
 
-private val STANDARD_AAC_SAMPLE_RATES: Set<Double> =
-    setOf(8000.0, 11025.0, 12000.0, 16000.0, 22050.0, 24000.0, 32000.0, 44100.0, 48000.0)
-
 /**
- * Normalizes a source audio track's sample rate to a valid AAC target rate:
- * clamps rates `>= 48000 Hz` to `48000.0`, preserves other standard AAC rates, and falls back to
- * `44100.0` when unavailable or non-standard.
+ * Normalizes a source audio track's sample rate to a universally supported AAC-LC target rate
+ * (`48000.0` or `44100.0`):
+ * - Non-positive, non-finite, or missing rates fall back to `44100.0`.
+ * - Rates `>= 48000.0 Hz` clamp to `48000.0`.
+ * - All lower rates (`< 48000.0 Hz`, including 8 kHz, 16 kHz, 22.05 kHz, 24 kHz, and 32 kHz)
+ *   normalize to `44100.0`.
+ *
+ * Apple's CoreAudio AAC-LC encoder at 128 kbps rejects low sample rates such as 8 kHz and 16 kHz
+ * (`AVAssetWriter` error `-11861` / `OSStatus -12651`), while 44.1 kHz and 48 kHz are universally
+ * supported on iOS and Android across mono and stereo 128 kbps AAC-LC (verified in the
+ * `#wg-mobile-sync:#545` Swift harness on 8 kHz and 16 kHz PCM).
  */
 @RaftCoreInternalApi fun normalizeAacTargetSampleRate(sourceSampleRate: Double?): Double {
     if (sourceSampleRate == null || !sourceSampleRate.isFinite() || sourceSampleRate <= 0.0) {
@@ -269,9 +274,6 @@ private val STANDARD_AAC_SAMPLE_RATES: Set<Double> =
     }
     if (sourceSampleRate >= 48000.0) {
         return 48000.0
-    }
-    if (sourceSampleRate in STANDARD_AAC_SAMPLE_RATES) {
-        return sourceSampleRate
     }
     return 44100.0
 }
