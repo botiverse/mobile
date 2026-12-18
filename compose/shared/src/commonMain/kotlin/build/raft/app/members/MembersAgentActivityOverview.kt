@@ -286,7 +286,7 @@ internal fun MembersAgentActivityOverview(
     hasRawActivity: Boolean,
     hasComputer: Boolean,
     timeContext: RaftTimeContext,
-    onShowRaw: () -> Unit,
+    onShowRaw: (() -> Unit)?,
     onOpenComputer: (() -> Unit)?,
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -434,10 +434,12 @@ internal fun MembersAgentActivityOverview(
                                 onClick = onOpenComputer,
                             )
                         }
-                        RaftButton(
-                            text = stringResource(Res.string.member_activity_overview_empty_show_raw),
-                            onClick = onShowRaw,
-                        )
+                        if (onShowRaw != null) {
+                            RaftButton(
+                                text = stringResource(Res.string.member_activity_overview_empty_show_raw),
+                                onClick = onShowRaw,
+                            )
+                        }
                     }
                 }
             else -> {
@@ -465,6 +467,7 @@ internal fun MembersAgentActivityOverview(
                                         onIntent = binding.onIntent,
                                         onOpenUrl = onOpenUrl,
                                         onOpenMessage = onOpenMessage,
+                                        onShowRaw = onShowRaw,
                                     )
                                 }
                                 when (entry) {
@@ -493,6 +496,7 @@ internal fun MembersAgentActivityOverview(
                             onIntent = binding.onIntent,
                             onOpenUrl = onOpenUrl,
                             onOpenMessage = onOpenMessage,
+                            onShowRaw = onShowRaw,
                         )
                     }
                 }
@@ -673,6 +677,7 @@ private fun MembersAgentActivityTurnSection(
     onIntent: (AgentActivityOverviewIntent) -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenMessage: (String, MessageId) -> Unit,
+    onShowRaw: (() -> Unit)? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -745,7 +750,13 @@ private fun MembersAgentActivityTurnSection(
         turn.lastText?.let { MembersAgentActivityTurnOutput(it) }
         // What the turn received, then what it sent: two lists, each in time order (web).
         if (turn.appEvents.isNotEmpty()) {
-            MembersAgentActivityAppEvents(turn.appEvents, turn.appEventCount ?: turn.appEvents.size, timeContext)
+            MembersAgentActivityAppEvents(
+                events = turn.appEvents,
+                count = turn.appEventCount ?: turn.appEvents.size,
+                timeContext = timeContext,
+                onShowRaw = onShowRaw,
+                turnKey = turn.key,
+            )
         }
         val sentIds = turn.sentMessageIds.orEmpty()
         when {
@@ -758,6 +769,8 @@ private fun MembersAgentActivityTurnSection(
                     timeContext = timeContext,
                     onIntent = onIntent,
                     onOpenMessage = onOpenMessage,
+                    onShowRaw = onShowRaw,
+                    turnKey = turn.key,
                 )
             turn.lastReplyMessageId != null -> {
                 val messageId = requireNotNull(turn.lastReplyMessageId)
@@ -1079,12 +1092,88 @@ private fun MembersAgentActivityLastReply(
     }
 }
 
-/** How many sent messages show before "Show N More" (web SENT_MESSAGES_SHOWN). */
+/**
+ * Which items of a turn's list the Activity overview shows (web `overviewNewestItems`,
+ * botiverse/slock #19443 / #19444): the newest few, with the older ones folded into one
+ * "Show N earlier" link above them that opens upward in place. A running turn that gets a new item
+ * keeps the newest few in view without growing. Past the server's 50-item list cap, the fold
+ * counts the unlisted older items too, and once expanded they surface as [inRawLog] at the top of
+ * the list.
+ *
+ * [items] are oldest first, as the server lists them; [total] is how many visible items the turn
+ * has in total.
+ */
+internal data class MembersActivityOverviewNewestItems<T>(
+    val earlier: Int,
+    val visible: List<T>,
+    val inRawLog: Int,
+)
+
+internal fun <T> membersActivityOverviewNewestItems(
+    items: List<T>,
+    shown: Int,
+    expanded: Boolean,
+    total: Int = items.size,
+): MembersActivityOverviewNewestItems<T> {
+    val unlisted = (total - items.size).coerceAtLeast(0)
+    if (expanded) {
+        return MembersActivityOverviewNewestItems(earlier = 0, visible = items, inRawLog = unlisted)
+    }
+    val folded = (items.size - shown.coerceAtLeast(0)).coerceAtLeast(0)
+    return MembersActivityOverviewNewestItems(
+        earlier = folded + unlisted,
+        visible = if (folded > 0) items.drop(folded) else items,
+        inRawLog = 0,
+    )
+}
+
+internal const val MembersAgentActivitySentEarlierTag = "activity-overview-sent-earlier"
+internal const val MembersAgentActivitySentRawLogTag = "activity-overview-sent-raw-log"
+internal const val MembersAgentActivitySentHiddenTag = "activity-overview-sent-hidden"
+internal const val MembersAgentActivitySentMessageTag = "activity-overview-sent-message"
+internal const val MembersAgentActivityAppEventsEarlierTag = "activity-overview-app-events-earlier"
+internal const val MembersAgentActivityAppEventsRawLogTag = "activity-overview-app-events-raw-log"
+internal const val MembersAgentActivityAppEventRowTag = "activity-overview-app-event"
+
+/**
+ * At the top of an expanded list, the older items the server did not list (past its newest 50):
+ * a muted [RaftTextLink] to the raw log when [onShowRaw] is available, or muted non-clickable text
+ * when there is no raw log to open (web `EarlierInRawLog`, botiverse/slock #19444).
+ */
+@Composable
+private fun MembersAgentActivityEarlierInRawLog(
+    text: String,
+    onShowRaw: (() -> Unit)?,
+    testTag: String,
+) {
+    if (onShowRaw != null) {
+        RaftTextLink(
+            text = text,
+            onClick = onShowRaw,
+            variant = RaftTextLinkVariant.Muted,
+            style = RaftTheme.typography.caption,
+            modifier = Modifier.testTag(testTag),
+        )
+    } else {
+        RaftText(
+            text = text,
+            style = RaftTheme.typography.caption,
+            color = RaftTheme.colors.foregroundMuted,
+            modifier = Modifier.testTag(testTag),
+        )
+    }
+}
+
+/** How many sent messages show, the newest; the older ones fold above them (web SENT_MESSAGES_SHOWN). */
 private const val SentMessagesShown = 3
 
-/** Every message the turn sent (web SentMessages): the first few shown, the rest a tap away. */
+/**
+ * Every message the turn sent (web SentMessages), oldest first: the newest few shown, the older
+ * ones one muted "Show N earlier" link above them that opens upward in place. What the viewer
+ * cannot see follows below as plain muted text, never a link.
+ */
 @Composable
-private fun MembersAgentActivitySentMessages(
+internal fun MembersAgentActivitySentMessages(
     ids: List<MessageId>,
     visible: Int,
     hidden: Int,
@@ -1092,11 +1181,13 @@ private fun MembersAgentActivitySentMessages(
     timeContext: RaftTimeContext,
     onIntent: (AgentActivityOverviewIntent) -> Unit,
     onOpenMessage: (String, MessageId) -> Unit,
+    onShowRaw: (() -> Unit)? = null,
+    turnKey: String = "",
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    var expanded by remember(ids) { mutableStateOf(false) }
-    val shown = if (expanded) ids else ids.take(SentMessagesShown)
+    var expanded by remember(turnKey) { mutableStateOf(false) }
+    val view = membersActivityOverviewNewestItems(ids, SentMessagesShown, expanded, total = visible)
     Column(verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm)) {
         val total = visible + hidden
         RaftText(
@@ -1105,23 +1196,31 @@ private fun MembersAgentActivitySentMessages(
             style = typography.caption,
             color = colors.foregroundHint,
         )
-        shown.forEach { id ->
-            LaunchedEffect(id) { onIntent(AgentActivityOverviewIntent.LoadReply(id)) }
-            MembersAgentActivitySentMessageCard(id, replies[id] ?: AgentActivityReplyState.Loading, timeContext, onOpenMessage)
+        if (view.inRawLog > 0) {
+            val rawLogText =
+                if (view.inRawLog == 1) stringResource(Res.string.member_activity_overview_sent_earlier_in_raw_log_one)
+                else stringResource(Res.string.member_activity_overview_sent_earlier_in_raw_log_other, view.inRawLog)
+            MembersAgentActivityEarlierInRawLog(
+                text = rawLogText,
+                onShowRaw = onShowRaw,
+                testTag = MembersAgentActivitySentRawLogTag,
+            )
         }
-        if (!expanded && ids.size > SentMessagesShown) {
+        if (view.earlier > 0) {
             RaftTextLink(
-                text = stringResource(Res.string.member_activity_overview_sent_more, ids.size - SentMessagesShown),
+                text = if (view.earlier == 1) stringResource(Res.string.member_activity_overview_sent_earlier_one)
+                else stringResource(Res.string.member_activity_overview_sent_earlier_other, view.earlier),
                 onClick = { expanded = true },
+                variant = RaftTextLinkVariant.Muted,
                 style = typography.caption,
+                modifier = Modifier.testTag(MembersAgentActivitySentEarlierTag),
             )
         }
-        if (visible > ids.size) {
-            RaftText(
-                text = stringResource(Res.string.member_activity_overview_sent_unlisted, visible - ids.size),
-                style = typography.caption,
-                color = colors.foregroundHint,
-            )
+        view.visible.forEach { id ->
+            key(id) {
+                LaunchedEffect(id) { onIntent(AgentActivityOverviewIntent.LoadReply(id)) }
+                MembersAgentActivitySentMessageCard(id, replies[id] ?: AgentActivityReplyState.Loading, timeContext, onOpenMessage)
+            }
         }
         if (hidden > 0) {
             RaftText(
@@ -1129,6 +1228,7 @@ private fun MembersAgentActivitySentMessages(
                 else stringResource(Res.string.member_activity_overview_sent_hidden_other, hidden),
                 style = typography.caption,
                 color = colors.foregroundHint,
+                modifier = Modifier.testTag(MembersAgentActivitySentHiddenTag),
             )
         }
     }
@@ -1145,7 +1245,7 @@ private fun MembersAgentActivitySentMessageCard(
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val loaded = ((state as? AgentActivityReplyState.Ready)?.reply) as? AgentActivityTurnReply.Loaded
-    RaftCard(modifier = Modifier.fillMaxWidth()) {
+    RaftCard(modifier = Modifier.fillMaxWidth().testTag(MembersAgentActivitySentMessageTag)) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 RaftLucideIcon(RaftLucideIconName.Message, modifier = Modifier.size(14.dp), color = raftArgbHex(colors.foregroundHint))
@@ -1183,20 +1283,26 @@ private fun MembersAgentActivitySentMessageCard(
     }
 }
 
-/** How many app events show before "Show N More" (web APP_EVENTS_SHOWN). */
+/** How many app events show, the newest; the older ones fold above them (web APP_EVENTS_SHOWN). */
 private const val AppEventsShown = 5
 
 /**
- * The app notifications delivered in the turn (web AppEvents, #10830), oldest first: compact list
- * rows, not message cards, so what the agent received never reads as something it sent. Rows link
- * nowhere: the Apps tab has no way to open one event.
+ * The app notifications delivered in the turn (web AppEvents, #10830 / #19443 / #19444), oldest
+ * first: the newest few shown with older ones folded into a muted link above them. Compact list
+ * rows, not message cards, so what the agent received never reads as something it sent.
  */
 @Composable
-private fun MembersAgentActivityAppEvents(events: List<AgentActivityAppEvent>, count: Int, timeContext: RaftTimeContext) {
+internal fun MembersAgentActivityAppEvents(
+    events: List<AgentActivityAppEvent>,
+    count: Int,
+    timeContext: RaftTimeContext,
+    onShowRaw: (() -> Unit)? = null,
+    turnKey: String = "",
+) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    var expanded by remember(events) { mutableStateOf(false) }
-    val shown = if (expanded) events else events.take(AppEventsShown)
+    var expanded by remember(turnKey) { mutableStateOf(false) }
+    val view = membersActivityOverviewNewestItems(events, AppEventsShown, expanded, total = count)
     Column(verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm)) {
         RaftText(
             text = if (count == 1) stringResource(Res.string.member_activity_overview_app_events_title_one)
@@ -1204,32 +1310,41 @@ private fun MembersAgentActivityAppEvents(events: List<AgentActivityAppEvent>, c
             style = typography.caption,
             color = colors.foregroundHint,
         )
-        RaftListRowGroup(modifier = Modifier.fillMaxWidth()) {
-            shown.forEachIndexed { index, event ->
-                RaftListRow(
-                    title = event.appName,
-                    variant = RaftListRowVariant.Plain,
-                    divider = index > 0,
-                    meta = membersActivityOverviewClock(event.deliveredAtEpochMillis, timeContext),
-                    description = event.summary,
-                    wrapDescription = true,
-                    leading = { MembersAgentActivityAppLogo(event) },
-                )
-            }
+        if (view.inRawLog > 0) {
+            val rawLogText =
+                if (view.inRawLog == 1) stringResource(Res.string.member_activity_overview_app_events_earlier_in_raw_log_one)
+                else stringResource(Res.string.member_activity_overview_app_events_earlier_in_raw_log_other, view.inRawLog)
+            MembersAgentActivityEarlierInRawLog(
+                text = rawLogText,
+                onShowRaw = onShowRaw,
+                testTag = MembersAgentActivityAppEventsRawLogTag,
+            )
         }
-        if (!expanded && events.size > AppEventsShown) {
+        if (view.earlier > 0) {
             RaftTextLink(
-                text = stringResource(Res.string.member_activity_overview_app_events_more, events.size - AppEventsShown),
+                text = if (view.earlier == 1) stringResource(Res.string.member_activity_overview_app_events_earlier_one)
+                else stringResource(Res.string.member_activity_overview_app_events_earlier_other, view.earlier),
                 onClick = { expanded = true },
+                variant = RaftTextLinkVariant.Muted,
                 style = typography.caption,
+                modifier = Modifier.testTag(MembersAgentActivityAppEventsEarlierTag),
             )
         }
-        if (count > events.size) {
-            RaftText(
-                text = stringResource(Res.string.member_activity_overview_app_events_unlisted, count - events.size),
-                style = typography.caption,
-                color = colors.foregroundHint,
-            )
+        RaftListRowGroup(modifier = Modifier.fillMaxWidth()) {
+            view.visible.forEachIndexed { index, event ->
+                key(event.id) {
+                    RaftListRow(
+                        title = event.appName,
+                        variant = RaftListRowVariant.Plain,
+                        divider = index > 0,
+                        meta = membersActivityOverviewClock(event.deliveredAtEpochMillis, timeContext),
+                        description = event.summary,
+                        wrapDescription = true,
+                        leading = { MembersAgentActivityAppLogo(event) },
+                        modifier = Modifier.testTag(MembersAgentActivityAppEventRowTag),
+                    )
+                }
+            }
         }
     }
 }
