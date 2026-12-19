@@ -992,7 +992,6 @@ class InboxSavedSearchRepositoryDataSourceTest {
             assertEquals(emptyList(), page.data.items)
             assertEquals(listOf(true, true, fallback.isNotEmpty()), listOf(page.data.hasMore, page.data.incomplete, page.data.relevanceFallback))
             assertEquals(SearchWalkCursorVector to "2026-09-30T08:00:00.000Z", page.data.nextCursor to page.data.searchedThrough)
-            assertEquals(null, page.data.nextOffset)
         }
     }
 

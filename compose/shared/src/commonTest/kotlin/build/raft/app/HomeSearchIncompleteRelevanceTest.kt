@@ -8,11 +8,15 @@ import build.raft.app.data.RAFT_CLIENT_CAPABILITIES_HEADER
 import build.raft.app.data.RaftNetworkClient
 import build.raft.app.data.RealSearchRepository
 import build.raft.app.data.SearchSort
+import build.raft.app.data.SharedHomeSearchPanelState
 import build.raft.app.data.SharedHomeSearchSavedIntent
 import build.raft.app.data.SharedHomeSearchSavedStore
 import build.raft.app.data.authSessionFixture
 import build.raft.app.model.ServerId
-import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -38,12 +42,13 @@ class HomeSearchIncompleteRelevanceTest {
             )
         assertEquals(SearchSort.Relevance, store.state.value.search.sort)
         store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("release"))
-        runCurrent()
+        store.awaitSearch { it.searched && !it.loading && !it.querySearchPending }
 
         val incomplete = store.state.value.search
         assertEquals(
             listOf(true, true, true, true),
             listOf(incomplete.searched, incomplete.searchIncomplete, incomplete.hasMore, incomplete.relevanceFallback),
+            "errorCode=${incomplete.errorCode} queries=${network.queries}",
         )
         assertEquals("2026-09-30T08:00:00.000Z" to "cursor-1", incomplete.searchedThrough to incomplete.nextCursor)
         assertEquals(emptyList(), incomplete.items)
@@ -67,7 +72,7 @@ class HomeSearchIncompleteRelevanceTest {
         assertTrue(entries.none { it == HomeSearchOverlayEntry.NoResults }, "$entries")
 
         store.dispatch(SharedHomeSearchSavedIntent.LoadMoreSearch)
-        runCurrent()
+        store.awaitSearch { it.items.isNotEmpty() || it.errorCode != null }
 
         assertEquals(2, network.queries.size)
         val first = network.queries[0].toMap()
@@ -78,6 +83,14 @@ class HomeSearchIncompleteRelevanceTest {
         val after = store.state.value.search
         assertEquals(listOf("message-9"), after.items.mapNotNull { it.lastMessageId?.value })
         assertEquals(false to null, after.searchIncomplete to after.searchedThrough)
+    }
+
+    /**
+     * RealSearchRepository parses on RaftJsonParseDispatcher (a real thread), so virtual time alone
+     * does not deliver the answer: wait for it in real time.
+     */
+    private suspend fun SharedHomeSearchSavedStore.awaitSearch(done: (SharedHomeSearchPanelState) -> Boolean) {
+        withContext(Dispatchers.Default) { withTimeout(10_000) { state.first { done(it.search) } } }
     }
 
     /** First page: empty, incomplete, relevanceFallback; the cursor page: one hit and complete. */
