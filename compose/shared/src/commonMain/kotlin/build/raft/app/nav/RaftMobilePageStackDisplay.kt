@@ -19,7 +19,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
@@ -32,6 +31,7 @@ import androidx.navigation3.runtime.get
 import androidx.navigation3.runtime.metadata
 import androidx.navigation3.ui.NavDisplay
 import build.raft.app.shell.RAFT_OPEN_WITHOUT_ANIMATION
+import build.raft.app.shell.raftPlacedWhen
 import build.raft.app.compat.ui.RaftProvidePageActive
 import build.raft.app.compat.ui.RaftProvideStackPageHostImeInsets
 import build.raft.app.RaftProvidePixelAvatarData
@@ -193,7 +193,7 @@ fun RaftMobilePageStackDisplay(
  *
  * Drawn under NavDisplay ([modifier] puts it below) where the scenes would have drawn it
  * ([RaftMobileStackMotion.rootShown]: on top, or covered by a push still sliding in; the scene's
- * slot for it takes the taps then), and measured at full size without placement while covered so
+ * slot for it takes the taps then), and measured at full size without placement while covered ([raftPlacedWhen]) so
  * kept-alive tabs never collapse to 0x0 and rebuild on gesture back. Lifecycle and activity match
  * a stack page's, and no higher than STARTED until its scene has settled, as NavDisplay's scene
  * lifecycle capped it.
@@ -207,18 +207,12 @@ private fun RaftMobileStackRootPage(
 ) {
     val root = stack.pages.firstOrNull() ?: return
     // A stable key (not the page instance) so the root page's saved UI state comes back after a recreation.
-    // Keep the root shell measured at full window constraints and skip placement while covered
-    // (reading motion.rootShown in placement only) so kept-alive tabs never collapse to 0x0 and
-    // rebuild their lists / toolbars from scratch when gesture back reveals the shell.
-    val placedModifier =
-        remember(motion) {
-            Modifier.layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                layout(placeable.width, placeable.height) {
-                    if (motion.rootShown) placeable.place(0, 0)
-                }
-            }
-        }
+    // Keep the root shell measured at full window constraints and skip placement while covered so
+    // kept-alive tabs never collapse to 0x0 and rebuild their lists / toolbars from scratch when
+    // gesture back reveals the shell. motion.rootShown is read in measure ([raftPlacedWhen]), not
+    // in placement only: a placement-only flip replays the cached MeasureResult and can place a
+    // child the shell dropped in the same pass (iOS "LayoutNode should be attached to an owner").
+    val placedModifier = remember(motion) { Modifier.raftPlacedWhen { motion.rootShown } }
     val cover = remember(stack, motion) { RaftStackRootCover(stack, motion) }
     key(root.contentKey) {
         Box(modifier.fillMaxSize().then(placedModifier)) {

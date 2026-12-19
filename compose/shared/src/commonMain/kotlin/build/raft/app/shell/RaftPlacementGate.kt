@@ -6,8 +6,10 @@ import androidx.compose.ui.layout.layout
 /**
  * Places the content at (0, 0) only while [placed] is true; an unplaced subtree stays composed and
  * measured (its state kept) but is neither drawn nor hit-tested. Used by the kept-alive hosts:
- * [RaftChildPage] (a page that is inactive and not fading out) and [AppShellTabFadeThroughStack]
- * (a tab that is not selected and not the outgoing one).
+ * [RaftChildPage] (a page that is inactive and not fading out), [AppShellTabFadeThroughStack]
+ * (a tab that is not selected and not the outgoing one), [AppShellBuiltInContentLayer] (the
+ * built-in tabs while an App tab is shown), [AppShellMobileAppTabHostContent] (an App tab slot that
+ * is not active) and the stack's root page (the shell while a settled page covers it).
  *
  * [placed] is read in the MEASURE block on purpose, not only in the placement block (iOS 1.41.1
  * crash "LayoutNode should be attached to an owner", Lagoon d180): read in placement only, a flip

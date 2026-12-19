@@ -195,8 +195,8 @@ class AppShellKeptAliveTabReshowUiTest {
         }
 }
 
-/** Records [tag] in [log] when the node is measured or placed while detached. */
-private fun Modifier.attachProbe(tag: String, log: MutableList<String>): Modifier =
+/** Records [tag] in [log] when the node is measured or placed while detached (shared by the placement gate tests). */
+internal fun Modifier.attachProbe(tag: String, log: MutableList<String>): Modifier =
     this.then(AttachProbeElement(tag, log))
 
 private data class AttachProbeElement(
