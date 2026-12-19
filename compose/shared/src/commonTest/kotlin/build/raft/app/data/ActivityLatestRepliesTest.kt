@@ -5,13 +5,11 @@ package build.raft.app.data
 import build.raft.app.ActivityConversationDmPeer
 import build.raft.app.ActivityConversationListContext
 import build.raft.app.ActivityReplyTiersMoreSpec
-import build.raft.app.activityConversationReplyLine
 import build.raft.app.activityConversationReplyTiers
 import build.raft.app.activityReplyTiersMoreSpec
 import build.raft.app.buildActivityDmPeersByPeerId
 import build.raft.app.formatActivityReplyLineLatestSegment
 import build.raft.app.formatActivityReplyLineSenderPrefix
-import build.raft.app.resolveActivityReplyTiersFlag
 import build.raft.app.model.ChannelId
 import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberId
@@ -695,25 +693,27 @@ class ActivityLatestRepliesTest {
             )
         assertEquals(indexed, context.dmPeersByPeerId)
 
+        val agentReply =
+            sampleReplies(
+                latestMessageId = "r2",
+                senderType = LatestMessageReplierType.Agent,
+                senderId = "agent-1",
+                senderName = "wire-agent",
+            ).latest
         val row =
             channelRow(
                 lastMessageId = "m1",
                 latestMessageReplies =
                     sampleReplies(
                         parentMessageId = "m1",
-                        repliers =
-                            listOf(
-                                LatestMessageReplierRef("user-artin", LatestMessageReplierType.User),
-                                LatestMessageReplierRef("agent-1", LatestMessageReplierType.Agent),
-                            ),
                         senderType = LatestMessageReplierType.User,
                         senderId = "user-artin",
                         senderName = "wire-artin",
-                    ),
+                    ).copy(previous = LatestMessagePreviousReply(reply = agentReply, unread = true)),
             )
         val projected =
             assertNotNull(
-                row.activityConversationReplyLine(
+                row.activityConversationReplyTiers(
                     context = context,
                     senderProfiles = emptyMap(),
                     muted = false,
@@ -721,69 +721,40 @@ class ActivityLatestRepliesTest {
                     dmPeersByPeerId = indexed,
                 )
             )
-        assertEquals("Artin Primary", projected.directorySenderName)
-        assertEquals("https://cdn.example/artin-primary.png", projected.repliers[0].avatarIdentity.avatarWireValue)
-        assertEquals("https://cdn.example/agent-dm.png", projected.repliers[1].avatarIdentity.avatarWireValue)
+        assertEquals("Artin Primary", projected.latest.directorySenderName)
+        assertEquals("https://cdn.example/artin-primary.png", projected.latest.avatarIdentity.avatarWireValue)
+        assertEquals("https://cdn.example/agent-dm.png", assertNotNull(projected.previous).avatarIdentity.avatarWireValue)
     }
 
     @Test
-    fun activityReplyTiersFlagDefaultsOffSupportsOverridesAndCombinesWithLineFlag() = runTest {
+    fun activityReplyLineFlagIsTheOnlyGateAndTheTiersFlagIsGone() = runTest {
         val server = ServerId("s1")
-        assertEquals("activity_reply_tiers_v0", ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY)
-        assertTrue(ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
-        assertFalse(ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
-        assertFalse(ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
-
-        // Truth table: tiers only takes effect while line is also ON.
-        assertNull(activityReplyLayoutOf(lineOn = false, tiersOn = false))
-        assertNull(activityReplyLayoutOf(lineOn = false, tiersOn = true))
-        assertEquals(ActivityReplyLayout.Line, activityReplyLayoutOf(lineOn = true, tiersOn = false))
-        assertEquals(ActivityReplyLayout.Tiers, activityReplyLayoutOf(lineOn = true, tiersOn = true))
+        // activity_reply_tiers_v0 was removed (#proj-mobile:#719, slock #19536): not registered or fetched anymore.
+        assertFalse("activity_reply_tiers_v0" in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertTrue(ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
 
         val flags =
             SharedServerFeatureFlags(
                 FakeFeatureFlagsApi(
-                    ok(
-                        """{"evaluations":[
-                            {"key":"$ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY","enabled":true,"reason":"server_rule"},
-                            {"key":"$ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY","enabled":true,"reason":"user_rule"}
-                        ]}"""
-                    )
+                    ok("""{"evaluations":[{"key":"$ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY","enabled":true,"reason":"server_rule"}]}""")
                 )
             )
-        assertFalse(flags.isActivityReplyTiersEnabled(null))
-        assertFalse(flags.isActivityReplyTiersEnabled(server), "unresolved defaults OFF")
-        flags.prefetch(server)
-        assertTrue(flags.isActivityReplyTiersEnabled(server))
-        assertFalse(flags.isActivityReplyTiersEnabled(ServerId("s2")))
-
         val registry =
             DiagnosticFeatureFlagOverrideRegistry(
                 nowMillis = { 1000L },
                 readStateController = ReadStateV1DiagnosticOverrideController(nowMillis = { 1000L }),
             )
-        assertTrue(ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY in registry.supportedKeys)
+        assertFalse("activity_reply_tiers_v0" in registry.supportedKeys)
         registry.configureEntitlement(true)
+        assertFalse(resolveActivityReplyLineFlag(flags, registry, server.value), "unresolved defaults OFF")
+        flags.prefetch(server)
+        assertTrue(resolveActivityReplyLineFlag(flags, registry, server.value))
+        assertFalse(resolveActivityReplyLineFlag(flags, registry, "s2"))
 
-        assertEquals(ActivityReplyLayout.Tiers, resolveEffectiveActivityReplyLayout(flags, registry, server.value))
-
-        // ForceOff on tiers drops to Line while line stays ON.
-        registry.setMode(ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff)
-        assertFalse(resolveActivityReplyTiersFlag(flags, registry, server.value))
-        assertEquals(ActivityReplyLayout.Line, resolveEffectiveActivityReplyLayout(flags, registry, server.value))
-
-        // ForceOn on tiers alone while line is OFF on s2 still evaluates to null layout.
-        registry.setMode(ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn)
-        assertTrue(resolveActivityReplyTiersFlag(flags, registry, "s2"))
-        assertNull(resolveEffectiveActivityReplyLayout(flags, registry, "s2"))
-
-        // ForceOn on both yields Tiers on s2.
-        registry.setMode(ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn)
-        assertEquals(ActivityReplyLayout.Tiers, resolveEffectiveActivityReplyLayout(flags, registry, "s2"))
-
-        // ForceOff on line suppresses Tiers even when tiers is ForceOn.
         registry.setMode(ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff)
-        assertNull(resolveEffectiveActivityReplyLayout(flags, registry, server.value))
+        assertFalse(resolveActivityReplyLineFlag(flags, registry, server.value))
+        registry.setMode(ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn)
+        assertTrue(resolveActivityReplyLineFlag(flags, registry, "s2"))
     }
 
     @Test
@@ -1092,9 +1063,7 @@ class ActivityLatestRepliesTest {
                 dmPeersByChannelId = mapOf("dm-k" to dmPeer),
                 liveAgentNamesById = mapOf("a-lagoon" to "Lagoon Live"),
                 activityReplyLineEnabled = true,
-                activityReplyTiersEnabled = true,
             )
-        assertNull(row.activityConversationReplyLine(tiersContext, emptyMap(), muted = false, latestHiddenForMe = false))
         val projected = assertNotNull(row.activityConversationReplyTiers(tiersContext, emptyMap(), muted = false, latestHiddenForMe = false))
         assertEquals("Kirby Directory", assertNotNull(projected.previous).directorySenderName)
         assertEquals("https://cdn.example/kirby.png", assertNotNull(projected.previous).avatarIdentity.avatarWireValue)
@@ -1106,9 +1075,8 @@ class ActivityLatestRepliesTest {
         assertFalse(assertNotNull(mutedProjected.previous).unread)
         assertFalse(mutedProjected.latest.unread)
 
-        // Line OFF + Tiers ON yields neither Line nor Tiers.
-        val lineOffTiersOn = tiersContext.copy(activityReplyLineEnabled = false, activityReplyTiersEnabled = true)
-        assertNull(row.activityConversationReplyLine(lineOffTiersOn, emptyMap(), muted = false, latestHiddenForMe = false))
-        assertNull(row.activityConversationReplyTiers(lineOffTiersOn, emptyMap(), muted = false, latestHiddenForMe = false))
+        // Line flag OFF yields no tiers.
+        val lineOff = tiersContext.copy(activityReplyLineEnabled = false)
+        assertNull(row.activityConversationReplyTiers(lineOff, emptyMap(), muted = false, latestHiddenForMe = false))
     }
 }

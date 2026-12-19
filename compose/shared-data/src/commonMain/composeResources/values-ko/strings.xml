@@ -787,7 +787,6 @@
     <string name="thread_state_no_replies">아직 답글이 없어요</string>
     <string name="thread_inline_reply_count_one">답글 1개</string>
     <string name="thread_inline_reply_count_many">답글 %1$d개</string>
-    <string name="thread_inline_reply_count_capped">답글 %1$d+개</string>
     <string name="activity_reply_tiers_more_one">답글 1개 더 있음</string>
     <string name="activity_reply_tiers_more_many">답글 %1$d개 더 있음</string>
     <string name="activity_reply_tiers_more_capped">답글 %1$d+개 더 있음</string>

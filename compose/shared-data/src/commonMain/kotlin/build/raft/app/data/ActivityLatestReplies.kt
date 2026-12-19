@@ -22,28 +22,6 @@ const val ACTIVITY_REPLY_LINE_COUNT_CAP: Int = 1000
 const val ACTIVITY_REPLY_LINE_REPLIERS_SHOWN: Int = 3
 
 /**
- * How a channel or DM row shows the replies under its latest message (`#wg-mobile-sync:#561`,
- * `#proj-workspace:#528`, botiverse/slock `#19414` `ActivityReplyLayout`):
- * - [Line]: 1-line summary with replier faces, count, and latest reply (`activity_reply_line_v0` ON,
- *   `activity_reply_tiers_v0` OFF).
- * - [Tiers]: 2-tier indented tree under line 2 (`activity_reply_line_v0` ON AND
- *   `activity_reply_tiers_v0` ON).
- * - `null`: legacy 2-line row (`activity_reply_line_v0` OFF; `activity_reply_tiers_v0` changes nothing).
- */
-enum class ActivityReplyLayout(val wireValue: String) {
-    Line("line"),
-    Tiers("tiers"),
-}
-
-/** Pure combination of `activity_reply_line_v0` and `activity_reply_tiers_v0` (web `activityReplyLayoutOf`). */
-fun activityReplyLayoutOf(lineOn: Boolean, tiersOn: Boolean): ActivityReplyLayout? =
-    if (lineOn) {
-        if (tiersOn) ActivityReplyLayout.Tiers else ActivityReplyLayout.Line
-    } else {
-        null
-    }
-
-/**
  * Read-only evaluation of [ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY] for [serverId] combining the
  * server flag in [serverFeatureFlags] with any entitled process-local override in [registry].
  * Safe to call from stores and Compose composition (never writes registry state).
@@ -65,43 +43,6 @@ fun resolveEffectiveActivityReplyLineFlag(
         DiagnosticFeatureFlagOverrideMode.Server -> serverEffective
     }
 }
-
-/**
- * Read-only evaluation of [ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY] for [serverId] combining the
- * server flag in [serverFeatureFlags] with any entitled process-local override in [registry].
- * Safe to call from stores and Compose composition (never writes registry state).
- */
-fun resolveEffectiveActivityReplyTiersFlag(
-    serverFeatureFlags: SharedServerFeatureFlags?,
-    registry: DiagnosticFeatureFlagOverrideRegistry,
-    serverId: String?,
-): Boolean {
-    val normalizedServerId = serverId?.trim().orEmpty()
-    val serverEffective =
-        normalizedServerId.isNotEmpty() &&
-            serverFeatureFlags?.isActivityReplyTiersEnabled(ServerId(normalizedServerId)) == true
-    val snapshot = registry.snapshot(ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY)
-    if (!snapshot.entitled) return serverEffective
-    return when (snapshot.mode) {
-        DiagnosticFeatureFlagOverrideMode.ForceOn -> true
-        DiagnosticFeatureFlagOverrideMode.ForceOff -> false
-        DiagnosticFeatureFlagOverrideMode.Server -> serverEffective
-    }
-}
-
-/**
- * Read-only evaluation of the effective [ActivityReplyLayout] for [serverId] combining
- * [resolveEffectiveActivityReplyLineFlag] and [resolveEffectiveActivityReplyTiersFlag].
- */
-fun resolveEffectiveActivityReplyLayout(
-    serverFeatureFlags: SharedServerFeatureFlags?,
-    registry: DiagnosticFeatureFlagOverrideRegistry,
-    serverId: String?,
-): ActivityReplyLayout? =
-    activityReplyLayoutOf(
-        lineOn = resolveEffectiveActivityReplyLineFlag(serverFeatureFlags, registry, serverId),
-        tiersOn = resolveEffectiveActivityReplyTiersFlag(serverFeatureFlags, registry, serverId),
-    )
 
 /**
  * Sender types accepted by the Activity reply line (`botiverse/slock`

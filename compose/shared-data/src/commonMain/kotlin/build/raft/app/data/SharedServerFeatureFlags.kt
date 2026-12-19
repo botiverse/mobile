@@ -652,14 +652,6 @@ object RaftEarlyAccessPolicyHost {
 const val ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY: String = "activity_reply_line_v0"
 
 /**
- * Activity replies in tiers under a channel or DM row's latest message (`#wg-mobile-sync:#561`,
- * `#proj-workspace:#528`, botiverse/slock `#19414`/`#19417`, `ACTIVITY_REPLY_TIERS_FLAG_KEY`):
- * per person, default OFF (unresolved or missing evaluates false; non-last-known). Only takes
- * effect while [ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY] is also ON for the server.
- */
-const val ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY: String = "activity_reply_tiers_v0"
-
-/**
  * Grouped Agent Profile v2 (`#wg-mobile-sync:#557`, `#triage:#884`, botiverse/slock
  * `#19341`/`#19353`/`#19358`/`#19365`/`#19389`/`#19395`): per server, default OFF (unresolved or
  * missing evaluates false; non-last-known). When OFF or loading, the existing tabbed agent profile
@@ -794,8 +786,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY,
     // Activity 1-line latest reply preview under channel/DM rows (#wg-mobile-sync:#556, slock #19378/#19397, default OFF).
     ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY,
-    // Activity 2-tier latest replies preview A/B under activity_reply_line_v0 (#wg-mobile-sync:#561, slock #19414/#19417, default OFF).
-    ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY,
     // Grouped Agent Profile v2 (#wg-mobile-sync:#557, slock #19341-#19395, default OFF).
     AGENT_PROFILE_V2_FEATURE_FLAG_KEY,
     // Client-side H.264 video send compression (#wg-mobile-sync:#545, #raft-architecture:#85, default OFF).
@@ -1604,14 +1594,6 @@ class SharedServerFeatureFlags(
      */
     fun isActivityReplyLineEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY)
-
-    /**
-     * Activity replies in tiers A/B under channel/DM rows (`#wg-mobile-sync:#561`, botiverse/slock
-     * `ACTIVITY_REPLY_TIERS_FLAG_KEY`, `#19414`/`#19417`): per person, default OFF (unresolved or
-     * missing evaluates false). Only active when [isActivityReplyLineEnabled] is also true.
-     */
-    fun isActivityReplyTiersEnabled(serverId: ServerId?): Boolean =
-        isEnabled(serverId, ACTIVITY_REPLY_TIERS_FEATURE_FLAG_KEY)
 
     /**
      * Grouped Agent Profile v2 (`#wg-mobile-sync:#557`, botiverse/slock `agent_profile_v2`,
