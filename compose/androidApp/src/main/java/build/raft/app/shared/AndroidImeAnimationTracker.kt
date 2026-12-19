@@ -13,6 +13,11 @@ import build.raft.app.compat.ui.RaftHostImeInsets
 //   settling cleanly if an OEM drops onEnd.
 internal const val IME_PREPARED_VSYNC_FRAMES_TO_SETTLE = 2
 internal const val IME_IDLE_VSYNC_FRAMES_TO_SETTLE = 4
+// dm:@artin:#236: a user-driven IME animation (duration < 0) suspends idle settlement while the finger
+// may rest. Once a plain window inset dispatch arrives while only user-driven animations run, that many
+// consecutive live frames without any onProgress mean its onEnd was dropped (it went stale), and the
+// dispatched height is applied. Far longer than the idle settle so a resting finger mid-drag keeps it.
+internal const val IME_STALE_USER_DRIVEN_VSYNC_FRAMES_TO_SETTLE = 120
 
 internal data class AndroidImeAnimationEndSummary(
     val durationMs: Long,
@@ -47,6 +52,7 @@ internal class AndroidImeAnimationTracker<Token : Any>(
     private val onStateChanged: () -> Unit = {},
     private val preparedVsyncFramesToSettle: Int = IME_PREPARED_VSYNC_FRAMES_TO_SETTLE,
     private val idleVsyncFramesToSettle: Int = IME_IDLE_VSYNC_FRAMES_TO_SETTLE,
+    private val staleUserDrivenVsyncFramesToSettle: Int = IME_STALE_USER_DRIVEN_VSYNC_FRAMES_TO_SETTLE,
 ) {
     private val preparedAnimations = HashSet<Token>()
     private val runningAnimations = HashSet<Token>()
@@ -59,6 +65,10 @@ internal class AndroidImeAnimationTracker<Token : Any>(
     private var maxProgressImePx = 0
     private var preparedIdleFrames = 0
     private var consecutiveIdleFrames = 0
+    // A window inset dispatch is waiting behind user-driven animations only (see
+    // IME_STALE_USER_DRIVEN_VSYNC_FRAMES_TO_SETTLE); the frames since without onProgress.
+    private var appliedBehindUserDriven = false
+    private var userDrivenIdleFrames = 0
     private var sawProgressSinceLastFrame = false
     private var frameScheduled = false
     private var frameGeneration = 0
@@ -79,11 +89,23 @@ internal class AndroidImeAnimationTracker<Token : Any>(
         settledWindowImePx = clamped
         if (preparedAnimations.isEmpty() && runningAnimations.isEmpty()) {
             writeImeBottomPx(clamped)
+        } else if (
+            preparedAnimations.isEmpty() &&
+                userDrivenAnimations.isNotEmpty() &&
+                runningAnimations.all { it in userDrivenAnimations }
+        ) {
+            // Held behind a user-driven animation only: watch for it going stale (its onEnd dropped,
+            // dm:@artin:#236), or every later dispatch would be held back for good.
+            appliedBehindUserDriven = true
+            userDrivenIdleFrames = 0
+            sawProgressSinceLastFrame = false
+            armFrameWatcherIfNeeded()
         }
     }
 
     fun onPrepare(token: Token) {
         if (disposed) return
+        supersedeUserDriven(except = token)
         if (preparedAnimations.isEmpty() && runningAnimations.isEmpty()) {
             resetBatchMetrics()
         }
@@ -96,6 +118,7 @@ internal class AndroidImeAnimationTracker<Token : Any>(
 
     fun onStart(token: Token, durationMillis: Long) {
         if (disposed) return
+        supersedeUserDriven(except = token)
         val wasIdle = preparedAnimations.isEmpty() && runningAnimations.isEmpty()
         preparedAnimations -= token
         if (wasIdle) {
@@ -106,6 +129,8 @@ internal class AndroidImeAnimationTracker<Token : Any>(
             // User-driven gesture (e.g. scroll-driven IME / predictive back): finger may pause
             // indefinitely mid-drag, so suspend idle-vsync settlement while active.
             userDrivenAnimations += token
+            appliedBehindUserDriven = false
+            userDrivenIdleFrames = 0
             cancelFrameWatcher()
             return
         }
@@ -227,6 +252,26 @@ internal class AndroidImeAnimationTracker<Token : Any>(
         preparedIdleFrames = 0
         consecutiveIdleFrames = 0
         sawProgressSinceLastFrame = false
+        appliedBehindUserDriven = false
+        userDrivenIdleFrames = 0
+    }
+
+    /**
+     * A new IME animation preparing or starting means the platform has moved on from any user-driven
+     * one still tracked (a new IME show / hide cancels the running controller of that type): one whose
+     * onEnd never came (dm:@artin:#236) must not keep suspending settlement. It is ended as timed out,
+     * so a late onEnd for it is still recognised.
+     */
+    private fun supersedeUserDriven(except: Token) {
+        if (userDrivenAnimations.isEmpty()) return
+        val stale = userDrivenAnimations.filter { it != except }
+        if (stale.isEmpty()) return
+        userDrivenAnimations.removeAll(stale.toSet())
+        runningAnimations.removeAll(stale.toSet())
+        preparedAnimations.removeAll(stale.toSet())
+        timedOutAnimations.addAll(stale)
+        appliedBehindUserDriven = false
+        userDrivenIdleFrames = 0
     }
 
     private fun resolveAuthoritativeWindowImePx(): Int {
@@ -239,7 +284,8 @@ internal class AndroidImeAnimationTracker<Token : Any>(
     }
 
     private fun armFrameWatcherIfNeeded() {
-        if (disposed || frameScheduled || userDrivenAnimations.isNotEmpty()) return
+        if (disposed || frameScheduled) return
+        if (userDrivenAnimations.isNotEmpty() && !appliedBehindUserDriven) return
         if (preparedAnimations.isEmpty() && runningAnimations.isEmpty()) return
         frameScheduled = true
         val generation = ++frameGeneration
@@ -259,8 +305,24 @@ internal class AndroidImeAnimationTracker<Token : Any>(
     }
 
     private fun onVsyncFrame() {
-        if (disposed || userDrivenAnimations.isNotEmpty()) return
+        if (disposed) return
         if (preparedAnimations.isEmpty() && runningAnimations.isEmpty()) return
+        if (userDrivenAnimations.isNotEmpty()) {
+            if (!appliedBehindUserDriven) return
+            if (sawProgressSinceLastFrame) {
+                // The finger is still driving it: alive.
+                sawProgressSinceLastFrame = false
+                userDrivenIdleFrames = 0
+            } else {
+                userDrivenIdleFrames++
+            }
+            if (userDrivenIdleFrames >= staleUserDrivenVsyncFramesToSettle.coerceAtLeast(1)) {
+                settleOrphaned()
+            } else {
+                armFrameWatcherIfNeeded()
+            }
+            return
+        }
 
         if (runningAnimations.isEmpty()) {
             // Only prepared animations exist (onStart has not arrived yet).
