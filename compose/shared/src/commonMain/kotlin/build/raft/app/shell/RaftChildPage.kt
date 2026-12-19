@@ -4,7 +4,6 @@ import build.raft.app.base.BasePager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.runtime.getValue
@@ -114,15 +113,9 @@ internal fun RaftChildPage(
     }
     val placedState = remember { mutableStateOf(placed) }
     placedState.value = placed
-    val placedModifier =
-        remember(placedState) {
-            Modifier.layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                layout(placeable.width, placeable.height) {
-                    if (placedState.value) placeable.place(0, 0)
-                }
-            }
-        }
+    // Read in measure (raftPlacedWhen): a placed flip must rebuild the host Box's MeasureResult,
+    // not replay a cached one that may still hold a detached child (iOS 1.41.1 crash, d180).
+    val placedModifier = remember(placedState) { Modifier.raftPlacedWhen { placedState.value } }
     Box(
         modifier.onGloballyPositioned { coordinates ->
             val measured = coordinates.positionInRoot()

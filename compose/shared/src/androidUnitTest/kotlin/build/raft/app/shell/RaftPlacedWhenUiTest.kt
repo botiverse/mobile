@@ -38,8 +38,9 @@ import org.robolectric.annotation.Config
  * These drive a host Box with each gate through child removal in the same frame as the flip (and
  * the variants: removed while unplaced then placed, removed while placed then unplaced+replaced,
  * the host itself only replaced by its parent in that frame) and check nothing throws and only the
- * live children are placed. [legacyPlacementOnlyGate] is the pre-fix modifier, kept to show
- * whether the JVM reproduces the crash.
+ * live children are placed. The JVM does not reproduce the iOS crash: the same scenarios also
+ * passed with the pre-fix gate ([legacyPlacementOnlyGate], PR #7046's first CI run), so what pins
+ * the guard is that a flip now reaches the host's measure and the legacy gate's did not.
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -178,14 +179,6 @@ class RaftPlacedWhenUiTest {
     @Test fun fixedGateRemovedAndUnplacedThenPlacedAgain() = removedAndUnplacedThenPlacedAgain(Gate.Fixed)
 
     @Test fun fixedGateRemovedWhileTheHostIsOnlyReplaced() = removedWhileTheHostIsOnlyReplaced(Gate.Fixed)
-
-    @Test fun legacyGateRemovedInTheFlipFrame() = removedInTheFlipFrame(Gate.Legacy)
-
-    @Test fun legacyGateRemovedWhileUnplacedThenPlaced() = removedWhileUnplacedThenPlaced(Gate.Legacy)
-
-    @Test fun legacyGateRemovedAndUnplacedThenPlacedAgain() = removedAndUnplacedThenPlacedAgain(Gate.Legacy)
-
-    @Test fun legacyGateRemovedWhileTheHostIsOnlyReplaced() = removedWhileTheHostIsOnlyReplaced(Gate.Legacy)
 
     /** The guard itself: a flip measures the host once more and recomposes nothing. */
     @Test

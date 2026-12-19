@@ -18,7 +18,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.zIndex
 import build.raft.app.get
 import build.raft.designsystem.motion.RaftMotion
@@ -64,8 +63,9 @@ private enum class AppShellTabFadeRole {
 }
 
 /**
- * Per-tab placement and fade state read strictly in placement / draw phases so tab switches never
- * attach/detach `graphicsLayer` nodes or force remeasurement of kept-alive tab subtrees.
+ * Per-tab placement and fade state, read in modifier lambdas (never in composition) so tab switches
+ * never attach/detach `graphicsLayer` nodes or remeasure kept-alive tab subtrees. `placed` is read
+ * in the layer Box's measure ([raftPlacedWhen]), `role`/`elapsed` in draw.
  */
 @Stable
 private class AppShellTabLayerState(
@@ -152,12 +152,10 @@ internal fun AppShellTabFadeThroughStack(
                 val stableTabModifier =
                     remember(layerState) {
                         Modifier
-                            .layout { measurable, constraints ->
-                                val placeable = measurable.measure(constraints)
-                                layout(placeable.width, placeable.height) {
-                                    if (layerState.placed) placeable.place(0, 0)
-                                }
-                            }
+                            // Placed flag read in measure (raftPlacedWhen): a flip remeasures this
+                            // layer's Box once (tab content keeps its constraints, so it is not
+                            // remeasured) instead of replaying a cached MeasureResult.
+                            .raftPlacedWhen { layerState.placed }
                             .graphicsLayer {
                                 when (layerState.role) {
                                     AppShellTabFadeRole.Incoming -> {
