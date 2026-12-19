@@ -148,6 +148,7 @@ internal fun rememberThreadMessageMutationHost(
                         snap != null && snap.currentServerId?.trim() == server
                     },
                     sessionGeneration = RaftPendingMessageDeleteLogoutFlusher::currentSessionGeneration,
+                    processLocalDeleteOverlay = sharedStores.localMessageDeleteOverlay,
                 )
             }
         }

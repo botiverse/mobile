@@ -57,6 +57,7 @@ import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.RaftWorkingFaces
 import build.raft.app.RaftWorkingNowPopover
 import build.raft.app.RaftWorkingNowSource
+import build.raft.app.rememberRaftWorkingNowTurnSource
 import build.raft.app.compat.ui.collectAsStateWhileStarted
 import build.raft.app.data.AgentTypingSentenceTemplates
 import build.raft.app.data.RaftAgentLounges
@@ -394,15 +395,22 @@ internal fun rememberThreadAgentTyping(
             remember(liveItems, channelAgentIds) { liveItems.workingAmong(channelAgentIds) }
         }
     val latestOpenAgent by rememberUpdatedState(openAgent)
+    val workingNowTurnSource =
+        if (inChannel && server != null) {
+            rememberRaftWorkingNowTurnSource(sharedStores, storeScope, server)
+        } else {
+            null
+        }
     val workingNow =
         if (inChannel && server != null) {
-            remember(server, workingSource, agentStatusResolver, sharedStores) {
+            remember(server, workingSource, agentStatusResolver, sharedStores, workingNowTurnSource) {
                 RaftWorkingNowSource(
                     serverId = server,
                     items = workingSource ?: MutableStateFlow(emptyList()),
                     agentStatusResolver = agentStatusResolver,
                     subscriptions = sharedStores.agentActivitySubscriptions,
                     onOpenAgent = { agentId -> latestOpenAgent(agentId) },
+                    turnSource = workingNowTurnSource,
                 )
             }
         } else {

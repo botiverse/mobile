@@ -1250,6 +1250,10 @@ private data class AgentActivityDto(
     val appliedReasoningEffort: JsonElement? = null,
     /** #wg-rbac:#57 (server #13949): the runtime error's code on an error frame, for every viewer. */
     val errorCode: String? = null,
+    /** Daemon heartbeat keepalive frame (`slock#19525` `runningTurnReader`): never signals a new turn. */
+    val isHeartbeat: Boolean? = null,
+    /** Initial/refresh replay frame (`slock#19525` `runningTurnReader`): never signals a new turn. */
+    val isRefreshOnly: Boolean? = null,
 )
 
 /**
@@ -2349,6 +2353,8 @@ private fun AgentActivityDto.toDomain(): MemberPresenceUpdated? {
             timestamp = timestamp,
             serverSeq = serverSeq
         ),
+        isHeartbeat = isHeartbeat == true,
+        isRefreshOnly = isRefreshOnly == true,
     )
 }
 

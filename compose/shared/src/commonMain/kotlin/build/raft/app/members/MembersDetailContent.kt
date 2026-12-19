@@ -750,28 +750,38 @@ internal fun MembersDetailContent(
         workersStore?.dispatch(AgentWorkersIntent.ConsumeFeedback)
     }
     val activityWorkersComputerOffline =
-        (machineStatusRow(detail?.summary?.machineId) as? MembersMachineStatusRow.Machine)?.online == false
+        (machineStatusRow(detail?.summary?.machineId ?: member.membersComputerId) as? MembersMachineStatusRow.Machine)?.online == false
     val workerTimelineStore = remoteControls?.workerTimelineStore
+    val activityWorkersCanStop =
+        canStopAgentWorkers(
+            serverRole = remoteControls?.serverRole,
+            isCreator = currentUserId != null && detail?.summary?.creatorId == currentUserId,
+            isExternalAgent = isExternalAgent,
+            deleted = deleted,
+            assistantOwnerUserId = detail?.summary?.assistantOwnerUserId,
+            currentUserId = currentUserId,
+        )
     val activityWorkers: MembersAgentWorkersBinding? =
         if (member.kind == MemberKind.Agent && workersStore != null && !isExternalAgent) {
-            MembersAgentWorkersBinding(
-                state = workersStore.state,
-                parentHandle = workerParentHandle,
-                canStop =
-                    canStopAgentWorkers(
-                        serverRole = remoteControls?.serverRole,
-                        isCreator = currentUserId != null && detail?.summary?.creatorId == currentUserId,
-                        isExternalAgent = isExternalAgent,
-                        deleted = deleted,
-                        assistantOwnerUserId = detail?.summary?.assistantOwnerUserId,
-                        currentUserId = currentUserId,
-                    ),
-                computerOffline = activityWorkersComputerOffline,
-                onIntent = workersStore::dispatch,
-                timelineState = workerTimelineStore?.state,
-                onTimelineIntent = workerTimelineStore?.let { it::dispatch },
-                onOpenTimelineMessage = actions.onOpenWorkerTimelineMessage,
-            )
+            remember(
+                workersStore,
+                workerTimelineStore,
+                workerParentHandle,
+                activityWorkersCanStop,
+                activityWorkersComputerOffline,
+                actions.onOpenWorkerTimelineMessage,
+            ) {
+                MembersAgentWorkersBinding(
+                    state = workersStore.state,
+                    parentHandle = workerParentHandle,
+                    canStop = activityWorkersCanStop,
+                    computerOffline = activityWorkersComputerOffline,
+                    onIntent = workersStore::dispatch,
+                    timelineState = workerTimelineStore?.state,
+                    onTimelineIntent = workerTimelineStore?.let { it::dispatch },
+                    onOpenTimelineMessage = actions.onOpenWorkerTimelineMessage,
+                )
+            }
         } else {
             null
         }
@@ -835,6 +845,10 @@ internal fun MembersDetailContent(
     var pendingConfirmation by remember(member.id.value) {
         mutableStateOf<MembersAgentLifecycleAction?>(null)
     }
+    var pendingWorkersRequest by remember(member.id.value) {
+        mutableStateOf<MembersAgentWorkersOpenRequest?>(null)
+    }
+    val nextWorkersRequestId = remember(member.id.value) { longArrayOf(0L) }
     var restartResetDialogOpen by remember(member.id.value, initialVisualMode) {
         mutableStateOf(false)
     }
@@ -1789,6 +1803,12 @@ internal fun MembersDetailContent(
                             bottomSafeArea = presentation.bottomSafeArea,
                             active = active,
                             fetchEnabled = tabFetchEnabled,
+                            pendingWorkersRequest = pendingWorkersRequest,
+                            onConsumeWorkersRequest = { requestId ->
+                                if (pendingWorkersRequest?.id == requestId) {
+                                    pendingWorkersRequest = null
+                                }
+                            },
                         )
                     } else if (pageTab == MembersAgentDetailTab.Usage) {
                         MembersAgentUsageTab(
@@ -1952,8 +1972,21 @@ internal fun MembersDetailContent(
                                                             serverId = currentServerId,
                                                             timeContext = timeContext,
                                                             onOpenActivity = {
+                                                                pendingWorkersRequest = null
+                                                                activityWorkers?.onTimelineIntent?.invoke(build.raft.app.data.AgentWorkerTimelineIntent.Close)
                                                                 selectedTabOverride = MembersAgentDetailTab.Activity
-                                                            }
+                                                            },
+                                                            workers = activityWorkers,
+                                                            onOpenWorkers = { timeline ->
+                                                                nextWorkersRequestId[0] += 1L
+                                                                pendingWorkersRequest =
+                                                                    MembersAgentWorkersOpenRequest(
+                                                                        id = nextWorkersRequestId[0],
+                                                                        timeline = timeline,
+                                                                    )
+                                                                selectedTabOverride = MembersAgentDetailTab.Activity
+                                                            },
+                                                            expectedRunningWorkers = agentStatusObservedState?.runningWorkers,
                                                         )
                                                     },
                                                 computerOfflineCard = computerOfflineCard,

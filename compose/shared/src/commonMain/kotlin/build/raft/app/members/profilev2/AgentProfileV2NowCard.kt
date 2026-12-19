@@ -17,6 +17,7 @@ import build.raft.app.RaftLucideIconName
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.AgentActivityOverviewStatus
 import build.raft.app.data.AgentActivityTurn
+import build.raft.app.data.SentMessagePreview
 import build.raft.app.members.MembersAgentActivityOverviewBinding
 import build.raft.app.members.MembersAgentActivityOverviewEffects
 import build.raft.app.members.MembersAgentComputerOfflineCard
@@ -27,7 +28,9 @@ import build.raft.app.members.membersActivityOverviewActionsText
 import build.raft.app.members.membersActivityOverviewCompactTriggerText
 import build.raft.app.members.membersAgentNowRows
 import build.raft.app.members.rememberMemberDetailMotionSettled
+import build.raft.app.members.rememberObservedSentMessagePreviews
 import build.raft.app.model.MemberId
+import build.raft.app.model.MessageId
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftButton
@@ -68,6 +71,7 @@ internal fun AgentProfileV2NowCard(
     onOpenComputer: (() -> Unit)?,
     onCopyComputerCommand: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
+    sentPreviewsOverride: Map<MessageId, SentMessagePreview>? = null,
     status: @Composable () -> Unit,
 ) {
     if (computerOfflineCard != null) {
@@ -89,6 +93,15 @@ internal fun AgentProfileV2NowCard(
     val shown = overviewState?.takeIf { it.agentId == agentId && it.status == AgentActivityOverviewStatus.Loaded }
     val finished: List<AgentActivityTurn> = if (onOpenActivity != null) shown?.finishedTurns.orEmpty() else emptyList()
     val running: AgentActivityTurn? = if (onOpenActivity != null) shown?.running else null
+    val observedSentPreviews =
+        rememberObservedSentMessagePreviews(
+            binding = if (sentPreviewsOverride == null && onOpenActivity != null) activityOverview?.sentPreviews else null,
+            finishedTurns = finished,
+            running = running,
+            reloadSeq = shown?.turnsReloadSeq ?: 0L,
+        )
+    val sentPreviews = sentPreviewsOverride ?: observedSentPreviews
+    val resolveAgentName = activityOverview?.sentPreviews?.resolveAgentName
 
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -129,7 +142,7 @@ internal fun AgentProfileV2NowCard(
                     status()
                     focus?.let { turn ->
                         val trigger =
-                            membersActivityOverviewCompactTriggerText(turn.trigger)
+                            membersActivityOverviewCompactTriggerText(turn.trigger, serverId, resolveAgentName)
                                 ?: stringResource(Res.string.member_recent_activity_trigger_unknown)
                         val actions = membersActivityOverviewActionsText(turn.actions, turn.messagesSent)
                         RaftText(
@@ -157,6 +170,9 @@ internal fun AgentProfileV2NowCard(
                         rows = rows,
                         timeContext = timeContext,
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        sentPreviews = sentPreviews,
+                        serverId = serverId,
+                        resolveAgentName = resolveAgentName,
                     )
                 }
             }

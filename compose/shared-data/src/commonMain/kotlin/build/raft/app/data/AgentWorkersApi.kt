@@ -126,11 +126,27 @@ import kotlinx.serialization.json.JsonObject
     val load1: Double? = null,
 )
 
+/**
+ * Validates a Worker's optional label (`workerLabelOrNull` in `packages/shared/src/workerEvents.ts`,
+ * `slock#19515`): lowercase slug, 1–24 chars, never `all`, `parent`, or `w<digits>`.
+ */
+@RaftCoreInternalApi fun workerLabelOrNull(value: String?): String? {
+    if (value == null || !AGENT_WORKER_LABEL_PATTERN.matches(value) || AGENT_WORKER_LABEL_RESERVED.matches(value)) {
+        return null
+    }
+    return value
+}
+
+private val AGENT_WORKER_LABEL_PATTERN = Regex("^[a-z0-9][a-z0-9._-]{0,23}$")
+private val AGENT_WORKER_LABEL_RESERVED = Regex("^(?:all|parent|w[0-9]+)$")
+
 /** One live Worker row from `GET /api/agents/:id/workers` (`WorkersReadRow`). */
 @RaftCoreInternalApi data class AgentWorkerRow(
     val agentId: MemberId,
     /** Worker name: `w1`, `w2`, ... */
     val worker: String,
+    /** Optional short label for a brief-only Worker (`slock#19515`); validated via [workerLabelOrNull]. */
+    val label: String? = null,
     /** First full conversation ref held by this Worker (`#eng:#7` or `#eng:abcd1234`), or null when it holds none. */
     val objectRef: String? = null,
     val objectKind: AgentWorkerObjectKind? = null,
@@ -188,6 +204,32 @@ import kotlinx.serialization.json.JsonObject
     conversations?.mapNotNull { holding ->
         if (holding.mode == WorkerConversationHoldingMode.Post) holding.objectRef else null
     } ?: emptyList()
+
+/**
+ * Web `AgentActiveWorkers.tsx` `byStart`: oldest started first so rows keep their place while
+ * others come and go; ties broken numerically by worker number (`w2` before `w10`).
+ */
+@RaftCoreInternalApi fun List<AgentWorkerRow>.sortedByStart(): List<AgentWorkerRow> =
+    sortedWith(
+        compareBy<AgentWorkerRow>(
+            { it.sinceEpochMillis ?: Long.MAX_VALUE },
+            { it.worker.removePrefix("w").toIntOrNull() ?: Int.MAX_VALUE },
+            { it.worker },
+        )
+    )
+
+/**
+ * Web `workerRowTimeline` (`agentWorkers.ts`, `slock#19515`): the timeline a live row opens, or
+ * null for a row from an older Computer that carries no `launchId`.
+ */
+@RaftCoreInternalApi fun AgentWorkerRow.toOpenTimelineOrNull(): AgentWorkerOpenTimeline? {
+    val cleanLaunchId = launchId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return AgentWorkerOpenTimeline(
+        launchId = cleanLaunchId,
+        worker = worker,
+        objectRef = objectRef,
+    )
+}
 
 /** Parsed answer from `GET /api/agents/:id/workers` (`WorkersReadResponse`). */
 @RaftCoreInternalApi sealed interface AgentWorkersReadSnapshot {
@@ -271,6 +313,7 @@ private data class AgentWorkersComputerDto(
 private data class AgentWorkerRowDto(
     val agentId: String? = null,
     val worker: String? = null,
+    val label: String? = null,
     @SerialName("object")
     val objectRef: String? = null,
     val objectKind: String? = null,
@@ -322,6 +365,7 @@ private data class AgentWorkerRowDto(
         return AgentWorkerRow(
             agentId = MemberId(cleanAgentId),
             worker = cleanWorker,
+            label = workerLabelOrNull(label),
             objectRef = cleanObject,
             objectKind = kind,
             taskTitle = taskTitle?.trim()?.takeIf { it.isNotEmpty() },

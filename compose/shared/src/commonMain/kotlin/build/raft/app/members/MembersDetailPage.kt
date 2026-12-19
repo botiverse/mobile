@@ -226,10 +226,15 @@ private fun SharedAgentDetailState.toMembersAgentDetailLoadState(): MembersAgent
 /** Flag on and allowed: the overview binding for the Activity tab; otherwise the raw log only. */
 private fun membersAgentActivityOverviewBindingOrNull(
     store: build.raft.app.data.SharedAgentActivityOverviewStore?,
-    enabled: Boolean
+    enabled: Boolean,
+    sentPreviews: MembersAgentNowSentPreviewsBinding? = null,
 ): MembersAgentActivityOverviewBinding? {
     if (!enabled || store == null) return null
-    return MembersAgentActivityOverviewBinding(state = store.state, onIntent = store::dispatch)
+    return MembersAgentActivityOverviewBinding(
+        state = store.state,
+        onIntent = store::dispatch,
+        sentPreviews = sentPreviews,
+    )
 }
 
 @Composable
@@ -413,7 +418,10 @@ private fun rememberMemberDetailRouteProvider(
             agentRemindersChangedSignals = sharedStores.agentRemindersChangedSignals,
             tasksDataSource = tasksDataSource,
             accountBinding = { sharedStores.currentAccountBindingOrNull() },
-            memberRemovalImpactRepository = build.raft.app.data.NetworkMemberRemovalImpactRepository(networkClient)
+            memberRemovalImpactRepository = build.raft.app.data.NetworkMemberRemovalImpactRepository(networkClient),
+            networkClient = networkClient,
+            realtimeDomainEventOwner = sharedStores.realtimeDomainEventOwner,
+            localMessageDeleteOverlay = sharedStores.localMessageDeleteOverlay,
         )
     }
 }
@@ -1397,17 +1405,37 @@ internal fun MemberDetailPageContent(
                         remember(provider.serverFeatureFlags, current.server.id, serverFeatureFlagRevision) {
                             provider.serverFeatureFlags?.isWorkerV1Enabled(current.server.id) == true
                         }
+                    val detailCanViewPrivate = current.viewerSeesPrivateAgentSurfaces(selectedAgentDetail)
+                    val detailDeleted =
+                        !selectedAgentDetail.summary?.deletedAt.isNullOrBlank() ||
+                            !member.agentDeletedAt.isNullOrBlank()
+                    val detailAppManaged =
+                        !selectedAgentDetail.summary?.managedByAppInstallId.isNullOrBlank() ||
+                            !member.managedByAppInstallId.isNullOrBlank()
                     val workersPanelEnabled =
                         workerV1Enabled &&
                             current.accessMode.allowsPrivateAgentSurfaces &&
+                            detailCanViewPrivate &&
+                            !detailDeleted &&
+                            !detailAppManaged &&
                             !member.isExternal &&
                             !build.raft.app.model.isExternalAgentRuntime(selectedAgentDetail.summary?.runtime)
-                    MemberDetailAfterMotionEffect(agentWorkersStore, current.server.id, member.id, workersPanelEnabled) {
+                    val workersComputerOffline =
+                        (machineStatusRow(agentMachineId) as? MembersMachineStatusRow.Machine)
+                            ?.online == false
+                    MemberDetailAfterMotionEffect(
+                        agentWorkersStore,
+                        current.server.id,
+                        member.id,
+                        workersPanelEnabled,
+                        workersComputerOffline,
+                    ) {
                         agentWorkersStore?.dispatch(
                             AgentWorkersIntent.Bind(
                                 serverId = current.server.id.value,
                                 agentId = member.id,
                                 enabled = workersPanelEnabled,
+                                computerOffline = workersComputerOffline,
                             )
                         )
                     }
@@ -1482,6 +1510,30 @@ internal fun MemberDetailPageContent(
                             ),
                         )
                     }
+                    val overviewAllowed =
+                        current.accessMode.allowsPrivateAgentSurfaces &&
+                            (current.server.permissions.canManageSettings ||
+                                selectedAgentDetail?.summary?.creatorId == current.currentUserId)
+                    val nowSentPreviewsBinding =
+                        if (overviewAllowed) {
+                            rememberMembersAgentNowSentPreviewsBinding(
+                                serverId = current.server.id.value,
+                                activityOverviewRepository = provider.activityOverviewRepository,
+                                conversationIdentityProvider = provider.conversationIdentityProvider,
+                                networkClient = provider.networkClient,
+                                realtimeDomainEventOwner = provider.realtimeDomainEventOwner,
+                                localMessageDeleteOverlay = provider.localMessageDeleteOverlay,
+                                resolveAgentName = { targetAgentId ->
+                                    serverMembersState
+                                        .entryFor(current.server.id)
+                                        ?.membersById
+                                        ?.get(targetAgentId)
+                                        ?.let { profile -> profile.displayName.ifBlank { profile.handle } }
+                                },
+                            )
+                        } else {
+                            null
+                        }
                     MembersDetailContent(
                         member = member,
                         currentUserId = current.currentUserId,
@@ -1492,10 +1544,8 @@ internal fun MemberDetailPageContent(
                         activityOverview =
                             membersAgentActivityOverviewBindingOrNull(
                                 store = activityOverviewStore,
-                                enabled =
-                                    current.accessMode.allowsPrivateAgentSurfaces &&
-                                        (current.server.permissions.canManageSettings ||
-                                            selectedAgentDetail?.summary?.creatorId == current.currentUserId)
+                                enabled = overviewAllowed,
+                                sentPreviews = nowSentPreviewsBinding,
                             ),
                         runtimeModels = MembersAgentRuntimeModelInputs(
                             agentMachineRuntimes =

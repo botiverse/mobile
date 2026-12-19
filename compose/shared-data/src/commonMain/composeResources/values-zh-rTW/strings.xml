@@ -3282,6 +3282,7 @@
     <string name="layout_working_now_title">工作中</string>
     <string name="layout_working_now_summary_one">%1$d 個 Agent 工作中</string>
     <string name="layout_working_now_summary_other">%1$d 個 Agent 工作中</string>
+    <string name="layout_working_now_turn">已持續 %1$s · %2$s</string>
     <string name="settings_appearance_show_agent_model_title">顯示 Agent 模型</string>
     <string name="settings_appearance_show_agent_model_description">在聊天中於每個 Agent 名稱旁顯示其使用的模型。</string>
     <string name="settings_appearance_show_sender_description_title">顯示成員描述</string>
@@ -4611,11 +4612,12 @@
     <string name="member_recent_activity_last_ended">%1$s · 上一輪 %2$s 結束</string>
     <string name="member_recent_activity_this_turn">%1$s · 這一輪%2$s</string>
     <string name="member_recent_activity_last_turn">上一輪：%1$s · %2$s</string>
-    <string name="member_recent_activity_trigger_in_channel">%1$s · #%2$s</string>
+    <string name="member_recent_activity_trigger_in_channel">%1$s · %2$s</string>
     <string name="member_recent_activity_trigger_dm">%1$s 的私訊</string>
     <string name="member_recent_activity_trigger_private">一個私人頻道</string>
     <string name="member_recent_activity_trigger_some_dm">一則私訊</string>
     <string name="member_recent_activity_trigger_unknown">一則訊息</string>
+    <string name="agent_now_sent_in_dm">私訊</string>
     <string name="member_activity_overview_sent_title_one">這一輪傳送了 1 則訊息</string>
     <string name="member_activity_overview_sent_title_other">這一輪傳送了 %1$d 則訊息</string>
     <string name="member_activity_overview_sent_earlier_one">更早的 1 則</string>
@@ -8563,6 +8565,7 @@
     <string name="agent_profile_v2_runtime_change">編輯</string>
     <string name="agent_profile_v2_usage_last_7_days">%1$s Token · 7 天</string>
     <string name="agent_profile_v2_now_show_all">顯示全部</string>
+    <string name="agent_profile_workers_show_all">顯示全部 %1$d 個</string>
     <string name="agent_profile_v2_edit_profile">編輯資料</string>
     <string name="agent_profile_v2_add_description">新增描述</string>
     <string name="agent_profile_v2_update_official_identity">更新官方身分</string>

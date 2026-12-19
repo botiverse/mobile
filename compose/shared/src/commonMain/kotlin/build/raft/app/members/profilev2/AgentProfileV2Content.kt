@@ -44,6 +44,7 @@ import build.raft.app.currentRaftTimeContextProvider
 import build.raft.app.data.AGENT_PROFILE_V2_FEATURE_FLAG_KEY
 import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.AgentDetailSummary
+import build.raft.app.data.AgentWorkerOpenTimeline
 import build.raft.app.data.AgentMigrationState
 import build.raft.app.data.AgentUsageRange
 import build.raft.app.data.AgentUsageResponse
@@ -104,7 +105,9 @@ import build.raft.app.members.MembersAgentSkillsSectionHost
 import build.raft.app.members.MembersAgentSubagentStop
 import build.raft.app.members.MembersAgentUsageTab
 import build.raft.app.members.MembersAgentUsageTabState
+import build.raft.app.members.MembersAgentActiveWorkersSection
 import build.raft.app.members.MembersAgentWorkersBinding
+import build.raft.app.members.MembersAgentWorkersOpenRequest
 import build.raft.app.members.MembersAgentWorkspaceTab
 import build.raft.app.members.MembersAgentWorkspaceTreeState
 import build.raft.app.members.MembersDetailActions
@@ -395,6 +398,10 @@ internal fun AgentProfileV2Content(
     }
 
     var editProfileDialogOpen by remember(member.id.value) { mutableStateOf(false) }
+    var pendingWorkersRequest by remember(member.id.value) {
+        mutableStateOf<MembersAgentWorkersOpenRequest?>(null)
+    }
+    val nextWorkersRequestId = remember(member.id.value) { longArrayOf(0L) }
     val rootListState = key(member.id.value) { rememberLazyListState() }
     var openRunsOnRow by remember(member.id.value) {
         mutableStateOf(readRememberedAgentProfileV2OpenRow())
@@ -465,7 +472,17 @@ internal fun AgentProfileV2Content(
                 onPushPage = { target ->
                     pendingInitialTabConsumed = true
                     pendingInitialReminderConsumed = true
+                    pendingWorkersRequest = null
                     if (target in visiblePages) pushedPage = target
+                },
+                onOpenWorkers = { timeline ->
+                    pendingInitialTabConsumed = true
+                    pendingInitialReminderConsumed = true
+                    if (AgentProfileV2Page.Activity in visiblePages) {
+                        nextWorkersRequestId[0] += 1L
+                        pendingWorkersRequest = MembersAgentWorkersOpenRequest(id = nextWorkersRequestId[0], timeline = timeline)
+                        pushedPage = AgentProfileV2Page.Activity
+                    }
                 },
                 onOpenModelSettings = {
                     pendingInitialTabConsumed = true
@@ -489,6 +506,9 @@ internal fun AgentProfileV2Content(
                     if (pushedReminderId != null) {
                         pushedReminderId = null
                     } else {
+                        if (currentPage == AgentProfileV2Page.Activity) {
+                            inputs.activityWorkers?.onTimelineIntent?.invoke(build.raft.app.data.AgentWorkerTimelineIntent.Close)
+                        }
                         pushedPage = null
                     }
                 },
@@ -506,6 +526,12 @@ internal fun AgentProfileV2Content(
                     if (AgentProfileV2Page.Runtime in visiblePages) {
                         pushedPage = AgentProfileV2Page.Runtime
                         inputs.onRequestOpenRuntimeEditor()
+                    }
+                },
+                pendingWorkersRequest = pendingWorkersRequest,
+                onConsumeWorkersRequest = { requestId ->
+                    if (pendingWorkersRequest?.id == requestId) {
+                        pendingWorkersRequest = null
                     }
                 },
             )
@@ -541,6 +567,7 @@ private fun ColumnScope.AgentProfileV2RootPage(
     usageShown: Boolean,
     usage7dValue: String?,
     onPushPage: (AgentProfileV2Page) -> Unit,
+    onOpenWorkers: (AgentWorkerOpenTimeline?) -> Unit,
     onOpenModelSettings: () -> Unit,
     onOpenEditProfile: () -> Unit,
 ) {
@@ -727,47 +754,59 @@ private fun ColumnScope.AgentProfileV2RootPage(
 
         if (!inputs.deleted && !inputs.managedByApp) {
             item(key = "agent-v2-${member.id.value}-now") {
-                AgentProfileV2NowCard(
-                    agentId = member.id,
-                    liveActivity = summary?.activity,
-                    serverId = inputs.currentServerId,
-                    otter = membersAgentRecentActivityOtter(inputs.agentStatusObservedState?.status),
-                    timeContext = inputs.timeContext,
-                    activityOverview = inputs.activityOverview,
-                    onOpenActivity =
-                        if (AgentProfileV2Page.Activity in visiblePages) {
-                            { onPushPage(AgentProfileV2Page.Activity) }
-                        } else {
-                            null
-                        },
-                    showStartButton = showNowCardStart,
-                    startInProgress = inputs.lifecycleInFlight == MembersAgentLifecycleAction.Start.actionKey,
-                    onStartAgent = { inputs.onRunLifecycleAction(MembersAgentLifecycleAction.Start) },
-                    computerOfflineCard =
-                        inputs.computerOfflineCard.takeIf { !inputs.isExternalAgent && !inputs.isBoundedPublicProjection },
-                    onOpenComputer = inputs.actions.onOpenComputer,
-                    onCopyComputerCommand = { text -> inputs.agentDetailActions?.copyDiagnostics(text) ?: Unit },
-                    modifier = Modifier.padding(horizontal = MembersAgentProfileInset),
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = MembersAgentProfileInset),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    MembersAgentProfileStatus(
-                        member = member,
-                        summary = summary,
-                        agentStatusObservedState = inputs.agentStatusObservedState,
-                        agentStatusIndicatorState = inputs.agentStatusIndicatorState,
-                        toolStuck = toolStuck,
-                        onStopTurn = inputs.profileStopTurn,
-                        stopTurnInProgress = inputs.stopTurnInProgress,
-                        showActivityDetail = inputs.canViewPrivate,
-                        viewerIsGuest = inputs.viewerIsGuest,
-                        spawnFailure = spawnFailure,
-                        onChangeModel = if (inputs.canManage && !inputs.isExternalAgent) onOpenModelSettings else null,
+                    AgentProfileV2NowCard(
+                        agentId = member.id,
+                        liveActivity = summary?.activity,
+                        serverId = inputs.currentServerId,
+                        otter = membersAgentRecentActivityOtter(inputs.agentStatusObservedState?.status),
                         timeContext = inputs.timeContext,
-                        onRetry = if (inputs.canRetryRestart) inputs.onRetryRestart else null,
-                        retryInProgress = inputs.retryRestartInProgress,
+                        activityOverview = inputs.activityOverview,
+                        onOpenActivity =
+                            if (AgentProfileV2Page.Activity in visiblePages) {
+                                { onPushPage(AgentProfileV2Page.Activity) }
+                            } else {
+                                null
+                            },
+                        showStartButton = showNowCardStart,
+                        startInProgress = inputs.lifecycleInFlight == MembersAgentLifecycleAction.Start.actionKey,
+                        onStartAgent = { inputs.onRunLifecycleAction(MembersAgentLifecycleAction.Start) },
+                        computerOfflineCard =
+                            inputs.computerOfflineCard.takeIf { !inputs.isExternalAgent && !inputs.isBoundedPublicProjection },
                         onOpenComputer = inputs.actions.onOpenComputer,
-                        itemTop = 0.dp,
-                        computerRevokedNote = inputs.computerRevokedNote,
-                    )
+                        onCopyComputerCommand = { text -> inputs.agentDetailActions?.copyDiagnostics(text) ?: Unit },
+                    ) {
+                        MembersAgentProfileStatus(
+                            member = member,
+                            summary = summary,
+                            agentStatusObservedState = inputs.agentStatusObservedState,
+                            agentStatusIndicatorState = inputs.agentStatusIndicatorState,
+                            toolStuck = toolStuck,
+                            onStopTurn = inputs.profileStopTurn,
+                            stopTurnInProgress = inputs.stopTurnInProgress,
+                            showActivityDetail = inputs.canViewPrivate,
+                            viewerIsGuest = inputs.viewerIsGuest,
+                            spawnFailure = spawnFailure,
+                            onChangeModel = if (inputs.canManage && !inputs.isExternalAgent) onOpenModelSettings else null,
+                            timeContext = inputs.timeContext,
+                            onRetry = if (inputs.canRetryRestart) inputs.onRetryRestart else null,
+                            retryInProgress = inputs.retryRestartInProgress,
+                            onOpenComputer = inputs.actions.onOpenComputer,
+                            itemTop = 0.dp,
+                            computerRevokedNote = inputs.computerRevokedNote,
+                        )
+                    }
+                    if (AgentProfileV2Page.Activity in visiblePages && inputs.activityWorkers != null) {
+                        MembersAgentActiveWorkersSection(
+                            agentId = member.id,
+                            workers = inputs.activityWorkers,
+                            onOpenWorkers = onOpenWorkers,
+                            expectedRunningWorkers = inputs.agentStatusObservedState?.runningWorkers,
+                        )
+                    }
                 }
             }
             item(key = "agent-v2-${member.id.value}-paused-notice") {
@@ -978,6 +1017,8 @@ private fun ColumnScope.AgentProfileV2PushedPage(
     onBack: () -> Unit,
     onOpenReminder: (String) -> Unit,
     onOpenModelSettings: () -> Unit,
+    pendingWorkersRequest: MembersAgentWorkersOpenRequest? = null,
+    onConsumeWorkersRequest: ((Long) -> Unit)? = null,
 ) {
     val member = inputs.member
     val detail = inputs.detail
@@ -1061,6 +1102,8 @@ private fun ColumnScope.AgentProfileV2PushedPage(
                     bottomSafeArea = inputs.presentation.bottomSafeArea,
                     active = true,
                     fetchEnabled = true,
+                    pendingWorkersRequest = pendingWorkersRequest,
+                    onConsumeWorkersRequest = onConsumeWorkersRequest,
                 )
 
             AgentProfileV2Page.Usage ->

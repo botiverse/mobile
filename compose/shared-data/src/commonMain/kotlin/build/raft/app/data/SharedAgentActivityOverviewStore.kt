@@ -58,6 +58,8 @@ data class AgentActivityOverviewState(
      * turns; a failed ask keeps what was shown (an older server has no such route).
      */
     val operatorEvents: List<AgentOperatorEvent> = emptyList(),
+    /** Monotonic counter incremented on each fresh turns load so previews re-evaluate 30 s staleness. */
+    val turnsReloadSeq: Long = 0L,
 ) {
     /**
      * Finished turns to show, newest first. The empty wake a running turn took over (same row id)
@@ -528,6 +530,7 @@ class SharedAgentActivityOverviewStore(
                         status = AgentActivityOverviewStatus.Loaded,
                         // A "load earlier" still in flight keeps its spinner.
                         loadingMore = loadMoreCursor != null,
+                        turnsReloadSeq = it.turnsReloadSeq + 1L,
                     )
                 }
                 persistSnapshotToCache()
@@ -540,6 +543,7 @@ class SharedAgentActivityOverviewStore(
                         running = null,
                         status = AgentActivityOverviewStatus.Loaded,
                         loadingMore = loadMoreCursor != null,
+                        turnsReloadSeq = it.turnsReloadSeq + 1L,
                     )
                 }
                 persistSnapshotToCache()

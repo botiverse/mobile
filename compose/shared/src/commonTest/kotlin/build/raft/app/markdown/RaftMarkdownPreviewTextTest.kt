@@ -2,6 +2,9 @@ package build.raft.app.markdown
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * Message Markdown read as a one-line preview (Activity rows, Saved, search, banners, local
@@ -94,5 +97,78 @@ class RaftMarkdownPreviewTextTest {
         assertEquals("Status page banner goes live at 9:00 PT", markdownToPreviewText("> Status page banner goes live at 9:00 PT\n> msg=c54e1234"))
         // A legacy preview folded to one line and cut inside the ref.
         assertEquals("Status page banner goes live at 9:00 PT…", markdownToPreviewText("> Status page banner goes live at 9:00 PT > msg=c54e1…"))
+    }
+
+    /**
+     * botiverse/slock#19515 + #19525 (`InlineMarkdownPreview` `unformatted` + `previewWords.ts`):
+     * unformatted plain-text previews for Agent Profile Now Card keep tag-like text (`<Card>`,
+     * `Map<string>`), strip GFM footnote definitions/references, omit image-only / rule-only /
+     * empty-code-block / zero-width-only messages by returning null so rows never end in `#place · `.
+     */
+    @Test
+    fun unformattedPreviewPreservesTagsStripsFootnotesAndRejectsWordlessMarkdown() {
+        assertTrue("ok".hasVisiblePreviewCharacter())
+        assertFalse("".hasVisiblePreviewCharacter())
+        assertFalse("   \n\t ".hasVisiblePreviewCharacter())
+        assertFalse("\u200B\u200C\uFEFF".hasVisiblePreviewCharacter())
+
+        assertEquals("bold and em and code", markdownToUnformattedPreviewTextOrNull("**bold** and _em_ and `code`"))
+        assertEquals("Use <Card> with Map<string>", markdownToUnformattedPreviewTextOrNull("Use <Card> with Map<string>"))
+        assertEquals("<AgentNowCard />", markdownToUnformattedPreviewTextOrNull("<AgentNowCard />"))
+        assertEquals("diagram", markdownToUnformattedPreviewTextOrNull("![diagram](https://example.com/a.png)"))
+        assertEquals("hello", markdownToUnformattedPreviewTextOrNull("hello ![](https://example.com/a_(1).png)"))
+        assertEquals("A B", markdownToUnformattedPreviewTextOrNull("| A | B |\n|---|---|\n"))
+        assertEquals("Col: val", markdownToUnformattedPreviewTextOrNull("| Col |\n|---|\n| val |"))
+        assertEquals("Can we move it to 8:30?", markdownToUnformattedPreviewTextOrNull("> Original\n> msg=c54e1234\n\nCan we move it to **8:30**?"))
+
+        // Defined GFM footnotes strip both definitions and references (including CRLF); undefined and code-quoted stay.
+        assertEquals(
+            "Shipped the fix.",
+            markdownToUnformattedPreviewTextOrNull("Shipped the fix.[^1]\n\n[^1]: details here"),
+        )
+        assertEquals(
+            "Shipped the fix.",
+            markdownToUnformattedPreviewTextOrNull("Shipped the fix.[^1]\r\n\r\n[^1]: details here\r\n"),
+        )
+        assertEquals(
+            "Keep [^missing] and [^1]",
+            markdownToUnformattedPreviewTextOrNull("Keep [^missing] and `[^1]`[^1]\n\n[^1]: note"),
+        )
+        assertEquals(
+            "[WIP] Shipped fix",
+            markdownToUnformattedPreviewTextOrNull("[WIP] Shipped fix"),
+        )
+        assertEquals(
+            "docs",
+            markdownToUnformattedPreviewTextOrNull("[docs]\n\n[docs]: https://example.com"),
+        )
+        assertEquals(
+            "[^1]: in code",
+            markdownToUnformattedPreviewTextOrNull("```\n[^1]: in code\n```"),
+        )
+
+        // Wordless / purely structural markdown returns null (caller falls back to action count).
+        val wordless =
+            listOf(
+                "",
+                "   \n\t ",
+                "\u200B\uFEFF",
+                "![](https://example.com/a.png)",
+                "![](https://example.com/a_(1).png)",
+                "---",
+                "***",
+                "```\n\n```",
+                "```kotlin\n   \n```",
+                "###   ",
+                ">   ",
+                "[^1]\n\n[^1]: only footnote",
+                "[^1]\r\n\r\n[^1]: only footnote\r\n",
+                "[^1]: orphan footnote definition",
+                "|   |   |\n|---|---|\n|   |   |",
+                "[ref]: https://example.com",
+            )
+        wordless.forEach { sample ->
+            assertNull(markdownToUnformattedPreviewTextOrNull(sample), "Expected null for wordless markdown: ${sample.replace("\n", "\\n")}")
+        }
     }
 }

@@ -550,3 +550,11 @@ internal fun agentProfileAccessOf(
  */
 internal fun canOpenAgentReminders(access: AgentProfileV2Access): Boolean =
     !access.bounded && AgentProfileV2Page.Reminders in visibleAgentProfileV2Pages(access)
+
+/**
+ * Whether a viewer may read an agent's Activity summaries (`canReadAgentActivity`, `slock#19525`
+ * `agentProfilePages.ts`): creator or server owner/admin on a non-bounded, non-archived,
+ * non-app-managed agent of the current server.
+ */
+internal fun canReadAgentActivity(access: AgentProfileV2Access): Boolean =
+    !access.bounded && AgentProfileV2Page.Activity in visibleAgentProfileV2Pages(access)

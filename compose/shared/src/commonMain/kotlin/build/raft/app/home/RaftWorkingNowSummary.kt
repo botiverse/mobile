@@ -36,6 +36,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -76,6 +77,8 @@ internal class RaftWorkingNowSource(
     val agentStatusResolver: RaftAgentStatusResolver,
     val subscriptions: AgentActivitySubscriptions?,
     val onOpenAgent: (agentId: String) -> Unit,
+    /** Stable running-turn reader source (`slock#19525`); null in fixtures or when omitted. */
+    val turnSource: RaftWorkingNowTurnSource? = null,
 )
 
 internal val LocalRaftWorkingNow = staticCompositionLocalOf<RaftWorkingNowSource?> { null }
@@ -288,6 +291,7 @@ internal fun RaftWorkingNowPopover(
                     onDismiss()
                     source?.onOpenAgent?.invoke(agentId)
                 },
+                turnSource = source?.turnSource,
             )
         }
     }
@@ -305,6 +309,7 @@ internal fun RaftWorkingNowPanel(
     agentStatusResolver: RaftAgentStatusResolver,
     onOpenAgent: (String) -> Unit,
     typingAgentIds: Set<String> = emptySet(),
+    turnSource: RaftWorkingNowTurnSource? = null,
 ) {
     RaftDesignSystemTheme {
         val colors = RaftTheme.colors
@@ -329,7 +334,15 @@ internal fun RaftWorkingNowPanel(
                 Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)
             ) {
                 items.forEach { item ->
-                    RaftWorkingNowRow(item, item.agentId in typingAgentIds, agentStatusResolver, onOpenAgent)
+                    key(item.agentId) {
+                        RaftWorkingNowRow(
+                            item = item,
+                            typing = item.agentId in typingAgentIds,
+                            agentStatusResolver = agentStatusResolver,
+                            onOpenAgent = onOpenAgent,
+                            turnSource = turnSource,
+                        )
+                    }
                 }
             }
         }
@@ -342,6 +355,7 @@ private fun RaftWorkingNowRow(
     typing: Boolean,
     agentStatusResolver: RaftAgentStatusResolver,
     onOpenAgent: (String) -> Unit,
+    turnSource: RaftWorkingNowTurnSource?,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -387,6 +401,7 @@ private fun RaftWorkingNowRow(
         } else {
             RaftColor.PresenceBusy
         }
+    val turnLine = rememberWorkingNowTurnLine(item = item, typing = typing, turnSource = turnSource)
     Row(
         modifier =
             Modifier
@@ -423,9 +438,19 @@ private fun RaftWorkingNowRow(
                 text,
                 style = typography.footnote,
                 color = colors.foregroundMuted,
-                maxLines = 2,
+                maxLines = if (turnLine != null) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (turnLine != null) {
+                RaftText(
+                    turnLine,
+                    style = typography.footnote,
+                    color = colors.foregroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag(RaftWorkingNowTurnLineTag),
+                )
+            }
         }
     }
 }

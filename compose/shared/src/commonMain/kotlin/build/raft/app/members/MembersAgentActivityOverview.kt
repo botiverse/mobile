@@ -144,6 +144,8 @@ import build.raft.app.components.RaftSlotIcon
 internal data class MembersAgentActivityOverviewBinding(
     val state: StateFlow<AgentActivityOverviewState>,
     val onIntent: (AgentActivityOverviewIntent) -> Unit,
+    /** Live sent-message previews for finished turns in the Profile Now Card (`slock#19515` + `#19525`). */
+    val sentPreviews: MembersAgentNowSentPreviewsBinding? = null,
 )
 
 internal enum class MembersAgentActivityView { Overview, Raw, Screen, Subagents }
@@ -947,9 +949,12 @@ internal fun MembersAgentActivityTurnBadges(turn: AgentActivityTurn, modifier: M
     }
 }
 
-/** True when [MembersAgentActivityFinishedTurnBadges] renders at least one badge for this finished turn. */
-internal fun AgentActivityTurn.hasFinishedTurnBadges(): Boolean =
-    outcome != AgentActivityTurnOutcome.Completed || problemStepCount > 0 || lastReplyMessageId == null
+/**
+ * True when [MembersAgentActivityFinishedTurnBadges] renders at least one badge for this finished turn.
+ * Compact mode (Profile Now Card, `slock#19515`) omits `"No message sent"` while keeping error/problem/interrupted badges.
+ */
+internal fun AgentActivityTurn.hasFinishedTurnBadges(compact: Boolean = false): Boolean =
+    outcome != AgentActivityTurnOutcome.Completed || problemStepCount > 0 || (!compact && lastReplyMessageId == null)
 
 /** A finished turn's badges, one after another in the caller's row. */
 @Composable
@@ -983,7 +988,7 @@ private fun MembersAgentActivityFinishedTurnBadges(turn: AgentActivityTurn, comp
                     icon = turnBadgeLight(RaftPresence.Offline, compact),
                 )
         }
-        if (turn.lastReplyMessageId == null) {
+        if (!compact && turn.lastReplyMessageId == null) {
             RaftBadge(
                 text = stringResource(Res.string.member_activity_overview_outcome_no_message),
                 appearance = RaftBadgeAppearance.Soft,
@@ -1429,7 +1434,11 @@ private fun membersActivityOverviewTriggerText(description: AgentActivityTrigger
  * "DM from @xxchan", the app's name); the overview's sentence when the server named no place.
  */
 @Composable
-internal fun membersActivityOverviewCompactTriggerText(trigger: AgentActivityTurnTrigger?): String? =
+internal fun membersActivityOverviewCompactTriggerText(
+    trigger: AgentActivityTurnTrigger?,
+    serverId: String? = null,
+    resolveAgentName: ((String) -> String?)? = null,
+): String? =
     when (trigger) {
         null -> null
         is AgentActivityTurnTrigger.Hidden ->
@@ -1446,12 +1455,65 @@ internal fun membersActivityOverviewCompactTriggerText(trigger: AgentActivityTur
             when {
                 appEvent != null -> appEvent.appName
                 dmName != null -> stringResource(Res.string.member_recent_activity_trigger_dm, "@$dmName")
-                display is AgentActivityTurnTrigger.Display.Channel && channelSender != null ->
-                    stringResource(Res.string.member_recent_activity_trigger_in_channel, "@$channelSender", display.channelName)
+                display is AgentActivityTurnTrigger.Display.Channel && channelSender != null -> {
+                    val channelLabel =
+                        membersChannelDisplayLabel(
+                            channelId = trigger.channelId,
+                            channelName = display.channelName,
+                            serverId = serverId,
+                            resolveAgentName = resolveAgentName,
+                        )
+                    stringResource(Res.string.member_recent_activity_trigger_in_channel, "@$channelSender", channelLabel)
+                }
+                display is AgentActivityTurnTrigger.Display.Channel ->
+                    membersChannelDisplayLabel(
+                        channelId = trigger.channelId,
+                        channelName = display.channelName,
+                        serverId = serverId,
+                        resolveAgentName = resolveAgentName,
+                    )
                 else -> membersActivityOverviewTriggerText(trigger.describe())
             }
         }
     }
+
+/**
+ * Web `formatPlainTrigger` (`compactTrigger.ts`, `slock#19525`): only triggers whose place and/or
+ * sender are explicitly named to this viewer (`"@alice · #triage"`, `"#triage"`, `"DM from @Martin"`,
+ * or an app event name). Returns null for Hidden, Unresolved, or unnamed legacy triggers so the
+ * Working Now row omits its trigger line rather than saying "a private channel" or "a message".
+ */
+@Composable
+internal fun membersActivityOverviewPlainTriggerText(
+    trigger: AgentActivityTurnTrigger?,
+    serverId: String? = null,
+    resolveAgentName: ((String) -> String?)? = null,
+): String? {
+    val visible = trigger as? AgentActivityTurnTrigger.Visible ?: return null
+    visible.appEvent?.appName?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    return when (val display = visible.display) {
+        is AgentActivityTurnTrigger.Display.Dm -> {
+            val who = (display.senderName ?: display.peerName)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            stringResource(Res.string.member_recent_activity_trigger_dm, "@$who")
+        }
+        is AgentActivityTurnTrigger.Display.Channel -> {
+            val channelLabel =
+                membersChannelDisplayLabel(
+                    channelId = visible.channelId,
+                    channelName = display.channelName,
+                    serverId = serverId,
+                    resolveAgentName = resolveAgentName,
+                )
+            val sender = display.senderName?.trim()?.takeIf { it.isNotEmpty() }
+            if (sender != null) {
+                stringResource(Res.string.member_recent_activity_trigger_in_channel, "@$sender", channelLabel)
+            } else {
+                channelLabel
+            }
+        }
+        null -> null
+    }
+}
 
 @Composable
 internal fun membersActivityOverviewActionsText(actions: List<AgentActivityActionCount>, messagesSent: Int): String {

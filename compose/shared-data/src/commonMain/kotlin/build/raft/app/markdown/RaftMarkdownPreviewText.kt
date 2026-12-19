@@ -4,11 +4,13 @@ import build.raft.app.RaftCoreInternalApi
 
 import androidx.compose.runtime.Immutable
 import build.raft.app.data.extractQuoteReplyPreviewText
+import build.raft.app.data.messageNotificationText
 import build.raft.app.data.stripQuoteReplyRefsForPreview
 import com.tencent.kuiklybase.markdown.model.RaftGFMFlavourDescriptor
 import com.tencent.kuiklybase.markdown.utils.EntityConverter
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CancellationException
 import org.intellij.markdown.IElementType
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.MarkdownTokenTypes
@@ -132,10 +134,180 @@ private object RaftMarkdownPreviewCache {
 }
 
 /**
+ * True when [this] contains at least one visible character (not whitespace and not a zero-width /
+ * Unicode format control character; web `VISIBLE_CHARACTER` in `previewWords.ts`, `slock#19525`).
+ */
+@RaftCoreInternalApi fun String.hasVisiblePreviewCharacter(): Boolean =
+    any { ch -> !ch.isWhitespace() && ch.category != CharCategory.FORMAT }
+
+/**
+ * Unformatted one-line plain-text preview for the Agent Profile Now Card (`slock#19515` +
+ * `slock#19525` `InlineMarkdownPreview` `unformatted` + `previewWords.ts` `previewHasWords`):
+ * - Keeps tag-like text (`<Card>`, `Map<string>`) literally.
+ * - Drops blank-alt images (`![](url)` -> nothing, never `"Image"`), horizontal rules, link
+ *   definitions, task checkboxes, empty code blocks, and GFM footnotes (`[^1]` + definitions).
+ * - Returns null when the result has no visible characters (or if the parser throws), so callers
+ *   never render a trailing `#place · ` with no words after it.
+ */
+@RaftCoreInternalApi fun markdownToUnformattedPreviewTextOrNull(
+    markdown: String,
+    metadata: Map<String, String> = emptyMap(),
+): String? {
+    if (markdown.isBlank()) return null
+    val cardNormalized = messageNotificationText(markdown, metadata)
+    val quoteReplyText = extractQuoteReplyPreviewText(cardNormalized)
+    val (withoutFootnoteDefs, definedFootnotes) = stripGfmFootnoteDefinitions(quoteReplyText)
+    val source = withoutFootnoteDefs.take(RaftMarkdownPreviewMaxSourceLength)
+    val root =
+        try {
+            MarkdownParser(RaftGFMFlavourDescriptor()).buildMarkdownTreeFromString(source)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            return null
+        }
+    val definedLinkLabels =
+        if (source.contains('[')) {
+            linkedSetOf<String>().also { collectMarkdownLinkDefinitionLabels(root, source, it) }
+        } else {
+            emptySet()
+        }
+    val text =
+        PreviewWriter(
+            source = source,
+            unformatted = true,
+            definedFootnoteLabels = definedFootnotes,
+            definedLinkLabels = definedLinkLabels,
+        ).apply { block(root) }.finish().text
+    return text.takeIf { it.hasVisiblePreviewCharacter() }
+}
+
+private fun collectMarkdownLinkDefinitionLabels(
+    node: ASTNode,
+    source: String,
+    out: MutableSet<String>,
+) {
+    if (node.type == MarkdownElementTypes.LINK_DEFINITION) {
+        node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_LABEL }
+            ?.let { label ->
+                normalizeMarkdownLinkLabel(source.substring(label.startOffset, label.endOffset))?.let(out::add)
+            }
+        return
+    }
+    node.children.forEach { child -> collectMarkdownLinkDefinitionLabels(child, source, out) }
+}
+
+private fun normalizeMarkdownLinkLabel(raw: String): String? {
+    if (raw.length < 2 || raw.first() != '[' || raw.last() != ']') return null
+    val collapsed = raw.substring(1, raw.length - 1).trim().replace(Regex("\\s+"), " ").lowercase()
+    return collapsed.takeIf { it.isNotEmpty() }
+}
+
+private val GFM_FOOTNOTE_DEF_PATTERN = Regex("^ {0,3}\\[\\^([^\\]\\s]+)\\]:(.*)$")
+
+private fun stripGfmFootnoteDefinitions(markdown: String): Pair<String, Set<String>> {
+    if (!markdown.contains("[^")) return markdown to emptySet()
+    val lines = markdown.split('\n')
+    val defined = linkedSetOf<String>()
+    val kept = ArrayList<String>(lines.size)
+    var fenceChar: Char? = null
+    var fenceLen = 0
+    var inFootnoteDef = false
+    var pendingBlankLines = 0
+    for (rawLine in lines) {
+        val line = rawLine.trimEnd('\r')
+        val trimmedStart = line.trimStart(' ')
+        val leadingSpaces = line.length - trimmedStart.length
+        if (fenceChar != null) {
+            kept += line
+            if (leadingSpaces <= 3) {
+                val ch = fenceChar
+                var count = 0
+                while (count < trimmedStart.length && trimmedStart[count] == ch) count++
+                if (count >= fenceLen && trimmedStart.substring(count).isBlank()) {
+                    fenceChar = null
+                    fenceLen = 0
+                }
+            }
+            continue
+        }
+        if (inFootnoteDef) {
+            if (line.isBlank()) {
+                pendingBlankLines += 1
+                continue
+            }
+            if (line.startsWith("    ") || line.startsWith("\t")) {
+                pendingBlankLines = 0
+                continue
+            }
+            inFootnoteDef = false
+            repeat(pendingBlankLines) { kept += "" }
+            pendingBlankLines = 0
+        }
+        if (leadingSpaces <= 3 && (trimmedStart.startsWith("```") || trimmedStart.startsWith("~~~"))) {
+            val ch = trimmedStart[0]
+            var count = 0
+            while (count < trimmedStart.length && trimmedStart[count] == ch) count++
+            val rest = trimmedStart.substring(count)
+            if (ch == '~' || !rest.contains('`')) {
+                fenceChar = ch
+                fenceLen = count
+                kept += line
+                continue
+            }
+        }
+        val match = GFM_FOOTNOTE_DEF_PATTERN.matchEntire(line)
+        if (match != null) {
+            defined += match.groupValues[1].lowercase()
+            inFootnoteDef = true
+            pendingBlankLines = 0
+            continue
+        }
+        kept += line
+    }
+    if (defined.isEmpty()) return markdown to emptySet()
+    return kept.joinToString("\n") to defined
+}
+
+private fun stripInlineFootnoteRefs(text: String, definedLabels: Set<String>): String {
+    if (definedLabels.isEmpty() || !text.contains("[^")) return text
+    val out = StringBuilder(text.length)
+    var i = 0
+    while (i < text.length) {
+        if (text[i] == '[' && i + 2 < text.length && text[i + 1] == '^') {
+            var backslashes = 0
+            var j = i - 1
+            while (j >= 0 && text[j] == '\\') {
+                backslashes++
+                j--
+            }
+            if (backslashes % 2 == 0) {
+                val close = text.indexOf(']', startIndex = i + 2)
+                if (close > i + 2) {
+                    val label = text.substring(i + 2, close)
+                    if (label.none { it.isWhitespace() } && label.lowercase() in definedLabels) {
+                        i = close + 1
+                        continue
+                    }
+                }
+            }
+        }
+        out.append(text[i])
+        i++
+    }
+    return out.toString()
+}
+
+/**
  * Walks the tree and writes collapsed text. Plain text is buffered so entities and escapes split
  * across tokens (`&#35;` lexes as `&`, `#35`, `;`) decode as one run.
  */
-private class PreviewWriter(private val source: String) {
+private class PreviewWriter(
+    private val source: String,
+    private val unformatted: Boolean = false,
+    private val definedFootnoteLabels: Set<String> = emptySet(),
+    private val definedLinkLabels: Set<String> = emptySet(),
+) {
     private val out = StringBuilder()
     private val pending = StringBuilder()
     private var pendingSpace = false
@@ -170,7 +342,12 @@ private class PreviewWriter(private val source: String) {
                 appendLiteral(node.text())
                 separate()
             }
-            MarkdownElementTypes.HTML_BLOCK,
+            MarkdownElementTypes.HTML_BLOCK -> {
+                if (unformatted) {
+                    appendLiteral(node.text())
+                }
+                separate()
+            }
             MarkdownElementTypes.LINK_DEFINITION,
             MarkdownTokenTypes.HORIZONTAL_RULE,
             MarkdownTokenTypes.EOL -> separate()
@@ -203,12 +380,39 @@ private class PreviewWriter(private val source: String) {
     private fun table(node: ASTNode) {
         val header = node.children.firstOrNull { it.type == GFMElementTypes.HEADER }
         val headings = header?.cells()?.map { cell -> cellText(cell) }.orEmpty()
-        node.children.filter { it.type == GFMElementTypes.ROW }.forEach { row ->
+        val rows = node.children.filter { it.type == GFMElementTypes.ROW }
+        if (unformatted && rows.isEmpty()) {
+            headings.forEach { heading ->
+                if (heading.text.isNotBlank()) {
+                    appendText(heading.text)
+                    separate()
+                }
+            }
+            return
+        }
+        rows.forEach { row ->
             row.cells().forEachIndexed { index, cell ->
-                appendText(headings.getOrNull(index)?.text.orEmpty())
-                appendText(": ")
-                inline(cell.children)
-                separate()
+                if (unformatted) {
+                    val headingText = headings.getOrNull(index)?.text.orEmpty()
+                    val bodyText = cellText(cell).text
+                    if (headingText.isNotBlank() && bodyText.isNotBlank()) {
+                        appendText(headingText)
+                        appendText(": ")
+                        appendText(bodyText)
+                        separate()
+                    } else if (bodyText.isNotBlank()) {
+                        appendText(bodyText)
+                        separate()
+                    } else if (headingText.isNotBlank()) {
+                        appendText(headingText)
+                        separate()
+                    }
+                } else {
+                    appendText(headings.getOrNull(index)?.text.orEmpty())
+                    appendText(": ")
+                    inline(cell.children)
+                    separate()
+                }
             }
         }
     }
@@ -216,7 +420,14 @@ private class PreviewWriter(private val source: String) {
     private fun ASTNode.cells(): List<ASTNode> = children.filter { it.type == GFMTokenTypes.CELL }
 
     private fun cellText(cell: ASTNode): RaftMarkdownPreview =
-        PreviewWriter(source).apply { inline(cell.children) }.finish()
+        PreviewWriter(
+            source = source,
+            unformatted = unformatted,
+            definedFootnoteLabels = definedFootnoteLabels,
+            definedLinkLabels = definedLinkLabels,
+        )
+            .apply { inline(cell.children) }
+            .finish()
 
     fun inline(nodes: List<ASTNode>) {
         nodes.forEachIndexed { index, node -> inlineNode(node, nodes, index) }
@@ -230,11 +441,33 @@ private class PreviewWriter(private val source: String) {
                 styled(RaftMarkdownPreviewStyle.Strikethrough) { inline(node.withoutDelimiters()) }
             MarkdownElementTypes.CODE_SPAN -> styled(RaftMarkdownPreviewStyle.Code) { appendLiteral(node.codeSpanText()) }
             MarkdownElementTypes.INLINE_LINK,
-            MarkdownElementTypes.FULL_REFERENCE_LINK,
+            MarkdownElementTypes.FULL_REFERENCE_LINK -> {
+                val label =
+                    node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_TEXT }
+                        ?: node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_LABEL }
+                styled(RaftMarkdownPreviewStyle.Link) { label?.let { inline(it.withoutBrackets()) } }
+            }
             MarkdownElementTypes.SHORT_REFERENCE_LINK -> {
                 val label =
                     node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_TEXT }
                         ?: node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_LABEL }
+                if (unformatted && label != null) {
+                    val rawLabel = label.text()
+                    val footnoteLabel =
+                        if (rawLabel.length >= 4 && rawLabel.startsWith("[^") && rawLabel.endsWith("]")) {
+                            rawLabel.substring(2, rawLabel.length - 1).takeIf { inner -> inner.none(Char::isWhitespace) }
+                        } else {
+                            null
+                        }
+                    if (footnoteLabel != null && footnoteLabel.lowercase() in definedFootnoteLabels) {
+                        return
+                    }
+                    val normalizedLinkLabel = normalizeMarkdownLinkLabel(rawLabel)
+                    if (normalizedLinkLabel == null || normalizedLinkLabel !in definedLinkLabels) {
+                        appendText(node.text())
+                        return
+                    }
+                }
                 styled(RaftMarkdownPreviewStyle.Link) { label?.let { inline(it.withoutBrackets()) } }
             }
             MarkdownElementTypes.AUTOLINK ->
@@ -245,11 +478,32 @@ private class PreviewWriter(private val source: String) {
             MarkdownElementTypes.IMAGE -> {
                 val link = node.children.firstOrNull { it.type != MarkdownTokenTypes.EXCLAMATION_MARK }
                 val alt = link?.children?.firstOrNull { it.type == MarkdownElementTypes.LINK_TEXT }
-                val altText = alt?.let { PreviewWriter(source).apply { inline(it.withoutBrackets()) }.finish().text }
-                appendText(altText?.takeIf { it.isNotBlank() } ?: "Image")
-                separate()
+                val altText =
+                    alt?.let {
+                        PreviewWriter(
+                            source = source,
+                            unformatted = unformatted,
+                            definedFootnoteLabels = definedFootnoteLabels,
+                            definedLinkLabels = definedLinkLabels,
+                        )
+                            .apply { inline(it.withoutBrackets()) }
+                            .finish()
+                            .text
+                    }
+                val resolved = altText?.takeIf { it.isNotBlank() }
+                if (resolved != null) {
+                    appendText(resolved)
+                    separate()
+                } else if (!unformatted) {
+                    appendText("Image")
+                    separate()
+                }
             }
-            MarkdownTokenTypes.HTML_TAG -> Unit
+            MarkdownTokenTypes.HTML_TAG -> {
+                if (unformatted) {
+                    appendLiteral(node.text())
+                }
+            }
             MarkdownTokenTypes.EOL,
             MarkdownTokenTypes.HARD_LINE_BREAK -> separate()
             // Quote markers of a paragraph's continuation lines.
@@ -305,6 +559,10 @@ private class PreviewWriter(private val source: String) {
     }
 
     private inline fun styled(style: RaftMarkdownPreviewStyle, content: () -> Unit) {
+        if (unformatted) {
+            content()
+            return
+        }
         flush()
         val start = out.length + if (pendingSpace && out.isNotEmpty()) 1 else 0
         content()
@@ -330,8 +588,15 @@ private class PreviewWriter(private val source: String) {
 
     private fun flush() {
         if (pending.isEmpty()) return
-        val decoded = EntityConverter.replaceEntities(pending, processEntities = true, processEscapes = true)
+        val raw =
+            if (unformatted && definedFootnoteLabels.isNotEmpty()) {
+                stripInlineFootnoteRefs(pending.toString(), definedFootnoteLabels)
+            } else {
+                pending.toString()
+            }
         pending.clear()
+        if (raw.isEmpty()) return
+        val decoded = EntityConverter.replaceEntities(raw, processEntities = true, processEscapes = true)
         write(decoded)
     }
 

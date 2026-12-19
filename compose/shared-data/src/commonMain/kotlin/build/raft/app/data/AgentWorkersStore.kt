@@ -182,11 +182,27 @@ import kotlinx.coroutines.launch
 }
 
 @RaftCoreInternalApi sealed interface AgentWorkersIntent {
-    /** Bind the store to an agent + server with the evaluated `worker_v1` gate. */
-    data class Bind(val serverId: String?, val agentId: MemberId, val enabled: Boolean) : AgentWorkersIntent
+    /**
+     * Bind the store to an agent + server with the evaluated `worker_v1` gate.
+     * When [computerOffline] is true and Activity › Workers is not open (`panelOpen == false`),
+     * binding does not issue `/workers` reads (web `AgentActiveWorkers.tsx`, `slock#19515`).
+     */
+    data class Bind(
+        val serverId: String?,
+        val agentId: MemberId,
+        val enabled: Boolean,
+        val computerOffline: Boolean = false,
+    ) : AgentWorkersIntent
 
     /** Whether the Activity › Workers segment is currently selected on screen. */
     data class SetPanelOpen(val open: Boolean) : AgentWorkersIntent
+
+    /**
+     * Whether the Profile Active Workers section is currently mounted on screen (`slock#19515`).
+     * Drives the 30 s live re-read and 5 s freshness tick while the Computer is online without
+     * fetching `/workers/recent`.
+     */
+    data class SetProfileActive(val active: Boolean) : AgentWorkersIntent
 
     /** Whether the enclosing Agent Detail page is currently visible on screen (not covered). */
     data class SetPageVisible(val visible: Boolean) : AgentWorkersIntent
@@ -255,7 +271,9 @@ import kotlinx.coroutines.launch
     private var boundServerId: String? = null
     private var boundAgentId: MemberId? = null
     private var boundEnabled: Boolean = false
+    private var boundComputerOffline: Boolean = false
     private var panelOpen: Boolean = false
+    private var profileActive: Boolean = false
     private var pageVisible: Boolean = true
     private var bindSeq: Long = 0L
     private var readSeq: Long = 0L
@@ -295,8 +313,9 @@ import kotlinx.coroutines.launch
 
     fun dispatch(intent: AgentWorkersIntent) {
         when (intent) {
-            is AgentWorkersIntent.Bind -> bind(intent.serverId, intent.agentId, intent.enabled)
+            is AgentWorkersIntent.Bind -> bind(intent.serverId, intent.agentId, intent.enabled, intent.computerOffline)
             is AgentWorkersIntent.SetPanelOpen -> setPanelOpen(intent.open)
+            is AgentWorkersIntent.SetProfileActive -> setProfileActive(intent.active)
             is AgentWorkersIntent.SetPageVisible -> setPageVisible(intent.visible)
             AgentWorkersIntent.Refresh -> {
                 if (!boundEnabled || boundAgentId == null) return
@@ -328,17 +347,29 @@ import kotlinx.coroutines.launch
         }
     }
 
-    private fun bind(serverId: String?, agentId: MemberId, enabled: Boolean) {
+    private fun shouldReadLiveWorkers(): Boolean =
+        boundEnabled && boundAgentId != null && (panelOpen || !boundComputerOffline)
+
+    private fun bind(serverId: String?, agentId: MemberId, enabled: Boolean, computerOffline: Boolean) {
         val cleanServer = serverId?.trim()?.takeIf { it.isNotEmpty() }
         if (boundServerId == cleanServer && boundAgentId == agentId && boundEnabled == enabled) {
+            if (boundComputerOffline == computerOffline) return
+            boundComputerOffline = computerOffline
+            if (enabled && !computerOffline && !panelOpen) {
+                triggerRead(DataRequestPriority.Visible)
+            }
+            reconcilePeriodicJobs()
             return
         }
         boundServerId = cleanServer
         boundAgentId = agentId
         boundEnabled = enabled
+        boundComputerOffline = computerOffline
         resetForNewBinding(agentId, enabled)
         if (enabled) {
-            triggerRead(DataRequestPriority.Visible)
+            if (panelOpen || !computerOffline) {
+                triggerRead(DataRequestPriority.Visible)
+            }
             if (panelOpen && listRecentWorkers != null) {
                 triggerRecentRead(DataRequestPriority.Visible)
             }
@@ -398,10 +429,21 @@ import kotlinx.coroutines.launch
         reconcilePeriodicJobs()
     }
 
+    private fun setProfileActive(active: Boolean) {
+        if (profileActive == active) return
+        profileActive = active
+        if (active && boundEnabled && boundAgentId != null && !boundComputerOffline && !panelOpen) {
+            if (_state.value.status == AgentWorkersLoadStatus.Loading && readJob?.isActive != true) {
+                triggerRead(DataRequestPriority.Visible)
+            }
+        }
+        reconcilePeriodicJobs()
+    }
+
     private fun setPageVisible(visible: Boolean) {
         val previous = pageVisible
         pageVisible = visible
-        if (visible && !previous && boundEnabled && boundAgentId != null) {
+        if (visible && !previous && shouldReadLiveWorkers()) {
             freshnessGate.onVisibilityChanged(visible = true, serverId = boundServerId)?.let {
                 freshnessCatchUpInFlight = true
                 triggerRead(DataRequestPriority.Background)
@@ -414,7 +456,7 @@ import kotlinx.coroutines.launch
     }
 
     private fun onWorkersChangedSignal(signal: RaftAgentWorkersChangedSignal) {
-        if (!boundEnabled) return
+        if (!shouldReadLiveWorkers()) return
         val agentId = boundAgentId ?: return
         if (signal.agentId != agentId) return
         if (boundServerId != null && signal.serverId != boundServerId) return
@@ -424,7 +466,7 @@ import kotlinx.coroutines.launch
     }
 
     private fun onFreshnessEvent(event: RaftFreshnessEvent) {
-        if (!boundEnabled || boundAgentId == null) return
+        if (!shouldReadLiveWorkers()) return
         val trigger = freshnessGate.onEvent(event, boundServerId, visible = pageVisible) ?: return
         if (trigger == RaftFreshnessTrigger.Reconnect ||
             trigger == RaftFreshnessTrigger.Foreground ||
@@ -758,7 +800,8 @@ import kotlinx.coroutines.launch
 
     private fun reconcilePeriodicJobs() {
         val current = _state.value
-        val shouldTick = boundEnabled && panelOpen && pageVisible && boundAgentId != null
+        val liveSurfaceOpen = panelOpen || (profileActive && !boundComputerOffline)
+        val shouldTick = boundEnabled && liveSurfaceOpen && pageVisible && boundAgentId != null
         val shouldPoll = shouldTick && current.status == AgentWorkersLoadStatus.Known && (rawWorkers.isNotEmpty() || current.omitted > 0)
         if (shouldPoll) {
             if (rereadPollJob?.isActive != true) {
@@ -769,7 +812,7 @@ import kotlinx.coroutines.launch
                             foreground = foreground,
                             nowMillis = monotonicNowMillis,
                         ) {
-                            if (boundEnabled && panelOpen && pageVisible && boundAgentId != null) {
+                            if (boundEnabled && (panelOpen || (profileActive && !boundComputerOffline)) && pageVisible && boundAgentId != null) {
                                 triggerRead(DataRequestPriority.Background)
                             }
                         }
@@ -788,7 +831,7 @@ import kotlinx.coroutines.launch
                             foreground = foreground,
                             nowMillis = monotonicNowMillis,
                         ) {
-                            if (boundEnabled && panelOpen && pageVisible) {
+                            if (boundEnabled && (panelOpen || (profileActive && !boundComputerOffline)) && pageVisible) {
                                 val now = wallNowMillis()
                                 _state.update { it.copy(nowMillis = maxOf(now, it.readAtMillis)) }
                             }
