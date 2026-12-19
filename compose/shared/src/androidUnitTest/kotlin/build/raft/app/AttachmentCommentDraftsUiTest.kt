@@ -162,5 +162,9 @@ class AttachmentCommentDraftsUiTest {
             shown = RaftAttachmentCommentDraftsState().withLoadedDrafts(emptyList())
             waitForIdle()
             onAllNodesWithTag(AttachmentCommentDraftStatusTestTag).assertCountEquals(0)
+            // A server without drafts (before slock#19516): no line, no error.
+            shown = RaftAttachmentCommentDraftsState().withDraftsLoadFailed(unsupported = true)
+            waitForIdle()
+            onAllNodesWithTag(AttachmentCommentDraftStatusTestTag).assertCountEquals(0)
         }
 }

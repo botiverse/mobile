@@ -2498,9 +2498,13 @@ private fun RaftFilePreviewStandalonePageContent() {
                 },
             )
         }
+    // Drafts are a video's (web `drafts={videoComments ? drafts : undefined}`). The drafts read runs
+    // for any attachment with comments, though: it tells a server with comment drafts and images
+    // (slock#19516 / #19510, the same release) from an older one, which ignores a comment's images.
     val videoCommentDraftsEnabled = payload.supportsAttachmentComments() && payload.supportsVideoTimestampComments()
-    LaunchedEffect(commentDrafts, videoCommentDraftsEnabled) {
-        if (videoCommentDraftsEnabled) commentDrafts.start()
+    val commentDraftsProbeEnabled = payload.supportsAttachmentComments()
+    LaunchedEffect(commentDrafts, commentDraftsProbeEnabled) {
+        if (commentDraftsProbeEnabled) commentDrafts.start()
     }
     fun commentImageChannelId(): String? =
         payload.commentImageChannelId.trim().takeIf { it.isNotBlank() }
@@ -2617,7 +2621,7 @@ private fun RaftFilePreviewStandalonePageContent() {
             }
     }
     fun closeAttachmentComments() {
-        attachmentCommentsState?.let(commentDrafts::closeBox)
+        if (videoCommentDraftsEnabled) attachmentCommentsState?.let(commentDrafts::closeBox)
         attachmentCommentsState = null
     }
     fun openAttachmentComments() {
@@ -5044,7 +5048,10 @@ private fun RaftFilePreviewStandalonePageContent() {
                 drafts = if (videoCommentDraftsEnabled) commentDrafts.drafts else null,
                 onOpenDraft = commentDrafts::openDraft,
                 onDeleteDraft = commentDrafts::delete,
-                onAddImage = if (commentImageChannelId() != null) ::addCommentImages else null,
+                // Only a server with the drafts routes takes a comment's images: an older one would
+                // post an image-only comment as "[1 attachment]" with no image.
+                onAddImage =
+                    if (attachmentCommentTakesImages(commentImageChannelId(), commentDrafts.drafts)) ::addCommentImages else null,
                 onRemoveImage = ::removeCommentImage,
                 onDraftChange = { draft ->
                     attachmentCommentsState =

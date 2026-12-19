@@ -95,7 +95,7 @@ internal const val AttachmentCommentComposerMaxImages = ATTACHMENT_COMMENT_MAX_I
 
 /**
  * The viewer's drafts on the open video (web `useAttachmentCommentDrafts`). [drafts] is null until
- * they load, and on a server without drafts (404). [answered]: the first read had its answer, so
+ * they load, and on a server without drafts ([meansNoAttachmentCommentDrafts]). [answered]: the first read had its answer, so
  * the comments list stops waiting for it. [editingId]: the draft that is back in the box.
  */
 internal data class RaftAttachmentCommentDraftsState(
@@ -128,11 +128,19 @@ internal fun RaftAttachmentCommentDraftsState.withLoadedDrafts(list: List<Thread
 }
 
 /**
- * A read failed. A server without drafts answers 404: no drafts and nothing to retry. Otherwise a
- * first read that failed says so; a later one leaves the drafts shown.
+ * A read failed. A server without drafts ([unsupported]: one before slock#19516) has no drafts and
+ * nothing to retry: the drafts stay hidden and the box posts comments as before. Otherwise a first
+ * read that failed says so; a later one leaves the drafts shown.
  */
-internal fun RaftAttachmentCommentDraftsState.withDraftsLoadFailed(code: Int): RaftAttachmentCommentDraftsState =
-    copy(answered = true, loadFailed = code != 404 && drafts == null)
+internal fun RaftAttachmentCommentDraftsState.withDraftsLoadFailed(unsupported: Boolean): RaftAttachmentCommentDraftsState =
+    copy(answered = true, loadFailed = !unsupported && drafts == null)
+
+/**
+ * The drafts read says this server has no drafts: no such route (404, 405, 501), or an answer
+ * that isn't the drafts list (a page, another shape). A dropped connection or a 5xx is not that.
+ */
+internal fun ThreadApiResult.Failure.meansNoAttachmentCommentDrafts(): Boolean =
+    code == 404 || code == 405 || code == 501 || contractCode != null
 
 /** A draft saved: in its place, or added, in send order. */
 internal fun RaftAttachmentCommentDraftsState.withSavedDraft(saved: ThreadAttachmentCommentDraft): RaftAttachmentCommentDraftsState {
@@ -281,6 +289,15 @@ internal fun ThreadAttachmentCommentsDialogState.withEmptyBox(): ThreadAttachmen
         pendingAnchor = null,
         pendingAnchorLabel = pendingAnchorLabel.takeIf { pendingAnchor == null },
     )
+
+/**
+ * Whether the box offers Add image: where its images can upload ([uploadChannelId]), on a server
+ * whose drafts read answered (comment images, slock#19510, ship with the drafts routes,
+ * slock#19516). An older server takes no `attachmentIds` on a comment: it would post an image-only
+ * one as "[1 attachment]" with no image.
+ */
+internal fun attachmentCommentTakesImages(uploadChannelId: String?, drafts: RaftAttachmentCommentDraftsState?): Boolean =
+    !uploadChannelId.isNullOrBlank() && drafts?.supported == true
 
 /** Whether a picked file can go on a comment: an image, never SVG (server `assertCommentImages`). */
 internal fun PlatformFile.isAttachmentCommentImageFile(): Boolean {
@@ -732,8 +749,8 @@ internal class RaftAttachmentCommentDraftsController(
         drafts =
             when (result) {
                 is ThreadApiResult.Success -> current.withLoadedDrafts(result.data)
-                is ThreadApiResult.Failure -> current.withDraftsLoadFailed(result.code)
-                null -> current.withDraftsLoadFailed(0)
+                is ThreadApiResult.Failure -> current.withDraftsLoadFailed(unsupported = result.meansNoAttachmentCommentDrafts())
+                null -> current.withDraftsLoadFailed(unsupported = false)
             }
     }
 

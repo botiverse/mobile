@@ -148,27 +148,74 @@ class RaftAttachmentCommentDraftsTest {
         assertTrue(attachmentCommentsListLoading(loadedBox().copy(status = "loading"), loaded))
     }
 
+    /** A server before slock#19516 (production v1.75.1): the drafts stay hidden and nothing is saved, asked or shown. */
     @Test
-    fun aServerWithoutDraftsAnswersOnceAndKeepsNothing() = runTest {
-        val gateway = FakeGateway().apply { loadAnswer = { ThreadApiResult.Failure(code = 404, errorBodyText = "not found") } }
-        val h = Harness(this, gateway, loadedBox("hello"))
-        h.controller.start()
-        advanceUntilIdle()
-        val state = assertNotNull(h.controller.drafts)
-        assertTrue(state.answered)
-        assertFalse(state.supported)
-        assertFalse(state.loadFailed)
-        h.controller.closeBox(h.box!!)
-        advanceUntilIdle()
-        assertTrue(gateway.saves.isEmpty())
+    fun aServerWithoutDraftsHidesThemAndKeepsNothing() = runTest {
+        val answers =
+            listOf(
+                ThreadApiResult.Failure(code = 404, errorBodyText = """{"error":"Not found"}"""),
+                ThreadApiResult.Failure(code = 404, errorBodyText = "<html>Cannot GET</html>"),
+                ThreadApiResult.Failure(code = 405, errorBodyText = null),
+                ThreadApiResult.Failure(code = 501, errorBodyText = null),
+                // A page where the list should be (an SPA fallback answering 200).
+                ThreadApiResult.Failure(code = 200, contractCode = "thread_attachment_comment_drafts_contract_mismatch"),
+            )
+        answers.forEach { answer ->
+            val gateway = FakeGateway().apply { loadAnswer = { answer } }
+            val h = Harness(this, gateway, loadedBox("hello", time = 3.0))
+            h.controller.start()
+            advanceUntilIdle()
+            val state = assertNotNull(h.controller.drafts, "$answer")
+            assertTrue(state.answered, "$answer")
+            assertFalse(state.supported, "$answer")
+            assertFalse(state.loadFailed, "$answer")
+            assertEquals(0, state.count)
+            // The comments list doesn't wait for drafts.
+            assertFalse(attachmentCommentsListLoading(loadedBox(), state), "$answer")
+            // Closing keeps nothing (the box's words go as a comment, as before).
+            h.controller.closeBox(h.box!!)
+            // Send on the status line has nothing to send.
+            h.controller.sendAll()
+            advanceUntilIdle()
+            assertTrue(gateway.saves.isEmpty(), "$answer")
+            assertTrue(gateway.sends.isEmpty(), "$answer")
+            assertTrue(h.notices.isEmpty(), "$answer")
+            assertNull(h.controller.takeLeftover())
+            assertNull(h.controller.drafts?.editingId)
+            assertEquals(1, gateway.loads)
+        }
+    }
+
+    @Test
+    fun onlyAServerWithDraftsTakesACommentsImages() {
+        val loaded = RaftAttachmentCommentDraftsState().withLoadedDrafts(emptyList())
+        assertTrue(attachmentCommentTakesImages("channel-1", loaded))
+        // Older server: its comment route ignores attachmentIds.
+        assertFalse(attachmentCommentTakesImages("channel-1", RaftAttachmentCommentDraftsState().withDraftsLoadFailed(unsupported = true)))
+        // Not answered yet, or the read failed: not offered until it answers.
+        assertFalse(attachmentCommentTakesImages("channel-1", RaftAttachmentCommentDraftsState()))
+        assertFalse(attachmentCommentTakesImages("channel-1", RaftAttachmentCommentDraftsState().withDraftsLoadFailed(unsupported = false)))
+        assertFalse(attachmentCommentTakesImages("channel-1", null))
+        // Nowhere to upload.
+        assertFalse(attachmentCommentTakesImages(null, loaded))
+        assertFalse(attachmentCommentTakesImages(" ", loaded))
+    }
+
+    @Test
+    fun aDroppedConnectionOrServerErrorIsNotAServerWithoutDrafts() {
+        assertFalse(ThreadApiResult.Failure(code = 0).meansNoAttachmentCommentDrafts())
+        assertFalse(ThreadApiResult.Failure(code = 500).meansNoAttachmentCommentDrafts())
+        assertFalse(ThreadApiResult.Failure(code = 503).meansNoAttachmentCommentDrafts())
+        assertTrue(ThreadApiResult.Failure(code = 404).meansNoAttachmentCommentDrafts())
+        assertTrue(ThreadApiResult.Failure(code = 405).meansNoAttachmentCommentDrafts())
     }
 
     @Test
     fun aFailedFirstReadSaysSoAndALaterOneKeepsTheDrafts() {
-        val first = RaftAttachmentCommentDraftsState().withDraftsLoadFailed(500)
+        val first = RaftAttachmentCommentDraftsState().withDraftsLoadFailed(unsupported = false)
         assertTrue(first.loadFailed)
         assertTrue(first.answered)
-        val later = RaftAttachmentCommentDraftsState().withLoadedDrafts(listOf(draft("a"))).withDraftsLoadFailed(500)
+        val later = RaftAttachmentCommentDraftsState().withLoadedDrafts(listOf(draft("a"))).withDraftsLoadFailed(unsupported = false)
         assertFalse(later.loadFailed)
         assertEquals(1, later.count)
     }

@@ -147,6 +147,23 @@ class ThreadAttachmentCommentDraftsApiTest {
         assertFalse(ThreadApiResult.Failure(code = 404, errorBodyText = "not found").isAttachmentCommentDraftGone())
     }
 
+    /** Production before slock#19516: no drafts route. The failure says so (a 404, or not the list's shape). */
+    @Test
+    fun aServerWithoutDraftsAnswersAFailureNotAnEmptyList() = runTest {
+        val notFound =
+            RaftThreadApiClient(NetworkRaftThreadApi(DraftsNetwork(HomeNetworkResponse(code = 404, bodyText = null, errorBodyText = "Cannot GET"))))
+                .attachmentCommentDrafts("att-1")
+        assertEquals(404, assertIs<ThreadApiResult.Failure>(notFound).code)
+        val page =
+            RaftThreadApiClient(NetworkRaftThreadApi(DraftsNetwork(HomeNetworkResponse(code = 200, bodyText = "<!doctype html><html></html>"))))
+                .attachmentCommentDrafts("att-1")
+        assertEquals("thread_attachment_comment_drafts_contract_mismatch", assertIs<ThreadApiResult.Failure>(page).contractCode)
+        val otherShape =
+            RaftThreadApiClient(NetworkRaftThreadApi(DraftsNetwork(HomeNetworkResponse(code = 200, bodyText = """{"ok":true}"""))))
+                .attachmentCommentDrafts("att-1")
+        assertEquals("thread_attachment_comment_drafts_contract_mismatch", assertIs<ThreadApiResult.Failure>(otherShape).contractCode)
+    }
+
     @Test
     fun commentWithImagesSendsTheirIds() = runTest {
         val network = DraftsNetwork(answer = HomeNetworkResponse(code = 200, bodyText = """{"ok":true}"""))

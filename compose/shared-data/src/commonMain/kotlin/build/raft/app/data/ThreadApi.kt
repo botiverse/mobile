@@ -1436,8 +1436,9 @@ private data class AttachmentCommentDraftSendRequestBody(val draftIds: List<Stri
 
 // slock#19516 routes/attachments.ts `wireCommentDrafts`: `{drafts: [...]}` / `{draft}`; each image
 // carries its own signed `url` (null without presigned storage) and `thumbnailUrl`.
+// `drafts` is required: an answer without it is not this route's (an older server's catch-all), not "no drafts".
 @Serializable
-private data class AttachmentCommentDraftsResponseDto(val drafts: List<AttachmentCommentDraftDto> = emptyList())
+private data class AttachmentCommentDraftsResponseDto(val drafts: List<AttachmentCommentDraftDto>)
 
 @Serializable
 private data class AttachmentCommentDraftResponseDto(val draft: AttachmentCommentDraftDto? = null)
