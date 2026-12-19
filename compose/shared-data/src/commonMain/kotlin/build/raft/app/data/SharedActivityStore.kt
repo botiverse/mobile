@@ -526,6 +526,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private val activityDoneTraceSink: (serverId: String, event: ActivityDoneTraceEvent) -> Unit = { _, _ -> },
     /**
+     * #raft-architecture:#81: where each `activity:joint_remote_read` goes ([RaftClientTraceEvents.emitJointRemoteRead]
+     * in the app). Called under the realtime owner lock: it must only queue.
+     */
+    private val jointRemoteReadSink: (serverId: String, event: ActivityJointRemoteRead) -> Unit = { _, _ -> },
+    /**
      * Where the 5 s `local_read` ack window's timer runs ([ActivityLocalReadAckHold]), added to
      * [scope]; injectable for tests. The window is measured with `delay` and `ack_delay_ms` with
      * [nowMillis].
@@ -4594,8 +4599,27 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     serverId = _state.value.ownerServerId,
                     insertRetries = pending?.insertRetries,
                     leftOutRetries = pending?.leftOutRetries,
+                    jointRemoteRead = pending?.jointRemoteRead,
                 )
             }
+        scheduleRowRereadFlushLocked()
+    }
+
+    /**
+     * #raft-architecture:#81 (case 4): re-read the Joint row [scopeId] a read made elsewhere named (`?ids=`, trigger
+     * `remote_read_offpage`), batched with the rows waiting; a repeat before the read goes out is the same read.
+     */
+    private fun requestJointRemoteReadRereadLocked(scopeId: String, ask: ActivityJointRemoteReadAsk) {
+        val pending = rowRereadPending[scopeId]
+        if (pending?.audit != null) recordAuditNotJudgedLocked(pending.copy(followup = null), ActivityAuditNotJudgedCause.SupersededByReread)
+        rowRereadPending[scopeId] =
+            ActivityRowRereadPending(
+                trigger = (if (pending?.audit != null) null else pending?.trigger).foldWith(InboxRefreshTrigger.RemoteReadOffpage),
+                serverId = _state.value.ownerServerId,
+                insertRetries = pending?.insertRetries.takeIf { pending?.audit == null },
+                leftOutRetries = pending?.leftOutRetries.takeIf { pending?.audit == null },
+                jointRemoteRead = ask,
+            )
         scheduleRowRereadFlushLocked()
     }
 
@@ -4674,7 +4698,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             val rowPositionOn = rowPositionOnLocked()
             val waiting =
                 rowRereadPending.entries.filter { (scopeId, entry) ->
-                    scopeId !in rowRereadInFlight && (rowPositionOn || entry.insertRetries != null)
+                    scopeId !in rowRereadInFlight && (rowPositionOn || entry.insertRetries != null || entry.jointRemoteRead != null)
                 }
             // Audits and re-reads go in reads of their own, so each read's reason says which (web).
             val audit = waiting.firstOrNull()?.value?.audit != null
@@ -4717,7 +4741,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             if (readNow.isEmpty()) {
                 if (rowRereadPending.isNotEmpty()) scheduleRowRereadFlushLocked()
             } else {
-                if (rowRereadPending.entries.any { (id, entry) -> id !in rowRereadInFlight && (rowPositionOn || entry.insertRetries != null) }) {
+                if (rowRereadPending.entries.any { (id, entry) -> id !in rowRereadInFlight && (rowPositionOn || entry.insertRetries != null || entry.jointRemoteRead != null) }) {
                     scheduleRowRereadFlushLocked()
                 }
                 val ids = readNow.map { it.first }
@@ -4784,7 +4808,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 }
             }
             val rowPositionOn = rowPositionOnLocked()
-            val applicable = asked.filter { (_, entry) -> rowPositionOn || entry.insertRetries != null }
+            val applicable = asked.filter { (_, entry) -> rowPositionOn || entry.insertRetries != null || entry.jointRemoteRead != null }
             when {
                 applicable.isEmpty() -> Unit
                 result is DataResult.Content -> {
@@ -4801,7 +4825,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 read.audit -> applicable.forEach { (_, entry) -> recordAuditNotJudgedLocked(entry, ActivityAuditNotJudgedCause.RequestFailed) }
                 else -> jobs += scheduleRealtimeBackgroundReconcileLocked(read.trigger.trigger)
             }
-            if (rowRereadPending.entries.any { (id, entry) -> id !in rowRereadInFlight && (rowPositionOnLocked() || entry.insertRetries != null) }) {
+            if (rowRereadPending.entries.any { (id, entry) -> id !in rowRereadInFlight && (rowPositionOnLocked() || entry.insertRetries != null || entry.jointRemoteRead != null) }) {
                 scheduleRowRereadFlushLocked()
             }
         }
@@ -4952,6 +4976,30 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 }
             }
         expireServedAheadFollowupsLocked(forceAll = false)
+        // #raft-architecture:#81 (case 4): a Joint row re-read for a read made elsewhere takes its answer, after the
+        // read and Done holds, and keeps a live message the answer does not carry yet, as a list answer's fold does
+        // (the row is not the position rule's: no seq of it is compared with the read).
+        val jointAsks =
+            asked.mapNotNull { (scopeId, entry) -> entry.jointRemoteRead?.let { scopeId to it } }.toMap()
+        val withJointAnswers =
+            if (jointAsks.isEmpty()) {
+                updatedListed
+            } else {
+                val jointServed =
+                    heldConversations.filter { it.isJointActivityRow() }.mapNotNull { row -> row.activityRowScopeId()?.let { it to row } }.toMap()
+                updatedListed.map { item ->
+                    if (!item.isJointActivityRow()) return@map item
+                    val scopeId = item.activityRowScopeId() ?: return@map item
+                    val ask = jointAsks[scopeId] ?: return@map item
+                    val served = jointServed[scopeId] ?: return@map item
+                    val next =
+                        reconcileRealtimeHighWater(listOf(served), append = false, preservePendingRealtimeUnread = false, pruneUnlisted = false)
+                            .items.singleOrNull() ?: return@map item
+                    traceJointRemoteReadLocked(item, ActivityJointRemoteReadOutcome.Applied, ask.source, ask.readSeq, reason = null, unreadAfter = next.unreadCount)
+                    delta += next.unreadCount - item.unreadCount
+                    next
+                }
+            }
         val evaluated = keptCount + mergedCount
         if (evaluated > 0) {
             diagnosticsLogger(
@@ -4961,11 +5009,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
         val orderedAfterUpdate =
             if (moved.isEmpty()) {
-                updatedListed
+                withJointAnswers
             } else {
                 activityRowsWithHeldRowsAtTheirTime(
-                    served = updatedListed.filterNot { it.key in moved },
-                    held = updatedListed.filter { it.key in moved }
+                    served = withJointAnswers.filterNot { it.key in moved },
+                    held = withJointAnswers.filter { it.key in moved }
                 )
             }
         val workingItems = orderedAfterUpdate.toMutableList()
@@ -5927,6 +5975,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             event.scopes.forEach {
                 inPlaceDriftCheck.noteReadState(it.scopeId.value)
                 selectedReadFollowups[it.scopeId.value]?.readStateArrived = true
+                if (!it.markedUnread) {
+                    it.maxReadSeq?.let { seq -> traceJointRemoteReadReceivedLocked(it.scopeId.value, seq, ActivityJointRemoteReadSource.Realtime) }
+                }
             }
         }
         event.scopes.forEach { readScope ->
@@ -6024,6 +6075,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         maxReadSeq: Long,
         intent: SharedActivityIntent,
         markedUnread: Boolean = false,
+        source: ActivityJointRemoteReadSource = ActivityJointRemoteReadSource.Realtime,
     ): Job? {
         projectRemoteReadByPositionLocked(channelId, maxReadSeq, intent)?.let { cleared ->
             // The read is persisted: the hold keeps a lagging answer from bringing the rows back, up to the read's
@@ -6106,11 +6158,58 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 )
             )
         }
+        // #raft-architecture:#81 (case 4): a Joint row the read names is re-read alone (`?ids=`), repeats coalesced, not
+        // left to the throttled list re-read (2.5 s window, 30 s while the list is hidden; AndyLok: read on iOS, the
+        // Android row stayed unread 13.7 s past the sync that brought the read). It is still never cleared by seq.
+        val listReread =
+            uncovered.filter { item ->
+                val scopeId = item.activityRowScopeId()
+                if (!item.isJointActivityRow()) return@filter true
+                if (scopeId == null) {
+                    traceJointRemoteReadLocked(item, ActivityJointRemoteReadOutcome.Deferred, source, maxReadSeq, ActivityJointRemoteReadDeferReason.ListReconcile)
+                    return@filter true
+                }
+                traceJointRemoteReadLocked(item, ActivityJointRemoteReadOutcome.Deferred, source, maxReadSeq, ActivityJointRemoteReadDeferReason.RowReread)
+                requestJointRemoteReadRereadLocked(scopeId, ActivityJointRemoteReadAsk(maxReadSeq, source))
+                false
+            }
         diagnosticsLogger(
             "activity_read_state_patch scopeId=$channelId maxReadSeq=$maxReadSeq " +
-                "projected=${covered.size} reconcile=${uncovered.isNotEmpty()}"
+                "projected=${covered.size} reconcile=${listReread.isNotEmpty()} joint_reread=${uncovered.size - listReread.size}"
         )
-        return if (uncovered.isNotEmpty()) scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.RemoteReadOffpage) else null
+        return if (listReread.isNotEmpty()) scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.RemoteReadOffpage) else null
+    }
+
+    /** #raft-architecture:#81 (case 4): a remote read for [scopeId] reached this client: one `received` per listed Joint row. */
+    private fun traceJointRemoteReadReceivedLocked(scopeId: String, maxReadSeq: Long, source: ActivityJointRemoteReadSource) {
+        val rows = _state.value.snapshot?.items ?: return
+        rows.filter { it.isJointActivityRow() && it.readReceiptChannelId()?.value == scopeId }
+            .forEach { row -> traceJointRemoteReadLocked(row, ActivityJointRemoteReadOutcome.Received, source, maxReadSeq, reason = null) }
+    }
+
+    private fun traceJointRemoteReadLocked(
+        row: InboxItem,
+        outcome: ActivityJointRemoteReadOutcome,
+        source: ActivityJointRemoteReadSource,
+        maxReadSeq: Long,
+        reason: ActivityJointRemoteReadDeferReason?,
+        unreadAfter: Int? = null,
+    ) {
+        val serverId = _state.value.ownerServerId ?: return
+        val event =
+            ActivityJointRemoteRead(
+                entityId = row.key,
+                outcome = outcome,
+                source = source,
+                readSeq = maxReadSeq,
+                rowFrontier = row.readStateLatestActivitySeq?.takeIf(::isCanonicalActivitySeq),
+                unreadBefore = row.unreadCount,
+                reason = reason,
+                unreadAfter = unreadAfter,
+                timestampMillis = nowEpochMillis(),
+            )
+        diagnosticsLogger("activity_joint_remote_read entity=${row.key} outcome=${outcome.wireValue} ${event.outcomeDetail()}")
+        jointRemoteReadSink(serverId, event)
     }
 
     /**
@@ -6186,9 +6285,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             // conversation's read seq, lower too.
             selectedReadFollowups[fact.channelId]?.readStateArrived = true
             rowPositions.setReadCursor(fact.channelId, fact.maxReadSeq.takeIf { it >= 0L }?.toString())
+            traceJointRemoteReadReceivedLocked(fact.channelId, fact.maxReadSeq, ActivityJointRemoteReadSource.DurableV1)
             projectRemoteReadLocked(
                 channelId = fact.channelId,
                 maxReadSeq = fact.maxReadSeq,
+                source = ActivityJointRemoteReadSource.DurableV1,
                 intent =
                     SharedActivityIntent.ApplyRealtimeEvent(
                         PerReceiverReadStateChanged(
