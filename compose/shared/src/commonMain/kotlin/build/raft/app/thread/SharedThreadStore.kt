@@ -3044,10 +3044,7 @@ internal class SharedThreadStore(
      * the previous behaviour (the store owns the windows).
      */
     private fun isSyncCoreReplyRebaselineEnabled(provenance: ReplyCacheProvenance?): Boolean =
-        isSyncCoreReplyRebaselineEnabled(
-            hasStore = dataSource.hasThreadRepliesSyncStore,
-            flagEnabled = provenance == null || dataSource.isThreadRepliesSyncCoreEnabledFor(provenance.serverId),
-        )
+        provenance == null || dataSource.isThreadRepliesSyncCoreEnabledFor(provenance.serverId)
 
     private fun commitSyncCoreReplyRebaseline(
         page: ThreadRepliesPageIdentity,
