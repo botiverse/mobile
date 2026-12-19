@@ -6,7 +6,15 @@ import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedDispatcher
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.dp
+import build.raft.app.thread.raftThreadComposerLiveKeyboardPadding
+import kotlin.math.roundToInt
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -58,6 +66,8 @@ class RaftStackPredictiveBackCancelImeUiTest {
     private val imeBySlot = HashMap<String, RaftHostImeInsets?>()
     private val activeBySlot = HashMap<String, Boolean>()
     private val inMotionBySlot = HashMap<String, Boolean>()
+    private var composerBottomPx = -1
+    private var topRootBottomPx = -1
 
     private fun ComposeUiTest.showStack(): RaftPageStack {
         val stack = RaftPageStack()
@@ -76,7 +86,16 @@ class RaftStackPredictiveBackCancelImeUiTest {
                             activeBySlot[slot] = LocalRaftPageActive.current
                             inMotionBySlot[slot] = LocalRaftStackPageInMotion.current
                         }
-                        Box(Modifier.fillMaxSize())
+                        if (slot == TOP) {
+                            Column(Modifier.fillMaxSize().onGloballyPositioned { topRootBottomPx = (it.positionInRoot().y + it.size.height).roundToInt() }) {
+                                Box(Modifier.fillMaxWidth().weight(1f))
+                                Box(Modifier.fillMaxWidth().raftThreadComposerLiveKeyboardPadding(bottomSafeArea = 0.dp, keyboardInsetExcludesBottomSafeArea = true)) {
+                                    Box(Modifier.fillMaxWidth().height(48.dp).onGloballyPositioned { composerBottomPx = (it.positionInRoot().y + it.size.height).roundToInt() })
+                                }
+                            }
+                        } else {
+                            Box(Modifier.fillMaxSize())
+                        }
                     }
                 }
             }
@@ -206,6 +225,26 @@ class RaftStackPredictiveBackCancelImeUiTest {
             mainClock.advanceTimeBy(600)
             waitForIdle()
             assertTopFollowsTheKeyboard("after a cancel right after the start")
+        }
+
+    @Test
+    fun diagTheComposerRisesWithTheKeyboardAfterACancel() =
+        runRobolectricComposeUiTest {
+            val stack = showStack()
+            push(stack, "parent")
+            push(stack, TOP)
+            runOnIdle { windowIme.imeBottomPx = 1006 }
+            waitForIdle()
+            val raisedBefore = composerBottomPx
+            runOnIdle { windowIme.imeBottomPx = 0 }
+            waitForIdle()
+            val restingBefore = composerBottomPx
+            check(raisedBefore < restingBefore) { "composer rises before the gesture: $raisedBefore vs $restingBefore" }
+            cancelledPredictiveBack(stack)
+            assertEquals(restingBefore, composerBottomPx, "resting composer after the cancel")
+            runOnIdle { windowIme.imeBottomPx = 1006 }
+            waitForIdle()
+            assertEquals(raisedBefore, composerBottomPx, "composer rises with the keyboard after the cancel (root bottom $topRootBottomPx)")
         }
 
     /** The other way out of a preview still settles the page below once the gesture lands on it. */
