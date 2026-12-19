@@ -23,6 +23,10 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.useContents
+import platform.CoreFoundation.CFRunLoopGetMain
+import platform.CoreFoundation.CFRunLoopPerformBlock
+import platform.CoreFoundation.CFRunLoopWakeUp
+import platform.CoreFoundation.kCFRunLoopCommonModes
 import platform.CoreGraphics.CGPointMake
 import platform.CoreGraphics.CGRectGetMaxX
 import platform.CoreGraphics.CGRectGetMaxY
@@ -42,8 +46,6 @@ import platform.UIKit.UIKeyboardDidChangeFrameNotification
 import platform.UIKit.UIKeyboardFrameEndUserInfoKey
 import platform.UIKit.UIKeyboardWillChangeFrameNotification
 import platform.UIKit.UIView
-import platform.darwin.dispatch_async
-import platform.darwin.dispatch_get_main_queue
 
 /*
  * Single-source iOS keyboard tracking with UIKit's real keyboard curve (artin 11-03 / 11-27).
@@ -146,7 +148,8 @@ internal class RaftIosKeyboardSlideState(
 }
 
 /**
- * Runs keyboard notification handlers on a later main-queue turn instead of inside the post.
+ * Runs keyboard notification handlers right after the run loop callout that posted them, instead
+ * of inside the post.
  *
  * UIKit posts keyboard notifications synchronously from `resignFirstResponder` /
  * `becomeFirstResponder`, and Compose calls those from inside its own work: a focused
@@ -157,12 +160,27 @@ internal class RaftIosKeyboardSlideState(
  * threw "LayoutNode should be attached to an owner" from the composer's measure, and the aborted
  * detach left a `BasicTextFieldOverlayNode` that had run `onDetach` but was still attached, so
  * disposing the scene on backgrounding aborted with "Must run runDetachLifecycle() once after
- * runAttachLifecycle()". Handling the notification on the next main-queue turn keeps every
- * flush (and every IME state write) out of Compose's call stack; handlers run in post order, and
- * the ones still pending when the tracker stops are dropped.
+ * runAttachLifecycle()".
+ *
+ * The handler is a main run loop block (`CFRunLoopPerformBlock`, common modes), not a main-queue
+ * block: CFRunLoop runs its blocks (`__CFRunLoopDoBlocks`) after every source0 pass and after
+ * every handled port message (touch, display link, timer or the main dispatch queue drain), before
+ * the loop's next BeforeWaiting Core Animation commit. So the handler leaves the callout that
+ * posted the notification (Compose's detach and the rest of that callout are finished), yet the
+ * probe animation still lands in the same commit as UIKit's keyboard animation, as it did inline.
+ * A `dispatch_async` to the main queue would not: a block enqueued while the main queue drains is
+ * not part of that drain (libdispatch drains a snapshot), and CFRunLoop does not service the
+ * dispatch port twice in a row, so it would run after the next commit. Handlers run in post order,
+ * and the ones still pending when the tracker stops are dropped.
  */
+@OptIn(ExperimentalForeignApi::class)
 internal class RaftKeyboardNotificationDeferral(
-    private val post: (() -> Unit) -> Unit = { block -> dispatch_async(dispatch_get_main_queue()) { block() } },
+    private val post: (() -> Unit) -> Unit = { block ->
+        val mainLoop = CFRunLoopGetMain()
+        CFRunLoopPerformBlock(mainLoop, kCFRunLoopCommonModes, block)
+        // A post from inside a BeforeWaiting observer would otherwise wait for the next wake-up.
+        CFRunLoopWakeUp(mainLoop)
+    },
 ) {
     private var generation = 0L
 

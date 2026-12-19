@@ -130,7 +130,7 @@ class RaftIosKeyboardInsetsIosTest {
     }
 
     @Test
-    fun defaultDeferralPostsToTheMainQueueInsteadOfRunningInline() {
+    fun defaultDeferralPostsARunLoopBlockInsteadOfRunningInline() {
         var ran = false
         RaftKeyboardNotificationDeferral().defer { ran = true }
         assertFalse(ran)
