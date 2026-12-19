@@ -145,6 +145,7 @@ import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.SharedComputersStore
 import build.raft.app.data.RealtimeGuardedActiveThreadSink
 import build.raft.app.data.ScreenLoadState
+import build.raft.app.data.SettingsComputersSnapshot
 import build.raft.app.data.SettingsComputerAgentSnapshot
 import build.raft.app.data.SettingsComputerControlState
 import build.raft.app.data.defaultNowMillis
@@ -297,6 +298,21 @@ internal fun raftComputersOpenAddOnLoad(state: ScreenLoadState<*>): Boolean? =
         ScreenLoadState.Loading -> null
         is ScreenLoadState.Content -> true
         else -> false
+    }
+
+/**
+ * The pending "open Create Agent" link request against the page's load: null while loading (wait),
+ * the snapshot's add permission once it is in (owners and admins; the link already checked the
+ * role), true for a server with no computers yet (the form then offers Add Computer), false when
+ * the load failed or was refused.
+ */
+internal fun raftComputersOpenCreateAgentOnLoad(state: ScreenLoadState<SettingsComputersSnapshot>): Boolean? =
+    when (state) {
+        ScreenLoadState.Loading -> null
+        is ScreenLoadState.Content -> state.data.canAddComputer
+        is ScreenLoadState.Empty -> true
+        is ScreenLoadState.Error,
+        is ScreenLoadState.NoPermission -> false
     }
 
 internal data class RaftComputerPageTarget(val machineId: String, val serverId: String?)
@@ -472,6 +488,17 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
         val open = raftComputersOpenAddOnLoad(settingsState.computers) ?: return@LaunchedEffect
         openAddComputerPending = false
         if (open) settingsViewModel.dispatch(SharedSettingsIntent.ShowAddComputerDialog)
+    }
+    // A `?dialog=create-agent` link lands here with [SETTINGS_COMPUTERS_OPEN_CREATE_AGENT]: open the
+    // create form once the page's own snapshot says this viewer may add (owners and admins, web
+    // `createAgents`), with no computer preselected (the form picks one as usual).
+    var openCreateAgentPending by remember { mutableStateOf(pager.pageData.params.optBoolean(SETTINGS_COMPUTERS_OPEN_CREATE_AGENT)) }
+    LaunchedEffect(openCreateAgentPending, settingsState.computers, createAgentOwner) {
+        if (!openCreateAgentPending || createAgentOwner == null) return@LaunchedEffect
+        val open = raftComputersOpenCreateAgentOnLoad(settingsState.computers) ?: return@LaunchedEffect
+        openCreateAgentPending = false
+        bridge.log("settings_computers_link_create_agent open=$open")
+        if (open) createAgentMachineId = ""
     }
     val computersLoadState =
         raftComputersFirstFrameState(settingsState.computers, cachedComputers?.takeIf { firstFrame.serverId == currentServerId })

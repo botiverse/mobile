@@ -23,6 +23,12 @@ internal const val SETTINGS_COMPUTERS_OPEN_ADD = "settingsComputersOpenAdd"
 internal const val SETTINGS_COMPUTERS_FILTER_ATTENTION = "settingsComputersFilterAttention"
 
 /**
+ * Page flag: the Computers list opens Create Agent once its snapshot has loaded and allows adding
+ * (a `?dialog=create-agent` link, web `SetupDialogLinkIntent` -> `setShowCreateAgent(true)`).
+ */
+internal const val SETTINGS_COMPUTERS_OPEN_CREATE_AGENT = "settingsComputersOpenCreateAgent"
+
+/**
  * Identity-only target for the native Computers page. The page loads the
  * canonical machine snapshot itself; this is never a route payload carrying a
  * computer name, status, or any other content.
@@ -70,11 +76,17 @@ internal fun settingsComputerPageData(
  * [attention]: opened from a computer attention entry (a Home machine notice's View, web
  * `/computers?filter=attention`): the list starts at Status: Needs attention. Intent only.
  */
-internal fun Pager.openSettingsComputersPage(storeScope: RaftShellStoreScope, openAddComputer: Boolean = false, attention: Boolean = false) {
+internal fun Pager.openSettingsComputersPage(
+    storeScope: RaftShellStoreScope,
+    openAddComputer: Boolean = false,
+    attention: Boolean = false,
+    openCreateAgent: Boolean = false,
+) {
     acquireModule<RouterModule>(RouterModule.MODULE_NAME).openPage(
         SETTINGS_COMPUTERS_PAGE,
         settingsComputersPageData(storeScope).apply {
             if (openAddComputer) put(SETTINGS_COMPUTERS_OPEN_ADD, true)
+            if (openCreateAgent) put(SETTINGS_COMPUTERS_OPEN_CREATE_AGENT, true)
             if (attention) put(SETTINGS_COMPUTERS_FILTER_ATTENTION, true)
         },
     )

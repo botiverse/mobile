@@ -9,6 +9,7 @@ import build.raft.app.settings.parseRaftSettingsLink
 import build.raft.app.settings.raftSettingsLinkTarget
 import build.raft.app.shell.RaftLinkOpenIntent
 import build.raft.app.shell.RaftLinkOpenTarget
+import build.raft.app.shell.raftOwnLinkIsNativeIntent
 import build.raft.app.shell.resolveRaftLinkOpenDecision
 import build.raft.app.thread.raftOwnWebLinkPath
 
@@ -20,6 +21,8 @@ private val AnnouncementTopLevelSegments =
     setOf(
         "s", "servers", "download", "artifacts", "connections", "appsumo", "dev", "palette-audit",
         "login", "login-with-raft", "login-with-slock", "login-with-slock-human", "community", "integration-invites",
+        // slock #19568 (flag recap_2026_v0): the 2026 recap is `/recap/2026`, not a server page.
+        "recap",
     )
 
 private fun String.isAnnouncementServerSlug(): Boolean =
@@ -65,7 +68,9 @@ internal sealed interface AnnouncementLinkAction {
      * Anything else: the link opens as any other web link (the link setting decides where).
      * [raftWebPage]: a page on Raft's own web origin the app has no screen for (a Settings tab of
      * another server the account is not on), opened with [RaftLinkOpenIntent.RaftWebPage] so it
-     * reaches a browser instead of bouncing off Raft's own App Link / Universal Link.
+     * reaches a browser instead of bouncing off Raft's own App Link / Universal Link. A link intent
+     * the app opens natively (`?dialog=add-computer|create-agent`, `?intent=dm[&draft=hello]`) is
+     * not one: it opens as an ordinary link, which the app's own-link routing takes.
      */
     data class OpenUrl(val url: String, val raftWebPage: Boolean = false) : AnnouncementLinkAction {
         val openIntent: RaftLinkOpenIntent
@@ -102,7 +107,9 @@ internal fun announcementLinkAction(
     } else {
         AnnouncementLinkAction.OpenUrl(
             url = url,
-            raftWebPage = raftOwnWebLinkPath(url, configuredWebUrl = webBaseUrl, appHosts = appHosts) != null,
+            raftWebPage =
+                raftOwnWebLinkPath(url, configuredWebUrl = webBaseUrl, appHosts = appHosts) != null &&
+                    !raftOwnLinkIsNativeIntent(url, webUrl = webBaseUrl, appHosts = appHosts),
         )
     }
 }

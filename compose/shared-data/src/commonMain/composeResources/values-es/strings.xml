@@ -7393,6 +7393,7 @@
     <string name="mobile_web_panel_forwarded_to">Reenviado a %1$s</string>
     <string name="mobile_web_panel_forward_failed">No se pudo reenviar este enlace</string>
     <string name="mobile_web_panel_js_prompt_placeholder">Introduce un valor</string>
+    <string name="agent_dm_draft_preset_hello">¡Hola! Esto es algo que me gustaría hacer contigo:</string>
     <string name="send_prompt_heading">Enviar a un agente</string>
     <string name="send_prompt_description">Revisa el mensaje, cámbialo si quieres y envíalo. Irás a tu DM con el agente para ver qué hace.</string>
     <string name="send_prompt_to">Para</string>

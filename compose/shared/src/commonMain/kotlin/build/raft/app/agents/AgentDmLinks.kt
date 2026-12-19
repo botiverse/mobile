@@ -38,6 +38,7 @@ internal const val AGENT_DM_LINK_INTENT_PARAM: String = "intent"
 internal const val AGENT_DM_LINK_INTENT_VALUE: String = "dm"
 internal const val AGENT_DM_LINK_PROFILE_PARAM: String = "profile"
 internal const val AGENT_DM_LINK_PROFILE_PREFIX: String = "agent:"
+internal const val AGENT_DM_LINK_DRAFT_PARAM: String = "draft"
 internal const val AGENT_DM_LINK_NAVIGATION_SOURCE: String = "agent_dm_link"
 
 /**
@@ -46,11 +47,29 @@ internal const val AGENT_DM_LINK_NAVIGATION_SOURCE: String = "agent_dm_link"
  * - `/s/<slug>/members?profile=agent:<agentId>&intent=dm`
  *
  * [serverSlug] and [agentId] are percent-decoded and validated by [isRaftLinkIdentifier] (`[A-Za-z0-9_-]{1,128}`).
+ * [draftPreset]: the optional `&draft=<preset>` (`botiverse/slock#19569`), only an allowlisted key.
  */
 internal data class RaftAgentDmLink(
     val serverSlug: String,
     val agentId: String,
+    val draftPreset: RaftAgentDmDraftPreset? = null,
 )
+
+/**
+ * The presets `?intent=dm&draft=<preset>` accepts (web `AgentDmLinkIntent.tsx`
+ * `DM_DRAFT_PRESET_MESSAGE_IDS`, `botiverse/slock#19569`). Text in the URL is never copied into the
+ * composer: only these keys, each resolved to the app's own localized text. Any other value is
+ * ignored and the link still opens the DM.
+ */
+internal enum class RaftAgentDmDraftPreset(val key: String) {
+    /** "Hi! Here's something I'd like to do with you:" (`agent.dm.draftPreset.hello`). */
+    Hello("hello"),
+    ;
+
+    companion object {
+        fun fromKey(raw: String?): RaftAgentDmDraftPreset? = entries.firstOrNull { it.key == raw }
+    }
+}
 
 /** RFC 3986 path-segment percent-decoding (`+` stays literal `+`, invalid escapes/UTF-8 return null). */
 private fun decodeAgentLinkPathSegmentOrNull(segment: String): String? {
@@ -101,6 +120,8 @@ internal fun parseRaftAgentDmLink(
     var intentValue: String? = null
     var seenProfile = false
     var profileValue: String? = null
+    var seenDraft = false
+    var draftValue: String? = null
     for (part in rawQuery.split('&')) {
         if (part.isEmpty()) continue
         val key = raftLinkPercentDecodeOrNull(part.substringBefore('=')) ?: return null
@@ -111,8 +132,12 @@ internal fun parseRaftAgentDmLink(
         } else if (key == AGENT_DM_LINK_PROFILE_PARAM && !seenProfile) {
             seenProfile = true
             profileValue = value
+        } else if (key == AGENT_DM_LINK_DRAFT_PARAM && !seenDraft) {
+            seenDraft = true
+            draftValue = value
         }
     }
+    val draftPreset = RaftAgentDmDraftPreset.fromKey(draftValue)
     if (intentValue != AGENT_DM_LINK_INTENT_VALUE) return null
 
     val rawPath = ownPath.path
@@ -133,7 +158,7 @@ internal fun parseRaftAgentDmLink(
                 decodeAgentLinkPathSegmentOrNull(segments[3])
                     ?.takeIf(::isRaftLinkIdentifier)
                     ?: return null
-            RaftAgentDmLink(serverSlug = slug, agentId = agentId)
+            RaftAgentDmLink(serverSlug = slug, agentId = agentId, draftPreset = draftPreset)
         }
         segments.size == 3 && segments[2] == "members" -> {
             val profile = profileValue ?: return null
@@ -142,7 +167,7 @@ internal fun parseRaftAgentDmLink(
                 profile.removePrefix(AGENT_DM_LINK_PROFILE_PREFIX)
                     .takeIf(::isRaftLinkIdentifier)
                     ?: return null
-            RaftAgentDmLink(serverSlug = slug, agentId = agentId)
+            RaftAgentDmLink(serverSlug = slug, agentId = agentId, draftPreset = draftPreset)
         }
         else -> null
     }
@@ -305,6 +330,16 @@ internal interface RaftAgentDmLinkExecutionHost {
 
     fun enqueueDirectMessageNavigation(intent: WindowNavigationIntent): Boolean
 
+    /**
+     * Writes [preset]'s localized text as [conversation]'s composer draft when that draft has no
+     * text yet (web: `setDraft` only when `drafts[dmId].trim()` is empty). True when it was written.
+     */
+    fun fillEmptyDirectMessageDraft(
+        targetServerId: String,
+        conversation: HomeDirectMessageRow,
+        preset: RaftAgentDmDraftPreset,
+    ): Boolean = false
+
     fun openFallbackAgentProfile(
         targetServerId: String,
         agentId: String,
@@ -327,8 +362,9 @@ internal interface RaftAgentDmLinkExecutionHost {
  * 4. If the agent is missing or ineligible ([canMessageAgentFromDmLink]), opens the agent's profile
  *    without `?intent=dm` and without an error toast.
  * 5. Otherwise opens the existing DM from Home or creates one via [RaftDirectMessageOpens],
- *    supplements Home, and enqueues a [WindowNavigationIntent] for the DM; if opening fails, falls
- *    back to the agent's profile without an error toast.
+ *    supplements Home, fills an empty draft with the link's [RaftAgentDmLink.draftPreset] (if any),
+ *    and enqueues a [WindowNavigationIntent] for the DM; if opening fails, falls back to the
+ *    agent's profile without an error toast (and no draft).
  */
 internal suspend fun executeRaftAgentDmLink(
     taken: RaftPendingAgentDmLink,
@@ -450,6 +486,10 @@ internal suspend fun executeRaftAgentDmLink(
                     conversation = conversation,
                 )
             }
+            val draftFilled =
+                taken.link.draftPreset?.let { preset ->
+                    host.fillEmptyDirectMessageDraft(targetServerId, conversation, preset)
+                }
             val intent =
                 WindowNavigationIntent(
                     serverId = targetServerId,
@@ -466,7 +506,8 @@ internal suspend fun executeRaftAgentDmLink(
             val enqueued = host.enqueueDirectMessageNavigation(intent)
             host.log(
                 "agent_dm_link_open result=dm id=${taken.id} source=${taken.source} " +
-                    "targetServerId=$targetServerId agentId=${agent.id.value} channelId=$dmChannelId enqueued=$enqueued"
+                    "targetServerId=$targetServerId agentId=${agent.id.value} channelId=$dmChannelId enqueued=$enqueued " +
+                    "draftPreset=${taken.link.draftPreset?.key ?: "none"} draftFilled=${draftFilled ?: false}"
             )
         }
         is DataResult.Error,

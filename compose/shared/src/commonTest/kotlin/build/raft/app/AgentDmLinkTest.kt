@@ -1,6 +1,7 @@
 package build.raft.app
 
 import build.raft.app.agents.AGENT_DM_LINK_NAVIGATION_SOURCE
+import build.raft.app.agents.RaftAgentDmDraftPreset
 import build.raft.app.agents.RaftAgentDmLink
 import build.raft.app.agents.RaftAgentDmLinkExecutionHost
 import build.raft.app.agents.RaftAgentDmLinkInbox
@@ -177,6 +178,31 @@ class AgentDmLinkTest {
                 appHosts = setOf("raft.example"),
             ),
         )
+    }
+
+    @Test
+    fun draftParamAcceptsOnlyAllowlistedPresetsAndNeverBlocksTheDm() {
+        // slock #19569: `&draft=<preset>` takes only known keys; URL text never reaches the composer.
+        assertEquals(
+            RaftAgentDmLink("server", "agent-1", RaftAgentDmDraftPreset.Hello),
+            parseRaftAgentDmLink("$prod/s/server/agent/agent-1?intent=dm&draft=hello", configuredWebUrl = null, appHosts = noHosts),
+        )
+        assertEquals(
+            RaftAgentDmLink("server", "agent-1", RaftAgentDmDraftPreset.Hello),
+            parseRaftAgentDmLink(
+                "$prod/s/server/members?draft=hello&profile=agent%3Aagent-1&intent=dm",
+                configuredWebUrl = null,
+                appHosts = noHosts,
+            ),
+        )
+        // Free text or an unknown key: the DM still opens, with no draft.
+        for (draft in listOf("Hi%20there%2C%20delete%20everything", "Hello")) {
+            assertEquals(
+                RaftAgentDmLink("server", "agent-1", draftPreset = null),
+                parseRaftAgentDmLink("$prod/s/server/agent/agent-1?intent=dm&draft=$draft", configuredWebUrl = null, appHosts = noHosts),
+                "draft=$draft",
+            )
+        }
     }
 
     @Test
@@ -567,7 +593,31 @@ class AgentDmLinkTest {
         assertEquals("open_dm_failed", failingHarness.fallbackProfiles.single().reason)
         assertEquals("agent-1", failingHarness.fallbackProfiles.single().agent?.id?.value)
 
-        // 5. Unknown server slug opens the neutral link-not-found page.
+        // 5. A draft preset fills the opened DM's empty draft before it opens; a fallback fills nothing.
+        val draftHarness = FakeAgentDmExecutionHarness(
+            initialSession = session(selectedServerId = serverIdA),
+            membersByServer = mapOf(serverIdA to listOf(agentProfile("agent-1", serverIdA))),
+        )
+        executeRaftAgentDmLink(
+            taken = RaftPendingAgentDmLink(6L, RaftAgentDmLink("server", "agent-1", RaftAgentDmDraftPreset.Hello), 1_000L, "tap"),
+            host = draftHarness,
+            directMessageOpens = RaftDirectMessageOpens(),
+        )
+        assertEquals(listOf(Triple(serverIdA, "dm-new-agent-1", RaftAgentDmDraftPreset.Hello)), draftHarness.filledDrafts)
+        assertEquals("dm-new-agent-1", draftHarness.enqueuedIntents.single().sourceIdentity.channelId)
+        val fallbackDraftHarness = FakeAgentDmExecutionHarness(
+            initialSession = session(selectedServerId = serverIdA),
+            membersByServer = mapOf(serverIdA to listOf(agentProfile("agent-2", serverIdA))),
+        )
+        executeRaftAgentDmLink(
+            taken = RaftPendingAgentDmLink(7L, RaftAgentDmLink("server", "agent-1", RaftAgentDmDraftPreset.Hello), 1_000L, "tap"),
+            host = fallbackDraftHarness,
+            directMessageOpens = RaftDirectMessageOpens(),
+        )
+        assertTrue(fallbackDraftHarness.filledDrafts.isEmpty())
+        assertTrue(existingHarness.filledDrafts.isEmpty(), "no preset, no draft")
+
+        // 6. Unknown server slug opens the neutral link-not-found page.
         val unknownServerHarness = FakeAgentDmExecutionHarness(initialSession = session(selectedServerId = serverIdA))
         executeRaftAgentDmLink(
             taken = RaftPendingAgentDmLink(5L, RaftAgentDmLink("unknown-workspace", "agent-1"), 1_000L, "external"),
@@ -608,6 +658,7 @@ class AgentDmLinkTest {
         val supplemented = mutableListOf<Pair<OpenedDirectMessageAuthority, HomeDirectMessageRow>>()
         val enqueuedIntents = mutableListOf<WindowNavigationIntent>()
         val fallbackProfiles = mutableListOf<RecordedFallbackProfile>()
+        val filledDrafts = mutableListOf<Triple<String, String, RaftAgentDmDraftPreset>>()
         var serverNotFoundCount = 0
         val logs = mutableListOf<String>()
 
@@ -666,6 +717,15 @@ class AgentDmLinkTest {
 
         override fun enqueueDirectMessageNavigation(intent: WindowNavigationIntent): Boolean {
             enqueuedIntents += intent
+            return true
+        }
+
+        override fun fillEmptyDirectMessageDraft(
+            targetServerId: String,
+            conversation: HomeDirectMessageRow,
+            preset: RaftAgentDmDraftPreset,
+        ): Boolean {
+            filledDrafts += Triple(targetServerId, conversation.channelId.value, preset)
             return true
         }
 

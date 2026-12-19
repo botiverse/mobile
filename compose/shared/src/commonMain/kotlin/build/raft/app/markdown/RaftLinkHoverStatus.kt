@@ -121,6 +121,7 @@ internal fun raftLinkHoverLabel(
                     is RaftOwnLinkRoute.SendPrompt,
                     is RaftOwnLinkRoute.DataExport,
                     is RaftOwnLinkRoute.AgentDm,
+                    is RaftOwnLinkRoute.SetupDialog,
                     -> true
                     is RaftOwnLinkRoute.WebPage,
                     null,

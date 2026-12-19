@@ -25,9 +25,17 @@ import build.raft.app.shell.AppShellPhoneBottomBarKeys
 import build.raft.app.AppShellSendPromptHostState
 import build.raft.app.HomeMessageOpenRequest
 import build.raft.app.MemberDetailIdentity
+import build.raft.app.agents.RaftAgentDmDraftPreset
 import build.raft.app.agents.RaftAgentDmLinkExecutionHost
 import build.raft.app.agents.RaftPendingAgentDmLink
+import build.raft.app.agents.RaftPendingSetupDialogLink
+import build.raft.app.agents.RaftSetupDialog
+import build.raft.app.agents.RaftSetupDialogLinkExecutionHost
 import build.raft.app.agents.executeRaftAgentDmLink
+import build.raft.app.agents.executeRaftSetupDialogLink
+import build.raft.app.openSettingsComputersPage
+import build.raft.app.thread.threadComposerDraftKey
+import build.raft.app.toThreadLaunchConversationIdentity
 import build.raft.app.agents.shouldLoadMembersForAgentDmLink
 import build.raft.app.data.ChannelRepository
 import build.raft.app.data.HomeDirectMessageRow
@@ -716,6 +724,7 @@ internal suspend fun appShellOpenAgentDmLink(
     onDismissServerMenu: () -> Unit,
     serverUnavailableMessage: String,
     signInMessage: String,
+    draftPresetText: (RaftAgentDmDraftPreset) -> String,
 ) {
     val sharedStores = liveNav.sharedStores
     val storeScope = liveNav.storeScope
@@ -794,6 +803,17 @@ internal suspend fun appShellOpenAgentDmLink(
                 override fun enqueueDirectMessageNavigation(intent: WindowNavigationIntent): Boolean =
                     navigationIntake.enqueue(intent)
 
+                override fun fillEmptyDirectMessageDraft(
+                    targetServerId: String,
+                    conversation: HomeDirectMessageRow,
+                    preset: RaftAgentDmDraftPreset,
+                ): Boolean =
+                    sharedStores.composerDraftPersistSlice.fillEmptyDraftText(
+                        draftKey = agentDmLinkComposerDraftKey(conversation),
+                        text = draftPresetText(preset),
+                        serverId = targetServerId,
+                    )
+
                 override fun openFallbackAgentProfile(
                     targetServerId: String,
                     agentId: String,
@@ -833,6 +853,78 @@ internal suspend fun appShellOpenAgentDmLink(
                     bridge.log(
                         "agent_dm_link_fallback reason=$reason id=${taken.id} source=${taken.source} " +
                             "targetServerId=$targetServerId agentId=$agentId clearToShellRoot=$clearToShellRoot"
+                    )
+                }
+
+                override fun log(message: String) = bridge.log(message)
+            },
+    )
+}
+
+/**
+ * The composer draft key of [conversation]'s root composer: the key the DM's thread page reads
+ * its draft from (built as the Share-to-Raft handoff builds it), or null when it can't be built.
+ */
+internal fun agentDmLinkComposerDraftKey(conversation: HomeDirectMessageRow): String? =
+    buildStandaloneConversationThreadLaunchPayload(
+        conversation = conversation.toThreadLaunchConversationIdentity(),
+        timeContext = null,
+    )?.threadComposerDraftKey()
+
+/**
+ * Executes a setup-dialog link (`/s/<slug>/…?dialog=add-computer|create-agent`,
+ * `botiverse/slock#19569`) outside composition via [executeRaftSetupDialogLink]: the server's
+ * native Computers page, which opens Add Computer or Create Agent once it has loaded.
+ */
+internal suspend fun appShellOpenSetupDialogLink(
+    taken: RaftPendingSetupDialogLink,
+    liveNav: AppShellLiveNavigationState,
+    onDismissServerMenu: () -> Unit,
+    serverUnavailableMessage: String,
+    signInMessage: String,
+) {
+    val bridge = liveNav.bridge
+    val pager = liveNav.pager
+    executeRaftSetupDialogLink(
+        taken = taken,
+        host =
+            object : RaftSetupDialogLinkExecutionHost {
+                override fun currentSession(): StoredAuthSession? = liveNav.liveReadySession()
+
+                override fun currentSelectedServerId(): String? = liveNav.liveReadyServerId()
+
+                override suspend fun selectServer(targetServerId: String): SharedAuthResult<StoredAuthSession> =
+                    liveNav.authDataSource.selectServer(targetServerId)
+
+                override fun onServerSwitched(updatedSession: StoredAuthSession, targetServerId: String) {
+                    liveNav.homePushSelection?.cancel("setup_dialog_link_open")
+                    liveNav.authGateViewModel.dispatch(SharedAuthGateIntent.ServerReady(updatedSession))
+                    liveNav.homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(null))
+                    liveNav.homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.SelectServer(targetServerId)))
+                    liveNav.reconcileLiveRealtimeForServer(targetServerId)
+                }
+
+                override fun onServerSwitchFailed(result: SharedAuthResult.Failure, targetServerId: String) {
+                    bridge.logWarn("setup_dialog_link_drop reason=${result.code.name} targetServerId=$targetServerId")
+                    bridge.errorToast(serverUnavailableMessage, result.traceId)
+                }
+
+                override fun onUnauthenticated(targetServerId: String) {
+                    bridge.logWarn("setup_dialog_link_drop reason=unauthenticated targetServerId=$targetServerId")
+                    bridge.toast(signInMessage)
+                }
+
+                override fun onDismissServerMenu() = onDismissServerMenu()
+
+                override fun openServerNotFound() {
+                    pager.openRaftMessageLinkNotFoundPage(liveNav.liveNavigationStoreScope())
+                }
+
+                override fun openComputers(targetServerId: String, dialog: RaftSetupDialog?, switchedServer: Boolean) {
+                    pager.openSettingsComputersPage(
+                        storeScope = liveNav.liveNavigationStoreScope(targetServerId),
+                        openAddComputer = dialog == RaftSetupDialog.AddComputer,
+                        openCreateAgent = dialog == RaftSetupDialog.CreateAgent,
                     )
                 }
 
@@ -993,11 +1085,26 @@ internal fun AppShellExternalLinkNavigationEffects(
             }
         }
     }
+    val dmDraftPresetHello = stringResource(Res.string.agent_dm_draft_preset_hello)
     val latestOpenAgentDmLink by rememberUpdatedState<suspend (RaftPendingAgentDmLink) -> Unit> { taken ->
         appShellOpenAgentDmLink(
             taken = taken,
             liveNav = liveNav,
             navigationIntake = navigationIntake,
+            onDismissServerMenu = latestOnDismissServerMenu,
+            serverUnavailableMessage = serverUnavailableMessage,
+            signInMessage = signInMessage,
+            draftPresetText = { preset ->
+                when (preset) {
+                    RaftAgentDmDraftPreset.Hello -> dmDraftPresetHello
+                }
+            },
+        )
+    }
+    val latestOpenSetupDialogLink by rememberUpdatedState<suspend (RaftPendingSetupDialogLink) -> Unit> { taken ->
+        appShellOpenSetupDialogLink(
+            taken = taken,
+            liveNav = liveNav,
             onDismissServerMenu = latestOnDismissServerMenu,
             serverUnavailableMessage = serverUnavailableMessage,
             signInMessage = signInMessage,
@@ -1073,6 +1180,8 @@ internal fun AppShellExternalLinkNavigationEffects(
                 override suspend fun openDataExportLink(taken: RaftPendingDataExportLink) = latestOpenDataExportLink(taken)
 
                 override suspend fun openAgentDmLink(taken: RaftPendingAgentDmLink) = latestOpenAgentDmLink(taken)
+
+                override suspend fun openSetupDialogLink(taken: RaftPendingSetupDialogLink) = latestOpenSetupDialogLink(taken)
 
                 override fun openDownloadCenter(taken: RaftPendingDownloadCenterLaunch) = latestOpenDownloadCenter(taken)
 

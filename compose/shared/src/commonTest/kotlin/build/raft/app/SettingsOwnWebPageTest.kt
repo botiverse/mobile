@@ -1,7 +1,9 @@
 package build.raft.app
 
 import build.raft.app.compat.json.JSONObject
+import build.raft.app.settings.RaftOwnWebPageNavigation
 import build.raft.app.settings.raftAuthenticatedOwnWebPageUrlOrNull
+import build.raft.app.settings.raftOwnWebPageNavigation
 import build.raft.app.settings.raftUrlIsAppStoreRestrictedPurchaseUrl
 import build.raft.app.settings.raftUrlIsOwnBillingPath
 import build.raft.app.settings.settingsOwnWebExternalOpenIntent
@@ -294,6 +296,63 @@ class SettingsOwnWebPageTest {
         assertEquals(
             RaftLinkOpenIntent.Ordinary,
             settingsOwnWebExternalOpenIntent("https://docs.example.com/guide", prodBase, prodBase, emptySet()),
+        )
+    }
+
+    @Test
+    fun recap2026OpensSignedInInAppOnIosWhileServerPagesStayOutOfTheAllowlist() {
+        // Tenny (#wg-mobile-sync:#574): the recap announcement opens signed in inside the app on
+        // iOS, not in a signed-out Safari window.
+        assertEquals(
+            "$prodBase/recap/2026",
+            raftAuthenticatedOwnWebPageUrlOrNull(
+                rawUrl = "$prodBase/recap/2026",
+                activeWebBaseUrl = prodBase,
+                embedHostShell = false,
+                blockAppStoreBilling = true,
+            ),
+        )
+        for (url in listOf(
+            "$prodBase/recap",
+            "$prodBase/recap/2025",
+            "$prodBase/recap/2026/extra",
+            "$prodBase/s/hq/recap/2026",
+            "$prodBase/recap/2026?upgrade=history_30d",
+            "https://open.raft.build/recap/2026",
+        )) {
+            assertNull(
+                raftAuthenticatedOwnWebPageUrlOrNull(url, prodBase, embedHostShell = false, blockAppStoreBilling = true),
+                "must stay out of the iOS in-app page: $url",
+            )
+        }
+    }
+
+    @Test
+    fun embeddedPageHandsLinkIntentsToTheAppAndClosesWhenTheRecapLeavesForTheRoot() {
+        val recap = "$prodBase/recap/2026"
+        // The recap's short-version buttons (web `resolveShortRecapCta`) open native screens.
+        for (cta in listOf(
+            "$prodBase/s/hq/computers?dialog=add-computer",
+            "$prodBase/s/hq/computers?dialog=create-agent",
+            "$prodBase/s/hq/agent/agent-1?intent=dm&draft=hello",
+            "$prodBase/s/hq/agent/agent-1?intent=dm",
+        )) {
+            assertEquals(
+                RaftOwnWebPageNavigation.HandToApp,
+                raftOwnWebPageNavigation(recap, cta, prodBase, emptySet()),
+                cta,
+            )
+        }
+        // Close button / unavailable recap: `navigate("/")`.
+        assertEquals(RaftOwnWebPageNavigation.Close, raftOwnWebPageNavigation(recap, "$prodBase/", prodBase, emptySet()))
+        assertEquals(RaftOwnWebPageNavigation.Close, raftOwnWebPageNavigation(recap, prodBase, prodBase, emptySet()))
+        // Its own address and other pages are left to the page (and the iOS allowlist check).
+        assertEquals(RaftOwnWebPageNavigation.Stay, raftOwnWebPageNavigation(recap, recap, prodBase, emptySet()))
+        assertEquals(RaftOwnWebPageNavigation.Stay, raftOwnWebPageNavigation(recap, "$prodBase/servers", prodBase, emptySet()))
+        // Another embedded page going to the root is not closed.
+        assertEquals(
+            RaftOwnWebPageNavigation.Stay,
+            raftOwnWebPageNavigation("$prodBase/artifacts/pt_1", "$prodBase/", prodBase, emptySet()),
         )
     }
 }
