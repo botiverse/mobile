@@ -28,7 +28,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1106,15 +1105,9 @@ internal fun AppShellBuiltInContentLayer(
 ) {
     val visibleState = remember { mutableStateOf(visible) }
     visibleState.value = visible
-    val placementModifier =
-        remember(visibleState) {
-            Modifier.layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                layout(placeable.width, placeable.height) {
-                    if (visibleState.value) placeable.place(0, 0)
-                }
-            }
-        }
+    // Read in measure ([raftPlacedWhen]), not in placement only: a placement-only flip replays the
+    // cached MeasureResult and can place a child dropped in the same pass (iOS d180 / 66b84b7c).
+    val placementModifier = remember(visibleState) { Modifier.raftPlacedWhen { visibleState.value } }
     val parentBackdrop = LocalRaftStatusBarBackdrop.current
     Box(modifier = modifier.fillMaxSize().then(placementModifier)) {
         CompositionLocalProvider(
@@ -1197,7 +1190,7 @@ internal fun AppShellMobileAppTabHost(
 
 /**
  * Slot-level keep-alive host shared by [AppShellMobileAppTabHost] and Compose UI tests. Keeps up
- * to [AppShellMobileAppTabKeepAliveCap] (3) App tab compositions warm via unplaced `Modifier.layout`
+ * to [AppShellMobileAppTabKeepAliveCap] (3) App tab compositions warm via unplaced [raftPlacedWhen]
  * and isolates [LocalRaftStatusBarBackdrop] to the single active tab.
  */
 @Composable
@@ -1228,15 +1221,8 @@ internal fun AppShellMobileAppTabHostContent(
                 val active = state.activePlaceKey == slot.placeKey && state.unavailableApp == null
                 val placedState = remember { mutableStateOf(active) }
                 placedState.value = active
-                val placementModifier =
-                    remember(placedState) {
-                        Modifier.layout { measurable, constraints ->
-                            val placeable = measurable.measure(constraints)
-                            layout(placeable.width, placeable.height) {
-                                if (placedState.value) placeable.place(0, 0)
-                            }
-                        }
-                    }
+                // Read in measure ([raftPlacedWhen]): see AppShellBuiltInContentLayer.
+                val placementModifier = remember(placedState) { Modifier.raftPlacedWhen { placedState.value } }
                 Box(
                     modifier =
                         Modifier
