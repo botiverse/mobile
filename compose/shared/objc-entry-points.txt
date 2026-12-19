@@ -34,6 +34,7 @@ callable build.raft.app.RaftIosProductEventsHost.*
 callable build.raft.app.RaftIosProductEventsHost.Companion.*
 callable build.raft.app.RaftIosQaSessionBootstrapBridge.*
 callable build.raft.app.RaftIosQaSessionBootstrapBridge.Companion.*
+function build.raft.app.RaftIosUnhandledExceptionSink.recordHandsUnhandledException
 function build.raft.app.RaftIosUnhandledExceptionSink.recordUnhandledException
 callable build.raft.app.RaftIosUnhandledExceptionSink.Companion.*
 function build.raft.app.RaftIosVlcVideoEvents.onBuffering
@@ -461,6 +462,8 @@ callable kotlin.IllegalStateException.*
 callable kotlin.IllegalStateException.Companion.*
 callable kotlin.IntArray.*
 callable kotlin.IntArray.Companion.*
+callable kotlin.Long.*
+callable kotlin.Long.Companion.*
 callable kotlin.LongArray.*
 callable kotlin.LongArray.Companion.*
 callable kotlin.Pair.*
