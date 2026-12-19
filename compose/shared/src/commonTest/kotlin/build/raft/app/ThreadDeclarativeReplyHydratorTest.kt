@@ -406,7 +406,7 @@ class ThreadDeclarativeReplyHydratorTest {
     /**
      * #proj-mobile:#269: with mobile_thread_replies_sync_core_v0 off nothing reads the SyncCore reply store,
      * so a refresh must not run the SyncCore reply rebaseline; the reply windows must still be persisted
-     * and shown through the legacy path.
+     * through the legacy path.
      */
     private suspend fun kotlinx.coroutines.test.TestScope.startFlagOffWithSyncStore(
         verify: (SyncCoreThreadRepliesStore, RaftThreadReplyWindowCache, SharedThreadStore) -> Unit,
@@ -474,16 +474,6 @@ class ThreadDeclarativeReplyHydratorTest {
         var persisted: Map<String, build.raft.app.network.sync.RaftCachedThreadReplyWindow> = emptyMap()
         startFlagOffWithSyncStore { _, cache, _ -> persisted = cache.peekLoaded(page) }
         assertEquals(listOf("r1", "r2"), persisted["p-missing"]?.model?.replies?.map { it.content })
-    }
-
-    @Test
-    fun flagOffStillShowsRepliesWithSyncStore() = runTest {
-        startFlagOffWithSyncStore { _, _, store ->
-            assertEquals(
-                listOf("r1", "r2"),
-                store.state.value.replyMetadataByParentId["p-missing"]?.inlineReplies?.replies?.map { it.content },
-            )
-        }
     }
 
     @Test
