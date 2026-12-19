@@ -28,6 +28,8 @@ class SharedActivityStoreUnreadMismatch143Test {
     private fun TestScope.loadedStore(
         lists: List<List<InboxItem>>,
         readingOnSight: Set<String> = emptySet(),
+        /** `sync_inbox_rows_v0`: on, a visible Refresh of a fresh list is skipped (the sync keeps it). */
+        syncRows: Boolean = true,
     ): SharedActivityStore {
         val store =
             activityStore(
@@ -37,7 +39,7 @@ class SharedActivityStoreUnreadMismatch143Test {
                 nowMillis = { testScheduler.currentTime },
                 inboxInPlaceEnabled = { true },
                 inboxRowPositionEnabled = { true },
-                syncInboxRowsEnabled = { true },
+                syncInboxRowsEnabled = { syncRows },
                 conversationsReadOnSight = { readingOnSight },
             )
         store.dispatch(SharedActivityIntent.LoadInitial)
@@ -89,7 +91,7 @@ class SharedActivityStoreUnreadMismatch143Test {
 
     @Test
     fun aListAnswerBeforeTheReadOnArrivalLandsKeepsTheMessageRead() = runTest {
-        val store = loadedStore(listOf(listOf(row10), listOf(served11)), readingOnSight = setOf("channel-1"))
+        val store = loadedStore(listOf(listOf(row10), listOf(served11)), readingOnSight = setOf("channel-1"), syncRows = false)
         store.dispatch(live("m-11", seq = 11L, active = "channel-1"))
         runCurrent()
         assertEquals(0 to "11", store.unreadAt(), "read on arrival")
