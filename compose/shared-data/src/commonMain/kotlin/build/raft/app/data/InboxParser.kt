@@ -928,8 +928,9 @@ private data class WireSearchResult(
 
 /**
  * `GET /messages/search` page (botiverse/slock searchService.ts `MessageSearchPage` plus the
- * route's `historyLimited`). `nextCursor` and `incomplete` come only from the recent-sort text
- * walk: `nextCursor` is set when `hasMore` or `incomplete`, and continues below this page.
+ * route's `historyLimited`). `nextCursor` and `incomplete` come only from the newest-first text
+ * walk (recent sort, or relevance answered newest first with `relevanceFallback`): `nextCursor` is
+ * set when `hasMore` or `incomplete`, and continues below this page.
  */
 @Serializable
 private data class WireSearchResponse(
