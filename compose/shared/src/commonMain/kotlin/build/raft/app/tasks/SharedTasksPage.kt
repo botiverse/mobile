@@ -2844,6 +2844,58 @@ internal fun RequestTaskReplyCountEffect(
 }
 
 /**
+ * The tasks of one rendered task list whose reply count is unknown, by channel, in list order
+ * (#proj-mobile:#269). Blank channel or task ids are dropped, as [RequestTaskReplyCountEffect] does.
+ */
+internal fun taskReplyCountRequestsByChannel(
+    tasks: List<Pair<String?, String>>,
+): Map<String, List<TaskId>> {
+    val byChannel = LinkedHashMap<String, MutableList<TaskId>>()
+    tasks.forEach { (channelId, taskId) ->
+        val cleanChannelId = channelId?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+        val cleanTaskId = taskId.trim().takeIf { it.isNotEmpty() } ?: return@forEach
+        val ids = byChannel.getOrPut(cleanChannelId) { mutableListOf() }
+        if (ids.none { it.value == cleanTaskId }) ids += TaskId(cleanTaskId)
+    }
+    return byChannel
+}
+
+/**
+ * [RequestTaskReplyCountEffect] for a whole rendered task list (the tasks under a message in a
+ * channel, DM or thread timeline): one live-epoch collector and one batched request per channel
+ * instead of one of each per row (#proj-mobile:#269). [tasks]: (channel id, task id) of the rows
+ * actually composed whose count is unknown; folded Done rows are left out until opened. The loader
+ * still micro-batches and dedupes across lists.
+ */
+@Composable
+internal fun RequestTaskReplyCountsEffect(
+    serverId: String?,
+    tasks: List<Pair<String?, String>>,
+) {
+    if (tasks.isEmpty()) return
+    val stores = RaftSharedStoreRegistry.currentOrNull() ?: return
+    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+    val requests = remember(tasks) { taskReplyCountRequestsByChannel(tasks) }
+    requests.forEach { (channelId, taskIds) ->
+        key(channelId) {
+            val resolvedChannelId = ChannelId(channelId)
+            val liveEpoch by
+                remember(stores.tasksDataStore, cleanServerId, channelId) {
+                    stores.tasksDataStore.liveChannelReplyCountEpochFlow(cleanServerId, resolvedChannelId)
+                }.collectAsState(
+                    initial = stores.tasksDataStore.currentLiveChannelReplyCountEpoch(cleanServerId, resolvedChannelId),
+                )
+            if (liveEpoch > 0L) {
+                val loader = stores.taskReplyCountLoader
+                LaunchedEffect(loader, cleanServerId, channelId, taskIds, liveEpoch) {
+                    loader.request(cleanServerId, resolvedChannelId, taskIds, channelLiveEpoch = liveEpoch)
+                }
+            }
+        }
+    }
+}
+
+/**
  * web `ReplyCount`: the pink unread pixel while [unread] (a followed conversation with something
  * new, slock #17919), then a 12dp `ThreadIcon` and the count in `text-mono-meta` `foreground-hint`.
  */

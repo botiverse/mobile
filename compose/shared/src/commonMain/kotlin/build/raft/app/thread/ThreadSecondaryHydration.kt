@@ -533,11 +533,16 @@ internal class ThreadSecondaryHydration(
                 val generation = ++nextThreadRepliesRebaselineGeneration
                 generation.takeIf { threadRepliesSyncHost.beginAuthoritativeRebaseline(page, generation) }
             }
+        // #proj-mobile:#269: the SyncCore reply store only feeds readers gated by
+        // mobile_thread_replies_sync_core_v0; with the flag off neither the rebaseline nor the direct
+        // ingest runs.
+        val syncCoreRepliesEnabled = dataSource.isThreadRepliesSyncCoreEnabledFor(expectedProvenance.serverId)
         val syncCoreRepliesRebaselineGeneration =
             if (
                 skipWholeScreenReplySummariesForSyncCore ||
                 beforeFetch.surfaceKind == RaftThreadSurfaceKind.ReplyThread ||
-                beforeFetch.channelKind.normalizedThreadChannelKind() == RaftTaskConversationChannelKind
+                beforeFetch.channelKind.normalizedThreadChannelKind() == RaftTaskConversationChannelKind ||
+                !syncCoreRepliesEnabled
             ) {
                 null
             } else {
@@ -610,7 +615,7 @@ internal class ThreadSecondaryHydration(
                             dataSource.fetchFollowedThreadPayloadForContext(
                                 basePayload = beforeFetch,
                                 expectedContext = producerContext,
-                                ingestSyncCoreDirectly = syncCoreRepliesRebaselineGeneration == null,
+                                ingestSyncCoreDirectly = syncCoreRepliesEnabled && syncCoreRepliesRebaselineGeneration == null,
                             ) { snapshot, observedAt ->
                                 replySummaries = snapshot
                                 replySummariesObservedAt = observedAt

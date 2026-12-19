@@ -556,6 +556,8 @@ internal class SharedThreadStore(
     /** Test injection point: sees every held-row refresh job launched by `sync:resume` refresh fallback. */
     internal var onRefreshHeldRowsLaunchedForTest: ((Job) -> Unit)? = null
     private val openConversationRefreshToken = Any()
+    /** SyncCore reply-store work, off the main thread on one serial queue (#proj-mobile:#269). */
+    private val syncCoreReplyWorkRunner = ThreadSyncCoreReplyWorkRunner(scope)
     private var loadOlderState: LoadOlderState? = null
     private val localReplyPreviewHydrator =
         ThreadLocalReplyPreviewHydrator(
@@ -2645,10 +2647,16 @@ internal class SharedThreadStore(
                     unifiedMessageStoreEnabled = unifiedMessageStoreEnabled,
                     stagePrefix = "thread_durable_enrich",
                 ) ?: return@launch
-            if (enrichedDurable !== durableSnapshot) {
+            // #proj-mobile:#269: hydration copies the slice even when no reply preview changed
+            // (reply-count facts are re-applied), so compare the previews themselves. With none
+            // changed there is nothing to merge: skip the author-profile seeding (it can publish
+            // the members store, recomposing every row) and the state reduction. With some, seed
+            // only those rows' authors: every row of the snapshot was seeded with the first frame.
+            val repliesChanged = enrichedDurable.messagesWithChangedInlineRepliesFrom(durableSnapshot)
+            if (repliesChanged != null) {
                 dataSource.seedThreadAuthorProfiles(
                     serverId = serverId,
-                    payload = enrichedDurable,
+                    payload = repliesChanged,
                     source = "durable_last_known_replies",
                 )
                 initialAccessStateMutex.withLock {
@@ -2907,38 +2915,42 @@ internal class SharedThreadStore(
                 resolvedSyncCorePage != null &&
                 rawAuthoritativeSummaries != null &&
                 rawAuthoritativeSummaries.channelSummariesAuthoritative &&
-                RaftThreadSurfaceKind.allowsReplyInThread(surfaceKind, channelKind)
+                RaftThreadSurfaceKind.allowsReplyInThread(surfaceKind, channelKind) &&
+                isSyncCoreReplyRebaselineEnabled(expectedProvenance)
             ) {
-                val previousByIdFallback =
-                    (previous.messages + listOfNotNull(previous.originMessage)).associateBy { it.id }
-                val existingSyncCoreProjections =
-                    dataSource.peekSyncCoreReplyProjectionsIfCurrent(resolvedSyncCorePage, expectedProvenance)
-                val zeroReplyParents =
-                    (messages + listOfNotNull(originMessage)).mapNotNull { message ->
-                        if (message.id in rawAuthoritativeSummaries.channelSummaryParentIds) return@mapNotNull null
-                        if (message.replyCount > 0) return@mapNotNull null
-                        val threadChannelId =
-                            message.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
-                                ?: previousByIdFallback[message.id]?.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
-                                ?: existingSyncCoreProjections[message.id]?.identity?.threadChannelId?.takeIf { it.isNotBlank() }
-                                ?: return@mapNotNull null
-                        message.id to threadChannelId
+                // #proj-mobile:#269: O(parents) store work, off the main thread like the rebaseline commit.
+                runSyncCoreReplyRebaselineWork {
+                    val previousByIdFallback =
+                        (previous.messages + listOfNotNull(previous.originMessage)).associateBy { it.id }
+                    val existingSyncCoreProjections =
+                        dataSource.peekSyncCoreReplyProjectionsIfCurrent(resolvedSyncCorePage, expectedProvenance)
+                    val zeroReplyParents =
+                        (messages + listOfNotNull(originMessage)).mapNotNull { message ->
+                            if (message.id in rawAuthoritativeSummaries.channelSummaryParentIds) return@mapNotNull null
+                            if (message.replyCount > 0) return@mapNotNull null
+                            val threadChannelId =
+                                message.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+                                    ?: previousByIdFallback[message.id]?.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+                                    ?: existingSyncCoreProjections[message.id]?.identity?.threadChannelId?.takeIf { it.isNotBlank() }
+                                    ?: return@mapNotNull null
+                            message.id to threadChannelId
+                        }
+                    val syncCoreSnapshots =
+                        rawAuthoritativeSummaries.toAuthoritativeReplySnapshots(
+                            page = resolvedSyncCorePage,
+                            zeroReplyParents = zeroReplyParents,
+                        )
+                    if (syncCoreSnapshots.isNotEmpty()) {
+                        // Never synthesize a post-hoc rebaseline generation after a fetch: doing so
+                        // would drop concurrent live frames that arrived while the fetch was in flight
+                        // and could steal another active rebaseline on the same page. Monotonic ingest
+                        // safely promotes LocalCache/LocalChildSynthesized/empty scopes to Authoritative.
+                        dataSource.ingestAuthoritativeReplySummariesIfCurrent(
+                            page = resolvedSyncCorePage,
+                            expectedProvenance = expectedProvenance,
+                            snapshots = syncCoreSnapshots,
+                        )
                     }
-                val syncCoreSnapshots =
-                    rawAuthoritativeSummaries.toAuthoritativeReplySnapshots(
-                        page = resolvedSyncCorePage,
-                        zeroReplyParents = zeroReplyParents,
-                    )
-                if (syncCoreSnapshots.isNotEmpty()) {
-                    // Never synthesize a post-hoc rebaseline generation after a fetch: doing so
-                    // would drop concurrent live frames that arrived while the fetch was in flight
-                    // and could steal another active rebaseline on the same page. Monotonic ingest
-                    // safely promotes LocalCache/LocalChildSynthesized/empty scopes to Authoritative.
-                    dataSource.ingestAuthoritativeReplySummariesIfCurrent(
-                        page = resolvedSyncCorePage,
-                        expectedProvenance = expectedProvenance,
-                        snapshots = syncCoreSnapshots,
-                    )
                 }
             }
             return withAcceptedThreadRepliesProjection(emptyMap(), previous)
@@ -3001,54 +3013,87 @@ internal class SharedThreadStore(
                     return withAcceptedThreadRepliesProjection(emptyMap(), previous)
                         .copy(replySummariesAuthority = previous.replySummariesAuthority)
                 }
-        var syncCoreCommitted = false
         if (syncCoreGeneration != null && expectedProvenance != null) {
-            if (rawAuthoritativeSummaries != null && rawAuthoritativeSummaries.channelSummariesAuthoritative) {
-                val existingSyncCoreProjections =
-                    dataSource.peekSyncCoreReplyProjectionsIfCurrent(page, expectedProvenance)
-                val zeroReplyParents =
-                    (messages + listOfNotNull(originMessage)).mapNotNull { message ->
-                        if (message.id in rawAuthoritativeSummaries.channelSummaryParentIds) return@mapNotNull null
-                        if (message.replyCount > 0) return@mapNotNull null
-                        val threadChannelId =
-                            message.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
-                                ?: previousById[message.id]?.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
-                                ?: existingSyncCoreProjections[message.id]?.identity?.threadChannelId?.takeIf { it.isNotBlank() }
-                                ?: return@mapNotNull null
-                        message.id to threadChannelId
-                    }
-                val syncCoreSnapshots =
-                    rawAuthoritativeSummaries.toAuthoritativeReplySnapshots(
-                        page = page,
-                        zeroReplyParents = zeroReplyParents,
-                    )
-                syncCoreCommitted =
-                    dataSource.commitSyncCoreReplyRebaseline(
-                        page = page,
-                        expectedProvenance = expectedProvenance,
-                        generation = syncCoreGeneration,
-                        snapshots = syncCoreSnapshots,
-                    )
-                if (!syncCoreCommitted && syncCoreSnapshots.isNotEmpty()) {
-                    // Generation was superseded by a concurrent rebaseline on the same session-scoped
-                    // page (e.g., overlapping refresh + secondary hydration). Fold monotonically so
-                    // authoritative summaries + disk persistence are never silently dropped; if the
-                    // newer rebaseline already committed fresher data this is a reference-stable no-op.
-                    dataSource.ingestAuthoritativeReplySummariesIfCurrent(
-                        page = page,
-                        expectedProvenance = expectedProvenance,
-                        snapshots = syncCoreSnapshots,
-                    )
-                }
-            } else {
-                dataSource.abortSyncCoreReplyRebaseline(page, expectedProvenance, syncCoreGeneration)
+            val parentCandidates = messages + listOfNotNull(originMessage)
+            runSyncCoreReplyRebaselineWork {
+                commitSyncCoreReplyRebaseline(
+                    page = page,
+                    expectedProvenance = expectedProvenance,
+                    syncCoreGeneration = syncCoreGeneration,
+                    rawAuthoritativeSummaries = rawAuthoritativeSummaries,
+                    parentCandidates = parentCandidates,
+                    previousById = previousById,
+                )
             }
         }
-        if (!syncCoreCommitted && !dataSource.hasThreadRepliesSyncStore) {
+        // With mobile_thread_replies_sync_core_v0 on, the SyncCore store writes the windows through
+        // itself; without the store, or with the flag off (no SyncCore rebaseline runs), the accepted
+        // windows go to the reply-window cache here.
+        if (!dataSource.hasThreadRepliesSyncStore || !isSyncCoreReplyRebaselineEnabled(expectedProvenance)) {
             dataSource.recordReplyWindows(accepted.values)
         }
         return withAcceptedThreadRepliesProjection(accepted, previous)
             .copy(replySummariesAuthority = previous.replySummariesAuthority)
+    }
+
+    private fun runSyncCoreReplyRebaselineWork(work: () -> Unit) = syncCoreReplyWorkRunner.run(work)
+
+    /**
+     * #proj-mobile:#269: the SyncCore reply rebaseline only feeds readers gated by
+     * mobile_thread_replies_sync_core_v0, so it does not run while the flag is off. A null provenance keeps
+     * the previous behaviour (the store owns the windows).
+     */
+    private fun isSyncCoreReplyRebaselineEnabled(provenance: ReplyCacheProvenance?): Boolean =
+        provenance == null || dataSource.isThreadRepliesSyncCoreEnabledFor(provenance.serverId)
+
+    private fun commitSyncCoreReplyRebaseline(
+        page: ThreadRepliesPageIdentity,
+        expectedProvenance: ReplyCacheProvenance,
+        syncCoreGeneration: Long,
+        rawAuthoritativeSummaries: ThreadReplySummariesSnapshot?,
+        parentCandidates: List<RaftThreadMessageItem>,
+        previousById: Map<String, RaftThreadMessageItem>,
+    ) {
+        if (rawAuthoritativeSummaries == null || !rawAuthoritativeSummaries.channelSummariesAuthoritative) {
+            dataSource.abortSyncCoreReplyRebaseline(page, expectedProvenance, syncCoreGeneration)
+            return
+        }
+        val existingSyncCoreProjections =
+            dataSource.peekSyncCoreReplyProjectionsIfCurrent(page, expectedProvenance)
+        val zeroReplyParents =
+            parentCandidates.mapNotNull { message ->
+                if (message.id in rawAuthoritativeSummaries.channelSummaryParentIds) return@mapNotNull null
+                if (message.replyCount > 0) return@mapNotNull null
+                val threadChannelId =
+                    message.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+                        ?: previousById[message.id]?.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+                        ?: existingSyncCoreProjections[message.id]?.identity?.threadChannelId?.takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                message.id to threadChannelId
+            }
+        val syncCoreSnapshots =
+            rawAuthoritativeSummaries.toAuthoritativeReplySnapshots(
+                page = page,
+                zeroReplyParents = zeroReplyParents,
+            )
+        val committed =
+            dataSource.commitSyncCoreReplyRebaseline(
+                page = page,
+                expectedProvenance = expectedProvenance,
+                generation = syncCoreGeneration,
+                snapshots = syncCoreSnapshots,
+            )
+        if (!committed && syncCoreSnapshots.isNotEmpty()) {
+            // Generation was superseded by a concurrent rebaseline on the same session-scoped
+            // page (e.g., overlapping refresh + secondary hydration). Fold monotonically so
+            // authoritative summaries + disk persistence are never silently dropped; if the
+            // newer rebaseline already committed fresher data this is a reference-stable no-op.
+            dataSource.ingestAuthoritativeReplySummariesIfCurrent(
+                page = page,
+                expectedProvenance = expectedProvenance,
+                snapshots = syncCoreSnapshots,
+            )
+        }
     }
 
     private data class RefreshOutcome(
@@ -3162,7 +3207,8 @@ internal class SharedThreadStore(
         val syncCoreRepliesRebaselineGeneration =
             if (
                 basePayload.surfaceKind == RaftThreadSurfaceKind.ReplyThread ||
-                basePayload.channelKind.normalizedThreadChannelKind() == RaftTaskConversationChannelKind
+                basePayload.channelKind.normalizedThreadChannelKind() == RaftTaskConversationChannelKind ||
+                !dataSource.isThreadRepliesSyncCoreEnabledFor(refreshProvenance.serverId)
             ) {
                 null
             } else {
