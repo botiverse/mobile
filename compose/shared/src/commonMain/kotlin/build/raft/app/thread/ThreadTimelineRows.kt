@@ -32,6 +32,9 @@ import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.origin
 import build.raft.app.raftCaptureLiveRootAnchor
 import build.raft.app.model.RaftTimeContext
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.ServerId
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -195,12 +198,26 @@ internal fun ThreadSystemMessageRow(
         } else {
             null
         }
+    // A `runtime_stop_hung` notice's agent page line opens the agent's detail page (web shows the address).
+    val openAgentPage: (() -> Unit)? =
+        localizedNotice?.agentPage?.takeIf { openReminderNotice == null && onOpenMember != null }?.let { ref ->
+            {
+                onOpenMember?.invoke(
+                    MemberDetailIdentity(
+                        memberId = MemberId(ref.id),
+                        kind = MemberKind.Agent,
+                        sourceServerId = ref.serverId?.let(::ServerId),
+                    )
+                )
+            }
+        }
+    val rowLinkAction = openReminderNotice ?: openAgentPage
     Row(
         modifier =
             Modifier.fillMaxWidth()
                 .background(RaftColor.SurfaceWhite)
                 .then(
-                    if (openReminderNotice == null) {
+                    if (rowLinkAction == null) {
                         Modifier.raftClickable(
                             onClick = {
                                 expanded = !expanded
@@ -239,13 +256,13 @@ internal fun ThreadSystemMessageRow(
                     Modifier.widthIn(max = timestampLayout.maxWidthDp.dp).wrapContentWidth()
                 }
         )
-        if (openReminderNotice != null) {
+        if (rowLinkAction != null) {
             RaftTextLink(
                 text = systemBody,
-                onClick = openReminderNotice,
+                onClick = rowLinkAction,
                 variant = RaftTextLinkVariant.Muted,
                 style = RaftType.Caption.copy(color = ThreadSystemMessageBodyColor, textAlign = TextAlign.Center),
-                modifier = Modifier.weight(1f, fill = false).testTag("system-notice-reminder-link"),
+                modifier = Modifier.weight(1f, fill = false).testTag(if (openReminderNotice != null) "system-notice-reminder-link" else "system-notice-agent-page-link"),
             )
         } else {
             Text(

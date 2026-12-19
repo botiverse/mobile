@@ -34,6 +34,7 @@ import build.raft.app.data.deliveryHoldNoticeOf
 import build.raft.app.data.formatTaskCreatedFromMessageRef
 import build.raft.app.data.readAgentMigrationStarterNotice
 import build.raft.app.data.renderSystemNoticeLine
+import build.raft.app.data.stopHungAgentPage
 import build.raft.app.data.systemNoticeDurationParts
 import build.raft.app.data.systemNoticeOf
 import build.raft.app.data.taskAmendNoticeOf
@@ -373,6 +374,8 @@ internal data class ResolvedLocalizedSystemNotice(
     val text: String,
     val appendExpandedDetails: Boolean,
     val subject: SystemNoticeSubject? = null,
+    /** The agent a `runtime_stop_hung` notice's `Agent page:` line opens (the Agent detail page). */
+    val agentPage: ActionCardSpecEntityRef? = null,
 )
 
 private data class ParsedLocalizedSystemNotice(
@@ -489,6 +492,7 @@ internal fun resolveLocalizedSystemNotice(
             text = bindSystemNoticeSeparators(systemNoticeText(it, timeContext = timeContext)),
             appendExpandedDetails = true,
             subject = it.subject,
+            agentPage = it.stopHungAgentPage(),
         )
     }
     parsed.starterNotice?.let {

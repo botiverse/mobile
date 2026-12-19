@@ -189,6 +189,22 @@ fun readSystemNotice(actionMetadata: JsonElement?): SystemNotice? {
     return SystemNotice(lines = parsedLines, subject = readSystemNoticeSubject(metadata))
 }
 
+/** `systemNotice.agentStopHung.stuck` / `.agentPage`: the `runtime_stop_hung` owner notice's lines (slock#19363). */
+const val SYSTEM_NOTICE_AGENT_STOP_HUNG_STUCK_KEY: String = "systemNotice.agentStopHung.stuck"
+const val SYSTEM_NOTICE_AGENT_STOP_HUNG_PAGE_KEY: String = "systemNotice.agentStopHung.agentPage"
+
+/**
+ * The agent a `runtime_stop_hung` notice sends its reader to: the `agent` of its `stuck` line, when
+ * the notice also carries the `Agent page:` line (the server leaves that line out when it has no
+ * page address, and the App then shows no link). Null for any other notice.
+ */
+fun SystemNotice.stopHungAgentPage(): ActionCardSpecEntityRef? {
+    if (lines.none { it.key == SYSTEM_NOTICE_AGENT_STOP_HUNG_PAGE_KEY }) return null
+    val stuck = lines.firstOrNull { it.key == SYSTEM_NOTICE_AGENT_STOP_HUNG_STUCK_KEY } ?: return null
+    val agent = (stuck.params["agent"] as? SystemNoticeParam.Entity)?.ref ?: return null
+    return agent.takeIf { it.kind == ActionCardSpecEntityKind.Agent }
+}
+
 // ---------------------------------------------------------------------------
 // Rendering.
 
