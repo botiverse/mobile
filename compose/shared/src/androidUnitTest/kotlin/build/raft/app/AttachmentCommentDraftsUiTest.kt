@@ -112,7 +112,7 @@ class AttachmentCommentDraftsUiTest {
                     onRemoveImage = {},
                 )
             }
-            onNodeWithTag(AttachmentCommentAddImageTestTag).assertIsNotEnabled()
+            onNodeWithContentDescription("Add image").assertIsNotEnabled()
         }
 
     @Test
