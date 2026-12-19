@@ -159,13 +159,13 @@ class SetupDialogLinkTest {
         val admin = FakeSetupDialogHost(session("server-1"))
         executeRaftSetupDialogLink(RaftPendingSetupDialogLink(1L, RaftSetupDialogLink("ACME", RaftSetupDialog.CreateAgent), 1_000L, "tap"), admin)
         assertEquals(listOf("server-2"), admin.switchedServers)
-        assertEquals(listOf(Triple("server-2", RaftSetupDialog.CreateAgent, true)), admin.opened)
+        assertEquals(listOf<Triple<String, RaftSetupDialog?, Boolean>>(Triple("server-2", RaftSetupDialog.CreateAgent, true)), admin.opened)
 
         // A member (no registerMachines / createAgents): the page, no dialog, as web opens nothing.
         val member = FakeSetupDialogHost(session("server-1"))
         executeRaftSetupDialogLink(RaftPendingSetupDialogLink(2L, RaftSetupDialogLink("server", RaftSetupDialog.AddComputer), 1_000L, "tap"), member)
         assertTrue(member.switchedServers.isEmpty())
-        assertEquals(listOf(Triple("server-1", null, false)), member.opened)
+        assertEquals(listOf<Triple<String, RaftSetupDialog?, Boolean>>(Triple("server-1", null, false)), member.opened)
 
         val stranger = FakeSetupDialogHost(session("server-1"))
         executeRaftSetupDialogLink(RaftPendingSetupDialogLink(3L, RaftSetupDialogLink("elsewhere", RaftSetupDialog.AddComputer), 1_000L, "tap"), stranger)
