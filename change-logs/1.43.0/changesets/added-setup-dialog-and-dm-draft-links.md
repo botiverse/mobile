@@ -2,7 +2,7 @@
 type: added
 area: navigation
 platforms: [android, ios, desktop]
-pull_request: PRNUM
+pull_request: 7054
 rollout: full
 ---
 
