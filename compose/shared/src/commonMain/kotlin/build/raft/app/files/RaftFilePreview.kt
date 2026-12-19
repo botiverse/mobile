@@ -7536,7 +7536,7 @@ internal fun DrawScope.drawRaftComposerImageMosaic(
         )
         if (sample.jitter != 0f) {
             drawRect(
-                color = if (sample.jitter > 0f) Color.White else Color.Black,
+                color = if (sample.jitter > 0f) Color.White else Color.Black, // raft-color: mosaic wash over photo pixels, not UI
                 topLeft = Offset(sample.destinationX.toFloat(), sample.destinationY.toFloat()),
                 size = Size(sample.destinationWidth.toFloat(), sample.destinationHeight.toFloat()),
                 alpha = abs(sample.jitter),
