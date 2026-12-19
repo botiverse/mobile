@@ -55,9 +55,9 @@ class RaftStackPredictiveBackCancelImeUiTest {
 
     private val windowIme = RaftHostImeInsets()
     private var dispatcher: OnBackPressedDispatcher? = null
-    private var topIme: RaftHostImeInsets? = null
-    private var topActive: Boolean? = null
-    private var topInMotion: Boolean? = null
+    private val imeBySlot = HashMap<String, RaftHostImeInsets?>()
+    private val activeBySlot = HashMap<String, Boolean>()
+    private val inMotionBySlot = HashMap<String, Boolean>()
 
     private fun ComposeUiTest.showStack(): RaftPageStack {
         val stack = RaftPageStack()
@@ -70,10 +70,11 @@ class RaftStackPredictiveBackCancelImeUiTest {
             ) {
                 RaftDesignSystemTheme {
                     RaftMobilePageStackDisplay(stack) { page ->
-                        if (page.args.pageName != RAFT_APP_SHELL_PAGE && page.args.pageData["slot"] == JsonPrimitive(TOP)) {
-                            topIme = LocalRaftHostImeInsets.current
-                            topActive = LocalRaftPageActive.current
-                            topInMotion = LocalRaftStackPageInMotion.current
+                        val slot = (page.args.pageData["slot"] as? JsonPrimitive)?.content
+                        if (page.args.pageName != RAFT_APP_SHELL_PAGE && slot != null) {
+                            imeBySlot[slot] = LocalRaftHostImeInsets.current
+                            activeBySlot[slot] = LocalRaftPageActive.current
+                            inMotionBySlot[slot] = LocalRaftStackPageInMotion.current
                         }
                         Box(Modifier.fillMaxSize())
                     }
@@ -90,25 +91,29 @@ class RaftStackPredictiveBackCancelImeUiTest {
         waitForIdle()
     }
 
-    private fun ComposeUiTest.assertTopFollowsTheKeyboard(stage: String) {
+    private fun ComposeUiTest.assertTopFollowsTheKeyboard(stage: String, slot: String = TOP) {
         runOnIdle { windowIme.imeBottomPx = 720 }
         waitForIdle()
-        assertEquals(720, topIme?.effectiveImeBottomPx, "$stage: the chat on top lays out against the open keyboard")
-        assertEquals(true, topActive, "$stage: the chat on top is the active page")
-        assertEquals(false, topInMotion, "$stage: the chat on top is settled")
+        assertEquals(720, imeBySlot[slot]?.effectiveImeBottomPx, "$stage: the chat on top lays out against the open keyboard")
+        assertEquals(true, activeBySlot[slot], "$stage: the chat on top is the active page")
+        assertEquals(false, inMotionBySlot[slot], "$stage: the chat on top is settled")
         runOnIdle { windowIme.imeBottomPx = 0 }
         waitForIdle()
-        assertEquals(0, topIme?.effectiveImeBottomPx, "$stage: the chat on top follows the keyboard closing")
+        assertEquals(0, imeBySlot[slot]?.effectiveImeBottomPx, "$stage: the chat on top follows the keyboard closing")
     }
 
-    private fun ComposeUiTest.cancelledPredictiveBack(stack: RaftPageStack) {
-        val pagesBefore = stack.pages.size
+    private fun ComposeUiTest.startPredictiveBack() {
         runOnIdle {
             dispatcher!!.dispatchOnBackStarted(BackEventCompat(10f, 500f, 0f, BackEventCompat.EDGE_LEFT))
             dispatcher!!.dispatchOnBackProgressed(BackEventCompat(120f, 500f, 0.25f, BackEventCompat.EDGE_LEFT))
         }
         mainClock.advanceTimeBy(200)
         waitForIdle()
+    }
+
+    private fun ComposeUiTest.cancelledPredictiveBack(stack: RaftPageStack) {
+        val pagesBefore = stack.pages.size
+        startPredictiveBack()
         runOnIdle { dispatcher!!.dispatchOnBackCancelled() }
         mainClock.advanceTimeBy(600)
         waitForIdle()
@@ -136,6 +141,86 @@ class RaftStackPredictiveBackCancelImeUiTest {
             assertTopFollowsTheKeyboard("before the gesture")
             cancelledPredictiveBack(stack)
             assertTopFollowsTheKeyboard("after the cancelled gesture")
+        }
+
+    @Test
+    fun diagTheChatOnTopStaysActiveWhileThePreviewRuns() =
+        runRobolectricComposeUiTest {
+            val stack = showStack()
+            push(stack, "parent")
+            push(stack, TOP)
+            startPredictiveBack()
+            assertEquals(true, activeBySlot[TOP], "during the preview: the chat on top stays active")
+            assertEquals(false, inMotionBySlot[TOP], "during the preview: the chat on top stays settled")
+        }
+
+    @Test
+    fun diagSystemLikeCancelAnimatesProgressBackToZeroFirst() =
+        runRobolectricComposeUiTest {
+            val stack = showStack()
+            push(stack, "parent")
+            push(stack, TOP)
+            runOnIdle { dispatcher!!.dispatchOnBackStarted(BackEventCompat(10f, 500f, 0f, BackEventCompat.EDGE_LEFT)) }
+            for (p in listOf(0.05f, 0.1f, 0.2f, 0.3f, 0.2f, 0.1f, 0.05f, 0f)) {
+                runOnIdle { dispatcher!!.dispatchOnBackProgressed(BackEventCompat(10f + 400f * p, 500f, p, BackEventCompat.EDGE_LEFT)) }
+                mainClock.advanceTimeByFrame()
+                waitForIdle()
+            }
+            runOnIdle { dispatcher!!.dispatchOnBackCancelled() }
+            mainClock.advanceTimeBy(600)
+            waitForIdle()
+            assertEquals(3, stack.pages.size)
+            assertTopFollowsTheKeyboard("after a system-like cancel")
+        }
+
+    @Test
+    fun diagFrameSteppedCancel() =
+        runRobolectricComposeUiTest {
+            val stack = showStack()
+            push(stack, "parent")
+            push(stack, TOP)
+            mainClock.autoAdvance = false
+            runOnIdle { dispatcher!!.dispatchOnBackStarted(BackEventCompat(10f, 500f, 0f, BackEventCompat.EDGE_LEFT)) }
+            mainClock.advanceTimeByFrame()
+            for (p in listOf(0.05f, 0.1f, 0.2f, 0.3f, 0.2f, 0.1f, 0f)) {
+                runOnIdle { dispatcher!!.dispatchOnBackProgressed(BackEventCompat(10f + 400f * p, 500f, p, BackEventCompat.EDGE_LEFT)) }
+                mainClock.advanceTimeByFrame()
+            }
+            runOnIdle { dispatcher!!.dispatchOnBackCancelled() }
+            repeat(60) { mainClock.advanceTimeByFrame() }
+            mainClock.autoAdvance = true
+            waitForIdle()
+            assertEquals(3, stack.pages.size)
+            assertTopFollowsTheKeyboard("after a frame-stepped cancel")
+        }
+
+    @Test
+    fun diagCancelRightAfterStart() =
+        runRobolectricComposeUiTest {
+            val stack = showStack()
+            push(stack, "parent")
+            push(stack, TOP)
+            runOnIdle { dispatcher!!.dispatchOnBackStarted(BackEventCompat(10f, 500f, 0f, BackEventCompat.EDGE_LEFT)) }
+            mainClock.advanceTimeByFrame()
+            runOnIdle { dispatcher!!.dispatchOnBackCancelled() }
+            mainClock.advanceTimeBy(600)
+            waitForIdle()
+            assertTopFollowsTheKeyboard("after a cancel right after the start")
+        }
+
+    /** The other way out of a preview still settles the page below once the gesture lands on it. */
+    @Test
+    fun aCommittedPredictiveBackSettlesTheChatBelowAndItFollowsTheKeyboard() =
+        runRobolectricComposeUiTest {
+            val stack = showStack()
+            push(stack, "parent")
+            push(stack, TOP)
+            startPredictiveBack()
+            runOnIdle { dispatcher!!.onBackPressed() }
+            mainClock.advanceTimeBy(600)
+            waitForIdle()
+            assertEquals(2, stack.pages.size, "a released gesture pops the reply")
+            assertTopFollowsTheKeyboard("after the committed gesture", slot = "parent")
         }
 
     private fun Context.componentActivity(): ComponentActivity {
