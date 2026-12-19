@@ -13,6 +13,8 @@ import build.raft.app.RaftLucideIconName
 import build.raft.app.SharedSettingsEmbedContract
 import build.raft.app.SharedSettingsEmbedHostShell
 import build.raft.app.base.Utils
+import build.raft.app.RAFT_ARTIFACT_VIEWER_HOST_OPEN_PARAM
+import build.raft.app.raftArtifactViewerHostOpenNames
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.module.RouterModule
 import build.raft.app.compat.pager.Pager
@@ -46,6 +48,7 @@ import build.raft.app.settings.iconName
 import build.raft.app.thread.RaftMessageLinkProductionHosts
 import build.raft.app.thread.isRaftLinkIdentifier
 import build.raft.app.thread.raftOwnWebLinkPath
+import build.raft.app.thread.raftLinkPercentDecodeOrNull
 
 internal const val SETTINGS_WEB_VIEW_TARGET_URL = "settingsWebViewTargetUrl"
 
@@ -70,7 +73,10 @@ internal const val SETTINGS_WEB_VIEW_TARGET_URL = "settingsWebViewTargetUrl"
  *   purchase URLs and allowlists only verified paywall-free pages: standalone Artifact fallback
  *   pages (`/artifacts/<id>` and `/artifacts/<id>/v/<n>`) and the 2026 recap (`/recap/2026`).
  * - When [embedHostShell] is true, enforces `embed=raft-settings-v1&shell=host` while preserving
- *   other query params and non-`#host=` fragments.
+ *   other query params and non-`#host=` fragments; on the 2026 recap (`/recap/2026`) it also
+ *   declares `hostOpen=intent` ([RAFT_OWN_WEB_PAGE_HOST_OPEN_INTENT]), so the recap asks the app to
+ *   open its native link intents with `#host=open&to=…` ([raftOwnWebPageHostOpenIntentTarget]).
+ *   Only the app adds it: an incoming `hostOpen` is a reserved `host*` param and dropped above.
  */
 internal fun raftAuthenticatedOwnWebPageUrlOrNull(
     rawUrl: String,
@@ -136,10 +142,14 @@ internal fun raftAuthenticatedOwnWebPageUrlOrNull(
 
     val nextParts =
         if (embedHostShell) {
-            buildList(keptQueryParts.size + 2) {
+            buildList(keptQueryParts.size + 3) {
                 addAll(keptQueryParts)
                 add("embed=$SharedSettingsEmbedContract")
                 add("shell=$SharedSettingsEmbedHostShell")
+                // Only the app declares it (an incoming `host*` param was dropped above).
+                if (raftOwnWebPathSegmentsAreRecap(normalizedSegments)) {
+                    add("$RAFT_ARTIFACT_VIEWER_HOST_OPEN_PARAM=$RAFT_OWN_WEB_PAGE_HOST_OPEN_INTENT")
+                }
             }
         } else {
             keptQueryParts
@@ -411,16 +421,25 @@ internal fun raftOwnWebPageIsRecap(url: String): Boolean =
 
 /**
  * What an embedded own web page does when its page moves to [nextUrl] (a link or a client-side
- * route change, pushState included). The caller passes only [nextUrl]s on the page's own origin.
+ * route change, pushState included, or a fragment the page sets in place). The caller passes only
+ * [nextUrl]s on the page's own origin.
  * - [RaftOwnWebPageNavigation.Close] for `#host=close`: the page asks the app to close it (the
  *   embed close contract the Artifact page's Back already uses, `RAFT_ARTIFACT_VIEWER_CLOSE_FRAGMENT`;
  *   slock #19588 writes it from the recap's × under `shell=host&back=host`). Any own web page, the
  *   fragment exactly `host=close`; the hash is set in place, so a polling WebView (iOS, Desktop)
  *   cannot miss it.
- * - [RaftOwnWebPageNavigation.HandToApp]: a link intent the app opens natively
+ * - [RaftOwnWebPageNavigation.HandToApp] for `#host=open&to=<encodeURIComponent(path and query)>`
+ *   on a page opened with `hostOpen=intent` (only the 2026 recap, [raftAuthenticatedOwnWebPageUrlOrNull]):
+ *   the recap's short-version buttons ask the app to open a native link intent while the page stays
+ *   put ([raftOwnWebPageHostOpenIntentTarget]). Web strips `?dialog=` / `?intent=` right after it
+ *   routes, so an iOS / Desktop WebView polling the address every 250 ms mostly missed those
+ *   routes; the hash stays until the app acts. Checked before any other rule. A request the app
+ *   does not accept (another origin, a non-intent path, a malformed value) stays.
+ * - [RaftOwnWebPageNavigation.HandToApp]: the page routing to a link intent the app opens natively
  *   ([raftOwnLinkIsNativeIntent]: Add Computer, Create Agent, an agent DM with its draft, Send to
- *   agent, the server picker `/servers`): the page closes and the app opens it, on every platform (the recap's short-version
- *   buttons, slock #19569), instead of the web dialog inside the embedded page.
+ *   agent, the server picker `/servers`): the page closes and the app opens it, on every platform
+ *   (the recap on a web without `hostOpen=intent`, slock #19569), instead of the web dialog inside
+ *   the embedded page.
  * - [RaftOwnWebPageNavigation.Close]: the recap leaving `/recap/2026` for any other page. Its ×
  *   on web builds before #19588 (and the recap not being available) does `navigate("/")`, which
  *   the web root at once replaces with `/s/<slug>/…` or `/servers`. iOS and Desktop poll the
@@ -437,8 +456,13 @@ internal fun raftOwnWebPageNavigation(
     appHosts: Set<String> = RaftClientConfigAppHosts.current,
 ): RaftOwnWebPageNavigation {
     if (raftOwnWebPageAsksHostClose(nextUrl)) return RaftOwnWebPageNavigation.Close
+    if (raftOwnWebPageDeclaresHostOpenIntent(openedUrl)) {
+        raftOwnWebPageHostOpenIntentTarget(nextUrl, activeWebBaseUrl, appHosts)?.let {
+            return RaftOwnWebPageNavigation.HandToApp(it, hostOpen = true)
+        }
+    }
     val cleanNext = stripRaftOwnWebPageEmbedParams(nextUrl)
-    if (raftOwnLinkIsNativeIntent(cleanNext, activeWebBaseUrl, appHosts)) return RaftOwnWebPageNavigation.HandToApp
+    if (raftOwnLinkIsNativeIntent(cleanNext, activeWebBaseUrl, appHosts)) return RaftOwnWebPageNavigation.HandToApp(cleanNext)
     if (raftOwnWebPageIsRecap(openedUrl)) {
         val nextSegments = raftNormalizedOwnWebPathSegmentsOrNull(raftRawPathOf(cleanNext.trim()))
         if (nextSegments != null && !raftOwnWebPathSegmentsAreRecap(nextSegments)) return RaftOwnWebPageNavigation.Close
@@ -455,7 +479,76 @@ internal fun raftOwnWebPageAsksHostClose(url: String): Boolean {
     return hashIndex >= 0 && url.substring(hashIndex + 1) == RAFT_OWN_WEB_PAGE_CLOSE_FRAGMENT
 }
 
-internal enum class RaftOwnWebPageNavigation { Stay, HandToApp, Close }
+/**
+ * The `hostOpen` value (the Artifact viewer's [RAFT_ARTIFACT_VIEWER_HOST_OPEN_PARAM], comma-separated
+ * names) by which the app tells the 2026 recap it opens native link intents itself: the page then
+ * sets its fragment in place (replaced, no history entry) to `#host=open&to=<encodeURIComponent(address)>`
+ * instead of routing, the address one of `/servers`, `/s/<slug>/computers?dialog=add-computer|create-agent`,
+ * `/s/<slug>/agent/<id>?intent=dm[&draft=hello]` (slock `artifactHostOpenHash`'s format).
+ */
+internal const val RAFT_OWN_WEB_PAGE_HOST_OPEN_INTENT = "intent"
+
+private const val RAFT_OWN_WEB_PAGE_HOST_OPEN_REQUEST_PREFIX = "host=open&to="
+
+/** Whether a `#host=open&to=` request is one [encodeURIComponent] wrote: slock's `[\w.!~*'()%-]+`. */
+private val RaftOwnWebPageHostOpenEncodedValue = Regex("^[A-Za-z0-9_.!~*'()%-]+$")
+
+/** Whether the page was opened at [openedUrl] declaring `hostOpen=intent`: only the 2026 recap is. */
+internal fun raftOwnWebPageDeclaresHostOpenIntent(openedUrl: String): Boolean =
+    raftOwnWebPageIsRecap(openedUrl) && RAFT_OWN_WEB_PAGE_HOST_OPEN_INTENT in raftArtifactViewerHostOpenNames(openedUrl)
+
+/** Whether [url]'s fragment is a `#host=open&to=…` request, accepted or not. */
+internal fun raftOwnWebPageAsksHostOpen(url: String): Boolean =
+    url.substringAfter('#', "").startsWith(RAFT_OWN_WEB_PAGE_HOST_OPEN_REQUEST_PREFIX)
+
+/**
+ * The absolute native link intent [url]'s `#host=open&to=…` asks the app to open, or null. `to` is
+ * decoded once and resolved against [url]'s own origin; it must be a path (and query) only: no
+ * scheme or host, not `//…`, no backslash, `#`, `@`, whitespace or control character, and the
+ * origin must be unchanged once it is appended. Accepted only when [raftOwnLinkIsNativeIntent] holds
+ * for the result (Add Computer, Create Agent, an agent DM with or without its draft, the server
+ * picker `/servers`, Send to agent); anything else (Settings, `/servers/<id>/upgrade`, a message, …) is null.
+ */
+internal fun raftOwnWebPageHostOpenIntentTarget(
+    url: String,
+    activeWebBaseUrl: String?,
+    appHosts: Set<String> = RaftClientConfigAppHosts.current,
+): String? {
+    val fragment = url.substringAfter('#', "")
+    if (!fragment.startsWith(RAFT_OWN_WEB_PAGE_HOST_OPEN_REQUEST_PREFIX)) return null
+    val encoded = fragment.removePrefix(RAFT_OWN_WEB_PAGE_HOST_OPEN_REQUEST_PREFIX)
+    if (!RaftOwnWebPageHostOpenEncodedValue.matches(encoded)) return null
+    val to = raftLinkPercentDecodeOrNull(encoded) ?: return null
+    if (!to.startsWith("/") || to.startsWith("//")) return null
+    if (to.any { it == '\\' || it == '#' || it == '@' || it.isWhitespace() || it.code < 0x20 || it.code == 0x7f }) return null
+    val origin = raftWebOriginOf(url.trim()) ?: return null
+    val target = origin + to
+    if (raftWebOriginOf(target) != origin) return null
+    return target.takeIf { raftOwnLinkIsNativeIntent(it, activeWebBaseUrl, appHosts) }
+}
+
+/** What [raftOwnWebPageNavigation] decided. */
+internal sealed interface RaftOwnWebPageNavigation {
+    val logName: String
+
+    /** The page carries on (the App Store allowlist check follows). */
+    data object Stay : RaftOwnWebPageNavigation {
+        override val logName = "stay"
+    }
+
+    /** The page closes. */
+    data object Close : RaftOwnWebPageNavigation {
+        override val logName = "close"
+    }
+
+    /**
+     * The page closes and the app opens [target] natively (an absolute own-origin link intent,
+     * embed params and `#host=` stripped); [hostOpen] when the page asked with `#host=open&to=`.
+     */
+    data class HandToApp(val target: String, val hostOpen: Boolean = false) : RaftOwnWebPageNavigation {
+        override val logName = "hand_to_app"
+    }
+}
 
 internal fun settingsWebViewTargetUrlFromPageData(params: JSONObject): String? =
     params.optString(SETTINGS_WEB_VIEW_TARGET_URL).trim().takeIf { it.isNotEmpty() }
@@ -594,20 +687,31 @@ internal fun SettingsOwnWebViewPage(pager: Pager) {
                 if (update.state.isLoading) {
                     webViewController.stop()
                 }
-                val cleanTarget = stripRaftOwnWebPageEmbedParams(nextUrl)
+                val logTarget =
+                    (navigation as? RaftOwnWebPageNavigation.HandToApp)?.target ?: stripRaftOwnWebPageEmbedParams(nextUrl)
                 bridge.log(
-                    "settings_web-page_navigation_${navigation.name.lowercase()} " +
-                        "hostClose=${raftOwnWebPageAsksHostClose(nextUrl)} url=${raftOwnWebUrlForLog(cleanTarget)}"
+                    "settings_web-page_navigation_${navigation.logName} " +
+                        "hostClose=${raftOwnWebPageAsksHostClose(nextUrl)} " +
+                        "hostOpen=${(navigation as? RaftOwnWebPageNavigation.HandToApp)?.hostOpen == true} " +
+                        "url=${raftOwnWebUrlForLog(logTarget)}"
                 )
                 pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage()
-                if (navigation == RaftOwnWebPageNavigation.HandToApp) {
+                if (navigation is RaftOwnWebPageNavigation.HandToApp) {
                     if (linkNavigator != null) {
-                        linkNavigator.open(cleanTarget)
+                        linkNavigator.open(navigation.target)
                     } else {
                         bridge.log("settings_web-page_hand_to_app_skip reason=no_link_navigator")
                     }
                 }
             } else if (nextUrl.isNotEmpty() && raftWebOriginOf(nextUrl) == expectedOrigin) {
+                if (!deflectedNavigation && raftOwnWebPageAsksHostOpen(nextUrl)) {
+                    // A `#host=open&to=` the app did not accept (undeclared page, non-intent or
+                    // foreign address): the page stays.
+                    bridge.logWarn(
+                        "settings_web-page_host_open_ignored declared=${raftOwnWebPageDeclaresHostOpenIntent(validatedUrl)} " +
+                            "url=${raftOwnWebUrlForLog(stripRaftOwnWebPageEmbedParams(nextUrl))}"
+                    )
+                }
                 // iOS App Store Guideline 3.1.1: catch client-side SPA pushState navigations that
                 // leave the iOS allowlist (e.g. "Linked from" navigating to a channel, or billing/
                 // upgrade routes). Stop immediately, check restricted purchase rules, hand off to
