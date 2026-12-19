@@ -4161,8 +4161,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
         var after = live.row
         var rereadAsked = false
-        // The reader's own send reads the conversation on the server, and no read state comes to say so.
-        if (seq != null && own && (after.unreadCount > 0 || after.hasMention)) {
+        // The reader's own send reads the conversation on the server, and no read state comes to say so: a row
+        // already shown read notes the read too, so an answer from before it does not bring the unread back. Not a
+        // message an agent sent for the reader, nor a silent record (`countsUnread: false`): the server takes
+        // neither as their read (slock#19541, #raft-architecture:#94).
+        val readsAsOwnSend = own && message.delegatedBy == null && message.countsUnread && provenance?.countsUnread != false
+        if (seq != null && readsAsOwnSend) {
             val read = reduceActivityRow(after, ActivityRowEvent.Read(seq))
             rereadAsked = read.reread
             if (read.reread) {
