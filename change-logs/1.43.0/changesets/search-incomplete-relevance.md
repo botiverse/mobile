@@ -5,7 +5,7 @@ platforms:
   - android
   - ios
   - desktop
-pull_request: PR_NUMBER
+pull_request: 7056
 rollout: full
 ---
 
