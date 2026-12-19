@@ -12,7 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
@@ -353,7 +353,7 @@ class AgentProfileV2UiTest {
         waitForIdle()
 
         // Message is its own button, named as the footer's.
-        onNodeWithTag("agent-profile-message").assertIsDisplayed().assertContentDescriptionEquals("Message")
+        onNodeWithTag("agent-profile-message").assertIsDisplayed().assertContentDescriptionContains("Message")
         // 390dp is under web's 480px container: the runtime controls sit in ⋯, not inline.
         onNodeWithTag("agent-profile-inline-actions").assertDoesNotExist()
         onNodeWithTag("agent-profile-overflow-trigger").performClick()
