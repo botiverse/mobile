@@ -82,9 +82,7 @@ internal fun raftRemapContentForCanvas(
             content.raftComposerImageResolvedDrawOperations().map { op ->
                 when (op) {
                     is RaftComposerImageDrawOperation.Mosaic ->
-                        RaftComposerImageDrawOperation.Mosaic(
-                            raftRemapMosaicTiles(op.tiles, oldCrop, newCrop, oldCanvasSize, newCanvasSize)
-                        )
+                        op.copy(tiles = raftRemapMosaicTiles(op.tiles, oldCrop, newCrop, oldCanvasSize, newCanvasSize))
                     is RaftComposerImageDrawOperation.Pencil ->
                         RaftComposerImageDrawOperation.Pencil(remap(op.stroke))
                 }
