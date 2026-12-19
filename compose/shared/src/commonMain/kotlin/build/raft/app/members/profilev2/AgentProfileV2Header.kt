@@ -3,9 +3,9 @@ package build.raft.app.members.profilev2
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -22,6 +22,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.AgentLoungeIcon
+import build.raft.app.MembersAgentLifecycleAction
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftContentLucideIcon
 import build.raft.app.RaftHeaderStackedLines
@@ -36,6 +37,7 @@ import build.raft.app.members.LocalRaftMembersWideSplitDetail
 import build.raft.app.members.MembersRaftAvatar
 import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.detailHandle
+import build.raft.app.members.iconName
 import build.raft.app.members.raftMembersDetailShowsBack
 import build.raft.app.model.MemberProfile
 import build.raft.app.resources.*
@@ -51,6 +53,7 @@ import build.raft.designsystem.components.RaftDropdownMenu
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftMenuItem
+import build.raft.designsystem.components.RaftMenuSeparator
 import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.raftPaneGridFitHead
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
@@ -63,21 +66,65 @@ import build.raft.designsystem.tokens.RaftStroke
 private val AgentProfileV2HeaderContentMargin: Dp = 16.dp
 
 /**
- * Sticky root header for grouped Agent Profile v2 (slock #19341/#19353/#19358):
- * - Shows avatar, display name, and `@handle` ONLY once the head block has scrolled out of view
- *   ([showIdentity] == true).
- * - Overflow menu `⋯` holds only Lounge (when offered); management actions live in the Actions
- *   group at the end of the page. When there is nothing to hold, no `⋯` is rendered.
+ * Web `agentRuntimeControls` for the grouped profile's head (slock #19555): which of Start, Stop and
+ * Restart / Reset it offers now. Runtime control is the profile's own management right, never on an
+ * external agent, an App's identity (the App runs it) or an archived agent. Start while it is not
+ * running and its Computer is reachable; Stop while it runs, or while it waits on an offline Computer
+ * a person did not stop it on; Restart / Reset whenever its Computer is reachable. [online] null
+ * (presence not known yet) offers neither Start nor Stop.
+ */
+internal data class AgentProfileV2HeaderControls(
+    val start: Boolean,
+    val stop: Boolean,
+    val restartReset: Boolean,
+) {
+    val startStop: Boolean get() = start || stop
+}
+
+internal fun agentProfileV2HeaderControls(
+    canManage: Boolean,
+    deleted: Boolean,
+    appManaged: Boolean,
+    isExternalAgent: Boolean,
+    online: Boolean?,
+    computerOffline: Boolean,
+    stoppedByPerson: Boolean,
+): AgentProfileV2HeaderControls {
+    val canControl = canManage && !deleted && !appManaged && !isExternalAgent
+    return AgentProfileV2HeaderControls(
+        start = canControl && online == false && !computerOffline,
+        stop = canControl && (online == true || (computerOffline && !stoppedByPerson)),
+        restartReset = canControl && !computerOffline,
+    )
+}
+
+/** Web `.agent-profile-header-container` `@container (max-width: 480px)`: narrower, the head folds its commands into `⋯`. */
+private val AgentProfileV2HeaderInlineActionsMinWidth: Dp = 480.dp
+
+/**
+ * Root header for grouped Agent Profile v2: the tabbed profile's head as it is (web
+ * `AgentDetailHeader`, slock #19555, artin's option A 2026-12-19).
+ * - Always shows the avatar, display name and `@handle`.
+ * - Message (named as the footer's button) is its own icon button at every width.
+ * - Call, Lounge, Start / Stop and Restart / Reset show as buttons while the head is wider than
+ *   480dp and fold into `⋯` when narrower. An App's identity and an archived agent get no runtime
+ *   controls; nothing to offer means no `⋯`.
  */
 @Composable
 internal fun AgentProfileV2RootHeader(
     member: MemberProfile,
     deleted: Boolean,
-    showIdentity: Boolean,
     memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
     onBack: () -> Unit,
+    onMessage: (() -> Unit)? = null,
+    messageOpening: Boolean = false,
+    onCall: (() -> Unit)? = null,
     onOpenLounge: (() -> Unit)? = null,
     loungeOpening: Boolean = false,
+    controls: AgentProfileV2HeaderControls = AgentProfileV2HeaderControls(start = false, stop = false, restartReset = false),
+    lifecycleBusy: Boolean = false,
+    onStartStop: () -> Unit = {},
+    onRestartReset: () -> Unit = {},
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -91,6 +138,12 @@ internal fun AgentProfileV2RootHeader(
     val startInset = if (showsBack) RaftBackButtonDefaults.EdgeInset else AgentProfileV2HeaderContentMargin
     val endInset = RaftBackButtonDefaults.EdgeInset
     val headerMeta = if (deleted) stringResource(Res.string.member_status_deleted) else member.detailHandle
+    // Web: an archived agent's head offers nothing but Back / Close.
+    val call = onCall.takeIf { !deleted }
+    val lounge = onOpenLounge.takeIf { !deleted }
+    val message = onMessage.takeIf { !deleted }
+    val runtime = if (deleted) AgentProfileV2HeaderControls(start = false, stop = false, restartReset = false) else controls
+    val hasFoldingCommands = call != null || lounge != null || runtime.startStop || runtime.restartReset
 
     Column(
         modifier =
@@ -103,28 +156,28 @@ internal fun AgentProfileV2RootHeader(
                 .testTag("agent-profile-v2-header"),
     ) {
         CompositionLocalProvider(LocalRaftBarButtons provides true) {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .raftSafeAreaHorizontalPadding()
-                        .height(RaftTheme.controls.headHeight - RaftStroke.Hairline)
-                        .padding(start = startInset, end = endInset),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
-            ) {
-                if (showsBack) {
-                    Box(Modifier.testTag("agent-mobile-back")) {
-                        RaftPaneAwareBackButton(onClick = onBack)
+            BoxWithConstraints(Modifier.fillMaxWidth().raftSafeAreaHorizontalPadding()) {
+                val inlineActions = maxWidth > AgentProfileV2HeaderInlineActionsMinWidth
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(RaftTheme.controls.headHeight - RaftStroke.Hairline)
+                            .padding(start = startInset, end = endInset),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
+                ) {
+                    if (showsBack) {
+                        Box(Modifier.testTag("agent-mobile-back")) {
+                            RaftPaneAwareBackButton(onClick = onBack)
+                        }
                     }
-                }
-                if (showIdentity) {
                     Row(
-                        modifier = Modifier.weight(1f).testTag("agent-profile-v2-sticky-identity"),
+                        modifier = Modifier.weight(1f).testTag("agent-profile-v2-identity"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
                     ) {
-                        Box(Modifier.padding(horizontal = RaftPanelHeadAvatarRing)) {
+                        Box(Modifier.padding(horizontal = RaftPanelHeadAvatarRing).testTag("agent-profile-v2-header-avatar")) {
                             MembersRaftAvatar(
                                 member = member,
                                 size = RaftTheme.controls.headAvatar,
@@ -138,7 +191,7 @@ internal fun AgentProfileV2RootHeader(
                             ) {
                                 RaftText(
                                     text = member.displayName,
-                                    modifier = Modifier.alignByBaseline().testTag("agent-profile-v2-sticky-name"),
+                                    modifier = Modifier.alignByBaseline().testTag("agent-profile-v2-header-name"),
                                     style = typography.headline,
                                     color = colors.foreground,
                                     maxLines = 1,
@@ -146,7 +199,7 @@ internal fun AgentProfileV2RootHeader(
                                 )
                                 RaftText(
                                     text = headerMeta,
-                                    modifier = Modifier.weight(1f).alignByBaseline(),
+                                    modifier = Modifier.weight(1f).alignByBaseline().testTag("agent-profile-v2-header-meta"),
                                     style = if (deleted) typography.caption else typography.monoMeta.copy(lineHeight = typography.caption.lineHeight),
                                     color = if (deleted) colors.dangerStrong else colors.foregroundHint,
                                     maxLines = 1,
@@ -161,6 +214,7 @@ internal fun AgentProfileV2RootHeader(
                                         {
                                             RaftText(
                                                 text = meta,
+                                                modifier = Modifier.testTag("agent-profile-v2-header-meta"),
                                                 style = if (deleted) typography.caption else typography.monoMeta.copy(lineHeight = typography.caption.lineHeight),
                                                 color = if (deleted) colors.dangerStrong else colors.foregroundHint,
                                                 maxLines = 1,
@@ -171,7 +225,7 @@ internal fun AgentProfileV2RootHeader(
                             ) {
                                 RaftText(
                                     text = member.displayName,
-                                    modifier = Modifier.testTag("agent-profile-v2-sticky-name"),
+                                    modifier = Modifier.testTag("agent-profile-v2-header-name"),
                                     style = typography.headline,
                                     color = colors.foreground,
                                     maxLines = 1,
@@ -180,21 +234,47 @@ internal fun AgentProfileV2RootHeader(
                             }
                         }
                     }
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (onOpenLounge != null) {
-                        AgentProfileV2OverflowMenu(
-                            onOpenLounge = onOpenLounge,
-                            loungeOpening = loungeOpening,
-                        )
-                    }
-                    if (paneCloses) {
-                        RaftSidePaneCloseButton()
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (message != null) {
+                            val messageLabel = stringResource(Res.string.member_label_message)
+                            RaftIconButton(
+                                onClick = message,
+                                tooltip = messageLabel,
+                                variant = RaftButtonVariant.Ghost,
+                                size = RaftIconButtonSize.Lg,
+                                loading = messageOpening,
+                                modifier = Modifier.testTag("agent-profile-message"),
+                            ) {
+                                RaftContentLucideIcon(RaftLucideIconName.DirectMessage, size = RaftTheme.controls.barIconSize)
+                            }
+                        }
+                        if (hasFoldingCommands && inlineActions) {
+                            AgentProfileV2InlineActions(
+                                onCall = call,
+                                onOpenLounge = lounge,
+                                loungeOpening = loungeOpening,
+                                controls = runtime,
+                                lifecycleBusy = lifecycleBusy,
+                                onStartStop = onStartStop,
+                                onRestartReset = onRestartReset,
+                            )
+                        } else if (hasFoldingCommands) {
+                            AgentProfileV2OverflowMenu(
+                                onCall = call,
+                                onOpenLounge = lounge,
+                                loungeOpening = loungeOpening,
+                                controls = runtime,
+                                lifecycleBusy = lifecycleBusy,
+                                onStartStop = onStartStop,
+                                onRestartReset = onRestartReset,
+                            )
+                        }
+                        if (paneCloses) {
+                            RaftSidePaneCloseButton()
+                        }
                     }
                 }
             }
@@ -203,18 +283,91 @@ internal fun AgentProfileV2RootHeader(
     }
 }
 
+/** Web `AgentProfileOverflowMenu` `agent-profile-inline-actions`: the head's commands as buttons, with room. */
+@Composable
+private fun AgentProfileV2InlineActions(
+    onCall: (() -> Unit)?,
+    onOpenLounge: (() -> Unit)?,
+    loungeOpening: Boolean,
+    controls: AgentProfileV2HeaderControls,
+    lifecycleBusy: Boolean,
+    onStartStop: () -> Unit,
+    onRestartReset: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.testTag("agent-profile-inline-actions"),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (onCall != null) {
+            RaftIconButton(
+                onClick = onCall,
+                tooltip = stringResource(Res.string.agent_voice_call_action),
+                variant = RaftButtonVariant.Ghost,
+                size = RaftIconButtonSize.Lg,
+                modifier = Modifier.testTag("agent-profile-inline-call"),
+            ) {
+                RaftContentLucideIcon(RaftLucideIconName.Phone, size = RaftTheme.controls.barIconSize)
+            }
+        }
+        if (onOpenLounge != null) {
+            RaftIconButton(
+                onClick = onOpenLounge,
+                tooltip = stringResource(Res.string.agent_lounge_label),
+                variant = RaftButtonVariant.Ghost,
+                size = RaftIconButtonSize.Lg,
+                loading = loungeOpening,
+                modifier = Modifier.testTag("agent-profile-inline-lounge"),
+            ) {
+                RaftContentLucideIcon(AgentLoungeIcon, size = RaftTheme.controls.barIconSize)
+            }
+        }
+        if (controls.startStop) {
+            val action = if (controls.stop) MembersAgentLifecycleAction.Stop else MembersAgentLifecycleAction.Start
+            RaftIconButton(
+                onClick = onStartStop,
+                tooltip = action.headerLabel(),
+                variant = RaftButtonVariant.Ghost,
+                size = RaftIconButtonSize.Lg,
+                enabled = !lifecycleBusy,
+                modifier = Modifier.testTag("agent-profile-inline-start-stop"),
+            ) {
+                RaftContentLucideIcon(action.iconName, size = RaftTheme.controls.barIconSize)
+            }
+        }
+        if (controls.restartReset) {
+            RaftIconButton(
+                onClick = onRestartReset,
+                tooltip = stringResource(Res.string.member_label_restart_reset),
+                variant = RaftButtonVariant.Ghost,
+                size = RaftIconButtonSize.Lg,
+                enabled = !lifecycleBusy,
+                modifier = Modifier.testTag("agent-profile-inline-restart-reset"),
+            ) {
+                RaftContentLucideIcon(RaftLucideIconName.RotateCcw, size = RaftTheme.controls.barIconSize)
+            }
+        }
+    }
+}
+
 /**
- * Web `AgentProfileMenu` (slock #19358): `⋯` holds only Lounge (where applicable);
- * actions on the agent live in the actions group at the end of the page.
+ * Web `AgentProfileOverflowMenu` `⋯` on a narrow head (slock #19555): reach the agent (Call, Lounge),
+ * then its runtime (Start / Stop, Restart / Reset), a divider only between groups with items.
  */
 @Composable
 private fun AgentProfileV2OverflowMenu(
-    onOpenLounge: () -> Unit,
+    onCall: (() -> Unit)?,
+    onOpenLounge: (() -> Unit)?,
     loungeOpening: Boolean,
+    controls: AgentProfileV2HeaderControls,
+    lifecycleBusy: Boolean,
+    onStartStop: () -> Unit,
+    onRestartReset: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val moreLabel = stringResource(Res.string.tab_more)
-    val loungeLabel = stringResource(Res.string.agent_lounge_label)
+    val hasReachItems = onCall != null || onOpenLounge != null
+    val hasRuntimeItems = controls.startStop || controls.restartReset
     Box {
         RaftIconButton(
             onClick = { menuOpen = !menuOpen },
@@ -222,7 +375,7 @@ private fun AgentProfileV2OverflowMenu(
             variant = RaftButtonVariant.Ghost,
             size = RaftIconButtonSize.Lg,
             loading = loungeOpening,
-            modifier = Modifier.testTag("agent-profile-menu-trigger"),
+            modifier = Modifier.testTag("agent-profile-overflow-trigger"),
         ) {
             RaftContentLucideIcon(RaftLucideIconName.EllipsisVertical, size = RaftTheme.controls.barIconSize)
         }
@@ -230,20 +383,69 @@ private fun AgentProfileV2OverflowMenu(
             expanded = menuOpen,
             onDismissRequest = { menuOpen = false },
             alignEnd = true,
-            modifier = Modifier.testTag("agent-profile-menu"),
+            modifier = Modifier.testTag("agent-profile-overflow-menu"),
         ) {
-            RaftMenuItem(
-                text = loungeLabel,
-                onClick = {
-                    menuOpen = false
-                    onOpenLounge()
-                },
-                leadingIcon = { RaftSlotIcon(AgentLoungeIcon) },
-                modifier = Modifier.testTag("agent-profile-menu-lounge"),
-            )
+            if (onCall != null) {
+                RaftMenuItem(
+                    text = stringResource(Res.string.agent_voice_call_action),
+                    onClick = {
+                        menuOpen = false
+                        onCall()
+                    },
+                    leadingIcon = { RaftSlotIcon(RaftLucideIconName.Phone) },
+                    modifier = Modifier.testTag("agent-profile-overflow-call"),
+                )
+            }
+            if (onOpenLounge != null) {
+                RaftMenuItem(
+                    text = stringResource(Res.string.agent_lounge_label),
+                    onClick = {
+                        menuOpen = false
+                        onOpenLounge()
+                    },
+                    leadingIcon = { RaftSlotIcon(AgentLoungeIcon) },
+                    modifier = Modifier.testTag("agent-profile-overflow-lounge"),
+                )
+            }
+            if (hasReachItems && hasRuntimeItems) {
+                RaftMenuSeparator()
+            }
+            if (controls.startStop) {
+                val action = if (controls.stop) MembersAgentLifecycleAction.Stop else MembersAgentLifecycleAction.Start
+                RaftMenuItem(
+                    text = action.headerLabel(),
+                    onClick = {
+                        menuOpen = false
+                        onStartStop()
+                    },
+                    enabled = !lifecycleBusy,
+                    leadingIcon = { RaftSlotIcon(action.iconName) },
+                    modifier = Modifier.testTag("agent-profile-overflow-start-stop"),
+                )
+            }
+            if (controls.restartReset) {
+                RaftMenuItem(
+                    text = stringResource(Res.string.member_label_restart_reset),
+                    onClick = {
+                        menuOpen = false
+                        onRestartReset()
+                    },
+                    enabled = !lifecycleBusy,
+                    leadingIcon = { RaftSlotIcon(RaftLucideIconName.RotateCcw) },
+                    modifier = Modifier.testTag("agent-profile-overflow-restart-reset"),
+                )
+            }
         }
     }
 }
+
+@Composable
+private fun MembersAgentLifecycleAction.headerLabel(): String =
+    if (this == MembersAgentLifecycleAction.Stop) {
+        stringResource(Res.string.member_action_stop_agent)
+    } else {
+        stringResource(Res.string.member_action_start_agent)
+    }
 
 /**
  * Pushed sub-page header (web `AgentProfilePushedPage`, slock #19341): Back returns to the

@@ -15,15 +15,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import build.raft.app.AgentMigrationSection
@@ -128,6 +125,7 @@ import build.raft.app.members.membersExternalAgentSection
 import build.raft.app.members.membersMigrationPlacesWithoutSource
 import build.raft.app.members.membersRemoteAgentSourceServerName
 import build.raft.app.members.membersResolvedPrimaryLifecycleAction
+import build.raft.app.members.membersRowAgentOnline
 import build.raft.app.members.membersShowsExternalAgentSetup
 import build.raft.app.members.rememberAgentUsageUtcToday
 import build.raft.app.model.MemberKind
@@ -267,8 +265,8 @@ internal class AgentProfileV2Inputs(
  * Grouped Agent Profile v2 (behind `agent_profile_v2`, matching botiverse/slock
  * `#19341`/`#19353`/`#19358`/`#19365`/`#19389`/`#19395`).
  *
- * Root page holds: sticky header (reveals avatar/name/@handle once the head block scrolls out of
- * view), head block + inline description, Now card, Runs on (expanding Computer & Runtime & model
+ * Root page holds: header (avatar/name/@handle always, Message, Start / Stop, Restart / Reset and
+ * `⋯`; slock #19555), head block + inline description, Now card, Runs on (expanding Computer & Runtime & model
  * panels), Works in, About (with in-row Role selector), Actions group, and pinned Message/Call
  * footer. Tapping a list row or the Now card pushes a sub-page reusing the existing mobile views.
  */
@@ -576,13 +574,6 @@ private fun ColumnScope.AgentProfileV2RootPage(
     val remoteProfile = membersAgentProfileIsRemote(inputs.accessMode)
     val canEdit = inputs.canManage && summary != null && inputs.agentProfileEditAuthority != null && !inputs.deleted
     val canEditRole = canEdit && !inputs.managedByApp
-    var headBlockHeightPx by remember(member.id.value) { mutableIntStateOf(0) }
-    val showStickyIdentity by remember(rootListState) {
-        derivedStateOf {
-            rootListState.firstVisibleItemIndex > 0 ||
-                (headBlockHeightPx > 0 && rootListState.firstVisibleItemScrollOffset >= headBlockHeightPx)
-        }
-    }
     val loungeOpener =
         inputs.actions.onOpenLounge?.takeIf {
             agentOffersLounge(
@@ -662,14 +653,37 @@ private fun ColumnScope.AgentProfileV2RootPage(
             summarySpawnFailure = summary?.spawnFailure,
         )
 
+    // Web AgentDetailHeader on the grouped profile (slock #19555): identity always, Message as the
+    // footer names it, and Start / Stop and Restart / Reset with the profile's own rights; an App's
+    // identity is the App's to run.
+    val headerControls =
+        agentProfileV2HeaderControls(
+            canManage = inputs.canManage && !remoteProfile,
+            deleted = inputs.deleted,
+            appManaged = inputs.managedByApp,
+            isExternalAgent = inputs.isExternalAgent,
+            online = membersRowAgentOnline(inputs.agentStatusIndicatorState?.status),
+            computerOffline = computerOffline,
+            stoppedByPerson = (summary?.status ?: member.agentLifecycleStatus) == "stopped",
+        )
     AgentProfileV2RootHeader(
         member = member,
         deleted = inputs.deleted,
-        showIdentity = showStickyIdentity,
         memberAvatarResolver = inputs.memberAvatarResolver,
         onBack = inputs.actions.onBack,
+        onMessage = inputs.actions.onOpenDirectMessage.takeIf { directMessageEligible },
+        messageOpening = inputs.actions.directMessageOpening,
+        onCall = inputs.actions.onStartCall?.takeIf { !remoteProfile },
         onOpenLounge = loungeOpener,
         loungeOpening = inputs.actions.loungeOpening,
+        controls = headerControls,
+        lifecycleBusy = inputs.lifecycleInFlight != null,
+        onStartStop = {
+            inputs.onRunLifecycleAction(
+                if (headerControls.stop) MembersAgentLifecycleAction.Stop else MembersAgentLifecycleAction.Start,
+            )
+        },
+        onRestartReset = inputs.onOpenRestartReset,
     )
 
     if (inputs.panelNotice != null) {
@@ -708,8 +722,7 @@ private fun ColumnScope.AgentProfileV2RootPage(
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = MembersAgentProfileInset)
-                        .padding(top = 16.dp)
-                        .onSizeChanged { headBlockHeightPx = it.height },
+                        .padding(top = 16.dp),
             ) {
                 AgentProfileV2Head(
                     member = member,
