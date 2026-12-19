@@ -45,10 +45,8 @@ import build.raft.app.resolveTaskAssigneeDisplayName
 import build.raft.app.members.rememberRaftJointActor
 import build.raft.app.LocalSharedFollowedTaskUnread
 import build.raft.app.LocalToAnswerWaitingIndex
-import build.raft.app.RequestTaskReplyCountEffect
+import build.raft.app.RequestTaskReplyCountsEffect
 import build.raft.app.WaitingOnYouTag
-import build.raft.app.model.ChannelId
-import build.raft.app.model.TaskId
 import build.raft.app.toAnswerWaitingTagText
 import build.raft.app.resources.*
 import build.raft.app.thread.localizedLabel
@@ -125,6 +123,16 @@ internal fun ThreadMessageSourceTaskList(
     var doneOpen by remember(foldDone) { mutableStateOf(false) }
     val folded = remember(foldDone, tasks) { if (foldDone) foldCompletedTasks(tasks) else null }
     val primaryTasks = folded?.open ?: tasks
+    // #proj-mobile:#269: one reply-count request per list (per channel), for the rows composed here.
+    val unknownReplyCounts =
+        remember(primaryTasks, folded, doneOpen) {
+            val composed = if (folded != null && doneOpen) primaryTasks + folded.completed else primaryTasks
+            composed.filter { it.replyCountUnknown }.map { it.channelId to it.taskId }
+        }
+    RequestTaskReplyCountsEffect(
+        serverId = LocalSharedFollowedTaskUnread.current.serverId,
+        tasks = unknownReplyCounts,
+    )
     RaftTaskCompactList(modifier) {
         primaryTasks.forEachIndexed { index, task ->
             ThreadMessageSourceTaskListRow(
@@ -165,12 +173,6 @@ private fun ThreadMessageSourceTaskListRow(
     onOpenTask: (String) -> Unit,
 ) {
     key(task.taskId) {
-        RequestTaskReplyCountEffect(
-            serverId = LocalSharedFollowedTaskUnread.current.serverId,
-            channelId = task.channelId?.let(::ChannelId),
-            taskId = TaskId(task.taskId),
-            needed = task.replyCountUnknown,
-        )
         val number = task.taskNumber?.toString().orEmpty()
         val waitingCount =
             LocalToAnswerWaitingIndex.current.waitingInTask(

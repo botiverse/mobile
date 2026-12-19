@@ -52,6 +52,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import build.raft.app.nav.RaftConversationOpenAttribution
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -277,6 +278,9 @@ internal fun ThreadMessagesList(
     adaptiveReadyPosted: MutableState<Boolean>? = null
 )
  {
+    // #proj-mobile:#269: list recompositions and the first composition with messages, for the
+    // nav transition's attribution fields (a no-op unless the Android frame probe installed a clock).
+    SideEffect { RaftConversationOpenAttribution.onMessageListComposed(timelineSlice.messages.size) }
     ThreadMessagesListContent(
         modifier = Modifier,
         data =

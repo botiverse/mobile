@@ -297,6 +297,10 @@ private val ALLOWED_SCROLL_REASONS: Set<String> = setOf("stopped", "paused", "pa
     imeOpenAtNavigate: Boolean? = null,
     shellRecompositions: Long? = null,
     shellTabRecompositions: Long? = null,
+    firstListMessagesMs: Long? = null,
+    replyRebaselineMs: Long? = null,
+    replyRebaselineOnMain: Boolean? = null,
+    listRecompositionsAfterFirstFrame: Long? = null,
 ): RaftWebSpanRecord {
     val clampedDurationMs = durationMs.coerceAtLeast(0L)
     val startEpochMillis = (endEpochMillis - clampedDurationMs).coerceAtLeast(0L)
@@ -312,6 +316,15 @@ private val ALLOWED_SCROLL_REASONS: Set<String> = setOf("stopped", "paused", "pa
             // #proj-mobile:#603: how often the app shell (stack root) recomposed inside the window.
             shellRecompositions?.let { put("shell_recompositions", JsonPrimitive(it.coerceAtLeast(0L))) }
             shellTabRecompositions?.let { put("shell_tab_recompositions", JsonPrimitive(it.coerceAtLeast(0L))) }
+            // #proj-mobile:#269: conversation work in the window; each field is omitted when not captured.
+            // first_list_messages_ms: navigate call to the message list's first composition with
+            // messages (same origin as first_frame_ms).
+            firstListMessagesMs?.let { put("first_list_messages_ms", JsonPrimitive(it.coerceAtLeast(0L))) }
+            replyRebaselineMs?.let { put("reply_rebaseline_ms", JsonPrimitive(it.coerceAtLeast(0L))) }
+            replyRebaselineOnMain?.let { put("reply_rebaseline_on_main", JsonPrimitive(it)) }
+            listRecompositionsAfterFirstFrame?.let {
+                put("list_recompositions_after_first_frame", JsonPrimitive(it.coerceAtLeast(0L)))
+            }
             put("duration_ms", JsonPrimitive(clampedDurationMs))
             put("frames", JsonPrimitive(frames.coerceAtLeast(0)))
             put("jank_frames", JsonPrimitive(jankFrames.coerceAtLeast(0)))
@@ -487,6 +500,10 @@ object RaftFrameMetricsTraceReporter {
         imeOpenAtNavigate: Boolean? = null,
         shellRecompositions: Long? = null,
         shellTabRecompositions: Long? = null,
+        firstListMessagesMs: Long? = null,
+        replyRebaselineMs: Long? = null,
+        replyRebaselineOnMain: Boolean? = null,
+        listRecompositionsAfterFirstFrame: Long? = null,
     ) {
         runCatching {
             val (serverId, flags) = currentServerAndFlags() ?: return
@@ -527,6 +544,10 @@ object RaftFrameMetricsTraceReporter {
                     imeOpenAtNavigate = imeOpenAtNavigate,
                     shellRecompositions = shellRecompositions,
                     shellTabRecompositions = shellTabRecompositions,
+                    firstListMessagesMs = firstListMessagesMs,
+                    replyRebaselineMs = replyRebaselineMs,
+                    replyRebaselineOnMain = replyRebaselineOnMain,
+                    listRecompositionsAfterFirstFrame = listRecompositionsAfterFirstFrame,
                 )
             RaftClientTraceEvents.emitSpan(serverId, span, emptyList())
         }

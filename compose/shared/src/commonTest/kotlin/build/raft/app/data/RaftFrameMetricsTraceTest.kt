@@ -597,6 +597,49 @@ class RaftFrameMetricsTraceTest {
     }
 
     @Test
+    fun navTransitionSpanRecordsConversationAttributionOnlyWhenCaptured() {
+        fun span(
+            firstListMessagesMs: Long?,
+            replyRebaselineMs: Long?,
+            replyRebaselineOnMain: Boolean?,
+            listRecompositions: Long?,
+        ) = buildNavTransitionFrameTraceSpan(
+            navKind = "push",
+            outcome = "completed",
+            fromPage = "compose_slock_app_shell",
+            toPage = "compose_thread",
+            firstFrameMs = 12L,
+            durationMs = 520L,
+            frames = 19,
+            jankFrames = 4,
+            longestFrameMs = 140L,
+            p95FrameMs = 120L,
+            refreshRateHz = 60,
+            refreshRateEndHz = 60,
+            deviceModel = "Pixel 9",
+            osVersion = "15",
+            sampleRate = 1.0,
+            recordCondition = FRAME_METRICS_CONDITION_JANK,
+            endEpochMillis = 1_763_784_004_000L,
+            random = Random(11),
+            firstListMessagesMs = firstListMessagesMs,
+            replyRebaselineMs = replyRebaselineMs,
+            replyRebaselineOnMain = replyRebaselineOnMain,
+            listRecompositionsAfterFirstFrame = listRecompositions,
+        )
+        val measured = span(firstListMessagesMs = 230L, replyRebaselineMs = 7L, replyRebaselineOnMain = false, listRecompositions = 3L)
+        assertEquals("230", measured.attrs["first_list_messages_ms"]?.jsonPrimitive?.content)
+        assertEquals("7", measured.attrs["reply_rebaseline_ms"]?.jsonPrimitive?.content)
+        assertEquals(false, measured.attrs["reply_rebaseline_on_main"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("3", measured.attrs["list_recompositions_after_first_frame"]?.jsonPrimitive?.content)
+        val unmeasured = span(null, null, null, null)
+        assertNull(unmeasured.attrs["first_list_messages_ms"])
+        assertNull(unmeasured.attrs["reply_rebaseline_ms"])
+        assertNull(unmeasured.attrs["reply_rebaseline_on_main"])
+        assertNull(unmeasured.attrs["list_recompositions_after_first_frame"])
+    }
+
+    @Test
     fun navTransitionSurfaceAllowlistIncludesAppShellSurfacesAndRedactsIds() {
         val allowedShellSurfaces =
             listOf(

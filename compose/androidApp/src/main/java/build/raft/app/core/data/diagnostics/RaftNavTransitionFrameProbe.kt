@@ -13,6 +13,7 @@ import build.raft.app.data.RaftFrameMetricsTraceReporter
 import build.raft.app.nav.RaftStackTransitionKind
 import build.raft.app.nav.RaftStackTransitionListener
 import build.raft.app.nav.RaftStackTransitionOutcome
+import build.raft.app.nav.RaftConversationOpenAttribution
 import build.raft.app.nav.RaftStackRootRecompositions
 import java.lang.ref.WeakReference
 
@@ -34,6 +35,10 @@ class RaftNavTransitionFrameProbe(
     private var active: ActiveTransition? = null
     private var navigateNanos = -1L
     private var navigateImeOpen: Boolean? = null
+
+    init {
+        RaftConversationOpenAttribution.clockNanos = System::nanoTime
+    }
 
     private fun readImeOpen(): Boolean? = activityRef.get()?.let(isImeOpenForActivity)
 
@@ -77,6 +82,7 @@ class RaftNavTransitionFrameProbe(
                 stats = RaftScrollFrameStats(startNanos = requested ?: now, frameIntervalNanos = initialInterval),
             )
         active = transition
+        RaftConversationOpenAttribution.beginWindow()
         transition.start()
     }
 
@@ -225,7 +231,10 @@ class RaftNavTransitionFrameProbe(
         }
 
         private fun onVsyncSample(frameTimeNanos: Long, liveFrameIntervalNanos: Long) {
-            if (firstFrameNanos < 0L) firstFrameNanos = frameTimeNanos
+            if (firstFrameNanos < 0L) {
+                firstFrameNanos = frameTimeNanos
+                RaftConversationOpenAttribution.markFirstFrame(frameTimeNanos)
+            }
             stats.onVsync(frameTimeNanos, liveFrameIntervalNanos)
             postNextFrame()
         }
@@ -245,6 +254,7 @@ class RaftNavTransitionFrameProbe(
             val shellTabRecompositions = RaftStackRootRecompositions.shellTab - shellTabAtStart
             val summary = stats.summary(System.nanoTime())
             val endFrameIntervalNanos = summary.endFrameIntervalNanos
+            val attribution = RaftConversationOpenAttribution.endWindow(stats.startNanos)
             RaftAppLog.w(
                 Tag,
                 raftNavTransitionFramesLine(
@@ -260,6 +270,7 @@ class RaftNavTransitionFrameProbe(
                     imeOpenAtNavigate = imeOpenAtNavigate,
                     shellRecompositions = shellRecompositions,
                     shellTabRecompositions = shellTabRecompositions,
+                    attribution = attribution,
                 ),
             )
             RaftFrameMetricsTraceReporter.reportNavTransition(
@@ -282,6 +293,10 @@ class RaftNavTransitionFrameProbe(
                 imeOpenAtNavigate = imeOpenAtNavigate,
                 shellRecompositions = shellRecompositions,
                 shellTabRecompositions = shellTabRecompositions,
+                firstListMessagesMs = attribution?.firstListMessagesMs,
+                replyRebaselineMs = attribution?.replyRebaselineMs,
+                replyRebaselineOnMain = attribution?.replyRebaselineOnMain,
+                listRecompositionsAfterFirstFrame = attribution?.listRecompositionsAfterFirstFrame,
             )
         }
     }
@@ -312,6 +327,7 @@ internal fun raftNavTransitionFramesLine(
     imeOpenAtNavigate: Boolean? = null,
     shellRecompositions: Long? = null,
     shellTabRecompositions: Long? = null,
+    attribution: RaftConversationOpenAttribution.Snapshot? = null,
 ): String {
     val extras =
         buildString {
@@ -320,6 +336,11 @@ internal fun raftNavTransitionFramesLine(
             imeOpenAtNavigate?.let { append(" imeOpen=").append(it) }
             shellRecompositions?.let { append(" shellRecomp=").append(it) }
             shellTabRecompositions?.let { append(" shellTabRecomp=").append(it) }
+            // #proj-mobile:#269: conversation work inside the window (absent fields: not captured).
+            attribution?.firstListMessagesMs?.let { append(" firstListMessagesMs=").append(it) }
+            attribution?.replyRebaselineMs?.let { append(" replyRebaselineMs=").append(it) }
+            attribution?.replyRebaselineOnMain?.let { append(" replyRebaselineOnMain=").append(it) }
+            attribution?.listRecompositionsAfterFirstFrame?.let { append(" listRecompAfterFirstFrame=").append(it) }
         }
     return "nav_transition_frames kind=${kind.wire} outcome=${outcome.wire} from=$fromPage to=$toPage$extras " +
         "firstFrameMs=$firstFrameMs " + summary.wireFields(endFrameIntervalNanos = endFrameIntervalNanos)
