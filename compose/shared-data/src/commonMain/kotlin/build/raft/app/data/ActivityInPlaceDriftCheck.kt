@@ -5,6 +5,7 @@ import build.raft.app.isJointActivityRow
 
 import build.raft.app.model.InboxItemKind
 import kotlin.random.Random
+import kotlin.time.Instant
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -1595,14 +1596,7 @@ private fun InboxItem.isConversationRow(): Boolean =
      * their old place, so they are left out of the order comparison: a lagging neighbour does not
      * move the judged row.
      */
-    private fun aheadOfServed(local: List<InboxItem>, served: List<InboxItem>): Set<String> {
-        val servedSeq = served.filter { it.isConversationRow() }.associate { it.key to it.latestActivitySeq }
-        return local
-            .asSequence()
-            .filter { it.isConversationRow() && it.key in servedSeq }
-            .filter { compareActivitySeq(it.latestActivitySeq, servedSeq[it.key]) > 0 }
-            .mapTo(HashSet()) { it.key }
-    }
+    private fun aheadOfServed(local: List<InboxItem>, served: List<InboxItem>): Set<String> = newerThan(local, served)
 
     /**
      * Web `behindServed` (slock #18963), the mirror of [aheadOfServed]: keys of the rows the answer
@@ -1610,12 +1604,28 @@ private fun InboxItem.isConversationRow(): Boolean =
      * applied). The answer sorts them at their new place, the list here at their old one, so as
      * neighbours they too are left out of the order comparison ([sharedOrder]).
      */
-    private fun behindOfServed(local: List<InboxItem>, served: List<InboxItem>): Set<String> {
-        val localSeq = local.filter { it.isConversationRow() }.associate { it.key to it.latestActivitySeq }
-        return served
+    private fun behindOfServed(local: List<InboxItem>, served: List<InboxItem>): Set<String> = newerThan(served, local)
+
+    /**
+     * Web `newerThan`: keys of [rows] at a newer activity than [others] has them. A conversation row by
+     * its message seq; an object row (an Artifact) has none, so by its activity time (slock#19542,
+     * #raft-architecture:#94): a comment on an Artifact re-reads the list and the answer has its row
+     * above the rows here, which moves no conversation row.
+     */
+    private fun newerThan(rows: List<InboxItem>, others: List<InboxItem>): Set<String> {
+        val byKey = others.associateBy { it.key }
+        return rows
             .asSequence()
-            .filter { it.isConversationRow() && it.key in localSeq }
-            .filter { compareActivitySeq(it.latestActivitySeq, localSeq[it.key]) > 0 }
+            .filter { row ->
+                val other = byKey[row.key] ?: return@filter false
+                if (row.kind == InboxItemKind.Object) {
+                    val at = row.latestActivityAt.epochMillisOrNull() ?: return@filter false
+                    val otherAt = other.latestActivityAt.epochMillisOrNull() ?: return@filter false
+                    other.kind == InboxItemKind.Object && at > otherAt
+                } else {
+                    row.isConversationRow() && other.isConversationRow() && compareActivitySeq(row.latestActivitySeq, other.latestActivitySeq) > 0
+                }
+            }
             .mapTo(HashSet()) { it.key }
     }
 
@@ -1648,6 +1658,9 @@ private fun InboxItem.isConversationRow(): Boolean =
     /** The judged row's place in each list and the neighbours newer in the answer left out for it. */
     private data class SharedOrder(val localIndex: Int, val servedIndex: Int, val behindCount: Int)
 }
+
+/** An ISO-8601 time (an object row's `lastActivityAt`) as epoch millis; null when absent or unreadable. */
+private fun String?.epochMillisOrNull(): Long? = this?.let { runCatching { Instant.parse(it).toEpochMilliseconds() }.getOrNull() }
 
 /**
  * Web `takeServedAheadFollowup` `localAhead` (slock #18965): this row is at a newer message than [served]

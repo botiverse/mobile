@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.data.realtime.PerReceiverStateVersionStore
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberId
+import build.raft.app.model.MessageDelegatedBy
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageMention
 import build.raft.app.model.MessageNew
@@ -201,6 +202,44 @@ class SharedActivityStoreRowPositionTest {
         )
         runCurrent()
         assertEquals(1 to true, f.row(channelRow.key).let { it.unreadCount to it.hasMention })
+    }
+
+    /**
+     * slock#19541 (#raft-architecture:#94): my own reply on a row already shown read is a read too. The
+     * answer that comes next was computed before it (at the row's served position, its old unread): the
+     * row stays read and keeps my reply as its latest.
+     */
+    @Test
+    fun myOwnReplyOnARowShownReadKeepsItReadAgainstAnOlderAnswer() = runTest {
+        val read = channelRow.copy(unreadCount = 0, hasMention = false)
+        val older = channelRow.copy(unreadCount = 1, hasMention = true, firstMentionMessageId = MessageId("m-10"))
+        val f = loadedStore(listOf(snapshot(listOf(read)), snapshot(listOf(older))))
+        f.store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(MessageNew(message("m-11", channelId = "channel-1", authorId = "user-1", seq = 11L)))
+        )
+        runCurrent()
+        f.store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(Triple(0, false, "11"), f.row(channelRow.key).let { Triple(it.unreadCount, it.hasMention, it.latestActivitySeq) })
+    }
+
+    /**
+     * slock#19541: a message posted as me that the server does not take as my read (an agent sent it for
+     * me, or a silent record: `countsUnread: false`) reads nothing: the row's unread stands, as on the server.
+     */
+    @Test
+    fun aMessageAnAgentSentForMeOrASilentRecordReadsNothing() = runTest {
+        val unread = channelRow.copy(unreadCount = 1, hasMention = true, firstMentionMessageId = MessageId("m-10"))
+        val own = message("m-11", channelId = "channel-1", authorId = "user-1", seq = 11L)
+        for ((name, sent) in listOf(
+            "delegated" to own.copy(delegatedBy = MessageDelegatedBy(id = "agent-f", name = "friday")),
+            "silent record" to own.copy(countsUnread = false),
+        )) {
+            val f = loadedStore(listOf(snapshot(listOf(unread))))
+            f.store.dispatch(SharedActivityIntent.ApplyRealtimeEvent(MessageNew(sent)))
+            runCurrent()
+            assertEquals(Triple(1, true, "11"), f.row(channelRow.key).let { Triple(it.unreadCount, it.hasMention, it.latestActivitySeq) }, name)
+        }
     }
 
     @Test
