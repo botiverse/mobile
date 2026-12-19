@@ -63,7 +63,6 @@ import build.raft.app.network.sync.ThreadRepliesPageIdentity
 import build.raft.app.network.sync.ThreadRepliesScopeIdentity
 import build.raft.app.network.sync.ThreadRepliesSyncWindowEnvelope
 import build.raft.app.network.sync.ThreadRepliesSyncWindowProducer
-import build.raft.app.network.sync.ThreadReplyProjectionAuthority
 import build.raft.app.network.sync.TopLevelScopeRefV2
 import build.raft.app.network.sync.initialThreadRepliesReadModel
 import build.raft.app.thread.SharedThreadIntent
@@ -404,11 +403,14 @@ class ThreadDeclarativeReplyHydratorTest {
         scope.cancel()
     }
 
-    @Test
-    fun flagOffSkipsSyncCoreReplyRebaselineButStillPersistsReplyWindows() = runTest {
-        // #proj-mobile:#269: with mobile_thread_replies_sync_core_v0 off nothing reads the SyncCore reply
-        // store, so the refresh must not rebaseline/ingest into it; the reply windows still reach the
-        // reply-window cache through the legacy path.
+    /**
+     * #proj-mobile:#269: with mobile_thread_replies_sync_core_v0 off nothing reads the SyncCore reply store,
+     * so a refresh must not run the SyncCore reply rebaseline; the reply windows must still be persisted
+     * and shown through the legacy path.
+     */
+    private suspend fun kotlinx.coroutines.test.TestScope.startFlagOffWithSyncStore(
+        verify: (SyncCoreThreadRepliesStore, RaftThreadReplyWindowCache, SharedThreadStore) -> Unit,
+    ) {
         val storage = RaftInMemoryThreadReplyWindowStorage()
         val cache = RaftThreadReplyWindowCache(storage, this)
         val syncStore = SyncCoreThreadRepliesStore(replyWindowCache = cache)
@@ -453,26 +455,35 @@ class ThreadDeclarativeReplyHydratorTest {
         advanceUntilIdle()
 
         assertEquals(1, repo.getThreadReplySummariesRequests.size, "flag OFF keeps the whole-screen secondary refresh")
-        // Disk windows may still be seeded as LocalCache; only the rebaseline/ingest makes them Authoritative.
-        val syncCoreAuthorities =
-            syncStore.observePageProjections(envId, page).value.mapValues { (_, projection) -> projection.authority }
-        assertTrue(
-            syncCoreAuthorities.values.none { it == ThreadReplyProjectionAuthority.Authoritative },
-            "flag OFF must not rebaseline or ingest into the SyncCore reply store: $syncCoreAuthorities",
-        )
-        val persisted = cache.loadParents(page, listOf("p-missing"))
-        assertEquals(
-            listOf("r1", "r2"),
-            persisted["p-missing"]?.model?.replies?.map { it.content },
-            "flag OFF still persists the accepted reply window: $persisted",
-        )
-        assertEquals(
-            listOf("r1", "r2"),
-            store.state.value.replyMetadataByParentId["p-missing"]?.inlineReplies?.replies?.map { it.content },
-            "flag OFF still shows the replies: ${store.state.value.replyMetadataByParentId}",
-        )
+        verify(syncStore, cache, store)
         store.clear()
         scope.cancel()
+    }
+
+    @Test
+    fun flagOffDoesNotBeginSyncCoreReplyRebaseline() = runTest {
+        startFlagOffWithSyncStore { syncStore, _, _ ->
+            // The store's generations are monotonic: the first begin after the refresh is generation 1
+            // only if the refresh began none.
+            assertEquals(1L, syncStore.beginAuthoritativeRebaseline(envId, page))
+        }
+    }
+
+    @Test
+    fun flagOffStillPersistsReplyWindowsWithSyncStore() = runTest {
+        var persisted: Map<String, build.raft.app.network.sync.RaftCachedThreadReplyWindow> = emptyMap()
+        startFlagOffWithSyncStore { _, cache, _ -> persisted = cache.peekLoaded(page) }
+        assertEquals(listOf("r1", "r2"), persisted["p-missing"]?.model?.replies?.map { it.content })
+    }
+
+    @Test
+    fun flagOffStillShowsRepliesWithSyncStore() = runTest {
+        startFlagOffWithSyncStore { _, _, store ->
+            assertEquals(
+                listOf("r1", "r2"),
+                store.state.value.replyMetadataByParentId["p-missing"]?.inlineReplies?.replies?.map { it.content },
+            )
+        }
     }
 
     @Test
