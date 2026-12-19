@@ -583,6 +583,7 @@ private fun AttachmentCommentComposer(
         modifier =
             Modifier
                 .fillMaxWidth()
+                .testTag(AttachmentCommentComposerTestTag)
                 .background(colors.layerCard, shape)
                 .border(RaftStroke.Hairline, colors.lineField, shape)
                 .padding(
@@ -661,6 +662,7 @@ private fun AttachmentCommentComposer(
 internal const val ATTACHMENT_COMMENT_MAX_IMAGES = 4
 internal const val AttachmentCommentImagesTestTag = "attachment-comment-images"
 internal const val AttachmentCommentAddImageTestTag = "attachment-comment-add-image"
+internal const val AttachmentCommentComposerTestTag = "attachment-comment-composer"
 
 /**
  * Displayable comment images, matching server/web `slock#19510`: non-SVG `image/` MIME types
