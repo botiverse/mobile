@@ -2,7 +2,7 @@
 type: improved
 area: performance
 platforms: [android, ios, desktop]
-pull_request: 0
+pull_request: 7045
 rollout: full
 ---
 
