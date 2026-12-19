@@ -63,6 +63,7 @@ import build.raft.app.network.sync.ThreadRepliesPageIdentity
 import build.raft.app.network.sync.ThreadRepliesScopeIdentity
 import build.raft.app.network.sync.ThreadRepliesSyncWindowEnvelope
 import build.raft.app.network.sync.ThreadRepliesSyncWindowProducer
+import build.raft.app.network.sync.ThreadReplyProjectionAuthority
 import build.raft.app.network.sync.TopLevelScopeRefV2
 import build.raft.app.network.sync.initialThreadRepliesReadModel
 import build.raft.app.thread.SharedThreadIntent
@@ -452,18 +453,23 @@ class ThreadDeclarativeReplyHydratorTest {
         advanceUntilIdle()
 
         assertEquals(1, repo.getThreadReplySummariesRequests.size, "flag OFF keeps the whole-screen secondary refresh")
+        // Disk windows may still be seeded as LocalCache; only the rebaseline/ingest makes them Authoritative.
+        val syncCoreAuthorities =
+            syncStore.observePageProjections(envId, page).value.mapValues { (_, projection) -> projection.authority }
         assertTrue(
-            syncStore.observePageProjections(envId, page).value.isEmpty(),
-            "flag OFF must not rebaseline or ingest into the SyncCore reply store",
+            syncCoreAuthorities.values.none { it == ThreadReplyProjectionAuthority.Authoritative },
+            "flag OFF must not rebaseline or ingest into the SyncCore reply store: $syncCoreAuthorities",
         )
+        val persisted = cache.loadParents(page, listOf("p-missing"))
         assertEquals(
             listOf("r1", "r2"),
-            cache.peekLoaded(page)["p-missing"]?.model?.replies?.map { it.content },
-            "flag OFF still persists the accepted reply window",
+            persisted["p-missing"]?.model?.replies?.map { it.content },
+            "flag OFF still persists the accepted reply window: $persisted",
         )
         assertEquals(
             listOf("r1", "r2"),
             store.state.value.replyMetadataByParentId["p-missing"]?.inlineReplies?.replies?.map { it.content },
+            "flag OFF still shows the replies: ${store.state.value.replyMetadataByParentId}",
         )
         store.clear()
         scope.cancel()
