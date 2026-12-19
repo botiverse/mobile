@@ -13,6 +13,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -315,7 +317,7 @@ class AgentProfileV2UiTest {
     }
 
     @Test
-    fun flagOnRendersGroupedSectionsInlineDescriptionAndStickyHeaderOnScroll() = runRobolectricComposeUiTest {
+    fun flagOnRendersGroupedSectionsInlineDescriptionAndHeaderIdentity() = runRobolectricComposeUiTest {
         setContent {
             ProfileHost(agentProfileV2Enabled = true)
         }
@@ -330,15 +332,62 @@ class AgentProfileV2UiTest {
         waitForIdle()
         onNodeWithText("Collapse").assertIsDisplayed()
 
-        // At top of scroll, sticky identity in header is hidden.
-        onNodeWithTag("agent-profile-v2-sticky-identity").assertDoesNotExist()
+        // slock #19555: the header names the agent at the top too, above the head block.
+        onNodeWithTag("agent-profile-v2-identity").assertIsDisplayed()
+        onNodeWithTag("agent-profile-v2-header-avatar").assertIsDisplayed()
+        onNodeWithTag("agent-profile-v2-header-name", useUnmergedTree = true).assertTextEquals("Atlas")
+        onNodeWithTag("agent-profile-v2-header-meta", useUnmergedTree = true).assertTextEquals("@atlas")
 
-        // Scroll past head block to reveal sticky identity in top header.
+        // And still after scrolling.
         onNodeWithTag("agent-profile-root-scroll").performScrollToNode(hasTestTag("agent-actions-group"))
         waitForIdle()
-        onNodeWithTag("agent-profile-v2-sticky-identity").assertIsDisplayed()
-        onNodeWithTag("agent-profile-v2-sticky-name").assertIsDisplayed()
+        onNodeWithTag("agent-profile-v2-identity").assertIsDisplayed()
         onNodeWithTag("agent-profile-footer").assertIsDisplayed()
+    }
+
+    @Test
+    fun headerKeepsMessageAndFoldsRestartResetIntoOverflowOnAPhone() = runRobolectricComposeUiTest {
+        setContent {
+            ProfileHost(agentProfileV2Enabled = true)
+        }
+        waitForIdle()
+
+        // Message is its own button in the header, beside the footer's.
+        onNodeWithTag("agent-profile-message").assertIsDisplayed()
+        // 390dp is under web's 480px container: the runtime controls sit in ⋯, not inline.
+        onNodeWithTag("agent-profile-inline-actions").assertDoesNotExist()
+        onNodeWithTag("agent-profile-overflow-trigger").performClick()
+        waitForIdle()
+        // The Actions group below names it too, so read the label off the menu item itself.
+        onNodeWithTag("agent-profile-overflow-restart-reset").assertIsDisplayed().assertTextContains("Restart / reset")
+        // Presence not resolved in this host: neither Start nor Stop is offered.
+        onNodeWithTag("agent-profile-overflow-start-stop").assertDoesNotExist()
+    }
+
+    @Test
+    fun headerOffersOnlyWhatTheViewerAndTheAgentAllow() = runRobolectricComposeUiTest {
+        var canManage by mutableStateOf(false)
+        var appManaged by mutableStateOf(false)
+        setContent {
+            ProfileHost(
+                agentProfileV2Enabled = true,
+                member = if (appManaged) sampleMember().copy(managedByAppInstallId = "install-1") else sampleMember(),
+                canManage = canManage,
+            )
+        }
+        waitForIdle()
+
+        // Not a manager: Message only, nothing to fold.
+        onNodeWithTag("agent-profile-message").assertIsDisplayed()
+        onNodeWithTag("agent-profile-overflow-trigger").assertDoesNotExist()
+
+        // An App's identity is the App's to run: still Message, no runtime controls.
+        canManage = true
+        appManaged = true
+        waitForIdle()
+        onNodeWithTag("agent-profile-v2-identity").assertIsDisplayed()
+        onNodeWithTag("agent-profile-message").assertIsDisplayed()
+        onNodeWithTag("agent-profile-overflow-trigger").assertDoesNotExist()
     }
 
     @Test

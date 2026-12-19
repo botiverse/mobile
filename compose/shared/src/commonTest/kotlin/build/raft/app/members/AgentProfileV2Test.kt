@@ -33,6 +33,8 @@ import build.raft.app.data.SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS
 import build.raft.app.data.SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.members.profilev2.AgentProfileV2Access
+import build.raft.app.members.profilev2.AgentProfileV2HeaderControls
+import build.raft.app.members.profilev2.agentProfileV2HeaderControls
 import build.raft.app.members.profilev2.AgentProfileV2AccountUsage
 import build.raft.app.members.profilev2.AgentProfileV2ExpandingRow
 import build.raft.app.members.profilev2.AgentProfileV2Page
@@ -386,5 +388,45 @@ class AgentProfileV2Test {
             AgentProfileV2AccountUsage.SignedOut,
             resolveAgentProfileV2AccountUsage(null, "agent-1", signedOutOnComputer = true),
         )
+    }
+
+    @Test
+    fun headerControlsFollowWebAgentRuntimeControls() {
+        fun controls(
+            canManage: Boolean = true,
+            deleted: Boolean = false,
+            appManaged: Boolean = false,
+            isExternalAgent: Boolean = false,
+            online: Boolean? = true,
+            computerOffline: Boolean = false,
+            stoppedByPerson: Boolean = false,
+        ) = agentProfileV2HeaderControls(
+            canManage = canManage,
+            deleted = deleted,
+            appManaged = appManaged,
+            isExternalAgent = isExternalAgent,
+            online = online,
+            computerOffline = computerOffline,
+            stoppedByPerson = stoppedByPerson,
+        )
+
+        // slock #19555: a running agent offers Stop and Restart / Reset in the head.
+        assertEquals(AgentProfileV2HeaderControls(start = false, stop = true, restartReset = true), controls())
+        assertEquals(AgentProfileV2HeaderControls(start = true, stop = false, restartReset = true), controls(online = false))
+        // Presence not known yet: neither Start nor Stop.
+        assertEquals(AgentProfileV2HeaderControls(start = false, stop = false, restartReset = true), controls(online = null))
+        // Offline Computer: no Start, no Restart / Reset; Stop only for an agent a person did not stop.
+        assertEquals(AgentProfileV2HeaderControls(start = false, stop = true, restartReset = false), controls(online = false, computerOffline = true))
+        assertEquals(
+            AgentProfileV2HeaderControls(start = false, stop = false, restartReset = false),
+            controls(online = false, computerOffline = true, stoppedByPerson = true),
+        )
+        // An App's identity is the App's to run; external and archived agents and non-managers get none.
+        val none = AgentProfileV2HeaderControls(start = false, stop = false, restartReset = false)
+        assertEquals(none, controls(appManaged = true))
+        assertEquals(none, controls(isExternalAgent = true))
+        assertEquals(none, controls(deleted = true))
+        assertEquals(none, controls(canManage = false))
+        assertFalse(none.startStop)
     }
 }
