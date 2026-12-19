@@ -2,8 +2,6 @@ package build.raft.app
 
 import build.raft.designsystem.text.rememberRaftAutospaced
 import build.raft.app.data.ActivityLatestRepliesState
-import build.raft.app.data.ActivityReplyLayout
-import build.raft.app.data.activityReplyLayoutOf
 import build.raft.app.data.ActivityObjectRow
 import build.raft.app.data.ActivityObjectEventVerb
 import build.raft.app.data.ArtifactKind
@@ -246,19 +244,11 @@ internal data class ActivityConversationListContext(
     /** Whether `activity_reply_line_v0` is enabled for this server (fail-closed default OFF). */
     val activityReplyLineEnabled: Boolean = false,
     /**
-     * `activity_reply_tiers_v0` (`#wg-mobile-sync:#561`, slock `#19414`/`#19417`): per-person A/B
-     * layout under [activityReplyLineEnabled]; changes nothing while [activityReplyLineEnabled] is false.
-     */
-    val activityReplyTiersEnabled: Boolean = false,
-    /**
      * `activity_reply_line_v0` (`#wg-mobile-sync:#556`, slock `#19378`/`#19397`): session-scoped
      * live replies, seen watermarks, and locally deleted-for-me reply ids; empty when flag is OFF.
      */
     val latestRepliesState: ActivityLatestRepliesState = ActivityLatestRepliesState(),
 ) {
-    /** Effective reply presentation layout combining [activityReplyLineEnabled] and [activityReplyTiersEnabled]. */
-    val activityReplyLayout: ActivityReplyLayout?
-        get() = activityReplyLayoutOf(lineOn = activityReplyLineEnabled, tiersOn = activityReplyTiersEnabled)
     /**
      * O(1) index of [dmPeersByChannelId] keyed by [ActivityConversationDmPeer.peerId] (first peer
      * in iteration order wins). Lazily derived once per context instance so per-row projections
@@ -678,15 +668,9 @@ internal data class ActivityConversationRowModel(
     /** Delete for me (slock #18123): the row's latest message was hidden with no visible preceding preview. */
     val latestHiddenForMe: Boolean = false,
     /**
-     * `activity_reply_line_v0` (`#wg-mobile-sync:#556`, slock `#19378`/`#19397`): 1-line reply
-     * preview under a channel or DM row's latest message; null when flag is OFF, tiers are active,
-     * or row has none.
-     */
-    val replyLine: ActivityConversationReplyLine? = null,
-    /**
-     * `activity_reply_tiers_v0` (`#wg-mobile-sync:#561`, slock `#19414`/`#19417`): 2-tier indented
-     * replies under a channel or DM row's latest message; null unless both line & tiers flags are ON
-     * and the row has replies.
+     * `activity_reply_line_v0` (`#wg-mobile-sync:#556`/`#561`, slock `#19378`/`#19414`): 2-tier
+     * indented replies under a channel or DM row's latest message; null unless the flag is ON and
+     * the row has replies.
      */
     val replyTiers: ActivityConversationReplyTiers? = null,
 ) {
@@ -1010,14 +994,6 @@ internal fun InboxItem.activityConversationRowModel(
         lounge = resolvedLounge,
         parentHiddenForMe = parentHidden,
         latestHiddenForMe = latestHidden,
-        replyLine =
-            activityConversationReplyLine(
-                context = context,
-                senderProfiles = senderProfiles,
-                muted = muted,
-                latestHiddenForMe = latestHidden,
-                dmPeersByPeerId = dmPeersByPeerId,
-            ),
         replyTiers =
             activityConversationReplyTiers(
                 context = context,
@@ -1640,8 +1616,6 @@ internal fun ActivityConversationListRow(
                     agentStatusResolver = agentStatusResolver,
                     modifier =
                         when {
-                            // A 3-line row with its reply line centers the leading tile (web REPLY_LINE_ROW_CLASS).
-                            model.replyLine != null -> Modifier.align(Alignment.CenterVertically)
                             layout.leadingTopPadding > 0.dp -> Modifier.padding(top = layout.leadingTopPadding)
                             else -> Modifier
                         },
@@ -1807,8 +1781,6 @@ internal fun ActivityConversationListRow(
                     )
                     model.replyTiers?.let { replyTiers ->
                         ActivityReplyTiers(replyTiers = replyTiers, timeContext = timeContext)
-                    } ?: model.replyLine?.let { replyLine ->
-                        ActivityReplyLine(replyLine = replyLine)
                     }
                 }
             }

@@ -787,7 +787,6 @@
     <string name="thread_state_no_replies">No replies yet</string>
     <string name="thread_inline_reply_count_one">1 reply</string>
     <string name="thread_inline_reply_count_many">%1$d replies</string>
-    <string name="thread_inline_reply_count_capped">%1$d+ replies</string>
     <string name="activity_reply_tiers_more_one">1 earlier reply</string>
     <string name="activity_reply_tiers_more_many">%1$d earlier replies</string>
     <string name="activity_reply_tiers_more_capped">%1$d+ earlier replies</string>

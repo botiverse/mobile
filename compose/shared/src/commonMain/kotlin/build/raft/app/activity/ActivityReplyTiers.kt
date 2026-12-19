@@ -42,7 +42,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import build.raft.app.data.ACTIVITY_REPLY_LINE_COUNT_CAP
-import build.raft.app.data.ActivityReplyLayout
 import build.raft.app.data.InboxItem
 import build.raft.app.data.LatestMessageReplies
 import build.raft.app.data.LatestMessageReplierRef
@@ -131,9 +130,9 @@ internal data class ActivityConversationReplyTier(
 )
 
 /**
- * Projected 2-tier reply preview rendered under a channel or DM row's latest message when both
- * `activity_reply_line_v0` and `activity_reply_tiers_v0` are enabled (`#wg-mobile-sync:#561`,
- * `#proj-workspace:#528`, botiverse/slock `#19414`/`#19417`).
+ * Projected 2-tier reply preview rendered under a channel or DM row's latest message when
+ * `activity_reply_line_v0` is enabled (`#wg-mobile-sync:#561`, `#proj-workspace:#528`,
+ * botiverse/slock `#19414`/`#19417`; the only layout since slock `#19536`).
  */
 @Immutable
 internal data class ActivityConversationReplyTiers(
@@ -150,9 +149,8 @@ internal data class ActivityConversationReplyTiers(
 
 /**
  * Projects [LatestMessageReplies] for a channel or DM row into [ActivityConversationReplyTiers],
- * or returns null when [ActivityConversationListContext.activityReplyLayout] is not
- * [ActivityReplyLayout.Tiers], the row is not a channel/DM row, its latest message is deleted-for-me,
- * or it has no replies under its current `lastMessageId`.
+ * or returns null when [ActivityConversationListContext.activityReplyLineEnabled] is false, the row is not a
+ * channel/DM row, its latest message is deleted-for-me, or it has no replies under its current `lastMessageId`.
  */
 internal fun InboxItem.activityConversationReplyTiers(
     context: ActivityConversationListContext,
@@ -161,7 +159,7 @@ internal fun InboxItem.activityConversationReplyTiers(
     latestHiddenForMe: Boolean,
     dmPeersByPeerId: Map<String, ActivityConversationDmPeer> = context.dmPeersByPeerId,
 ): ActivityConversationReplyTiers? {
-    if (context.activityReplyLayout != ActivityReplyLayout.Tiers) return null
+    if (!context.activityReplyLineEnabled) return null
     if (kind != InboxItemKind.Channel && kind != InboxItemKind.DirectMessage) return null
     if (latestHiddenForMe) return null
     val lastId = lastMessageId ?: return null

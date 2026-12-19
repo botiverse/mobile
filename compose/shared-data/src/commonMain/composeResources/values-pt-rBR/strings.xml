@@ -787,7 +787,6 @@
     <string name="thread_state_no_replies">Nenhuma resposta ainda</string>
     <string name="thread_inline_reply_count_one">1 resposta</string>
     <string name="thread_inline_reply_count_many">%1$d respostas</string>
-    <string name="thread_inline_reply_count_capped">%1$d+ respostas</string>
     <string name="activity_reply_tiers_more_one">mais 1 resposta</string>
     <string name="activity_reply_tiers_more_many">mais %1$d respostas</string>
     <string name="activity_reply_tiers_more_capped">mais %1$d+ respostas</string>

@@ -787,7 +787,6 @@
     <string name="thread_state_no_replies">まだ返信はありません</string>
     <string name="thread_inline_reply_count_one">1 件の返信</string>
     <string name="thread_inline_reply_count_many">%1$d 件の返信</string>
-    <string name="thread_inline_reply_count_capped">%1$d+ 件の返信</string>
     <string name="activity_reply_tiers_more_one">ほか 1 件の返信</string>
     <string name="activity_reply_tiers_more_many">ほか %1$d 件の返信</string>
     <string name="activity_reply_tiers_more_capped">ほか %1$d+ 件の返信</string>

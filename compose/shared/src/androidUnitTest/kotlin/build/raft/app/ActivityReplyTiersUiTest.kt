@@ -181,37 +181,17 @@ class ActivityReplyTiersUiTest {
     }
 
     @Test
-    fun lineOffWithTiersOnHidesBothAndKeepsLegacyHeightAndLineOnlyRendersReplyLine() {
-        runRobolectricComposeUiTest {
-            var heightDp = -1
-            renderRow(
-                item = channelItem(),
-                context =
-                    ActivityConversationListContext(
-                        activityReplyLineEnabled = false,
-                        activityReplyTiersEnabled = true,
-                    ),
-                scale = RaftScale.Wide,
-                width = 380.dp,
-                onMeasuredHeightDp = { heightDp = it },
-            )
-            onNodeWithTag(ActivityReplyLineTag, useUnmergedTree = true).assertDoesNotExist()
-            onNodeWithTag(ActivityReplyTiersTag, useUnmergedTree = true).assertDoesNotExist()
-            assertEquals(56, heightDp)
-        }
-
-        runRobolectricComposeUiTest {
-            renderRow(
-                item = channelItem(),
-                context =
-                    ActivityConversationListContext(
-                        activityReplyLineEnabled = true,
-                        activityReplyTiersEnabled = false,
-                    ),
-            )
-            onNodeWithTag(ActivityReplyLineTag, useUnmergedTree = true).assertIsDisplayed()
-            onNodeWithTag(ActivityReplyTiersTag, useUnmergedTree = true).assertDoesNotExist()
-        }
+    fun lineOffHidesTiersAndKeepsLegacyHeight() = runRobolectricComposeUiTest {
+        var heightDp = -1
+        renderRow(
+            item = channelItem(),
+            context = ActivityConversationListContext(activityReplyLineEnabled = false),
+            scale = RaftScale.Wide,
+            width = 380.dp,
+            onMeasuredHeightDp = { heightDp = it },
+        )
+        onNodeWithTag(ActivityReplyTiersTag, useUnmergedTree = true).assertDoesNotExist()
+        assertEquals(56, heightDp)
     }
 
     @Test
@@ -221,10 +201,8 @@ class ActivityReplyTiersUiTest {
             context =
                 ActivityConversationListContext(
                     activityReplyLineEnabled = true,
-                    activityReplyTiersEnabled = true,
                 ),
         )
-        onNodeWithTag(ActivityReplyLineTag, useUnmergedTree = true).assertDoesNotExist()
         onNodeWithTag(ActivityReplyTiersTag, useUnmergedTree = true)
             .assertIsDisplayed()
             .assert(SemanticsMatcher.expectValue(ActivityReplyTiersUnreadKey, true))
@@ -257,7 +235,7 @@ class ActivityReplyTiersUiTest {
         runRobolectricComposeUiTest {
             renderRow(
                 item = channelItem(latestMessageReplies = tieredReplies(count = 1, previous = null)),
-                context = ActivityConversationListContext(activityReplyLineEnabled = true, activityReplyTiersEnabled = true),
+                context = ActivityConversationListContext(activityReplyLineEnabled = true),
             )
             onNodeWithTag(ActivityReplyTiersMoreTag, useUnmergedTree = true).assertDoesNotExist()
             onAllNodesWithTag(ActivityReplyTierTag, useUnmergedTree = true).assertCountEquals(1)
@@ -267,7 +245,7 @@ class ActivityReplyTiersUiTest {
         runRobolectricComposeUiTest {
             renderRow(
                 item = channelItem(latestMessageReplies = tieredReplies(count = 2)),
-                context = ActivityConversationListContext(activityReplyLineEnabled = true, activityReplyTiersEnabled = true),
+                context = ActivityConversationListContext(activityReplyLineEnabled = true),
             )
             onNodeWithTag(ActivityReplyTiersMoreTag, useUnmergedTree = true).assertDoesNotExist()
             onAllNodesWithTag(ActivityReplyTierTag, useUnmergedTree = true).assertCountEquals(2)
@@ -291,7 +269,6 @@ class ActivityReplyTiersUiTest {
                 context =
                     ActivityConversationListContext(
                         activityReplyLineEnabled = true,
-                        activityReplyTiersEnabled = true,
                         mutedChannelIds = setOf("launch"),
                     ),
             )
@@ -315,7 +292,6 @@ class ActivityReplyTiersUiTest {
                 context =
                     ActivityConversationListContext(
                         activityReplyLineEnabled = true,
-                        activityReplyTiersEnabled = true,
                     ),
             )
             onNodeWithTag(ActivityReplyTiersTag, useUnmergedTree = true)
@@ -333,7 +309,6 @@ class ActivityReplyTiersUiTest {
                 context =
                     ActivityConversationListContext(
                         activityReplyLineEnabled = true,
-                        activityReplyTiersEnabled = true,
                         latestRepliesState = hiddenState,
                     ),
             )
@@ -365,7 +340,7 @@ class ActivityReplyTiersUiTest {
                             latest = summary(id = "r5", senderName = "Ray", preview = longLatest, createdAt = "2026-07-01T00:08:00.000Z"),
                         ),
                 ),
-            context = ActivityConversationListContext(activityReplyLineEnabled = true, activityReplyTiersEnabled = true),
+            context = ActivityConversationListContext(activityReplyLineEnabled = true),
             scale = RaftScale.Wide,
             width = 320.dp,
         )
@@ -407,7 +382,7 @@ class ActivityReplyTiersUiTest {
                 StringDesc.localeType = locale.stringDescLocaleType
                 renderRow(
                     item = channelItem(latestMessageReplies = tieredReplies(count = totalCount)),
-                    context = ActivityConversationListContext(activityReplyLineEnabled = true, activityReplyTiersEnabled = true),
+                    context = ActivityConversationListContext(activityReplyLineEnabled = true),
                 )
                 onNodeWithTag(ActivityReplyTiersTag, useUnmergedTree = true)
                     .assertIsDisplayed()
