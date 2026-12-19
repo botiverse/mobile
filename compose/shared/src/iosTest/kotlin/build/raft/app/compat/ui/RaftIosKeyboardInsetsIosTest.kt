@@ -97,4 +97,42 @@ class RaftIosKeyboardInsetsIosTest {
         assertEquals(900, slide.sampleInsetPx())
         assertEquals(900, slide.finalSettledInsetPx())
     }
+
+    // Hands 11a3cbad: a keyboard notification posted from inside Compose (a focused text field's
+    // onDetach resigning first responder mid LayoutNode.detach) must not be handled inside the post,
+    // or the slide's CATransaction.flush() measures a half-detached tree.
+    @Test
+    fun keyboardNotificationHandlersNeverRunInsideThePost() {
+        val queue = ArrayDeque<() -> Unit>()
+        val deferral = RaftKeyboardNotificationDeferral(post = { queue.addLast(it) })
+        val handled = mutableListOf<String>()
+
+        deferral.defer { handled += "willChange" }
+        deferral.defer { handled += "didChange" }
+        assertTrue(handled.isEmpty())
+
+        while (queue.isNotEmpty()) queue.removeFirst()()
+        assertEquals(listOf("willChange", "didChange"), handled)
+    }
+
+    @Test
+    fun stoppedTrackerDropsPendingKeyboardHandlers() {
+        val queue = ArrayDeque<() -> Unit>()
+        val deferral = RaftKeyboardNotificationDeferral(post = { queue.addLast(it) })
+        val handled = mutableListOf<String>()
+
+        deferral.defer { handled += "beforeStop" }
+        deferral.cancelPending()
+        deferral.defer { handled += "afterRestart" }
+
+        while (queue.isNotEmpty()) queue.removeFirst()()
+        assertEquals(listOf("afterRestart"), handled)
+    }
+
+    @Test
+    fun defaultDeferralPostsToTheMainQueueInsteadOfRunningInline() {
+        var ran = false
+        RaftKeyboardNotificationDeferral().defer { ran = true }
+        assertFalse(ran)
+    }
 }

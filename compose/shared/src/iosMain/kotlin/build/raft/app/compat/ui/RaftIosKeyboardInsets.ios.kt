@@ -42,6 +42,8 @@ import platform.UIKit.UIKeyboardDidChangeFrameNotification
 import platform.UIKit.UIKeyboardFrameEndUserInfoKey
 import platform.UIKit.UIKeyboardWillChangeFrameNotification
 import platform.UIKit.UIView
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
 
 /*
  * Single-source iOS keyboard tracking with UIKit's real keyboard curve (artin 11-03 / 11-27).
@@ -144,12 +146,47 @@ internal class RaftIosKeyboardSlideState(
 }
 
 /**
+ * Runs keyboard notification handlers on a later main-queue turn instead of inside the post.
+ *
+ * UIKit posts keyboard notifications synchronously from `resignFirstResponder` /
+ * `becomeFirstResponder`, and Compose calls those from inside its own work: a focused
+ * `BasicTextField` that leaves the composition resigns first responder from its modifier node's
+ * `onDetach`, in the middle of `LayoutNode.detach()`. The slide handler then calls
+ * `CATransaction.flush()`, which makes Core Animation display the Compose layer right there, and
+ * the scene's measure-and-layout runs on a tree that is half detached: Hands 11a3cbad (iOS 1.41.0)
+ * threw "LayoutNode should be attached to an owner" from the composer's measure, and the aborted
+ * detach left a `BasicTextFieldOverlayNode` that had run `onDetach` but was still attached, so
+ * disposing the scene on backgrounding aborted with "Must run runDetachLifecycle() once after
+ * runAttachLifecycle()". Handling the notification on the next main-queue turn keeps every
+ * flush (and every IME state write) out of Compose's call stack; handlers run in post order, and
+ * the ones still pending when the tracker stops are dropped.
+ */
+internal class RaftKeyboardNotificationDeferral(
+    private val post: (() -> Unit) -> Unit = { block -> dispatch_async(dispatch_get_main_queue()) { block() } },
+) {
+    private var generation = 0L
+
+    fun defer(handler: () -> Unit) {
+        val postedIn = generation
+        post {
+            if (postedIn == generation) handler()
+        }
+    }
+
+    /** Drops every handler deferred so far that has not run yet. */
+    fun cancelPending() {
+        generation++
+    }
+}
+
+/**
  * Tracks `UIKeyboardWillChangeFrameNotification` and `UIKeyboardDidChangeFrameNotification` for
  * [view], writing directly into the single authoritative [insets] instance.
  */
 private class RaftKeyboardSlideTracker(
     private val view: UIView,
     private val insets: RaftHostImeInsets,
+    private val deferral: RaftKeyboardNotificationDeferral = RaftKeyboardNotificationDeferral(),
 ) {
     var slide: RaftIosKeyboardSlideState? by mutableStateOf(null)
         private set
@@ -185,7 +222,8 @@ private class RaftKeyboardSlideTracker(
                 // Read as CMP's KeyboardVisibilityListener reads them.
                 val duration = (info[UIKeyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?: 0.0
                 val curve = (info[UIKeyboardAnimationCurveUserInfoKey] as? NSNumber)?.unsignedIntegerValue() ?: 0uL
-                onKeyboardWillChangeFrame(endFrame, duration, curve)
+                // Never inside the post: it can come from Compose's own detach (RaftKeyboardNotificationDeferral).
+                deferral.defer { onKeyboardWillChangeFrame(endFrame, duration, curve) }
             }
         didChangeObserver =
             NSNotificationCenter.defaultCenter.addObserverForName(
@@ -195,7 +233,7 @@ private class RaftKeyboardSlideTracker(
             ) { notification ->
                 val info = notification?.userInfo ?: return@addObserverForName
                 val endFrame = info[UIKeyboardFrameEndUserInfoKey] as? NSValue ?: return@addObserverForName
-                onKeyboardDidChangeFrame(endFrame)
+                deferral.defer { onKeyboardDidChangeFrame(endFrame) }
             }
     }
 
@@ -204,6 +242,7 @@ private class RaftKeyboardSlideTracker(
         willChangeObserver = null
         didChangeObserver?.let { NSNotificationCenter.defaultCenter.removeObserver(it) }
         didChangeObserver = null
+        deferral.cancelPending()
         cancelActiveSlide()
         probeView?.let { probe ->
             UIView.performWithoutAnimation {
