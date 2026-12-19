@@ -229,13 +229,16 @@ class RaftFilePreviewDownloadStatusTest {
         fun samples(seed: Long) =
             (0 until 20).flatMap { column -> (0 until 20).map { row -> RaftComposerImageMosaicTile(column, row) } }
                 .map { tile ->
-                    raftComposerImageMosaicSample(
-                        tile = tile,
-                        seed = seed,
-                        imageWidth = 4000,
-                        imageHeight = 3000,
-                        canvasWidth = 400f,
-                        canvasHeight = 300f,
+                    // 20 x 20 tiles of 18 px fill the 360 px canvas of a 3600 px photo.
+                    assertNotNull(
+                        raftComposerImageMosaicSample(
+                            tile = tile,
+                            seed = seed,
+                            imageWidth = 3600,
+                            imageHeight = 3600,
+                            canvasWidth = 360f,
+                            canvasHeight = 360f,
+                        )
                     )
                 }
 
@@ -243,7 +246,7 @@ class RaftFilePreviewDownloadStatusTest {
         // The same operation redraws identically (screen, undo / redo, export).
         assertEquals(samples(seed), samples(seed))
         val other = samples(raftComposerImageNewMosaicSeed())
-        val differing = samples(seed).zip(other).count { (a, b) -> a?.sourceX != b?.sourceX || a?.sourceY != b?.sourceY }
+        val differing = samples(seed).zip(other).count { (a, b) -> a.sourceX != b.sourceX || a.sourceY != b.sourceY }
         assertTrue(differing > 390, "only $differing of 400 tiles moved between two gestures")
     }
 
