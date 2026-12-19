@@ -86,9 +86,9 @@ class AttachmentCommentDraftsUiTest {
             val images = onNodeWithTag(AttachmentCommentComposerImagesTestTag, useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
             val box = onNodeWithTag(AttachmentCommentComposerTestTag, useUnmergedTree = true).getBoundsInRoot()
             assertTrue(images.bottom <= box.top, "images $images above box $box")
-            onNodeWithTag(AttachmentCommentAddImageTestTag, useUnmergedTree = true).performClick()
+            onNodeWithTag(AttachmentCommentAddImageTestTag).performClick()
             assertEquals(1, added)
-            onNodeWithContentDescription("Remove b.png", useUnmergedTree = true).performClick()
+            onNodeWithContentDescription("Remove b.png").performClick()
             assertEquals(listOf("l2"), removed)
         }
 
@@ -112,7 +112,7 @@ class AttachmentCommentDraftsUiTest {
                     onRemoveImage = {},
                 )
             }
-            onNodeWithTag(AttachmentCommentAddImageTestTag, useUnmergedTree = true).assertIsNotEnabled()
+            onNodeWithTag(AttachmentCommentAddImageTestTag).assertIsNotEnabled()
         }
 
     @Test

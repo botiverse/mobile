@@ -10,11 +10,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -58,12 +56,17 @@ import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftComposerAttachment
+import build.raft.designsystem.components.RaftComposerAttachmentGap
+import build.raft.designsystem.components.RaftComposerAttachmentImage
+import build.raft.designsystem.components.RaftComposerAttachmentOverlay
+import build.raft.designsystem.components.RaftComposerAttachmentPhase
+import build.raft.designsystem.components.RaftComposerAttachmentRemove
+import build.raft.designsystem.components.RaftComposerAttachmentRemoveOverhang
 import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftMessageImageFit
-import build.raft.designsystem.components.RaftSpinner
-import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -500,11 +503,10 @@ private fun Attachment.toDraftImageItem(): RaftThreadAttachmentItem =
         rasterPreviewUrl = rasterPreviewUrl,
     )
 
-private val ComposerImageSize = 56.dp
-
 /**
- * The images in a comment's box, above it (slock#19530, as the message composer's): each with
- * its × ([onRemove]); one still uploading shows a spinner, one that failed a warning.
+ * The images in a comment's box, above it (slock#19530), as the message composer's tray
+ * (raft-ui `ComposerAttachment`): each image tile with its remove sticker ([onRemove]); one still
+ * uploading shows the uploading overlay, one that failed the failed one.
  */
 @Composable
 internal fun AttachmentCommentComposerImages(
@@ -514,69 +516,49 @@ internal fun AttachmentCommentComposerImages(
     modifier: Modifier = Modifier,
 ) {
     if (images.isEmpty()) return
-    val colors = RaftTheme.colors
-    val removeTemplate = Res.string.common_remove_value
+    val uploading = stringResource(Res.string.thread_composer_attachment_uploading)
+    val failed = stringResource(Res.string.thread_composer_attachment_upload_failed)
+    val remove = stringResource(Res.string.common_remove)
     Row(
         modifier =
             modifier
                 .fillMaxWidth()
                 .testTag(AttachmentCommentComposerImagesTestTag)
                 .horizontalScroll(rememberScrollState())
-                // The row keeps 6 above and at the end for the ×, as the web composer's does.
-                .padding(top = 6.dp, end = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // The tray keeps room above and at the end for the remove sticker (`pt-1.5 pe-1.5`).
+                .padding(top = RaftComposerAttachmentRemoveOverhang, end = RaftComposerAttachmentRemoveOverhang),
+        horizontalArrangement = Arrangement.spacedBy(RaftComposerAttachmentGap)
     ) {
         images.forEach { image ->
-            val shape = RoundedCornerShape(RaftRadius.Container)
-            Box(modifier = Modifier.size(ComposerImageSize)) {
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .clip(shape)
-                            .background(colors.fillMuted, shape)
-                            .border(RaftStroke.Hairline, colors.lineHairline.compositeOver(colors.layerCard), shape),
-                    contentAlignment = Alignment.Center
-                ) {
+            RaftComposerAttachment {
+                RaftComposerAttachmentImage(modifier = Modifier.semantics { contentDescription = image.name }) {
                     val attachmentId = image.attachmentId
-                    when {
-                        image.failed ->
-                            RaftLucideIcon(
-                                RaftLucideIconName.TriangleAlert,
-                                modifier = Modifier.size(18.dp),
-                                color = raftArgbHex(colors.dangerStrong)
-                            )
-                        attachmentId == null -> RaftSpinner(size = RaftSpinnerSize.Sm)
-                        else ->
-                            ThreadImageAttachmentContent(
-                                attachment =
-                                    RaftThreadAttachmentItem(
-                                        id = attachmentId,
-                                        name = image.name,
-                                        mimeType = image.mimeType,
-                                        thumbnailUrl = image.thumbnailUrl,
-                                        width = image.width,
-                                        height = image.height,
-                                    ),
-                                fit = RaftMessageImageFit.Cover,
-                            )
+                    if (attachmentId != null) {
+                        ThreadImageAttachmentContent(
+                            attachment =
+                                RaftThreadAttachmentItem(
+                                    id = attachmentId,
+                                    name = image.name,
+                                    mimeType = image.mimeType,
+                                    thumbnailUrl = image.thumbnailUrl,
+                                    width = image.width,
+                                    height = image.height,
+                                ),
+                            fit = RaftMessageImageFit.Cover,
+                        )
                     }
                 }
-                val removeLabel = stringResource(removeTemplate, image.name)
-                Box(
-                    modifier =
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .offset(x = 6.dp, y = (-6).dp)
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(colors.foreground, CircleShape)
-                            .semantics { contentDescription = removeLabel }
-                            .then(if (enabled) Modifier.raftClickable(onClick = { onRemove(image.localId) }, shape = CircleShape) else Modifier),
-                    contentAlignment = Alignment.Center
-                ) {
-                    RaftLucideIcon(RaftLucideIconName.X, modifier = Modifier.size(12.dp), color = raftArgbHex(colors.layerCard))
+                when {
+                    image.failed ->
+                        RaftComposerAttachmentOverlay(phase = RaftComposerAttachmentPhase.Failed, percent = null, label = failed)
+                    image.uploading ->
+                        RaftComposerAttachmentOverlay(phase = RaftComposerAttachmentPhase.Uploading, percent = null, label = uploading)
                 }
+                RaftComposerAttachmentRemove(
+                    onClick = { onRemove(image.localId) },
+                    enabled = enabled,
+                    contentDescription = "$remove ${image.name}",
+                )
             }
         }
     }
