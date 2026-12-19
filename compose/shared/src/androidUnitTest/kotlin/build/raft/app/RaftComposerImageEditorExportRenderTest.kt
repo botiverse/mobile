@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -76,16 +77,93 @@ class RaftComposerImageEditorExportRenderTest {
         assertEquals(source.asAndroidBitmap().getPixel(102, 1401), out.getPixel(98, 102), "photo pixel follows the turn")
     }
 
+    @Test
+    fun mosaicTileIsNotTheBlockMeanAndChangesWithEveryGesture() {
+        // 1 px black / white stripes: every tile's mean is mid grey, which a mean-based (or
+        // centre-pixel) mosaic hands to a de-mosaicing model as-is. Ours paints one randomly picked
+        // pixel (black or white) under a small random wash instead.
+        val source = stripeSource(720, 540)
+        val canvas = IntSize(360, 270)
+        val tiles = (2..15).flatMap { column -> (2..11).map { row -> RaftComposerImageMosaicTile(column, row) } }.toSet()
+        fun export(seed: Long) =
+            assertNotNull(
+                render(
+                    source,
+                    raftComposerImageCommitMosaicGesture(RaftComposerImageEditorHistory(), tiles, seed).content,
+                    canvas,
+                )
+            ).asAndroidBitmap()
+
+        val first = export(raftComposerImageNewMosaicSeed())
+        val second = export(raftComposerImageNewMosaicSeed())
+
+        fun tileGrey(bitmap: android.graphics.Bitmap, tile: RaftComposerImageMosaicTile): Int =
+            android.graphics.Color.green(bitmap.getPixel(tile.column * 36 + 18, tile.row * 36 + 18))
+        tiles.forEach { tile ->
+            val grey = tileGrey(first, tile)
+            assertTrue(grey < 60 || grey > 195, "tile $tile is $grey, near the block mean 128")
+        }
+        val changed = tiles.count { tileGrey(first, it) != tileGrey(second, it) }
+        assertTrue(changed > tiles.size / 2, "only $changed of ${tiles.size} tiles changed between two gestures")
+    }
+
+    @Test
+    fun mosaicOnScreenMatchesTheFullResolutionExport() {
+        // The editor draws from its screen-sized decode; the export redraws the same operation over
+        // the 4x photo from that decode. Every tile must keep the colour the user saw.
+        val photo = gradientSource(1440, 1080)
+        val screenDecode = gradientSource(360, 270)
+        val canvas = IntSize(360, 270)
+        val tiles = (0..19).flatMap { column -> (0..14).map { row -> RaftComposerImageMosaicTile(column, row) } }.toSet()
+        val content =
+            raftComposerImageCommitMosaicGesture(RaftComposerImageEditorHistory(), tiles, raftComposerImageNewMosaicSeed())
+                .content
+
+        val screen = ImageBitmap(canvas.width, canvas.height)
+        androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(
+            Density(1f),
+            androidx.compose.ui.unit.LayoutDirection.Ltr,
+            androidx.compose.ui.graphics.Canvas(screen),
+            androidx.compose.ui.geometry.Size(canvas.width.toFloat(), canvas.height.toFloat()),
+        ) {
+            drawRaftComposerBackgroundImage(image = screenDecode)
+            drawRaftComposerImageDrawOperations(image = screenDecode, content = content, cropRect = content.cropRect)
+        }
+        val export = assertNotNull(render(photo, content, canvas, mosaicSource = screenDecode)).asAndroidBitmap()
+        val onScreen = screen.asAndroidBitmap()
+
+        assertEquals(1440 to 1080, export.width to export.height)
+        tiles.forEach { tile ->
+            val x = tile.column * 18 + 9
+            val y = tile.row * 18 + 9
+            val a = onScreen.getPixel(x, y)
+            val b = export.getPixel(x * 4, y * 4)
+            listOf(android.graphics.Color::red, android.graphics.Color::green, android.graphics.Color::blue).forEach { channel ->
+                assertTrue(abs(channel(a) - channel(b)) <= 2, "tile $tile: screen #${a.toUInt().toString(16)} vs export #${b.toUInt().toString(16)}")
+            }
+        }
+    }
+
     private fun render(
         source: ImageBitmap,
         content: RaftComposerImageEditorContent,
         canvas: IntSize,
-    ): ImageBitmap? = renderRaftComposerImageExport(source, content, canvas, Density(1f), text = null)
+        mosaicSource: ImageBitmap = source,
+    ): ImageBitmap? =
+        renderRaftComposerImageExport(source, content, canvas, Density(1f), text = null, mosaicSource = mosaicSource)
 
     private fun assertPen(pixel: Int, what: String) {
         val r = android.graphics.Color.red(pixel)
         val g = android.graphics.Color.green(pixel)
         assertTrue(r > 230 && g < 90, "$what: expected pen red, got #${pixel.toUInt().toString(16)}")
+    }
+
+    /** Alternating 1 px black and white columns. */
+    private fun stripeSource(width: Int, height: Int): ImageBitmap {
+        val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(width * height) { i -> if ((i % width) % 2 == 0) android.graphics.Color.BLACK else android.graphics.Color.WHITE }
+        bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
+        return bitmap.asImageBitmap()
     }
 
     /** A source whose pixels differ every few px, so resampling or mosaic shows up. */

@@ -270,6 +270,8 @@ import kotlin.random.Random
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.rememberRaftInteractionSource
 import build.raft.app.components.RaftSlotIcon
@@ -5178,6 +5180,19 @@ internal val RaftComposerImageEditorPenColors =
 private const val RaftComposerImageMosaicTileSizePx = 18f
 private const val RaftComposerImageMosaicBrushRadius = 1
 
+/**
+ * How far past its own edges (in tiles) a mosaic tile may pick its colour from. A tile is painted
+ * with one pixel picked at random from this wider window, so neighbouring tiles share no fixed
+ * relation to the glyphs under them (#720: AI de-mosaicing).
+ */
+internal const val RaftComposerImageMosaicSampleSpread = 0.5f
+
+/** Largest random lighten/darken laid over a mosaic tile (alpha of a white or black wash). */
+internal const val RaftComposerImageMosaicMaxJitterAlpha = 0.14f
+
+/** Seed of mosaic operations restored without one (content built from [RaftComposerImageEditorContent.mosaicTiles] alone). */
+private const val RaftComposerImageMosaicLegacySeed = 0x5EED_4D05_A1C0_0720L
+
 @Composable
 private fun RaftFilePreviewImageEditorDoneButton(
     saving: Boolean,
@@ -5249,10 +5264,25 @@ internal data class RaftComposerImageMosaicSample(
     val destinationY: Int,
     val destinationWidth: Int,
     val destinationHeight: Int,
+    /**
+     * Random wash over the tile: > 0 lightens (white at this alpha), < 0 darkens (black at -alpha),
+     * within ±[RaftComposerImageMosaicMaxJitterAlpha].
+     */
+    val jitter: Float = 0f,
 )
 
 internal sealed interface RaftComposerImageDrawOperation {
-    data class Mosaic(val tiles: Set<RaftComposerImageMosaicTile>) : RaftComposerImageDrawOperation
+    /**
+     * One mosaic gesture. Each tile is painted with a pixel picked at random near it plus a random
+     * wash, both drawn from [seed] (a fresh secure random number per gesture,
+     * [raftComposerImageNewMosaicSeed]), so the colours are not a function of the pixels underneath
+     * and two mosaics of the same photo differ. The seed lives in the operation so the screen, undo /
+     * redo and the export all draw the same tiles.
+     */
+    data class Mosaic(
+        val tiles: Set<RaftComposerImageMosaicTile>,
+        val seed: Long,
+    ) : RaftComposerImageDrawOperation
 
     data class Pencil(val stroke: RaftComposerImageStroke) : RaftComposerImageDrawOperation
 }
@@ -5520,6 +5550,9 @@ internal fun RaftFilePreviewComposerImageEditor(
     var activeStrokeRevision by remember(payload.imageUrl) { mutableStateOf(0) }
     val activeMosaicTiles = remember(payload.imageUrl) { mutableSetOf<RaftComposerImageMosaicTile>() }
     var activeMosaicRevision by remember(payload.imageUrl) { mutableStateOf(0) }
+    // Seed of the mosaic gesture in progress; the committed operation keeps it, so lifting the
+    // finger does not reshuffle the tiles.
+    var activeMosaicSeed by remember(payload.imageUrl) { mutableStateOf(raftComposerImageNewMosaicSeed()) }
     var eraseGestureOrigin by remember(payload.imageUrl) { mutableStateOf<RaftComposerImageEditorContent?>(null) }
     var textGestureOrigin by remember(payload.imageUrl) { mutableStateOf<RaftComposerImageEditorContent?>(null) }
     var activeTextAnnotationId by remember(payload.imageUrl) { mutableStateOf<Int?>(null) }
@@ -6108,6 +6141,7 @@ internal fun RaftFilePreviewComposerImageEditor(
                                         raftComposerImageCommitMosaicGesture(
                                             history = state.history,
                                             tiles = raftComposerImageMosaicTilesAt(position),
+                                            seed = raftComposerImageNewMosaicSeed(),
                                         )
                                     )
                                 }
@@ -6139,6 +6173,7 @@ internal fun RaftFilePreviewComposerImageEditor(
                                     }
                                     RaftComposerImageEditorTool.Mosaic -> {
                                         activeMosaicTiles.clear()
+                                        activeMosaicSeed = raftComposerImageNewMosaicSeed()
                                         lastMosaicPoint = start
                                         raftComposerImageAccumulateMosaicTiles(activeMosaicTiles, start)
                                         activeMosaicRevision += 1
@@ -6189,6 +6224,7 @@ internal fun RaftFilePreviewComposerImageEditor(
                                             raftComposerImageCommitMosaicGesture(
                                                 history = state.history,
                                                 tiles = activeMosaicTiles,
+                                                seed = activeMosaicSeed,
                                             )
                                         )
                                     tool == RaftComposerImageEditorTool.Text && activeTextAnnotationId != null ->
@@ -6309,11 +6345,13 @@ internal fun RaftFilePreviewComposerImageEditor(
                         committedTiles = state.history.content.mosaicTiles,
                     )
                 val activeStrokeSnapshot = activeStrokePoints.toList()
+                val activeMosaicSeedSnapshot = activeMosaicSeed
                 key(activeMosaicRevision, activeStrokeRevision, selectedPenColor, penWidth, currentCrop) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         drawRaftComposerImageMosaic(
                             image = mosaicImage,
                             tiles = activeMosaicSnapshot,
+                            seed = activeMosaicSeedSnapshot,
                             cropRect = currentCrop,
                         )
                         activeStrokeSnapshot.windowed(2).forEach { segment ->
@@ -7226,9 +7264,14 @@ internal fun raftComposerImageMosaicTilesAt(
     return tiles
 }
 
+/** A fresh mosaic seed from the platform's secure random source ([Uuid.random]). */
+@OptIn(ExperimentalUuidApi::class)
+internal fun raftComposerImageNewMosaicSeed(): Long = Uuid.random().toLongs { most, least -> most xor least }
+
 internal fun raftComposerImageCommitMosaicGesture(
     history: RaftComposerImageEditorHistory,
     tiles: Collection<RaftComposerImageMosaicTile>,
+    seed: Long,
 ): RaftComposerImageEditorHistory {
     if (tiles.isEmpty()) return history
     val committedTiles = tiles.toSet() - history.content.mosaicTiles
@@ -7239,7 +7282,7 @@ internal fun raftComposerImageCommitMosaicGesture(
             mosaicTiles = nextTiles,
             drawOperations =
                 history.content.raftComposerImageResolvedDrawOperations() +
-                    RaftComposerImageDrawOperation.Mosaic(committedTiles),
+                    RaftComposerImageDrawOperation.Mosaic(committedTiles, seed),
         )
     )
 }
@@ -7265,7 +7308,9 @@ internal fun RaftComposerImageEditorContent.raftComposerImageResolvedDrawOperati
         drawOperations
     } else {
         buildList {
-            if (mosaicTiles.isNotEmpty()) add(RaftComposerImageDrawOperation.Mosaic(mosaicTiles))
+            if (mosaicTiles.isNotEmpty()) {
+                add(RaftComposerImageDrawOperation.Mosaic(mosaicTiles, RaftComposerImageMosaicLegacySeed))
+            }
             strokes.forEach { add(RaftComposerImageDrawOperation.Pencil(it)) }
         }
     }
@@ -7280,7 +7325,7 @@ internal fun RaftComposerImageEditorContent.raftComposerImageRetainDrawOperation
                 is RaftComposerImageDrawOperation.Mosaic ->
                     (operation.tiles intersect mosaicTiles)
                         .takeIf { it.isNotEmpty() }
-                        ?.let(RaftComposerImageDrawOperation::Mosaic)
+                        ?.let { operation.copy(tiles = it) }
                 is RaftComposerImageDrawOperation.Pencil ->
                     operation.takeIf { operation.stroke in strokes }
             }
@@ -7332,8 +7377,16 @@ internal fun raftComposerImageAccumulateMosaicTilesAlongLine(
     return changed
 }
 
+/**
+ * Where one mosaic [tile] takes its colour from and where it is painted. The colour pixel is picked
+ * at random (from [seed] and the tile, so the same operation always draws the same) anywhere in the
+ * tile widened by [RaftComposerImageMosaicSampleSpread] tiles on each side, and a random
+ * [RaftComposerImageMosaicSample.jitter] wash goes over it: no tile is a fixed function (centre
+ * pixel, mean) of the pixels under it, which is what de-mosaicing models invert.
+ */
 internal fun raftComposerImageMosaicSample(
     tile: RaftComposerImageMosaicTile,
+    seed: Long,
     imageWidth: Int,
     imageHeight: Int,
     canvasWidth: Float,
@@ -7358,19 +7411,30 @@ internal fun raftComposerImageMosaicSample(
     val renderedHeight = effectiveHeight * scale
     val renderedLeft = (canvasWidth - renderedWidth) / 2f
     val renderedTop = (canvasHeight - renderedHeight) / 2f
+    val renderedRight = renderedLeft + renderedWidth
+    val renderedBottom = renderedTop + renderedHeight
     val tileLeft = tile.column * tileSizePx
     val tileTop = tile.row * tileSizePx
     val destinationLeft = maxOf(tileLeft, renderedLeft)
     val destinationTop = maxOf(tileTop, renderedTop)
-    val destinationRight = minOf(tileLeft + tileSizePx + 0.5f, renderedLeft + renderedWidth)
-    val destinationBottom = minOf(tileTop + tileSizePx + 0.5f, renderedTop + renderedHeight)
+    val destinationRight = minOf(tileLeft + tileSizePx + 0.5f, renderedRight)
+    val destinationBottom = minOf(tileTop + tileSizePx + 0.5f, renderedBottom)
     if (destinationRight <= destinationLeft || destinationBottom <= destinationTop) return null
+    val spread = tileSizePx * RaftComposerImageMosaicSampleSpread
+    val windowLeft = maxOf(tileLeft - spread, renderedLeft)
+    val windowTop = maxOf(tileTop - spread, renderedTop)
+    val windowRight = minOf(tileLeft + tileSizePx + spread, renderedRight)
+    val windowBottom = minOf(tileTop + tileSizePx + spread, renderedBottom)
+    val random = RaftComposerImageMosaicTileRandom(seed, tile)
+    val pickX = windowLeft + random.nextUnit() * (windowRight - windowLeft)
+    val pickY = windowTop + random.nextUnit() * (windowBottom - windowTop)
+    val jitter = (random.nextUnit() * 2f - 1f) * RaftComposerImageMosaicMaxJitterAlpha
     val sampleX =
-        (((destinationLeft + destinationRight) / 2f - renderedLeft) / scale + cropRect.left * imageWidth)
+        ((pickX - renderedLeft) / scale + cropRect.left * imageWidth)
             .toInt()
             .coerceIn(0, imageWidth - 1)
     val sampleY =
-        (((destinationTop + destinationBottom) / 2f - renderedTop) / scale + cropRect.top * imageHeight)
+        ((pickY - renderedTop) / scale + cropRect.top * imageHeight)
             .toInt()
             .coerceIn(0, imageHeight - 1)
     val destinationX = floor(destinationLeft).toInt()
@@ -7382,7 +7446,27 @@ internal fun raftComposerImageMosaicSample(
         destinationY = destinationY,
         destinationWidth = (ceil(destinationRight).toInt() - destinationX).coerceAtLeast(1),
         destinationHeight = (ceil(destinationBottom).toInt() - destinationY).coerceAtLeast(1),
+        jitter = jitter,
     )
+}
+
+/**
+ * Per-tile random numbers derived from a mosaic operation's seed (SplitMix64). The seed itself comes
+ * from a secure source; this only spreads it over the tiles so redraws are identical.
+ */
+private class RaftComposerImageMosaicTileRandom(seed: Long, tile: RaftComposerImageMosaicTile) {
+    private var state: Long =
+        seed xor (tile.column.toLong() * -0x61c8864680b583ebL) xor (tile.row.toLong() * -0x3d4d51c2d82b14b1L)
+
+    fun nextUnit(): Float {
+        state += -0x61c8864680b583ebL
+        var z = state
+        z = (z xor (z ushr 30)) * -0x40a7b892e31b1a47L
+        z = (z xor (z ushr 27)) * -0x6b2fb644ecceee15L
+        z = z xor (z ushr 31)
+        // Top 24 bits -> [0, 1).
+        return (z ushr 40).toFloat() / (1 shl 24).toFloat()
+    }
 }
 
 internal fun raftComposerBackgroundImageSrcRect(
@@ -7428,6 +7512,7 @@ internal fun DrawScope.drawRaftComposerBackgroundImage(
 internal fun DrawScope.drawRaftComposerImageMosaic(
     image: ImageBitmap?,
     tiles: Collection<RaftComposerImageMosaicTile>,
+    seed: Long,
     cropRect: RaftComposerImageCropRect = RaftComposerImageCropRect.Uncropped,
 ) {
     val readyImage = image?.takeIf { it.width > 0 && it.height > 0 } ?: return
@@ -7435,6 +7520,7 @@ internal fun DrawScope.drawRaftComposerImageMosaic(
         val sample =
             raftComposerImageMosaicSample(
                 tile = tile,
+                seed = seed,
                 imageWidth = readyImage.width,
                 imageHeight = readyImage.height,
                 canvasWidth = size.width,
@@ -7448,6 +7534,14 @@ internal fun DrawScope.drawRaftComposerImageMosaic(
             dstOffset = IntOffset(sample.destinationX, sample.destinationY),
             dstSize = IntSize(sample.destinationWidth, sample.destinationHeight),
         )
+        if (sample.jitter != 0f) {
+            drawRect(
+                color = if (sample.jitter > 0f) Color.White else Color.Black, // raft-color: mosaic wash over photo pixels, not UI
+                topLeft = Offset(sample.destinationX.toFloat(), sample.destinationY.toFloat()),
+                size = Size(sample.destinationWidth.toFloat(), sample.destinationHeight.toFloat()),
+                alpha = abs(sample.jitter),
+            )
+        }
     }
 }
 
@@ -7709,7 +7803,7 @@ internal fun raftRemapContentForCrop(
     val newDrawOps = content.raftComposerImageResolvedDrawOperations().map { op ->
         when (op) {
             is RaftComposerImageDrawOperation.Mosaic ->
-                RaftComposerImageDrawOperation.Mosaic(raftRemapMosaicTiles(op.tiles, oldCrop, newCrop, oldCanvasSize, newCanvasSize))
+                op.copy(tiles = raftRemapMosaicTiles(op.tiles, oldCrop, newCrop, oldCanvasSize, newCanvasSize))
             is RaftComposerImageDrawOperation.Pencil ->
                 RaftComposerImageDrawOperation.Pencil(raftRemapStroke(op.stroke, oldCrop, newCrop, oldCanvasSize, newCanvasSize))
         }

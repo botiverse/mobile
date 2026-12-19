@@ -14,9 +14,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -190,28 +192,95 @@ class RaftFilePreviewDownloadStatusTest {
     }
 
     @Test
-    fun composerImageMosaicSamplesTheAspectFitSourcePixel() {
-        val sample =
-            raftComposerImageMosaicSample(
-                tile = RaftComposerImageMosaicTile(column = 2, row = 2),
-                imageWidth = 100,
-                imageHeight = 50,
-                canvasWidth = 200f,
-                canvasHeight = 200f,
-                tileSizePx = 20f,
-            )
+    fun composerImageMosaicPicksARandomPixelNearTheTileOfTheAspectFitSource() {
+        // 100x50 photo fitted into a 200x200 canvas (x2, top band 50..150). Tile (2, 2) covers
+        // canvas x 40..60, y 40..60, of which the photo shows y 50..60. Its colour may come from
+        // the tile widened by half a tile: canvas x 30..70, y 50..70 -> source x 15..34, y 0..9.
+        val picks =
+            (1L..200L).map { seed ->
+                assertNotNull(
+                    raftComposerImageMosaicSample(
+                        tile = RaftComposerImageMosaicTile(column = 2, row = 2),
+                        seed = seed,
+                        imageWidth = 100,
+                        imageHeight = 50,
+                        canvasWidth = 200f,
+                        canvasHeight = 200f,
+                        tileSizePx = 20f,
+                    )
+                )
+            }
 
+        picks.forEach { sample ->
+            assertEquals(
+                listOf(40, 50, 21, 11),
+                listOf(sample.destinationX, sample.destinationY, sample.destinationWidth, sample.destinationHeight),
+            )
+            assertTrue(sample.sourceX in 15..34 && sample.sourceY in 0..9, "pick $sample outside the tile window")
+            assertTrue(abs(sample.jitter) <= RaftComposerImageMosaicMaxJitterAlpha)
+        }
+        // Not a fixed pixel of the tile (the old mosaic always took the centre, (25, 2)).
+        assertTrue(picks.map { it.sourceX to it.sourceY }.toSet().size > 50, "picks barely vary across seeds")
+        assertTrue(picks.count { it.jitter > 0f } in 50..150, "wash should lighten and darken")
+    }
+
+    @Test
+    fun composerImageMosaicTileIsStableForItsSeedAndDiffersAcrossSeeds() {
+        fun samples(seed: Long) =
+            (0 until 20).flatMap { column -> (0 until 20).map { row -> RaftComposerImageMosaicTile(column, row) } }
+                .map { tile ->
+                    // 20 x 20 tiles of 18 px fill the 360 px canvas of a 3600 px photo.
+                    assertNotNull(
+                        raftComposerImageMosaicSample(
+                            tile = tile,
+                            seed = seed,
+                            imageWidth = 3600,
+                            imageHeight = 3600,
+                            canvasWidth = 360f,
+                            canvasHeight = 360f,
+                        )
+                    )
+                }
+
+        val seed = raftComposerImageNewMosaicSeed()
+        // The same operation redraws identically (screen, undo / redo, export).
+        assertEquals(samples(seed), samples(seed))
+        val other = samples(raftComposerImageNewMosaicSeed())
+        val differing = samples(seed).zip(other).count { (a, b) -> a.sourceX != b.sourceX || a.sourceY != b.sourceY }
+        assertTrue(differing > 390, "only $differing of 400 tiles moved between two gestures")
+    }
+
+    @Test
+    fun composerImageMosaicGestureKeepsItsSeedThroughEraseAndCrop() {
+        val tiles = raftComposerImageMosaicTilesAt(Offset(100f, 100f))
+        val history =
+            raftComposerImageCommitMosaicGesture(
+                history = RaftComposerImageEditorHistory(),
+                tiles = tiles,
+                seed = 42L,
+            )
+        val committed = history.content.drawOperations.single() as RaftComposerImageDrawOperation.Mosaic
+        assertEquals(42L, committed.seed)
+        assertEquals(tiles, committed.tiles)
+
+        val kept = tiles.drop(1).toSet()
+        val erased =
+            history.content
+                .copy(mosaicTiles = kept)
+                .raftComposerImageRetainDrawOperations(strokes = emptyList(), mosaicTiles = kept)
         assertEquals(
-            RaftComposerImageMosaicSample(
-                sourceX = 25,
-                sourceY = 2,
-                destinationX = 40,
-                destinationY = 50,
-                destinationWidth = 21,
-                destinationHeight = 11,
-            ),
-            sample,
+            RaftComposerImageDrawOperation.Mosaic(kept, 42L),
+            erased.drawOperations.single(),
         )
+
+        val cropped =
+            raftRemapContentForCrop(
+                content = history.content,
+                newCrop = RaftComposerImageCropRect(0.25f, 0.25f, 0.75f, 0.75f),
+                oldCanvasSize = Size(400f, 400f),
+                newCanvasSize = Size(400f, 400f),
+            )
+        assertEquals(42L, (cropped.drawOperations.single() as RaftComposerImageDrawOperation.Mosaic).seed)
     }
 
     @Test

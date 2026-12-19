@@ -281,6 +281,7 @@ internal fun DrawScope.drawRaftComposerImageDrawOperations(
                 drawRaftComposerImageMosaic(
                     image = image,
                     tiles = operation.tiles,
+                    seed = operation.seed,
                     cropRect = cropRect,
                 )
             is RaftComposerImageDrawOperation.Pencil ->
