@@ -8168,9 +8168,9 @@
     <string name="member_mcp_row_you">你</string>
     <string name="member_mcp_status_sign_in_expired">登录已过期</string>
     <string name="thread_failed_turn_couldnt_reply">{agent} 没能回复：{reason}。</string>
-    <string name="thread_failed_turn_stopped_before_finishing">{agent} 还没说完就停了：{reason}。</string>
+    <string name="thread_failed_turn_stopped_before_finishing">{agent} 的回复中断：{reason}。</string>
     <string name="thread_failed_turn_outsider_couldnt_reply">{agent} 没能回复。它的管理者可以处理。</string>
-    <string name="thread_failed_turn_outsider_stopped_before_finishing">{agent} 还没说完就停了。它的管理者可以处理。</string>
+    <string name="thread_failed_turn_outsider_stopped_before_finishing">{agent} 的回复中断，可联系它的管理者处理。</string>
     <string name="thread_failed_turn_multiple_trigger_one">{count} 个 Agent 没能回复</string>
     <string name="thread_failed_turn_multiple_trigger_other">{count} 个 Agent 没能回复</string>
     <string name="thread_failed_turn_popover_title">没能回复</string>
