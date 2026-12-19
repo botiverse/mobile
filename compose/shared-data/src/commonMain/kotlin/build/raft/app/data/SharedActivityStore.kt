@@ -831,6 +831,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     /** `inbox_row_position_v1`: what the position rule keeps per row beyond the row shown. */
     private val rowPositions = ActivityRowPositionLedger(nowMillis = nowMillis)
     /**
+     * #raft-architecture:#81: live `message:new`s for rows the list did not show, by conversation, until a sync
+     * `inbox_row` change lists the row ([replayAbsentLiveLocked]); under the realtime lock.
+     */
+    private val absentLive = LinkedHashMap<String, List<ActivityAbsentLive>>()
+    /**
      * `inbox_row_position_v1` (guarded by realtimeOwnerLock): rows waiting for their re-read (`?ids=`,
      * by scope id: the first trigger each was asked for with, and how many asks it stands for), the
      * rows of the read in flight, and the one pending flush (web `pendingRows` / `inFlightRows`).
@@ -1695,6 +1700,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         presentationStore.clear()
         synchronized(realtimeOwnerLock) {
             readOverlay.clear()
+            absentLive.clear()
             doneOverlay.clear()
             threadFollowOverlay.clear()
             doneFrontierHold.clear()
@@ -2528,6 +2534,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     RealtimeRowPatch.RowReread -> null
                     RealtimeRowPatch.Absent -> {
                         noteInPlaceAbsentLocked(event)
+                        rememberAbsentLiveLocked(intent)
                         requestSyncPullLocked(if (event is ThreadUpdated) "thread_reply_absent" else "message_absent")
                         if (syncInboxRowsOnLocked()) null else scheduleRealtimeBackgroundReconcileLocked(trigger)
                     }
@@ -4176,6 +4183,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 after = read.row
             }
         }
+        // #raft-architecture:#81: read on arrival, the page that shows the conversation sends its read, which may
+        // leave seconds later (its coalesce window) and land later still. Until then the server still counts the
+        // message: an answer computed before the read lands (a list, row re-read or sync row at this position) must
+        // not bring it back, as it would not after the read's ack.
+        if (seq != null && readOnArrival) rowPositions.noteRead(scopeId, seq)
         if (after == before) return RealtimeRowPatch.Unchanged
         // #raft-architecture:#66: a live move starts from the unread the row had before it
         // (what the server's totals count for it until they catch up); one already outstanding keeps its own.
@@ -5423,6 +5435,44 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (owner == event.serverId.value) onSyncPullHint(owner, "notification_retract")
     }
 
+    /**
+     * #raft-architecture:#81: a live `message:new` for a row the list does not show (the position rule on), kept for
+     * the sync change that lists the row: a view behind the write can list it at a position before this message,
+     * not counting it, and no later live message brings it back (AndyLok: two messages 465 ms apart, the row
+     * listed between them, shown 1 while the server counted 2 until the next sync row, 15 s on).
+     */
+    private fun rememberAbsentLiveLocked(intent: SharedActivityIntent.ApplyRealtimeEvent) {
+        if (!rowPositionOnLocked()) return
+        val message = (intent.event as? MessageNew)?.message ?: return
+        val scopeId = (message.channelId ?: message.threadChannelId)?.value ?: return
+        val seq = message.seq?.takeIf { it >= 0L }?.toString() ?: return
+        val now = nowMillis()
+        val kept = absentLive.remove(scopeId).orEmpty().filter { it.seq != seq && now - it.atMillis <= ActivityLiveMovedKeepMillis }
+        absentLive[scopeId] = (kept + ActivityAbsentLive(intent, seq, now)).takeLast(ActivityAbsentLivePerRowCap)
+        while (absentLive.size > ActivityRowPositionStateCap) absentLive.remove(absentLive.keys.first())
+    }
+
+    /**
+     * #raft-architecture:#81: the row a sync change just listed ([scopeId]) takes the live messages that came for it
+     * while it was not listed and are past the position it was listed at, by the per-row rule as if they arrived
+     * now (counted when they count). Messages at or before that position were counted by the answer.
+     */
+    private fun replayAbsentLiveLocked(scopeId: String) {
+        val pending = absentLive.remove(scopeId) ?: return
+        val now = nowMillis()
+        val row = _state.value.snapshot?.items?.firstOrNull { it.isActivityPositionRow() && it.activityRowScopeId() == scopeId } ?: return
+        val position = row.latestActivitySeq?.takeIf(::isCanonicalActivitySeq) ?: return
+        pending
+            .filter { now - it.atMillis <= ActivityLiveMovedKeepMillis && compareActivitySeq(it.seq, position) > 0 }
+            .sortedWith { a, b -> compareActivitySeq(a.seq, b.seq) }
+            .forEach { live ->
+                val event = live.intent.event as? MessageNew ?: return@forEach
+                val inPlace = inPlaceUnreadContextLocked(live.intent) ?: return@forEach
+                diagnosticsLogger("activity_row_position event=absent_live_replay scopeId=$scopeId seq=${live.seq} position=$position")
+                applyLiveByPositionLocked(event.message, event.systemProvenance, live.intent, inPlace, InboxRefreshTrigger.MessageNew)
+            }
+    }
+
     /** A live message for a row the list lacks: the check notes whether the re-read brings it. */
     private fun noteInPlaceAbsentLocked(event: RealtimeEvent) {
         when (event) {
@@ -5856,6 +5906,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             null -> {
                 if (!syncInboxRowsOnLocked()) return false
                 noteInPlaceAbsentLocked(event)
+                rememberAbsentLiveLocked(intent)
                 requestSyncPullLocked(if (event is ThreadUpdated) "thread_reply_absent" else "message_absent")
                 true
             }
@@ -9097,7 +9148,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             val matchingUnread =
                 snapshot.items.filter { item ->
                     item.showsUnread && item.readReceiptChannelId() == prediction.channelId &&
-                        coversRowMentionLocked(prediction, item)
+                        coversRowMentionLocked(prediction, item) && coversRowUnreadLocked(prediction, item)
                 }
             // Web inboxStore clearReadForChannel (conversationReadInboxItem, slock #14805): the read
             // covers every mention up to it, also one the unread does not count (a task lifecycle
@@ -9621,6 +9672,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 var syncMergedCount = 0
                 var syncNewerCount = 0
                 var syncRereadCount = 0
+                val inserted = mutableListOf<String>()
                 val readStateLookup = if (!inPlaceDriftCheck.hasPendingWork) null else acceptedReadStateLookupLocked(current)
                 fun listedIndex(id: String) = items.indexOfFirst { it.isActivityPositionRow() && it.activityRowScopeId() == id }
                 for (change in changes) {
@@ -9702,6 +9754,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 rowPositions.noteRead(change.id, parsed.readStateMaxReadSeq)
                                 items += served
                                 moved += served.key
+                                inserted += change.id
                                 if (snapshot.hasMore) {
                                     // While more pages wait, an unlisted upsert inserted into page 1
                                     // may already have had unreads on an unloaded page: avoid blindly
@@ -9792,6 +9845,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         unreadFlipSource = ActivityUnreadFlipSource.BackgroundReread,
                     )
                 }
+                inserted.forEach(::replayAbsentLiveLocked)
                 // A row this list cannot apply by the rule, or an off-page change while more pages
                 // wait whose effect on totalUnreadCount cannot be proved locally: reconcile the list.
                 expireServedAheadFollowupsLocked(forceAll = false)
@@ -10447,6 +10501,25 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private fun coversRowMentionLocked(prediction: ReadReceiptPrediction, item: InboxItem): Boolean {
         val readSeq = (prediction.target as? ReadReceiptTarget.ToSeq)?.seq ?: return true
         return coversRowMentionThroughLocked(readSeq, item)
+    }
+
+    /**
+     * #raft-architecture:#81: whether [prediction]'s read reaches [item]'s unread. A read of the whole conversation
+     * does; a read to a seq (a page's visible read while it does not show the newest message: scrolled up, or the
+     * reply not on screen yet) does when it is at or past the newest message the row shows (its position, or a live
+     * message applied since). Below it the read covers only part of the row's count, which cannot be split here:
+     * clearing the row showed it read while the server kept the newer message unread, until the next answer brought
+     * it back (`background_reread`). The row stays as it is; the read's own read state settles it (a partial read
+     * re-reads the row). A joint row's display seq is not comparable with the read's: read as before.
+     */
+    private fun coversRowUnreadLocked(prediction: ReadReceiptPrediction, item: InboxItem): Boolean {
+        val readSeq = (prediction.target as? ReadReceiptTarget.ToSeq)?.seq ?: return true
+        if (item.isJointActivityRow()) return true
+        val rowSeq =
+            listOfNotNull(item.latestActivitySeq?.takeIf(::isCanonicalActivitySeq), appliedThroughLocked(item))
+                .maxWithOrNull { a, b -> compareActivitySeq(a, b) }
+                ?: return true
+        return compareActivitySeq(readSeq.toString(), rowSeq) >= 0
     }
 
     /** [coversRowMentionLocked] for a read through [readSeq] (this device's or another's). */
@@ -11839,3 +11912,9 @@ private fun ActivityHeldRead.auditValue(): String =
         ActivityHeldRead.All -> "all"
         is ActivityHeldRead.Through -> seq
     }
+
+/** #raft-architecture:#81: a live `message:new` for a row the list did not show ([intent]), at [seq], seen at [atMillis]. */
+private class ActivityAbsentLive(val intent: SharedActivityIntent.ApplyRealtimeEvent, val seq: String, val atMillis: Long)
+
+/** Live messages kept per unlisted row for its listing ([ActivityAbsentLive]); the newest stay. */
+private const val ActivityAbsentLivePerRowCap = 20
