@@ -2,7 +2,7 @@
 type: improved
 area: thread
 platforms: [android, ios, desktop]
-pull_request: 0
+pull_request: 7049
 rollout: full
 ---
 
