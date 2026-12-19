@@ -411,14 +411,23 @@ internal fun raftOwnWebPageIsRecap(url: String): Boolean =
 
 /**
  * What an embedded own web page does when its page moves to [nextUrl] (a link or a client-side
- * route change, pushState included):
+ * route change, pushState included). The caller passes only [nextUrl]s on the page's own origin.
+ * - [RaftOwnWebPageNavigation.Close] for `#host=close`: the page asks the app to close it (the
+ *   embed close contract the Artifact page's Back already uses, `RAFT_ARTIFACT_VIEWER_CLOSE_FRAGMENT`;
+ *   slock #19588 writes it from the recap's × under `shell=host&back=host`). Any own web page, the
+ *   fragment exactly `host=close`; the hash is set in place, so a polling WebView (iOS, Desktop)
+ *   cannot miss it.
  * - [RaftOwnWebPageNavigation.HandToApp]: a link intent the app opens natively
  *   ([raftOwnLinkIsNativeIntent]: Add Computer, Create Agent, an agent DM with its draft, Send to
- *   agent): the page closes and the app opens it, on every platform (the recap's short-version
+ *   agent, the server picker `/servers`): the page closes and the app opens it, on every platform (the recap's short-version
  *   buttons, slock #19569), instead of the web dialog inside the embedded page.
- * - [RaftOwnWebPageNavigation.Close]: the recap leaving for the web root (its close button, or the
- *   recap not being available, both `navigate("/")`): the page closes; there is no web app to
- *   show behind it in the app.
+ * - [RaftOwnWebPageNavigation.Close]: the recap leaving `/recap/2026` for any other page. Its ×
+ *   on web builds before #19588 (and the recap not being available) does `navigate("/")`, which
+ *   the web root at once replaces with `/s/<slug>/…` or `/servers`. iOS and Desktop poll the
+ *   WebView's address every 250 ms and see only the redirect target, never `/`, so matching `/`
+ *   alone sent iOS to the App Store allowlist branch, which opened the target in Safari. The recap
+ *   links nowhere else but its native intents (above), so any other page means the recap is done
+ *   (a `/servers` redirect target is the picker, above: the page still closes, over the picker).
  * - [RaftOwnWebPageNavigation.Stay]: anything else (the App Store allowlist check follows).
  */
 internal fun raftOwnWebPageNavigation(
@@ -427,13 +436,23 @@ internal fun raftOwnWebPageNavigation(
     activeWebBaseUrl: String?,
     appHosts: Set<String> = RaftClientConfigAppHosts.current,
 ): RaftOwnWebPageNavigation {
+    if (raftOwnWebPageAsksHostClose(nextUrl)) return RaftOwnWebPageNavigation.Close
     val cleanNext = stripRaftOwnWebPageEmbedParams(nextUrl)
     if (raftOwnLinkIsNativeIntent(cleanNext, activeWebBaseUrl, appHosts)) return RaftOwnWebPageNavigation.HandToApp
     if (raftOwnWebPageIsRecap(openedUrl)) {
         val nextSegments = raftNormalizedOwnWebPathSegmentsOrNull(raftRawPathOf(cleanNext.trim()))
-        if (nextSegments != null && nextSegments.isEmpty()) return RaftOwnWebPageNavigation.Close
+        if (nextSegments != null && !raftOwnWebPathSegmentsAreRecap(nextSegments)) return RaftOwnWebPageNavigation.Close
     }
     return RaftOwnWebPageNavigation.Stay
+}
+
+/** The embed close request on an own web page's address: its fragment is exactly `host=close`. */
+internal const val RAFT_OWN_WEB_PAGE_CLOSE_FRAGMENT = "host=close"
+
+/** Whether [url] carries the embed close request ([RAFT_OWN_WEB_PAGE_CLOSE_FRAGMENT]). */
+internal fun raftOwnWebPageAsksHostClose(url: String): Boolean {
+    val hashIndex = url.indexOf('#')
+    return hashIndex >= 0 && url.substring(hashIndex + 1) == RAFT_OWN_WEB_PAGE_CLOSE_FRAGMENT
 }
 
 internal enum class RaftOwnWebPageNavigation { Stay, HandToApp, Close }
@@ -577,7 +596,8 @@ internal fun SettingsOwnWebViewPage(pager: Pager) {
                 }
                 val cleanTarget = stripRaftOwnWebPageEmbedParams(nextUrl)
                 bridge.log(
-                    "settings_web-page_navigation_${navigation.name.lowercase()} url=${raftOwnWebUrlForLog(cleanTarget)}"
+                    "settings_web-page_navigation_${navigation.name.lowercase()} " +
+                        "hostClose=${raftOwnWebPageAsksHostClose(nextUrl)} url=${raftOwnWebUrlForLog(cleanTarget)}"
                 )
                 pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage()
                 if (navigation == RaftOwnWebPageNavigation.HandToApp) {

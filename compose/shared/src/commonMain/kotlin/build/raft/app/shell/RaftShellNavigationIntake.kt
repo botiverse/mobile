@@ -75,6 +75,9 @@ internal interface RaftShellNavigationIntakeHost {
     /** Opens a taken setup-dialog link ([RaftSetupDialogLinkInbox]) as the Computers page with Add Computer / Create Agent. */
     suspend fun openSetupDialogLink(taken: RaftPendingSetupDialogLink) {}
 
+    /** Opens a taken server picker link ([RaftServerPickerLinkInbox], `/servers`) as the choose-or-create server page. */
+    fun openServerPickerLink(taken: RaftPendingServerPickerLink) {}
+
     /** Opens the in-app Download Center ([SETTINGS_STORAGE_PAGE]) from a platform notification tap. */
     fun openDownloadCenter(taken: RaftPendingDownloadCenterLaunch) {}
 
@@ -157,6 +160,7 @@ internal class RaftShellNavigationIntake(
     private val dataExportInbox: RaftDataExportLinkInbox = RaftDataExportLinkInbox.Process,
     private val agentDmInbox: RaftAgentDmLinkInbox = RaftAgentDmLinkInbox.Process,
     private val setupDialogInbox: RaftSetupDialogLinkInbox = RaftSetupDialogLinkInbox.Process,
+    private val serverPickerInbox: RaftServerPickerLinkInbox = RaftServerPickerLinkInbox.Process,
 ) {
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
     private val pendingActivityServerId = MutableStateFlow<String?>(null)
@@ -199,6 +203,7 @@ internal class RaftShellNavigationIntake(
             launch { dataExportInbox.pending.collect { pending -> if (pending != null) wake() } }
             launch { agentDmInbox.pending.collect { pending -> if (pending != null) wake() } }
             launch { setupDialogInbox.pending.collect { pending -> if (pending != null) wake() } }
+            launch { serverPickerInbox.pending.collect { pending -> if (pending != null) wake() } }
             for (ignored in wakeups) {
                 takeArtifactLink(host)?.let { taken ->
                     host.closeIncomingNavigationCover()
@@ -227,6 +232,10 @@ internal class RaftShellNavigationIntake(
                 takeSetupDialogLink(host)?.let { taken ->
                     host.closeIncomingNavigationCover()
                     launch { host.openSetupDialogLink(taken) }
+                }
+                takeServerPickerLink(host)?.let { taken ->
+                    host.closeIncomingNavigationCover()
+                    host.openServerPickerLink(taken)
                 }
                 takeDownloadCenterLaunch(host)?.let { taken ->
                     host.closeIncomingNavigationCover()
@@ -353,6 +362,18 @@ internal class RaftShellNavigationIntake(
             return null
         }
         host.log("setup_dialog_link_take id=${taken.id} source=${taken.source}")
+        return taken
+    }
+
+    private fun takeServerPickerLink(host: RaftShellNavigationIntakeHost): RaftPendingServerPickerLink? {
+        val pending = serverPickerInbox.pending.value ?: return null
+        if (!host.messageLinkSessionReady()) return null
+        val taken = serverPickerInbox.take(pending.id)
+        if (taken == null) {
+            host.log("server_picker_link_take_skipped id=${pending.id} reason=taken_replaced_or_expired")
+            return null
+        }
+        host.log("server_picker_link_take id=${taken.id} source=${taken.source}")
         return taken
     }
 

@@ -90,7 +90,7 @@ class RaftOwnLinkRouteTest {
                 "/s/$slug/tasks", "/s/$slug/settings/theme", "/s/$slug/agent/a1", "/s/$slug/agent/a1/activity?intent=dm",
                 "/s/$slug/human/u1", "/s/$slug/human/u1?intent=dm", "/s/$slug/members?profile=human%3Au1&intent=dm",
                 "/s/$slug/computer/m1", "/s/$slug/saved", "/s/$slug/activity", "/s/$slug/search", "/s/$slug/artifacts",
-                "/s/$slug", "/servers", "/", "",
+                "/s/$slug", "/servers/srv_1/upgrade", "/", "",
             )
         for (path in webPages) {
             assertEquals(RaftOwnLinkRoute.WebPage(RaftOwnLinkWebPageReason.NoInAppRoute), route("$prod$path"), path)

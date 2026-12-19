@@ -23,6 +23,12 @@ import build.raft.app.thread.parseRaftExternalInviteLink
 import build.raft.app.thread.parseRaftMessageLink
 import build.raft.app.thread.parseRaftServerJoinLink
 import build.raft.app.thread.raftOwnWebLinkPath
+import kotlin.time.Clock
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Where a link to one of Raft's own pages opens when it is tapped in the app: in a message, a
@@ -64,6 +70,13 @@ internal sealed interface RaftOwnLinkRoute {
     /** A setup-dialog link (`/s/<slug>/…?dialog=add-computer|create-agent`, [parseRaftSetupDialogLink]): the Computers page with that dialog. */
     data class SetupDialog(val link: RaftSetupDialogLink) : RaftOwnLinkRoute
 
+    /**
+     * The server picker (`/servers`, any query; [parseRaftServerPickerLink]): the app's own
+     * choose-or-create server page, as web's `ServerSelectionPage` lists the account's servers and
+     * offers Create server (the 2026 recap's short version for someone with no server of their own).
+     */
+    data object ServerPicker : RaftOwnLinkRoute
+
     /** A Raft page the app has no screen to open from a link: its web page ([RaftLinkOpenIntent.RaftWebPage]). */
     data class WebPage(val reason: RaftOwnLinkWebPageReason) : RaftOwnLinkRoute
 }
@@ -81,7 +94,7 @@ internal enum class RaftOwnLinkWebPageReason {
     /**
      * Any other page: Settings, profiles (`agent/`, `human/`, `computer/`), the server's lists
      * (`tasks`, `saved`, `activity`, `search`, `members`, `computers`, `apps`, `artifacts` without an
-     * Artifact, `drafts`, …), `/servers`, sign-in pages. The app has screens for several of them, but
+     * Artifact, `drafts`, …), `/servers/<id>/…` (upgrade included), sign-in pages. The app has screens for several of them, but
      * no identity-only route a link can open them by (each is opened from the app's own lists).
      */
     NoInAppRoute,
@@ -109,6 +122,7 @@ internal fun raftOwnLinkRoute(
     parseRaftSetupDialogLink(url, configuredWebUrl, appHosts)?.let {
         return RaftOwnLinkRoute.SetupDialog(it)
     }
+    if (parseRaftServerPickerLink(url, configuredWebUrl, appHosts)) return RaftOwnLinkRoute.ServerPicker
     parseRaftArtifactDeepLink(url, configuredWebUrl, appHosts)?.let { return RaftOwnLinkRoute.Artifact(it) }
     parseRaftServerJoinLink(url, configuredWebUrl, appHosts)?.let { return RaftOwnLinkRoute.ServerJoin(it) }
     parseRaftExternalInviteLink(url, configuredWebUrl, appHosts)?.let { return RaftOwnLinkRoute.ExternalInvite(it) }
@@ -119,6 +133,63 @@ internal fun raftOwnLinkRoute(
         return RaftOwnLinkRoute.WebPage(RaftOwnLinkWebPageReason.TaskPanel)
     }
     return RaftOwnLinkRoute.WebPage(RaftOwnLinkWebPageReason.NoInAppRoute)
+}
+
+/**
+ * Whether [url] is the server picker on one of Raft's own origins: the path exactly `/servers`
+ * (a trailing `/` allowed), any query and fragment. Never `/servers/<id>/…` (`/servers/<id>/upgrade`
+ * is an App Store restricted purchase page) and never an encoded path.
+ */
+internal fun parseRaftServerPickerLink(
+    url: String,
+    configuredWebUrl: String?,
+    appHosts: Set<String> = RaftClientConfigAppHosts.current,
+): Boolean {
+    val raw = url.trim()
+    if (raw.isEmpty() || raw.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7f } || '\\' in raw) return false
+    val path = raftOwnWebLinkPath(raw, configuredWebUrl, appHosts)?.path ?: return false
+    return path == "/servers" || path == "/servers/"
+}
+
+/** A server picker link waiting for a ready app shell. */
+internal data class RaftPendingServerPickerLink(
+    val id: Long,
+    val receivedAtEpochMillis: Long,
+    val source: String,
+)
+
+/**
+ * The process-wide single slot for a server picker link ([RaftOwnLinkRoute.ServerPicker]), as
+ * [RaftSetupDialogLinkInbox]: newest wins, taken once by a shell with a ready session, dropped after
+ * [ttlMillis].
+ */
+internal class RaftServerPickerLinkInbox(
+    private val nowEpochMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    private val ttlMillis: Long = RaftMessageLinkInbox.DefaultTtlMillis,
+) {
+    private val lock = SynchronizedObject()
+    private var nextId = 1L
+    private val mutablePending = MutableStateFlow<RaftPendingServerPickerLink?>(null)
+    val pending: StateFlow<RaftPendingServerPickerLink?> = mutablePending.asStateFlow()
+
+    fun submit(source: String): RaftPendingServerPickerLink = synchronized(lock) {
+        RaftPendingServerPickerLink(id = nextId++, receivedAtEpochMillis = nowEpochMillis(), source = source)
+            .also { mutablePending.value = it }
+    }
+
+    /** Takes the pending link [id]; null when already taken, replaced, or expired (then cleared). */
+    fun take(id: Long): RaftPendingServerPickerLink? = synchronized(lock) {
+        val current = mutablePending.value?.takeIf { it.id == id } ?: return null
+        mutablePending.value = null
+        current.takeIf { nowEpochMillis() - it.receivedAtEpochMillis <= ttlMillis }
+    }
+
+    fun clear() = synchronized(lock) { mutablePending.value = null }
+
+    companion object {
+        /** The slot link taps and every app shell share. */
+        val Process: RaftServerPickerLinkInbox = RaftServerPickerLinkInbox()
+    }
 }
 
 /** Whether [this] carries a non-empty `task` query value. */
@@ -157,6 +228,7 @@ internal fun raftOwnLinkShellOpener(
     dataExportInbox: RaftDataExportLinkInbox = RaftDataExportLinkInbox.Process,
     agentDmInbox: RaftAgentDmLinkInbox = RaftAgentDmLinkInbox.Process,
     setupDialogInbox: RaftSetupDialogLinkInbox = RaftSetupDialogLinkInbox.Process,
+    serverPickerInbox: RaftServerPickerLinkInbox = RaftServerPickerLinkInbox.Process,
     log: (String) -> Unit = {},
 ): (String) -> Boolean = { url ->
     when (val route = raftOwnLinkRoute(url, webUrl(), appHosts())) {
@@ -193,6 +265,11 @@ internal fun raftOwnLinkShellOpener(
             log("raft_link_tap route=setup_dialog id=${pending.id} dialog=${route.link.dialog.param}")
             true
         }
+        RaftOwnLinkRoute.ServerPicker -> {
+            val pending = serverPickerInbox.submit("message_link_tap")
+            log("raft_link_tap route=server_picker id=${pending.id}")
+            true
+        }
         else -> false
     }
 }
@@ -207,7 +284,7 @@ internal fun raftOwnLinkIsWebPage(url: String, webUrl: String?, appHosts: Set<St
 
 /**
  * Whether [url] is a link intent the app opens natively on top of whatever is shown: a send-prompt
- * sheet, an agent DM (with its draft preset) or a setup dialog. An embedded Raft web page
+ * sheet, an agent DM (with its draft preset), a setup dialog or the server picker (`/servers`). An embedded Raft web page
  * ([build.raft.app.settings.SettingsOwnWebViewPage]) hands these to the app instead of following
  * them itself, on every platform (the 2026 recap's short-version buttons, `botiverse/slock#19569`).
  */
@@ -215,6 +292,7 @@ internal fun raftOwnLinkIsNativeIntent(url: String, webUrl: String?, appHosts: S
     when (raftOwnLinkRoute(url, webUrl, appHosts)) {
         is RaftOwnLinkRoute.SendPrompt,
         is RaftOwnLinkRoute.AgentDm,
-        is RaftOwnLinkRoute.SetupDialog -> true
+        is RaftOwnLinkRoute.SetupDialog,
+        RaftOwnLinkRoute.ServerPicker -> true
         else -> false
     }
