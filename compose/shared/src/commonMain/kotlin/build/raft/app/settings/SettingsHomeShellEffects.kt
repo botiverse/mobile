@@ -64,6 +64,9 @@ import build.raft.app.RaftPendingSendPromptLink
 import build.raft.app.shell.RaftServerMenuSurface
 import build.raft.app.shell.RaftServerMenusOpen
 import build.raft.app.shell.RaftShellNavigationIntake
+import build.raft.app.shell.RaftPendingServerPickerLink
+import build.raft.app.shell.RAFT_DOCUMENT_SHELL
+import build.raft.app.optBoolean
 import build.raft.app.shell.RaftShellNavigationIntakeHost
 import build.raft.app.shell.RaftWideNavHistories
 import build.raft.app.shell.SharedForegroundBannerStore
@@ -1110,6 +1113,20 @@ internal fun AppShellExternalLinkNavigationEffects(
             signInMessage = signInMessage,
         )
     }
+    // `/servers` (the 2026 recap's "Create server", a link in a message): the app's own
+    // choose-or-create server page, as the server menu's Create server opens it.
+    val latestOpenServerPickerLink by rememberUpdatedState<(RaftPendingServerPickerLink) -> Unit> { taken ->
+        latestOnDismissServerMenu()
+        if (pager.host?.navigator?.topPage()?.pageName == AUTH_CHOOSE_SERVER_PAGE) {
+            bridge.log("server_picker_link_open_skipped reason=already_on_top id=${taken.id} source=${taken.source}")
+        } else {
+            bridge.log("server_picker_link_open id=${taken.id} source=${taken.source}")
+            pager.openAuthChooseServerPage(
+                storeScope = liveNav.liveNavigationStoreScope(null),
+                documentShell = pager.pageData.params.optBoolean(RAFT_DOCUMENT_SHELL, false),
+            )
+        }
+    }
     val latestOpenDownloadCenter by rememberUpdatedState<(RaftPendingDownloadCenterLaunch) -> Unit> { taken ->
         val topPageName = pager.host?.navigator?.topPage()?.pageName
         if (topPageName == SETTINGS_STORAGE_PAGE) {
@@ -1182,6 +1199,8 @@ internal fun AppShellExternalLinkNavigationEffects(
                 override suspend fun openAgentDmLink(taken: RaftPendingAgentDmLink) = latestOpenAgentDmLink(taken)
 
                 override suspend fun openSetupDialogLink(taken: RaftPendingSetupDialogLink) = latestOpenSetupDialogLink(taken)
+
+                override fun openServerPickerLink(taken: RaftPendingServerPickerLink) = latestOpenServerPickerLink(taken)
 
                 override fun openDownloadCenter(taken: RaftPendingDownloadCenterLaunch) = latestOpenDownloadCenter(taken)
 

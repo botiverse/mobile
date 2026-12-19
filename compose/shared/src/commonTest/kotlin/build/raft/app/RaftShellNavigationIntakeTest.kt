@@ -24,6 +24,7 @@ import build.raft.app.shell.RaftForegroundMessageBannerIconKind
 import build.raft.app.shell.RaftIncomingNavigationSignal
 import build.raft.app.shell.RaftNavigationTopPageCheck
 import build.raft.app.shell.RaftPaneNavigator
+import build.raft.app.shell.RaftPendingServerPickerLink
 import build.raft.app.shell.RaftShellNavigationIntake
 import build.raft.app.shell.RaftShellNavigationIntakeHost
 import build.raft.app.shell.ThreadForegroundBannerClickAction
@@ -1193,6 +1194,7 @@ internal class FakeShellNavigationIntakeHost : RaftShellNavigationIntakeHost {
     val openedDataExports = mutableListOf<RaftPendingDataExportLink>()
     val openedAgentDmLinks = mutableListOf<RaftPendingAgentDmLink>()
     val openedSetupDialogLinks = mutableListOf<RaftPendingSetupDialogLink>()
+    val openedServerPickerLinks = mutableListOf<RaftPendingServerPickerLink>()
     val openedDownloadCenters = mutableListOf<RaftPendingDownloadCenterLaunch>()
     val openedActivityServers = mutableListOf<String>()
     val openedAppTargets = mutableListOf<Pair<String, String>>()
@@ -1238,6 +1240,10 @@ internal class FakeShellNavigationIntakeHost : RaftShellNavigationIntakeHost {
 
     override suspend fun openAgentDmLink(taken: RaftPendingAgentDmLink) {
         openedAgentDmLinks += taken
+    }
+
+    override fun openServerPickerLink(taken: RaftPendingServerPickerLink) {
+        openedServerPickerLinks += taken
     }
 
     override suspend fun openSetupDialogLink(taken: RaftPendingSetupDialogLink) {

@@ -3,7 +3,17 @@ package build.raft.app
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.settings.RaftOwnWebPageNavigation
 import build.raft.app.settings.raftAuthenticatedOwnWebPageUrlOrNull
+import build.raft.app.settings.raftOwnWebPageAsksHostClose
+import build.raft.app.settings.raftOwnWebPageDeclaresHostOpenIntent
+import build.raft.app.settings.raftOwnWebPageHostOpenIntentTarget
+import build.raft.app.settings.resolveSettingsOwnWebViewRenderUrl
+import build.raft.app.settings.SETTINGS_WEB_VIEW_TARGET_URL
 import build.raft.app.settings.raftOwnWebPageNavigation
+import build.raft.app.settings.stripRaftOwnWebPageEmbedParams
+import build.raft.app.shell.RaftOwnLinkRoute
+import build.raft.app.shell.raftOwnLinkRoute
+import build.raft.app.agents.RaftSetupDialog
+import build.raft.app.agents.RaftSetupDialogLink
 import build.raft.app.settings.raftUrlIsAppStoreRestrictedPurchaseUrl
 import build.raft.app.settings.raftUrlIsOwnBillingPath
 import build.raft.app.settings.settingsOwnWebExternalOpenIntent
@@ -330,29 +340,240 @@ class SettingsOwnWebPageTest {
     @Test
     fun embeddedPageHandsLinkIntentsToTheAppAndClosesWhenTheRecapLeavesForTheRoot() {
         val recap = "$prodBase/recap/2026"
-        // The recap's short-version buttons (web `resolveShortRecapCta`) open native screens.
-        for (cta in listOf(
-            "$prodBase/s/hq/computers?dialog=add-computer",
-            "$prodBase/s/hq/computers?dialog=create-agent",
-            "$prodBase/s/hq/agent/agent-1?intent=dm&draft=hello",
-            "$prodBase/s/hq/agent/agent-1?intent=dm",
-        )) {
-            assertEquals(
-                RaftOwnWebPageNavigation.HandToApp,
-                raftOwnWebPageNavigation(recap, cta, prodBase, emptySet()),
-                cta,
-            )
+        // The recap's short-version buttons (web `resolveShortRecapCta`) open native screens, also
+        // as the embedded page's address carries them (the embed keeper keeps its params).
+        val embed = "embed=raft-settings-v1&shell=host"
+        for (opened in listOf(recap, "$recap?$embed")) {
+            for ((cta, route) in listOf(
+                "$prodBase/servers" to RaftOwnLinkRoute.ServerPicker::class,
+                "$prodBase/servers?$embed" to RaftOwnLinkRoute.ServerPicker::class,
+                "$prodBase/s/hq/computers?dialog=add-computer" to RaftOwnLinkRoute.SetupDialog::class,
+                "$prodBase/s/hq/computers?dialog=create-agent&$embed" to RaftOwnLinkRoute.SetupDialog::class,
+                "$prodBase/s/hq/agent/agent-1?intent=dm&draft=hello&$embed" to RaftOwnLinkRoute.AgentDm::class,
+                "$prodBase/s/hq/agent/agent-1?intent=dm" to RaftOwnLinkRoute.AgentDm::class,
+            )) {
+                assertEquals(
+                    RaftOwnWebPageNavigation.HandToApp(stripRaftOwnWebPageEmbedParams(cta)),
+                    raftOwnWebPageNavigation(opened, cta, prodBase, emptySet()),
+                    cta,
+                )
+                // What the page hands the app (embed params stripped) opens that native destination.
+                val handed = stripRaftOwnWebPageEmbedParams(cta)
+                assertEquals(route, raftOwnLinkRoute(handed, prodBase, emptySet())?.let { it::class }, handed)
+            }
         }
+        assertEquals(
+            RaftSetupDialogLink("hq", RaftSetupDialog.CreateAgent),
+            (raftOwnLinkRoute("$prodBase/s/hq/computers?dialog=create-agent", prodBase, emptySet()) as RaftOwnLinkRoute.SetupDialog).link,
+        )
+        val dm = (raftOwnLinkRoute("$prodBase/s/hq/agent/agent-1?intent=dm&draft=hello", prodBase, emptySet()) as RaftOwnLinkRoute.AgentDm).link
+        assertEquals("hq" to "agent-1", dm.serverSlug to dm.agentId)
+        assertEquals("hello", dm.draftPreset?.key)
         // Close button / unavailable recap: `navigate("/")`.
         assertEquals(RaftOwnWebPageNavigation.Close, raftOwnWebPageNavigation(recap, "$prodBase/", prodBase, emptySet()))
         assertEquals(RaftOwnWebPageNavigation.Close, raftOwnWebPageNavigation(recap, prodBase, prodBase, emptySet()))
-        // Its own address and other pages are left to the page (and the iOS allowlist check).
-        assertEquals(RaftOwnWebPageNavigation.Stay, raftOwnWebPageNavigation(recap, recap, prodBase, emptySet()))
-        assertEquals(RaftOwnWebPageNavigation.Stay, raftOwnWebPageNavigation(recap, "$prodBase/servers", prodBase, emptySet()))
+        // Its own address (any query, embed params, a plain fragment) stays.
+        for (same in listOf(
+            recap,
+            "$recap?embed=raft-settings-v1&shell=host",
+            "$recap?sample=full&embed=raft-settings-v1&shell=host",
+            "$recap#section-3",
+            "$prodBase/recap/2026/",
+        )) {
+            assertEquals(RaftOwnWebPageNavigation.Stay, raftOwnWebPageNavigation(recap, same, prodBase, emptySet()), same)
+        }
         // Another embedded page going to the root is not closed.
         assertEquals(
             RaftOwnWebPageNavigation.Stay,
             raftOwnWebPageNavigation("$prodBase/artifacts/pt_1", "$prodBase/", prodBase, emptySet()),
         )
+    }
+
+    @Test
+    fun recapClosesWhenAPollingWebViewOnlySeesTheRootRedirectTarget() {
+        // iOS / Desktop poll the address every 250 ms: after `navigate("/")` the web root has
+        // already replaced it with the server entry or the server picker. None of these may open
+        // Safari (iOS) or stay showing the web app (Desktop): the recap closes.
+        val recap = "$prodBase/recap/2026?embed=raft-settings-v1&shell=host"
+        for (target in listOf(
+            "$prodBase/servers/srv_1/upgrade",
+            "$prodBase/s/hq",
+            "$prodBase/s/hq/tasks",
+            "$prodBase/s/hq/channel/ch_1",
+            "$prodBase/s/hq/computers",
+            "$prodBase/s/hq/agent/agent-1",
+            "$prodBase/recap/2025",
+        )) {
+            assertEquals(RaftOwnWebPageNavigation.Close, raftOwnWebPageNavigation(recap, target, prodBase, emptySet()), target)
+        }
+        // Other embedded pages keep the old behaviour (left to the page and the iOS allowlist).
+        assertEquals(
+            RaftOwnWebPageNavigation.Stay,
+            raftOwnWebPageNavigation("$prodBase/artifacts/pt_1", "$prodBase/s/hq", prodBase, emptySet()),
+        )
+    }
+
+    @Test
+    fun hostCloseFragmentClosesAnyOwnWebPage() {
+        val embed = "embed=raft-settings-v1&shell=host"
+        for ((opened, next) in listOf(
+            "$prodBase/recap/2026" to "$prodBase/recap/2026?$embed&back=host#host=close",
+            "$prodBase/recap/2026" to "$prodBase/recap/2026#host=close",
+            "$prodBase/artifacts/pt_1" to "$prodBase/artifacts/pt_1?$embed#host=close",
+        )) {
+            assertEquals(RaftOwnWebPageNavigation.Close, raftOwnWebPageNavigation(opened, next, prodBase, emptySet()), next)
+        }
+        // Only the exact fragment: anything else is no close request.
+        for (fragment in listOf("host=closed", "host=close&x=1", "xhost=close", "host=open-external&to=x", "")) {
+            assertEquals(false, raftOwnWebPageAsksHostClose("$prodBase/recap/2026#$fragment"), fragment)
+            assertEquals(
+                RaftOwnWebPageNavigation.Stay,
+                raftOwnWebPageNavigation("$prodBase/artifacts/pt_1", "$prodBase/artifacts/pt_1#$fragment", prodBase, emptySet()),
+                fragment,
+            )
+        }
+        assertEquals(false, raftOwnWebPageAsksHostClose("$prodBase/recap/2026?next=%23host%3Dclose"))
+    }
+
+    private fun encodeUriComponent(value: String): String =
+        buildString {
+            for (byte in value.encodeToByteArray()) {
+                val c = byte.toInt().toChar()
+                if (c.isLetterOrDigit() && c.code < 0x80 || c in "-_.!~*'()") append(c)
+                else append('%').append(((byte.toInt() and 0xff) + 0x100).toString(16).substring(1).uppercase())
+            }
+        }
+
+    private val recapEmbed = "embed=raft-settings-v1&shell=host"
+
+    @Test
+    fun recapIsOpenedDeclaringHostOpenIntentAndNothingElseIs() {
+        val opened = "$prodBase/recap/2026?$recapEmbed&hostOpen=intent"
+        for (blockAppStoreBilling in listOf(true, false)) {
+            assertEquals(
+                opened,
+                raftAuthenticatedOwnWebPageUrlOrNull("$prodBase/recap/2026", prodBase, blockAppStoreBilling = blockAppStoreBilling),
+            )
+            // The render-time re-validation of the route payload builds the same address.
+            assertEquals(
+                opened,
+                resolveSettingsOwnWebViewRenderUrl(
+                    JSONObject().apply { put(SETTINGS_WEB_VIEW_TARGET_URL, "$prodBase/recap/2026") },
+                    prodBase,
+                    blockAppStoreBilling = blockAppStoreBilling,
+                ),
+            )
+        }
+        assertTrue(raftOwnWebPageDeclaresHostOpenIntent(opened))
+        // An untrusted link cannot smuggle it (or anything else) in: only the app adds it.
+        for (smuggled in listOf(
+            "$prodBase/recap/2026?hostOpen=intent",
+            "$prodBase/recap/2026?hostOpen=intent,message&embed=x&shell=y",
+            "$prodBase/recap/2026?HostOpen=intent#host=open&to=%2Fservers",
+        )) {
+            assertEquals(opened, raftAuthenticatedOwnWebPageUrlOrNull(smuggled, prodBase, blockAppStoreBilling = false), smuggled)
+        }
+        assertEquals(
+            "$prodBase/recap/2026",
+            raftAuthenticatedOwnWebPageUrlOrNull("$prodBase/recap/2026?hostOpen=intent", prodBase, embedHostShell = false),
+        )
+        // Other pages never declare it, and a smuggled one is stripped there too.
+        for (other in listOf("$prodBase/artifacts/pt_1", "$prodBase/s/hq/settings/account", "$prodBase/recap/2025")) {
+            val built = raftAuthenticatedOwnWebPageUrlOrNull("$other?hostOpen=intent", prodBase, blockAppStoreBilling = false)
+            assertEquals("$other?$recapEmbed", built, other)
+            assertFalse(raftOwnWebPageDeclaresHostOpenIntent(built!!), other)
+        }
+        assertFalse(raftOwnWebPageDeclaresHostOpenIntent("$prodBase/recap/2026?$recapEmbed"))
+    }
+
+    @Test
+    fun recapHostOpenRequestHandsEachShortVersionCtaToTheApp() {
+        val opened = "$prodBase/recap/2026?$recapEmbed&hostOpen=intent"
+        for ((address, route) in listOf(
+            "/servers" to RaftOwnLinkRoute.ServerPicker::class,
+            "/s/hq/computers?dialog=add-computer" to RaftOwnLinkRoute.SetupDialog::class,
+            "/s/hq/computers?dialog=create-agent" to RaftOwnLinkRoute.SetupDialog::class,
+            "/s/hq/agent/agent-1?intent=dm&draft=hello" to RaftOwnLinkRoute.AgentDm::class,
+            "/s/hq/agent/agent-1?intent=dm" to RaftOwnLinkRoute.AgentDm::class,
+        )) {
+            val next = "$opened#host=open&to=${encodeUriComponent(address)}"
+            val target = "$prodBase$address"
+            assertEquals(
+                RaftOwnWebPageNavigation.HandToApp(target, hostOpen = true),
+                raftOwnWebPageNavigation(opened, next, prodBase, emptySet()),
+                address,
+            )
+            assertEquals(route, raftOwnLinkRoute(target, prodBase, emptySet())?.let { it::class }, address)
+            // The page's keeper may have rewritten the query (comma encoded) before the hash is set.
+            val rewritten = "$prodBase/recap/2026?hostOpen=intent%2Cmessage&$recapEmbed#host=open&to=${encodeUriComponent(address)}"
+            assertEquals(
+                RaftOwnWebPageNavigation.HandToApp(target, hostOpen = true),
+                raftOwnWebPageNavigation("$prodBase/recap/2026?hostOpen=intent%2Cmessage&$recapEmbed", rewritten, prodBase, emptySet()),
+                address,
+            )
+        }
+        val dialog = raftOwnLinkRoute("$prodBase/s/hq/computers?dialog=add-computer", prodBase, emptySet()) as RaftOwnLinkRoute.SetupDialog
+        assertEquals(RaftSetupDialogLink("hq", RaftSetupDialog.AddComputer), dialog.link)
+        // Staging resolves against its own origin.
+        assertEquals(
+            RaftOwnWebPageNavigation.HandToApp("$stagingBase/servers", hostOpen = true),
+            raftOwnWebPageNavigation(
+                "$stagingBase/recap/2026?$recapEmbed&hostOpen=intent",
+                "$stagingBase/recap/2026?$recapEmbed&hostOpen=intent#host=open&to=%2Fservers",
+                stagingBase,
+                emptySet(),
+            ),
+        )
+    }
+
+    @Test
+    fun recapHostOpenRequestRejectsAnythingButANativeIntentOnItsOwnOrigin() {
+        val opened = "$prodBase/recap/2026?$recapEmbed&hostOpen=intent"
+        val rejected =
+            listOf(
+                encodeUriComponent("https://evil.example/servers"),
+                encodeUriComponent("$prodBase/servers"),
+                encodeUriComponent("https://app.raft.build.evil.example/servers"),
+                encodeUriComponent("//evil.example/servers"),
+                encodeUriComponent("/\\evil.example/servers"),
+                encodeUriComponent("\\servers"),
+                encodeUriComponent("javascript:alert(1)"),
+                encodeUriComponent("servers"),
+                encodeUriComponent("/s/hq/settings"),
+                encodeUriComponent("/servers/x/upgrade"),
+                encodeUriComponent("/settings/billing"),
+                encodeUriComponent("/s/hq/channel/ch_1?msg=m1"),
+                encodeUriComponent("/s/hq/computers"),
+                encodeUriComponent("/recap/2026"),
+                encodeUriComponent("/servers\n"),
+                encodeUriComponent("/servers#x"),
+                encodeUriComponent("/@evil.example/servers"),
+                // Encoded twice, raw (not encodeURIComponent output), malformed, empty.
+                encodeUriComponent(encodeUriComponent("/servers")),
+                "/servers",
+                "%2Fs%2Fhq%2Fcomputers?dialog=add-computer",
+                "%2Fservers+",
+                "%2Fservers&x=1",
+                "%E0%A4%A",
+                "",
+            )
+        for (to in rejected) {
+            val next = "$opened#host=open&to=$to"
+            assertNull(raftOwnWebPageHostOpenIntentTarget(next, prodBase, emptySet()), to)
+            assertEquals(RaftOwnWebPageNavigation.Stay, raftOwnWebPageNavigation(opened, next, prodBase, emptySet()), to)
+        }
+        // A page not declared with `hostOpen=intent` is not heard: another embedded page, or the
+        // recap opened without it.
+        val servers = "#host=open&to=%2Fservers"
+        assertEquals(
+            RaftOwnWebPageNavigation.Stay,
+            raftOwnWebPageNavigation("$prodBase/artifacts/pt_1?$recapEmbed", "$prodBase/artifacts/pt_1?$recapEmbed$servers", prodBase, emptySet()),
+        )
+        assertEquals(
+            RaftOwnWebPageNavigation.Stay,
+            raftOwnWebPageNavigation("$prodBase/recap/2026?$recapEmbed", "$prodBase/recap/2026?$recapEmbed$servers", prodBase, emptySet()),
+        )
+        // `#host=close` still closes a declared recap.
+        assertEquals(RaftOwnWebPageNavigation.Close, raftOwnWebPageNavigation(opened, "$opened#host=close", prodBase, emptySet()))
     }
 }
