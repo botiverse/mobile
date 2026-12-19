@@ -1328,13 +1328,18 @@ private enum RaftIosSharedLogBridge {
 }
 
 /// Records Kotlin unhandled exceptions (`RaftIosHostHooks` installs the runtime hook) through the
-/// synchronous critical diagnostics path, so the record survives the termination that follows.
-/// Runs on the throwing thread.
+/// synchronous critical diagnostics path, so the record survives the termination that follows, and
+/// hands the exception to Hands so the crash ticket is named after it. Runs on the throwing thread.
 final class RaftIosUnhandledExceptionRecorder: NSObject, RaftIosUnhandledExceptionSink {
     func recordUnhandledException(reason: String, stack: String) {
         // TODO(cmp-switch): report the visible page name; the hook is process-wide and the
         // CMP runtime does not track the current page for it yet.
         RaftIosDiagnosticsRecordUnhandledException("unknown", 0, reason, stack)
+    }
+
+    func recordHandsUnhandledException(type: String, message: String?, stackAddresses: [KotlinLong]) {
+        // KotlinLong is an NSNumber: Hands takes the addresses as NSArray<NSNumber *>.
+        RaftIosHandsRecordUnhandledException(type, message, stackAddresses)
     }
 }
 

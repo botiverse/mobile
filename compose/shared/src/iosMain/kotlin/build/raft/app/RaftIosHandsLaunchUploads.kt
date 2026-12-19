@@ -8,7 +8,7 @@ import kotlinx.coroutines.launch
 
 /**
  * iOS twin of Android's `RaftHandsLaunchUploads`: the host installs Hands with
- * `uploadOnLaunch: NO` (Hands iOS SDK 0.2.3, crash handling only; reports stay on disk) and hands
+ * `uploadOnLaunch: NO` (Hands iOS SDK 0.3.0, crash handling only; reports stay on disk) and hands
  * this the SDK's deferred launch work ([onAllowed]: `+[Hands uploadPendingAfterDelay:0]` and
  * `+[Hands reportDevice]`). It runs only when every signed-in server answered privacy mode off
  * ([RaftServicesPrivacyGate.awaitLaunchDecision]; a failed or timed-out client-config read is
