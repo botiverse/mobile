@@ -425,6 +425,96 @@ class AndroidImeAnimationTrackerTest {
         assertFalse(clock.hasPendingFrame)
     }
 
+    /**
+     * dm:@artin:#236 (unconfirmed device mechanism): a user-driven IME animation whose onEnd never
+     * came must not hold back the next keyboard. A new IME animation supersedes it.
+     */
+    @Test
+    fun staleUserDrivenAnimationIsSupersededByTheNextImeAnimation() {
+        val clock = FakeFrameClock()
+        val (state, tracker) = newTracker(clock)
+
+        tracker.onPrepare("gesture")
+        tracker.onStart("gesture", durationMillis = -1L)
+        tracker.onProgress(0)
+        // onEnd("gesture") is dropped.
+
+        tracker.onPrepare("show")
+        tracker.onWindowInsetsApplied(850)
+        tracker.onStart("show", durationMillis = 285L)
+        assertTrue("the settle watcher runs again", clock.hasPendingFrame)
+        tracker.onProgress(400)
+        assertEquals(400, state.imeBottomPx)
+        tracker.onProgress(850)
+        clock.liveRootWindowImePx = 850
+        val summary = tracker.onEnd("show", durationMillis = 285L)
+        assertNotNull("the show is the last tracked animation", summary)
+        assertEquals(850, state.imeBottomPx)
+
+        // A later plain dispatch (keyboard hidden with no animation) reaches the state at once.
+        tracker.onWindowInsetsApplied(0)
+        assertEquals(0, state.imeBottomPx)
+
+        // The stale gesture's late onEnd changes nothing.
+        clock.liveRootWindowImePx = 0
+        tracker.onEnd("gesture", durationMillis = -1L)
+        assertEquals(0, state.imeBottomPx)
+    }
+
+    /** dm:@artin:#236: a keyboard opening with no animation behind a stale user-driven one. */
+    @Test
+    fun staleUserDrivenAnimationLetsAPlainDispatchThroughAfterBoundedIdleFrames() {
+        val clock = FakeFrameClock()
+        val (state, tracker) = newTracker(clock)
+
+        tracker.onPrepare("gesture")
+        tracker.onStart("gesture", durationMillis = -1L)
+        // onEnd("gesture") is dropped; the keyboard opens without an animation through this window.
+        clock.liveRootWindowImePx = 850
+        tracker.onWindowInsetsApplied(850)
+        assertEquals(0, state.imeBottomPx)
+        assertTrue(clock.hasPendingFrame)
+
+        repeat(IME_STALE_USER_DRIVEN_VSYNC_FRAMES_TO_SETTLE - 1) { clock.stepVsync(8L) }
+        assertEquals(0, state.imeBottomPx)
+        clock.stepVsync(8L)
+        assertEquals(850, state.imeBottomPx)
+        assertFalse(clock.hasPendingFrame)
+
+        // From here plain dispatches apply directly again.
+        tracker.onWindowInsetsApplied(0)
+        assertEquals(0, state.imeBottomPx)
+        // A late onEnd for the stale gesture settles on the live window value.
+        clock.liveRootWindowImePx = 0
+        val late = tracker.onEnd("gesture", durationMillis = -1L)
+        assertNotNull(late)
+        assertTrue(late!!.timedOut)
+        assertEquals(0, state.imeBottomPx)
+    }
+
+    /** A live user-driven gesture (progress still coming) is never settled by a dispatch during it. */
+    @Test
+    fun liveUserDrivenAnimationWithProgressIsNotSettledByADispatchDuringIt() {
+        val clock = FakeFrameClock()
+        val (state, tracker) = newTracker(clock, initialImePx = 850)
+
+        tracker.onPrepare("drag")
+        tracker.onStart("drag", durationMillis = -1L)
+        tracker.onWindowInsetsApplied(0)
+        repeat(IME_STALE_USER_DRIVEN_VSYNC_FRAMES_TO_SETTLE * 2) { frame ->
+            tracker.onProgress(850 - frame % 400)
+            clock.stepVsync(8L)
+        }
+        tracker.onProgress(420)
+        assertEquals(420, state.imeBottomPx)
+
+        clock.liveRootWindowImePx = 0
+        val summary = tracker.onEnd("drag", durationMillis = -1L)
+        assertNotNull(summary)
+        assertFalse(summary!!.timedOut)
+        assertEquals(0, state.imeBottomPx)
+    }
+
     @Test
     fun onEndPrefersLiveRootWindowInsetsOverStaleAppliedSnapshot() {
         val clock = FakeFrameClock()
