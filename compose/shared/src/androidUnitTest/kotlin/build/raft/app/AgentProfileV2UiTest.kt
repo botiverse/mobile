@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -357,8 +358,8 @@ class AgentProfileV2UiTest {
         onNodeWithTag("agent-profile-inline-actions").assertDoesNotExist()
         onNodeWithTag("agent-profile-overflow-trigger").performClick()
         waitForIdle()
-        onNodeWithTag("agent-profile-overflow-restart-reset").assertIsDisplayed()
-        onNodeWithText("Restart / reset").assertIsDisplayed()
+        // The Actions group below names it too, so read the label off the menu item itself.
+        onNodeWithTag("agent-profile-overflow-restart-reset").assertIsDisplayed().assertTextContains("Restart / reset")
         // Presence not resolved in this host: neither Start nor Stop is offered.
         onNodeWithTag("agent-profile-overflow-start-stop").assertDoesNotExist()
     }
