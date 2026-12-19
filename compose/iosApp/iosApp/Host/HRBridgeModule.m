@@ -347,7 +347,7 @@ static NSDictionary *RaftIosOpenSourceLicensesResult(void) {
             };
         };
     NSArray<NSDictionary *> *items = @[
-        item(@"Hands", @"Hands", @"0.2.3", @"MIT License",
+        item(@"Hands", @"Hands", @"0.3.0", @"MIT License",
              @"https://github.com/oranix-io/hands/blob/main/LICENSE", @"https://github.com/oranix-io/hands"),
         item(@"MMKV", @"MMKV / MMKVCore", @"2.4.3", @"BSD 3-Clause License",
              @"https://github.com/Tencent/MMKV/blob/master/LICENSE.TXT", @"https://github.com/Tencent/MMKV"),
@@ -2091,6 +2091,16 @@ void RaftIosDiagnosticsRecordUnhandledException(
     );
 }
 
+void RaftIosHandsRecordUnhandledException(
+    NSString *type,
+    NSString *_Nullable message,
+    NSArray<NSNumber *> *stackAddresses
+) {
+    [Hands recordUnhandledExceptionWithType:type ?: @"kotlin.Throwable"
+                                    message:message
+                             stackAddresses:stackAddresses ?: @[]];
+}
+
 @implementation RaftIosDiagnosticsTestRuntime
 
 - (instancetype)initWithQueueLabel:(const char *)queueLabel
@@ -2744,7 +2754,7 @@ void RaftIosInstallHandsReporting(void) {
 #else
         NSString *handsChannel = @"main";
 #endif
-        // RAFT_PRIVACY_MODE (Hands iOS SDK 0.2.3): crash handling only. Pending crash reports
+        // RAFT_PRIVACY_MODE (Hands iOS SDK 0.3.0): crash handling only. Pending crash reports
         // stay on disk and no device ping is sent until RaftIosHandsLaunchUploads (shared) sees
         // every signed-in server answer privacy mode off and calls RaftIosRunHandsLaunchUploads.
         [Hands installWithConfig:[HandsConfig configWithBaseUrl:@"https://hands.build"

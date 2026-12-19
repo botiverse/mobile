@@ -21,6 +21,7 @@ import build.raft.designsystem.components.RaftModifierCounters
 import build.raft.designsystem.theme.RaftPointerInputState
 import kotlin.experimental.ExperimentalNativeApi
 import kotlin.native.ReportUnhandledExceptionHook
+import kotlin.native.getStackTraceAddresses
 import kotlin.native.setUnhandledExceptionHook
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
@@ -51,13 +52,21 @@ interface RaftIosManagedImageStore {
 
 /**
  * Implemented by the iOS app (Swift, `RaftIosUnhandledExceptionRecorder`): records a Kotlin
- * unhandled exception synchronously into the durable diagnostics log
- * (`RaftIosDiagnosticsRecordUnhandledException`) before the process terminates. Called on the
- * thread that threw, possibly not the main thread; must not throw and must not block on the main
- * thread.
+ * unhandled exception before the process terminates. Called on the thread that threw, possibly
+ * not the main thread; must not throw and must not block on the main thread.
  */
 interface RaftIosUnhandledExceptionSink {
+    /** Synchronously into the durable diagnostics log (`RaftIosDiagnosticsRecordUnhandledException`). */
     fun recordUnhandledException(reason: String, stack: String)
+
+    /**
+     * For the Hands crash report (`RaftIosHandsRecordUnhandledException`, Hands iOS SDK 0.3.0
+     * `recordUnhandledExceptionWithType:message:stackAddresses:`): the innermost cause's qualified
+     * [type], its [message] with user content removed ([raftHandsUnhandledExceptionMessage]) and
+     * its raw [stackAddresses], innermost first. Hands attaches it to the crash report only when
+     * this thread aborts within a few seconds, so it is called last, right before the abort.
+     */
+    fun recordHandsUnhandledException(type: String, message: String?, stackAddresses: List<Long>)
 }
 
 /** One managed avatar read: the stored bytes and their sniffed content type. */
@@ -381,9 +390,10 @@ internal fun raftDsNodeCounterLines(
     }
 
 /**
- * Records every Kotlin unhandled exception through [sink], then hands it to the previously
- * installed hook (if any). Returning from the hook lets the Kotlin/Native runtime terminate the
- * process as it would have without a hook, so this only adds a diagnostics record.
+ * Records every Kotlin unhandled exception through [sink] (the diagnostics line, then the Hands
+ * crash exception), then hands it to the previously installed hook (if any). Returning from the
+ * hook lets the Kotlin/Native runtime terminate the process as it would have without a hook, on
+ * this same thread, so this only adds records.
  */
 @OptIn(ExperimentalNativeApi::class)
 private fun installUnhandledExceptionHook(sink: RaftIosUnhandledExceptionSink) {
@@ -396,6 +406,18 @@ private fun installUnhandledExceptionHook(sink: RaftIosUnhandledExceptionSink) {
                 sink.recordUnhandledException(reason = record.reason, stack = record.stack)
             } catch (_: Throwable) {
                 // Recording is best effort; never mask the original exception.
+            }
+            try {
+                // After the diagnostics write (which may wait up to 2 s): Hands keeps the exception
+                // only when the abort follows within a few seconds on this thread.
+                val root = raftUnhandledExceptionRootCause(throwable)
+                sink.recordHandsUnhandledException(
+                    type = root::class.qualifiedName ?: "kotlin.Throwable",
+                    message = raftHandsUnhandledExceptionMessage(root.message),
+                    stackAddresses = root.getStackTraceAddresses(),
+                )
+            } catch (_: Throwable) {
+                // Best effort, as above.
             }
             previous?.invoke(throwable)
         }

@@ -1,5 +1,5 @@
 PODS:
-  - Hands (0.2.3)
+  - Hands (0.3.0)
   - MMKV (2.4.3):
     - MMKVCore (~> 2.4.3)
   - MMKVCore (2.4.3)
@@ -12,7 +12,7 @@ PODS:
   - shared (1.0)
 
 DEPENDENCIES:
-  - Hands (from `https://github.com/oranix-io/hands.git`, tag `ios-v0.2.3`)
+  - Hands (from `https://github.com/oranix-io/hands.git`, tag `ios-v0.3.0`)
   - MMKV (~> 2.4.3)
   - MobileVLCKit (= 3.7.5)
   - SDWebImage
@@ -30,14 +30,14 @@ SPEC REPOS:
 EXTERNAL SOURCES:
   Hands:
     :git: https://github.com/oranix-io/hands.git
-    :tag: ios-v0.2.3
+    :tag: ios-v0.3.0
   shared:
     :path: "../shared"
 
 CHECKOUT OPTIONS:
   Hands:
     :git: https://github.com/oranix-io/hands.git
-    :tag: ios-v0.2.3
+    :tag: ios-v0.3.0
 
 SPEC CHECKSUMS:
   Hands: 1f35d80a99c9b752f816ed1100a7c4410281134d

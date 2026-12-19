@@ -46,6 +46,18 @@ FOUNDATION_EXTERN void RaftIosDiagnosticsRecordUnhandledException(
     NSString *stack
 );
 /**
+ * Hands the Kotlin exception the runtime is about to abort for to the Hands crash reporter
+ * (`+[Hands recordUnhandledExceptionWithType:message:stackAddresses:]`, Hands iOS SDK 0.3.0), so
+ * the crash ticket is named "Type: message" and grouped by it instead of by SIGABRT. Call on the
+ * thread that will abort, right before it does; nothing is written or sent unless it aborts.
+ * [message] must carry no user content (`raftHandsUnhandledExceptionMessage`).
+ */
+FOUNDATION_EXTERN void RaftIosHandsRecordUnhandledException(
+    NSString *type,
+    NSString *_Nullable message,
+    NSArray<NSNumber *> *stackAddresses
+);
+/**
  * Active launch session's `raft-diagnostics.jsonl` file path on disk (does not touch the serial
  * diagnostics owner queue).
  */
