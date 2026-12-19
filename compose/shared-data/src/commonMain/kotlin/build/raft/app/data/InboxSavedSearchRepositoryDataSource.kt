@@ -212,20 +212,33 @@ private suspend fun RaftNetworkClient.searchMessages(
     options: SearchQueryOptions,
     serverId: ServerId
 ): HomeNetworkResponse =
-    request(
+    requestWithHeaders(
         priority,
         "messages/search",
+        headers = MESSAGE_SEARCH_REQUEST_HEADERS,
         query = searchRequestQuery(query, limit, offset, cursor, options),
         serverIdOverride = serverId
     )
+
+/**
+ * slock `X-Raft-Client-Capabilities` token: this build shows an incomplete relevance answer
+ * (`incomplete` / `searchedThrough`, with or without `relevanceFallback`) as "No matches yet" and
+ * continues it from `nextCursor` (#proj-mobile:#721). A server that predates it ignores it.
+ */
+@RaftCoreInternalApi const val SEARCH_INCOMPLETE_RELEVANCE_CLIENT_CAPABILITY = "search-incomplete-relevance@1"
+
+/** Extra headers on every `GET /messages/search` (comma-separated capability tokens). */
+@RaftCoreInternalApi val MESSAGE_SEARCH_REQUEST_HEADERS: Map<String, String> =
+    mapOf(RAFT_CLIENT_CAPABILITIES_HEADER to listOf(SEARCH_INCOMPLETE_RELEVANCE_CLIENT_CAPABILITY).joinToString(", "))
 
 /**
  * `GET /messages/search` query (botiverse/slock routes/messages.ts `messageRouter.get("/search")`),
  * built like the web's `buildMessageSearchParams` + `loadMoreResults`:
  * - one `senderId` at most: the route reads it only as a single string, so a repeated one would
  *   drop the sender filter;
- * - a walk `cursor` replaces `offset` when [searchWalkCursorApplies] (the route rejects a cursor
- *   without a query or with another sort); otherwise the page starts at `offset`.
+ * - a walk `cursor` replaces `offset` when [searchWalkCursorApplies] (a text query: a recent page,
+ *   or a relevance page answered newest first); otherwise the page starts at `offset`. Sort,
+ *   channelId and every other filter go with the cursor unchanged.
  */
 @RaftCoreInternalApi fun searchRequestQuery(
     query: String,
@@ -234,7 +247,7 @@ private suspend fun RaftNetworkClient.searchMessages(
     cursor: String?,
     options: SearchQueryOptions
 ): List<Pair<String, String>> {
-    val walkCursor = cursor?.takeIf { it.isNotEmpty() && searchWalkCursorApplies(query, options.sort) }
+    val walkCursor = cursor?.takeIf { it.isNotEmpty() && searchWalkCursorApplies(query) }
     return listOfNotNull(
         "q" to query,
         "limit" to limit.toString(),
@@ -664,16 +677,17 @@ class RealSearchRepository(
                     // Like the web, the next offset counts the rows the server sent; a cursor
                     // page continues from its own cursor, not from an offset.
                     nextOffset =
-                        if (cursor != null && searchWalkCursorApplies(trimmedQuery, options.sort)) {
+                        if (cursor != null && searchWalkCursorApplies(trimmedQuery)) {
                             null
                         } else {
                             offset + parsed.rawResultCount
                         },
-                    nextCursor = parsed.nextCursor?.takeIf { searchWalkCursorApplies(trimmedQuery, options.sort) },
+                    nextCursor = parsed.nextCursor?.takeIf { searchWalkCursorApplies(trimmedQuery) },
                     tooBroad = parsed.tooBroad,
                     relevanceFallback = parsed.relevanceFallback,
-                    // Only a walk that can continue from its own cursor is incomplete here.
-                    incomplete = parsed.incomplete && searchWalkCursorApplies(trimmedQuery, options.sort),
+                    // Only a walk that can continue from its own cursor is incomplete here: recent,
+                    // or relevance answered newest first (web readSearchContinuation, any sort).
+                    incomplete = parsed.incomplete && searchWalkCursorApplies(trimmedQuery),
                     searchedThrough = parsed.searchedThrough.takeIf { parsed.incomplete },
                 )
             }

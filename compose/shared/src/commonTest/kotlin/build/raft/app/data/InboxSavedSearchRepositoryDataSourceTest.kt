@@ -919,14 +919,16 @@ class InboxSavedSearchRepositoryDataSourceTest {
     }
 
     @Test
-    fun searchPagesByServerCursorOnlyForRecentTextSearchElseByOffset() = runBlocking {
+    fun searchPagesByServerCursorForAnyTextSearchElseByOffset() = runBlocking {
         val cases =
             listOf(
                 // query + sort=recent: the cursor replaces the offset (web loadMoreResults).
                 Triple("release", SearchQueryOptions(sort = SearchSort.Recent), (null as Int?) to SearchWalkCursorVector),
-                // The route rejects a cursor without a query or with relevance sort: offset.
+                // query + relevance (no sort param): the previous page was answered newest first
+                // (relevanceFallback) and sent a cursor; the server continues that walk from it.
+                Triple("release", SearchQueryOptions(sort = SearchSort.Relevance), (null as Int?) to SearchWalkCursorVector),
+                // No query: offset, as before.
                 Triple(" ", SearchQueryOptions(sort = SearchSort.Recent, channelId = ChannelId("channel-1")), 30 to null),
-                Triple("release", SearchQueryOptions(sort = SearchSort.Relevance), 30 to null),
             )
         for ((query, options, expected) in cases) {
             val network = FakeInboxNetworkClient(searchJson = """{"results":[]}""")
@@ -935,6 +937,76 @@ class InboxSavedSearchRepositoryDataSourceTest {
             val call = network.searchCalls.single()
             assertEquals(expected, call.offset to call.cursor, "query='$query' sort=${options.sort}")
         }
+    }
+
+    @Test
+    fun aRelevanceCursorPageKeepsTheChannelAndEveryFilter() = runBlocking {
+        val query =
+            searchRequestQuery(
+                query = "release",
+                limit = 30,
+                offset = 30,
+                cursor = SearchWalkCursorVector,
+                options =
+                    SearchQueryOptions(
+                        sort = SearchSort.Relevance,
+                        senderId = "agent-1",
+                        scopes = listOf(SearchScope.Mentioned, SearchScope.Agents),
+                        channelId = ChannelId("channel-1"),
+                        afterIso = "2026-05-14T16:00:00.000Z",
+                        beforeIso = "2026-05-15T15:04:43.904Z"
+                    )
+            )
+        assertEquals(
+            listOf(
+                "q" to "release",
+                "limit" to "30",
+                "cursor" to SearchWalkCursorVector,
+                "senderId" to "agent-1",
+                "mentionTarget" to "self",
+                "senderType" to "agent",
+                "channelId" to "channel-1",
+                "after" to "2026-05-14T16:00:00.000Z",
+                "before" to "2026-05-15T15:04:43.904Z",
+            ),
+            query
+        )
+        // Relevance is the default sort: no `sort` param, and no offset beside the cursor.
+        assertEquals(null to null, query.firstValue("sort") to query.firstValue("offset"))
+    }
+
+    @Test
+    fun anIncompleteRelevanceAnswerIsHonouredWithOrWithoutFallback() = runBlocking {
+        // slock searchService: a too-broad relevance search answers newest first
+        // (relevanceFallback) and that walk can stop at its scan budget (incomplete + nextCursor).
+        for (fallback in listOf(""","relevanceFallback":"too_broad"""", "")) {
+            val network =
+                FakeInboxNetworkClient(
+                    searchJson = """{"results":[],"hasMore":false,"incomplete":true,"nextCursor":"$SearchWalkCursorVector","searchedThrough":"2026-09-30T08:00:00.000Z","searchedMessages":10000,"historyLimited":false$fallback}"""
+                )
+            val page =
+                RealSearchRepository(sampleStore(), network)
+                    .search(ServerId("server-1"), "release", options = SearchQueryOptions(channelId = ChannelId("channel-1")))
+
+            assertTrue(page is DataResult.Content, "an incomplete relevance page is not 'no results': $page")
+            assertEquals(emptyList(), page.data.items)
+            assertEquals(listOf(true, true, fallback.isNotEmpty()), listOf(page.data.hasMore, page.data.incomplete, page.data.relevanceFallback))
+            assertEquals(SearchWalkCursorVector to "2026-09-30T08:00:00.000Z", page.data.nextCursor to page.data.searchedThrough)
+        }
+    }
+
+    @Test
+    fun everySearchRequestDeclaresTheIncompleteRelevanceCapability() = runBlocking {
+        val network = FakeInboxNetworkClient(searchJson = """{"results":[]}""")
+        val repository = RealSearchRepository(sampleStore(), network)
+        repository.search(ServerId("server-1"), "release")
+        repository.search(ServerId("server-1"), "release", options = SearchQueryOptions(sort = SearchSort.Recent), cursor = SearchWalkCursorVector)
+
+        assertEquals(2, network.searchHeaders.size)
+        for (headers in network.searchHeaders) {
+            assertEquals("search-incomplete-relevance@1", headers[RAFT_CLIENT_CAPABILITIES_HEADER])
+        }
+        assertEquals("X-Raft-Client-Capabilities", RAFT_CLIENT_CAPABILITIES_HEADER)
     }
 
     @Test
@@ -1086,10 +1158,24 @@ class InboxSavedSearchRepositoryDataSourceTest {
     ) : RaftNetworkClient {
         val inboxCalls = mutableListOf<InboxCall>()
         val searchCalls = mutableListOf<SearchCall>()
+        val searchHeaders = mutableListOf<Map<String, String>>()
         val saveBodies = mutableListOf<String>()
         val savedCheckBodies = mutableListOf<String>()
         val inboxDoneBodies = mutableListOf<String>()
         val unsavedMessageIds = mutableListOf<String>()
+
+        override suspend fun requestWithHeaders(
+            priority: DataRequestPriority,
+            path: String,
+            headers: Map<String, String>,
+            method: String,
+            query: List<Pair<String, String>>,
+            serverIdOverride: ServerId?,
+            bodyText: String?
+        ): HomeNetworkResponse {
+            if (path.trim('/') == "messages/search") searchHeaders += headers
+            return request(priority, path, method, query, serverIdOverride, bodyText)
+        }
 
         override suspend fun request(
             priority: DataRequestPriority,

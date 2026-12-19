@@ -925,7 +925,7 @@ interface SearchRepository {
         options: SearchQueryOptions = SearchQueryOptions(),
         /**
          * The previous page's [SearchSnapshot.nextCursor]. Sent instead of [offset] only when
-         * [searchWalkCursorApplies] (a query with sort=recent), as on the web.
+         * [searchWalkCursorApplies] (a text query, any sort), as on the web.
          */
         cursor: String? = null
     ): DataResult<SearchSnapshot>
@@ -952,11 +952,15 @@ fun SearchQueryOptions.hasMeaningfulFilter(): Boolean =
         !beforeIso.isNullOrBlank()
 
 /**
- * The server's walk cursor pages only a text query with sort=recent (routes/messages.ts rejects a
- * cursor otherwise); every other search pages by offset.
+ * A text query continues from the server's walk cursor whenever the previous page sent one, like
+ * the web (`useMessageSearchQuery` `loadMoreResults`: `continuation.nextCursor` replaces the
+ * offset, whatever the sort). The server sends `nextCursor` for a recent page and for a relevance
+ * page it answered newest first (`relevanceFallback`); a relevance page it ranked pages by offset
+ * (`nextOffset`, no cursor). A cursor sent with relevance sort continues that newest-first walk
+ * (slock searchService `searchMessagesForUser`: a cursor on a relevance search is a
+ * relevanceFallback page, reason `cursor`). A text-free search keeps paging by offset here.
  */
-fun searchWalkCursorApplies(query: String, sort: SearchSort): Boolean =
-    query.isNotBlank() && sort == SearchSort.Recent
+fun searchWalkCursorApplies(query: String): Boolean = query.isNotBlank()
 
 enum class SearchScope(val key: String, val label: String) {
     Mentioned("mentioned", "@ Me"),
