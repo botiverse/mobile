@@ -394,8 +394,29 @@ internal data class ThreadAttachmentCommentsDialogState(
     val pendingAnchor: build.raft.app.data.ThreadAttachmentCommentAnchor? = null,
     val errorCode: String? = null,
     val errorServerMessage: String? = null,
-    val errorTraceId: String? = null
+    val errorTraceId: String? = null,
+    /** The images in the comment box, above it (slock#19510 / #19530), in the order they were added. */
+    val composerImages: List<ThreadAttachmentCommentComposerImage> = emptyList(),
 )
+
+/**
+ * One image in a comment's box (web `PendingFile` of the compact composer, slock#19510): picked
+ * and uploading, uploaded ([attachmentId]), or failed. [heldByDraft]: it came back from a saved
+ * draft, which holds its upload ([thumbnailUrl] is the address the drafts route signed for it).
+ */
+internal data class ThreadAttachmentCommentComposerImage(
+    val localId: String,
+    val name: String,
+    val mimeType: String,
+    val attachmentId: String? = null,
+    val failed: Boolean = false,
+    val width: Int? = null,
+    val height: Int? = null,
+    val thumbnailUrl: String? = null,
+    val heldByDraft: Boolean = false,
+) {
+    val uploading: Boolean get() = attachmentId == null && !failed
+}
 
 internal fun ThreadAttachmentCommentsDialogState.withAttachmentCommentEditorValue(
     value: TextFieldValue

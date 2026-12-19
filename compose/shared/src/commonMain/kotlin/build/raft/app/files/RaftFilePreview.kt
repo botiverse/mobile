@@ -20,7 +20,15 @@ import build.raft.app.shell.raftShellStoreScopeOrNull
 import build.raft.app.shell.withRaftShellStoreScope
 import build.raft.app.thread.LocalThreadInlineImageFallbackHost
 import build.raft.app.thread.RaftThreadAttachmentItem
+import build.raft.app.thread.ThreadAttachmentCommentComposerImage
 import build.raft.app.thread.ThreadAttachmentCommentsDialogState
+import build.raft.app.data.ThreadAttachmentCommentDraft
+import build.raft.app.data.ThreadAttachmentCommentDraftInput
+import build.raft.app.data.ThreadAttachmentCommentDraftSendResult
+import build.raft.app.data.parseSharedAttachmentUploadResult
+import build.raft.app.data.AttachmentUploadResult
+import build.raft.app.network.MultipartFile
+import kotlinx.coroutines.async
 import build.raft.app.thread.ThreadInlineAttachmentUrlBatcher
 import build.raft.app.thread.ThreadInlineImageFallbackHost
 import build.raft.app.thread.ThreadInlineImageFallbackState
@@ -131,6 +139,7 @@ import build.raft.app.markdown.RaftMarkdownBody
 import build.raft.app.members.iconName
 import build.raft.app.members.localized
 import build.raft.app.messageRes
+import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberId
 import build.raft.app.model.RaftWorkspaceFilePreview
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
@@ -1834,6 +1843,12 @@ internal data class RaftFilePreviewPayload(
     val attachmentId: String = "",
     val attachmentCommentsEnabled: Boolean = false,
     val commentsInitiallyOpen: Boolean = false,
+    /**
+     * Where a comment's images upload (web: the parent message's conversation): the conversation
+     * the preview was opened from. Not durable: a restored page falls back to the comments'
+     * thread, and without either the box takes no images.
+     */
+    val commentImageChannelId: String = "",
     val agentId: String = "",
     val imageGallery: List<RaftFilePreviewGalleryImage> = emptyList(),
     val imageGalleryIndex: Int = 0,
@@ -2218,6 +2233,13 @@ private fun RaftFilePreviewStandalonePageContent() {
         RaftFilePreviewProgressMailbox()
     }
     val unableToSendComment = stringResource(Res.string.file_preview_error_send_comment)
+    val commentDraftSaveFailed = stringResource(Res.string.thread_comments_save_draft_failed)
+    val commentDraftDeleteFailed = stringResource(Res.string.thread_comments_delete_draft_failed)
+    val commentDraftDeleted = stringResource(Res.string.thread_comments_draft_deleted)
+    val commentDraftUndo = stringResource(Res.string.common_undo)
+    val commentImagesOnly = stringResource(Res.string.thread_comments_images_only)
+    val commentTooManyImages = stringResource(Res.string.thread_comments_too_many_images, AttachmentCommentComposerMaxImages)
+    val commentImageUploadFailed = stringResource(Res.string.thread_composer_attachment_upload_failed)
     val attachmentFallback = stringResource(Res.string.file_preview_fallback_attachment)
     val actionTerms = raftFilePreviewLocalizedActionTerms()
     val downloadStopped = stringResource(Res.string.file_preview_download_stopped)
@@ -2436,9 +2458,171 @@ private fun RaftFilePreviewStandalonePageContent() {
             setAttachmentCommentsState(next)
         }
     }
+    // A video's comment drafts and the box's images (slock#19524 / #19510, RaftAttachmentCommentDrafts.kt).
+    val latestCommentDraftsOperationScope = rememberUpdatedState(remoteOperationScope?.takeIf { remoteAuthorityCurrent })
+    val latestCommentsPosted =
+        rememberUpdatedState<() -> Unit> {
+            attachmentCommentsState?.let { current ->
+                val loading = current.copy(status = "loading").clearAttachmentCommentsError()
+                attachmentCommentsState = loading
+                loadAttachmentComments(loading)
+            }
+        }
+    val commentDrafts =
+        remember(payload.attachmentId) {
+            val draftsAttachmentId = payload.attachmentId
+            RaftAttachmentCommentDraftsController(
+                attachmentId = draftsAttachmentId,
+                scope = coroutineScope,
+                gateway =
+                    RaftFilePreviewCommentDraftsGateway(
+                        attachmentId = draftsAttachmentId,
+                        operationScope = { latestCommentDraftsOperationScope.value },
+                        log = { message -> bridge.log("file_preview_thread_api $message") },
+                    ),
+                readBox = { attachmentCommentsState?.takeIf { it.attachment.id == draftsAttachmentId } },
+                writeBox = { next ->
+                    attachmentCommentsState =
+                        attachmentCommentsState?.takeIf { it.attachment.id == draftsAttachmentId }?.let { next }
+                },
+                onCommentsPosted = { latestCommentsPosted.value() },
+                notify = { notice ->
+                    when (notice) {
+                        RaftAttachmentCommentDraftNotice.SaveFailed -> bridge.toast(commentDraftSaveFailed)
+                        RaftAttachmentCommentDraftNotice.DeleteFailed -> bridge.toast(commentDraftDeleteFailed)
+                        is RaftAttachmentCommentDraftNotice.Deleted ->
+                            notice.undo?.let { undo ->
+                                bridge.toastWithAction(commentDraftDeleted, actionLabel = commentDraftUndo, onAction = undo)
+                            } ?: bridge.toast(commentDraftDeleted)
+                    }
+                },
+            )
+        }
+    val videoCommentDraftsEnabled = payload.supportsAttachmentComments() && payload.supportsVideoTimestampComments()
+    LaunchedEffect(commentDrafts, videoCommentDraftsEnabled) {
+        if (videoCommentDraftsEnabled) commentDrafts.start()
+    }
+    fun commentImageChannelId(): String? =
+        payload.commentImageChannelId.trim().takeIf { it.isNotBlank() }
+            ?: attachmentCommentsState?.page?.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+    /** Uploads one picked image to [channelId]; its id, or null when it failed (the tile says so). */
+    suspend fun uploadCommentImage(channelId: String, file: PlatformFile, localId: String, attachmentId: String): String? {
+        val operationScope = remoteOperationScope?.takeIf { remoteAuthorityCurrent }
+        val uploaded: DataResult<AttachmentUploadResult>? =
+            operationScope?.run<AttachmentUploadResult> { networkClient ->
+                val response =
+                    networkClient.uploadAttachments(
+                        priority = DataRequestPriority.Foreground,
+                        channelId = ChannelId(channelId),
+                        files =
+                            listOf(
+                                MultipartFile(
+                                    name = "files",
+                                    fileName = file.fileName,
+                                    mimeType = file.mimeType ?: "application/octet-stream",
+                                    bytes = file.bytes,
+                                    fileRef = file.fileRef,
+                                    sizeBytes = file.sizeBytes,
+                                )
+                            ),
+                    )
+                val parsed =
+                    if (response.isSuccessful) {
+                        runCatching { parseSharedAttachmentUploadResult(response.bodyText.orEmpty()) }.getOrNull()
+                    } else {
+                        null
+                    }
+                if (parsed != null) {
+                    DataResult.Content(parsed)
+                } else {
+                    DataResult.Error(ScreenError(code = "http_${response.code}", retryable = true, traceId = response.traceId))
+                }
+            }
+        val uploadedId = (uploaded as? DataResult.Content)?.data?.attachments?.firstOrNull()?.id?.value?.takeIf { it.isNotBlank() }
+        bridge.log("file_preview_comment_image_upload status=${if (uploadedId != null) "ok" else "failed"} attachment=${attachmentId.take(8)}")
+        if (uploadedId != null) {
+            // The box and the posted comment show this device's own copy, as a sent message's image.
+            file.fileRef?.takeIf { it.isNotBlank() }?.let { ref ->
+                build.raft.app.image.RaftSentAttachmentLocalImages.registry.register(
+                    listOf(
+                        build.raft.app.image.RaftSentAttachmentLocalSource(
+                            attachmentId = uploadedId,
+                            fileRef = ref,
+                            mimeType = file.mimeType,
+                            sizeBytes = file.sizeBytes ?: 0L,
+                        )
+                    )
+                )
+            }
+        } else {
+            bridge.toast(commentImageUploadFailed)
+        }
+        attachmentCommentsState =
+            attachmentCommentsState?.takeIf { it.attachment.id == attachmentId }?.let { current ->
+                current.copy(
+                    composerImages =
+                        current.composerImages.map { image ->
+                            if (image.localId == localId) image.copy(attachmentId = uploadedId, failed = uploadedId == null) else image
+                        }
+                )
+            }
+        return uploadedId
+    }
+    /** The box's Add image (web ComposerAttachButtons): pick images, up to 4, each uploading at once. */
+    fun addCommentImages() {
+        val current = attachmentCommentsState ?: return
+        val channelId = commentImageChannelId() ?: return
+        val attachmentId = current.attachment.id
+        coroutineScope.launch {
+            val response =
+                bridge.threadAttachmentUpload(
+                    channelId = AttachmentCommentImagePickerChannel,
+                    imageOnly = true,
+                    compressImages = true,
+                )
+            val code = response?.optInt("code", 0) ?: 0
+            if (code == 204) return@launch
+            if (code !in 200..299) {
+                bridge.toast(commentImageUploadFailed)
+                return@launch
+            }
+            val box = attachmentCommentsState?.takeIf { it.attachment.id == attachmentId } ?: return@launch
+            val admission = admitAttachmentCommentImages(parseSharedThreadPickedPlatformFiles(response), box.composerImages.size)
+            if (admission.notImages > 0) bridge.toast(commentImagesOnly)
+            if (admission.overLimit > 0) bridge.toast(commentTooManyImages)
+            if (admission.admitted.isEmpty()) return@launch
+            val added =
+                admission.admitted.map { file ->
+                    file to
+                        ThreadAttachmentCommentComposerImage(
+                            localId = "comment-image-${Random.nextLong().toULong().toString(36)}",
+                            name = file.fileName,
+                            mimeType = file.mimeType.orEmpty(),
+                        )
+                }
+            attachmentCommentsState = box.copy(composerImages = box.composerImages + added.map { it.second }).clearAttachmentCommentsError()
+            added.forEach { (file, image) ->
+                commentDrafts.trackUpload(
+                    image.localId,
+                    coroutineScope.async { uploadCommentImage(channelId, file, image.localId, attachmentId) },
+                )
+            }
+        }
+    }
+    fun removeCommentImage(localId: String) {
+        commentDrafts.forgetUpload(localId)
+        attachmentCommentsState =
+            attachmentCommentsState?.let { current ->
+                current.copy(composerImages = current.composerImages.filterNot { it.localId == localId })
+            }
+    }
+    fun closeAttachmentComments() {
+        attachmentCommentsState?.let(commentDrafts::closeBox)
+        attachmentCommentsState = null
+    }
     fun openAttachmentComments() {
         if (!payload.supportsAttachmentComments()) return
-        val state =
+        val opened =
             ThreadAttachmentCommentsDialogState(
                 attachment =
                     RaftThreadAttachmentItem(
@@ -2449,8 +2633,19 @@ private fun RaftFilePreviewStandalonePageContent() {
                 status = "loading",
                 pendingAnchorLabel = payload.externalFileName.ifBlank { payload.name.ifBlank { attachmentFallback } }
             )
+        // Words a closed box could not keep as a draft are back in it.
+        val state =
+            commentDrafts.takeLeftover()?.let { left ->
+                opened.copy(
+                    draft = left.draft,
+                    composerImages = left.composerImages,
+                    pendingAnchor = left.pendingAnchor,
+                    pendingAnchorLabel = left.pendingAnchorLabel,
+                )
+            } ?: opened
         attachmentCommentsState = state
         loadAttachmentComments(state)
+        if (commentDrafts.drafts?.loadFailed == true) commentDrafts.reload()
     }
     fun reloadAttachmentComments() {
         val current = attachmentCommentsState ?: return
@@ -2459,9 +2654,15 @@ private fun RaftFilePreviewStandalonePageContent() {
         loadAttachmentComments(loading)
     }
     fun sendAttachmentComment() {
+        // A draft back in the box: it goes, with the box's words as they are now.
+        if (commentDrafts.drafts?.editingId != null) {
+            commentDrafts.sendEdited()
+            return
+        }
         val current = attachmentCommentsState ?: return
-        val body = current.draft.text.trim()
-        if (body.isBlank() || current.sending) return
+        if (!current.canSendBox || current.sending) return
+        val body = current.boxContent()
+        val imageIds = current.readyImageIds
         attachmentCommentsState = current.copy(sending = true).clearAttachmentCommentsError()
         coroutineScope.launch {
             val operationScope =
@@ -2477,7 +2678,7 @@ private fun RaftFilePreviewStandalonePageContent() {
                 ) { threadApi ->
                     // The anchor is read from the state at send time: a timestamp attached just
                     // before the tap rides along (web #3960).
-                    threadApi.sendAttachmentComment(current.attachment.id, body, current.pendingAnchor)
+                    threadApi.sendAttachmentCommentWithImages(current.attachment.id, body, current.pendingAnchor, imageIds)
                 }
             when (val result = (authorityResult as? DataResult.Content)?.data) {
                 is ThreadApiResult.Success -> {
@@ -2485,7 +2686,8 @@ private fun RaftFilePreviewStandalonePageContent() {
                         current.withAttachmentCommentDraftProjection("").copy(
                             status = "loading",
                             sending = false,
-                            pendingQuoteLabel = null
+                            pendingQuoteLabel = null,
+                            composerImages = emptyList(),
                         ).afterAnchoredCommentAccepted().clearAttachmentCommentsError()
                     attachmentCommentsState = loading
                     loadAttachmentComments(loading)
@@ -4819,10 +5021,31 @@ private fun RaftFilePreviewStandalonePageContent() {
                 },
             )
         }
+        // A phone's line for the drafts, under the video whether the comments are open or not.
+        if (videoCommentDraftsEnabled && attachmentCommentsState?.page?.viewer?.canComment != false) {
+            commentDrafts.drafts?.let { drafts ->
+                RaftAttachmentCommentDraftStatusLine(
+                    state = drafts,
+                    onSend = commentDrafts::sendAll,
+                    onRetryLoad = commentDrafts::reload,
+                )
+            }
+        }
+        commentDrafts.deleteAsked?.let {
+            RaftAttachmentCommentDeleteImageDraftDialog(
+                onConfirm = commentDrafts::confirmDelete,
+                onDismiss = commentDrafts::dismissDelete,
+            )
+        }
         attachmentCommentsState?.let { state ->
             RaftFilePreviewAttachmentCommentsPanel(
                 state = state,
-                onClose = { attachmentCommentsState = null },
+                onClose = ::closeAttachmentComments,
+                drafts = if (videoCommentDraftsEnabled) commentDrafts.drafts else null,
+                onOpenDraft = commentDrafts::openDraft,
+                onDeleteDraft = commentDrafts::delete,
+                onAddImage = if (commentImageChannelId() != null) ::addCommentImages else null,
+                onRemoveImage = ::removeCommentImage,
                 onDraftChange = { draft ->
                     attachmentCommentsState =
                         attachmentCommentsState
@@ -4871,6 +5094,33 @@ private fun RaftFilePreviewStandalonePageContent() {
             )
         }
     }
+}
+
+/** The picker's tag for a comment's images (the native picker keys its temporary files by it). */
+internal const val AttachmentCommentImagePickerChannel = "attachment-comment-images"
+
+/** The drafts routes through the preview's authenticated operation boundary. */
+private class RaftFilePreviewCommentDraftsGateway(
+    private val attachmentId: String,
+    private val operationScope: () -> RaftFilePreviewRemoteOperationScope?,
+    private val log: (String) -> Unit,
+) : RaftAttachmentCommentDraftsGateway {
+    private suspend fun <T> call(block: suspend (RaftThreadApiClient) -> ThreadApiResult<T>): ThreadApiResult<T>? {
+        val scope = operationScope() ?: return null
+        return (scope.runThreadApi(diagnosticsLogger = log) { api -> block(api) } as? DataResult.Content)?.data
+    }
+
+    override suspend fun load(): ThreadApiResult<List<ThreadAttachmentCommentDraft>>? =
+        call { it.attachmentCommentDrafts(attachmentId) }
+
+    override suspend fun save(draftId: String?, input: ThreadAttachmentCommentDraftInput): ThreadApiResult<ThreadAttachmentCommentDraft>? =
+        call { it.saveAttachmentCommentDraft(attachmentId, draftId, input) }
+
+    override suspend fun delete(draftId: String): ThreadApiResult<Unit>? =
+        call { it.deleteAttachmentCommentDraft(attachmentId, draftId) }
+
+    override suspend fun send(draftIds: List<String>): ThreadApiResult<ThreadAttachmentCommentDraftSendResult>? =
+        call { it.sendAttachmentCommentDrafts(attachmentId, draftIds) }
 }
 
 private suspend fun fetchRaftFilePreviewCommentImageUrls(
@@ -4933,6 +5183,11 @@ internal fun RaftFilePreviewAttachmentCommentsPanel(
     onSend: () -> Unit,
     onClearAnchor: () -> Unit,
     onAnchorJump: ((ThreadAttachmentCommentAnchor) -> Unit)? = null,
+    drafts: RaftAttachmentCommentDraftsState? = null,
+    onOpenDraft: ((ThreadAttachmentCommentDraft) -> Unit)? = null,
+    onDeleteDraft: ((ThreadAttachmentCommentDraft) -> Unit)? = null,
+    onAddImage: (() -> Unit)? = null,
+    onRemoveImage: ((String) -> Unit)? = null,
     routeOwnerProvider: () -> AuthenticatedRouteOwner? = { null },
     fetchCommentImageUrls: (suspend (List<String>) -> ThreadApiResult<Map<String, ThreadAttachmentOpenTarget>>)? = null,
     resolveCommentImageFullUrl: (suspend (String) -> String?)? = null,
@@ -4991,6 +5246,11 @@ internal fun RaftFilePreviewAttachmentCommentsPanel(
             onClose = onClose,
             onClearAnchor = onClearAnchor,
             onAnchorJump = onAnchorJump,
+            drafts = drafts,
+            onOpenDraft = onOpenDraft,
+            onDeleteDraft = onDeleteDraft,
+            onAddImage = onAddImage,
+            onRemoveImage = onRemoveImage,
             onOpenCommentImage = { comment, images, index ->
                 commentImageLightboxRequest =
                     attachmentCommentImageLightboxRequest(
