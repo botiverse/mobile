@@ -2915,7 +2915,8 @@ internal class SharedThreadStore(
                 resolvedSyncCorePage != null &&
                 rawAuthoritativeSummaries != null &&
                 rawAuthoritativeSummaries.channelSummariesAuthoritative &&
-                RaftThreadSurfaceKind.allowsReplyInThread(surfaceKind, channelKind)
+                RaftThreadSurfaceKind.allowsReplyInThread(surfaceKind, channelKind) &&
+                isSyncCoreReplyRebaselineEnabled(expectedProvenance)
             ) {
                 // #proj-mobile:#269: O(parents) store work, off the main thread like the rebaseline commit.
                 runSyncCoreReplyRebaselineWork {
@@ -3025,9 +3026,10 @@ internal class SharedThreadStore(
                 )
             }
         }
-        // A rebaseline generation only exists with the SyncCore store, which writes the windows
-        // through itself; without the store the accepted windows go to the reply-window cache here.
-        if (!dataSource.hasThreadRepliesSyncStore) {
+        // With mobile_thread_replies_sync_core_v0 on, the SyncCore store writes the windows through
+        // itself; without the store, or with the flag off (no SyncCore rebaseline runs), the accepted
+        // windows go to the reply-window cache here.
+        if (!dataSource.hasThreadRepliesSyncStore || !isSyncCoreReplyRebaselineEnabled(expectedProvenance)) {
             dataSource.recordReplyWindows(accepted.values)
         }
         return withAcceptedThreadRepliesProjection(accepted, previous)
@@ -3035,6 +3037,17 @@ internal class SharedThreadStore(
     }
 
     private fun runSyncCoreReplyRebaselineWork(work: () -> Unit) = syncCoreReplyWorkRunner.run(work)
+
+    /**
+     * #proj-mobile:#269: the SyncCore reply rebaseline only feeds readers gated by
+     * mobile_thread_replies_sync_core_v0, so it does not run while the flag is off. A null provenance keeps
+     * the previous behaviour (the store owns the windows).
+     */
+    private fun isSyncCoreReplyRebaselineEnabled(provenance: ReplyCacheProvenance?): Boolean =
+        isSyncCoreReplyRebaselineEnabled(
+            hasStore = dataSource.hasThreadRepliesSyncStore,
+            flagEnabled = provenance == null || dataSource.isThreadRepliesSyncCoreEnabledFor(provenance.serverId),
+        )
 
     private fun commitSyncCoreReplyRebaseline(
         page: ThreadRepliesPageIdentity,
@@ -3197,7 +3210,8 @@ internal class SharedThreadStore(
         val syncCoreRepliesRebaselineGeneration =
             if (
                 basePayload.surfaceKind == RaftThreadSurfaceKind.ReplyThread ||
-                basePayload.channelKind.normalizedThreadChannelKind() == RaftTaskConversationChannelKind
+                basePayload.channelKind.normalizedThreadChannelKind() == RaftTaskConversationChannelKind ||
+                !dataSource.isThreadRepliesSyncCoreEnabledFor(refreshProvenance.serverId)
             ) {
                 null
             } else {

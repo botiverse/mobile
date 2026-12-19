@@ -404,6 +404,72 @@ class ThreadDeclarativeReplyHydratorTest {
     }
 
     @Test
+    fun flagOffSkipsSyncCoreReplyRebaselineButStillPersistsReplyWindows() = runTest {
+        // #proj-mobile:#269: with mobile_thread_replies_sync_core_v0 off nothing reads the SyncCore reply
+        // store, so the refresh must not rebaseline/ingest into it; the reply windows still reach the
+        // reply-window cache through the legacy path.
+        val storage = RaftInMemoryThreadReplyWindowStorage()
+        val cache = RaftThreadReplyWindowCache(storage, this)
+        val syncStore = SyncCoreThreadRepliesStore(replyWindowCache = cache)
+        val repo =
+            FakeConversationRepository(
+                threadResult =
+                    DataResult.Content(
+                        threadSnapshotOf(
+                            listOf(
+                                domainMessage("m-plain-1", seq = 10L),
+                                domainMessage("p-missing", seq = 11L, replyCount = 2, threadChannelId = "t-missing"),
+                            )
+                        )
+                    ),
+            ).apply {
+                threadReplySummariesProvider = { _, _ ->
+                    DataResult.Content(
+                        ThreadReplySummariesSnapshot(
+                            threads = listOf(summaryItem("p-missing", "t-missing", 2, listOf(reply(1, "r1"), reply(2, "r2")))),
+                            channelSummariesAuthoritative = true,
+                            channelSummaryParentIds = setOf("p-missing"),
+                        )
+                    )
+                }
+            }
+        val dataSource =
+            testSharedThreadDataSource(
+                storeScope = backgroundScope,
+                networkApi = FakeThreadApi(),
+                sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                cacheEnvironmentIdProvider = { envId },
+                conversationRepository = repo,
+                savedStatusRepository = CountingSavedStatusRepository(),
+                durableLastKnownReader = Step3DurableReader(cache, syncStore),
+                durableDbDispatcher = backgroundScope.testDispatcher(),
+                isThreadRepliesSyncCoreEnabled = { false },
+            )
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val store = SharedThreadStore(dataSource = dataSource, scope = scope, freshnessNowMillis = { testScheduler.currentTime })
+
+        store.accept(SharedThreadIntent.Start(basePayload()))
+        advanceUntilIdle()
+
+        assertEquals(1, repo.getThreadReplySummariesRequests.size, "flag OFF keeps the whole-screen secondary refresh")
+        assertTrue(
+            syncStore.observePageProjections(envId, page).value.isEmpty(),
+            "flag OFF must not rebaseline or ingest into the SyncCore reply store",
+        )
+        assertEquals(
+            listOf("r1", "r2"),
+            cache.peekLoaded(page)["p-missing"]?.model?.replies?.map { it.content },
+            "flag OFF still persists the accepted reply window",
+        )
+        assertEquals(
+            listOf("r1", "r2"),
+            store.state.value.replyMetadataByParentId["p-missing"]?.inlineReplies?.replies?.map { it.content },
+        )
+        store.clear()
+        scope.cancel()
+    }
+
+    @Test
     fun localFirstZeroNetworkHydrationFromColdDiskAndUnifiedChildThreads() = runTest {
         val storage = RaftInMemoryThreadReplyWindowStorage()
         // Persist p-disk window to storage using a TestScope-backed writer, then open a COLD cache
