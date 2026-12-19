@@ -252,6 +252,9 @@ internal class ThreadRouteAttachmentActions(
     val attachmentCommentsEnabled = true
     fun threadWritesEnabledNow(): Boolean = threadViewModel.state.value.writeActionsEnabled
 
+    /** Where a comment's images upload from a preview opened here: this conversation (web: the parent message's). */
+    fun commentImageChannelId(): String = threadViewModel.state.value.payload.composerSendTargetChannelId().orEmpty()
+
     fun setAttachmentCommentsState(next: ThreadAttachmentCommentsDialogState) {
         attachmentCommentsDialogState =
             attachmentCommentsDialogState
@@ -313,7 +316,7 @@ internal class ThreadRouteAttachmentActions(
         }
         if (!target.attachment.supportsThreadAttachmentComments()) return
         target.attachment.toThreadAttachmentCommentsPreviewPayload(attachmentCommentsEnabled)?.let { previewPayload ->
-            pager.openRaftFilePreviewPage(previewPayload)
+            pager.openRaftFilePreviewPage(previewPayload.copy(commentImageChannelId = commentImageChannelId()))
             return
         }
         val state =
@@ -1010,7 +1013,7 @@ internal class ThreadRouteAttachmentActions(
                 attachment.toThreadAttachmentLazyPreviewPayload(
                     kind = attachment.threadAttachmentOpenRoute().requestedPreviewKind,
                     attachmentCommentsEnabled = attachmentCommentsEnabled
-                )
+                ).copy(commentImageChannelId = commentImageChannelId())
             )
         if (!opened) {
             RaftProcessInlineVideoHandoff.dropHandoff(attachment.id)

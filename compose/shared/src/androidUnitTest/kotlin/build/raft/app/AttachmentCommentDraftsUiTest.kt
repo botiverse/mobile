@@ -1,0 +1,170 @@
+package build.raft.app
+
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import build.raft.app.data.ThreadAttachmentCommentAnchor
+import build.raft.app.data.ThreadAttachmentCommentDraft
+import build.raft.app.data.ThreadAttachmentCommentsPage
+import build.raft.app.thread.RaftThreadAttachmentItem
+import build.raft.app.thread.ThreadAttachmentCommentComposerImage
+import build.raft.app.thread.ThreadAttachmentCommentsDialogState
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import org.junit.Rule
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * The comments box with drafts on a real composition: the box's images sit above it (slock#19530),
+ * drafts show among the comments only once they loaded (slock#19534), and the status line under the
+ * video counts them and sends them (slock#19524).
+ */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class AttachmentCommentDraftsUiTest {
+    @get:Rule
+    val activities = RobolectricComposeActivityRule()
+
+    private val video = RaftThreadAttachmentItem(id = "att-1", name = "cut.mp4", mimeType = "video/mp4")
+
+    private val loaded =
+        ThreadAttachmentCommentsDialogState(
+            attachment = video,
+            status = "loaded",
+            page = ThreadAttachmentCommentsPage(comments = emptyList(), threadChannelId = "thread", viewer = null),
+        )
+
+    private val draft =
+        ThreadAttachmentCommentDraft(
+            id = "d1",
+            content = "tighten this cut",
+            anchor = ThreadAttachmentCommentAnchor.VideoTimestamp(7.0),
+            images = emptyList(),
+            createdAt = "2026-12-19T10:00:00.000Z",
+        )
+
+    @Test
+    fun theBoxsImagesSitAboveIt() =
+        runRobolectricComposeUiTest {
+            var added = 0
+            val removed = mutableListOf<String>()
+            setContent {
+                RaftAttachmentCommentsPanel(
+                    state =
+                        loaded.copy(
+                            composerImages =
+                                listOf(
+                                    ThreadAttachmentCommentComposerImage(localId = "l1", name = "a.png", mimeType = "image/png"),
+                                    ThreadAttachmentCommentComposerImage(localId = "l2", name = "b.png", mimeType = "image/png", failed = true),
+                                )
+                        ),
+                    onDraftChange = {},
+                    onRetry = {},
+                    onSend = {},
+                    modifier = Modifier.fillMaxSize(),
+                    onAddImage = { added += 1 },
+                    onRemoveImage = { removed += it },
+                )
+            }
+            val images = onNodeWithTag(AttachmentCommentComposerImagesTestTag, useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
+            val box = onNodeWithTag(AttachmentCommentComposerTestTag, useUnmergedTree = true).getBoundsInRoot()
+            assertTrue(images.bottom <= box.top, "images $images above box $box")
+            onNodeWithTag(AttachmentCommentAddImageTestTag).performClick()
+            assertEquals(1, added)
+            onNodeWithContentDescription("Remove b.png").performClick()
+            assertEquals(listOf("l2"), removed)
+        }
+
+    @Test
+    fun theBoxTakesNoMoreThanFourImages() =
+        runRobolectricComposeUiTest {
+            var added = 0
+            setContent {
+                RaftAttachmentCommentsPanel(
+                    state =
+                        loaded.copy(
+                            composerImages =
+                                (1..4).map {
+                                    ThreadAttachmentCommentComposerImage(localId = "l$it", name = "$it.png", mimeType = "image/png", attachmentId = "img-$it")
+                                }
+                        ),
+                    onDraftChange = {},
+                    onRetry = {},
+                    onSend = {},
+                    modifier = Modifier.fillMaxSize(),
+                    onAddImage = { added += 1 },
+                    onRemoveImage = {},
+                )
+            }
+            onNodeWithTag(AttachmentCommentAddImageTestTag).performClick()
+            assertEquals(0, added)
+        }
+
+    @Test
+    fun draftsShowAmongTheCommentsOnceTheyLoaded() =
+        runRobolectricComposeUiTest {
+            val opened = mutableListOf<String>()
+            var shown by mutableStateOf(RaftAttachmentCommentDraftsState())
+            setContent {
+                RaftAttachmentCommentsPanel(
+                    state = loaded,
+                    onDraftChange = {},
+                    onRetry = {},
+                    onSend = {},
+                    modifier = Modifier.fillMaxSize(),
+                    drafts = shown,
+                    onOpenDraft = { opened += it.id },
+                    onDeleteDraft = {},
+                )
+            }
+            onAllNodesWithTag(AttachmentCommentDraftRowTestTag, useUnmergedTree = true).assertCountEquals(0)
+            shown = shown.withLoadedDrafts(listOf(draft))
+            waitForIdle()
+            onAllNodesWithTag(AttachmentCommentDraftRowTestTag, useUnmergedTree = true).assertCountEquals(1)
+            onNodeWithText("Draft · only you see it", useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithText("tighten this cut", substring = true, useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(AttachmentCommentDraftRowTestTag, useUnmergedTree = true).performClick()
+            assertEquals(listOf("d1"), opened)
+        }
+
+    @Test
+    fun theStatusLineCountsTheDraftsAndSendsThem() =
+        runRobolectricComposeUiTest {
+            var sends = 0
+            var shown by mutableStateOf(RaftAttachmentCommentDraftsState().withLoadedDrafts(listOf(draft, draft.copy(id = "d2"))))
+            setContent {
+                RaftAttachmentCommentDraftStatusLine(state = shown, onSend = { sends += 1 }, onRetryLoad = {})
+            }
+            onNodeWithText("2 unsent drafts").assertIsDisplayed()
+            onNodeWithText("Send").assertIsEnabled().performClick()
+            assertEquals(1, sends)
+            shown = shown.copy(sendFailed = true)
+            waitForIdle()
+            onNodeWithText("Couldn't send drafts").assertIsDisplayed()
+            onNodeWithText("Retry").performClick()
+            assertEquals(2, sends)
+            shown = RaftAttachmentCommentDraftsState().withLoadedDrafts(emptyList())
+            waitForIdle()
+            onAllNodesWithTag(AttachmentCommentDraftStatusTestTag).assertCountEquals(0)
+            // A server without drafts (before slock#19516): no line, no error.
+            shown = RaftAttachmentCommentDraftsState().withDraftsLoadFailed(unsupported = true)
+            waitForIdle()
+            onAllNodesWithTag(AttachmentCommentDraftStatusTestTag).assertCountEquals(0)
+        }
+}

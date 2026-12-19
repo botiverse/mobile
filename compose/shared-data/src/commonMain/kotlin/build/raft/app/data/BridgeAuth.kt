@@ -1240,6 +1240,24 @@ private fun JsonObject.optNullableBoolean(key: String): Boolean? =
         body: String,
         anchor: ThreadAttachmentCommentAnchor? = null
     ): HomeNetworkResponse
+
+    /** `POST /attachments/:id/comments` with `attachmentIds` (slock#19510); fakes send the words alone when there are none. */
+    suspend fun sendAttachmentCommentWithImages(
+        attachmentId: String,
+        body: String,
+        anchor: ThreadAttachmentCommentAnchor?,
+        attachmentIds: List<String>,
+    ): HomeNetworkResponse =
+        if (attachmentIds.isEmpty()) sendAttachmentComment(attachmentId, body, anchor) else HomeNetworkResponse(code = 404, bodyText = null)
+
+    // Drafts of comments on an attachment (slock#19516). Fakes answer 404: a server without drafts.
+    suspend fun attachmentCommentDrafts(attachmentId: String): HomeNetworkResponse = HomeNetworkResponse(code = 404, bodyText = null)
+    suspend fun saveAttachmentCommentDraft(attachmentId: String, draftId: String?, bodyText: String): HomeNetworkResponse =
+        HomeNetworkResponse(code = 404, bodyText = null)
+    suspend fun deleteAttachmentCommentDraft(attachmentId: String, draftId: String): HomeNetworkResponse =
+        HomeNetworkResponse(code = 404, bodyText = null)
+    suspend fun sendAttachmentCommentDrafts(attachmentId: String, bodyText: String): HomeNetworkResponse =
+        HomeNetworkResponse(code = 404, bodyText = null)
     suspend fun markChannelReadToSeq(channelId: String, seq: Long): HomeNetworkResponse
     suspend fun markChannelReadAll(channelId: String): HomeNetworkResponse
     suspend fun saveMessage(messageId: String): HomeNetworkResponse

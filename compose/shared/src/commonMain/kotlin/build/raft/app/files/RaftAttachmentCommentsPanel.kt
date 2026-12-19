@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.compat.ui.raftImeAwareBottomPadding
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.ThreadAttachmentCommentAnchor
+import build.raft.app.data.ThreadAttachmentCommentDraft
 import build.raft.app.data.ThreadAttachmentCommentItem
 import build.raft.app.data.messageTextBesideAttachments
 import build.raft.app.markdown.RaftMarkdownBody
@@ -121,6 +122,14 @@ internal fun RaftAttachmentCommentsPanel(
     onAnchorJump: ((ThreadAttachmentCommentAnchor) -> Unit)? = null,
     /** A comment's attached image was tapped: open the enlarged image lightbox without losing the preview. */
     onOpenCommentImage: ((comment: ThreadAttachmentCommentItem, images: List<RaftThreadAttachmentItem>, index: Int) -> Unit)? = null,
+    /** The viewer's drafts on a video (slock#19524): among the comments; null where there are none (not a video, an older server). */
+    drafts: RaftAttachmentCommentDraftsState? = null,
+    /** A draft tapped, or its Edit: back into the box. */
+    onOpenDraft: ((ThreadAttachmentCommentDraft) -> Unit)? = null,
+    onDeleteDraft: ((ThreadAttachmentCommentDraft) -> Unit)? = null,
+    /** The box's Add image (slock#19510); null where the box takes no images. */
+    onAddImage: (() -> Unit)? = null,
+    onRemoveImage: ((localId: String) -> Unit)? = null,
 ) {
     RaftDesignSystemTheme {
         val colors = RaftTheme.colors
@@ -154,6 +163,9 @@ internal fun RaftAttachmentCommentsPanel(
                     onRetry = onRetry,
                     onAnchorJump = onAnchorJump,
                     onOpenCommentImage = onOpenCommentImage,
+                    drafts = drafts,
+                    onOpenDraft = onOpenDraft,
+                    onDeleteDraft = onDeleteDraft,
                 )
             }
             AttachmentCommentsDock(
@@ -161,6 +173,9 @@ internal fun RaftAttachmentCommentsPanel(
                 onDraftChange = onDraftChange,
                 onSend = onSend,
                 onClearAnchor = onClearAnchor,
+                busy = drafts?.sending == true,
+                onAddImage = onAddImage,
+                onRemoveImage = onRemoveImage,
                 modifier = Modifier.onFocusChanged { composerFocused[0] = it.hasFocus },
             )
         }
@@ -241,11 +256,18 @@ private fun AttachmentCommentsList(
     onRetry: () -> Unit,
     onAnchorJump: ((ThreadAttachmentCommentAnchor) -> Unit)?,
     onOpenCommentImage: ((comment: ThreadAttachmentCommentItem, images: List<RaftThreadAttachmentItem>, index: Int) -> Unit)?,
+    drafts: RaftAttachmentCommentDraftsState?,
+    onOpenDraft: ((ThreadAttachmentCommentDraft) -> Unit)?,
+    onDeleteDraft: ((ThreadAttachmentCommentDraft) -> Unit)?,
 ) {
     val colors = RaftTheme.colors
-    val comments = state.page?.comments.orEmpty().inAttachmentCommentAnchorOrder()
+    val comments = state.page?.comments.orEmpty()
+    val rows = remember(comments, drafts?.drafts) { attachmentCommentRows(comments, drafts?.drafts.orEmpty()) }
+    // A draft opens only where the viewer can comment: there is no box to open it in otherwise.
+    val canComment = state.page?.viewer?.canComment != false
     when {
-        state.status == "loading" ->
+        // The drafts come in with the comments: later, they would slide in among them (slock#19534).
+        attachmentCommentsListLoading(state, drafts) ->
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 RaftSpinner(size = RaftSpinnerSize.Md)
             }
@@ -274,7 +296,7 @@ private fun AttachmentCommentsList(
                 )
             }
         }
-        comments.isEmpty() ->
+        rows.isEmpty() ->
             Column(modifier = Modifier.fillMaxSize().padding(horizontal = CommentsEdge, vertical = CommentsListPaddingVertical)) {
                 RaftText(
                     text = stringResource(Res.string.thread_comments_empty_hint, state.attachment.name),
@@ -293,13 +315,25 @@ private fun AttachmentCommentsList(
                     ),
                 verticalArrangement = Arrangement.spacedBy(CommentsCardGap)
             ) {
-                items(comments.size, key = { comments[it].id }) { index ->
-                    AttachmentCommentCard(
-                        comment = comments[index],
-                        filename = state.attachment.name,
-                        onAnchorJump = onAnchorJump,
-                        onOpenCommentImage = onOpenCommentImage,
-                    )
+                items(rows.size, key = { rows[it].key }) { index ->
+                    when (val row = rows[index]) {
+                        is RaftAttachmentCommentRow.Comment ->
+                            AttachmentCommentCard(
+                                comment = row.comment,
+                                filename = state.attachment.name,
+                                onAnchorJump = onAnchorJump,
+                                onOpenCommentImage = onOpenCommentImage,
+                            )
+                        is RaftAttachmentCommentRow.Draft ->
+                            AttachmentCommentDraftCard(
+                                draft = row.draft,
+                                editing = row.draft.id == drafts?.editingId,
+                                busy = drafts?.sending == true,
+                                onOpen = onOpenDraft?.takeIf { canComment }?.let { open -> { open(row.draft) } },
+                                onDelete = { onDeleteDraft?.invoke(row.draft) },
+                                onAnchorJump = onAnchorJump,
+                            )
+                    }
                 }
             }
     }
@@ -460,6 +494,9 @@ private fun AttachmentCommentsDock(
     onDraftChange: (TextFieldValue) -> Unit,
     onSend: () -> Unit,
     onClearAnchor: (() -> Unit)?,
+    busy: Boolean = false,
+    onAddImage: (() -> Unit)? = null,
+    onRemoveImage: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
@@ -495,10 +532,18 @@ private fun AttachmentCommentsDock(
                     }
                 }
             }
+            // The comment's images sit above its box, as in the message composer (slock#19530).
+            AttachmentCommentComposerImages(
+                images = state.composerImages,
+                enabled = !state.sending && !busy,
+                onRemove = { localId -> onRemoveImage?.invoke(localId) },
+            )
             AttachmentCommentComposer(
                 state = state,
                 onDraftChange = onDraftChange,
-                onSend = onSend
+                onSend = onSend,
+                busy = busy,
+                onAddImage = onAddImage,
             )
             state.errorCode?.takeIf { state.status != "error" && it.isNotBlank() }?.let { code ->
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -528,14 +573,17 @@ private fun AttachmentCommentComposer(
     state: ThreadAttachmentCommentsDialogState,
     onDraftChange: (TextFieldValue) -> Unit,
     onSend: () -> Unit,
+    busy: Boolean = false,
+    onAddImage: (() -> Unit)? = null,
 ) {
     val colors = RaftTheme.colors
     val shape = RoundedCornerShape(RaftRadius.Container)
-    val enabled = state.status == "loaded" && !state.sending
+    val enabled = state.status == "loaded" && !state.sending && !busy
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
+                .testTag(AttachmentCommentComposerTestTag)
                 .background(colors.layerCard, shape)
                 .border(RaftStroke.Hairline, colors.lineField, shape)
                 .padding(
@@ -577,14 +625,30 @@ private fun AttachmentCommentComposer(
                         .heightIn(min = CommentComposerInputMinHeight, max = CommentComposerInputMaxHeight)
             )
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (onAddImage != null) {
+                // web ComposerAttachButtons: Add image, while the comment has room for one more.
+                val addImageLabel = stringResource(Res.string.thread_comments_add_image)
+                RaftIconButton(
+                    onClick = onAddImage,
+                    tooltip = addImageLabel,
+                    variant = RaftButtonVariant.Ghost,
+                    size = RaftIconButtonSize.Md,
+                    enabled = enabled && state.composerImages.size < AttachmentCommentComposerMaxImages,
+                    modifier = Modifier.testTag(AttachmentCommentAddImageTestTag),
+                ) {
+                    val ink = LocalRaftContentColor.current
+                    RaftLucideIcon(RaftLucideIconName.ImagePlus, modifier = Modifier.size(18.dp), color = raftArgbHex(ink))
+                }
+            }
+            Box(Modifier.weight(1f))
             val sendLabel = stringResource(Res.string.common_send)
             RaftIconButton(
                 onClick = onSend,
                 tooltip = sendLabel,
                 variant = RaftButtonVariant.Primary,
                 size = RaftIconButtonSize.Md,
-                enabled = enabled && state.draft.text.isNotBlank(),
+                enabled = enabled && state.canSendBox,
                 loading = state.sending,
                 loadingLabel = stringResource(Res.string.thread_comments_sending)
             ) {
@@ -597,6 +661,8 @@ private fun AttachmentCommentComposer(
 
 internal const val ATTACHMENT_COMMENT_MAX_IMAGES = 4
 internal const val AttachmentCommentImagesTestTag = "attachment-comment-images"
+internal const val AttachmentCommentAddImageTestTag = "attachment-comment-add-image"
+internal const val AttachmentCommentComposerTestTag = "attachment-comment-composer"
 
 /**
  * Displayable comment images, matching server/web `slock#19510`: non-SVG `image/` MIME types

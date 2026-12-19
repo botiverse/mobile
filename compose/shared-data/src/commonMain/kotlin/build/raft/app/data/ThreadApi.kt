@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.model.Attachment
+import build.raft.app.model.AttachmentId
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageType
@@ -159,6 +160,39 @@ private val threadApiJson = Json {
         body: String,
         anchor: ThreadAttachmentCommentAnchor? = null
     ): ThreadApiResult<Unit>
+
+    /**
+     * [sendAttachmentComment] with the comment's images (`attachmentIds`, slock#19510). A fake
+     * without an override sends the words alone when there are no images.
+     */
+    suspend fun sendAttachmentCommentWithImages(
+        attachmentId: String,
+        body: String,
+        anchor: ThreadAttachmentCommentAnchor?,
+        attachmentIds: List<String>,
+    ): ThreadApiResult<Unit> =
+        if (attachmentIds.isEmpty()) sendAttachmentComment(attachmentId, body, anchor) else ThreadApiResult.Failure(code = 404)
+
+    /** `GET /attachments/:id/comment-drafts` (slock#19516): the viewer's own drafts, in send order. Fakes answer 404 (no drafts). */
+    suspend fun attachmentCommentDrafts(attachmentId: String): ThreadApiResult<List<ThreadAttachmentCommentDraft>> =
+        ThreadApiResult.Failure(code = 404)
+
+    /** `POST /attachments/:id/comment-drafts` (a new draft) or `PUT …/:draftId` (its words anew). */
+    suspend fun saveAttachmentCommentDraft(
+        attachmentId: String,
+        draftId: String?,
+        input: ThreadAttachmentCommentDraftInput,
+    ): ThreadApiResult<ThreadAttachmentCommentDraft> = ThreadApiResult.Failure(code = 404)
+
+    /** `DELETE /attachments/:id/comment-drafts/:draftId` (204; 404 `draft_not_found` when it went). */
+    suspend fun deleteAttachmentCommentDraft(attachmentId: String, draftId: String): ThreadApiResult<Unit> =
+        ThreadApiResult.Failure(code = 404)
+
+    /** `POST /attachments/:id/comment-drafts/send` `{draftIds}`: one batch; 200 even when it stopped partway. */
+    suspend fun sendAttachmentCommentDrafts(
+        attachmentId: String,
+        draftIds: List<String>,
+    ): ThreadApiResult<ThreadAttachmentCommentDraftSendResult> = ThreadApiResult.Failure(code = 404)
     suspend fun markChannelReadToSeq(channelId: String, seq: Long): ThreadApiResult<Unit>
     suspend fun markChannelReadAll(channelId: String): ThreadApiResult<Unit>
     suspend fun saveMessage(messageId: String): ThreadApiResult<Unit>
@@ -463,6 +497,51 @@ private val threadApiJson = Json {
     ): ThreadApiResult<Unit> =
         transport.sendAttachmentComment(attachmentId, body, anchor).mapThreadUnit()
 
+    override suspend fun sendAttachmentCommentWithImages(
+        attachmentId: String,
+        body: String,
+        anchor: ThreadAttachmentCommentAnchor?,
+        attachmentIds: List<String>,
+    ): ThreadApiResult<Unit> =
+        transport.sendAttachmentCommentWithImages(attachmentId, body, anchor, attachmentIds).mapThreadUnit()
+
+    override suspend fun attachmentCommentDrafts(attachmentId: String): ThreadApiResult<List<ThreadAttachmentCommentDraft>> =
+        transport.attachmentCommentDrafts(attachmentId)
+            .mapThreadBody(
+                contractCode = "thread_attachment_comment_drafts_contract_mismatch",
+                serializer = AttachmentCommentDraftsResponseDto.serializer(),
+                diagnosticsLogger = diagnosticsLogger,
+                parseDispatcher = parseDispatcher
+            ) { wire -> wire.drafts.mapNotNull { it.toThreadAttachmentCommentDraft() } }
+
+    override suspend fun saveAttachmentCommentDraft(
+        attachmentId: String,
+        draftId: String?,
+        input: ThreadAttachmentCommentDraftInput,
+    ): ThreadApiResult<ThreadAttachmentCommentDraft> =
+        transport.saveAttachmentCommentDraft(attachmentId, draftId, buildSharedAttachmentCommentDraftBody(input))
+            .mapThreadBody(
+                contractCode = "thread_attachment_comment_draft_contract_mismatch",
+                serializer = AttachmentCommentDraftResponseDto.serializer(),
+                diagnosticsLogger = diagnosticsLogger,
+                parseDispatcher = parseDispatcher
+            ) { wire -> wire.draft?.toThreadAttachmentCommentDraft() }
+
+    override suspend fun deleteAttachmentCommentDraft(attachmentId: String, draftId: String): ThreadApiResult<Unit> =
+        transport.deleteAttachmentCommentDraft(attachmentId, draftId).mapThreadUnit()
+
+    override suspend fun sendAttachmentCommentDrafts(
+        attachmentId: String,
+        draftIds: List<String>,
+    ): ThreadApiResult<ThreadAttachmentCommentDraftSendResult> =
+        transport.sendAttachmentCommentDrafts(attachmentId, buildSharedAttachmentCommentDraftSendBody(draftIds))
+            .mapThreadBody(
+                contractCode = "thread_attachment_comment_drafts_send_contract_mismatch",
+                serializer = AttachmentCommentDraftSendResponseDto.serializer(),
+                diagnosticsLogger = diagnosticsLogger,
+                parseDispatcher = parseDispatcher
+            ) { wire -> wire.toThreadAttachmentCommentDraftSendResult() }
+
     override suspend fun markChannelReadToSeq(channelId: String, seq: Long): ThreadApiResult<Unit> =
         transport.markChannelReadToSeq(channelId, seq).mapThreadReadUnit()
 
@@ -718,6 +797,55 @@ private val threadApiJson = Json {
             bodyText = buildSharedAttachmentCommentBody(body, anchor)
         )
 
+    override suspend fun sendAttachmentCommentWithImages(
+        attachmentId: String,
+        body: String,
+        anchor: ThreadAttachmentCommentAnchor?,
+        attachmentIds: List<String>,
+    ): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Foreground,
+            path = "attachments/${attachmentId.trim()}/comments",
+            method = "POST",
+            bodyText = buildSharedAttachmentCommentBody(body, anchor, attachmentIds)
+        )
+
+    override suspend fun attachmentCommentDrafts(attachmentId: String): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Visible,
+            path = "attachments/${attachmentId.trim()}/comment-drafts"
+        )
+
+    override suspend fun saveAttachmentCommentDraft(
+        attachmentId: String,
+        draftId: String?,
+        bodyText: String,
+    ): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Foreground,
+            path =
+                draftId?.trim()?.takeIf { it.isNotBlank() }
+                    ?.let { "attachments/${attachmentId.trim()}/comment-drafts/$it" }
+                    ?: "attachments/${attachmentId.trim()}/comment-drafts",
+            method = if (draftId.isNullOrBlank()) "POST" else "PUT",
+            bodyText = bodyText
+        )
+
+    override suspend fun deleteAttachmentCommentDraft(attachmentId: String, draftId: String): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Foreground,
+            path = "attachments/${attachmentId.trim()}/comment-drafts/${draftId.trim()}",
+            method = "DELETE"
+        )
+
+    override suspend fun sendAttachmentCommentDrafts(attachmentId: String, bodyText: String): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Foreground,
+            path = "attachments/${attachmentId.trim()}/comment-drafts/send",
+            method = "POST",
+            bodyText = bodyText
+        )
+
     override suspend fun markChannelReadToSeq(channelId: String, seq: Long): HomeNetworkResponse =
         retryingReadMutationBusy {
             networkClient.request(
@@ -922,12 +1050,82 @@ private data class ThreadReadToSeqRequest(val seq: Long)
             is ThreadAttachmentCommentAnchor.VideoTimestamp -> raftVideoTimestampLabel(timeSeconds)
         }
 
-/** POST /attachments/:id/comments body: `{content, anchor?}`, anchor omitted when there is none (web). */
-@RaftCoreInternalApi fun buildSharedAttachmentCommentBody(content: String, anchor: ThreadAttachmentCommentAnchor?): String =
+/**
+ * POST /attachments/:id/comments body: `{content, anchor?, attachmentIds?}`, anchor and images
+ * omitted when there are none (web `useAttachmentComments.send`).
+ */
+@RaftCoreInternalApi fun buildSharedAttachmentCommentBody(
+    content: String,
+    anchor: ThreadAttachmentCommentAnchor?,
+    attachmentIds: List<String> = emptyList(),
+): String =
     threadApiJson.encodeToString(
         AttachmentCommentRequestBody.serializer(),
-        AttachmentCommentRequestBody(content = content, anchor = anchor?.toRequestDto())
+        AttachmentCommentRequestBody(
+            content = content,
+            anchor = anchor?.toRequestDto(),
+            attachmentIds = attachmentIds.map(String::trim).filter(String::isNotEmpty).takeIf { it.isNotEmpty() },
+        )
     )
+
+/**
+ * A draft of a comment on an attachment (slock#19516 `/attachments/:id/comment-drafts`; web
+ * `useAttachmentCommentDrafts.ts`): only its author reads it. [images] are its unsent uploads, each
+ * with the short-lived address the drafts route signs for it (the attachment routes don't serve an
+ * unsent upload): `thumbnailUrl` is the thumbnail, else that address. [mentions] are kept as the
+ * server sent them, so saving the draft again keeps whom it mentions.
+ */
+@RaftCoreInternalApi data class ThreadAttachmentCommentDraft(
+    val id: String,
+    val content: String,
+    val anchor: ThreadAttachmentCommentAnchor?,
+    val images: List<Attachment>,
+    val createdAt: String,
+    val mentions: List<JsonElement> = emptyList(),
+)
+
+/** What a draft is saved from: the composer's words, its uploaded images and the place they are about. */
+@RaftCoreInternalApi data class ThreadAttachmentCommentDraftInput(
+    val content: String,
+    val anchor: ThreadAttachmentCommentAnchor?,
+    val attachmentIds: List<String> = emptyList(),
+    val mentions: List<JsonElement> = emptyList(),
+)
+
+/** `…/comment-drafts/send`'s answer: the drafts posted, in order, and the one it stopped at (it and those after it stay). */
+@RaftCoreInternalApi data class ThreadAttachmentCommentDraftSendResult(
+    val postedDraftIds: List<String>,
+    val threadChannelId: String?,
+    val failed: ThreadAttachmentCommentDraftSendFailure?,
+)
+
+@RaftCoreInternalApi data class ThreadAttachmentCommentDraftSendFailure(
+    val draftId: String,
+    val code: String,
+    val error: String,
+)
+
+/** The draft isn't there any more (sent, deleted or expired): not any 404, only `draft_not_found`. */
+@RaftCoreInternalApi fun ThreadApiResult.Failure.isAttachmentCommentDraftGone(): Boolean =
+    code == 404 && toThreadAttachmentCommentsFailureProjection().errorCode == AttachmentCommentDraftNotFoundCode
+
+@RaftCoreInternalApi const val AttachmentCommentDraftNotFoundCode = "draft_not_found"
+
+/** `POST|PUT /attachments/:id/comment-drafts` body: `{content, anchor?, mentions?, attachmentIds?}` (web `save`). */
+@RaftCoreInternalApi fun buildSharedAttachmentCommentDraftBody(input: ThreadAttachmentCommentDraftInput): String =
+    threadApiJson.encodeToString(
+        AttachmentCommentDraftRequestBody.serializer(),
+        AttachmentCommentDraftRequestBody(
+            content = input.content,
+            anchor = input.anchor?.toRequestDto(),
+            mentions = input.mentions.takeIf { it.isNotEmpty() },
+            attachmentIds = input.attachmentIds.map(String::trim).filter(String::isNotEmpty).takeIf { it.isNotEmpty() },
+        )
+    )
+
+/** `POST /attachments/:id/comment-drafts/send` body: `{draftIds}`. */
+@RaftCoreInternalApi fun buildSharedAttachmentCommentDraftSendBody(draftIds: List<String>): String =
+    threadApiJson.encodeToString(AttachmentCommentDraftSendRequestBody.serializer(), AttachmentCommentDraftSendRequestBody(draftIds))
 
 @RaftCoreInternalApi data class ThreadAttachmentCommentReaction(
     val emoji: String,
@@ -1216,8 +1414,111 @@ private data class PendingMentionActionExecuteResultDto(
 private data class AttachmentCommentRequestBody(
     val content: String,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val anchor: AttachmentCommentAnchorRequestDto? = null
+    val anchor: AttachmentCommentAnchorRequestDto? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val attachmentIds: List<String>? = null,
 )
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+private data class AttachmentCommentDraftRequestBody(
+    val content: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val anchor: AttachmentCommentAnchorRequestDto? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val mentions: List<JsonElement>? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val attachmentIds: List<String>? = null,
+)
+
+@Serializable
+private data class AttachmentCommentDraftSendRequestBody(val draftIds: List<String>)
+
+// slock#19516 routes/attachments.ts `wireCommentDrafts`: `{drafts: [...]}` / `{draft}`; each image
+// carries its own signed `url` (null without presigned storage) and `thumbnailUrl`.
+// `drafts` is required: an answer without it is not this route's (an older server's catch-all), not "no drafts".
+@Serializable
+private data class AttachmentCommentDraftsResponseDto(val drafts: List<AttachmentCommentDraftDto>)
+
+@Serializable
+private data class AttachmentCommentDraftResponseDto(val draft: AttachmentCommentDraftDto? = null)
+
+@Serializable
+private data class AttachmentCommentDraftDto(
+    val id: String = "",
+    val content: String = "",
+    val mentions: List<JsonElement>? = null,
+    val anchor: AttachmentCommentAnchorDto? = null,
+    val images: List<AttachmentCommentDraftImageDto> = emptyList(),
+    val createdAt: String = "",
+)
+
+@Serializable
+private data class AttachmentCommentDraftImageDto(
+    val id: String = "",
+    val filename: String = "",
+    val mimeType: String = "",
+    val sizeBytes: Long = 0,
+    val width: Int? = null,
+    val height: Int? = null,
+    val thumbnailUrl: String? = null,
+    val url: String? = null,
+)
+
+@Serializable
+private data class AttachmentCommentDraftSendResponseDto(
+    val posted: List<AttachmentCommentDraftPostedDto> = emptyList(),
+    val threadChannelId: String? = null,
+    val failed: AttachmentCommentDraftSendFailureDto? = null,
+)
+
+@Serializable
+private data class AttachmentCommentDraftPostedDto(val draftId: String = "")
+
+@Serializable
+private data class AttachmentCommentDraftSendFailureDto(
+    val draftId: String = "",
+    val code: String = "",
+    val error: String = "",
+)
+
+private fun AttachmentCommentDraftDto.toThreadAttachmentCommentDraft(): ThreadAttachmentCommentDraft? {
+    val cleanId = id.trim().takeIf { it.isNotBlank() } ?: return null
+    return ThreadAttachmentCommentDraft(
+        id = cleanId,
+        content = content,
+        anchor = anchor?.toThreadAttachmentCommentAnchor(),
+        images =
+            images.mapNotNull { image ->
+                val imageId = image.id.trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                Attachment(
+                    id = AttachmentId(imageId),
+                    name = image.filename.ifBlank { "Attachment" },
+                    mimeType = image.mimeType.ifBlank { "application/octet-stream" },
+                    sizeBytes = image.sizeBytes,
+                    sizeLabel = "",
+                    width = image.width,
+                    height = image.height,
+                    thumbnailUrl =
+                        image.thumbnailUrl?.takeIf { it.isNotBlank() }
+                            ?: image.url?.takeIf { it.isNotBlank() },
+                    rasterPreviewUrl = image.url?.takeIf { it.isNotBlank() },
+                )
+            },
+        createdAt = createdAt,
+        mentions = mentions.orEmpty(),
+    )
+}
+
+private fun AttachmentCommentDraftSendResponseDto.toThreadAttachmentCommentDraftSendResult(): ThreadAttachmentCommentDraftSendResult =
+    ThreadAttachmentCommentDraftSendResult(
+        postedDraftIds = posted.map { it.draftId.trim() }.filter { it.isNotBlank() },
+        threadChannelId = threadChannelId?.takeIf { it.isNotBlank() },
+        failed =
+            failed?.takeIf { it.draftId.isNotBlank() }?.let {
+                ThreadAttachmentCommentDraftSendFailure(draftId = it.draftId.trim(), code = it.code, error = it.error)
+            },
+    )
 
 @Serializable
 private data class AttachmentCommentAnchorRequestDto(
