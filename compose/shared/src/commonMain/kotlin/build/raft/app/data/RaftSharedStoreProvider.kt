@@ -5805,6 +5805,7 @@ internal class RaftSharedStoreProvider private constructor(
                 inPlaceCheckSink = RaftClientTraceEvents::emitInPlaceCheck,
                 listRowLoweredSink = RaftClientTraceEvents::emitListRowLowered,
                 activityDoneTraceSink = RaftClientTraceEvents::emitActivityDoneTrace,
+                jointRemoteReadSink = RaftClientTraceEvents::emitJointRemoteRead,
                 inboxRowPositionEnabled = ::inboxRowPositionEnabled,
                 peopleActivityRowsEnabled = { serverId -> serverFeatureFlags.isPeopleActivityRowsEnabled(ServerId(serverId)) },
                 activityReplyLineEnabled = ::activityReplyLineEnabled,

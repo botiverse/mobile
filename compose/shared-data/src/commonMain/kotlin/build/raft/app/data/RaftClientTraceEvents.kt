@@ -1302,6 +1302,11 @@ object RaftClientTraceEvents {
         sender.emit(serverId, RaftStateTransitionTraceName, lowered.stateTransitionTraceAttrs())
     }
 
+    /** #raft-architecture:#81: a remote read on a Joint Activity row, received / applied / deferred (`activity:joint_remote_read`). */
+    @RaftCoreInternalApi fun emitJointRemoteRead(serverId: String, event: ActivityJointRemoteRead) {
+        sender.emit(serverId, RaftStateTransitionTraceName, event.stateTransitionTraceAttrs())
+    }
+
     /** #proj-mobile:#163: foreground return -> sync pull + Activity updated latency (`activity:foreground_sync_updated`). */
     @RaftCoreInternalApi fun emitForegroundSyncUpdated(serverId: String, telemetry: ActivityForegroundSyncUpdated) {
         sender.emit(serverId, RaftStateTransitionTraceName, telemetry.stateTransitionTraceAttrs())

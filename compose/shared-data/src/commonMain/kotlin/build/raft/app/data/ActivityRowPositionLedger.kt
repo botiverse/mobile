@@ -536,6 +536,12 @@ import kotlinx.atomicfu.locks.synchronized
      * enough to take it. Read even while the list is hidden (in the foreground).
      */
     val notFreshSync: Boolean = false,
+    /**
+     * #raft-architecture:#81 (case 4): asked because a read made elsewhere named this Joint row, which is never
+     * cleared by seq (`joint_row_read_elsewhere_by_seq_rereads`): its answer is taken for the row, though the row is
+     * not the position rule's.
+     */
+    val jointRemoteRead: ActivityJointRemoteReadAsk? = null,
 )
 
 /** A follow-up audit waiting for its delay (web `followupTimers`). */
