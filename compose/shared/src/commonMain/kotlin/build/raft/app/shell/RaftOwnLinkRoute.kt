@@ -4,7 +4,10 @@ import build.raft.app.RaftSendPromptLink
 import build.raft.app.RaftSendPromptLinkInbox
 import build.raft.app.agents.RaftAgentDmLink
 import build.raft.app.agents.RaftAgentDmLinkInbox
+import build.raft.app.agents.RaftSetupDialogLink
+import build.raft.app.agents.RaftSetupDialogLinkInbox
 import build.raft.app.agents.parseRaftAgentDmLink
+import build.raft.app.agents.parseRaftSetupDialogLink
 import build.raft.app.data.ArtifactLinkTarget
 import build.raft.app.data.RaftClientConfigAppHosts
 import build.raft.app.parseRaftSendPromptLink
@@ -58,6 +61,9 @@ internal sealed interface RaftOwnLinkRoute {
     /** An agent-DM link (`/s/<slug>/agent/<id>?intent=dm` or `/s/<slug>/members?profile=agent:<id>&intent=dm`, [parseRaftAgentDmLink]). */
     data class AgentDm(val link: RaftAgentDmLink) : RaftOwnLinkRoute
 
+    /** A setup-dialog link (`/s/<slug>/…?dialog=add-computer|create-agent`, [parseRaftSetupDialogLink]): the Computers page with that dialog. */
+    data class SetupDialog(val link: RaftSetupDialogLink) : RaftOwnLinkRoute
+
     /** A Raft page the app has no screen to open from a link: its web page ([RaftLinkOpenIntent.RaftWebPage]). */
     data class WebPage(val reason: RaftOwnLinkWebPageReason) : RaftOwnLinkRoute
 }
@@ -99,6 +105,9 @@ internal fun raftOwnLinkRoute(
     }
     parseRaftAgentDmLink(url, configuredWebUrl, appHosts)?.let {
         return RaftOwnLinkRoute.AgentDm(it)
+    }
+    parseRaftSetupDialogLink(url, configuredWebUrl, appHosts)?.let {
+        return RaftOwnLinkRoute.SetupDialog(it)
     }
     parseRaftArtifactDeepLink(url, configuredWebUrl, appHosts)?.let { return RaftOwnLinkRoute.Artifact(it) }
     parseRaftServerJoinLink(url, configuredWebUrl, appHosts)?.let { return RaftOwnLinkRoute.ServerJoin(it) }
@@ -147,6 +156,7 @@ internal fun raftOwnLinkShellOpener(
     sendPromptInbox: RaftSendPromptLinkInbox = RaftSendPromptLinkInbox.Process,
     dataExportInbox: RaftDataExportLinkInbox = RaftDataExportLinkInbox.Process,
     agentDmInbox: RaftAgentDmLinkInbox = RaftAgentDmLinkInbox.Process,
+    setupDialogInbox: RaftSetupDialogLinkInbox = RaftSetupDialogLinkInbox.Process,
     log: (String) -> Unit = {},
 ): (String) -> Boolean = { url ->
     when (val route = raftOwnLinkRoute(url, webUrl(), appHosts())) {
@@ -175,7 +185,12 @@ internal fun raftOwnLinkShellOpener(
         }
         is RaftOwnLinkRoute.AgentDm -> {
             val pending = agentDmInbox.submit(route.link, "message_link_tap")
-            log("raft_link_tap route=agent_dm id=${pending.id}")
+            log("raft_link_tap route=agent_dm id=${pending.id} draftPreset=${route.link.draftPreset?.key ?: "none"}")
+            true
+        }
+        is RaftOwnLinkRoute.SetupDialog -> {
+            val pending = setupDialogInbox.submit(route.link, "message_link_tap")
+            log("raft_link_tap route=setup_dialog id=${pending.id} dialog=${route.link.dialog.param}")
             true
         }
         else -> false
@@ -189,3 +204,17 @@ internal fun raftOwnLinkShellOpener(
  */
 internal fun raftOwnLinkIsWebPage(url: String, webUrl: String?, appHosts: Set<String> = RaftClientConfigAppHosts.current): Boolean =
     raftOwnLinkRoute(url, webUrl, appHosts) is RaftOwnLinkRoute.WebPage
+
+/**
+ * Whether [url] is a link intent the app opens natively on top of whatever is shown: a send-prompt
+ * sheet, an agent DM (with its draft preset) or a setup dialog. An embedded Raft web page
+ * ([build.raft.app.settings.SettingsOwnWebViewPage]) hands these to the app instead of following
+ * them itself, on every platform (the 2026 recap's short-version buttons, `botiverse/slock#19569`).
+ */
+internal fun raftOwnLinkIsNativeIntent(url: String, webUrl: String?, appHosts: Set<String> = RaftClientConfigAppHosts.current): Boolean =
+    when (raftOwnLinkRoute(url, webUrl, appHosts)) {
+        is RaftOwnLinkRoute.SendPrompt,
+        is RaftOwnLinkRoute.AgentDm,
+        is RaftOwnLinkRoute.SetupDialog -> true
+        else -> false
+    }

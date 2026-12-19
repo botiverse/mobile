@@ -31,6 +31,7 @@ import build.raft.app.network.RaftContentCdnHost
 import build.raft.app.network.RaftRetiredContentHost
 import build.raft.app.shell.openRaftPage
 import build.raft.app.optString
+import build.raft.app.shell.raftOwnLinkIsNativeIntent
 import build.raft.app.shell.raftOwnLinkIsWebPage
 import build.raft.app.shell.raftOwnLinkRoute
 import build.raft.app.raftOwnWebUrlForLog
@@ -66,8 +67,8 @@ internal const val SETTINGS_WEB_VIEW_TARGET_URL = "settingsWebViewTargetUrl"
  *   `shell`, `back`, `chrome`, `host*`) on entry so untrusted links cannot smuggle host actions or
  *   broken host chrome.
  * - When [blockAppStoreBilling] is true (iOS App Store Guideline 3.1.1), blocks all restricted
- *   purchase URLs and allowlists only verified paywall-free standalone Artifact fallback pages
- *   (`/artifacts/<id>` and `/artifacts/<id>/v/<n>`).
+ *   purchase URLs and allowlists only verified paywall-free pages: standalone Artifact fallback
+ *   pages (`/artifacts/<id>` and `/artifacts/<id>/v/<n>`) and the 2026 recap (`/recap/2026`).
  * - When [embedHostShell] is true, enforces `embed=raft-settings-v1&shell=host` while preserving
  *   other query params and non-`#host=` fragments.
  */
@@ -383,11 +384,14 @@ private fun raftOwnWebPathSegmentsAreUpgrade(segments: List<String>): Boolean =
 
 /**
  * Verified paywall-free routes allowed to open in [SettingsWebViewSurface.WebPage] on platforms
- * subject to App Store Guideline 3.1.1 (iOS): standalone Artifact fallback pages only
- * (`/artifacts/<id>` and `/artifacts/<id>/v/<n>`). Server-shell routes (`/s/<slug>/...`) can render
- * 30-day history or limit upgrade banners and therefore stay excluded on iOS.
+ * subject to App Store Guideline 3.1.1 (iOS): standalone Artifact fallback pages
+ * (`/artifacts/<id>` and `/artifacts/<id>/v/<n>`) and the full-screen 2026 recap (`/recap/2026`,
+ * slock #19568; no purchase flow, its buttons only link to Add Computer, Create Agent and an agent
+ * DM, which [SettingsOwnWebViewPage] hands to the app). Server-shell routes (`/s/<slug>/...`) can
+ * render 30-day history or limit upgrade banners and therefore stay excluded on iOS.
  */
 private fun raftOwnWebPathSegmentsAllowedOnAppStore(segments: List<String>): Boolean =
+    raftOwnWebPathSegmentsAreRecap(segments) ||
     (segments.size == 2 && segments[0] == "artifacts" && isRaftLinkIdentifier(segments[1])) ||
         (
             segments.size == 4 &&
@@ -396,6 +400,43 @@ private fun raftOwnWebPathSegmentsAllowedOnAppStore(segments: List<String>): Boo
                 segments[2] == "v" &&
                 segments[3].toIntOrNull()?.let { it > 0 } == true
         )
+
+/** `/recap/2026`, the signed-in full-screen 2026 recap page (slock #19568). */
+private fun raftOwnWebPathSegmentsAreRecap(segments: List<String>): Boolean =
+    segments.size == 2 && segments[0] == "recap" && segments[1] == "2026"
+
+/** Whether [url] is the 2026 recap page (`/recap/2026`, any query). */
+internal fun raftOwnWebPageIsRecap(url: String): Boolean =
+    raftNormalizedOwnWebPathSegmentsOrNull(raftRawPathOf(url.trim()))?.let(::raftOwnWebPathSegmentsAreRecap) == true
+
+/**
+ * What an embedded own web page does when its page moves to [nextUrl] (a link or a client-side
+ * route change, pushState included):
+ * - [RaftOwnWebPageNavigation.HandToApp]: a link intent the app opens natively
+ *   ([raftOwnLinkIsNativeIntent]: Add Computer, Create Agent, an agent DM with its draft, Send to
+ *   agent): the page closes and the app opens it, on every platform (the recap's short-version
+ *   buttons, slock #19569), instead of the web dialog inside the embedded page.
+ * - [RaftOwnWebPageNavigation.Close]: the recap leaving for the web root (its close button, or the
+ *   recap not being available, both `navigate("/")`): the page closes; there is no web app to
+ *   show behind it in the app.
+ * - [RaftOwnWebPageNavigation.Stay]: anything else (the App Store allowlist check follows).
+ */
+internal fun raftOwnWebPageNavigation(
+    openedUrl: String,
+    nextUrl: String,
+    activeWebBaseUrl: String?,
+    appHosts: Set<String> = RaftClientConfigAppHosts.current,
+): RaftOwnWebPageNavigation {
+    val cleanNext = stripRaftOwnWebPageEmbedParams(nextUrl)
+    if (raftOwnLinkIsNativeIntent(cleanNext, activeWebBaseUrl, appHosts)) return RaftOwnWebPageNavigation.HandToApp
+    if (raftOwnWebPageIsRecap(openedUrl)) {
+        val nextSegments = raftNormalizedOwnWebPathSegmentsOrNull(raftRawPathOf(cleanNext.trim()))
+        if (nextSegments != null && nextSegments.isEmpty()) return RaftOwnWebPageNavigation.Close
+    }
+    return RaftOwnWebPageNavigation.Stay
+}
+
+internal enum class RaftOwnWebPageNavigation { Stay, HandToApp, Close }
 
 internal fun settingsWebViewTargetUrlFromPageData(params: JSONObject): String? =
     params.optString(SETTINGS_WEB_VIEW_TARGET_URL).trim().takeIf { it.isNotEmpty() }
@@ -523,7 +564,30 @@ internal fun SettingsOwnWebViewPage(pager: Pager) {
         controller = webViewController,
         onNavigationStateChange = { update ->
             val nextUrl = update.state.url.trim()
-            if (nextUrl.isNotEmpty() && raftWebOriginOf(nextUrl) == expectedOrigin) {
+            val navigation =
+                if (nextUrl.isNotEmpty() && raftWebOriginOf(nextUrl) == expectedOrigin && !deflectedNavigation) {
+                    raftOwnWebPageNavigation(openedUrl = validatedUrl, nextUrl = nextUrl, activeWebBaseUrl = webBaseUrl)
+                } else {
+                    RaftOwnWebPageNavigation.Stay
+                }
+            if (navigation != RaftOwnWebPageNavigation.Stay) {
+                deflectedNavigation = true
+                if (update.state.isLoading) {
+                    webViewController.stop()
+                }
+                val cleanTarget = stripRaftOwnWebPageEmbedParams(nextUrl)
+                bridge.log(
+                    "settings_web-page_navigation_${navigation.name.lowercase()} url=${raftOwnWebUrlForLog(cleanTarget)}"
+                )
+                pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage()
+                if (navigation == RaftOwnWebPageNavigation.HandToApp) {
+                    if (linkNavigator != null) {
+                        linkNavigator.open(cleanTarget)
+                    } else {
+                        bridge.log("settings_web-page_hand_to_app_skip reason=no_link_navigator")
+                    }
+                }
+            } else if (nextUrl.isNotEmpty() && raftWebOriginOf(nextUrl) == expectedOrigin) {
                 // iOS App Store Guideline 3.1.1: catch client-side SPA pushState navigations that
                 // leave the iOS allowlist (e.g. "Linked from" navigating to a channel, or billing/
                 // upgrade routes). Stop immediately, check restricted purchase rules, hand off to

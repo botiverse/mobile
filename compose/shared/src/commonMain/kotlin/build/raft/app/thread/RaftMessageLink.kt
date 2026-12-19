@@ -3,7 +3,9 @@ package build.raft.app.thread
 import build.raft.app.settings.RaftDataExportLinkInbox
 import build.raft.app.RaftSendPromptLinkInbox
 import build.raft.app.agents.RaftAgentDmLinkInbox
+import build.raft.app.agents.RaftSetupDialogLinkInbox
 import build.raft.app.agents.parseRaftAgentDmLink
+import build.raft.app.agents.parseRaftSetupDialogLink
 import build.raft.app.data.ArtifactLinkTarget
 import build.raft.app.data.RaftAppLogin
 import build.raft.app.data.RaftClientConfigAppHosts
@@ -627,7 +629,20 @@ object RaftMessageLinkIngress {
             val pending = RaftAgentDmLinkInbox.Process.submit(agentDm, source.raftLinkLogToken())
             raftLogInfo(
                 RaftMessageLinkLogTag,
-                "agent_dm_link_ingress result=pending id=${pending.id} source=${pending.source}"
+                "agent_dm_link_ingress result=pending id=${pending.id} source=${pending.source} " +
+                    "draftPreset=${agentDm.draftPreset?.key ?: "none"}"
+            )
+            return true
+        }
+        val setupDialog =
+            parseRaftSetupDialogLink(url, webUrl)
+                ?: raftSchemeLinkToWebLink(url, webUrl)?.let { parseRaftSetupDialogLink(it, webUrl) }
+        if (setupDialog != null) {
+            val pending = RaftSetupDialogLinkInbox.Process.submit(setupDialog, source.raftLinkLogToken())
+            raftLogInfo(
+                RaftMessageLinkLogTag,
+                "setup_dialog_link_ingress result=pending id=${pending.id} source=${pending.source} " +
+                    "dialog=${setupDialog.dialog.param}"
             )
             return true
         }

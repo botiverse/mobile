@@ -199,4 +199,24 @@ class RaftSettingsLinkTest {
         assertEquals("$prod/s/hq?open=apps", resolveAnnouncementLink("?open=apps", prod, "hq"))
         assertEquals("$prod/s/hq", resolveAnnouncementLink("/", prod, "hq"))
     }
+
+    @Test
+    fun announcementRecapIsATopLevelPageAndLinkIntentsOpenNatively() {
+        // slock #19568: `/recap/2026` is not a server page.
+        assertEquals("$prod/recap/2026", resolveAnnouncementLink("/recap/2026", prod, "hq"))
+        assertEquals(AnnouncementLinkAction.OpenUrl("$prod/recap/2026", raftWebPage = true), action("/recap/2026"))
+        // slock #19569: the intents open as ordinary links, which the app's own-link routing takes.
+        assertEquals(
+            AnnouncementLinkAction.OpenUrl("$prod/s/hq/computers?dialog=add-computer", raftWebPage = false),
+            action("/computers?dialog=add-computer"),
+        )
+        assertEquals(
+            AnnouncementLinkAction.OpenUrl("$prod/s/hq?dialog=create-agent", raftWebPage = false),
+            action("?dialog=create-agent"),
+        )
+        val dm = assertIs<AnnouncementLinkAction.OpenUrl>(action("/agent/agent-1?intent=dm&draft=hello"))
+        assertEquals(RaftLinkOpenIntent.Ordinary, dm.openIntent)
+        // Any other dialog stays Raft's web page.
+        assertEquals(RaftLinkOpenIntent.RaftWebPage, assertIs<AnnouncementLinkAction.OpenUrl>(action("/computers?dialog=other")).openIntent)
+    }
 }

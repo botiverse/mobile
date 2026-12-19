@@ -1576,7 +1576,8 @@ internal fun raftArtifactViewerBlockedNavigationTarget(
             is RaftOwnLinkRoute.ExternalInvite,
             is RaftOwnLinkRoute.SendPrompt,
             is RaftOwnLinkRoute.DataExport,
-            is RaftOwnLinkRoute.AgentDm -> RaftArtifactViewerBlockedTarget.OpenMessage(url)
+            is RaftOwnLinkRoute.AgentDm,
+            is RaftOwnLinkRoute.SetupDialog -> RaftArtifactViewerBlockedTarget.OpenMessage(url)
             is RaftOwnLinkRoute.Artifact ->
                 if (artifactCanonicalId(route.target.id) == artifactCanonicalId(artifactId)) {
                     RaftArtifactViewerBlockedTarget.Ignore

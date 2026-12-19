@@ -9,6 +9,8 @@ import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ThreadRouteIdentity
 import build.raft.app.agents.RaftAgentDmLinkInbox
 import build.raft.app.agents.RaftPendingAgentDmLink
+import build.raft.app.agents.RaftPendingSetupDialogLink
+import build.raft.app.agents.RaftSetupDialogLinkInbox
 import build.raft.app.cmp.host.RaftCmpPageArgs
 import build.raft.app.data.SharedWindowNavigationCoordinator
 import build.raft.app.data.WindowNavigationAction
@@ -69,6 +71,9 @@ internal interface RaftShellNavigationIntakeHost {
 
     /** Opens a taken agent-DM link ([RaftAgentDmLinkInbox]) by opening/creating the DM or falling back to the agent profile. */
     suspend fun openAgentDmLink(taken: RaftPendingAgentDmLink) {}
+
+    /** Opens a taken setup-dialog link ([RaftSetupDialogLinkInbox]) as the Computers page with Add Computer / Create Agent. */
+    suspend fun openSetupDialogLink(taken: RaftPendingSetupDialogLink) {}
 
     /** Opens the in-app Download Center ([SETTINGS_STORAGE_PAGE]) from a platform notification tap. */
     fun openDownloadCenter(taken: RaftPendingDownloadCenterLaunch) {}
@@ -151,6 +156,7 @@ internal class RaftShellNavigationIntake(
     private val downloadCenterInbox: RaftDownloadCenterLaunchInbox = RaftDownloadCenterLaunchInbox.Process,
     private val dataExportInbox: RaftDataExportLinkInbox = RaftDataExportLinkInbox.Process,
     private val agentDmInbox: RaftAgentDmLinkInbox = RaftAgentDmLinkInbox.Process,
+    private val setupDialogInbox: RaftSetupDialogLinkInbox = RaftSetupDialogLinkInbox.Process,
 ) {
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
     private val pendingActivityServerId = MutableStateFlow<String?>(null)
@@ -192,6 +198,7 @@ internal class RaftShellNavigationIntake(
             launch { downloadCenterInbox.pending.collect { pending -> if (pending != null) wake() } }
             launch { dataExportInbox.pending.collect { pending -> if (pending != null) wake() } }
             launch { agentDmInbox.pending.collect { pending -> if (pending != null) wake() } }
+            launch { setupDialogInbox.pending.collect { pending -> if (pending != null) wake() } }
             for (ignored in wakeups) {
                 takeArtifactLink(host)?.let { taken ->
                     host.closeIncomingNavigationCover()
@@ -216,6 +223,10 @@ internal class RaftShellNavigationIntake(
                 takeAgentDmLink(host)?.let { taken ->
                     host.closeIncomingNavigationCover()
                     launch { host.openAgentDmLink(taken) }
+                }
+                takeSetupDialogLink(host)?.let { taken ->
+                    host.closeIncomingNavigationCover()
+                    launch { host.openSetupDialogLink(taken) }
                 }
                 takeDownloadCenterLaunch(host)?.let { taken ->
                     host.closeIncomingNavigationCover()
@@ -330,6 +341,18 @@ internal class RaftShellNavigationIntake(
             return null
         }
         host.log("agent_dm_link_take id=${taken.id} source=${taken.source}")
+        return taken
+    }
+
+    private fun takeSetupDialogLink(host: RaftShellNavigationIntakeHost): RaftPendingSetupDialogLink? {
+        val pending = setupDialogInbox.pending.value ?: return null
+        if (!host.messageLinkSessionReady()) return null
+        val taken = setupDialogInbox.take(pending.id)
+        if (taken == null) {
+            host.log("setup_dialog_link_take_skipped id=${pending.id} reason=taken_replaced_or_expired")
+            return null
+        }
+        host.log("setup_dialog_link_take id=${taken.id} source=${taken.source}")
         return taken
     }
 

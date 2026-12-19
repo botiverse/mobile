@@ -2624,6 +2624,40 @@ internal class SharedThreadComposerDraftPersistSlice(
         return result
     }
 
+    /**
+     * A link's draft preset (`?intent=dm&draft=hello`, web `AgentDmLinkIntent.tsx`): writes [text]
+     * as [draftKey]'s draft only when that draft has no text yet, keeping its attachments; a draft
+     * the person already typed is left as it is. True when it was written.
+     */
+    fun fillEmptyDraftText(draftKey: String?, text: String, serverId: String?): Boolean {
+        val key = draftKey?.takeIf(String::isNotBlank) ?: return false
+        val preset = text.trim().takeIf(String::isNotEmpty) ?: return false
+        val written = stateLock.withLock {
+            persistenceWriteLock.withLock {
+                // Flush a pending typed-text write first so a draft typed a moment ago counts.
+                flushPendingWriteLocked(key)
+                val current = persistence.readWithReplyFallback(key)?.second
+                if (current != null && current.text.isNotBlank()) {
+                    false
+                } else {
+                    persistence.save(
+                        key = key,
+                        text = preset,
+                        asTask = current?.asTask ?: false,
+                        uploadedAttachments = current?.uploadedAttachments.orEmpty(),
+                        externalShareSources = current?.externalShareSources.orEmpty(),
+                        serverId = serverId?.trim()?.takeIf(String::isNotEmpty),
+                    )
+                    true
+                }
+            }.also { filled ->
+                if (filled) refreshActiveDraftRecords(reason = "link_draft_preset")
+            }
+        }
+        safeDiagnostics("thread_composer_link_draft_preset key=$key written=$written")
+        return written
+    }
+
     private fun isCurrentAccount(state: SharedThreadComposerDraftState): Boolean =
         stateLock.withLock { state.accountEpoch == accountEpoch }
 
