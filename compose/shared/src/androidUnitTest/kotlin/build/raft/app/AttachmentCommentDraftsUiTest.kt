@@ -9,7 +9,6 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -95,6 +94,7 @@ class AttachmentCommentDraftsUiTest {
     @Test
     fun theBoxTakesNoMoreThanFourImages() =
         runRobolectricComposeUiTest {
+            var added = 0
             setContent {
                 RaftAttachmentCommentsPanel(
                     state =
@@ -108,11 +108,12 @@ class AttachmentCommentDraftsUiTest {
                     onRetry = {},
                     onSend = {},
                     modifier = Modifier.fillMaxSize(),
-                    onAddImage = {},
+                    onAddImage = { added += 1 },
                     onRemoveImage = {},
                 )
             }
-            onNodeWithContentDescription("Add image").assertIsNotEnabled()
+            onNodeWithTag(AttachmentCommentAddImageTestTag).performClick()
+            assertEquals(0, added)
         }
 
     @Test
