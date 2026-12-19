@@ -23,6 +23,10 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.useContents
+import platform.CoreFoundation.CFRunLoopGetMain
+import platform.CoreFoundation.CFRunLoopPerformBlock
+import platform.CoreFoundation.CFRunLoopWakeUp
+import platform.CoreFoundation.kCFRunLoopCommonModes
 import platform.CoreGraphics.CGPointMake
 import platform.CoreGraphics.CGRectGetMaxX
 import platform.CoreGraphics.CGRectGetMaxY
@@ -144,12 +148,63 @@ internal class RaftIosKeyboardSlideState(
 }
 
 /**
+ * Runs keyboard notification handlers right after the run loop callout that posted them, instead
+ * of inside the post.
+ *
+ * UIKit posts keyboard notifications synchronously from `resignFirstResponder` /
+ * `becomeFirstResponder`, and Compose calls those from inside its own work: a focused
+ * `BasicTextField` that leaves the composition resigns first responder from its modifier node's
+ * `onDetach`, in the middle of `LayoutNode.detach()`. The slide handler then calls
+ * `CATransaction.flush()`, which makes Core Animation display the Compose layer right there, and
+ * the scene's measure-and-layout runs on a tree that is half detached: Hands 11a3cbad (iOS 1.41.0)
+ * threw "LayoutNode should be attached to an owner" from the composer's measure, and the aborted
+ * detach left a `BasicTextFieldOverlayNode` that had run `onDetach` but was still attached, so
+ * disposing the scene on backgrounding aborted with "Must run runDetachLifecycle() once after
+ * runAttachLifecycle()".
+ *
+ * The handler is a main run loop block (`CFRunLoopPerformBlock`, common modes), not a main-queue
+ * block: CFRunLoop runs its blocks (`__CFRunLoopDoBlocks`) after every source0 pass and after
+ * every handled port message (touch, display link, timer or the main dispatch queue drain), before
+ * the loop's next BeforeWaiting Core Animation commit. So the handler leaves the callout that
+ * posted the notification (Compose's detach and the rest of that callout are finished), yet the
+ * probe animation still lands in the same commit as UIKit's keyboard animation, as it did inline.
+ * A `dispatch_async` to the main queue would not: a block enqueued while the main queue drains is
+ * not part of that drain (libdispatch drains a snapshot), and CFRunLoop does not service the
+ * dispatch port twice in a row, so it would run after the next commit. Handlers run in post order,
+ * and the ones still pending when the tracker stops are dropped.
+ */
+@OptIn(ExperimentalForeignApi::class)
+internal class RaftKeyboardNotificationDeferral(
+    private val post: (() -> Unit) -> Unit = { block ->
+        val mainLoop = CFRunLoopGetMain()
+        CFRunLoopPerformBlock(mainLoop, kCFRunLoopCommonModes, block)
+        // A post from inside a BeforeWaiting observer would otherwise wait for the next wake-up.
+        CFRunLoopWakeUp(mainLoop)
+    },
+) {
+    private var generation = 0L
+
+    fun defer(handler: () -> Unit) {
+        val postedIn = generation
+        post {
+            if (postedIn == generation) handler()
+        }
+    }
+
+    /** Drops every handler deferred so far that has not run yet. */
+    fun cancelPending() {
+        generation++
+    }
+}
+
+/**
  * Tracks `UIKeyboardWillChangeFrameNotification` and `UIKeyboardDidChangeFrameNotification` for
  * [view], writing directly into the single authoritative [insets] instance.
  */
 private class RaftKeyboardSlideTracker(
     private val view: UIView,
     private val insets: RaftHostImeInsets,
+    private val deferral: RaftKeyboardNotificationDeferral = RaftKeyboardNotificationDeferral(),
 ) {
     var slide: RaftIosKeyboardSlideState? by mutableStateOf(null)
         private set
@@ -185,7 +240,8 @@ private class RaftKeyboardSlideTracker(
                 // Read as CMP's KeyboardVisibilityListener reads them.
                 val duration = (info[UIKeyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?: 0.0
                 val curve = (info[UIKeyboardAnimationCurveUserInfoKey] as? NSNumber)?.unsignedIntegerValue() ?: 0uL
-                onKeyboardWillChangeFrame(endFrame, duration, curve)
+                // Never inside the post: it can come from Compose's own detach (RaftKeyboardNotificationDeferral).
+                deferral.defer { onKeyboardWillChangeFrame(endFrame, duration, curve) }
             }
         didChangeObserver =
             NSNotificationCenter.defaultCenter.addObserverForName(
@@ -195,7 +251,7 @@ private class RaftKeyboardSlideTracker(
             ) { notification ->
                 val info = notification?.userInfo ?: return@addObserverForName
                 val endFrame = info[UIKeyboardFrameEndUserInfoKey] as? NSValue ?: return@addObserverForName
-                onKeyboardDidChangeFrame(endFrame)
+                deferral.defer { onKeyboardDidChangeFrame(endFrame) }
             }
     }
 
@@ -204,6 +260,7 @@ private class RaftKeyboardSlideTracker(
         willChangeObserver = null
         didChangeObserver?.let { NSNotificationCenter.defaultCenter.removeObserver(it) }
         didChangeObserver = null
+        deferral.cancelPending()
         cancelActiveSlide()
         probeView?.let { probe ->
             UIView.performWithoutAnimation {
