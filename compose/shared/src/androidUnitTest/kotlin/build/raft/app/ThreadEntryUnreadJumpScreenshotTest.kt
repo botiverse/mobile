@@ -188,7 +188,7 @@ class ThreadEntryUnreadJumpScreenshotTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "zh-rCN-w390dp-h560dp-xxhdpi")
-    fun phoneDarkZhCnCapped() {
+    fun phoneDarkZhCnLargeCount() {
         val payload =
             channelPayload(
                 messages = chineseTailMessages(),
