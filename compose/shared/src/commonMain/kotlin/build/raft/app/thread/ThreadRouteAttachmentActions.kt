@@ -252,8 +252,17 @@ internal class ThreadRouteAttachmentActions(
     val attachmentCommentsEnabled = true
     fun threadWritesEnabledNow(): Boolean = threadViewModel.state.value.writeActionsEnabled
 
-    /** Where a comment's images upload from a preview opened here: this conversation (web: the parent message's). */
-    fun commentImageChannelId(): String = threadViewModel.state.value.payload.composerSendTargetChannelId().orEmpty()
+    /** Where a comment's images upload from a preview of [attachmentId] opened here: its message's conversation. */
+    fun commentImageChannelId(attachmentId: String): String {
+        val payload = threadViewModel.state.value.payload
+        return attachmentCommentImageChannelId(
+            attachmentId = attachmentId,
+            originMessage = renderedTimelineSlice.originMessage,
+            messages = renderedTimelineSlice.messages,
+            parentChannelId = payload.parentChannelId,
+            timelineChannelId = payload.composerSendTargetChannelId(),
+        ).orEmpty()
+    }
 
     fun setAttachmentCommentsState(next: ThreadAttachmentCommentsDialogState) {
         attachmentCommentsDialogState =
@@ -316,7 +325,7 @@ internal class ThreadRouteAttachmentActions(
         }
         if (!target.attachment.supportsThreadAttachmentComments()) return
         target.attachment.toThreadAttachmentCommentsPreviewPayload(attachmentCommentsEnabled)?.let { previewPayload ->
-            pager.openRaftFilePreviewPage(previewPayload.copy(commentImageChannelId = commentImageChannelId()))
+            pager.openRaftFilePreviewPage(previewPayload.copy(commentImageChannelId = commentImageChannelId(target.attachment.id)))
             return
         }
         val state =
@@ -752,7 +761,7 @@ internal class ThreadRouteAttachmentActions(
                 imageGalleryIndex = currentIndex,
                 attachmentCommentsEnabled = attachmentCommentsEnabled,
                 inlineImageUrlsByAttachmentId = inlineUrlsById,
-            )
+            ).copy(commentImageChannelId = commentImageChannelId(attachment.id))
         )
     }
     fun openAttachmentExternally(attachment: RaftThreadAttachmentItem, share: Boolean = false) {
@@ -1013,7 +1022,7 @@ internal class ThreadRouteAttachmentActions(
                 attachment.toThreadAttachmentLazyPreviewPayload(
                     kind = attachment.threadAttachmentOpenRoute().requestedPreviewKind,
                     attachmentCommentsEnabled = attachmentCommentsEnabled
-                ).copy(commentImageChannelId = commentImageChannelId())
+                ).copy(commentImageChannelId = commentImageChannelId(attachment.id))
             )
         if (!opened) {
             RaftProcessInlineVideoHandoff.dropHandoff(attachment.id)

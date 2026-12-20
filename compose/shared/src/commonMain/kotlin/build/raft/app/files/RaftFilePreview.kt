@@ -1844,9 +1844,10 @@ internal data class RaftFilePreviewPayload(
     val attachmentCommentsEnabled: Boolean = false,
     val commentsInitiallyOpen: Boolean = false,
     /**
-     * Where a comment's images upload (web: the parent message's conversation): the conversation
-     * the preview was opened from. Not durable: a restored page falls back to the comments'
-     * thread, and without either the box takes no images.
+     * Where a comment's images upload: the conversation the commented file's message is in (web
+     * AttachmentCommentsPanel `parentMessage.channelId`; server slock#19609 refuses a draft with an
+     * image from anywhere else), see [build.raft.app.thread.attachmentCommentImageChannelId]. Blank
+     * when it isn't known, and not durable (a restored page): the box then takes no images.
      */
     val commentImageChannelId: String = "",
     val agentId: String = "",
@@ -2488,7 +2489,7 @@ private fun RaftFilePreviewStandalonePageContent() {
                 onCommentsPosted = { latestCommentsPosted.value() },
                 notify = { notice ->
                     when (notice) {
-                        RaftAttachmentCommentDraftNotice.SaveFailed -> bridge.toast(commentDraftSaveFailed)
+                        is RaftAttachmentCommentDraftNotice.SaveFailed -> bridge.toast(notice.serverMessage ?: commentDraftSaveFailed)
                         RaftAttachmentCommentDraftNotice.DeleteFailed -> bridge.toast(commentDraftDeleteFailed)
                         is RaftAttachmentCommentDraftNotice.Deleted ->
                             notice.undo?.let { undo ->
@@ -2506,9 +2507,9 @@ private fun RaftFilePreviewStandalonePageContent() {
     LaunchedEffect(commentDrafts, commentDraftsProbeEnabled) {
         if (commentDraftsProbeEnabled) commentDrafts.start()
     }
-    fun commentImageChannelId(): String? =
-        payload.commentImageChannelId.trim().takeIf { it.isNotBlank() }
-            ?: attachmentCommentsState?.page?.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+    // Not the comments' thread (`page.threadChannelId`): for a file in a channel that is the thread
+    // under its message, another conversation, and the server refuses its images (slock#19609).
+    fun commentImageChannelId(): String? = payload.commentImageChannelId.trim().takeIf { it.isNotBlank() }
     /** Uploads one picked image to [channelId]; its id, or null when it failed (the tile says so). */
     suspend fun uploadCommentImage(channelId: String, file: PlatformFile, localId: String, attachmentId: String): String? {
         val operationScope = remoteOperationScope?.takeIf { remoteAuthorityCurrent }

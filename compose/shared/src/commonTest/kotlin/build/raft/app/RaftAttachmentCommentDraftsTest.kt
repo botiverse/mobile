@@ -12,6 +12,8 @@ import build.raft.app.data.ThreadAttachmentCommentItem
 import build.raft.app.model.Attachment
 import build.raft.app.model.AttachmentId
 import build.raft.app.thread.RaftThreadAttachmentItem
+import build.raft.app.thread.RaftThreadMessageItem
+import build.raft.app.thread.attachmentCommentImageChannelId
 import build.raft.app.thread.ThreadAttachmentCommentComposerImage
 import build.raft.app.thread.ThreadAttachmentCommentsDialogState
 import kotlin.test.Test
@@ -201,6 +203,39 @@ class RaftAttachmentCommentDraftsTest {
         assertFalse(attachmentCommentTakesImages(" ", loaded))
     }
 
+    /**
+     * slock#19609: a comment's images must be uploaded to the conversation the commented file's
+     * message is in (web `parentMessage.channelId`). In a reply thread the parent message, shown on
+     * top, is in the parent channel, not the thread the composer writes to.
+     */
+    @Test
+    fun aCommentsImagesUploadToTheFilesOwnConversation() {
+        val onParent = RaftThreadAttachmentItem(id = "att-parent", name = "cut.mp4", mimeType = "video/mp4")
+        val onReply = RaftThreadAttachmentItem(id = "att-reply", name = "take2.mp4", mimeType = "video/mp4")
+        val parent = RaftThreadMessageItem(id = "m-parent", authorId = "u", authorName = "U", attachments = listOf(onParent))
+        val reply = RaftThreadMessageItem(id = "m-reply", authorId = "u", authorName = "U", attachments = listOf(onReply))
+        fun resolve(attachmentId: String, origin: RaftThreadMessageItem? = parent, timeline: String? = "thread-ch") =
+            attachmentCommentImageChannelId(
+                attachmentId = attachmentId,
+                originMessage = origin,
+                messages = listOf(reply),
+                parentChannelId = "channel-general",
+                timelineChannelId = timeline,
+            )
+        // The thread's parent message: its channel, not the thread.
+        assertEquals("channel-general", resolve("att-parent"))
+        // A reply: the thread.
+        assertEquals("thread-ch", resolve("att-reply"))
+        assertEquals("thread-ch", resolve(" att-reply "))
+        // A channel's own message (no origin): the channel shown.
+        assertEquals("channel-general", attachmentCommentImageChannelId("att-reply", null, listOf(reply), null, "channel-general"))
+        // Not on screen, or the channel isn't known: no images rather than a guess.
+        assertNull(resolve("att-elsewhere"))
+        assertNull(resolve("att-reply", timeline = null))
+        assertNull(attachmentCommentImageChannelId("att-parent", parent, emptyList(), " ", "thread-ch"))
+        assertNull(resolve(""))
+    }
+
     @Test
     fun aDroppedConnectionOrServerErrorIsNotAServerWithoutDrafts() {
         assertFalse(ThreadApiResult.Failure(code = 0).meansNoAttachmentCommentDrafts())
@@ -255,7 +290,7 @@ class RaftAttachmentCommentDraftsTest {
         advanceUntilIdle()
         h.controller.closeBox(h.box!!)
         advanceUntilIdle()
-        assertEquals(listOf<RaftAttachmentCommentDraftNotice>(RaftAttachmentCommentDraftNotice.SaveFailed), h.notices)
+        assertEquals(listOf<RaftAttachmentCommentDraftNotice>(RaftAttachmentCommentDraftNotice.SaveFailed()), h.notices)
         assertEquals("keep me", h.controller.takeLeftover()?.draft?.text)
         assertNull(h.controller.takeLeftover())
     }
@@ -325,6 +360,52 @@ class RaftAttachmentCommentDraftsTest {
         assertEquals(emptyList(), gateway.saves.last().second.attachmentIds)
         assertEquals(listOf("d2"), h.controller.drafts?.drafts?.map { it.id })
         assertEquals(1, h.posted)
+    }
+
+    /**
+     * slock#19609: a draft whose image was uploaded to another conversation is refused with 400
+     * `attachment_not_found`. The words and images stay in the box, and the toast is the server's
+     * own sentence (as the web shows it); a refusal without one says the generic text.
+     */
+    @Test
+    fun aRefusedSaveKeepsTheBoxAndSaysTheServersSentence() = runTest {
+        val sentence = "An image of this draft is no longer available. Add it again."
+        val ready = ThreadAttachmentCommentComposerImage(localId = "l1", name = "a.png", mimeType = "image/png", attachmentId = "img-1")
+        val other = draft("d1", content = "other words", time = 1.0)
+        val gateway = FakeGateway(mutableListOf(other))
+        gateway.saveAnswer = { _, _ ->
+            ThreadApiResult.Failure(code = 400, errorBodyText = """{"error":"$sentence","code":"attachment_not_found"}""")
+        }
+        val box = loadedBox("my words", time = 7.0).copy(composerImages = listOf(ready))
+        val h = Harness(this, gateway, box)
+        h.controller.start()
+        advanceUntilIdle()
+
+        // Opening another draft saves the box first: refused, the box stays as it was.
+        h.controller.openDraft(other)
+        advanceUntilIdle()
+        assertEquals(listOf("img-1"), gateway.saves.single().second.attachmentIds)
+        assertEquals(listOf<RaftAttachmentCommentDraftNotice>(RaftAttachmentCommentDraftNotice.SaveFailed(sentence)), h.notices)
+        assertEquals("my words", h.box?.draft?.text)
+        assertEquals(listOf(ready), h.box?.composerImages)
+        assertEquals(ThreadAttachmentCommentAnchor.VideoTimestamp(7.0), h.box?.pendingAnchor)
+        assertFalse(h.box!!.sending)
+        assertNull(h.controller.drafts?.editingId)
+        assertEquals(listOf("d1"), h.controller.drafts?.drafts?.map { it.id })
+
+        // Closing: refused too, the box's words and images wait for the next open.
+        h.controller.closeBox(h.box!!)
+        advanceUntilIdle()
+        assertEquals(RaftAttachmentCommentDraftNotice.SaveFailed(sentence), h.notices.last())
+        val leftover = assertNotNull(h.controller.takeLeftover())
+        assertEquals("my words", leftover.draft.text)
+        assertEquals(listOf(ready), leftover.composerImages)
+
+        // Only a refusal (4xx) carries a sentence to show; a server error or a lost answer says the generic text.
+        assertEquals(sentence, ThreadApiResult.Failure(code = 400, errorBodyText = """{"error":" $sentence ","code":"attachment_not_found"}""").refusalSentence())
+        assertNull(ThreadApiResult.Failure(code = 500, errorBodyText = """{"error":"Internal error"}""").refusalSentence())
+        assertNull(ThreadApiResult.Failure(code = 400, errorBodyText = "<html></html>").refusalSentence())
+        assertNull(ThreadApiResult.Failure(code = 0).refusalSentence())
     }
 
     @Test
