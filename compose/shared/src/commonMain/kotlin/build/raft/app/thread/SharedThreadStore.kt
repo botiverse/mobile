@@ -1148,7 +1148,10 @@ internal class SharedThreadStore(
     }
 
     fun clear() {
-        readOnSight.hide(this)
+        // #proj-mobile:#722: before the route resets, the reads this page queued for what it showed are
+        // handed to the process read coordinator (it hides the page from read-on-sight too). Cancelling
+        // the deferred read below without that dropped it when `clear()` ran before the page's onDispose.
+        threadVisibleRead.hideVisibleRead(sendWithoutCoordinator = false)
         synchronized(freshnessLock) {
             freshnessObserveJob?.cancel()
             freshnessObserveJob = null

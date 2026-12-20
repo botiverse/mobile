@@ -2398,6 +2398,31 @@ internal class SharedThreadDataSource(
         }
     }
 
+    /**
+     * #proj-mobile:#722: a read the page queued for what it showed (the coalesce window's deferred read,
+     * or one parked behind a read in flight), handed to the process read coordinator now and not
+     * awaited: the coordinator saves it before its POST and sends it on its own scope, so a page left,
+     * disposed or cleared right after no longer drops it. True when queued; false when refused (stale
+     * [expectedProvenance], no channel); null without a coordinator (the caller sends it as before).
+     */
+    internal fun enqueueVisibleChannelRead(
+        channelId: String,
+        latestSeq: Long?,
+        expectedProvenance: ReplyCacheProvenance,
+    ): Boolean? {
+        val coordinator = readReceiptCoordinator ?: return null
+        val ownerFactory = readReceiptOwnerFactory ?: return null
+        if (channelId.isBlank()) return false
+        if (!isCurrentReplyCacheProvenance(expectedProvenance)) return false
+        val serverId =
+            selectedServerStore?.selectedServerId?.value?.takeIf { it.isNotBlank() }
+                ?: expectedProvenance.serverId.takeIf { it.isNotBlank() }
+                ?: return false
+        val userId = expectedProvenance.principalId.takeIf { it.isNotBlank() } ?: return false
+        coordinator.markReadToSeq(ownerFactory(serverId, userId), ChannelId(channelId), latestSeq ?: 0L)
+        return true
+    }
+
     suspend fun markThreadChannelUnread(threadChannelId: String): DataResult<ReadReceiptResult> = itemActions.markThreadChannelUnread(threadChannelId)
 
     suspend fun openMessageContext(

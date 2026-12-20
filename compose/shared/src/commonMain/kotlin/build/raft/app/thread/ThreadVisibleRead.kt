@@ -108,11 +108,16 @@ internal class ThreadVisibleRead(
     /**
      * The page stopped showing this conversation (fb-4440a18c): nothing shown after this is read. A
      * read it already queued for what it showed still goes out (#raft-architecture:#67, Tenny): the
-     * deferred retry of the coalesce window is sent now, and the read parked behind one in flight
-     * ([pendingReadMarker]) is sent when that one returns. Dropping them left the server's cursor below
-     * messages the person saw, an @ on them included, while Activity had shown them read.
+     * deferred retry of the coalesce window and the read parked behind one in flight
+     * ([pendingReadMarker]) are handed now to the process read coordinator
+     * ([SharedThreadDataSource.enqueueVisibleChannelRead]), which saves and sends them on its own scope
+     * (#proj-mobile:#722). Sent from this page's scope, a page disposed or cleared right after
+     * cancelled them, and the parked one waited for a loop that died with the page. Dropping them left
+     * the server's cursor below messages the person saw, an @ on them included, while Activity had
+     * shown them read. The store's `clear()` calls this too, before it resets the route, with
+     * [sendWithoutCoordinator] false: without a coordinator it drops them, as it did before.
      */
-    fun hideVisibleRead() {
+    fun hideVisibleRead(sendWithoutCoordinator: Boolean = true) {
         visibleReadShown = false
         readOnSight.hide(readOnSightOwner)
         val deferred = deferredReadMarker?.takeIf { deferredReadJob?.isActive == true }
@@ -126,7 +131,52 @@ internal class ThreadVisibleRead(
                     "deferred=${deferred?.latestMessageId.orEmpty()} pending=${pending?.latestMessageId.orEmpty()}"
             )
         }
-        if (deferred != null) scope.launch { sendQueuedRead(deferred) }
+        // The newest of the two: the coordinator's read to it covers the other.
+        val queued = if (deferred != null && pending != null && pending.isNewerThan(deferred)) pending else deferred ?: pending
+        if (queued == null) return
+        when (handOffQueuedRead(queued)) {
+            QueuedReadHandoff.Enqueued ->
+                if (pending?.channelId == queued.channelId) pendingReadMarker = null
+            // Not for this route or held unread: the loop would refuse the parked one too.
+            QueuedReadHandoff.Refused -> Unit
+            // No coordinator (tests, a data source without one): as before, sent from this page.
+            QueuedReadHandoff.NoCoordinator ->
+                if (deferred != null && sendWithoutCoordinator) scope.launch { sendQueuedRead(deferred) }
+        }
+    }
+
+    private enum class QueuedReadHandoff { Enqueued, Refused, NoCoordinator }
+
+    /**
+     * #proj-mobile:#722: [sendQueuedRead]'s checks, then the read handed to the process read coordinator
+     * at once (no suspension), so it no longer depends on this page's scope.
+     */
+    private fun handOffQueuedRead(marker: ThreadVisibleReadMarker): QueuedReadHandoff {
+        if (marker.channelId == markedUnreadHoldChannelId) return QueuedReadHandoff.Refused
+        if (marker == lastCompletedReadMarker) return QueuedReadHandoff.Refused
+        val authorityState = currentState()
+        if (
+            authorityState.accessResolution != ThreadAccessResolution.Resolved ||
+            !authorityState.writeActionsEnabled
+        ) {
+            return QueuedReadHandoff.Refused
+        }
+        val provenance = dataSource.currentReplyCacheProvenance() ?: return QueuedReadHandoff.Refused
+        if (visiblePayloadOwnerScopeId != provenance.threadPayloadOwnerScopeId) return QueuedReadHandoff.Refused
+        return when (dataSource.enqueueVisibleChannelRead(marker.channelId, marker.latestSeq, provenance)) {
+            null -> QueuedReadHandoff.NoCoordinator
+            false -> QueuedReadHandoff.Refused
+            true -> {
+                diagnosticsLogger?.invoke(
+                    "thread_read_handoff channelId=${marker.channelId} seq=${marker.latestSeq ?: -1} latest=${marker.latestMessageId}"
+                )
+                marker.latestSeq?.takeIf { it > 0L }?.let { seq ->
+                    val previous = requestedThroughSeq?.takeIf { it.first == marker.channelId }?.second
+                    if (previous == null || seq > previous) requestedThroughSeq = marker.channelId to seq
+                }
+                QueuedReadHandoff.Enqueued
+            }
+        }
     }
 
     /** #raft-architecture:#67: the list stopped following the latest message; a live append is not read on sight. */
@@ -197,6 +247,18 @@ internal class ThreadVisibleRead(
                 "thread_read_skip channelId=${marker.channelId} reason=recently_marked latest=${marker.latestMessageId}" +
                     (deferMs?.let { " deferredMs=$it" } ?: "")
             )
+            // #proj-mobile:#722: a read already deferred for a newer message the person was shown (they
+            // scrolled up within the window, so this marker is an older tail) is kept, not replaced:
+            // replacing it left the newest shown messages unread on the server until a return to the bottom.
+            val newerDeferred =
+                deferredReadMarker?.takeIf { deferredReadJob?.isActive == true && it.isNewerThan(marker) }
+            if (deferMs != null && newerDeferred != null) {
+                diagnosticsLogger?.invoke(
+                    "thread_read_skip channelId=${marker.channelId} reason=newer_deferred " +
+                        "latest=${marker.latestMessageId} deferred=${newerDeferred.latestMessageId}"
+                )
+                return
+            }
             if (deferMs != null) {
                 deferredReadJob?.cancel()
                 deferredReadMarker = marker
