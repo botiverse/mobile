@@ -337,7 +337,7 @@ class ThreadEntryUnreadJumpPillTest {
             withKnownFirstId.pill?.action,
         )
 
-        // 2. Only serverMaxReadSeq (100) + unreadCount (120 -> "99+") are known: tap scrolls to oldest loaded unread ("m131" at index 0).
+        // 2. Only serverMaxReadSeq (100) + unreadCount (120) are known: tap scrolls to oldest loaded unread ("m131" at index 0).
         val withOnlyMaxReadSeq =
             projectThreadEntryUnreadJump(
                 latch =
@@ -355,7 +355,7 @@ class ThreadEntryUnreadJumpPillTest {
                 canLoadMoreAfter = false,
                 visibleMessageIndexes = 44..49,
             )
-        assertEquals("99+", withOnlyMaxReadSeq.pill?.formattedCount)
+        assertEquals("120", withOnlyMaxReadSeq.pill?.formattedCount)
         assertEquals(
             ThreadEntryUnreadJumpAction.ScrollToLoadedMessage(messageId = "m131", messageIndex = 0),
             withOnlyMaxReadSeq.pill?.action,
@@ -383,18 +383,17 @@ class ThreadEntryUnreadJumpPillTest {
     }
 
     @Test
-    fun countCapAnimationThresholdAndLocalizedResourceSelection() {
+    fun uncappedCountAnimationThresholdAndLocalizedResourceSelection() {
         assertEquals("1", formatThreadUnreadJumpCount(1))
         assertEquals("99", formatThreadUnreadJumpCount(99))
-        assertEquals("99+", formatThreadUnreadJumpCount(100))
-        assertEquals("99+", formatThreadUnreadJumpCount(500))
+        assertEquals("500", formatThreadUnreadJumpCount(500))
 
         assertTrue(shouldAnimateThreadUnreadJump(currentFirstVisibleItemIndex = 25, targetListItemIndex = 10))
         assertFalse(shouldAnimateThreadUnreadJump(currentFirstVisibleItemIndex = 26, targetListItemIndex = 10))
 
         assertEquals(Res.string.thread_jump_unread_messages_one.desc(), threadEntryUnreadJumpLabelDesc(1))
         assertEquals(Res.string.thread_jump_unread_messages_many.format("5"), threadEntryUnreadJumpLabelDesc(5))
-        assertEquals(Res.string.thread_jump_unread_messages_many.format("99+"), threadEntryUnreadJumpLabelDesc(120))
+        assertEquals(Res.string.thread_jump_unread_messages_many.format("120"), threadEntryUnreadJumpLabelDesc(120))
     }
 
     @Test
