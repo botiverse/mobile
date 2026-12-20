@@ -35,9 +35,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 
-/** Maximum numeric unread count shown on the floating entry-unread pill before capping at `"99+"`. */
-internal const val ThreadUnreadJumpMaxCount = 99
-
 /** Maximum list-index distance that animates smoothly on tap; farther jumps snap to the target. */
 internal const val ThreadUnreadJumpAnimatedMaxDistanceItems = 15
 
@@ -213,13 +210,12 @@ internal data class ThreadEntryUnreadJumpDecision(
     val shouldAutoDismiss: Boolean = false,
 )
 
-/** Formats [unreadCount] for the jump pill label, capping values above 99 at `"99+"`. */
-internal fun formatThreadUnreadJumpCount(unreadCount: Int): String =
-    if (unreadCount > ThreadUnreadJumpMaxCount) {
-        "99+"
-    } else {
-        unreadCount.coerceAtLeast(0).toString()
-    }
+/**
+ * Formats [unreadCount] for the jump pill label: the real number, uncapped, like the web's
+ * "N new messages" / "N new" jump buttons. The pill has room for it, and a capped "99+" hides how far
+ * back the unread starts (artin, dm:@artin msg=a45a7369).
+ */
+internal fun formatThreadUnreadJumpCount(unreadCount: Int): String = unreadCount.coerceAtLeast(0).toString()
 
 /** Localized resource descriptor for the floating `"↑ N unread"` jump pill label. */
 internal fun threadEntryUnreadJumpLabelDesc(unreadCount: Int): StringDesc =

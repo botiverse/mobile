@@ -101,7 +101,7 @@ import org.robolectric.annotation.GraphicsMode
  * (#proj-mobile:#646), unified with `raft-ui` `MessageListJumpControls` (top-centered split pill
  * with joined `✕` dismiss):
  *  - `thread.entry-unread-jump`: phone, light, `en`, `"↑ 12 unread"` + `✕` centered at the top;
- *  - `thread.entry-unread-jump.zh-CN.dark`: phone, dark, `zh-CN`, `"↑ 99+ 条未读"` + `✕` (`99+` cap);
+ *  - `thread.entry-unread-jump.zh-CN.dark`: phone, dark, `zh-CN`, `"↑ 128 条未读"` + `✕` (real count, uncapped);
  *  - `thread.entry-unread-jump.stacked-earliest-thread`: centered stack below `"↑ Earliest unread thread (2)"`;
  *  - `thread.entry-unread-jump.wide-outline-rail`: wide reply thread with the right-hand outline
  *    rail visible, centered in the message pane clear of the rail.
@@ -188,7 +188,7 @@ class ThreadEntryUnreadJumpScreenshotTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "zh-rCN-w390dp-h560dp-xxhdpi")
-    fun phoneDarkZhCnCapped() {
+    fun phoneDarkZhCnLargeCount() {
         val payload =
             channelPayload(
                 messages = chineseTailMessages(),
@@ -215,7 +215,7 @@ class ThreadEntryUnreadJumpScreenshotTest {
             verify = { root ->
                 val pill = findNodeWithTag(root, ThreadEntryUnreadJumpPillTestTag)
                 val dismiss = findNodeWithTag(root, ThreadEntryUnreadJumpDismissTestTag)
-                val pillText = findNodeWithText(root, "99+ 条未读")
+                val pillText = findNodeWithText(root, "128 条未读")
                 assertTrue(pill.boundsInRoot.width > 0f && pill.boundsInRoot.height > 0f)
                 assertTrue(dismiss.boundsInRoot.width > 0f && dismiss.boundsInRoot.height > 0f)
                 assertTrue(pillText.boundsInRoot.width > 0f)
