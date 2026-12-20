@@ -225,3 +225,34 @@ internal suspend fun executeRaftSetupDialogLink(
             "switchedServer=$switchedServer"
     )
 }
+
+/**
+ * Switches to the account's server named [serverSlug] (case-insensitive) the way
+ * [executeRaftSetupDialogLink] does, for a link that needs that server's Home while the current
+ * server's setup blocks it ([build.raft.app.shell.RaftSetupBlockedShellNavigationIntakeHost]).
+ * Returns the outcome for the log: `switched`, `same_server`, `server_not_found`,
+ * `no_ready_session`, `failed` or `unauthenticated`.
+ */
+internal suspend fun switchToRaftLinkServer(serverSlug: String, host: RaftSetupDialogLinkExecutionHost): String {
+    val session = host.currentSession() ?: return "no_ready_session"
+    val targetServer =
+        session.servers.firstOrNull { server -> server.slug?.equals(serverSlug, ignoreCase = true) == true }
+            ?: return "server_not_found"
+    val targetServerId = targetServer.id
+    val currentServerId = host.currentSelectedServerId()?.trim()?.takeIf(String::isNotBlank) ?: session.currentServerId
+    if (currentServerId == targetServerId) return "same_server"
+    return when (val switchResult = host.selectServer(targetServerId)) {
+        is SharedAuthResult.Success -> {
+            host.onServerSwitched(switchResult.data, targetServerId)
+            "switched"
+        }
+        is SharedAuthResult.Failure -> {
+            host.onServerSwitchFailed(switchResult, targetServerId)
+            "failed"
+        }
+        SharedAuthResult.Unauthenticated -> {
+            host.onUnauthenticated(targetServerId)
+            "unauthenticated"
+        }
+    }
+}

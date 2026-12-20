@@ -33,6 +33,7 @@ import build.raft.app.agents.RaftSetupDialog
 import build.raft.app.agents.RaftSetupDialogLinkExecutionHost
 import build.raft.app.agents.executeRaftAgentDmLink
 import build.raft.app.agents.executeRaftSetupDialogLink
+import build.raft.app.agents.switchToRaftLinkServer
 import build.raft.app.openSettingsComputersPage
 import build.raft.app.thread.threadComposerDraftKey
 import build.raft.app.toThreadLaunchConversationIdentity
@@ -68,6 +69,7 @@ import build.raft.app.shell.RaftPendingServerPickerLink
 import build.raft.app.shell.RAFT_DOCUMENT_SHELL
 import build.raft.app.optBoolean
 import build.raft.app.shell.RaftShellNavigationIntakeHost
+import build.raft.app.shell.RaftSetupBlockedShellNavigationIntakeHost
 import build.raft.app.shell.RaftWideNavHistories
 import build.raft.app.shell.SharedForegroundBannerStore
 import build.raft.app.ThreadRouteIdentity
@@ -883,6 +885,59 @@ internal fun agentDmLinkComposerDraftKey(conversation: HomeDirectMessageRow): St
  * `botiverse/slock#19569`) outside composition via [executeRaftSetupDialogLink]: the server's
  * native Computers page, which opens Add Computer or Create Agent once it has loaded.
  */
+/** The shell's side of [executeRaftSetupDialogLink] and [switchToRaftLinkServer]. */
+internal fun appShellSetupDialogLinkExecutionHost(
+    liveNav: AppShellLiveNavigationState,
+    onDismissServerMenu: () -> Unit,
+    serverUnavailableMessage: String,
+    signInMessage: String,
+): RaftSetupDialogLinkExecutionHost {
+    val bridge = liveNav.bridge
+    val pager = liveNav.pager
+    return object : RaftSetupDialogLinkExecutionHost {
+        override fun currentSession(): StoredAuthSession? = liveNav.liveReadySession()
+
+        override fun currentSelectedServerId(): String? = liveNav.liveReadyServerId()
+
+        override suspend fun selectServer(targetServerId: String): SharedAuthResult<StoredAuthSession> =
+            liveNav.authDataSource.selectServer(targetServerId)
+
+        override fun onServerSwitched(updatedSession: StoredAuthSession, targetServerId: String) {
+            liveNav.homePushSelection?.cancel("setup_dialog_link_open")
+            liveNav.authGateViewModel.dispatch(SharedAuthGateIntent.ServerReady(updatedSession))
+            liveNav.homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(null))
+            liveNav.homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.SelectServer(targetServerId)))
+            liveNav.reconcileLiveRealtimeForServer(targetServerId)
+        }
+
+        override fun onServerSwitchFailed(result: SharedAuthResult.Failure, targetServerId: String) {
+            bridge.logWarn("setup_dialog_link_drop reason=${result.code.name} targetServerId=$targetServerId")
+            bridge.errorToast(serverUnavailableMessage, result.traceId)
+        }
+
+        override fun onUnauthenticated(targetServerId: String) {
+            bridge.logWarn("setup_dialog_link_drop reason=unauthenticated targetServerId=$targetServerId")
+            bridge.toast(signInMessage)
+        }
+
+        override fun onDismissServerMenu() = onDismissServerMenu()
+
+        override fun openServerNotFound() {
+            pager.openRaftMessageLinkNotFoundPage(liveNav.liveNavigationStoreScope())
+        }
+
+        override fun openComputers(targetServerId: String, dialog: RaftSetupDialog?, switchedServer: Boolean) {
+            pager.openSettingsComputersPage(
+                storeScope = liveNav.liveNavigationStoreScope(targetServerId),
+                openAddComputer = dialog == RaftSetupDialog.AddComputer,
+                openCreateAgent = dialog == RaftSetupDialog.CreateAgent,
+            )
+        }
+
+        override fun log(message: String) = bridge.log(message)
+    }
+}
+
 internal suspend fun appShellOpenSetupDialogLink(
     taken: RaftPendingSetupDialogLink,
     liveNav: AppShellLiveNavigationState,
@@ -890,54 +945,87 @@ internal suspend fun appShellOpenSetupDialogLink(
     serverUnavailableMessage: String,
     signInMessage: String,
 ) {
-    val bridge = liveNav.bridge
-    val pager = liveNav.pager
     executeRaftSetupDialogLink(
         taken = taken,
-        host =
-            object : RaftSetupDialogLinkExecutionHost {
-                override fun currentSession(): StoredAuthSession? = liveNav.liveReadySession()
-
-                override fun currentSelectedServerId(): String? = liveNav.liveReadyServerId()
-
-                override suspend fun selectServer(targetServerId: String): SharedAuthResult<StoredAuthSession> =
-                    liveNav.authDataSource.selectServer(targetServerId)
-
-                override fun onServerSwitched(updatedSession: StoredAuthSession, targetServerId: String) {
-                    liveNav.homePushSelection?.cancel("setup_dialog_link_open")
-                    liveNav.authGateViewModel.dispatch(SharedAuthGateIntent.ServerReady(updatedSession))
-                    liveNav.homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(null))
-                    liveNav.homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.SelectServer(targetServerId)))
-                    liveNav.reconcileLiveRealtimeForServer(targetServerId)
-                }
-
-                override fun onServerSwitchFailed(result: SharedAuthResult.Failure, targetServerId: String) {
-                    bridge.logWarn("setup_dialog_link_drop reason=${result.code.name} targetServerId=$targetServerId")
-                    bridge.errorToast(serverUnavailableMessage, result.traceId)
-                }
-
-                override fun onUnauthenticated(targetServerId: String) {
-                    bridge.logWarn("setup_dialog_link_drop reason=unauthenticated targetServerId=$targetServerId")
-                    bridge.toast(signInMessage)
-                }
-
-                override fun onDismissServerMenu() = onDismissServerMenu()
-
-                override fun openServerNotFound() {
-                    pager.openRaftMessageLinkNotFoundPage(liveNav.liveNavigationStoreScope())
-                }
-
-                override fun openComputers(targetServerId: String, dialog: RaftSetupDialog?, switchedServer: Boolean) {
-                    pager.openSettingsComputersPage(
-                        storeScope = liveNav.liveNavigationStoreScope(targetServerId),
-                        openAddComputer = dialog == RaftSetupDialog.AddComputer,
-                        openCreateAgent = dialog == RaftSetupDialog.CreateAgent,
-                    )
-                }
-
-                override fun log(message: String) = bridge.log(message)
-            },
+        host = appShellSetupDialogLinkExecutionHost(liveNav, onDismissServerMenu, serverUnavailableMessage, signInMessage),
     )
+}
+
+/** Opens a taken `/servers` link as the choose-or-create server page (the server menu's Create server). */
+internal fun appShellOpenServerPickerLink(
+    taken: RaftPendingServerPickerLink,
+    liveNav: AppShellLiveNavigationState,
+    onDismissServerMenu: () -> Unit,
+) {
+    val pager = liveNav.pager
+    val bridge = liveNav.bridge
+    onDismissServerMenu()
+    if (pager.host?.navigator?.topPage()?.pageName == AUTH_CHOOSE_SERVER_PAGE) {
+        bridge.log("server_picker_link_open_skipped reason=already_on_top id=${taken.id} source=${taken.source}")
+    } else {
+        bridge.log("server_picker_link_open id=${taken.id} source=${taken.source}")
+        pager.openAuthChooseServerPage(
+            storeScope = liveNav.liveNavigationStoreScope(null),
+            documentShell = pager.pageData.params.optBoolean(RAFT_DOCUMENT_SHELL, false),
+        )
+    }
+}
+
+/**
+ * Runs [navigationIntake] while the shell shows the current server's setup instead of Home:
+ * `RaftAppShellReadyContent` returns at its setup admission gate before
+ * [AppShellExternalLinkNavigationEffects], whose effect is the Home host's intake run. Without this
+ * no intake ran there, so a setup-dialog link tapped after another one switched to a server with
+ * no computers (the recap's "Create agent" after "Add computer") was never taken
+ * ([RaftSetupBlockedShellNavigationIntakeHost]).
+ */
+@Composable
+@NonRestartableComposable
+internal fun AppShellSetupBlockedLinkIntakeEffect(
+    liveNav: AppShellLiveNavigationState,
+    navigationIntake: RaftShellNavigationIntake,
+    onDismissServerMenu: () -> Unit,
+    serverUnavailableMessage: String,
+    signInMessage: String,
+) {
+    val latestOnDismissServerMenu by rememberUpdatedState(onDismissServerMenu)
+    val latestServerUnavailableMessage by rememberUpdatedState(serverUnavailableMessage)
+    val latestSignInMessage by rememberUpdatedState(signInMessage)
+    LaunchedEffect(navigationIntake, liveNav) {
+        navigationIntake.run(
+            RaftSetupBlockedShellNavigationIntakeHost(
+                signedIn = liveNav::livePageLinkSessionReady,
+                openSetupDialog = { taken ->
+                    appShellOpenSetupDialogLink(
+                        taken = taken,
+                        liveNav = liveNav,
+                        onDismissServerMenu = latestOnDismissServerMenu,
+                        serverUnavailableMessage = latestServerUnavailableMessage,
+                        signInMessage = latestSignInMessage,
+                    )
+                },
+                openServerPicker = { taken ->
+                    appShellOpenServerPickerLink(taken = taken, liveNav = liveNav, onDismissServerMenu = latestOnDismissServerMenu)
+                },
+                closeCover = { liveNav.foregroundBannerStore.incomingNavigation.closeAll() },
+                switchToServer = { serverSlug ->
+                    switchToRaftLinkServer(
+                        serverSlug = serverSlug,
+                        host =
+                            appShellSetupDialogLinkExecutionHost(
+                                liveNav = liveNav,
+                                onDismissServerMenu = latestOnDismissServerMenu,
+                                serverUnavailableMessage = latestServerUnavailableMessage,
+                                signInMessage = latestSignInMessage,
+                            ),
+                    )
+                },
+                shellId = liveNav.storeScope.shellInstanceId,
+                observeLive = { wake -> liveNav.authGateViewModel.state.collect { wake() } },
+                logger = liveNav.bridge::log,
+            )
+        )
+    }
 }
 
 // Moved verbatim out of RaftAppShellReadyContent (JVM method size; #4802, task #102).
@@ -1120,16 +1208,7 @@ internal fun AppShellExternalLinkNavigationEffects(
     // `/servers` (the 2026 recap's "Create server", a link in a message): the app's own
     // choose-or-create server page, as the server menu's Create server opens it.
     val latestOpenServerPickerLink by rememberUpdatedState<(RaftPendingServerPickerLink) -> Unit> { taken ->
-        latestOnDismissServerMenu()
-        if (pager.host?.navigator?.topPage()?.pageName == AUTH_CHOOSE_SERVER_PAGE) {
-            bridge.log("server_picker_link_open_skipped reason=already_on_top id=${taken.id} source=${taken.source}")
-        } else {
-            bridge.log("server_picker_link_open id=${taken.id} source=${taken.source}")
-            pager.openAuthChooseServerPage(
-                storeScope = liveNav.liveNavigationStoreScope(null),
-                documentShell = pager.pageData.params.optBoolean(RAFT_DOCUMENT_SHELL, false),
-            )
-        }
+        appShellOpenServerPickerLink(taken = taken, liveNav = liveNav, onDismissServerMenu = latestOnDismissServerMenu)
     }
     val latestOpenDownloadCenter by rememberUpdatedState<(RaftPendingDownloadCenterLaunch) -> Unit> { taken ->
         val topPageName = pager.host?.navigator?.topPage()?.pageName
