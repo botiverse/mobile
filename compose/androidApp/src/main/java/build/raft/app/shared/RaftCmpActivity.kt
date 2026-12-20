@@ -89,7 +89,10 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
+import androidx.annotation.RequiresApi
 import androidx.lifecycle.lifecycleScope
+import androidx.navigationevent.NavigationEvent
+import androidx.navigationevent.NavigationEventTransitionState
 import build.raft.app.R
 import build.raft.app.shell.RAFT_SERVER_SWITCH_TAP_EPOCH_MILLIS
 import build.raft.app.RAFT_WHITE_SCREEN_SUSPECT_MS
@@ -162,6 +165,7 @@ import build.raft.app.core.data.diagnostics.RaftAndroidLocalDiagnostics
 import build.raft.app.core.data.diagnostics.RaftAuthCriticalJournal
 import build.raft.app.core.data.diagnostics.RaftMemoryTelemetry
 import build.raft.app.core.data.diagnostics.RaftAppLog
+import build.raft.app.compat.ui.RaftImeDiagnostics
 import build.raft.app.core.data.diagnostics.RaftPerformanceDiagnostics
 import build.raft.app.core.data.diagnostics.RaftResumeFrameProbe
 import build.raft.app.core.data.diagnostics.RaftNavTransitionFrameProbe
@@ -904,6 +908,8 @@ internal open class RaftCmpActivity :
             isImeOpenForActivity = { activity -> (activity as? RaftCmpActivity)?.isHostImeOpen() },
         )
     }
+    // dm:@artin:#236: the probe plus `ime_diag stack_back_*` lines for predictive back previews.
+    private val nav3TransitionDiag by lazy { ImeDiagStackTransitions(nav3TransitionProbe, ::imeDiagWindowState) }
     // The page keys saved before this instance was recreated (process death, recreation).
     private var nav3SavedKeysText: String? = null
     // The shell tab under the stack's pages: written by the shell, saved with the keys.
@@ -1105,6 +1111,7 @@ internal open class RaftCmpActivity :
                 )
             }
         onBackPressedDispatcher.addCallback(this, hostSystemBackCallback)
+        observeImeDiagBackGestures()
         // Seed the light/dark mode before anything is drawn: the resources carry the app's own
         // choice (RaftAndroidNightMode; the OS setting under System). Later switches arrive
         // through onConfigurationChanged (uiMode is a handled config change, see the manifest).
@@ -1301,7 +1308,7 @@ internal open class RaftCmpActivity :
                                             val pageHost = remember(page) { nav3PageHost(stack, page, transport) }
                                             RaftCmpRoot(page.args, pageHost, onSystemBarsResolved = onBars, onCanvasColorResolved = onCanvas, systemDark = RaftThemeState.App.systemDark)
                                         },
-                                        transitions = nav3TransitionProbe,
+                                        transitions = nav3TransitionDiag,
                                         rootSurface = { nav3RootTab.traceSurface },
                                     )
                                 }
@@ -3345,6 +3352,7 @@ internal open class RaftCmpActivity :
                 hostImeInsets.imeBottomPx = imeBottomPx
                 Snapshot.sendApplyNotifications()
             }
+            logImeDiagInsetsApplied(insets, imeBottomPx, tracker)
             // task #482: pageData is a one-shot snapshot taken before the first
             // inset dispatch, so it can carry zero/stale bar heights. Publish
             // every real dispatch to the shared layer, which merges it with the
@@ -3402,6 +3410,7 @@ internal open class RaftCmpActivity :
                             content.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom
                         },
                         onStateChanged = Snapshot::sendApplyNotifications,
+                        diag = ::imeDiagLog,
                 )
         imeAnimationTracker = tracker
         content.setWindowInsetsAnimationCallback(
@@ -3409,9 +3418,16 @@ internal open class RaftCmpActivity :
                         WindowInsetsAnimation.Callback(
                                 WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE
                         ) {
+                    // dm:@artin:#236: per IME animation progress lines (first frame, past half).
+                    private val diagProgress = HashMap<WindowInsetsAnimation, ImeDiagAnimationProgress>()
+
                     override fun onPrepare(animation: WindowInsetsAnimation) {
                         if (animation.typeMask and WindowInsets.Type.ime() == 0) return
                         tracker.onPrepare(animation)
+                        imeDiagLog(
+                                "anim_prepare id=${imeDiagId(animation)} typeMask=${animation.typeMask} " +
+                                        "stateImePx=${state.imeBottomPx} ${tracker.diagState()}",
+                        )
                     }
 
                     override fun onStart(
@@ -3420,6 +3436,15 @@ internal open class RaftCmpActivity :
                     ): WindowInsetsAnimation.Bounds {
                         if (animation.typeMask and WindowInsets.Type.ime() != 0) {
                             tracker.onStart(animation, animation.durationMillis)
+                            diagProgress[animation] = ImeDiagAnimationProgress()
+                            imeDiagLog(
+                                    "anim_start id=${imeDiagId(animation)} durationMs=${animation.durationMillis} " +
+                                            "userDriven=${animation.durationMillis < 0L} " +
+                                            "interpolator=${animation.interpolator?.javaClass?.simpleName ?: "null"} " +
+                                            "fraction=${imeDiagFraction(animation.fraction)} " +
+                                            "lowerImePx=${bounds.lowerBound.bottom} upperImePx=${bounds.upperBound.bottom} " +
+                                            "stateImePx=${state.imeBottomPx} ${tracker.diagState()}",
+                            )
                         }
                         return bounds
                     }
@@ -3429,14 +3454,40 @@ internal open class RaftCmpActivity :
                             runningAnimations: MutableList<WindowInsetsAnimation>,
                     ): WindowInsets {
                         if (runningAnimations.any { it.typeMask and WindowInsets.Type.ime() != 0 }) {
-                            tracker.onProgress(insets.getInsets(WindowInsets.Type.ime()).bottom)
+                            val imePx = insets.getInsets(WindowInsets.Type.ime()).bottom
+                            tracker.onProgress(imePx)
+                            for (animation in runningAnimations) {
+                                if (animation.typeMask and WindowInsets.Type.ime() == 0) continue
+                                val progress = diagProgress.getOrPut(animation) { ImeDiagAnimationProgress() }
+                                progress.frames++
+                                progress.lastImePx = imePx
+                                val half = !progress.loggedHalf && animation.interpolatedFraction >= 0.5f
+                                if (progress.frames == 1 || half) {
+                                    if (half) progress.loggedHalf = true
+                                    imeDiagLog(
+                                            "anim_progress id=${imeDiagId(animation)} at=${if (progress.frames == 1) "first" else "half"} " +
+                                                    "frame=${progress.frames} fraction=${imeDiagFraction(animation.interpolatedFraction)} " +
+                                                    "imePx=$imePx stateImePx=${state.imeBottomPx}",
+                                    )
+                                }
+                            }
                         }
                         return insets
                     }
 
                     override fun onEnd(animation: WindowInsetsAnimation) {
                         if (animation.typeMask and WindowInsets.Type.ime() == 0) return
-                        val summary = tracker.onEnd(animation, animation.durationMillis) ?: return
+                        val summary = tracker.onEnd(animation, animation.durationMillis)
+                        val progress = diagProgress.remove(animation)
+                        imeDiagLog(
+                                "anim_end id=${imeDiagId(animation)} durationMs=${animation.durationMillis} " +
+                                        "frames=${progress?.frames ?: -1} lastImePx=${progress?.lastImePx ?: -1} " +
+                                        "lastOfBatch=${summary != null} timedOut=${summary?.timedOut ?: "null"} " +
+                                        "stateImePx=${state.imeBottomPx} " +
+                                        "windowImePx=${content.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: -1} " +
+                                        tracker.diagState(),
+                        )
+                        if (summary == null) return
                         RaftAppLog.w(
                                 "SlockIme",
                                 "ime_animation_end durationMs=${summary.durationMs} " +
@@ -3450,6 +3501,111 @@ internal open class RaftCmpActivity :
         )
         return tracker
     }
+
+    // dm:@artin:#236 diagnostics (ime_diag): coalesced inset dispatch lines and a one-off window line.
+    private val imeDiagInsetsLimiter = ImeDiagInsetsLineLimiter()
+    private var imeDiagWindowLogged = false
+
+    @RequiresApi(30)
+    private fun logImeDiagInsetsApplied(
+        insets: WindowInsets,
+        imeBottomPx: Int,
+        tracker: AndroidImeAnimationTracker<WindowInsetsAnimation>?,
+    ) {
+        if (!imeDiagWindowLogged) {
+            imeDiagWindowLogged = true
+            logImeDiagWindowOnce()
+        }
+        val key =
+            "insets_applied systemImePx=$imeBottomPx " +
+                "navBottomPx=${insets.getInsets(WindowInsets.Type.navigationBars()).bottom} " +
+                "imeVisible=${insets.isVisible(WindowInsets.Type.ime())} " +
+                "usedImePx=${hostImeInsets?.imeBottomPx ?: -1} " +
+                "animInFlight=${tracker?.animationInFlight ?: "null"} " +
+                (tracker?.diagState() ?: "tracker=null")
+        imeDiagInsetsLimiter.admit(key)?.let(::imeDiagLog)
+    }
+
+    private fun logImeDiagWindowOnce() {
+        val window = window ?: return
+        // No platform getter for decorFitsSystemWindows: the host sets it false on API 30+
+        // (applyDecorFitsSystemWindows); Android 15 enforces edge-to-edge for targetSdk 35+.
+        val decorFits = if (Build.VERSION.SDK_INT >= 30) "false_set_by_host" else "legacy_flags"
+        val edgeToEdgeEnforced = Build.VERSION.SDK_INT >= 35 && applicationInfo.targetSdkVersion >= 35
+        val contentRoot = findViewById<View?>(android.R.id.content)?.parent as? View
+        imeDiagLog(
+            "window_state page=$pageName sdk=${Build.VERSION.SDK_INT} " +
+                "targetSdk=${applicationInfo.targetSdkVersion} decorFitsSystemWindows=$decorFits " +
+                "edgeToEdgeEnforced=$edgeToEdgeEnforced " +
+                "softInputMode=0x${Integer.toHexString(window.attributes.softInputMode)} " +
+                "contentRootPadTop=${contentRoot?.paddingTop ?: -1} contentRootPadBottom=${contentRoot?.paddingBottom ?: -1} " +
+                "hostImeInsets=${hostImeInsets != null} tracker=${imeAnimationTracker != null}",
+        )
+    }
+
+    /** Window IME state for the back / stack diagnostics lines. */
+    private fun imeDiagWindowState(): String {
+        val rootInsets = findViewById<View?>(android.R.id.content)?.rootWindowInsets
+        val systemImePx =
+            if (Build.VERSION.SDK_INT >= 30) rootInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: -1 else -1
+        val imeVisible =
+            if (Build.VERSION.SDK_INT >= 30) rootInsets?.isVisible(WindowInsets.Type.ime())?.toString() ?: "null" else "null"
+        return "systemImePx=$systemImePx imeVisible=$imeVisible usedImePx=${hostImeInsets?.imeBottomPx ?: -1} " +
+            (imeAnimationTracker?.diagState() ?: "tracker=null")
+    }
+
+    /**
+     * dm:@artin:#236: every back gesture through this window's navigation event dispatcher (system
+     * predictive back, Compose BackHandlers and NavDisplay share its processor): its start (edge,
+     * the RaftBackHandler labels registered), one line past half, and its end. Completion vs
+     * cancellation comes from the `back_handler_invoked` / `stack_back_preview_end` lines.
+     */
+    private fun observeImeDiagBackGestures() {
+        lifecycleScope.launch {
+            var inProgress = false
+            var loggedHalf = false
+            var samples = 0
+            var lastProgress = 0f
+            var maxProgress = 0f
+            var edge = NavigationEvent.EDGE_NONE
+            navigationEventDispatcher.transitionState.collect { state ->
+                if (state is NavigationEventTransitionState.InProgress) {
+                    val event = state.latestEvent
+                    if (!inProgress) {
+                        inProgress = true
+                        loggedHalf = false
+                        samples = 0
+                        maxProgress = 0f
+                        edge = event.swipeEdge
+                        imeDiagLog(
+                            "back_started edge=${imeDiagBackEdge(edge)} progress=${imeDiagFraction(event.progress)} " +
+                                "labels=${RaftImeDiagnostics.backHandlerLabelsSummary()} ${imeDiagWindowState()}",
+                        )
+                    } else if (!loggedHalf && event.progress >= 0.5f) {
+                        loggedHalf = true
+                        imeDiagLog("back_progress at=half progress=${imeDiagFraction(event.progress)} samples=${samples + 1}")
+                    }
+                    samples++
+                    lastProgress = event.progress
+                    maxProgress = maxOf(maxProgress, event.progress)
+                } else if (inProgress) {
+                    inProgress = false
+                    imeDiagLog(
+                        "back_ended edge=${imeDiagBackEdge(edge)} lastProgress=${imeDiagFraction(lastProgress)} " +
+                            "maxProgress=${imeDiagFraction(maxProgress)} samples=$samples " +
+                            "labels=${RaftImeDiagnostics.backHandlerLabelsSummary()} ${imeDiagWindowState()}",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun imeDiagBackEdge(edge: Int): String =
+        when (edge) {
+            NavigationEvent.EDGE_LEFT -> "left"
+            NavigationEvent.EDGE_RIGHT -> "right"
+            else -> "none"
+        }
 
     private var lastPublishedInsetsKey: String? = null
 

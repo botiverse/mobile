@@ -6,6 +6,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import build.raft.app.compat.ui.BackHandler
+import build.raft.app.compat.ui.RaftImeDiagnostics
 import build.raft.app.compat.ui.raftBackHandlerEnabled
 
 @Composable
@@ -29,10 +30,17 @@ internal fun RaftBackHandler(
     val currentOnBack by rememberUpdatedState(onBack)
     val currentOnLifecycleLog by rememberUpdatedState(onLifecycleLog)
     DisposableEffect(label) {
-        currentOnLifecycleLog?.invoke("registered label=${label ?: "unknown"}")
-        onDispose { currentOnLifecycleLog?.invoke("disposed label=${label ?: "unknown"}") }
+        val diagLabel = label ?: "unknown"
+        // dm:@artin:#236: which handler owns Back when a predictive back gesture starts (ime_diag back_*).
+        RaftImeDiagnostics.backHandlerRegistered(diagLabel)
+        currentOnLifecycleLog?.invoke("registered label=$diagLabel")
+        onDispose {
+            RaftImeDiagnostics.backHandlerDisposed(diagLabel)
+            currentOnLifecycleLog?.invoke("disposed label=$diagLabel")
+        }
     }
     BackHandler {
+        RaftImeDiagnostics.log("back_handler_invoked label=${label ?: "unknown"}")
         currentOnLifecycleLog?.invoke("invoked label=${label ?: "unknown"}")
         currentOnBack()
     }
