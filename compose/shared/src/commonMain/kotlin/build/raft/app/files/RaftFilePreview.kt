@@ -830,7 +830,12 @@ internal data class WireRaftFilePreviewLaunchPayload(
     val galleryAttachmentIds: List<String> = emptyList(),
     val galleryIndex: Int = 0,
     val agentId: String = "",
-    val workspacePath: String = ""
+    val workspacePath: String = "",
+    /**
+     * Where the comment box's images upload ([RaftFilePreviewPayload.commentImageChannelId]). A thread
+     * attachment page is always rebuilt from this route, so without it the box never offered Add image.
+     */
+    val commentImageChannelId: String = ""
 )
 
 internal fun newRaftFilePreviewSessionId(
@@ -8491,7 +8496,8 @@ private fun WireRaftFilePreviewLaunchPayload.toRestoredThreadAttachmentPayload()
         attachmentCommentsEnabled = attachmentCommentsEnabled,
         commentsInitiallyOpen = commentsInitiallyOpen,
         imageGallery = gallery,
-        imageGalleryIndex = galleryIndex
+        imageGalleryIndex = galleryIndex,
+        commentImageChannelId = commentImageChannelId.trim()
     )
 }
 
@@ -8531,7 +8537,8 @@ internal fun raftFilePreviewLaunchDescriptor(
                 attachmentCommentsEnabled = payload.attachmentCommentsEnabled,
                 commentsInitiallyOpen = payload.commentsInitiallyOpen,
                 galleryAttachmentIds = durableGalleryIds,
-                galleryIndex = if (durableGalleryIds.isEmpty()) 0 else matchingGalleryIndex
+                galleryIndex = if (durableGalleryIds.isEmpty()) 0 else matchingGalleryIndex,
+                commentImageChannelId = payload.commentImageChannelId.trim()
             )
         }
         RaftFilePreviewRouteAgentWorkspace ->
