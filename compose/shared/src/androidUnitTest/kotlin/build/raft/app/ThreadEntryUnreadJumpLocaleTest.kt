@@ -30,23 +30,23 @@ class ThreadEntryUnreadJumpLocaleTest {
     }
 
     @Test
-    fun unreadJumpPillResolvesAcrossAllEightAppLocalesWithCap() {
+    fun unreadJumpPillResolvesAcrossAllEightAppLocalesWithRealCount() {
         val expectedByLocale =
             mapOf(
-                "en" to Triple("1 unread", "5 unread", "99+ unread"),
-                "zh-CN" to Triple("1 条未读", "5 条未读", "99+ 条未读"),
-                "zh-TW" to Triple("1 則未讀", "5 則未讀", "99+ 則未讀"),
-                "ja" to Triple("未読 1 件", "未読 5 件", "未読 99+ 件"),
-                "ko" to Triple("1개 읽지 않음", "5개 읽지 않음", "99+개 읽지 않음"),
-                "es" to Triple("1 sin leer", "5 sin leer", "99+ sin leer"),
-                "pt-BR" to Triple("1 não lida", "5 não lidas", "99+ não lidas"),
-                "ru" to Triple("1 непрочитанное", "Непрочитанных: 5", "Непрочитанных: 99+"),
+                "en" to Triple("1 unread", "5 unread", "120 unread"),
+                "zh-CN" to Triple("1 条未读", "5 条未读", "120 条未读"),
+                "zh-TW" to Triple("1 則未讀", "5 則未讀", "120 則未讀"),
+                "ja" to Triple("未読 1 件", "未読 5 件", "未読 120 件"),
+                "ko" to Triple("1개 읽지 않음", "5개 읽지 않음", "120개 읽지 않음"),
+                "es" to Triple("1 sin leer", "5 sin leer", "120 sin leer"),
+                "pt-BR" to Triple("1 não lida", "5 não lidas", "120 não lidas"),
+                "ru" to Triple("1 непрочитанное", "Непрочитанных: 5", "Непрочитанных: 120"),
             )
 
         expectedByLocale.forEach { (locale, expected) ->
             assertEquals(expected.first, resolveLabel(locale, 1), "singular label in $locale")
             assertEquals(expected.second, resolveLabel(locale, 5), "plural label in $locale")
-            assertEquals(expected.third, resolveLabel(locale, 120), "capped 99+ label in $locale")
+            assertEquals(expected.third, resolveLabel(locale, 120), "large-count label in $locale")
         }
     }
 }
