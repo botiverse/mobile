@@ -9,6 +9,7 @@ import build.raft.app.data.RaftAgentControlsApi
 import build.raft.app.data.PlatformFile
 import build.raft.app.data.AgentActivityEntry
 import build.raft.app.data.AgentArchiveWorkspaceChoice
+import build.raft.app.data.agentDetailReadScopeFor
 import build.raft.app.data.AgentIssueReportRepository
 import build.raft.app.data.AgentIssueReportResult
 import build.raft.app.data.AgentIssueReportSubmission
@@ -812,7 +813,10 @@ internal class MemberDetailRouteProvider(
         val presenceRequest =
             serverMembersStore.beginAgentDetailPresenceProjection(server.id, selectedId)
         val cacheTicket = agentDetailCache?.ticket()
-        val detailResult = memberRepository.getAgentDetail(loadPlan.priority, selectedId)
+        // A Guest reads the public profile only: the private sections are 403
+        // `agent_directory_guest_forbidden` for it, and its page shows none of them (Profile tab only).
+        val detailResult =
+            memberRepository.getAgentDetail(loadPlan.priority, selectedId, agentDetailReadScopeFor(server.role))
         // Tenny rule 1: the answer is the requesting account's data for this agent even when the
         // page moved on (server switch); the cache keeps it under that key. Rule 2: lost access
         // (non-auth 403 / 404 / gone) evicts it.
