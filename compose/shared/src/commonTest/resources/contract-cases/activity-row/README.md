@@ -339,7 +339,8 @@ paging and a filtered view's own list. Shared: `reduceInboxRowsPull`
    `streamOnly: true` stays list mode (`stream_only_off_state_stays_list_mode`).
 2. **Pull, never a list read.** A socket event, a reconnect, the foreground,
    a log-lane `conversation` change and a row the position rule would re-read
-   (rule 14) pull the row lane at once (`stream_only_reconnect_pulls_no_list_read`); with nothing
+   (rule 14) pull the row lane at once (`stream_only_reconnect_pulls_no_list_read`;
+   while pulls fail, rule 6); with nothing
    new the client still pulls every 60 s (`INBOX_STREAM_ONLY_FLOOR_PULL_MS`;
    the app: only in the foreground with Activity visible, at once on return).
    A `held` pull keeps cursor, rows and totals and pulls after `retryAfterMs`
@@ -357,14 +358,26 @@ paging and a filtered view's own list. Shared: `reduceInboxRowsPull`
    pulls go on from the cursor held and their changes and totals apply, but
    the client is not caught up (`caughtUp: false`) and each re-read sends the
    cursor it holds then (`stream_only_null_cursor_pulls_other_entities_keeps_rereading`).
-6. **No answer at all** (§6.0, §6.2c (d)): longer than 30 s
-   (`INBOX_ROWS_HELD_BOUND_MS`) with no pull answer is `rows_unavailable`:
-   keep the rows, bootstrap with the §2 backoff
-   (`stream_only_no_answer_past_held_bound_is_rows_unavailable`). A held
-   answer is an answer and restarts the 30 s
-   (`stream_only_held_resets_no_answer_watchdog`). Within the bound a failed
-   pull is retried as a pull; its delay is the client's (`next` without
-   `afterMs`).
+6. **No answer at all** (§6.0, §6.2c (d), §6.5 (4)): 30 s
+   (`INBOX_ROWS_HELD_BOUND_MS`) with no pull answer, counted from the first
+   pull without one, is `rows_unavailable`: keep the rows, bootstrap with the
+   §2 backoff (`stream_only_no_answer_past_held_bound_is_rows_unavailable`,
+   `stream_only_outage_bootstraps_30s_after_its_first_failed_pull`). So one
+   failed pull after a quiet minute reads no list
+   (`stream_only_failed_pull_after_a_quiet_minute_reads_no_list`). An `ok` or a
+   held answer ends the 30 s (`stream_only_held_resets_no_answer_watchdog`), a
+   first window does not. Within the bound a failed
+   pull is retried as a pull. **Failed pulls back off** (§6.5 (3), Tenny
+   7c5f878f): 5 s, 15 s, then every 60 s, counted apart from the first window's
+   backoff, and within the bound never later than the bound. Only a pull
+   answered `ok` starts them over, not a first window, a held answer or an
+   error; a held answer still says when to pull next. A first window that
+   answers while pulls fail is followed by a pull after that step, not at
+   once. Meanwhile nothing on the page pulls sooner (a socket event, the log
+   lane, an ask for totals); a reconnect or the foreground does, and starts
+   nothing over
+   (`stream_only_failing_pulls_back_off_first_windows_do_not_reset`,
+   `stream_only_only_an_ok_pull_resets_the_failure_backoff`).
 7. **Pages** (§6.2b). A stream upsert for a row sorting after the loaded
    pages (older activity than `loadedThrough`) is held, not shown, until a
    page reaches it; one with new activity inside them is shown at once
@@ -887,3 +900,4 @@ web's loader lists the case in its own `FLAG_OFF_DIFFERS`, not here.
 | 2026-12-20 | Tenny | #raft-architecture:#67 (590bd425, 8797581b), #raft-architecture:#101 | `inplace_check_answer_behind_sent_read_not_judged`, `inplace_check_answer_with_sent_read_is_judged`, `inplace_check_no_read_sent_difference_is_conflict` | A row check whose answer is from before the read this client sent is `not_judged`, cause `read_model_behind`, and an audit looks again about 35 s later; an answer that has the read is judged, and with no read sent every difference is a conflict. | web: none (this change). app: until it records the read it sent and the one answered |
 | 2026-12-20 | Tenny | #raft-architecture:#67 (541e4e04) | `stream_only_joint_row_read_moves_badge`, `stream_only_joint_row_list_read_moves_badge` | Stream-only: when a held joint row's own unread changes locally (a read the client knows, or its list read brings another unread), the badge moves at once by that row's own difference, and the next `inboxTotals` overwrites: row and badge move together, as for other rows. | web and app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers) |
 | 2026-12-20 | Tenny, Scout | #raft-architecture:#67 (a2bb5866, 59b1b03b) | `stream_only_joint_read_already_in_totals_asks_again`, `stream_only_joint_read_then_older_totals_asks_again`, `stream_only_joint_live_message_asks_for_totals`, `stream_only_asked_totals_one_at_a_time_5s_apart`, `stream_only_asked_totals_ignored_by_old_server`, `stream_only_asked_totals_pending_rows_go_on`, `stream_only_asked_totals_stop_after_6_repeats`, `stream_only_own_action_on_object_row_moves_object_counts`; changed: `stream_only_pull_before_row_change_repulls_and_keeps_nudge` (its last pull is sent with the ask of its two joint messages) | Stream-only: after a joint row's unread changed, a pull asks for totals counted with everything committed before it (`totalsFrom=now`), and those are final; waiting for them (`totalsPending`) holds no row; one at a time, 5 s apart, at most 6 repeats. An own Mark read or Done on an object row moves only the object counts, by one row: the shared reducer took the row's unread off the conversations' counts too. No earlier case stated the old numbers. | web and app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers) |
+| 2026-12-20 | Tenny, Scout | #raft-architecture:#67 (7c5f878f, c84218de) | `stream_only_failing_pulls_back_off_first_windows_do_not_reset`, `stream_only_only_an_ok_pull_resets_the_failure_backoff`, `stream_only_failed_pull_after_a_quiet_minute_reads_no_list`, `stream_only_outage_bootstraps_30s_after_its_first_failed_pull`; changed: `stream_only_no_answer_past_held_bound_is_rows_unavailable` (after the first window the pull waits 60 s, not 0), `stream_only_held_resets_no_answer_watchdog` (the 30 s start at the first failure after the held answer) | Stream-only: failed pulls back off (5, 15, 60 s) and only a pull answered `ok` starts them over. A first window did, so with only the pull failing a client sent 12-14 pulls and read 2 whole lists a minute; now one of each. The 30 s without an answer count from the first failed pull, not from the last answer: one failed pull after a quiet minute read the whole list. | web and app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers) |

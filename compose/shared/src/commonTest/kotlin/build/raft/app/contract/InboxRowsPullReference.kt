@@ -21,7 +21,7 @@ import kotlin.time.Instant
  * - `reduceInboxRowsPull` and its helpers: slock `packages/shared/src/inboxRowsPull.ts`
  * - `checkInboxRow*`: slock `packages/shared/src/inboxRowCheck.ts`
  *
- * both at botiverse/slock 2939b8a8689f2b0dd345a1a1cb09999cc0b2cccf (the activity-row SOURCE_SHA it was ported at).
+ * both at botiverse/slock c8f23ed3d547205afff45cd11c64c3b72ea7c705 (the activity-row SOURCE_SHA it was ported at).
  * Line for line, names kept (Kotlin case), so a slock change maps onto it. It reuses the app's own port of the per-row
  * position rule (ActivityRowPosition.kt = slock activityRowPosition.ts), whose `keep` returns the same instance as
  * slock's does, so slock's `===` identity checks are `===` here too.
@@ -199,11 +199,18 @@ internal data class InboxPullState(
     val received: List<String>,
     val ownActions: Map<String, InboxOwnActionBefore>,
     val nowMs: Long,
-    val lastAnswerAtMs: Long,
     val filteredView: InboxFilteredView?,
     val expected: Map<String, InboxPullExpected>,
     val totalsAsk: InboxTotalsAsk,
+    /** Pulls have had no answer since the last one answered `ok` (slock `InboxPullBackoff`). null: none failed. */
+    val pullBackoff: InboxPullBackoff?,
 )
+
+/**
+ * slock `InboxPullBackoff` (§6.5 (3), (4)): pulls without an answer since an `ok` one ([failures]), when the next may go
+ * out ([retryAtMs]), and the first without an answer since an `ok` or `held` one ([silentSinceMs], null: held since).
+ */
+internal data class InboxPullBackoff(val failures: Int, val retryAtMs: Long, val silentSinceMs: Long?)
 
 internal data class InboxPullResult(val state: InboxPullState, val next: InboxPullNext, val checks: List<InboxRowCheck>? = null)
 
@@ -220,9 +227,9 @@ internal fun initialInboxPullState(
     InboxPullState(
         mode = "sync", cursor = cursor, rows = rows.associateBy { it.id }, excludes = emptyList(), backoffStep = null, totals = totals,
         streamOnly = streamOnly ?: false, awaitingSyncCursor = false, loadedThrough = loadedThrough, received = received ?: emptyList(),
-        ownActions = emptyMap(), nowMs = 0, lastAnswerAtMs = 0, filteredView = null, expected = emptyMap(),
+        ownActions = emptyMap(), nowMs = 0, filteredView = null, expected = emptyMap(),
         logCursor = logCursor, rowLaneSeq = null, removed = emptyMap(), removedAtRequest = null, local = emptyMap(), takenBack = emptyMap(),
-        totalsAsk = noTotalsAsk(null),
+        totalsAsk = noTotalsAsk(null), pullBackoff = null,
     )
 
 private fun InboxTotalsAsk.notAsked() = copy(asked = null, sent = false, repeatAtMs = 0, repeats = 0)
@@ -260,9 +267,25 @@ internal fun inboxTimeMs(time: String): Double = runCatching { Instant.parse(tim
 
 /** slock `reduceInboxRowsPull`. */
 internal fun reduceInboxRowsPullReference(state: InboxPullState, event: InboxPullEvent): InboxPullResult {
-    val result = reduceEvent(state, event)
+    val result = afterPullBackoff(event, reduceEvent(state, event))
     val next = withTotalsAsk(state, event, result)
     return if (next == result.next) result else result.copy(next = next)
+}
+
+/** How long until a failing pull may go out again, or the first pull after a first window meanwhile. 0: none failed. */
+private fun pullBackoffMs(state: InboxPullState): Long = state.pullBackoff?.let { max(0L, it.retryAtMs - state.nowMs) } ?: 0L
+
+/** The step the next pull waits after `failures` in a row: 5 s, 15 s, 60 s, capped. */
+private fun pullBackoffStepMs(failures: Int): Long = InboxRowsBootstrapBackoffMs[min(failures, InboxRowsBootstrapBackoffMs.size - 1)]
+
+private fun InboxPullEvent.isReconnectOrForeground() = this is InboxPullEvent.Trigger && trigger != ActivityRowPullTrigger.Socket
+
+/** Stream-only, while pulls fail (§6.5 (3)): nothing here asks for one sooner than the backoff says, but a reconnect or the foreground. */
+private fun afterPullBackoff(event: InboxPullEvent, result: InboxPullResult): InboxPullResult {
+    val next = result.next
+    if (next.request != "pull" || event is InboxPullEvent.Pull || event.isReconnectOrForeground() || !inboxStreamOnly(result.state)) return result
+    val waitMs = pullBackoffMs(result.state)
+    return if (next.afterMs >= waitMs) result else result.copy(next = next.copy(afterMs = waitMs))
 }
 
 private fun withTotalsAsk(before: InboxPullState, event: InboxPullEvent, result: InboxPullResult): InboxPullNext {
@@ -270,7 +293,8 @@ private fun withTotalsAsk(before: InboxPullState, event: InboxPullEvent, result:
     val next = result.next
     val ask = state.totalsAsk
     if (!inboxStreamOnly(state) || next.request == "snapshot" || (ask.asked == null && !ask.due)) return next
-    val dueMs = totalsAskDueMs(state)
+    // While pulls fail, with the next one; a reconnect or the foreground does not wait for it (afterPullBackoff).
+    val dueMs = max(totalsAskDueMs(state), if (event.isReconnectOrForeground()) 0L else pullBackoffMs(state))
     val totalsFrom = ask.asked ?: "now"
     // An event in between: only a change that starts an ask has a pull of its own.
     if (next.request == "none") return if (ask.asked != null || before.totalsAsk.due) next else InboxPullNext("pull", dueMs, totalsFrom = totalsFrom)
@@ -287,8 +311,8 @@ private fun answeredAsk(ask: InboxTotalsAsk, nowMs: Long, pending: ActivityRowTo
 
 private fun reduceEvent(state: InboxPullState, event: InboxPullEvent): InboxPullResult =
     when (event) {
-        is InboxPullEvent.Pull -> applyPull(state.copy(lastAnswerAtMs = state.nowMs), event.answer)
-        is InboxPullEvent.Snapshot -> applySnapshot(state.copy(lastAnswerAtMs = state.nowMs), event)
+        is InboxPullEvent.Pull -> applyPull(state, event.answer)
+        is InboxPullEvent.Snapshot -> applySnapshot(state, event)
         InboxPullEvent.SnapshotFailed -> {
             val step = nextBackoffStep(state)
             InboxPullResult(state.copy(backoffStep = step, removedAtRequest = null), snapshotNext(state, InboxRowsBootstrapBackoffMs[step]))
@@ -318,11 +342,27 @@ private fun reduceEvent(state: InboxPullState, event: InboxPullEvent): InboxPull
             var failed = state
             val ask = failed.totalsAsk
             if (ask.sent) failed = failed.copy(totalsAsk = if (ask.repeats >= InboxTotalsAskRepeats) ask.notAsked() else ask.copy(sent = false))
-            // §6.0, §6.2c (d): no answer at all for longer than the held bound is rows_unavailable.
-            if (inboxStreamOnly(failed) && failed.nowMs - failed.lastAnswerAtMs > InboxRowsHeldBoundMs) {
-                InboxPullResult(failed.copy(backoffStep = 0), snapshotNext(failed, InboxRowsBootstrapBackoffMs[0]))
-            } else {
+            // §6.0, §6.2c (d): no answer at all (a held one counts) for the held bound, from the first failed pull on, is
+            // rows_unavailable: keep showing the rows and bootstrap with the §2 backoff.
+            if (!inboxStreamOnly(failed)) {
                 InboxPullResult(failed, InboxPullNext("pull", InboxRowsDefaultRetryMs))
+            } else {
+                val failures = (failed.pullBackoff?.failures ?: 0) + 1
+                val stepMs = pullBackoffStepMs(failures)
+                val silentSinceMs = failed.pullBackoff?.silentSinceMs ?: failed.nowMs
+                val silentMs = failed.nowMs - silentSinceMs
+                if (silentMs >= InboxRowsHeldBoundMs) {
+                    // First windows already backing off (failing, or with a null cursor) keep their step.
+                    val step = failed.backoffStep ?: 0
+                    InboxPullResult(
+                        failed.copy(backoffStep = step, pullBackoff = InboxPullBackoff(failures, failed.nowMs + stepMs, silentSinceMs)),
+                        snapshotNext(failed, InboxRowsBootstrapBackoffMs[step]),
+                    )
+                } else {
+                    // Inside the bound the next step (5 s, 15 s, 60 s), but never past the bound: that pull's failure bootstraps.
+                    val afterMs = min(stepMs, InboxRowsHeldBoundMs - silentMs)
+                    InboxPullResult(failed.copy(pullBackoff = InboxPullBackoff(failures, failed.nowMs + afterMs, silentSinceMs)), InboxPullNext("pull", afterMs))
+                }
             }
         }
         is InboxPullEvent.LiveUnread -> applyLiveMessage(state, event)
@@ -386,7 +426,12 @@ private fun applyPull(state: InboxPullState, answer: InboxPullAnswer): InboxPull
     }
     // Held: nothing was read. Keep the cursor the client held; ask again, read no list. Stream-only turned off: list mode.
     if (served == ActivityRowInboxRowsState.Held) {
-        val held = state.copy(streamOnly = streamOnly, totalsAsk = answeredAsk(state.totalsAsk, state.nowMs, answer.totalsPending))
+        val held =
+            state.copy(
+                streamOnly = streamOnly, totalsAsk = answeredAsk(state.totalsAsk, state.nowMs, answer.totalsPending),
+                // The server answers, and says when to pull; the next failure still takes the next step.
+                pullBackoff = state.pullBackoff?.copy(retryAtMs = state.nowMs, silentSinceMs = null),
+            )
         if (wasStreamOnly && !streamOnly) {
             return InboxPullResult(
                 held.copy(awaitingSyncCursor = false, filteredView = null, totalsAsk = noTotalsAsk(state.totalsAsk.startedAtMs)),
@@ -418,6 +463,8 @@ private fun applyPull(state: InboxPullState, answer: InboxPullAnswer): InboxPull
             filteredView = if (wasStreamOnly) followFilteredView(state, changes) else state.filteredView,
             rowLaneSeq = rowLaneSeq, removed = removed, local = applied.local, takenBack = applied.takenBack,
             totalsAsk = answeredAsk(state.totalsAsk, state.nowMs, answer.totalsPending),
+            // Pulls are answered again: the next failure starts at the first step.
+            pullBackoff = null,
         )
 
     // Back from list mode (the flag turned on): the rows came from list reads, so take a snapshot.
@@ -754,8 +801,18 @@ private fun applySnapshot(state: InboxPullState, snapshot: InboxPullEvent.Snapsh
     }
     // A bootstrap in list mode asks the capability again (the flag may have turned on).
     if (state.mode == "list") return InboxPullResult(read, InboxPullNext("pull", 0))
-    // The cursor came with the content: take it as is, pull at once.
-    if (snapshot.syncCursor != null) return InboxPullResult(read.copy(cursor = snapshot.syncCursor, awaitingSyncCursor = false), InboxPullNext("pull", 0))
+    // The cursor came with the content: take it as is, pull at once. While pulls fail, after their step instead: this
+    // window says nothing of the pull.
+    if (snapshot.syncCursor != null) {
+        val backoff = state.pullBackoff
+        return InboxPullResult(
+            read.copy(
+                cursor = snapshot.syncCursor, awaitingSyncCursor = false,
+                pullBackoff = backoff?.copy(retryAtMs = state.nowMs + pullBackoffStepMs(backoff.failures)),
+            ),
+            InboxPullNext("pull", 0),
+        )
+    }
     // No cursor for this content: read the first window again later (stream-only: on the backoff; pulls go on).
     if (streamOnly) {
         val step = nextBackoffStep(state)
