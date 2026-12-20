@@ -13,6 +13,8 @@ import android.os.Looper
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import build.raft.app.core.data.diagnostics.RaftAppLog
+import build.raft.app.data.mapAndroidRecordAudioPermission
+import build.raft.dictation.core.DictationMicPermissionState
 import build.raft.app.shared.RaftActivityPageOpens
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
@@ -41,6 +43,10 @@ internal object AndroidRecordAudioPermissionBridge {
 
     @Volatile
     private var resumedActivity: WeakReference<Activity>? = null
+
+    /** Set once a runtime RECORD_AUDIO request in this process came back denied (`mic_permission_state`). */
+    @Volatile
+    private var deniedByRequest = false
 
     private var pendingRequest: CompletableDeferred<Boolean>? = null
     private var pendingActivity: WeakReference<Activity>? = null
@@ -98,6 +104,7 @@ internal object AndroidRecordAudioPermissionBridge {
             audioIndex >= 0 &&
                 audioIndex < grantResults.size &&
                 grantResults[audioIndex] == PackageManager.PERMISSION_GRANTED
+        if (audioIndex >= 0) deniedByRequest = !granted
         val deferred =
             synchronized(lock) {
                 pendingActivity = null
@@ -105,6 +112,23 @@ internal object AndroidRecordAudioPermissionBridge {
             }
         deferred?.complete(granted)
         return true
+    }
+
+    /** Prompt-free `mic_permission_state` snapshot (see [mapAndroidRecordAudioPermission]). */
+    fun recordAudioPermissionState(appContext: Context): DictationMicPermissionState {
+        val granted =
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        val rationale =
+            !granted &&
+                resumedActivity?.get()?.let {
+                    ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.RECORD_AUDIO)
+                } == true
+        return mapAndroidRecordAudioPermission(
+            granted = granted,
+            deniedByRequestThisProcess = deniedByRequest,
+            shouldShowRationale = rationale,
+        )
     }
 
     suspend fun ensureRecordAudioPermission(appContext: Context): Boolean =

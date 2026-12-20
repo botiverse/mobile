@@ -8,6 +8,7 @@ import build.raft.dictation.core.DICTATION_PCM16_BYTES_PER_SAMPLE
 import build.raft.dictation.core.DictationAudioLevelMeter
 import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.DictationMicPermissionState
 import build.raft.dictation.core.dictationChunkByteSize
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.sound.sampled.AudioFormat
@@ -94,6 +95,9 @@ class DesktopVoiceDictationAudioRecorder(
     override val sampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ,
     private val stopJoinTimeoutMs: Long = DEFAULT_STOP_JOIN_TIMEOUT_MS,
 ) : DictationAudioSource {
+    /** Desktop has no runtime mic permission model for dictation telemetry. */
+    override fun micPermissionState(): DictationMicPermissionState = DictationMicPermissionState.Unsupported
+
     private class ActiveCapture(
         val line: DesktopVoiceDictationPcmLine,
         val stopRequested: AtomicBoolean = AtomicBoolean(false),

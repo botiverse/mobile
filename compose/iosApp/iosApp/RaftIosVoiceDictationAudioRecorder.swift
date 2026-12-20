@@ -271,6 +271,24 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
         }
     }
 
+    func microphonePermissionToken() -> String? {
+        if #available(iOS 17.0, *) {
+            switch AVAudioApplication.shared.recordPermission {
+            case .granted: return "granted"
+            case .denied: return "denied"
+            case .undetermined: return "undetermined"
+            @unknown default: return nil
+            }
+        } else {
+            switch AVAudioSession.sharedInstance().recordPermission {
+            case .granted: return "granted"
+            case .denied: return "denied"
+            case .undetermined: return "undetermined"
+            @unknown default: return nil
+            }
+        }
+    }
+
     func startCapture(listener: RaftIosVoiceDictationRecorderListener) {
         let previous = detachActiveCapture()
         teardown(previous, flushTail: false)

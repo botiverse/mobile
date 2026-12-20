@@ -163,6 +163,7 @@ class DictationEngine(
         var permitFinishedAtMs: Long? = null
         var wsConnectStartedAtMs: Long? = null
         var wsConnectedAtMs: Long? = null
+        var micPermissionState: DictationMicPermissionState? = null
         var parallelPermit: Boolean = false
         var callerContextFallback: Boolean = false
         var reusableActive: Boolean = false
@@ -280,6 +281,7 @@ class DictationEngine(
                 sessionSeq = sessionSeq,
                 enginePreloaded = enginePreloaded,
                 micWarmed = micWarmed,
+                micPermissionState = micPermissionState,
             )
 
         fun markRecorderNeedsStop() {
@@ -676,6 +678,9 @@ class DictationEngine(
 
                     val preAuthorized =
                         runCatching { session.audioSource.hasPermission() }.getOrDefault(false)
+                    val micPermissionState =
+                        runCatching { session.audioSource.micPermissionState() }.getOrNull()
+                    synchronized(stateLock) { session.micPermissionState = micPermissionState }
                     if (takenWarmStream == null && preAuthorized) {
                         synchronized(stateLock) {
                             session.parallelPermit = true
@@ -4756,6 +4761,7 @@ class DictationEngine(
                 sessionSeq = summary.sessionSeq ?: timing.sessionSeq,
                 enginePreloaded = summary.enginePreloaded ?: timing.enginePreloaded,
                 micWarmed = summary.micWarmed ?: timing.micWarmed,
+                micPermissionState = summary.micPermissionState ?: timing.micPermissionState,
                 connectMode = resolvedConnectMode,
             )
         runCatching {

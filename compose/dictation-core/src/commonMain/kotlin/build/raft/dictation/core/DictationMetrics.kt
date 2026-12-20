@@ -159,7 +159,22 @@ data class DictationSessionTiming(
     val sessionSeq: Int? = null,
     val enginePreloaded: Boolean? = null,
     val micWarmed: Boolean? = null,
+    /** Mic permission state captured right before `connect_mode` resolved; null if not captured. */
+    val micPermissionState: DictationMicPermissionState? = null,
 )
+
+/**
+ * Closed `mic_permission_state` enum on `slock.composer.voice_dictation_session` (web parity, slock#19601).
+ * [Pending] is the web "Permissions API probe not settled yet" token; native platforms read their
+ * permission synchronously and never emit it. A `null` state means it was not captured.
+ */
+enum class DictationMicPermissionState(val wire: String) {
+    Granted("granted"),
+    Prompt("prompt"),
+    Denied("denied"),
+    Unsupported("unsupported"),
+    Pending("pending"),
+}
 
 /** Immutable zero-text summary emitted once per ended voice dictation session. */
 data class DictationSessionSummary(
@@ -192,6 +207,8 @@ data class DictationSessionSummary(
     val enginePreloaded: Boolean? = null,
     /** True when mic capture reused a prewarmed audio pipeline, null if unknown/not applicable (`mic_warmed`). */
     val micWarmed: Boolean? = null,
+    /** Mic permission state captured right before `connect_mode` resolved (`mic_permission_state`). */
+    val micPermissionState: DictationMicPermissionState? = null,
     /** `"parallel"` when permit ran concurrently with mic start, `"serial"` otherwise (`connect_mode`). */
     val connectMode: String? = null,
     /** True when the session switched from primary `url` to `fallbackUrl` before `ready`. */

@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.model.ServerId
+import build.raft.dictation.core.DictationMicPermissionState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -319,6 +320,7 @@ class VoiceDictationSessionMetricsTest {
                     sessionSeq = 2,
                     enginePreloaded = true,
                     micWarmed = false,
+                    micPermissionState = DictationMicPermissionState.Prompt,
                     connectMode = "parallel",
                 ),
             )
@@ -330,6 +332,16 @@ class VoiceDictationSessionMetricsTest {
         assertEquals("true", splitAttrs["engine_preloaded"]?.jsonPrimitive?.content)
         assertEquals("false", splitAttrs["mic_warmed"]?.jsonPrimitive?.content)
         assertEquals("parallel", splitAttrs["connect_mode"]?.jsonPrimitive?.content)
+        assertEquals("prompt", splitAttrs["mic_permission_state"]?.jsonPrimitive?.content)
+        assertFalse("mic_permission_state" in attrs) // not captured -> omitted (null)
+        for (state in DictationMicPermissionState.entries) {
+            val a = voiceDictationSessionTraceAttrs(fullSummary.copy(micPermissionState = state))
+            assertEquals(state.wire, a["mic_permission_state"]?.jsonPrimitive?.content)
+        }
+        assertEquals(
+            listOf("granted", "prompt", "denied", "unsupported", "pending"),
+            DictationMicPermissionState.entries.map { it.wire },
+        )
         assertEquals(646L, splitAttrs["connect_ms"]?.jsonPrimitive?.long)
 
         val clampedSplitAttrs =

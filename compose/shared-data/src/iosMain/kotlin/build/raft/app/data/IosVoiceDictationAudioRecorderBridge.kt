@@ -7,6 +7,7 @@ import build.raft.dictation.core.DICTATION_OPUS_SAMPLE_RATES_HZ
 import build.raft.dictation.core.DictationAudioCodec
 import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.DictationMicPermissionState
 import build.raft.dictation.core.DictationOpusEncoder
 import build.raft.dictation.core.DictationOpusEncoderFactory
 import build.raft.dictation.core.DictationOpusPacketClass
@@ -46,6 +47,12 @@ interface RaftIosVoiceDictationRecorderListener {
 interface RaftIosVoiceDictationNativeRecorder {
     val sampleRateHz: Int
     fun hasMicrophonePermission(): Boolean = false
+
+    /**
+     * Raw `recordPermission` token: `granted`, `denied` or `undetermined`
+     * (`AVAudioApplication`/`AVAudioSession`); anything else/`null` means unknown.
+     */
+    fun microphonePermissionToken(): String? = null
     fun startCapture(listener: RaftIosVoiceDictationRecorderListener)
     fun stopCapture()
 }
@@ -145,6 +152,9 @@ private class IosVoiceDictationAudioRecorderAdapter(
 
     override fun hasPermission(): Boolean =
         runCatching { nativeRecorder.hasMicrophonePermission() }.getOrDefault(false)
+
+    override fun micPermissionState(): DictationMicPermissionState? =
+        mapIosRecordPermissionToken(runCatching { nativeRecorder.microphonePermissionToken() }.getOrNull())
 
     override suspend fun start(
         onChunk: (pcm16: ByteArray, level: Float?) -> Unit,

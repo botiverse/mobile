@@ -1148,6 +1148,8 @@ class DictationEngineTest {
             object : DictationAudioSource {
                 override val sampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ
                 override fun hasPermission(): Boolean = granted
+                override fun micPermissionState(): DictationMicPermissionState =
+                    if (granted) DictationMicPermissionState.Granted else DictationMicPermissionState.Prompt
                 override suspend fun start(onChunk: (pcm16: ByteArray, level: Float?) -> Unit): DictationAudioStartResult =
                     DictationAudioStartResult.Started
                 override suspend fun stop() = Unit
@@ -1245,11 +1247,13 @@ class DictationEngineTest {
         assertEquals(false, finished[0].enginePreloaded)
         assertNull(finished[0].micWarmed)
         assertEquals("serial", finished[0].connectMode)
+        assertEquals(DictationMicPermissionState.Prompt, finished[0].micPermissionState)
         assertEquals(55L, finished[0].readyWaitMs)
 
         assertEquals(2, finished[1].sessionSeq)
         assertEquals(true, finished[1].enginePreloaded)
         assertEquals("parallel", finished[1].connectMode)
+        assertEquals(DictationMicPermissionState.Granted, finished[1].micPermissionState)
         assertEquals(35L, finished[1].readyWaitMs)
         engine.dispose()
     }
