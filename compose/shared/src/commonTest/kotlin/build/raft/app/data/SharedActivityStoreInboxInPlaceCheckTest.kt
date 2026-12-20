@@ -17,6 +17,7 @@ import build.raft.app.model.ServerId
 import build.raft.app.model.ThreadUpdated
 import build.raft.app.network.sync.ReplyPreview
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
@@ -648,13 +649,17 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         readingOnSight: () -> Set<String>?,
         rowPosition: Boolean = false,
         foreground: MutableStateFlow<Boolean> = MutableStateFlow(true),
+        /** The page's reads, which the store sees as sent (owner `test-env`/`user-1`/`server-1`). */
+        coordinator: ReadReceiptCoordinator? = null,
     ): SelectedFollowupFixture {
         val inbox = RowCapableInbox(listAnswers = listAnswers, rowAnswers = rowAnswers)
         val sent = mutableListOf<Sent>()
+        val ownerFactory: (String, String) -> ReadReceiptOwner = { serverId, accountId -> ReadReceiptOwner("test-env", accountId, serverId) }
         val store =
             activityStore(
                 scope = backgroundScope,
                 inboxRepository = inbox,
+                readReceiptOwnerFactory = ownerFactory.takeIf { coordinator != null },
                 perReceiverStateVersionStore = PerReceiverStateVersionStore(InMemoryRaftKeyValueStore()),
                 realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
                 nowMillis = { testScheduler.currentTime },
@@ -664,9 +669,17 @@ class SharedActivityStoreInboxInPlaceCheckTest {
                 conversationsReadOnSight = readingOnSight,
                 inPlaceCheckSink = { serverId, check -> sent += Sent(serverId, check) },
             )
+        if (coordinator != null) store.updateRuntimeIntegrations(readReceiptCoordinator = coordinator)
         store.dispatch(SharedActivityIntent.LoadInitial)
         runCurrent()
         return SelectedFollowupFixture(store, inbox, sent)
+    }
+
+    /** A read-to-seq that never answers: the page's read sent and not acked. */
+    private class UnansweredReadReceiptRepository(
+        private val base: FakeReadReceiptRepository = FakeReadReceiptRepository(),
+    ) : ReadReceiptRepository by base {
+        override suspend fun markChannelReadToSeq(channelId: ChannelId, seq: Long): DataResult<ReadReceiptResult> = awaitCancellation()
     }
 
     private fun liveSelected(id: String, channelId: String, seq: Long, activeConversationId: String? = channelId) =
@@ -727,7 +740,7 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         runCurrent()
         assertTrue(f.inbox.rowReads.isEmpty(), "must wait full 30s before re-checking")
 
-        // At +30s, a single-row read runs and confirms server convergence (unread=0/0).
+        // At +30s, a single-row read runs: the server converged (unread 0); the recheck reports the row shown now.
         advanceTimeBy(1L)
         runCurrent()
         val rowRead = f.inbox.rowReads.single()
@@ -740,15 +753,17 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         val followup = f.sent.last().check
         assertEquals("channel:channel-1", followup.entityId)
         assertEquals(InboxRefreshTrigger.MessageNew, followup.trigger)
-        assertEquals("match", followup.result)
-        assertEquals(ActivityInPlaceCheckOutcome.Noop, followup.outcome)
+        // #raft-architecture:#67 (Tenny ba1ec0e9): the recheck compares the row shown at recheck time, not the
+        // patch's 0, with the fresh answer.
+        val shown = f.store.state.value.snapshot!!.items.first { it.key == channelRow.key }
+        assertEquals(if (shown.unreadCount == 0) "match" else "unread", followup.result)
         assertEquals(1, followup.sampleRate, "selected follow-ups are never sampled out")
         assertEquals("row", followup.scope)
         assertEquals("risingwave", followup.backend)
         assertEquals(true, followup.selected)
         assertNull(followup.notJudgedCause)
         val fields = followup.fields()
-        assertEquals("0/0", fields["unread"])
+        assertEquals("${shown.unreadCount}/0", fields["unread"])
         assertEquals("0/0", fields["mention"])
         assertEquals("11/11", fields["position"])
         assertEquals("list", fields["initial_scope"])
@@ -807,8 +822,12 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         assertEquals(2, f.sent.size, "no extra check emitted")
     }
 
+    /**
+     * #raft-architecture:#67 (Tenny ba1ec0e9): every unread/@ conflict is re-checked, selected or not, whatever the
+     * local count, and the re-check reports the row shown at re-check time, not a hard-coded 0.
+     */
     @Test
-    fun unselectedOrNonZeroLocalUnreadConflictDoesNotScheduleSelectedFollowup() = runTest {
+    fun anyUnreadConflictSchedulesTheRecheckWhichReportsTheRowShownThen() = runTest {
         // Case 1: selected=0 + unread=0/1 (user left conversation before the list check ran).
         var reading = setOf("channel-1")
         val servedUnread = channelRow.copy(latestActivitySeq = "11", unreadCount = 1)
@@ -822,14 +841,16 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         reading = emptySet()
         unselected.store.dispatch(SharedActivityIntent.Refresh)
         runCurrent()
-        assertEquals(1, unselected.sent.size)
         assertEquals(false, unselected.sent.single().check.selected)
         assertEquals("0/1", unselected.sent.single().check.fields()["unread"])
 
         advanceTimeBy(2 * ActivitySelectedReadFollowupDelayMillis)
         runCurrent()
-        assertTrue(unselected.inbox.rowReads.isEmpty(), "selected=0 must not schedule a selected follow-up")
-        assertEquals(1, unselected.sent.size)
+        assertEquals(1, unselected.inbox.rowReads.size, "selected=0 is re-checked too")
+        val unselectedShown = unselected.store.state.value.items.first { it.key == channelRow.key }.unreadCount
+        val unselectedRecheck = unselected.sent.last().check.fields()
+        assertEquals("$unselectedShown/0", unselectedRecheck["unread"])
+        assertEquals(ActivityConflictRecheckReason, unselectedRecheck["followup_reason"])
 
         // Case 2: selected=1 + unread=1/2 (local unread > 0).
         var readingTwo = emptySet<String>()
@@ -837,21 +858,61 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         val nonZeroLocal =
             loadedStoreWithRows(
                 listAnswers = listOf(listOf(otherRow, channelRow), listOf(servedTwo, otherRow)),
-                rowAnswers = listOf(DataResult.Content(snapshot(listOf(channelRow.copy(latestActivitySeq = "11", unreadCount = 0))))),
+                rowAnswers = listOf(DataResult.Content(snapshot(listOf(servedTwo)))),
                 readingOnSight = { readingTwo },
             )
         nonZeroLocal.store.dispatch(live("m-11", channelId = "channel-1", seq = 11L))
         readingTwo = setOf("channel-1")
         nonZeroLocal.store.dispatch(SharedActivityIntent.Refresh)
         runCurrent()
-        assertEquals(1, nonZeroLocal.sent.size)
         assertEquals(true, nonZeroLocal.sent.single().check.selected)
         assertEquals("1/2", nonZeroLocal.sent.single().check.fields()["unread"])
 
         advanceTimeBy(2 * ActivitySelectedReadFollowupDelayMillis)
         runCurrent()
-        assertTrue(nonZeroLocal.inbox.rowReads.isEmpty(), "local unread > 0 must not schedule a selected follow-up")
-        assertEquals(1, nonZeroLocal.sent.size)
+        assertEquals(1, nonZeroLocal.inbox.rowReads.size, "local unread > 0 is re-checked too")
+        val shown = nonZeroLocal.store.state.value.items.first { it.key == channelRow.key }.unreadCount
+        assertTrue(shown != 0, "the row shows unread")
+        val recheck = nonZeroLocal.sent.last().check
+        assertEquals("$shown/2", recheck.fields()["unread"], "the row shown at re-check time, not 0")
+        assertEquals(if (shown == 2) "match" else "unread", recheck.result)
+        assertEquals(ActivitySelectedReadFollowupReason, recheck.fields()["followup_reason"])
+    }
+
+    /**
+     * #raft-architecture:#67 (Tenny c8f9177b, web MAX_BEHIND): a re-check answered by a read model behind the read this
+     * device sent is read again 30 s later; the last of ActivityRecheckBehindMax still behind is `behind_exhausted`.
+     */
+    @Test
+    fun aRecheckBehindTheReadSentHereIsRepeatedThenEndsBehindExhausted() = runTest {
+        val coordinator = ReadReceiptCoordinator(scope = backgroundScope, repository = UnansweredReadReceiptRepository())
+        val servedBehind = channelRow.copy(latestActivitySeq = "11", unreadCount = 1, readStateMaxReadSeq = "10")
+        val f =
+            loadedStoreWithRows(
+                listAnswers = listOf(listOf(otherRow, channelRow), listOf(servedBehind, otherRow)),
+                // Two unread: differs from the row shown, whatever the list answer left it at.
+                rowAnswers = listOf(DataResult.Content(snapshot(listOf(servedBehind.copy(unreadCount = 2))))),
+                readingOnSight = { setOf("channel-1") },
+                coordinator = coordinator,
+            )
+        f.store.dispatch(liveSelected("m-11", channelId = "channel-1", seq = 11L))
+        coordinator.markReadToSeq(ReadReceiptOwner("test-env", "user-1", "server-1"), ChannelId("channel-1"), 11L)
+        f.store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals("unread", f.sent.single().check.result)
+
+        advanceTimeBy(ActivityRecheckBehindMax * ActivitySelectedReadFollowupDelayMillis + 1L)
+        runCurrent()
+        val rechecks = f.sent.drop(1).map { it.check }
+        assertEquals(
+            List(ActivityRecheckBehindMax - 1) { ActivityAuditNotJudgedCause.ReadModelBehind } + ActivityAuditNotJudgedCause.BehindExhausted,
+            rechecks.map { it.notJudgedCause },
+        )
+        assertEquals((1..ActivityRecheckBehindMax).map(Int::toString), rechecks.map { it.fields()["recheck_attempt"] })
+        assertEquals("1", rechecks.last().fields()["behind_exhausted"])
+        advanceTimeBy(10 * ActivitySelectedReadFollowupDelayMillis)
+        runCurrent()
+        assertEquals(ActivityRecheckBehindMax, f.inbox.rowReads.size, "no re-check after the last")
     }
 
     @Test
@@ -917,43 +978,42 @@ class SharedActivityStoreInboxInPlaceCheckTest {
 
     @Test
     fun selectedFollowupPreservesPositionAuditAccountingDeduplicatesAndWorksOnSyncRow() = runTest {
-        // 1. Position audit conflict with selected=1 unread=0/1 schedules a 30s follow-up whose trigger is NOT
-        //    position_audit, preserving `audits scheduled == checks with trigger position_audit`.
+        // 1. #raft-architecture:#67 (Tenny 590bd425): a position audit of a message read on arrival whose read cannot be
+        //    seen acked (no read coordinator here) sends no `selected=1 unread=0/1` conflict and so no selected follow-up:
+        //    its ~30s re-check is the audit's one check, still trigger position_audit (`audits scheduled == checks with
+        //    trigger position_audit`).
         val baseRow = channelRow.copy(readStateLatestActivitySeq = "10")
-        val auditServedUnread = baseRow.copy(latestActivitySeq = "30", readStateLatestActivitySeq = "30", unreadCount = 1)
-        val convergedAt30 = baseRow.copy(latestActivitySeq = "30", readStateLatestActivitySeq = "30", unreadCount = 0)
+        val auditServedUnread = baseRow.copy(latestActivitySeq = "15", readStateLatestActivitySeq = "15", unreadCount = 1)
+        val convergedAt15 = baseRow.copy(latestActivitySeq = "15", readStateLatestActivitySeq = "15", unreadCount = 0)
         val auditFixture =
             loadedStoreWithRows(
                 listAnswers = listOf(listOf(baseRow)),
                 rowAnswers = listOf(
                     DataResult.Content(snapshot(listOf(auditServedUnread))),
-                    DataResult.Content(snapshot(listOf(convergedAt30))),
+                    DataResult.Content(snapshot(listOf(convergedAt15))),
                 ),
                 readingOnSight = { setOf("channel-1") },
                 rowPosition = true,
             )
-        repeat(20) { idx ->
+        repeat(ActivityPositionAuditEvery) { idx ->
             auditFixture.store.dispatch(liveSelected("m-${11 + idx}", channelId = "channel-1", seq = 11L + idx))
         }
         advanceTimeBy(ActivityRowRereadDelayMillis + 1L)
         runCurrent()
-        assertEquals(1, auditFixture.sent.size)
-        assertEquals(InboxRefreshTrigger.PositionAudit, auditFixture.sent.single().check.trigger)
-        assertEquals("0/1", auditFixture.sent.single().check.fields()["unread"])
+        assertEquals(1, auditFixture.inbox.rowReads.size)
+        assertTrue(auditFixture.sent.isEmpty(), "an answer that may predate the page's read is no verdict")
 
-        advanceTimeBy(ActivitySelectedReadFollowupDelayMillis)
+        advanceTimeBy(ActivityAuditReadAckFollowupDelayMillis + ActivityRowRereadDelayMillis + 1L)
         runCurrent()
-        assertEquals(2, auditFixture.sent.size)
-        assertEquals(
-            1,
-            auditFixture.sent.count { it.check.trigger == InboxRefreshTrigger.PositionAudit },
-            "selected follow-up must not inflate position_audit count"
-        )
-        val auditFollowup = auditFixture.sent.last().check
-        assertEquals(InboxRefreshTrigger.Other, auditFollowup.trigger)
-        assertEquals("match", auditFollowup.result)
-        assertEquals("0/0", auditFollowup.fields()["unread"])
-        assertEquals("1", auditFollowup.fields()["selected_followup"])
+        assertEquals(2, auditFixture.inbox.rowReads.size)
+        val auditRecheck = auditFixture.sent.single().check
+        assertEquals(InboxRefreshTrigger.PositionAudit, auditRecheck.trigger)
+        assertEquals("match", auditRecheck.result)
+        assertEquals("0/0", auditRecheck.fields()["unread"])
+        assertEquals("read_ack", auditRecheck.fields()["followup"])
+        advanceTimeBy(ActivitySelectedReadFollowupDelayMillis + ActivityRowRereadDelayMillis + 1L)
+        runCurrent()
+        assertEquals(1, auditFixture.sent.size, "no selected follow-up after it")
 
         // 2. Deduplication per scope: two selected=1 unread=0/1 conflicts before 30s issue only one follow-up read.
         val served11 =
@@ -1007,7 +1067,8 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         runCurrent()
         assertEquals(1, dedupe.inbox.rowReads.size, "pending follow-up for same scope is deduplicated")
         assertEquals(3, dedupe.sent.size)
-        assertEquals("match", dedupe.sent.last().check.result)
+        val dedupeShown = dedupe.store.state.value.snapshot!!.items.first { it.key == channelRow.key }
+        assertEquals("${dedupeShown.unreadCount}/0", dedupe.sent.last().check.fields()["unread"])
 
         // 3. sync_inbox_rows conflict (scope=sync_row) also triggers a 30s follow-up.
         val syncFixture =
@@ -1037,78 +1098,6 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         assertEquals("0/0", syncFollowup.fields()["unread"])
         assertEquals(ActivityInPlaceScopeSyncRow, syncFollowup.fields()["initial_scope"])
         assertEquals("1", syncFollowup.fields()["selected_followup"])
-    }
-
-    @Test
-    fun selectedReadFollowupHelpersEnforceNonChainingAndServedAheadConvergence() {
-        val auditFollowupConflict =
-            ActivityInPlaceCheck(
-                entityId = "channel:channel-1",
-                trigger = InboxRefreshTrigger.PositionAudit,
-                rowExisted = true,
-                result = "unread",
-                outcome = ActivityInPlaceCheckOutcome.Conflict,
-                sampleRate = 1,
-                outcomeDetail = "trigger=position_audit;existed=1;result=unread;unread=0/1;mention=0/0;position=11/11;followup=1;reread=position;age_ms=0;read_state=0",
-                timestampMillis = 1_000L,
-                scope = ActivityInPlaceScopeRow,
-                selected = true,
-            )
-        assertTrue(auditFollowupConflict.isFollowupCheck())
-        assertNull(auditFollowupConflict.selectedUnreadZeroServedCountOrNull(), "audit follow-up must not chain a selected follow-up")
-
-        // User left conversation after initial seq 11 was read on server (maxReadSeq=11), and newer seq 12 arrived unread.
-        val newerAfterRead =
-            channelRow.copy(
-                latestActivitySeq = "12",
-                unreadCount = 1,
-                readStateMaxReadSeq = "11",
-            )
-        val convergedBeforeNewMessage =
-            buildSelectedReadFollowupCheck(
-                entityId = "channel:channel-1",
-                trigger = InboxRefreshTrigger.MessageNew,
-                reread = null,
-                initialScope = ActivityInPlaceScopeList,
-                initialPosition = "11",
-                initialServedUnread = 1,
-                served = newerAfterRead,
-                localUnreadNow = 1,
-                selectedNow = false,
-                backend = "postgres",
-                readStateArrived = true,
-                ageMillis = 30_000L,
-                nowMillis = 40_000L,
-            )
-        assertEquals(ActivityInPlaceCheckOutcome.Noop, convergedBeforeNewMessage.outcome)
-        assertEquals("match", convergedBeforeNewMessage.result)
-        assertEquals("1", convergedBeforeNewMessage.fields()["read_converged"])
-        assertEquals("1", convergedBeforeNewMessage.fields()["served_ahead"])
-        assertTrue(convergedBeforeNewMessage.isFollowupCheck())
-        assertNull(convergedBeforeNewMessage.copy(outcome = ActivityInPlaceCheckOutcome.Conflict, selected = true).selectedUnreadZeroServedCountOrNull())
-
-        // Still selected and unread on a newer message -> still a conflict.
-        val stillUnreadWhileSelected =
-            buildSelectedReadFollowupCheck(
-                entityId = "channel:channel-1",
-                trigger = InboxRefreshTrigger.ThreadReply,
-                reread = ActivityInPlaceRereadPosition,
-                initialScope = ActivityInPlaceScopeRow,
-                initialPosition = "11",
-                initialServedUnread = 1,
-                served = newerAfterRead.copy(readStateMaxReadSeq = "10"),
-                localUnreadNow = 0,
-                selectedNow = true,
-                backend = "risingwave",
-                readStateArrived = false,
-                ageMillis = 30_000L,
-                nowMillis = 40_000L,
-            )
-        assertEquals(ActivityInPlaceCheckOutcome.Conflict, stillUnreadWhileSelected.outcome)
-        assertEquals("served_ahead+unread", stillUnreadWhileSelected.result)
-        assertEquals("0/1", stillUnreadWhileSelected.fields()["unread"])
-        assertEquals(ActivityInPlaceDriftField.Unread, stillUnreadWhileSelected.field)
-        assertNull(stillUnreadWhileSelected.copy(selected = true).selectedUnreadZeroServedCountOrNull())
     }
 
     // --- #raft-architecture:#67 Stage 2 Rules 2 & 3: served_ahead follow-up + field split ---
@@ -1567,7 +1556,6 @@ class SharedActivityStoreInboxInPlaceCheckTest {
                 initialServedUnread = 1,
                 served = jointServedUnread,
                 localUnreadNow = 0,
-                selectedNow = true,
                 backend = "risingwave",
                 readStateArrived = false,
                 ageMillis = 30_000L,

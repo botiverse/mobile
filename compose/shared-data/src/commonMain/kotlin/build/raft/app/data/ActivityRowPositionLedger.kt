@@ -23,8 +23,25 @@ import kotlinx.atomicfu.locks.synchronized
 /** How long a row asked for waits before its read (web `ROW_REREAD_DELAY_MS`): the view lags the write by ~1-2 s. */
 @RaftCoreInternalApi const val ActivityRowRereadDelayMillis: Long = 1_500L
 
-/** One live message in this many applied in place with no re-read is audited (web `POSITION_AUDIT_EVERY`, a counter). */
-@RaftCoreInternalApi const val ActivityPositionAuditEvery: Int = 20
+/**
+ * One live message in this many applied in place with no re-read is audited (web `POSITION_AUDIT_EVERY`, a counter).
+ * 5 from 1.44.0 (#raft-architecture:#67, Tenny 590bd425): 20 gave too few judgements a week to decide on.
+ */
+@RaftCoreInternalApi const val ActivityPositionAuditEvery: Int = 5
+
+/**
+ * #raft-architecture:#67: an audit of a message read on arrival waits for the page's read of that conversation
+ * (coalesced ~2 s, then sent) to be acked before its row read; past this it reads anyway, and a drift it finds
+ * is judged by the [ActivityAuditReadAckFollowupDelayMillis] re-check instead.
+ */
+@RaftCoreInternalApi const val ActivityAuditReadAckWaitMaxMillis: Long = 10_000L
+
+/**
+ * #raft-architecture:#67: an audit of a message read on arrival whose read was not seen acked, and whose answer
+ * disagrees, is read once more this long after that answer; that re-check is the audit's verdict (only a
+ * re-check that still disagrees is a conflict). The selected-read follow-up's delay (`#triage:#245`).
+ */
+@RaftCoreInternalApi const val ActivityAuditReadAckFollowupDelayMillis: Long = ActivitySelectedReadFollowupDelayMillis
 
 /** An audit whose answer was behind its row is read once more this long after that answer (web `AUDIT_FOLLOWUP_DELAY_MS`). */
 @RaftCoreInternalApi const val ActivityAuditFollowupDelayMillis: Long = 5_000L
@@ -400,6 +417,18 @@ import kotlinx.atomicfu.locks.synchronized
     )
 
 /**
+ * #raft-architecture:#67 (report-android §7.3): what the shared rule took from a live message and what it decided, for
+ * an in-place check's cause: `;subtype=<system subtype or ->;counts_unread=;agent_only=;quiet=` (`1`, `0`, or `-` when
+ * the message does not say) and `;counts=` (the verdict: `1`, `0`, or `-` when the rule could not judge it).
+ */
+@RaftCoreInternalApi fun activityLiveMessageRuleDetail(message: Message, provenance: MessageSystemProvenance?, verdict: ActivityUnreadVerdict?): String {
+    val unread = message.toActivityUnreadMessage(provenance)
+    fun flag(value: Boolean?): String = when (value) { true -> "1"; false -> "0"; null -> "-" }
+    return ";subtype=${unread.systemSubtype ?: message.systemSubtype ?: "-"};counts_unread=${flag(unread.countsUnread)}" +
+        ";agent_only=${flag(unread.agentOnly)};quiet=${flag(unread.quietForPeople)};counts=${flag(verdict?.counts)}"
+}
+
+/**
  * One quiet-line rule for every person's Activity row (step 2c, raft-design #1440; every row kind
  * since #proj-raft-ui:#319 / slock #17075+#17080 `quietLineLeavesRow`; full people predicate behind
  * `people_activity_rows_v0` since slock #17123): true when [message] does not move this person's
@@ -542,6 +571,29 @@ import kotlinx.atomicfu.locks.synchronized
      * not the position rule's.
      */
     val jointRemoteRead: ActivityJointRemoteReadAsk? = null,
+    /**
+     * #raft-architecture:#67: an audit of a message read on arrival, waiting for the page's read of the
+     * conversation to be acked before its row read ([ActivityAuditReadAckWaitMaxMillis]).
+     */
+    val readWait: ActivityAuditReadWait? = null,
+    /** #raft-architecture:#67: an audit of a message read on arrival read without seeing that read acked. */
+    val readUnacked: Boolean = false,
+    /** The audited live message's cause detail for the audit's checks (`;read_on_arrival=0|1;own=0|1`). */
+    val cause: String = "",
+    /** #raft-architecture:#67: a read-ack re-check's number (1 for the first); 0 for any other read. */
+    val recheckAttempt: Int = 0,
+)
+
+/**
+ * #raft-architecture:#67: the read an audit waits for: the page's read of stream [channelId] through [seq] (the
+ * audited message), waited for since [sinceMillis]. [ackedAtMillis]: when it was first seen acked; the row is read
+ * one row read delay later (the view lags the write).
+ */
+@RaftCoreInternalApi data class ActivityAuditReadWait(
+    val channelId: String,
+    val seq: Long,
+    val sinceMillis: Long,
+    val ackedAtMillis: Long? = null,
 )
 
 /** A follow-up audit waiting for its delay (web `followupTimers`). */
@@ -550,4 +602,5 @@ import kotlinx.atomicfu.locks.synchronized
     val row: InboxItem,
     val serverId: String?,
     val origin: ActivityAuditFollowupOrigin,
+    val cause: String = "",
 )
