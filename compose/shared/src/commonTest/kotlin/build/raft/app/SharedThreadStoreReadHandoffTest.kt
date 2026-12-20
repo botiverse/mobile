@@ -54,7 +54,7 @@ class SharedThreadStoreReadHandoffTest {
         // onCleared before onDispose: clear() used to cancel the deferred read without sending it.
         h.store.clear()
         h.pageScope.cancel()
-        testScheduler.advanceUntilIdle()
+        settle()
 
         assertEquals(listOf("read:channel-1@10", "read:channel-1@11"), h.repository.calls)
     }
@@ -68,7 +68,7 @@ class SharedThreadStoreReadHandoffTest {
 
         h.store.dispatch(SharedThreadIntent.VisibleReadHidden) // onDispose
         h.pageScope.cancel() // and the page's scope goes with it
-        testScheduler.advanceUntilIdle()
+        settle()
 
         assertEquals(listOf("read:channel-1@10", "read:channel-1@11"), h.repository.calls)
     }
@@ -87,7 +87,7 @@ class SharedThreadStoreReadHandoffTest {
         h.store.accept(newMessage("m3", 12L)) // arrives after leaving: never read
 
         h.repository.release.complete(Unit)
-        testScheduler.advanceUntilIdle()
+        settle()
         assertEquals(listOf("read:channel-1@10", "read:channel-1@11"), h.repository.calls)
     }
 
@@ -120,7 +120,7 @@ class SharedThreadStoreReadHandoffTest {
         h.store.accept(SharedThreadIntent.MarkConversationUnread)
         h.store.dispatch(SharedThreadIntent.VisibleReadHidden)
         h.pageScope.cancel()
-        testScheduler.advanceUntilIdle()
+        settle()
 
         assertEquals(listOf("read:channel-1@10", "unread:channel-1"), h.repository.calls, "the deferred read is dropped")
     }
@@ -134,10 +134,19 @@ class SharedThreadStoreReadHandoffTest {
         h.store.accept(newMessage("m2", 11L))
         h.store.clear()
         h.pageScope.cancel()
-        testScheduler.advanceUntilIdle()
+        settle()
 
         assertEquals(listOf("read:channel-1@10"), h.repository.calls)
         assertEquals(emptySet(), readOnSight.readingChannels())
+    }
+
+    /**
+     * Runs the coordinator's work too: it is on the background scope, which advanceUntilIdle leaves alone
+     * once no foreground task is left.
+     */
+    private fun TestScope.settle() {
+        testScheduler.advanceTimeBy(5_000)
+        testScheduler.runCurrent()
     }
 
     private class Harness(
