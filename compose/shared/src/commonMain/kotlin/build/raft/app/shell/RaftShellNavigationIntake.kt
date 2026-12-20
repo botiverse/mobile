@@ -49,6 +49,15 @@ internal interface RaftShellNavigationIntakeHost {
     fun messageLinkSessionReady(): Boolean
 
     /**
+     * A link that opens a page of its own over whatever is shown and needs no Home (setup-dialog,
+     * `/servers`) may be taken: a signed-in session that is not a cached restore. Unlike
+     * [messageLinkSessionReady] it does not wait for the current server's setup admission, which
+     * after a link switched to a server still in setup (no computers yet) blocks, or reads the
+     * shell's frozen composition, and nothing would wake the intake again.
+     */
+    fun pageLinkSessionReady(): Boolean = messageLinkSessionReady()
+
+    /**
      * Resolves a taken link for this account: the intent to open, or null when the shell showed
      * something else instead ("Message not found", a public preview).
      */
@@ -166,6 +175,9 @@ internal class RaftShellNavigationIntake(
     private val pendingActivityServerId = MutableStateFlow<String?>(null)
     private val pendingAppTarget = MutableStateFlow<Pair<String, String>?>(null)
 
+    /** The last pending id per link kind logged as waiting for the session, so a wait logs once, not per wake. */
+    private val notReadyLogged = mutableMapOf<String, Long>()
+
     /** Queues [intent] (a notification, banner or shortcut open) and wakes the intake. */
     fun enqueue(intent: WindowNavigationIntent): Boolean = coordinator.enqueue(intent).also { wake() }
 
@@ -266,10 +278,27 @@ internal class RaftShellNavigationIntake(
         }
     }
 
+    /**
+     * Whether a pending link of [kind] may be taken now ([ready]); when not, says so once per
+     * pending [id] (`<kind>_take_skipped reason=session_not_ready`) instead of returning silently.
+     */
+    private fun sessionReadyFor(kind: String, id: Long, ready: Boolean, host: RaftShellNavigationIntakeHost): Boolean {
+        if (ready) return true
+        if (notReadyLogged[kind] != id) {
+            notReadyLogged[kind] = id
+            host.log("${kind}_take_skipped id=$id reason=session_not_ready")
+        }
+        return false
+    }
+
     private fun takeMessageLink(host: RaftShellNavigationIntakeHost): RaftPendingMessageLink? {
-        val pending = inbox.pending.value
-        if (!raftMessageLinkShouldTake(pending, host.messageLinkSessionReady())) return null
-        val taken = inbox.take(pending!!.id)
+        val pending = inbox.pending.value ?: return null
+        val ready = host.messageLinkSessionReady()
+        if (!raftMessageLinkShouldTake(pending, ready)) {
+            sessionReadyFor("message_link", pending.id, ready, host)
+            return null
+        }
+        val taken = inbox.take(pending.id)
         if (taken == null) {
             host.log("message_link_take_skipped id=${pending.id} reason=taken_replaced_or_expired")
             return null
@@ -280,7 +309,7 @@ internal class RaftShellNavigationIntake(
 
     private fun takeArtifactLink(host: RaftShellNavigationIntakeHost): RaftPendingArtifactLink? {
         val pending = artifactInbox.pending.value ?: return null
-        if (!host.messageLinkSessionReady()) return null
+        if (!sessionReadyFor("artifact_link", pending.id, host.messageLinkSessionReady(), host)) return null
         val taken = artifactInbox.take(pending.id)
         if (taken == null) {
             host.log("artifact_link_take_skipped id=${pending.id} reason=taken_replaced_or_expired")
@@ -292,7 +321,7 @@ internal class RaftShellNavigationIntake(
 
     private fun takeExternalInviteLink(host: RaftShellNavigationIntakeHost): RaftPendingExternalInviteLink? {
         val pending = externalInviteInbox.pending.value ?: return null
-        if (!host.messageLinkSessionReady()) return null
+        if (!sessionReadyFor("external_invite_link", pending.id, host.messageLinkSessionReady(), host)) return null
         // Switch account: still the account it isn't for (signing out is under way); keep waiting.
         val account = host.currentAccountId()
         if (pending.notForAccountId != null && (account == null || account == pending.notForAccountId)) return null
@@ -307,7 +336,7 @@ internal class RaftShellNavigationIntake(
 
     private fun takeServerJoinLink(host: RaftShellNavigationIntakeHost): RaftPendingExternalInviteLink? {
         val pending = serverJoinInbox.pending.value ?: return null
-        if (!host.messageLinkSessionReady()) return null
+        if (!sessionReadyFor("server_join_link", pending.id, host.messageLinkSessionReady(), host)) return null
         val taken = serverJoinInbox.take(pending.id)
         if (taken == null) {
             host.log("server_join_link_take_skipped id=${pending.id} reason=taken_replaced_or_expired")
@@ -319,7 +348,7 @@ internal class RaftShellNavigationIntake(
 
     private fun takeSendPromptLink(host: RaftShellNavigationIntakeHost): RaftPendingSendPromptLink? {
         val pending = sendPromptInbox.pending.value ?: return null
-        if (!host.messageLinkSessionReady()) return null
+        if (!sessionReadyFor("send_prompt_link", pending.id, host.messageLinkSessionReady(), host)) return null
         val taken = sendPromptInbox.take(pending.id)
         if (taken == null) {
             host.log("send_prompt_link_take_skipped id=${pending.id} reason=taken_replaced_or_expired")
@@ -331,7 +360,7 @@ internal class RaftShellNavigationIntake(
 
     private fun takeDataExportLink(host: RaftShellNavigationIntakeHost): RaftPendingDataExportLink? {
         val pending = dataExportInbox.pending.value ?: return null
-        if (!host.messageLinkSessionReady()) return null
+        if (!sessionReadyFor("data_export_link", pending.id, host.messageLinkSessionReady(), host)) return null
         val taken = dataExportInbox.take(pending.id)
         if (taken == null) {
             host.log("data_export_link_take_skipped id=${pending.id} reason=taken_replaced_or_expired")
@@ -343,7 +372,7 @@ internal class RaftShellNavigationIntake(
 
     private fun takeAgentDmLink(host: RaftShellNavigationIntakeHost): RaftPendingAgentDmLink? {
         val pending = agentDmInbox.pending.value ?: return null
-        if (!host.messageLinkSessionReady()) return null
+        if (!sessionReadyFor("agent_dm_link", pending.id, host.messageLinkSessionReady(), host)) return null
         val taken = agentDmInbox.take(pending.id)
         if (taken == null) {
             host.log("agent_dm_link_take_skipped id=${pending.id} reason=taken_replaced_or_expired")
@@ -355,7 +384,7 @@ internal class RaftShellNavigationIntake(
 
     private fun takeSetupDialogLink(host: RaftShellNavigationIntakeHost): RaftPendingSetupDialogLink? {
         val pending = setupDialogInbox.pending.value ?: return null
-        if (!host.messageLinkSessionReady()) return null
+        if (!sessionReadyFor("setup_dialog_link", pending.id, host.pageLinkSessionReady(), host)) return null
         val taken = setupDialogInbox.take(pending.id)
         if (taken == null) {
             host.log("setup_dialog_link_take_skipped id=${pending.id} reason=taken_replaced_or_expired")
@@ -367,7 +396,7 @@ internal class RaftShellNavigationIntake(
 
     private fun takeServerPickerLink(host: RaftShellNavigationIntakeHost): RaftPendingServerPickerLink? {
         val pending = serverPickerInbox.pending.value ?: return null
-        if (!host.messageLinkSessionReady()) return null
+        if (!sessionReadyFor("server_picker_link", pending.id, host.pageLinkSessionReady(), host)) return null
         val taken = serverPickerInbox.take(pending.id)
         if (taken == null) {
             host.log("server_picker_link_take_skipped id=${pending.id} reason=taken_replaced_or_expired")
@@ -379,7 +408,7 @@ internal class RaftShellNavigationIntake(
 
     private fun takeDownloadCenterLaunch(host: RaftShellNavigationIntakeHost): RaftPendingDownloadCenterLaunch? {
         val pending = downloadCenterInbox.pending.value ?: return null
-        if (!host.messageLinkSessionReady()) return null
+        if (!sessionReadyFor("download_center_launch", pending.id, host.messageLinkSessionReady(), host)) return null
         val hostShellId = host.shellInstanceId()?.trim()?.takeIf(String::isNotEmpty)
         if (pending.targetShellInstanceId != null && pending.targetShellInstanceId != hostShellId) {
             return null

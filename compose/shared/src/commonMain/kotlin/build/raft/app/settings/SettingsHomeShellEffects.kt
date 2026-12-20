@@ -146,6 +146,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import build.raft.app.compat.ui.withKuiklyIdleContext
 import androidx.compose.foundation.layout.size
 import build.raft.app.compat.pager.Pager
@@ -452,6 +453,9 @@ internal class AppShellLiveNavigationState(
 
     fun liveMessageLinkSessionReady(): Boolean =
         liveAuthoritativeHomeStartAllowed() && liveReadySession() != null
+
+    /** [RaftShellNavigationIntakeHost.pageLinkSessionReady]: live auth gate only, no composition state. */
+    fun livePageLinkSessionReady(): Boolean = appShellLivePageLinkSessionReady(authGateViewModel.state.value)
 
     fun liveNavigationReadiness(): WindowNavigationReadiness? {
         if (!liveAuthoritativeHomeStartAllowed()) return null
@@ -1183,6 +1187,8 @@ internal fun AppShellExternalLinkNavigationEffects(
             object : RaftShellNavigationIntakeHost {
                 override fun messageLinkSessionReady(): Boolean = liveNav.liveMessageLinkSessionReady()
 
+                override fun pageLinkSessionReady(): Boolean = liveNav.livePageLinkSessionReady()
+
                 override suspend fun resolveMessageLink(taken: RaftPendingMessageLink): WindowNavigationIntent? =
                     latestResolveMessageLink(taken)
 
@@ -1226,6 +1232,9 @@ internal fun AppShellExternalLinkNavigationEffects(
                         launch { homeStore.state.collect { wake() } }
                         launch { homeStore.observeConversationDirectories().collect { wake() } }
                         launch { homeActivityStore.state.collect { wake() } }
+                        // Readiness also reads the shell's composed state (server, setup admission,
+                        // page visible), which the flows above do not cover: wake when it flips.
+                        launch { snapshotFlow { liveNav.liveMessageLinkSessionReady() }.collect { wake() } }
                     }
                 }
 

@@ -1087,6 +1087,17 @@ internal fun appShellLiveNavigationHomeStartAllowed(
 }
 
 /**
+ * Whether a link that opens its own page and needs no Home (setup-dialog, `/servers`) may be taken:
+ * a signed-in Ready session that is not a cached restore. It reads only the live auth gate, never
+ * the current server's setup admission or the shell's composed state, so a link opened after another
+ * link switched to a server still in setup is taken, not left pending.
+ */
+internal fun appShellLivePageLinkSessionReady(authGateState: SharedAuthGateState): Boolean {
+    val ready = authGateState as? SharedAuthGateState.Ready ?: return false
+    return ready.phase != SharedAuthReadyPhase.CachedRestorePending
+}
+
+/**
  * Live merged Home + Activity conversation directory for [serverId], read directly from store
  * StateFlows so a covered app shell (whose lifecycle-bound Compose collectors paused) always sees
  * newly synced threads, channels, DMs, and newly activated servers.
