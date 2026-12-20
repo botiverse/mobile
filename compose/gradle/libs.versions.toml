@@ -91,7 +91,7 @@ qrose = "1.3.1"
 # maintained line (5.0.0 is from 2023); beta01 is its latest release.
 store5 = "5.1.0-beta01"
 androidsvg = "1.4"
-mmkv = "2.4.3"
+mmkv = "2.5.0"
 firebaseBom = "35.3.0"
 googleServices = "4.6.0"
 # Google Play In-App Review (the store rating prompt; `play` build type only, RaftAndroidStoreReview).
