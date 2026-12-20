@@ -3977,6 +3977,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         serverId: String,
         triggerCheck: ActivityInPlaceCheck,
         initialServedUnread: Int,
+        /** #raft-architecture:#67 (Tenny c8f9177b): which re-check this is; one behind the sent read asks for the next. */
+        attempt: Int = 1,
     ) {
         if (!inboxInPlaceEnabled(serverId)) return
         val row = _state.value.snapshot?.items?.firstOrNull { it.key == triggerCheck.entityId }
@@ -4077,8 +4079,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 localPositionNow = currentRow?.latestActivitySeq,
                                 sentReadSeq = sentReadSeqLocked(scopeId),
                                 followupReason = followupReason,
+                                recheckAttempt = attempt,
                             )
                         emitInPlaceCheckLocked(serverId, followupCheck, allowSelectedFollowup = false)
+                        // #raft-architecture:#67 (Tenny c8f9177b, web MAX_BEHIND): behind the read sent here: read again,
+                        // up to ActivityRecheckBehindMax re-checks (the last is `behind_exhausted`), within the same caps.
+                        if (followupCheck.notJudgedCause == ActivityAuditNotJudgedCause.ReadModelBehind) {
+                            if (selectedReadFollowups[scopeId] === entry) selectedReadFollowups.remove(scopeId)
+                            scheduleSelectedReadFollowupLocked(serverId, triggerCheck, initialServedUnread, attempt + 1)
+                        }
                     }
                 } finally {
                     synchronized(realtimeOwnerLock) {
@@ -4221,7 +4230,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             patched,
             trigger,
             ActivityInPlaceRereadPosition,
-            existing.inPlaceCauseDetail(message, own, readOnArrival),
+            existing.inPlaceCauseDetail(message, own, readOnArrival, provenance, verdict),
             readBefore = inPlace.readBefore(existing, message),
         )
         if (!rereadAsked) {
@@ -4344,7 +4353,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * conversation was read as the message arrived: the check's `sel` is worked out when it is emitted, so a
      * conversation closed by then would otherwise read as an unselected row the server counts.
      */
-    private fun InboxItem.inPlaceCauseDetail(message: Message, own: Boolean, readOnArrival: Boolean): String {
+    private fun InboxItem.inPlaceCauseDetail(
+        message: Message,
+        own: Boolean,
+        readOnArrival: Boolean,
+        provenance: MessageSystemProvenance? = null,
+        verdict: ActivityUnreadVerdict? = null,
+    ): String {
         val following = if (kind != InboxItemKind.Thread) "" else ";following=${if (isUnfollowedActivityThread) 0 else 1}"
         val messageType = if (message.messageType == MessageType.System) "system" else "chat"
         val arrival = if (readOnArrival) ";read_on_arrival=1" else ""
@@ -4353,7 +4368,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val current = _state.value
         val fresh = current.ownerServerId != null && freshListOwner == (current.ownerServerId to current.ownerUserId)
         val listFresh = if (fresh) "" else ";list_fresh=0;not_fresh=$notFreshReason"
-        return ";own=${if (own) 1 else 0};sender_type=${message.author.kind.activitySenderType()};message_type=$messageType$following$arrival$listFresh"
+        return ";own=${if (own) 1 else 0};sender_type=${message.author.kind.activitySenderType()};message_type=$messageType$following$arrival$listFresh" +
+            activityLiveMessageRuleDetail(message, provenance, verdict)
     }
 
     /** The row at a newer message: its preview, sender and seq, not its unread (web `advancedRow` + `movedFrontiers`). */
@@ -5057,6 +5073,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 followup = entry.followup,
                                 readUnacked = entry.readUnacked,
                                 cause = entry.cause,
+                                recheckAttempt = entry.recheckAttempt,
                             )
                         }
                     // #raft-architecture:#67 (class B1), web: the served row as the ledger adjudicates it.
@@ -5086,7 +5103,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             servedReadSeq = row.readStateMaxReadSeq,
                         )
                     check?.let { emitInPlaceCheckLocked(serverId, it) }
-                    if (followup != null) followups += ActivityAuditFollowupDue(scopeId, next.row, audited = item, followup, entry.cause)
+                    if (followup != null) {
+                        followups += ActivityAuditFollowupDue(scopeId, next.row, audited = item, followup, entry.cause, attempt = entry.recheckAttempt + 1)
+                    }
                     delta += next.row.unreadCount - item.unreadCount
                     // A served row at a newer message than shown moves to its place by time.
                     if (!next.kept && next.row.activityRowTimeValue() != item.activityRowTimeValue()) moved += next.row.key
@@ -5259,8 +5278,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // A follow-up already waiting for the row (an earlier audit's): a moved audit, which sent nothing
         // yet, ends not judged now so it is still one check; a behind one has already sent its check.
         // #raft-architecture:#67: so does a read-ack one (its verdict was left to the re-check).
-        followups.forEach { (scopeId, row, audited, ask, cause) ->
-            if (!scheduleAuditFollowupLocked(scopeId, row, ask.origin, cause)) {
+        followups.forEach { (scopeId, row, audited, ask, cause, attempt) ->
+            if (!scheduleAuditFollowupLocked(scopeId, row, ask.origin, cause, attempt)) {
                 val droppedCause =
                     when (ask.origin) {
                         ActivityAuditFollowupOrigin.Moved -> ActivityAuditNotJudgedCause.Moved
@@ -5290,6 +5309,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val audited: InboxItem,
         val ask: ActivityAuditFollowupAsk,
         val cause: String = "",
+        /** The follow-up's number for a read-ack re-check (`recheckAttempt`). */
+        val attempt: Int = 1,
     )
 
     /**
@@ -5299,7 +5320,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * not seen acked and whose answer disagreed (`read_ack`, #raft-architecture:#67) waits
      * [ActivityAuditReadAckFollowupDelayMillis] instead. False when one already waits for the row.
      */
-    private fun scheduleAuditFollowupLocked(scopeId: String, row: InboxItem, origin: ActivityAuditFollowupOrigin, cause: String = ""): Boolean {
+    private fun scheduleAuditFollowupLocked(
+        scopeId: String,
+        row: InboxItem,
+        origin: ActivityAuditFollowupOrigin,
+        cause: String = "",
+        attempt: Int = 1,
+    ): Boolean {
         if (scopeId in auditFollowups) return false
         val generation = rowRereadGeneration
         val serverId = _state.value.ownerServerId
@@ -5336,6 +5363,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                     followup = origin,
                                     serverId = serverId,
                                     cause = cause,
+                                    recheckAttempt = if (origin == ActivityAuditFollowupOrigin.ReadAck) attempt else 0,
                                 )
                             scheduleRowRereadFlushLocked()
                         }
@@ -6105,7 +6133,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // Web noteInPlaceReadState: the next drift check of these rows says a read state came.
         synchronized(realtimeOwnerLock) {
             event.scopes.forEach {
-                inPlaceDriftCheck.noteReadState(it.scopeId.value)
+                inPlaceDriftCheck.noteReadState(it.scopeId.value, it.maxReadSeq)
                 selectedReadFollowups[it.scopeId.value]?.readStateArrived = true
                 if (!it.markedUnread) {
                     it.maxReadSeq?.let { seq -> traceJointRemoteReadReceivedLocked(it.scopeId.value, seq, ActivityJointRemoteReadSource.Realtime) }
@@ -9374,6 +9402,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             val previousRevision = readPredictionRevisions[prediction.channelId]
             if (previousRevision != null && previousRevision >= prediction.revision) return@synchronized
             val snapshot = current.snapshot ?: return@synchronized
+            // #raft-architecture:#67 (report-android §7.2): the next drift check of the row says this read was predicted.
+            inPlaceDriftCheck.notePredictedRead(
+                prediction.channelId.value,
+                target = (prediction.target as? ReadReceiptTarget.ToSeq)?.seq?.toString() ?: "all",
+                rowPosition = snapshot.items.firstOrNull { it.readReceiptChannelId() == prediction.channelId }?.latestActivitySeq,
+            )
             // #raft-architecture:#67: a read clears a row's @ only up to where it goes. A read to a seq
             // below the row's latest message may leave the @ after it (a task's assignment receipt that
             // came in after the page's read), and the server keeps that @: the row stays as it is
@@ -9519,6 +9553,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             synchronized(realtimeOwnerLock) {
                 val current = _state.value
                 if (!current.matchesReadReceiptOwner(request.owner)) return@synchronized false
+                // #raft-architecture:#67 (report-android §7.2): the next drift check of the row says where the ack read to.
+                maxReadSeq?.let { inPlaceDriftCheck.noteReadAck(request.channelId.value, it) }
                 val removedEntry = readPredictionRemovedUnread[request.channelId]
                 val held = readPredictionHolds[request.channelId]
                 if (held != null) {

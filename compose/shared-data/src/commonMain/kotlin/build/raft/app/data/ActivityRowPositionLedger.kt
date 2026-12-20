@@ -417,6 +417,18 @@ import kotlinx.atomicfu.locks.synchronized
     )
 
 /**
+ * #raft-architecture:#67 (report-android §7.3): what the shared rule took from a live message and what it decided, for
+ * an in-place check's cause: `;subtype=<system subtype or ->;counts_unread=;agent_only=;quiet=` (`1`, `0`, or `-` when
+ * the message does not say) and `;counts=` (the verdict: `1`, `0`, or `-` when the rule could not judge it).
+ */
+@RaftCoreInternalApi fun activityLiveMessageRuleDetail(message: Message, provenance: MessageSystemProvenance?, verdict: ActivityUnreadVerdict?): String {
+    val unread = message.toActivityUnreadMessage(provenance)
+    fun flag(value: Boolean?): String = when (value) { true -> "1"; false -> "0"; null -> "-" }
+    return ";subtype=${unread.systemSubtype ?: message.systemSubtype ?: "-"};counts_unread=${flag(unread.countsUnread)}" +
+        ";agent_only=${flag(unread.agentOnly)};quiet=${flag(unread.quietForPeople)};counts=${flag(verdict?.counts)}"
+}
+
+/**
  * One quiet-line rule for every person's Activity row (step 2c, raft-design #1440; every row kind
  * since #proj-raft-ui:#319 / slock #17075+#17080 `quietLineLeavesRow`; full people predicate behind
  * `people_activity_rows_v0` since slock #17123): true when [message] does not move this person's
@@ -568,6 +580,8 @@ import kotlinx.atomicfu.locks.synchronized
     val readUnacked: Boolean = false,
     /** The audited live message's cause detail for the audit's checks (`;read_on_arrival=0|1;own=0|1`). */
     val cause: String = "",
+    /** #raft-architecture:#67: a read-ack re-check's number (1 for the first); 0 for any other read. */
+    val recheckAttempt: Int = 0,
 )
 
 /**

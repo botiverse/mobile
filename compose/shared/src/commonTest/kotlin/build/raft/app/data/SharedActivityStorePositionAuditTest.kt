@@ -454,7 +454,8 @@ class SharedActivityStorePositionAuditTest {
             assertEquals(1, check.sampleRate)
             val prefix =
                 if (rowPosition) {
-                    "trigger=message_new;existed=1;result=expired;reread=position;own=0;sender_type=user;message_type=chat;age_ms="
+                    "trigger=message_new;existed=1;result=expired;reread=position;own=0;sender_type=user;message_type=chat" +
+                        ";subtype=-;counts_unread=-;agent_only=-;quiet=-;counts="
                 } else {
                     "trigger=message_new;existed=1;result=expired;age_ms="
                 }
@@ -721,6 +722,39 @@ class SharedActivityStorePositionAuditTest {
         val stuck = recheckAfterUnackedRead(recheckUnread = 1).audits.single()
         assertEquals(ActivityInPlaceCheckOutcome.Conflict to "unread", stuck.outcome to stuck.result)
         assertEquals("read_ack", stuck.fields()["followup"])
+    }
+
+    /**
+     * #raft-architecture:#67 (Tenny 8797581b, c8f9177b): the read-ack re-check of an audit whose answer stays behind the
+     * read this device sent is read again, up to ActivityRecheckBehindMax re-checks, and the audit's one check then says
+     * `behind_exhausted`.
+     */
+    @Test
+    fun aReadAckRecheckBehindTheReadSentHereIsReadAgainAndEndsBehindExhausted() = runTest {
+        val f = loadedStore(listOf(snapshot(listOf(channelRow))), coordinated = true)
+        applyLive(f, 5, open = true)
+        // The page's read through 15 is sent and never acked.
+        f.coordinator!!.markReadToSeq(ReadReceiptOwner("test-env", "user-1", "server-1"), ChannelId("channel-1"), 15L)
+        advanceTimeBy(ActivityAuditReadAckWaitMaxMillis)
+        untilRowRead()
+        val behind = servedAt15.copy(unreadCount = 1, readStateMaxReadSeq = "14")
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(behind))))
+        runCurrent()
+        repeat(ActivityRecheckBehindMax) {
+            assertEquals(emptyList(), f.audits, "nothing sent before the last re-check")
+            advanceTimeBy(ActivityAuditReadAckFollowupDelayMillis)
+            untilRowRead()
+            f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(behind))))
+            runCurrent()
+        }
+
+        assertEquals(1 + ActivityRecheckBehindMax, f.inbox.rowReads.size)
+        val exhausted = f.audits.single()
+        assertEquals("not_judged" to ActivityAuditNotJudgedCause.BehindExhausted, exhausted.result to exhausted.notJudgedCause)
+        assertEquals(
+            listOf("$ActivityRecheckBehindMax", "1", "15", "14"),
+            listOf("recheck_attempt", "behind_exhausted", "sent_read_seq", "served_read_seq").map { exhausted.fields()[it] },
+        )
     }
 
     private fun readState(channelId: String, maxReadSeq: Long) =

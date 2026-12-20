@@ -85,6 +85,13 @@ private val ActivityInPlaceUnjudgedResults =
 @RaftCoreInternalApi const val ActivityConflictRecheckReason = "conflict"
 
 /**
+ * #raft-architecture:#67 (Tenny c8f9177b, web `MAX_BEHIND`): a re-check answered by a read model behind this device's
+ * sent read is read again [ActivitySelectedReadFollowupDelayMillis] later, at most this many re-checks in all; the
+ * last one still behind is `not_judged` / `behind_exhausted`.
+ */
+@RaftCoreInternalApi const val ActivityRecheckBehindMax = 4
+
+/**
  * #raft-architecture:#67 (Tenny 8797581b): `;sent_read_seq=` (the highest read this device has sent for the row's
  * scope) and `;served_read_seq=` (the read seq in the server's answer for the row), each only when known.
  */
@@ -255,6 +262,11 @@ enum class ActivityAuditNotJudgedCause(val wireValue: String) {
      * differs but comes from a read model behind a read this device sent that covers the row ([activityReadModelBehind]).
      */
     ReadModelBehind("read_model_behind"),
+    /**
+     * #raft-architecture:#67 (Tenny c8f9177b): the last of [ActivityRecheckBehindMax] re-checks still behind the read
+     * this device sent (`;behind_exhausted=1`): a read the server has not reflected after ~2 min.
+     */
+    BehindExhausted("behind_exhausted"),
     /** `#raft-architecture:#67` Rule 2: a `served_ahead` check waited 5 min or hid without a covering pull. */
     FollowupMissing("followup_missing"),
     /**
@@ -496,6 +508,8 @@ enum class ActivityAuditFollowupOrigin(val wireValue: String) {
     val readUnacked: Boolean = false,
     /** The audited live message's cause detail (`;read_on_arrival=0|1;own=0|1`), on every check of the audit. */
     val cause: String = "",
+    /** #raft-architecture:#67: which read-ack re-check this is (1 for the first), [ActivityRecheckBehindMax] at most. */
+    val recheckAttempt: Int = 0,
 )
 
 /**
@@ -624,8 +638,17 @@ private fun InboxItem.isConversationRow(): Boolean =
         val at: Long = 0L,
         /** Web `causeDetail` (`;own=…;sender_type=…;message_type=…[;following=…]`); empty when not known. */
         val cause: String = "",
-        /** A read state for the scope arrived after the event (web `read_state=1`). */
+        /**
+         * A read state for the scope arrived after the event (web `read_state=1`). Carried over by a newer patch of the
+         * same scope (#raft-architecture:#67, report-android §7.3), with [readStateSeq].
+         */
         var readState: Boolean = false,
+        /** The `maxReadSeq` of the last read state counted in [readState] (`;read_state_seq=`). */
+        var readStateSeq: Long? = null,
+        /** The last read prediction for the scope since the patch, `<ToSeq or all>/<row position>` (`;pred_read=`). */
+        var predRead: String? = null,
+        /** The `maxReadSeq` of the last read ack for the scope since the patch (`;ack=`). */
+        var ack: Long? = null,
         /** Answers not judged as their read was behind the accepted one (web `readBehind`, `;read_behind=N`). */
         var readBehind: Int = 0,
         /**
@@ -728,9 +751,24 @@ private fun InboxItem.isConversationRow(): Boolean =
         )
     }
 
-    /** Web `noteInPlaceReadState`: a read state for [scopeId] arrived; the next check says so. */
-    fun noteReadState(scopeId: String) {
-        expectations[scopeId]?.readState = true
+    /** Web `noteInPlaceReadState`: a read state for [scopeId] arrived (read through [maxReadSeq]); the next check says so. */
+    fun noteReadState(scopeId: String, maxReadSeq: Long? = null) {
+        val expected = expectations[scopeId] ?: return
+        expected.readState = true
+        if (maxReadSeq != null) expected.readStateSeq = maxReadSeq
+    }
+
+    /**
+     * #raft-architecture:#67 (report-android §7.2): this device predicted a read of [scopeId] to [target] (a seq, or
+     * `all`) while its row was at [rowPosition]; the next check says so (`;pred_read=`).
+     */
+    fun notePredictedRead(scopeId: String, target: String, rowPosition: String?) {
+        expectations[scopeId]?.predRead = "$target/${rowPosition ?: "-"}"
+    }
+
+    /** #raft-architecture:#67 (report-android §7.2): this device's read of [scopeId] was acked at [maxReadSeq] (`;ack=`). */
+    fun noteReadAck(scopeId: String, maxReadSeq: Long) {
+        expectations[scopeId]?.ack = maxReadSeq
     }
 
     /** A live message for a row the list does not show: the re-read brings it; note whether it came. */
@@ -755,7 +793,8 @@ private fun InboxItem.isConversationRow(): Boolean =
 
     private fun remember(scopeId: String, expected: Expectation) {
         val now = nowMillis()
-        expectations.remove(scopeId)
+        // #raft-architecture:#67 (report-android §7.3): a read state that came before this patch is not forgotten.
+        val earlier = expectations.remove(scopeId)
         expectations[scopeId] =
             Expectation(
                 expected.trigger,
@@ -765,6 +804,8 @@ private fun InboxItem.isConversationRow(): Boolean =
                 reread = expected.reread,
                 at = now,
                 cause = expected.cause,
+                readState = earlier?.readState == true,
+                readStateSeq = earlier?.readStateSeq,
                 readBefore = expected.readBefore,
             )
         if (expectations.size <= ActivityInPlaceExpectationsCap) return
@@ -1438,7 +1479,11 @@ private fun InboxItem.isConversationRow(): Boolean =
         (expected.reread?.let { ";reread=$it" } ?: "") + expected.cause +
             ";age_ms=${now - expected.at};read_state=${if (expected.readState) 1 else 0}" +
             (if (readBehindAlways || expected.readBehind > 0) ";read_behind=${expected.readBehind}" else "") +
-            if (expected.readBefore) ";read_before=1" else ""
+            (if (expected.readBefore) ";read_before=1" else "") +
+            // #raft-architecture:#67 (report-android §7.2): the reads around the patch, each only when known.
+            (expected.predRead?.let { ";pred_read=$it" } ?: "") +
+            (expected.ack?.let { ";ack=$it" } ?: "") +
+            (expected.readStateSeq?.let { ";read_state_seq=$it" } ?: "")
 
     /**
      * Web `emitExpired`: a note no answer judged within the stale-list bound, `result=expired`,
@@ -1510,7 +1555,9 @@ private fun InboxItem.isConversationRow(): Boolean =
     ): Pair<ActivityInPlaceCheck?, ActivityAuditFollowupAsk?> {
         val localSeq = local.latestActivitySeq
         val servedSeq = served.latestActivitySeq
-        val followup = activityAuditFollowupDetail(audit?.followup)
+        val followup =
+            activityAuditFollowupDetail(audit?.followup) +
+                if (audit?.followup == ActivityAuditFollowupOrigin.ReadAck) ";recheck_attempt=${audit?.recheckAttempt}" else ""
         val detail =
             ";unread=${local.unreadCount}/${served.unreadCount}" +
                 ";mention=${if (local.hasMention) 1 else 0}/${if (served.hasMention) 1 else 0}" +
@@ -1575,11 +1622,21 @@ private fun InboxItem.isConversationRow(): Boolean =
         if (!agrees && !upToAnswer && audit != null && audit.readUnacked && audit.followup == null) {
             return null to ActivityAuditFollowupAsk(ActivityAuditFollowupOrigin.ReadAck, detail)
         }
-        // #raft-architecture:#67 (Tenny 8797581b): the re-check's answer is behind this device's own read: undetermined.
-        if (!agrees && !upToAnswer && audit?.followup == ActivityAuditFollowupOrigin.ReadAck &&
+        // #raft-architecture:#67 (Tenny 8797581b, c8f9177b): the re-check's answer is behind this device's own read:
+        // read once more, up to ActivityRecheckBehindMax re-checks; the last still behind is `behind_exhausted`. The
+        // audit stays one check: nothing is sent for the re-checks before.
+        if (!agrees && !upToAnswer && audit != null && audit.followup == ActivityAuditFollowupOrigin.ReadAck &&
             activityReadModelBehind(sentReadSeq, servedReadSeq, localSeq)
         ) {
-            return notJudged(local, ActivityAuditNotJudgedCause.ReadModelBehind, backend, detail) to null
+            if (audit.recheckAttempt < ActivityRecheckBehindMax) {
+                return null to ActivityAuditFollowupAsk(ActivityAuditFollowupOrigin.ReadAck, detail)
+            }
+            return notJudged(
+                local,
+                ActivityAuditNotJudgedCause.BehindExhausted,
+                backend,
+                "$detail;behind_exhausted=1",
+            ) to null
         }
         val sampled = agrees && audit == null && !upToAnswer && !awaitsFullJudgment(local.key)
         if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) return null to null
@@ -1810,6 +1867,8 @@ private fun String.outcomeDetailField(key: String): String? {
     localPositionNow: String? = null,
     sentReadSeq: Long? = null,
     followupReason: String = ActivitySelectedReadFollowupReason,
+    /** #raft-architecture:#67 (Tenny c8f9177b): which re-check of the conflict this is (1 for the first). */
+    recheckAttempt: Int = 1,
 ): ActivityInPlaceCheck {
     val followupTrigger = if (trigger == InboxRefreshTrigger.PositionAudit) InboxRefreshTrigger.Other else trigger
     val servedSeq = served.latestActivitySeq
@@ -1828,6 +1887,8 @@ private fun String.outcomeDetailField(key: String): String? {
         }
     val readModelBehind =
         drift.isNotEmpty() && activityReadModelBehind(sentReadSeq, served.readStateMaxReadSeq, localPositionNow ?: initialPosition)
+    val behindCause =
+        if (recheckAttempt >= ActivityRecheckBehindMax) ActivityAuditNotJudgedCause.BehindExhausted else ActivityAuditNotJudgedCause.ReadModelBehind
 
     val outcome: ActivityInPlaceCheckOutcome
     val result: String
@@ -1841,7 +1902,9 @@ private fun String.outcomeDetailField(key: String): String? {
         readModelBehind -> {
             outcome = ActivityInPlaceCheckOutcome.Noop
             result = "not_judged"
-            extraDetail = ";cause=${ActivityAuditNotJudgedCause.ReadModelBehind.wireValue}" + if (servedAhead) ";served_ahead=1" else ""
+            extraDetail =
+                ";cause=${behindCause.wireValue}" + (if (servedAhead) ";served_ahead=1" else "") +
+                    if (behindCause == ActivityAuditNotJudgedCause.BehindExhausted) ";behind_exhausted=1" else ""
         }
         else -> {
             outcome = ActivityInPlaceCheckOutcome.Conflict
@@ -1861,7 +1924,7 @@ private fun String.outcomeDetailField(key: String): String? {
             "$extraDetail${activityReadSeqDetail(sentReadSeq, served.readStateMaxReadSeq)}" +
             "${readAnchorDetail(readAnchor)}$rereadPart$initialScopePart" +
             ";initial_served_unread=$initialServedUnread" +
-            ";selected_followup=1;followup_reason=$followupReason" +
+            ";selected_followup=1;followup_reason=$followupReason;recheck_attempt=$recheckAttempt" +
             ";age_ms=${ageMillis.coerceAtLeast(0L)}" +
             ";read_state=${if (readStateArrived) 1 else 0}"
 
@@ -1877,7 +1940,7 @@ private fun String.outcomeDetailField(key: String): String? {
         scope = ActivityInPlaceScopeRow,
         reread = reread,
         backend = backend,
-        notJudgedCause = if (readModelBehind) ActivityAuditNotJudgedCause.ReadModelBehind else null,
+        notJudgedCause = if (readModelBehind) behindCause else null,
         fetchReason = null,
         resumed = null,
         field = if (outcome == ActivityInPlaceCheckOutcome.Conflict) classifyInPlaceDriftField(drift) else null,
