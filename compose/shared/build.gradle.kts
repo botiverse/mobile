@@ -291,6 +291,9 @@ kotlin {
                 implementation(libs.androidx.media3.ui)
                 implementation(libs.androidx.core.ktx)
                 implementation(libs.androidx.activity.compose)
+                // Predictive back input of Activity / Popup / Dialog windows, raised above the transitive
+                // 1.1.1 (see androidxNavigationEvent in libs.versions.toml).
+                implementation(libs.androidx.navigationevent)
                 // CMP switch: RaftSandboxWebView (document-start scripts, web message listener).
                 implementation(libs.androidx.webkit)
                 // Native passkey step-up (RaftNativePasskeyAssertion.android.kt): Credential Manager, and

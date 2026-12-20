@@ -30,6 +30,11 @@ lifecycleRuntimeKtx = "2.11.1"
 window = "1.5.1"
 metricsPerformance = "1.0.0"
 activityCompose = "1.13.0"
+# Android only, pinned above the transitive 1.1.1 (navigation3 / CMP navigationevent-compose): 1.2.0 drops
+# back events that reach an input already removed from its dispatcher. 1.1.x threw "This input is not
+# added to any dispatcher" when the system delivered a predictive back gesture to a closing popup's
+# callback (#proj-mobile-release:#77). Drop this once a transitive dependency requires 1.2.0 or newer.
+androidxNavigationEvent = "1.2.0"
 fragment = "1.9.1"
 composeBom = "2026.12.00"
 recyclerview = "1.4.0"
@@ -124,6 +129,7 @@ androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecyc
 androidx-window = { group = "androidx.window", name = "window", version.ref = "window" }
 androidx-metrics-performance = { group = "androidx.metrics", name = "metrics-performance", version.ref = "metricsPerformance" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
+androidx-navigationevent = { group = "androidx.navigationevent", name = "navigationevent", version.ref = "androidxNavigationEvent" }
 androidx-fragment = { group = "androidx.fragment", name = "fragment", version.ref = "fragment" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
 androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
