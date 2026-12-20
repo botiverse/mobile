@@ -38,12 +38,12 @@ androidxNavigationEvent = "1.2.0"
 fragment = "1.9.2"
 composeBom = "2026.12.00"
 recyclerview = "1.4.0"
-# The app's only OkHttp version: under the Ktor HTTP transport (ktor-client-okhttp 3.6.0 is built against
-# 5.5.0), and it wins resolution over the transitive OkHttp 4.12 (Hands SDK).
+# The app's only OkHttp version: under the Ktor HTTP transport (ktor-client-okhttp 3.6.3 is built against
+# 5.5.1), and it wins resolution over the transitive OkHttp 4.12 (Hands SDK).
 okhttpTransport = "5.5.1"
-# Ktor client for app HTTP (OkHttp on Android, Darwin on iOS). 3.6.0 is built against kotlinx-coroutines
+# Ktor client for app HTTP (OkHttp on Android, Darwin on iOS). 3.6.3 is built against kotlinx-coroutines
 # 1.11.0, the app's version: Ktor 2.3.7 called coroutines internals 1.11 removed (Hands ae47bba1).
-ktor = "3.6.2"
+ktor = "3.6.3"
 gson = "2.15.0"
 # WebRTC for the agent voice call (Codex Realtime, #wg-mobile-sync:#480): prebuilt libwebrtc M150, BSD-3, 16 KB aligned.
 webrtcSdk = "150.7871.10"
