@@ -3959,7 +3959,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (serverId != null) {
             inPlaceCheckSink(serverId, check)
             if (allowSelectedFollowup) {
-                check.selectedUnreadZeroServedCountOrNull()?.let { initialServedUnread ->
+                check.conflictRecheckServedUnreadOrNull()?.let { initialServedUnread ->
                     scheduleSelectedReadFollowupLocked(serverId, check, initialServedUnread)
                 }
             }
@@ -3967,9 +3967,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     /**
-     * `#triage:#245`: schedules a one-shot ~30s single-row re-check after a `selected=1`
-     * `unread=0/N` conflict so observability can confirm whether the server's unread count
-     * converges to `0` once the in-flight read lands. Deduplicated and capped per scope, cancelled
+     * `#triage:#245`: schedules a one-shot ~30s single-row re-check after an unread/@ conflict (any, selected or not,
+     * since #raft-architecture:#67 Tenny ba1ec0e9) so observability can confirm whether the server converges to the
+     * row shown here once the in-flight read lands. Deduplicated and capped per scope, cancelled
      * on store clear / server switch, skipped when backgrounded, never triggers list-read
      * fallbacks, and never chains a follow-up of a follow-up.
      */
@@ -3991,6 +3991,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             } else {
                 triggerCheck.trigger
             }
+        val followupReason = if (triggerCheck.selected == true) ActivitySelectedReadFollowupReason else ActivityConflictRecheckReason
         val entry = ActivitySelectedReadFollowup()
         val job =
             scope.launch(start = CoroutineStart.LAZY) {
@@ -4055,7 +4056,6 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             _state.value.snapshot?.items?.firstOrNull {
                                 it.isActivityPositionRow() && it.activityRowScopeId() == scopeId
                             }
-                        val selectedNow = inPlaceCheckSelectedLocked(triggerCheck.entityId)
                         val jointNoAnchor =
                             scopeId in servedJointNoAnchorScopes(listOf(rawServed), acceptedReadStateLookupLocked(_state.value))
                         val followupCheck =
@@ -4068,12 +4068,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 initialServedUnread = initialServedUnread,
                                 served = rawServed,
                                 localUnreadNow = currentRow?.unreadCount,
-                                selectedNow = selectedNow,
                                 backend = result.data.inboxBackend,
                                 readStateArrived = entry.readStateArrived,
                                 ageMillis = now - scheduledAtMillis,
                                 nowMillis = now,
                                 jointNoAnchor = jointNoAnchor,
+                                localMentionNow = currentRow?.hasMention,
+                                localPositionNow = currentRow?.latestActivitySeq,
+                                sentReadSeq = sentReadSeqLocked(scopeId),
+                                followupReason = followupReason,
                             )
                         emitInPlaceCheckLocked(serverId, followupCheck, allowSelectedFollowup = false)
                     }
@@ -4290,6 +4293,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val coordinator = readReceiptCoordinator ?: return null
         val owner = readReceiptOwnerFactory?.invoke(serverId, userId) ?: return null
         return coordinator.acknowledgedReadSeqs(owner).mapKeys { (channelId, _) -> channelId.value }
+    }
+
+    /**
+     * #raft-architecture:#67 (Tenny 8797581b): the highest read seq this device has sent for [scopeId]'s stream: the
+     * read coordinator's acked seq or one queued or in flight ([ReadReceiptCoordinator.queuedReadSeqs]), whichever
+     * is higher. A read of the whole conversation has no seq and is not counted. Null: none known.
+     */
+    private fun sentReadSeqLocked(scopeId: String): Long? {
+        val acked = acknowledgedReadSeqsLocked() ?: return null
+        return listOfNotNull(acked[scopeId], queuedReadSeqsLocked()[scopeId]).maxOrNull()
     }
 
     /**
@@ -5069,6 +5082,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             next.row,
                             next.note,
                             jointNoAnchor = rowJointNoAnchor,
+                            sentReadSeq = sentReadSeqLocked(scopeId),
+                            servedReadSeq = row.readStateMaxReadSeq,
                         )
                     check?.let { emitInPlaceCheckLocked(serverId, it) }
                     if (followup != null) followups += ActivityAuditFollowupDue(scopeId, next.row, audited = item, followup, entry.cause)
@@ -9939,7 +9954,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 )?.let { check ->
                                     emitInPlaceCheckLocked(serverId, check)
                                 }
-                                inPlaceDriftCheck.checkSyncRow(change.id, localRow, judged, readBehind, jointNoAnchor = jointNoAnchor)?.let { check ->
+                                inPlaceDriftCheck.checkSyncRow(
+                                    change.id,
+                                    localRow,
+                                    judged,
+                                    readBehind,
+                                    jointNoAnchor = jointNoAnchor,
+                                    readSeqs = activityReadSeqDetail(sentReadSeqLocked(change.id), served.readStateMaxReadSeq),
+                                )?.let { check ->
                                     emitInPlaceCheckLocked(serverId, check)
                                 }
                             }

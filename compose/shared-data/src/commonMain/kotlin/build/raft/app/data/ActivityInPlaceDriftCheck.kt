@@ -78,6 +78,34 @@ private val ActivityInPlaceUnjudgedResults =
 /** Deterministic `followup_reason` marker in `outcomeDetail` for selected-read convergence follow-ups. */
 @RaftCoreInternalApi const val ActivitySelectedReadFollowupReason = "selected_read_in_flight"
 
+/**
+ * `followup_reason` of a conflict re-check whose initial check was not `selected=1` (#raft-architecture:#67,
+ * Tenny ba1ec0e9: every unread/@ conflict is re-checked).
+ */
+@RaftCoreInternalApi const val ActivityConflictRecheckReason = "conflict"
+
+/**
+ * #raft-architecture:#67 (Tenny 8797581b): `;sent_read_seq=` (the highest read this device has sent for the row's
+ * scope) and `;served_read_seq=` (the read seq in the server's answer for the row), each only when known.
+ */
+@RaftCoreInternalApi fun activityReadSeqDetail(sentReadSeq: Long?, servedReadSeq: String?): String =
+    (sentReadSeq?.let { ";sent_read_seq=$it" } ?: "") + (servedReadSeq?.let { ";served_read_seq=$it" } ?: "")
+
+/**
+ * #raft-architecture:#67 (Tenny 8797581b, Scout's edge case as web): a re-check's answer is from a read model behind
+ * this device's own read: a read it sent covers the row's [targetSeq] ([sentReadSeq] at or past it) and the answer's
+ * read seq ([servedReadSeq]) is below that read. Such a re-check judges nothing (`not_judged`, `read_model_behind`).
+ * No read sent, or one below the target: not behind, a difference is a conflict. An answer with no read seq is not
+ * taken as behind (nothing to compare).
+ */
+@RaftCoreInternalApi fun activityReadModelBehind(sentReadSeq: Long?, servedReadSeq: String?, targetSeq: String?): Boolean {
+    val sent = sentReadSeq ?: return false
+    val target = targetSeq?.toLongOrNull() ?: return false
+    if (sent < target) return false
+    val served = servedReadSeq?.toLongOrNull() ?: return false
+    return served < sent
+}
+
 @RaftCoreInternalApi const val ActivityInPlaceCheckTraceDomain = "inbox"
 @RaftCoreInternalApi const val ActivityInPlaceCheckTraceEvent = "activity:inplace_check"
 
@@ -222,6 +250,11 @@ enum class ActivityAuditNotJudgedCause(val wireValue: String) {
     ServerSwitched("server_switched"),
     /** A follow-up read (after an audit's answer was behind the row) whose answer is still behind it. */
     AnswerBehind("answer_behind"),
+    /**
+     * #raft-architecture:#67 (Tenny 8797581b): a re-check (the read-ack audit re-check, a conflict re-check) whose answer
+     * differs but comes from a read model behind a read this device sent that covers the row ([activityReadModelBehind]).
+     */
+    ReadModelBehind("read_model_behind"),
     /** `#raft-architecture:#67` Rule 2: a `served_ahead` check waited 5 min or hid without a covering pull. */
     FollowupMissing("followup_missing"),
     /**
@@ -1274,6 +1307,8 @@ private fun InboxItem.isConversationRow(): Boolean =
         servedRow: InboxItem,
         readBehind: Boolean = false,
         jointNoAnchor: Boolean = false,
+        /** #raft-architecture:#67 (Tenny 8797581b): [activityReadSeqDetail], appended where the row's values are. */
+        readSeqs: String = "",
     ): ActivityInPlaceCheck? {
         val expected = expectations[scopeId] ?: return null
         val now = nowMillis()
@@ -1318,7 +1353,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             detail =
                 ";unread=${localRow.unreadCount}/${servedRow.unreadCount}" +
                     ";mention=${if (localRow.hasMention) 1 else 0}/${if (servedRow.hasMention) 1 else 0}" +
-                    if (servedAheadOnly) ";served_ahead=1" else ""
+                    (if (servedAheadOnly) ";served_ahead=1" else "") + readSeqs
         }
         expectations.remove(scopeId)
         if (servedAheadDrift) {
@@ -1468,6 +1503,10 @@ private fun InboxItem.isConversationRow(): Boolean =
         merged: InboxItem?,
         mergeNote: String,
         jointNoAnchor: Boolean = false,
+        /** #raft-architecture:#67 (Tenny 8797581b): the highest read this device has sent for the row's scope. */
+        sentReadSeq: Long? = null,
+        /** The read seq of the server's answer as it came (before the store's holds and the ledger). */
+        servedReadSeq: String? = null,
     ): Pair<ActivityInPlaceCheck?, ActivityAuditFollowupAsk?> {
         val localSeq = local.latestActivitySeq
         val servedSeq = served.latestActivitySeq
@@ -1475,7 +1514,8 @@ private fun InboxItem.isConversationRow(): Boolean =
         val detail =
             ";unread=${local.unreadCount}/${served.unreadCount}" +
                 ";mention=${if (local.hasMention) 1 else 0}/${if (served.hasMention) 1 else 0}" +
-                ";position=${localSeq ?: "-"}/${servedSeq ?: "-"}$followup${audit?.cause.orEmpty()}"
+                ";position=${localSeq ?: "-"}/${servedSeq ?: "-"}$followup${audit?.cause.orEmpty()}" +
+                activityReadSeqDetail(sentReadSeq, servedReadSeq)
         if (audit?.moved == true) {
             if (audit.followup == null) return null to ActivityAuditFollowupAsk(ActivityAuditFollowupOrigin.Moved, detail)
             return notJudged(local, ActivityAuditNotJudgedCause.Moved, backend, detail) to null
@@ -1534,6 +1574,12 @@ private fun InboxItem.isConversationRow(): Boolean =
         // conflict. Nothing is sent now: the audit stays one check.
         if (!agrees && !upToAnswer && audit != null && audit.readUnacked && audit.followup == null) {
             return null to ActivityAuditFollowupAsk(ActivityAuditFollowupOrigin.ReadAck, detail)
+        }
+        // #raft-architecture:#67 (Tenny 8797581b): the re-check's answer is behind this device's own read: undetermined.
+        if (!agrees && !upToAnswer && audit?.followup == ActivityAuditFollowupOrigin.ReadAck &&
+            activityReadModelBehind(sentReadSeq, servedReadSeq, localSeq)
+        ) {
+            return notJudged(local, ActivityAuditNotJudgedCause.ReadModelBehind, backend, detail) to null
         }
         val sampled = agrees && audit == null && !upToAnswer && !awaitsFullJudgment(local.key)
         if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) return null to null
@@ -1719,29 +1765,32 @@ private fun String.outcomeDetailField(key: String): String? {
         outcomeDetail.outcomeDetailField("selected_followup") == "1"
 
 /**
- * `#triage:#245`: returns the served unread count (`N > 0`) when this check is an initial
- * (non-follow-up) `selected=1` conflict whose local row showed `unread=0` while the server
- * reported `unread=N`, or null otherwise.
+ * `#triage:#245`, widened by #raft-architecture:#67 (Tenny ba1ec0e9: every conflict is re-checked): the served unread
+ * count when this check is an initial (non-follow-up) unread or @ conflict, selected or not, whatever the local
+ * count; null otherwise.
  */
-@RaftCoreInternalApi fun ActivityInPlaceCheck.selectedUnreadZeroServedCountOrNull(): Int? {
-    if (outcome != ActivityInPlaceCheckOutcome.Conflict || selected != true) return null
+@RaftCoreInternalApi fun ActivityInPlaceCheck.conflictRecheckServedUnreadOrNull(): Int? {
+    if (outcome != ActivityInPlaceCheckOutcome.Conflict) return null
     if (isFollowupCheck()) return null
     val resultParts = result.removeSuffix("_up_to_answer").split('+')
-    if ("unread" !in resultParts) return null
+    if ("unread" !in resultParts && "mention" !in resultParts) return null
     val unreadField = outcomeDetail.outcomeDetailField("unread") ?: return null
     val slash = unreadField.indexOf('/')
     if (slash <= 0 || slash >= unreadField.lastIndex) return null
-    val localUnread = unreadField.substring(0, slash).toIntOrNull() ?: return null
-    val servedUnread = unreadField.substring(slash + 1).toIntOrNull() ?: return null
-    return servedUnread.takeIf { localUnread == 0 && servedUnread > 0 }
+    return unreadField.substring(slash + 1).toIntOrNull()
 }
 
 /**
- * `#triage:#245`: builds the ~30s follow-up `activity:inplace_check` after a `selected=1`
- * `unread=0/N` conflict. Always sent with `sampleRate = 1` (never sampled out, whether the server
- * converged to `match` / `noop` or remained a `conflict`) and never emits trigger `position_audit`,
- * preserving `audits scheduled = checks with trigger position_audit`. Carries no conversation ID in
- * `outcomeDetail` or flat attributes.
+ * `#triage:#245`: builds the ~30s follow-up `activity:inplace_check` after an unread/@ conflict. Always sent with
+ * `sampleRate = 1` (never sampled out) and never emits trigger `position_audit`, preserving
+ * `audits scheduled = checks with trigger position_audit`. Carries no conversation ID in `outcomeDetail` or flat
+ * attributes.
+ *
+ * #raft-architecture:#67 (Tenny ba1ec0e9, 8797581b): the local side is the row shown at re-check time
+ * ([localUnreadNow], [localMentionNow]; 0 when it is no longer listed), compared with the fresh answer: equal is a
+ * `match`; different is a conflict, unless the answer is from a read model behind this device's own read
+ * ([activityReadModelBehind] with [sentReadSeq], the answer's `readStateMaxReadSeq` and the row's position), which
+ * is `not_judged` / `read_model_behind`.
  */
 @RaftCoreInternalApi fun buildSelectedReadFollowupCheck(
     entityId: String,
@@ -1752,12 +1801,15 @@ private fun String.outcomeDetailField(key: String): String? {
     initialServedUnread: Int,
     served: InboxItem,
     localUnreadNow: Int?,
-    selectedNow: Boolean?,
     backend: String?,
     readStateArrived: Boolean,
     ageMillis: Long,
     nowMillis: Long,
     jointNoAnchor: Boolean = false,
+    localMentionNow: Boolean? = null,
+    localPositionNow: String? = null,
+    sentReadSeq: Long? = null,
+    followupReason: String = ActivitySelectedReadFollowupReason,
 ): ActivityInPlaceCheck {
     val followupTrigger = if (trigger == InboxRefreshTrigger.PositionAudit) InboxRefreshTrigger.Other else trigger
     val servedSeq = served.latestActivitySeq
@@ -1767,42 +1819,33 @@ private fun String.outcomeDetailField(key: String): String? {
         initialPosition != null &&
             servedSeq != null &&
             compareActivitySeq(servedSeq, initialPosition) > 0
-    val initialReadOnServer =
-        initialPosition != null &&
-            served.readStateMaxReadSeq != null &&
-            compareActivitySeq(served.readStateMaxReadSeq, initialPosition) >= 0
+    val localUnread = localUnreadNow ?: 0
+    val localMention = localMentionNow ?: false
+    val drift =
+        buildList {
+            if (servedUnread != localUnread) add("unread")
+            if (servedMention != localMention) add("mention")
+        }
+    val readModelBehind =
+        drift.isNotEmpty() && activityReadModelBehind(sentReadSeq, served.readStateMaxReadSeq, localPositionNow ?: initialPosition)
 
     val outcome: ActivityInPlaceCheckOutcome
     val result: String
-    val reportedLocalUnread: Int
-    val reportedLocalMention: Int
     val extraDetail: String
     when {
-        servedUnread == 0 && !servedMention -> {
+        drift.isEmpty() -> {
             outcome = ActivityInPlaceCheckOutcome.Noop
             result = "match"
-            reportedLocalUnread = 0
-            reportedLocalMention = 0
             extraDetail = if (servedAhead) ";served_ahead=1" else ""
         }
-        servedAhead && initialReadOnServer && selectedNow != true -> {
+        readModelBehind -> {
             outcome = ActivityInPlaceCheckOutcome.Noop
-            result = "match"
-            reportedLocalUnread = localUnreadNow ?: 0
-            reportedLocalMention = 0
-            extraDetail = ";served_ahead=1;read_converged=1"
+            result = "not_judged"
+            extraDetail = ";cause=${ActivityAuditNotJudgedCause.ReadModelBehind.wireValue}" + if (servedAhead) ";served_ahead=1" else ""
         }
         else -> {
-            val drift =
-                buildList {
-                    if (servedAhead) add("served_ahead")
-                    if (servedUnread > 0) add("unread")
-                    if (servedMention) add("mention")
-                }
             outcome = ActivityInPlaceCheckOutcome.Conflict
-            result = drift.joinToString("+")
-            reportedLocalUnread = 0
-            reportedLocalMention = 0
+            result = ((if (servedAhead) listOf("served_ahead") else emptyList()) + drift).joinToString("+")
             extraDetail = ""
         }
     }
@@ -1812,12 +1855,13 @@ private fun String.outcomeDetailField(key: String): String? {
     val initialScopePart = initialScope?.let { ";initial_scope=$it" } ?: ""
     val outcomeDetail =
         "trigger=${followupTrigger.wireValue};existed=1;result=$result" +
-            ";unread=$reportedLocalUnread/$servedUnread" +
-            ";mention=$reportedLocalMention/${if (servedMention) 1 else 0}" +
+            ";unread=$localUnread/$servedUnread" +
+            ";mention=${if (localMention) 1 else 0}/${if (servedMention) 1 else 0}" +
             ";position=${initialPosition ?: "-"}/${servedSeq ?: "-"}" +
-            "$extraDetail${readAnchorDetail(readAnchor)}$rereadPart$initialScopePart" +
+            "$extraDetail${activityReadSeqDetail(sentReadSeq, served.readStateMaxReadSeq)}" +
+            "${readAnchorDetail(readAnchor)}$rereadPart$initialScopePart" +
             ";initial_served_unread=$initialServedUnread" +
-            ";selected_followup=1;followup_reason=$ActivitySelectedReadFollowupReason" +
+            ";selected_followup=1;followup_reason=$followupReason" +
             ";age_ms=${ageMillis.coerceAtLeast(0L)}" +
             ";read_state=${if (readStateArrived) 1 else 0}"
 
@@ -1833,10 +1877,10 @@ private fun String.outcomeDetailField(key: String): String? {
         scope = ActivityInPlaceScopeRow,
         reread = reread,
         backend = backend,
-        notJudgedCause = null,
+        notJudgedCause = if (readModelBehind) ActivityAuditNotJudgedCause.ReadModelBehind else null,
         fetchReason = null,
         resumed = null,
-        field = if (outcome == ActivityInPlaceCheckOutcome.Conflict) ActivityInPlaceDriftField.Unread else null,
+        field = if (outcome == ActivityInPlaceCheckOutcome.Conflict) classifyInPlaceDriftField(drift) else null,
         readAnchor = readAnchor,
     )
 }

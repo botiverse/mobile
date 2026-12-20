@@ -82,6 +82,8 @@ class SharedActivityStorePositionAuditTest {
         }
     }
 
+    private val testOwnerFactory: (String, String) -> ReadReceiptOwner = { serverId, accountId -> ReadReceiptOwner("test-env", accountId, serverId) }
+
     /** [coordinated]: the page's reads go through a [ReadReceiptCoordinator] the store can see acked. */
     private fun TestScope.loadedStore(lists: List<InboxSnapshot>, rowPosition: Boolean = true, coordinated: Boolean = false): Fixture {
         val inbox = RecordingInbox(lists)
@@ -92,7 +94,7 @@ class SharedActivityStorePositionAuditTest {
             activityStore(
                 scope = backgroundScope,
                 inboxRepository = inbox,
-                readReceiptOwnerFactory = { serverId, accountId -> ReadReceiptOwner("test-env", accountId, serverId) },
+                readReceiptOwnerFactory = testOwnerFactory.takeIf { coordinated },
                 realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
                 nowMillis = { testScheduler.currentTime },
                 appForeground = foreground,
