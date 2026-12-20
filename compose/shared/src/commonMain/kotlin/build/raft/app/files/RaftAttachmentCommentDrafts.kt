@@ -40,6 +40,7 @@ import build.raft.app.data.ThreadAttachmentCommentDraftInput
 import build.raft.app.data.ThreadAttachmentCommentDraftSendResult
 import build.raft.app.data.ThreadApiResult
 import build.raft.app.data.isAttachmentCommentDraftGone
+import build.raft.app.data.toThreadAttachmentCommentsFailureProjection
 import build.raft.app.data.ThreadAttachmentCommentItem
 import build.raft.app.data.label
 import build.raft.app.data.messageTextBesideAttachments
@@ -684,8 +685,12 @@ internal interface RaftAttachmentCommentDraftsGateway {
 
 /** What the drafts tell the person, as a toast. */
 internal sealed interface RaftAttachmentCommentDraftNotice {
-    /** Words could not be kept as a draft; they are back in the box (or wait for it). */
-    data object SaveFailed : RaftAttachmentCommentDraftNotice
+    /**
+     * Words could not be kept as a draft; they are back in the box (or wait for it). [serverMessage]
+     * is the server's own sentence when it refused (web shows it), e.g. an image from another
+     * conversation (slock#19609 `attachment_not_found`); null: the generic text.
+     */
+    data class SaveFailed(val serverMessage: String? = null) : RaftAttachmentCommentDraftNotice
 
     data object DeleteFailed : RaftAttachmentCommentDraftNotice
 
@@ -700,7 +705,8 @@ internal sealed interface RaftAttachmentCommentBoxSave {
 
     data class Saved(val draft: ThreadAttachmentCommentDraft) : RaftAttachmentCommentBoxSave
 
-    data object Failed : RaftAttachmentCommentBoxSave
+    /** [serverMessage]: the server's sentence when it refused the save. */
+    data class Failed(val serverMessage: String? = null) : RaftAttachmentCommentBoxSave
 }
 
 /**
@@ -784,7 +790,7 @@ internal class RaftAttachmentCommentDraftsController(
      * without the images that went with it. The box's edit ends either way but on failure.
      */
     suspend fun saveBox(box0: ThreadAttachmentCommentsDialogState): RaftAttachmentCommentBoxSave {
-        val current = drafts?.takeIf { it.supported } ?: return RaftAttachmentCommentBoxSave.Failed
+        val current = drafts?.takeIf { it.supported } ?: return RaftAttachmentCommentBoxSave.Failed()
         val box = settled(box0)
         val editing = current.editing
         if (box.draft.text.isBlank() && box.readyImageIds.isEmpty()) {
@@ -809,7 +815,8 @@ internal class RaftAttachmentCommentDraftsController(
                 drafts = drafts?.withSavedDraft(result.data)?.copy(editingId = null)
                 RaftAttachmentCommentBoxSave.Saved(result.data)
             }
-            else -> RaftAttachmentCommentBoxSave.Failed
+            is ThreadApiResult.Failure -> RaftAttachmentCommentBoxSave.Failed(result.refusalSentence())
+            null -> RaftAttachmentCommentBoxSave.Failed()
         }
     }
 
@@ -819,9 +826,10 @@ internal class RaftAttachmentCommentDraftsController(
         if (box.boxIsEmpty && current.editingId == null) return
         scope.launch {
             turn.withLock {
-                if (saveBox(box) == RaftAttachmentCommentBoxSave.Failed) {
+                val saved = saveBox(box)
+                if (saved is RaftAttachmentCommentBoxSave.Failed) {
                     leftover = box
-                    notify(RaftAttachmentCommentDraftNotice.SaveFailed)
+                    notify(RaftAttachmentCommentDraftNotice.SaveFailed(saved.serverMessage))
                 }
             }
         }
@@ -837,9 +845,9 @@ internal class RaftAttachmentCommentDraftsController(
                 if (!box.boxIsEmpty || current.editingId != null) {
                     writeBox(box.withEmptyBox().copy(sending = true))
                     val saved = saveBox(box)
-                    if (saved == RaftAttachmentCommentBoxSave.Failed) {
+                    if (saved is RaftAttachmentCommentBoxSave.Failed) {
                         readBox()?.let { writeBox(box.copy(sending = false)) }
-                        notify(RaftAttachmentCommentDraftNotice.SaveFailed)
+                        notify(RaftAttachmentCommentDraftNotice.SaveFailed(saved.serverMessage))
                         return@withLock
                     }
                 }
@@ -868,9 +876,9 @@ internal class RaftAttachmentCommentDraftsController(
                         sendNow(listOf(saved.draft.id))
                     }
                     RaftAttachmentCommentBoxSave.Empty -> readBox()?.let { writeBox(it.copy(sending = false)) }
-                    RaftAttachmentCommentBoxSave.Failed -> {
+                    is RaftAttachmentCommentBoxSave.Failed -> {
                         readBox()?.let { writeBox(it.copy(sending = false)) }
-                        notify(RaftAttachmentCommentDraftNotice.SaveFailed)
+                        notify(RaftAttachmentCommentDraftNotice.SaveFailed(saved.serverMessage))
                     }
                 }
             }
@@ -887,9 +895,9 @@ internal class RaftAttachmentCommentDraftsController(
                 val box = readBox()
                 if (box != null && drafts?.editingId != null) {
                     val saved = saveBox(box)
-                    if (saved == RaftAttachmentCommentBoxSave.Failed) {
+                    if (saved is RaftAttachmentCommentBoxSave.Failed) {
                         drafts = drafts?.copy(sending = false)
-                        notify(RaftAttachmentCommentDraftNotice.SaveFailed)
+                        notify(RaftAttachmentCommentDraftNotice.SaveFailed(saved.serverMessage))
                         return@withLock
                     }
                     readBox()?.let { writeBox(it.withEmptyBox()) }
@@ -978,7 +986,8 @@ internal class RaftAttachmentCommentDraftsController(
                     )
                 when (val result = gateway.save(null, input)) {
                     is ThreadApiResult.Success -> drafts = drafts?.withSavedDraft(result.data)
-                    else -> notify(RaftAttachmentCommentDraftNotice.SaveFailed)
+                    is ThreadApiResult.Failure -> notify(RaftAttachmentCommentDraftNotice.SaveFailed(result.refusalSentence()))
+                    null -> notify(RaftAttachmentCommentDraftNotice.SaveFailed())
                 }
             }
         }
@@ -1000,3 +1009,12 @@ internal class RaftAttachmentCommentDraftsController(
         )
     }
 }
+
+/**
+ * The server's sentence for a refused draft save (a 4xx with `{error}`), as the web shows it: e.g.
+ * 400 `attachment_not_found` "An image of this draft is no longer available. Add it again." when an
+ * image was uploaded to another conversation (slock#19609). Null for a dropped connection or a
+ * server error, which say the generic text.
+ */
+internal fun ThreadApiResult.Failure.refusalSentence(): String? =
+    takeIf { code in 400..499 }?.toThreadAttachmentCommentsFailureProjection()?.serverMessage?.trim()?.takeIf { it.isNotBlank() }

@@ -614,6 +614,33 @@ internal fun ThreadTimelineSlice.findAttachmentCommentTarget(attachmentId: Strin
     return null
 }
 
+/**
+ * Where a comment's images upload for [attachmentId] on this screen: the conversation the file's
+ * message is in. The server refuses a comment draft whose image was uploaded anywhere else
+ * (slock#19609 `assertOwnImagesOfConversation`: the attachment's `messages.channelId`), and the web
+ * uploads to `parentMessage.channelId` (AttachmentCommentsPanel). A reply thread's parent message
+ * ([originMessage]) is in the thread's parent channel ([parentChannelId]), not the thread; every
+ * other message here is in the conversation the screen shows ([timelineChannelId]). Null when the
+ * file isn't on screen or that channel isn't known: the box then offers no images.
+ */
+internal fun attachmentCommentImageChannelId(
+    attachmentId: String,
+    originMessage: RaftThreadMessageItem?,
+    messages: List<RaftThreadMessageItem>,
+    parentChannelId: String?,
+    timelineChannelId: String?,
+): String? {
+    val cleanAttachmentId = attachmentId.trim().takeIf { it.isNotBlank() } ?: return null
+    val onOrigin = originMessage?.attachments?.any { it.id == cleanAttachmentId } == true
+    val channelId =
+        when {
+            onOrigin -> parentChannelId
+            messages.any { message -> message.attachments.any { it.id == cleanAttachmentId } } -> timelineChannelId
+            else -> null
+        }
+    return channelId?.trim()?.takeIf { it.isNotBlank() }
+}
+
 internal fun ThreadTimelineSlice.threadReactionToggleTarget(
     messageId: String,
     emoji: String
