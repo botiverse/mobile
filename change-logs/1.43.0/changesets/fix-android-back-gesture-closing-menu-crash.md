@@ -2,7 +2,7 @@
 type: fixed
 area: shell
 platforms: [android]
-pull_request: TBD
+pull_request: 7065
 rollout: full
 ---
 
