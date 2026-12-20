@@ -1,0 +1,29 @@
+{
+  "formatVersion": 1,
+  "id": "inplace_check_answer_with_sent_read_is_judged",
+  "rule": "inplace_check",
+  "title": "An answer that has the read this client sent is judged in full: a difference is a conflict",
+  "why": "Once the answer carries the read (at 101), the read model is no excuse: the row counts 102, the answer does not, and that is a conflict as with any answer.",
+  "status": "agreed",
+  "sources": {
+    "web": [
+      "packages/web/src/store/inboxInPlaceUnread.ts (checkRowAnswerDrift)",
+      "packages/web/src/store/inboxSentReads.ts (the read sent, the read answered)"
+    ],
+    "app": [
+      "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ActivityInPlaceDriftCheck.kt (checkRow)"
+    ]
+  },
+  "given": { "row": { "unreadCount": 0, "hasMention": false, "position": "100", "mentionOnly": false } },
+  "steps": [
+    { "act": "liveMessage", "seq": "101", "counts": true, "mentionsViewer": false },
+    { "act": "liveMessage", "seq": "99", "counts": true, "mentionsViewer": false },
+    { "act": "localRead", "seq": "101" },
+    { "act": "liveMessage", "seq": "102", "counts": true, "mentionsViewer": false },
+    { "act": "answer", "row": { "unreadCount": 0, "hasMention": false, "position": "102", "mentionOnly": false, "readSeq": "101" } }
+  ],
+  "checkpoints": [
+    { "afterStep": 4, "row": { "unreadCount": 1, "position": "102" }, "checks": [] }
+  ],
+  "expect": { "row": { "unreadCount": 0, "position": "102" }, "checks": [{ "result": "unread", "outcome": "conflict", "answerBehind": false, "afterUpToAnswer": false, "reported": "always" }] }
+}

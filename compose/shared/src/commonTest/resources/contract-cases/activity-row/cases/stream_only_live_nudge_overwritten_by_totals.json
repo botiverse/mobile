@@ -2,8 +2,8 @@
   "formatVersion": 1,
   "id": "stream_only_live_nudge_overwritten_by_totals",
   "rule": "sync_inbox_stream_only",
-  "title": "Stream-only: a counted live message nudges the shown unread count up by one; the row waits for the stream; the next inboxTotals overwrite the nudges",
-  "why": "Contract §6.2 exception 1 (and §4): between pulls a live message may move the shown unread count (totalUnreadCount, the badge) by one, so the badge does not lag the message. Nothing else is local: the row changes only when the stream brings it, and the next inboxTotals replace the totals whole, here lower than the nudged count (another message was read elsewhere).",
+  "title": "Stream-only: a counted live message whose event carries no seq nudges the shown unread count up by one and its row waits for the stream; the next inboxTotals overwrite the nudges",
+  "why": "Contract §6.2 exception 1 (and §4): between pulls a live message may move the shown unread count (totalUnreadCount, the badge) by one, so the badge does not lag the message. Without a seq (an older event) the position rule cannot place the message, so the row changes only when the stream brings it; with one the row shows it at once (§6.5 (5), stream_only_live_message_applies_to_held_row_at_once). The next inboxTotals replace the totals whole, here lower than the nudged count (another message was read elsewhere).",
   "status": "agreed",
   "sources": {
     "web": [

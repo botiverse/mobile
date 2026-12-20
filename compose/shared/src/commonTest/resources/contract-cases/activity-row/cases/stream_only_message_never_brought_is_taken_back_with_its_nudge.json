@@ -1,0 +1,412 @@
+{
+  "formatVersion": 1,
+  "id": "stream_only_message_never_brought_is_taken_back_with_its_nudge",
+  "rule": "sync_inbox_stream_only",
+  "title": "Stream-only: when the three repulls run out, the live messages no answer brought are taken back from the row and the badge at the same moment, reads known here stay, and the difference is recorded",
+  "why": "Contract §6.5 (15). Four ok answers in about 7 s, none saying to wait: the server has answered for every message it has, and these are not for this viewer's rows. Left on the row, the row and the badge would disagree, or both stay wrong until something else touched the conversation. b goes back to what its last answer left: place, position, unread and @. c: its live 301 was read here, which also read the 1 the server had counted; only the message is taken back, the read stays. None of these answers carries inboxTotals (they bring no row change), so the badge gives back b's +1 itself. The client showed something the server never did, so each row records one check, a conflict.",
+  "status": "agreed",
+  "sources": {
+    "web": [
+      "packages/shared/src/inboxRowsPull.ts (reduceInboxRowsPull, stream-only)"
+    ],
+    "server": [
+      "packages/server/src/services/syncInboxRows.ts (what the row lane sends and when)"
+    ]
+  },
+  "knownGaps": [
+    {
+      "client": "web",
+      "reason": "Web does not follow the stream-only rule yet (no client reads inboxRows.streamOnly): it implements contract §6 in its own store in its v2 consumer PR and turns this case on there (shared reduceInboxRowsPull is the reference). No client may request inbox_row.v2 before the #raft-architecture:#70 heartbeat gate is live on both clusters and its cost is accepted (contract, \"Before any client requests v2\"), and stream-only needs v2.",
+      "followUp": "#raft-architecture:#67 stage 3 consumers"
+    },
+    {
+      "client": "app",
+      "reason": "The app does not follow the stream-only rule yet (no client reads inboxRows.streamOnly): it ports this case with its v2 consumer. No client may request inbox_row.v2 before the #raft-architecture:#70 heartbeat gate is live on both clusters and its cost is accepted (contract, \"Before any client requests v2\"), and stream-only needs v2.",
+      "followUp": "#raft-architecture:#67 stage 3 consumers"
+    }
+  ],
+  "given": {
+    "session": {
+      "cursor": "c1",
+      "rows": [
+        {
+          "id": "a",
+          "activityAt": "2026-12-01T10:00:00.000Z",
+          "position": "100",
+          "unreadCount": 2,
+          "group": "today"
+        },
+        {
+          "id": "b",
+          "activityAt": "2026-12-01T09:00:00.000Z",
+          "position": "200",
+          "unreadCount": 1,
+          "group": "earlier"
+        },
+        {
+          "id": "c",
+          "activityAt": "2026-12-01T08:00:00.000Z",
+          "position": "300",
+          "unreadCount": 1,
+          "group": "earlier"
+        }
+      ],
+      "totals": {
+        "totalCount": 12,
+        "totalUnreadCount": 4,
+        "activeUnreadCount": 4,
+        "groups": [
+          {
+            "key": "today",
+            "count": 4,
+            "unreadCount": 2
+          },
+          {
+            "key": "earlier",
+            "count": 8,
+            "unreadCount": 2
+          }
+        ],
+        "objectCount": 0,
+        "objectUnreadCount": 0
+      },
+      "streamOnly": true
+    }
+  },
+  "steps": [
+    {
+      "act": "liveUnread",
+      "id": "b",
+      "seq": "201",
+      "mentionsViewer": true,
+      "at": "2026-12-01T10:05:00.000Z"
+    },
+    {
+      "act": "liveUnread",
+      "id": "c",
+      "seq": "301",
+      "at": "2026-12-01T10:06:00.000Z"
+    },
+    {
+      "act": "knownRead",
+      "id": "c",
+      "seq": "301"
+    },
+    {
+      "act": "pull",
+      "cursor": "c2",
+      "inboxRows": {
+        "version": 2,
+        "state": "ok",
+        "excludes": [
+          "joint",
+          "object"
+        ],
+        "streamOnly": true
+      },
+      "changes": []
+    },
+    {
+      "act": "wait",
+      "ms": 1000
+    },
+    {
+      "act": "pull",
+      "cursor": "c3",
+      "inboxRows": {
+        "version": 2,
+        "state": "ok",
+        "excludes": [
+          "joint",
+          "object"
+        ],
+        "streamOnly": true
+      },
+      "changes": []
+    },
+    {
+      "act": "wait",
+      "ms": 2000
+    },
+    {
+      "act": "pull",
+      "cursor": "c4",
+      "inboxRows": {
+        "version": 2,
+        "state": "ok",
+        "excludes": [
+          "joint",
+          "object"
+        ],
+        "streamOnly": true
+      },
+      "changes": []
+    },
+    {
+      "act": "wait",
+      "ms": 4000
+    },
+    {
+      "act": "pull",
+      "cursor": "c5",
+      "inboxRows": {
+        "version": 2,
+        "state": "ok",
+        "excludes": [
+          "joint",
+          "object"
+        ],
+        "streamOnly": true
+      },
+      "changes": []
+    }
+  ],
+  "checkpoints": [
+    {
+      "afterStep": 1,
+      "session": {
+        "rows": [
+          {
+            "id": "a",
+            "position": "100",
+            "unreadCount": 2
+          },
+          {
+            "id": "b",
+            "position": "201",
+            "unreadCount": 2,
+            "hasMention": true
+          },
+          {
+            "id": "c",
+            "position": "300",
+            "unreadCount": 1
+          }
+        ],
+        "order": [
+          "b",
+          "a",
+          "c"
+        ],
+        "totals": {
+          "totalCount": 12,
+          "totalUnreadCount": 5,
+          "activeUnreadCount": 4,
+          "groups": [
+            {
+              "key": "today",
+              "count": 4,
+              "unreadCount": 2
+            },
+            {
+              "key": "earlier",
+              "count": 8,
+              "unreadCount": 2
+            }
+          ],
+          "objectCount": 0,
+          "objectUnreadCount": 0
+        }
+      }
+    },
+    {
+      "afterStep": 2,
+      "session": {
+        "totals": {
+          "totalCount": 12,
+          "totalUnreadCount": 6,
+          "activeUnreadCount": 4,
+          "groups": [
+            {
+              "key": "today",
+              "count": 4,
+              "unreadCount": 2
+            },
+            {
+              "key": "earlier",
+              "count": 8,
+              "unreadCount": 2
+            }
+          ],
+          "objectCount": 0,
+          "objectUnreadCount": 0
+        }
+      }
+    },
+    {
+      "afterStep": 3,
+      "session": {
+        "rows": [
+          {
+            "id": "a",
+            "position": "100",
+            "unreadCount": 2
+          },
+          {
+            "id": "b",
+            "position": "201",
+            "unreadCount": 2
+          },
+          {
+            "id": "c",
+            "position": "301",
+            "unreadCount": 0
+          }
+        ],
+        "totals": {
+          "totalCount": 12,
+          "totalUnreadCount": 5,
+          "activeUnreadCount": 4,
+          "groups": [
+            {
+              "key": "today",
+              "count": 4,
+              "unreadCount": 2
+            },
+            {
+              "key": "earlier",
+              "count": 8,
+              "unreadCount": 2
+            }
+          ],
+          "objectCount": 0,
+          "objectUnreadCount": 0
+        }
+      }
+    },
+    {
+      "afterStep": 4,
+      "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 1000
+        }
+      }
+    },
+    {
+      "afterStep": 6,
+      "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 2000
+        }
+      }
+    },
+    {
+      "afterStep": 8,
+      "session": {
+        "rows": [
+          {
+            "id": "a",
+            "position": "100",
+            "unreadCount": 2
+          },
+          {
+            "id": "b",
+            "position": "201",
+            "unreadCount": 2
+          },
+          {
+            "id": "c",
+            "position": "301",
+            "unreadCount": 0
+          }
+        ],
+        "totals": {
+          "totalCount": 12,
+          "totalUnreadCount": 5,
+          "activeUnreadCount": 4,
+          "groups": [
+            {
+              "key": "today",
+              "count": 4,
+              "unreadCount": 2
+            },
+            {
+              "key": "earlier",
+              "count": 8,
+              "unreadCount": 2
+            }
+          ],
+          "objectCount": 0,
+          "objectUnreadCount": 0
+        },
+        "next": {
+          "request": "pull",
+          "afterMs": 4000
+        },
+        "checks": []
+      }
+    }
+  ],
+  "expect": {
+    "session": {
+      "rows": [
+        {
+          "id": "a",
+          "position": "100",
+          "unreadCount": 2
+        },
+        {
+          "id": "b",
+          "position": "200",
+          "unreadCount": 1,
+          "hasMention": false,
+          "activityAt": "2026-12-01T09:00:00.000Z"
+        },
+        {
+          "id": "c",
+          "position": "300",
+          "unreadCount": 0,
+          "activityAt": "2026-12-01T08:00:00.000Z"
+        }
+      ],
+      "order": [
+        "a",
+        "b",
+        "c"
+      ],
+      "totals": {
+        "totalCount": 12,
+        "totalUnreadCount": 4,
+        "activeUnreadCount": 4,
+        "groups": [
+          {
+            "key": "today",
+            "count": 4,
+            "unreadCount": 2
+          },
+          {
+            "key": "earlier",
+            "count": 8,
+            "unreadCount": 2
+          }
+        ],
+        "objectCount": 0,
+        "objectUnreadCount": 0
+      },
+      "next": {
+        "request": "pull",
+        "afterMs": 60000
+      },
+      "checks": [
+        {
+          "id": "b",
+          "result": "unread+mention+position",
+          "outcome": "conflict",
+          "answerBehind": false,
+          "afterUpToAnswer": false,
+          "reported": "always"
+        },
+        {
+          "id": "c",
+          "result": "position",
+          "outcome": "conflict",
+          "answerBehind": false,
+          "afterUpToAnswer": false,
+          "reported": "always"
+        }
+      ]
+    }
+  }
+}

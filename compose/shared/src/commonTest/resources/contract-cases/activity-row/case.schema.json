@@ -17,7 +17,7 @@
       "pattern": "^[a-z][a-z0-9_]*$"
     },
     "rule": {
-      "description": "position: the per-row position rule (given.row, steps, expect.row/reread). predicate: the unread predicate (given.viewer/scope/message, no steps, expect.verdict). sync_inbox_row: GET /api/sync/changes inbox_row changes on a held row (given.row; an upsert is an `answer` step, a delete a `syncDelete` step; expect.row/reread/removed). read_state_fold: each accepted read-state version (`readState`, `readStateGone`) folded into the row's read seq and ceiling (given.row, steps, checkpoints[].events, expect.row; no reread). left_out: an answer that leaves the row out (a `leftOut` step), after live messages may have moved it forward (given.row, steps, expect.row/reread/removed). sync_inbox_pull: inbox_row.v2 answers (`pull`, `snapshot`, `snapshotFailed` steps) on the client's cursor, rows and next request (given.session, expect.session). sync_inbox_stream_only: the stream-only rule (contract §6, `inboxRows.streamOnly`): the sync_inbox_pull acts plus the client's own triggers, pages, time passing, own actions and a filtered view (given.session, expect.session). joint_live: a row the position rule does not take (a joint conversation's) patched in place by live messages and read here, against answers that may not have the message or the read yet (given.row with messageId; `liveMessage` with messageId, `answer`, `localRead`, `read`, `wait` steps; expect.row/reread). inplace_check: the in-place reconcile check a client records when a row re-read's answer arrives, on a row the position rule keeps (given.row; `liveMessage`, `answer`, `read` steps; checkpoints[].checks and expect.checks, with row).",
+      "description": "position: the per-row position rule (given.row, steps, expect.row/reread). predicate: the unread predicate (given.viewer/scope/message, no steps, expect.verdict). sync_inbox_row: GET /api/sync/changes inbox_row changes on a held row (given.row; an upsert is an `answer` step, a delete a `syncDelete` step; expect.row/reread/removed). read_state_fold: each accepted read-state version (`readState`, `readStateGone`) folded into the row's read seq and ceiling (given.row, steps, checkpoints[].events, expect.row; no reread). left_out: an answer that leaves the row out (a `leftOut` step), after live messages may have moved it forward (given.row, steps, expect.row/reread/removed). sync_inbox_pull: inbox_row.v2 answers (`pull`, `snapshot`, `snapshotFailed` steps) on the client's cursor, rows and next request (given.session, expect.session). sync_inbox_stream_only: the stream-only rule (contract §6, `inboxRows.streamOnly`): the sync_inbox_pull acts plus the client's own triggers, pages, time passing, live messages, reads, own actions, a filtered view and the log lane (given.session, expect.session). joint_live: a row the position rule does not take (a joint conversation's) patched in place by live messages and read here, against answers that may not have the message or the read yet (given.row with messageId; `liveMessage` with messageId, `answer`, `localRead`, `read`, `wait` steps; expect.row/reread). inplace_check: the in-place reconcile check a client records when a row re-read's answer arrives, on a row the position rule keeps (given.row; `liveMessage`, `answer`, `read` steps; checkpoints[].checks and expect.checks, with row).",
       "enum": ["position", "predicate", "sync_inbox_row", "read_state_fold", "left_out", "sync_inbox_pull", "sync_inbox_stream_only", "joint_live", "inplace_check"]
     },
     "title": { "type": "string", "minLength": 1 },
@@ -75,7 +75,7 @@
       "then": {
         "properties": {
           "given": { "type": "object", "required": ["row"], "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "viewer": false, "scope": false, "message": false, "session": false } },
-          "steps": { "type": "array", "items": { "type": "object", "properties": { "messageId": false, "createdAt": false, "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "act": { "not": { "enum": ["syncDelete", "readState", "readStateGone", "leftOut", "pull", "snapshot", "snapshotFailed", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionFailed", "filteredList", "leaveFilteredView"] } } } } },
+          "steps": { "type": "array", "items": { "type": "object", "properties": { "messageId": false, "createdAt": false, "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "act": { "not": { "enum": ["syncDelete", "readState", "readStateGone", "leftOut", "pull", "snapshot", "snapshotFailed", "snapshotSent", "logPull", "knownRead", "excludedRow", "pullSent", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionAccepted", "ownActionFailed", "filteredList", "leaveFilteredView"] } } } } },
           "checkpoints": { "type": "array", "items": { "type": "object", "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "removed": false, "events": false, "session": false, "checks": false } } },
           "expect": { "$ref": "#/$defs/positionExpectation" }
         }
@@ -86,7 +86,7 @@
       "then": {
         "properties": {
           "given": { "type": "object", "required": ["row"], "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "viewer": false, "scope": false, "message": false, "session": false } },
-          "steps": { "type": "array", "items": { "type": "object", "properties": { "messageId": false, "createdAt": false, "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "act": { "not": { "enum": ["localRead", "readState", "readStateGone", "leftOut", "pull", "snapshot", "snapshotFailed", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionFailed", "filteredList", "leaveFilteredView", "recount"] } } } } },
+          "steps": { "type": "array", "items": { "type": "object", "properties": { "messageId": false, "createdAt": false, "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "act": { "not": { "enum": ["localRead", "readState", "readStateGone", "leftOut", "pull", "snapshot", "snapshotFailed", "snapshotSent", "logPull", "knownRead", "excludedRow", "pullSent", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionAccepted", "ownActionFailed", "filteredList", "leaveFilteredView", "recount"] } } } } },
           "checkpoints": { "type": "array", "items": { "type": "object", "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "events": false, "session": false, "checks": false } } },
           "expect": { "$ref": "#/$defs/syncExpectation" }
         }
@@ -97,7 +97,7 @@
       "then": {
         "properties": {
           "given": { "type": "object", "required": ["row"], "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "viewer": false, "scope": false, "message": false, "session": false } },
-          "steps": { "type": "array", "items": { "type": "object", "properties": { "messageId": false, "createdAt": false, "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "act": { "not": { "enum": ["localRead", "syncDelete", "readState", "readStateGone", "pull", "snapshot", "snapshotFailed", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionFailed", "filteredList", "leaveFilteredView", "recount"] } } } } },
+          "steps": { "type": "array", "items": { "type": "object", "properties": { "messageId": false, "createdAt": false, "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "act": { "not": { "enum": ["localRead", "syncDelete", "readState", "readStateGone", "pull", "snapshot", "snapshotFailed", "snapshotSent", "logPull", "knownRead", "excludedRow", "pullSent", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionAccepted", "ownActionFailed", "filteredList", "leaveFilteredView", "recount"] } } } } },
           "checkpoints": { "type": "array", "items": { "type": "object", "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "events": false, "session": false, "checks": false } } },
           "expect": { "$ref": "#/$defs/syncExpectation" }
         }
@@ -108,7 +108,7 @@
       "then": {
         "properties": {
           "given": { "type": "object", "required": ["row"], "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "viewer": false, "scope": false, "message": false, "session": false } },
-          "steps": { "type": "array", "items": { "type": "object", "properties": { "messageId": false, "createdAt": false, "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "act": { "not": { "enum": ["localRead", "syncDelete", "leftOut", "pull", "snapshot", "snapshotFailed", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionFailed", "filteredList", "leaveFilteredView", "recount"] } } } } },
+          "steps": { "type": "array", "items": { "type": "object", "properties": { "messageId": false, "createdAt": false, "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "act": { "not": { "enum": ["localRead", "syncDelete", "leftOut", "pull", "snapshot", "snapshotFailed", "snapshotSent", "logPull", "knownRead", "excludedRow", "pullSent", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionAccepted", "ownActionFailed", "filteredList", "leaveFilteredView", "recount"] } } } } },
           "checkpoints": { "type": "array", "items": { "type": "object", "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "removed": false, "reread": false, "session": false, "checks": false } } },
           "expect": { "$ref": "#/$defs/foldExpectation" },
           "decision": {
@@ -167,7 +167,7 @@
       "then": {
         "properties": {
           "given": { "type": "object", "required": ["row"], "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "viewer": false, "scope": false, "message": false, "session": false } },
-          "steps": { "type": "array", "items": { "type": "object", "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "messageId": false, "createdAt": false, "act": { "enum": ["liveMessage", "answer", "read"] } } } },
+          "steps": { "type": "array", "items": { "type": "object", "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "messageId": false, "createdAt": false, "act": { "enum": ["liveMessage", "answer", "read", "localRead"] } } } },
           "checkpoints": { "type": "array", "items": { "type": "object", "properties": { "row": { "type": "object", "properties": { "messageId": false, "messageAt": false, "replyCount": false } }, "reread": false, "removed": false, "events": false, "session": false } } },
           "expect": { "$ref": "#/$defs/inPlaceCheckExpectation" }
         }
@@ -178,7 +178,7 @@
       "then": {
         "properties": {
           "given": { "type": "object", "required": ["session"], "properties": { "row": false, "viewer": false, "scope": false, "message": false, "session": true } },
-          "steps": { "type": "array", "items": { "type": "object", "properties": { "act": { "enum": ["pull", "snapshot", "snapshotFailed", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionFailed", "filteredList", "leaveFilteredView"] } } } },
+          "steps": { "type": "array", "items": { "type": "object", "properties": { "act": { "enum": ["pull", "snapshot", "snapshotFailed", "snapshotSent", "logPull", "knownRead", "excludedRow", "pullSent", "page", "trigger", "wait", "pullFailed", "liveUnread", "ownAction", "ownActionAccepted", "ownActionFailed", "filteredList", "leaveFilteredView"] } } } },
           "checkpoints": { "type": "array", "items": { "type": "object", "properties": { "row": false, "reread": false, "removed": false, "events": false, "checks": false } } },
           "expect": { "$ref": "#/$defs/pullExpectation" }
         }
@@ -269,7 +269,10 @@
       "additionalProperties": false,
       "minProperties": 1,
       "properties": {
-        "cursor": { "description": "The cursor the client pulls from next (null: none yet).", "$ref": "#/$defs/cursorOrNull" },
+        "cursor": { "description": "The cursor the client pulls from next (null: none yet). sync_inbox_stream_only: the row lane's.", "$ref": "#/$defs/cursorOrNull" },
+        "logCursor": { "description": "sync_inbox_stream_only: the log lane's cursor (null: none given). Only a logPull moves it.", "$ref": "#/$defs/cursorOrNull" },
+        "order": { "description": "sync_inbox_stream_only: the rows the All list shows, newest activity first (held but not shown rows left out).", "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "checks": { "description": "sync_inbox_stream_only: the activity:inplace_check events (scope sync_row) this step records, in order ([]: none). README, the stream-only rule 16.", "type": "array", "items": { "$ref": "#/$defs/syncRowCheck" } },
         "mode": { "description": "sync: v2 pulls drive the rows. list: the server said off; the client stopped asking the capability and keeps its list mode.", "enum": ["sync", "list"] },
         "rows": {
           "description": "Exactly the rows held (any order), each with what it shows; only the listed keys are asserted.",
@@ -282,6 +285,8 @@
               "id": { "type": "string", "minLength": 1 },
               "position": { "anyOf": [{ "$ref": "#/$defs/seq" }, { "type": "null" }] },
               "unreadCount": { "description": "The unread count the row shows.", "type": "integer", "minimum": 0 },
+              "hasMention": { "description": "The row shows an @.", "type": "boolean" },
+              "activityAt": { "description": "The activity time the row sorts by.", "$ref": "#/$defs/time" },
               "shown": { "description": "sync_inbox_stream_only: the row is shown (within the loaded pages). false: held, not shown until a page reaches its place.", "type": "boolean" }
             }
           }
@@ -296,7 +301,8 @@
           "properties": {
             "request": { "enum": ["pull", "snapshot", "none"] },
             "afterMs": { "description": "Absent (sync_inbox_stream_only only): not asserted, only the request and its since; the contract leaves that delay to the client.", "type": "integer", "minimum": 0 },
-            "since": { "type": "string", "description": "snapshot only: the cursor sent as since= on the first-window read (absent: a cold start, none sent)" }
+            "since": { "type": "string", "description": "snapshot only: the cursor sent as since= on the first-window read (absent: a cold start, none sent)" },
+            "totalsFrom": { "description": "sync_inbox_stream_only, pull only: the pull asks for totals with this totalsFrom=: now, or the position an answer gave (totalsPending.from). Absent: it asks for none; asserted too.", "type": "string", "minLength": 1 }
           }
         },
         "streamOnly": { "description": "sync_inbox_stream_only: the client follows the stream-only rule (the latest answer said inboxRows.streamOnly true, and the rows are in sync mode).", "type": "boolean" },
@@ -363,6 +369,7 @@
             "totals": { "description": "The totals the client shows before the steps (absent: none yet).", "$ref": "#/$defs/inboxTotals" },
             "streamOnly": { "description": "sync_inbox_stream_only: the latest answer before the steps said inboxRows.streamOnly true (absent: false).", "type": "boolean" },
             "loadedThrough": { "description": "sync_inbox_stream_only: where the loaded pages end, an activity time (absent or null: the end of the list).", "anyOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] },
+            "logCursor": { "description": "sync_inbox_stream_only: the log lane's cursor (absent: not followed by this case).", "$ref": "#/$defs/cursor" },
             "received": { "description": "sync_inbox_stream_only: the row ids received from the stream or the bootstrap since the last bootstrap (absent: none).", "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
           }
         },
@@ -453,7 +460,7 @@
           }
         },
         {
-          "description": "position and joint_live only: the viewer reads the conversation on this client up to seq, and the read is not persisted yet (a client's local read hold; web activityReadState hold, app readOverlay). The client must count the applied seqs at or below seq as read on later answers, and must not count a live message above seq as read. joint_live: the read is of the message the row shows (seq is display only); the hold is by its id.",
+          "description": "position, joint_live and inplace_check only: the viewer reads the conversation on this client up to seq, and the read is not persisted yet (a client's local read hold; web activityReadState hold, app readOverlay). The client must count the applied seqs at or below seq as read on later answers, and must not count a live message above seq as read. joint_live: the read is of the message the row shows (seq is display only); the hold is by its id.",
           "additionalProperties": false,
           "required": ["act", "seq"],
           "properties": { "act": { "const": "localRead" }, "seq": { "$ref": "#/$defs/seq" }, "messageId": { "description": "joint_live only (optional): the id of the message read; absent: the one the row shows.", "type": "string", "minLength": 1 } }
@@ -523,6 +530,7 @@
           "properties": {
             "act": { "const": "pull" },
             "cursor": { "$ref": "#/$defs/cursor" },
+            "logSeq": { "description": "sync_inbox_stream_only: the highest `seq` of all the answer's changes, whatever their entity (`changes` here lists only the inbox_row ones). Absent: the answer has no changes, or the case does not need it.", "type": "integer", "minimum": 0 },
             "inboxRows": {
               "description": "What the answer served. Absent: a server answering as v1.",
               "type": "object",
@@ -544,7 +552,14 @@
             },
             "retryAfterMs": { "type": "integer", "minimum": 0 },
             "historyCutoff": { "description": "The viewer's history window (ISO 8601); null: none.", "anyOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] },
-            "inboxTotals": { "description": "The totals at this answer (a pull with an inbox_row change, or the bootstrap pull); never on a held answer. Absent: the client keeps its totals.", "$ref": "#/$defs/inboxTotals" }
+            "inboxTotals": { "description": "The totals at this answer (a pull with an inbox_row change); never on a held answer. Absent: the client keeps its totals.", "$ref": "#/$defs/inboxTotals" },
+            "totalsPending": {
+              "description": "sync_inbox_stream_only: on an answer to a pull that asked for totals (ok or held) when the read model has not reached their position yet: the position to ask again with (opaque), and when.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["from", "retryAfterMs"],
+              "properties": { "from": { "type": "string", "minLength": 1 }, "retryAfterMs": { "type": "integer", "minimum": 0 } }
+            }
           }
         },
         {
@@ -567,6 +582,54 @@
           "properties": {
             "act": { "const": "snapshotFailed" }
           }
+        },
+        {
+          "description": "sync_inbox_stream_only only: a bootstrap's first-window read goes out. Its answer is the next `snapshot`; what the log lane says in between came after the request. Left out: the read went out just before its answer.",
+          "additionalProperties": false,
+          "required": ["act"],
+          "properties": { "act": { "const": "snapshotSent" } }
+        },
+        {
+          "description": "sync_inbox_stream_only only: a log-lane answer (GET /api/sync/changes without inbox_row.v2) arrives, with the changes the row lane needs to know of. The log lane applies every entity itself; that is not modelled.",
+          "additionalProperties": false,
+          "required": ["act", "cursor", "changes"],
+          "properties": {
+            "act": { "const": "logPull" },
+            "cursor": { "$ref": "#/$defs/cursor" },
+            "changes": {
+              "type": "array",
+              "items": {
+                "description": "conversation: that conversation's state changed. scope removed: the viewer lost the channel. channel delete: it is deleted, archived or no longer visible. seq: the change's.",
+                "oneOf": [
+                  { "type": "object", "additionalProperties": false, "required": ["entity", "id", "seq"], "properties": { "entity": { "const": "conversation" }, "id": { "type": "string", "minLength": 1 }, "seq": { "type": "integer", "minimum": 0 } } },
+                  { "type": "object", "additionalProperties": false, "required": ["entity", "op", "id", "seq"], "properties": { "entity": { "const": "scope" }, "op": { "const": "removed" }, "id": { "type": "string", "minLength": 1 }, "seq": { "type": "integer", "minimum": 0 } } },
+                  { "type": "object", "additionalProperties": false, "required": ["entity", "op", "id", "seq"], "properties": { "entity": { "const": "channel" }, "op": { "const": "delete" }, "id": { "type": "string", "minLength": 1 }, "seq": { "type": "integer", "minimum": 0 } } }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "description": "sync_inbox_stream_only only: a read of row id the client knows, up to seq: one made on another device (from the log lane or the socket, once the fold accepted it), or the viewer's own below what the row shows. The viewer's own read of everything the row shows is ownAction markRead.",
+          "additionalProperties": false,
+          "required": ["act", "id", "seq"],
+          "properties": { "act": { "const": "knownRead" }, "id": { "type": "string", "minLength": 1 }, "seq": { "$ref": "#/$defs/seq" } }
+        },
+        {
+          "description": "sync_inbox_stream_only only: a row the pull excludes (joint, object) as the client now shows it, by its own rule: its list read answered, a read the client knows, or a live message on a held joint row (then not also a liveUnread). row null: its list read no longer has it. A held joint row's change of unread moves totalUnreadCount by the difference in the same step, and asks for totals; the next inboxTotals overwrites. A read made here is ownAction markRead.",
+          "additionalProperties": false,
+          "required": ["act", "id", "row"],
+          "properties": {
+            "act": { "const": "excludedRow" },
+            "id": { "type": "string", "minLength": 1 },
+            "row": { "anyOf": [{ "type": "object", "allOf": [{ "$ref": "#/$defs/pullRow" }], "properties": { "kind": true }, "required": ["kind"] }, { "type": "null" }] }
+          }
+        },
+        {
+          "description": "sync_inbox_stream_only only: a row-lane pull goes out, with the totalsFrom the rule gives it then (the one still unanswered, or now if one is due). Its answer is the next pull or pullFailed. Left out: it was sent without totalsFrom.",
+          "additionalProperties": false,
+          "required": ["act"],
+          "properties": { "act": { "const": "pullSent" } }
         },
         {
           "description": "sync_inbox_stream_only only: a later page (offset > 0) of the All list arrives. A row received from the stream or the bootstrap since the last bootstrap keeps the client's version, or stays deleted; any other is added (contract §6.2b).",
@@ -597,16 +660,34 @@
           "properties": { "act": { "const": "pullFailed" } }
         },
         {
-          "description": "sync_inbox_stream_only only: a live message the unread predicate counts arrives for row id. It may nudge the shown unread count up by one; the rows change only through the stream. seq: the message's seq as the socket event carries it; a pull answer is then expected to reflect it for that row (contract §6.5 (15)).",
+          "description": "sync_inbox_stream_only only: a live message arrives for row id, with the unread predicate's verdict. With its seq it applies to the held row at once, by the position rule; the shown unread count goes up with the row's. Without one (an older event), or for a row not held, a counted message only nudges the shown unread count. A pull answer is then expected to reflect its seq (contract §6.5 (5), (15)).",
           "additionalProperties": false,
           "required": ["act", "id"],
-          "properties": { "act": { "const": "liveUnread" }, "id": { "type": "string", "minLength": 1 }, "seq": { "$ref": "#/$defs/seq" }, "kind": { "description": "The conversation is one the pull excludes (joint), as the socket message's conversation says, its row held or not: it sets no expected seq (§6.5 (15)).", "$ref": "#/$defs/excludedKind" } }
+          "properties": {
+            "act": { "const": "liveUnread" },
+            "id": { "type": "string", "minLength": 1 },
+            "seq": { "description": "The message's seq as the socket event carries it.", "$ref": "#/$defs/seq" },
+            "kind": { "description": "The conversation is one the pull excludes (joint), as the socket message's conversation says, its row held or not: it sets no expected seq (§6.5 (15)).", "$ref": "#/$defs/excludedKind" },
+            "counts": { "description": "As a liveMessage's: the predicate's verdict (null: cannot be judged). Absent: true. The viewer's own message: false.", "type": ["boolean", "null"] },
+            "mentionsViewer": { "description": "As a liveMessage's. Absent: false.", "type": "boolean" },
+            "moves": { "description": "As a liveMessage's. Absent: true.", "type": "boolean" },
+            "at": { "description": "The message's createdAt: the row's activity time once the message moves it. Absent: the case does not look at it.", "$ref": "#/$defs/time" }
+          }
         },
         {
           "description": "sync_inbox_stream_only only: the viewer's own action, applied at once with the row's own contribution to the totals and its group's counts (contract §6.2 exception 2). markAllRead (no id): All's unread counts and every group's go to 0, and every row the stream covers is read (§6.2c (a)).",
           "additionalProperties": false,
           "required": ["act", "action"],
           "properties": { "act": { "const": "ownAction" }, "action": { "enum": ["markRead", "done", "markAllRead"] }, "id": { "type": "string", "minLength": 1 } },
+          "if": { "properties": { "action": { "const": "markAllRead" } } },
+          "then": { "properties": { "id": false } },
+          "else": { "required": ["id"] }
+        },
+        {
+          "description": "sync_inbox_stream_only only: the server accepted that own action. On a joint row whose unread it changed, its totals can be asked for now; otherwise it changes nothing.",
+          "additionalProperties": false,
+          "required": ["act", "action"],
+          "properties": { "act": { "const": "ownActionAccepted" }, "action": { "enum": ["markRead", "done", "markAllRead"] }, "id": { "type": "string", "minLength": 1 } },
           "if": { "properties": { "action": { "const": "markAllRead" } } },
           "then": { "properties": { "id": false } },
           "else": { "required": ["id"] }
@@ -719,12 +800,36 @@
       "additionalProperties": false,
       "required": ["result", "outcome", "answerBehind", "afterUpToAnswer", "reported"],
       "properties": {
-        "result": { "description": "inbox.inplace.result: match, the drift (unread, mention, position, joined by +), each with _up_to_answer when the answer was behind the row.", "type": "string", "pattern": "^(match|(unread|mention|position)(\\+(mention|position))*)(_up_to_answer)?$" },
+        "result": { "description": "inbox.inplace.result: match, the drift (unread, mention, position, joined by +), each with _up_to_answer when the answer was behind the row; not_judged (with its cause) when the answer cannot judge the row.", "type": "string", "pattern": "^(not_judged|(match|(unread|mention|position)(\\+(mention|position))*)(_up_to_answer)?)$" },
+        "cause": { "description": "not_judged only (`inbox.inplace.not_judged_cause`). read_model_behind: the answer's readSeq is below the read this client sent.", "enum": ["read_model_behind"] },
         "outcome": { "description": "The check's outcome: noop for a match and for every _up_to_answer check (its drift is read by the result name), conflict for a full judgment that differs.", "enum": ["noop", "conflict"] },
         "answerBehind": { "description": "The answer was behind the row (`;answer_behind=1`): the merged row was judged.", "type": "boolean" },
         "merged": { "description": "With answerBehind only: the merged row judged (`;merged=<unreadCount>/<position>`).", "type": "object", "additionalProperties": false, "required": ["unreadCount", "position"], "properties": { "unreadCount": { "type": "integer", "minimum": 0 }, "position": { "anyOf": [{ "$ref": "#/$defs/seq" }, { "type": "null" }] } } },
         "afterUpToAnswer": { "description": "The first full judgment of the row after an _up_to_answer check on it (`;after_up_to_answer=1`); a partial check never carries it.", "type": "boolean" },
         "reported": { "description": "always: sent whatever the sampling (sample rate 1). sampled: one agreement in the client's sample is sent (its sample rate).", "enum": ["always", "sampled"] }
+      },
+      "if": { "type": "object", "properties": { "answerBehind": { "const": true } } },
+      "then": { "type": "object", "properties": { "merged": true }, "required": ["merged"] },
+      "else": { "type": "object", "properties": { "merged": false } },
+      "allOf": [{
+        "if": { "type": "object", "properties": { "result": { "const": "not_judged" } } },
+        "then": { "type": "object", "properties": { "cause": true, "outcome": { "const": "noop" }, "answerBehind": { "const": false }, "afterUpToAnswer": { "const": false } }, "required": ["cause"] },
+        "else": { "type": "object", "properties": { "cause": false } }
+      }]
+    },
+    "syncRowCheck": {
+      "description": "sync_inbox_stream_only: one activity:inplace_check with scope sync_row: what the client showed on its own for row id against the row-lane answer that came later. The fields are inPlaceCheck's; absent / returned: the row itself was taken out, or came back.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "result", "outcome", "answerBehind", "afterUpToAnswer", "reported"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "result": { "type": "string", "pattern": "^(absent|returned|taken_back_then_(brought|passed)|(match|(unread|mention|position)(\\+(mention|position))*)(_up_to_answer)?)$" },
+        "outcome": { "$ref": "#/$defs/inPlaceCheck/properties/outcome" },
+        "answerBehind": { "$ref": "#/$defs/inPlaceCheck/properties/answerBehind" },
+        "merged": { "$ref": "#/$defs/inPlaceCheck/properties/merged" },
+        "afterUpToAnswer": { "$ref": "#/$defs/inPlaceCheck/properties/afterUpToAnswer" },
+        "reported": { "$ref": "#/$defs/inPlaceCheck/properties/reported" }
       },
       "if": { "type": "object", "properties": { "answerBehind": { "const": true } } },
       "then": { "type": "object", "properties": { "merged": true }, "required": ["merged"] },

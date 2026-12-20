@@ -12,6 +12,14 @@ commit it was copied from. Do not edit a copy by hand: re-vendor it with its scr
 | `notification-levels` | `packages/shared/src/notification-levels.json` (older commits: `docs/contracts/fixtures/`) | `scripts/sync_slock_notification_levels.py` | `NotificationLevelContractCasesTest` |
 | `runtime-raft-capabilities` | `packages/shared/src/runtimeCatalog.ts` (parsed) | `scripts/sync_slock_runtime_capabilities.py` | `RuntimeRaftCapabilitiesContractTest` (also update `RuntimeRaftCapabilityTable` and its `SLOCK_SHA` by hand) |
 
+In `activity-row`, an unreadable case (a rule, act or field the loader does not know) fails
+`ActivityRowContractCaseReducerTest`, `ActivityRowContractCasesTest` and `ActivityRowContractCaseListsTest`
+unless its rule is on `ActivityRowUnreadableAllowList` with a reason and a follow-up (empty today). A re-sync that
+brings something new turns red instead of being skipped. The `sync_inbox_pull` and `sync_inbox_stream_only` cases run
+through `InboxRowsPullReference.kt`, a test-only port of slock's `inboxRowsPull.ts` + `inboxRowCheck.ts` (its header
+names the slock SHA it was ported at; port slock changes there when a re-sync changes those cases). The App has no
+inbox_row.v2 consumer yet, so the store driver reports those cases as "no app driver" (their own `knownGaps: app`).
+
 `server-enums` and `voice-dictation-dictionary` have their own refresh scripts and READMEs. They
 are not part of this flow.
 

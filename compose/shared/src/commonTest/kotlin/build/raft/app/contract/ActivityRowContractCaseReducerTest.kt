@@ -19,10 +19,12 @@ import kotlin.test.fail
  * cases come from [ActivityRowVendoredCases], generated at build time from the vendored copy in
  * `src/commonTest/resources/contract-cases/activity-row/` (`:shared:generateActivityRowContractCases`).
  *
- * The reducer has no known gaps: every agreed case must hold. Only a pending product decision (no
- * agreed expectation) or a case this loader cannot read (a copy newer than the code, slock README
- * "Versioning") is skipped, and reported. The store driver ([ActivityRowContractCasesTest]) keeps its
- * own gap list.
+ * The reducer has no known gaps: every agreed case must hold. The `sync_inbox_pull` / `sync_inbox_stream_only`
+ * cases run through [reduceInboxRowsPullReference], the test-only port of slock's session reducer
+ * ([runActivityRowSessionCaseOnReference]); their `knownGaps: app` (no app driver until the stage-3 consumer) are
+ * counted and reported, not failed. Only a pending product decision (no agreed expectation) is skipped. A case this
+ * loader cannot read FAILS the suite unless its rule is on [ActivityRowUnreadableAllowList] (slock README
+ * "Versioning": a re-sync brought something the loader has to learn).
  */
 class ActivityRowContractCaseReducerTest {
     @Test
@@ -31,11 +33,20 @@ class ActivityRowContractCaseReducerTest {
         assertTrue(files.isNotEmpty(), "no vendored activity-row contract cases")
         val failures = mutableListOf<String>()
         var ran = 0
+        var sessionRan = 0
+        var sessionPassed = 0
+        var sessionAppGap = 0
         files.forEach { (fileId, text) ->
             val case =
                 when (val decoded = decodeActivityRowContractCase(fileId, text)) {
                     is ActivityRowCaseDecoding.Unreadable -> {
-                        report(fileId, "skipped: unreadable: ${decoded.reason}")
+                        val allowed = activityRowUnreadableAllowance(text)
+                        if (allowed == null) {
+                            report(fileId, "FAILED: unreadable: ${decoded.reason}")
+                            failures += "$fileId: unreadable and its rule is not on ActivityRowUnreadableAllowList: ${decoded.reason}"
+                        } else {
+                            report(fileId, "skipped: unreadable (allowed: $allowed): ${decoded.reason}")
+                        }
                         return@forEach
                     }
                     is ActivityRowCaseDecoding.Decoded -> decoded.case
@@ -54,13 +65,26 @@ class ActivityRowContractCaseReducerTest {
                 return@forEach
             }
             ran++
+            val session = case.rule in ActivityRowSessionRules
+            val driver = if (session) "reference reducer" else "reducer"
             val mismatches = runActivityRowCaseOnReducer(case)
-            report(fileId, if (mismatches.isEmpty()) "ran (reducer)" else "FAILED (reducer)")
+            if (session) {
+                sessionRan++
+                if (mismatches.isEmpty()) sessionPassed++
+                if (case.knownGaps.any { it.client == "app" }) sessionAppGap++
+            }
+            val appGap = if (session && case.knownGaps.any { it.client == "app" }) "; app: known gap, no app driver" else ""
+            report(fileId, (if (mismatches.isEmpty()) "ran ($driver)" else "FAILED ($driver)") + appGap)
             if (mismatches.isNotEmpty()) failures += "${case.id} (${case.title}):\n    " + mismatches.joinToString("\n    ")
         }
         println("ACTIVITY_ROW_REDUCER_CONTRACT ${ActivityRowVendoredCases.SOURCE_SHA}: ran $ran of ${files.size}, ${failures.size} failed")
+        println(
+            "ACTIVITY_ROW_SESSION_CONTRACT ${ActivityRowVendoredCases.SOURCE_SHA}: $sessionRan sync_inbox_pull/sync_inbox_stream_only cases ran " +
+                "through the reference reducer, $sessionPassed passed, $sessionAppGap app known-gap (no app driver)"
+        )
         if (failures.isNotEmpty()) fail("activity-row cases the reducer does not hold:\n  " + failures.joinToString("\n  "))
         assertTrue(ran > 0, "no agreed case ran")
+        assertTrue(sessionRan > 0, "no sync_inbox_pull / sync_inbox_stream_only case ran through the reference reducer")
     }
 
     @Test
