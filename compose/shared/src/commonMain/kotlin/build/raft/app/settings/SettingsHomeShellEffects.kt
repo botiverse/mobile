@@ -68,6 +68,7 @@ import build.raft.app.shell.RaftPendingServerPickerLink
 import build.raft.app.shell.RAFT_DOCUMENT_SHELL
 import build.raft.app.optBoolean
 import build.raft.app.shell.RaftShellNavigationIntakeHost
+import build.raft.app.shell.RaftSetupBlockedShellNavigationIntakeHost
 import build.raft.app.shell.RaftWideNavHistories
 import build.raft.app.shell.SharedForegroundBannerStore
 import build.raft.app.ThreadRouteIdentity
@@ -940,6 +941,71 @@ internal suspend fun appShellOpenSetupDialogLink(
     )
 }
 
+/** Opens a taken `/servers` link as the choose-or-create server page (the server menu's Create server). */
+internal fun appShellOpenServerPickerLink(
+    taken: RaftPendingServerPickerLink,
+    liveNav: AppShellLiveNavigationState,
+    onDismissServerMenu: () -> Unit,
+) {
+    val pager = liveNav.pager
+    val bridge = liveNav.bridge
+    onDismissServerMenu()
+    if (pager.host?.navigator?.topPage()?.pageName == AUTH_CHOOSE_SERVER_PAGE) {
+        bridge.log("server_picker_link_open_skipped reason=already_on_top id=${taken.id} source=${taken.source}")
+    } else {
+        bridge.log("server_picker_link_open id=${taken.id} source=${taken.source}")
+        pager.openAuthChooseServerPage(
+            storeScope = liveNav.liveNavigationStoreScope(null),
+            documentShell = pager.pageData.params.optBoolean(RAFT_DOCUMENT_SHELL, false),
+        )
+    }
+}
+
+/**
+ * Runs [navigationIntake] while the shell shows the current server's setup instead of Home:
+ * `RaftAppShellReadyContent` returns at its setup admission gate before
+ * [AppShellExternalLinkNavigationEffects], whose effect is the Home host's intake run. Without this
+ * no intake ran there, so a setup-dialog link tapped after another one switched to a server with
+ * no computers (the recap's "Create agent" after "Add computer") was never taken
+ * ([RaftSetupBlockedShellNavigationIntakeHost]).
+ */
+@Composable
+@NonRestartableComposable
+internal fun AppShellSetupBlockedLinkIntakeEffect(
+    liveNav: AppShellLiveNavigationState,
+    navigationIntake: RaftShellNavigationIntake,
+    onDismissServerMenu: () -> Unit,
+    serverUnavailableMessage: String,
+    signInMessage: String,
+) {
+    val latestOnDismissServerMenu by rememberUpdatedState(onDismissServerMenu)
+    val latestServerUnavailableMessage by rememberUpdatedState(serverUnavailableMessage)
+    val latestSignInMessage by rememberUpdatedState(signInMessage)
+    LaunchedEffect(navigationIntake, liveNav) {
+        navigationIntake.run(
+            RaftSetupBlockedShellNavigationIntakeHost(
+                signedIn = liveNav::livePageLinkSessionReady,
+                openSetupDialog = { taken ->
+                    appShellOpenSetupDialogLink(
+                        taken = taken,
+                        liveNav = liveNav,
+                        onDismissServerMenu = latestOnDismissServerMenu,
+                        serverUnavailableMessage = latestServerUnavailableMessage,
+                        signInMessage = latestSignInMessage,
+                    )
+                },
+                openServerPicker = { taken ->
+                    appShellOpenServerPickerLink(taken = taken, liveNav = liveNav, onDismissServerMenu = latestOnDismissServerMenu)
+                },
+                closeCover = { liveNav.foregroundBannerStore.incomingNavigation.closeAll() },
+                shellId = liveNav.storeScope.shellInstanceId,
+                observeLive = { wake -> liveNav.authGateViewModel.state.collect { wake() } },
+                logger = liveNav.bridge::log,
+            )
+        )
+    }
+}
+
 // Moved verbatim out of RaftAppShellReadyContent (JVM method size; #4802, task #102).
 @Composable
 @NonRestartableComposable
@@ -1120,16 +1186,7 @@ internal fun AppShellExternalLinkNavigationEffects(
     // `/servers` (the 2026 recap's "Create server", a link in a message): the app's own
     // choose-or-create server page, as the server menu's Create server opens it.
     val latestOpenServerPickerLink by rememberUpdatedState<(RaftPendingServerPickerLink) -> Unit> { taken ->
-        latestOnDismissServerMenu()
-        if (pager.host?.navigator?.topPage()?.pageName == AUTH_CHOOSE_SERVER_PAGE) {
-            bridge.log("server_picker_link_open_skipped reason=already_on_top id=${taken.id} source=${taken.source}")
-        } else {
-            bridge.log("server_picker_link_open id=${taken.id} source=${taken.source}")
-            pager.openAuthChooseServerPage(
-                storeScope = liveNav.liveNavigationStoreScope(null),
-                documentShell = pager.pageData.params.optBoolean(RAFT_DOCUMENT_SHELL, false),
-            )
-        }
+        appShellOpenServerPickerLink(taken = taken, liveNav = liveNav, onDismissServerMenu = latestOnDismissServerMenu)
     }
     val latestOpenDownloadCenter by rememberUpdatedState<(RaftPendingDownloadCenterLaunch) -> Unit> { taken ->
         val topPageName = pager.host?.navigator?.topPage()?.pageName

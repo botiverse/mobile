@@ -96,6 +96,12 @@ internal interface RaftShellNavigationIntakeHost {
     /** The hosting window's shell instance id, for launches targeted at a specific window; null when unknown. */
     fun shellInstanceId(): String? = null
 
+    /**
+     * Which shell state runs the intake, for its logs: `home` (the shell's Home is composed) or
+     * `setup_blocked` ([RaftSetupBlockedShellNavigationIntakeHost]).
+     */
+    val intakeMode: String get() = "home"
+
     /** The coordinator's readiness, or null while Home may not start (nothing advances). */
     fun readiness(): WindowNavigationReadiness?
 
@@ -203,6 +209,16 @@ internal class RaftShellNavigationIntake(
 
     /** Runs until cancelled (the shell's window goes away). */
     suspend fun run(host: RaftShellNavigationIntakeHost) {
+        val identity = "shell=${host.shellInstanceId().orEmpty()} mode=${host.intakeMode}"
+        host.log("navigation_intake_run_start $identity")
+        try {
+            runLoop(host)
+        } finally {
+            host.log("navigation_intake_run_stop $identity")
+        }
+    }
+
+    private suspend fun runLoop(host: RaftShellNavigationIntakeHost) {
         coroutineScope {
             launch { coordinator.stateVersion.collect { wake() } }
             launch { host.observeLiveUpdates(::wake) }
@@ -214,8 +230,22 @@ internal class RaftShellNavigationIntake(
             launch { downloadCenterInbox.pending.collect { pending -> if (pending != null) wake() } }
             launch { dataExportInbox.pending.collect { pending -> if (pending != null) wake() } }
             launch { agentDmInbox.pending.collect { pending -> if (pending != null) wake() } }
-            launch { setupDialogInbox.pending.collect { pending -> if (pending != null) wake() } }
-            launch { serverPickerInbox.pending.collect { pending -> if (pending != null) wake() } }
+            launch {
+                setupDialogInbox.pending.collect { pending ->
+                    if (pending != null) {
+                        host.log("setup_dialog_link_wake id=${pending.id} mode=${host.intakeMode}")
+                        wake()
+                    }
+                }
+            }
+            launch {
+                serverPickerInbox.pending.collect { pending ->
+                    if (pending != null) {
+                        host.log("server_picker_link_wake id=${pending.id} mode=${host.intakeMode}")
+                        wake()
+                    }
+                }
+            }
             for (ignored in wakeups) {
                 takeArtifactLink(host)?.let { taken ->
                     host.closeIncomingNavigationCover()
@@ -467,6 +497,61 @@ internal class RaftShellNavigationIntake(
             host.perform(action)
         }
     }
+}
+
+/**
+ * The intake's host while the app shell shows the current server's setup instead of Home
+ * (`RaftAppShellReadyContent` returns at the setup admission gate, before the Home host's effect).
+ *
+ * Jony, iOS 1.43.0: the recap's "Add computer" switched to a server with no computers; the shell's
+ * setup admission then blocked Home, the Home host's effect left the composition and with it the
+ * only running intake, so the recap's "Create agent" logged `raft_link_tap` and nothing else.
+ * This host keeps the intake running there: the links that open a page of their own (setup dialog,
+ * `/servers`) are taken and opened; every link or notification target that needs Home waits for
+ * the Home host (never taken, never cleared here) and says so once.
+ */
+internal class RaftSetupBlockedShellNavigationIntakeHost(
+    private val signedIn: () -> Boolean,
+    private val openSetupDialog: suspend (RaftPendingSetupDialogLink) -> Unit,
+    private val openServerPicker: (RaftPendingServerPickerLink) -> Unit,
+    private val closeCover: suspend () -> Boolean,
+    private val shellId: String?,
+    private val observeLive: suspend (wake: () -> Unit) -> Unit,
+    private val logger: (String) -> Unit,
+) : RaftShellNavigationIntakeHost {
+    override val intakeMode: String get() = "setup_blocked"
+
+    override fun messageLinkSessionReady(): Boolean = false
+
+    override fun pageLinkSessionReady(): Boolean = signedIn()
+
+    // Never called: nothing that needs Home is taken while messageLinkSessionReady is false.
+    override suspend fun resolveMessageLink(taken: RaftPendingMessageLink): WindowNavigationIntent? = null
+
+    override fun openArtifactLink(taken: RaftPendingArtifactLink) {}
+
+    override suspend fun openSetupDialogLink(taken: RaftPendingSetupDialogLink) = openSetupDialog(taken)
+
+    override fun openServerPickerLink(taken: RaftPendingServerPickerLink) = openServerPicker(taken)
+
+    override fun shellInstanceId(): String? = shellId
+
+    override fun readiness(): WindowNavigationReadiness? = null
+
+    override fun topPageRoute(): ThreadRouteIdentity? = null
+
+    override suspend fun closeIncomingNavigationCover(): Boolean = closeCover()
+
+    override suspend fun observeLiveUpdates(wake: () -> Unit) = observeLive(wake)
+
+    // A notification's Activity / App target needs Home: it stays queued for the Home host.
+    override suspend fun openNotificationActivityTarget(serverId: String): Boolean = false
+
+    override suspend fun openNotificationAppTarget(serverId: String, appId: String): Boolean = false
+
+    override suspend fun perform(action: WindowNavigationAction) {}
+
+    override fun log(message: String) = logger(message)
 }
 
 /**

@@ -2951,37 +2951,7 @@ private fun RaftAppShellReadyContent(
         }
     }
 
-    if (setupAdmissionHost != null && !setupAdmissionHost.allowsHome && !cachedRestoreUsable) {
-        setupAdmissionHost.content()
-        return
-    }
-    SideEffect { setupAdmissionHost?.noteHomeShown?.invoke() }
-
-    AppShellReadyServerEffect(
-        sharedStores = sharedStores,
-        conversationNotReadyMessage = conversationNotReadyMessage,
-        pager = pager,
-        bridge = bridge,
-        authGateStateState = authGateStateState,
-        myMessageAlignmentState = myMessageAlignmentState,
-        compactConsecutiveMessagesState = compactConsecutiveMessagesState,
-        readySession = readySession,
-        readyServerId = readyServerId,
-        authoritativeHomeStartAllowed = authoritativeHomeStartAllowed,
-        navigationStoreScope = navigationStoreScope,
-        appShellConversationDirectory = appShellConversationDirectory,
-        threadTimeContext = threadTimeContext,
-    )
-
-    /**
-     * Opens [launchPayload] in the shared workspace detail when the wide dual-pane workspace can
-     * show it. Returns the new selection, or null when the caller must fall back to a native push.
-     *
-     * task #33: reduces on the store's CURRENT session inside the atomic update. Seeding from the
-     * compose snapshot here was a lost update: a first tap right after switching to the DMs tab
-     * could write back parentVisible=false (pre-switch), leaving the new detail inactive while the
-     * previous conversation (e.g. Home's #all) stayed on screen.
-     */
+    // Built before the setup admission gate: the intake runs on either side of it.
     val liveNav =
         remember(
             sharedStores,
@@ -3023,6 +2993,46 @@ private fun RaftAppShellReadyContent(
             )
         }
 
+    if (setupAdmissionHost != null && !setupAdmissionHost.allowsHome && !cachedRestoreUsable) {
+        // The Home host's intake (AppShellExternalLinkNavigationEffects) is below this return:
+        // keep an intake running so a setup-dialog or `/servers` link is still taken here.
+        AppShellSetupBlockedLinkIntakeEffect(
+            liveNav = liveNav,
+            navigationIntake = navigationIntake,
+            onDismissServerMenu = { serverMenuState.dismiss() },
+            serverUnavailableMessage = notificationServerUnavailableMessage,
+            signInMessage = notificationSignInMessage,
+        )
+        setupAdmissionHost.content()
+        return
+    }
+    SideEffect { setupAdmissionHost?.noteHomeShown?.invoke() }
+
+    AppShellReadyServerEffect(
+        sharedStores = sharedStores,
+        conversationNotReadyMessage = conversationNotReadyMessage,
+        pager = pager,
+        bridge = bridge,
+        authGateStateState = authGateStateState,
+        myMessageAlignmentState = myMessageAlignmentState,
+        compactConsecutiveMessagesState = compactConsecutiveMessagesState,
+        readySession = readySession,
+        readyServerId = readyServerId,
+        authoritativeHomeStartAllowed = authoritativeHomeStartAllowed,
+        navigationStoreScope = navigationStoreScope,
+        appShellConversationDirectory = appShellConversationDirectory,
+        threadTimeContext = threadTimeContext,
+    )
+
+    /**
+     * Opens [launchPayload] in the shared workspace detail when the wide dual-pane workspace can
+     * show it. Returns the new selection, or null when the caller must fall back to a native push.
+     *
+     * task #33: reduces on the store's CURRENT session inside the atomic update. Seeding from the
+     * compose snapshot here was a lost update: a first tap right after switching to the DMs tab
+     * could write back parentVisible=false (pre-switch), leaving the new detail inactive while the
+     * previous conversation (e.g. Home's #all) stayed on screen.
+     */
     fun openLaunchPayloadInAdaptiveDetail(
         launchPayload: WireThreadLaunchPayload,
         defaultLanding: Boolean = false,

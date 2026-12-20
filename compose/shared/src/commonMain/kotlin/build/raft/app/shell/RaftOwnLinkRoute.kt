@@ -261,13 +261,18 @@ internal fun raftOwnLinkShellOpener(
             true
         }
         is RaftOwnLinkRoute.SetupDialog -> {
+            val replaced = setupDialogInbox.pending.value?.id
             val pending = setupDialogInbox.submit(route.link, "message_link_tap")
-            log("raft_link_tap route=setup_dialog id=${pending.id} dialog=${route.link.dialog.param}")
+            log(
+                "raft_link_tap route=setup_dialog id=${pending.id} dialog=${route.link.dialog.param} " +
+                    "replaced=${replaced ?: "none"}"
+            )
             true
         }
         RaftOwnLinkRoute.ServerPicker -> {
+            val replaced = serverPickerInbox.pending.value?.id
             val pending = serverPickerInbox.submit("message_link_tap")
-            log("raft_link_tap route=server_picker id=${pending.id}")
+            log("raft_link_tap route=server_picker id=${pending.id} replaced=${replaced ?: "none"}")
             true
         }
         else -> false
