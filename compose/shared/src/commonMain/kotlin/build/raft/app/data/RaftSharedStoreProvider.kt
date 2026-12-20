@@ -5458,6 +5458,9 @@ internal class RaftSharedStoreProvider private constructor(
                 dispatchRetry = { serverId, notice ->
                     retryAgentFailedTurn(networkClient(scope), serverId, notice)
                 },
+                dispatchDismiss = { serverId, notice ->
+                    dismissAgentFailedTurn(networkClient(scope), serverId, notice)
+                },
                 isEnabledForServer = { serverId ->
                     serverFeatureFlags.isFailedTurnNoticeEnabled(ServerId(serverId))
                 },

@@ -8225,6 +8225,7 @@
     <string name="thread_failed_turn_action_open_settings">打开设置</string>
     <string name="thread_failed_turn_action_reset_session">重置会话</string>
     <string name="thread_failed_turn_action_view_logs">查看日志</string>
+    <string name="thread_failed_turn_action_dismiss">关闭 {agent} 的提示</string>
     <string name="thread_failed_turn_others_can_change_model">{manager} 可以给它换模型。</string>
     <string name="thread_failed_turn_others_can_change_model_anon">它的管理者可以给它换模型。</string>
     <string name="thread_failed_turn_others_can_sign_in">{manager} 可以帮它登录。</string>
@@ -8237,6 +8238,7 @@
     <string name="thread_failed_turn_others_can_retry_anon">它的管理者可以重试。</string>
     <string name="thread_failed_turn_toast_computer_offline">{agent} 所在的电脑离线了，等它上线后再重试。</string>
     <string name="thread_failed_turn_toast_rate_limited">{agent} 刚刚已经重试了好几次，请过几分钟再试。</string>
+    <string name="thread_failed_turn_toast_dismiss_failed">无法关闭，请重试。</string>
     <string name="thread_failed_turn_detail_section_label">错误详情</string>
     <string name="thread_failed_turn_detail_loading">正在加载错误详情…</string>
     <string name="thread_failed_turn_action_copy_details">复制详情</string>

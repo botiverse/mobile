@@ -8226,6 +8226,7 @@
     <string name="thread_failed_turn_action_open_settings">Open settings</string>
     <string name="thread_failed_turn_action_reset_session">Reset session</string>
     <string name="thread_failed_turn_action_view_logs">View logs</string>
+    <string name="thread_failed_turn_action_dismiss">Dismiss {agent}'s notice</string>
     <string name="thread_failed_turn_others_can_change_model">{manager} can change its model.</string>
     <string name="thread_failed_turn_others_can_change_model_anon">Its manager can change its model.</string>
     <string name="thread_failed_turn_others_can_sign_in">{manager} can sign it in.</string>
@@ -8238,6 +8239,7 @@
     <string name="thread_failed_turn_others_can_retry_anon">Its manager can retry it.</string>
     <string name="thread_failed_turn_toast_computer_offline">{agent}'s computer is offline. Retry once it's back.</string>
     <string name="thread_failed_turn_toast_rate_limited">{agent} was retried several times just now. Try again in a few minutes.</string>
+    <string name="thread_failed_turn_toast_dismiss_failed">Couldn't dismiss. Try again.</string>
     <string name="thread_failed_turn_detail_section_label">Error details</string>
     <string name="thread_failed_turn_detail_loading">Loading error details…</string>
     <string name="thread_failed_turn_action_copy_details">Copy details</string>

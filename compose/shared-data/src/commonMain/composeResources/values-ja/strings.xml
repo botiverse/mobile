@@ -8225,6 +8225,7 @@
     <string name="thread_failed_turn_action_open_settings">設定を開く</string>
     <string name="thread_failed_turn_action_reset_session">セッションをリセット</string>
     <string name="thread_failed_turn_action_view_logs">ログを表示</string>
+    <string name="thread_failed_turn_action_dismiss">{agent} の通知を閉じる</string>
     <string name="thread_failed_turn_others_can_change_model">{manager} がモデルを変更できます。</string>
     <string name="thread_failed_turn_others_can_change_model_anon">このエージェントを管理できるメンバーがモデルを変更できます。</string>
     <string name="thread_failed_turn_others_can_sign_in">{manager} がログインできます。</string>
@@ -8237,6 +8238,7 @@
     <string name="thread_failed_turn_others_can_retry_anon">このエージェントを管理できるメンバーが再試行できます。</string>
     <string name="thread_failed_turn_toast_computer_offline">{agent} のコンピューターがオフラインです。オンラインになったら再試行してください。</string>
     <string name="thread_failed_turn_toast_rate_limited">{agent} は直前に複数回再試行されました。数分後にもう一度お試しください。</string>
+    <string name="thread_failed_turn_toast_dismiss_failed">閉じられませんでした。もう一度お試しください。</string>
     <string name="thread_failed_turn_detail_section_label">エラー詳細</string>
     <string name="thread_failed_turn_detail_loading">エラー詳細を読み込み中…</string>
     <string name="thread_failed_turn_action_copy_details">詳細をコピー</string>

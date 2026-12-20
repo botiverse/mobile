@@ -1582,6 +1582,11 @@ data class AgentFailedTurnNotice(
     val runtimeName: String? = null,
     val authKind: AgentFailedTurnAuthKind? = null,
     val createdAt: String,
+    /**
+     * Optional `canDismiss` (botiverse/slock `AgentFailedTurnNoticeWire`, `#proj-runtime:#173`): true only
+     * on channel main-timeline projections the viewer may hide for themselves. Absent on older servers.
+     */
+    val canDismiss: Boolean = false,
 )
 
 /** `agent:turn_failed` pushed to a viewer's socket when a failed-turn notice appears or updates. */

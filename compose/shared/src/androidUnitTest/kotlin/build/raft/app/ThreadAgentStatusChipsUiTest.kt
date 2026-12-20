@@ -3,12 +3,15 @@ package build.raft.app
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.performClick
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
@@ -49,7 +52,12 @@ class ThreadAgentStatusChipsUiTest {
     @get:Rule
     val activities = RobolectricComposeActivityRule()
 
-    private fun ComposeUiTest.showChip(retried: MutableList<String>, floatStack: ThreadComposerFloatStack? = null) {
+    private fun ComposeUiTest.showChip(
+        retried: MutableList<String>,
+        floatStack: ThreadComposerFloatStack? = null,
+        canDismiss: MutableState<Boolean> = mutableStateOf(false),
+        dismissed: MutableList<String> = mutableListOf(),
+    ) {
         setContent {
             val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager), LocalThreadComposerFloatStack provides floatStack) {
@@ -71,6 +79,7 @@ class ThreadAgentStatusChipsUiTest {
                             runtimeName = "Claude Code",
                             authKind = null,
                             createdAt = "2026-12-02T10:00:00.000Z",
+                            canDismiss = canDismiss.value,
                         )
                     val strings = rememberAgentFailedTurnStrings()
                     val row =
@@ -101,6 +110,8 @@ class ThreadAgentStatusChipsUiTest {
                             onCopyDetails = {},
                             onOpenAgent = {},
                             onResetSession = { _, _ -> },
+                            dismissLabelTemplate = "Dismiss {agent}'s notice",
+                            onDismiss = { n, _ -> dismissed += n.turnId },
                         )
                     Box(Modifier.fillMaxSize()) {
                         ThreadFailedTurnLine(
@@ -118,6 +129,24 @@ class ThreadAgentStatusChipsUiTest {
     }
 
     private fun ComposeUiTest.has(tag: String): Boolean = onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
+
+    /** `#proj-runtime:#173`: the × shows only where the server allows a dismiss, and hides that failure. */
+    @Test
+    fun dismissShowsOnlyWithCanDismissAndDismissesThatFailure() =
+        runRobolectricComposeUiTest {
+            val canDismiss = mutableStateOf(false)
+            val dismissed = mutableListOf<String>()
+            showChip(mutableListOf(), canDismiss = canDismiss, dismissed = dismissed)
+            assertTrue(!has("failed-turn-dismiss-agent-niko"), "no × without canDismiss (DMs, threads, older servers)")
+
+            runOnIdle { canDismiss.value = true }
+            waitForIdle()
+            val dismiss = onNode(hasTestTag("failed-turn-dismiss-agent-niko"))
+            dismiss.assertContentDescriptionEquals("Dismiss Niko's notice")
+            dismiss.performClick()
+            waitForIdle()
+            assertEquals(listOf("turn-niko"), dismissed, "the × dismisses this failure")
+        }
 
     @Test
     fun retryRunsInPlaceAndTheReasonOpensTheListThenTheDetail() =

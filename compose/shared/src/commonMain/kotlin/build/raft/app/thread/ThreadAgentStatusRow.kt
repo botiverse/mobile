@@ -219,6 +219,9 @@ internal sealed interface ThreadAgentStatusFailure {
         val row: ThreadFailedTurnRow,
         val onOpenDetail: () -> Unit,
         val onAction: (FailedTurnActionKind) -> Unit,
+        /** "Dismiss {agent}'s notice" for the trailing × (shown only when the notice has `canDismiss`). */
+        val dismissLabel: String = "",
+        val onDismiss: () -> Unit = {},
     ) : ThreadAgentStatusFailure
 
     /** Several: their faces and "N agents couldn't reply" with a chevron, opening the list sheet. */
@@ -287,7 +290,8 @@ internal fun ThreadAgentStatusChipRow(
                                 } else {
                                     contentGap + textPx(ChevronText, footnote)
                                 }
-                            chipChrome + facesPx(1) + contentGap + label + tail
+                            val dismiss = if (failure.row.notice.canDismiss) dpPx(FailureDismissWidth) else 0
+                            chipChrome + facesPx(1) + contentGap + label + tail + dismiss
                         }
                         is ThreadAgentStatusFailure.Multiple ->
                             chipChrome + facesPx(failure.faces.size) + contentGap + textPx(failure.label, strong) +
@@ -315,6 +319,9 @@ private const val ChevronText = "›"
 
 /** The fix after the sentence: 2dp, the divider, 8dp. */
 private val FailureActionLeading = 11.dp
+
+/** The trailing × ([FailedTurnDismissButton]): the row-action button, as tall as the chip. */
+private val FailureDismissWidth = 28.dp
 
 @Composable
 private fun RowScope.SingleFailureChip(
@@ -406,6 +413,13 @@ private fun RowScope.SingleFailureChip(
                 )
             }
         }
+        // `#proj-runtime:#173`: inside the chip after the fix, in the chip's warning ink.
+        FailedTurnDismissButton(
+            row = row,
+            label = failure.dismissLabel,
+            onDismiss = failure.onDismiss,
+            color = colors.warningStrong,
+        )
     }
 }
 

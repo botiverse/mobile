@@ -8224,6 +8224,7 @@
     <string name="thread_failed_turn_action_open_settings">Открыть настройки</string>
     <string name="thread_failed_turn_action_reset_session">Сбросить сеанс</string>
     <string name="thread_failed_turn_action_view_logs">Открыть журнал</string>
+    <string name="thread_failed_turn_action_dismiss">Скрыть уведомление агента {agent}</string>
     <string name="thread_failed_turn_others_can_change_model">{manager} может сменить модель.</string>
     <string name="thread_failed_turn_others_can_change_model_anon">Сменить модель может тот, кто управляет агентом.</string>
     <string name="thread_failed_turn_others_can_sign_in">{manager} может войти в аккаунт.</string>
@@ -8236,6 +8237,7 @@
     <string name="thread_failed_turn_others_can_retry_anon">Повторить попытку может тот, кто управляет агентом.</string>
     <string name="thread_failed_turn_toast_computer_offline">Компьютер агента {agent} не в сети. Повторите, когда он вернётся.</string>
     <string name="thread_failed_turn_toast_rate_limited">Ответ агента {agent} только что несколько раз повторяли. Попробуйте через пару минут.</string>
+    <string name="thread_failed_turn_toast_dismiss_failed">Не удалось скрыть. Попробуйте ещё раз.</string>
     <string name="thread_failed_turn_detail_section_label">Подробности ошибки</string>
     <string name="thread_failed_turn_detail_loading">Загрузка подробностей ошибки…</string>
     <string name="thread_failed_turn_action_copy_details">Копировать подробности</string>

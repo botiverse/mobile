@@ -8224,6 +8224,7 @@
     <string name="thread_failed_turn_action_open_settings">Abrir configurações</string>
     <string name="thread_failed_turn_action_reset_session">Redefinir sessão</string>
     <string name="thread_failed_turn_action_view_logs">Ver logs</string>
+    <string name="thread_failed_turn_action_dismiss">Dispensar o aviso de {agent}</string>
     <string name="thread_failed_turn_others_can_change_model">{manager} pode trocar o modelo.</string>
     <string name="thread_failed_turn_others_can_change_model_anon">Quem gerencia o agente pode trocar o modelo.</string>
     <string name="thread_failed_turn_others_can_sign_in">{manager} pode fazer login.</string>
@@ -8236,6 +8237,7 @@
     <string name="thread_failed_turn_others_can_retry_anon">Quem gerencia o agente pode tentar novamente.</string>
     <string name="thread_failed_turn_toast_computer_offline">O computador de {agent} está offline. Tente novamente quando voltar.</string>
     <string name="thread_failed_turn_toast_rate_limited">{agent} foi tentado várias vezes agora há pouco. Tente em alguns minutos.</string>
+    <string name="thread_failed_turn_toast_dismiss_failed">Não foi possível dispensar. Tente de novo.</string>
     <string name="thread_failed_turn_detail_section_label">Detalhes do erro</string>
     <string name="thread_failed_turn_detail_loading">Carregando detalhes do erro…</string>
     <string name="thread_failed_turn_action_copy_details">Copiar detalhes</string>
