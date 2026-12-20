@@ -888,11 +888,10 @@ private class AppliedChange(val rows: Map<String, InboxPullRow>, val reread: Boo
 
 private fun applyChange(rows: Map<String, InboxPullRow>, change: InboxPullChange): AppliedChange {
     val held = rows[change.id]
-    when (change) {
+    return when (change) {
         is InboxPullChange.Delete -> {
             val result = applySyncInboxRowChange(held?.row, ActivitySyncRowChange.Delete(change.position))
-            if (result.row != null) return AppliedChange(rows, false)
-            return AppliedChange(rows - change.id, false)
+            if (result.row != null) AppliedChange(rows, false) else AppliedChange(rows - change.id, false)
         }
         is InboxPullChange.Upsert -> {
             val served = change.served
@@ -923,7 +922,7 @@ private fun applyChange(rows: Map<String, InboxPullRow>, change: InboxPullChange
                             },
                     )
             }
-            return AppliedChange(rows + (change.id to next), result.reread)
+            AppliedChange(rows + (change.id to next), result.reread)
         }
     }
 }
