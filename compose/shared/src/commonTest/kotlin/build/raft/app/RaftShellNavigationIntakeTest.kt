@@ -1242,6 +1242,8 @@ class RaftShellNavigationIntakeTest {
             serverPickerInbox = serverPickerInbox,
         )
         var setupBlocksHome = false
+        val blockedLogs = mutableListOf<String>()
+        fun state(step: Int) = "step $step host=${host.logs} blocked=$blockedLogs performed=${host.performed}"
         host.onOpenSetupDialog = {
             setupBlocksHome = true
             host.sessionReady = false
@@ -1253,26 +1255,25 @@ class RaftShellNavigationIntakeTest {
         // 1. "Add computer": taken by the Home host, switches to the server in setup.
         setupDialogInbox.submit(RaftSetupDialogLink("new-server", RaftSetupDialog.AddComputer), "message_link_tap")
         advanceUntilIdle()
-        assertEquals(listOf(RaftSetupDialog.AddComputer), host.openedSetupDialogLinks.map { it.link.dialog })
-        assertTrue(setupBlocksHome)
+        assertEquals(listOf(RaftSetupDialog.AddComputer), host.openedSetupDialogLinks.map { it.link.dialog }, state(1))
+        assertTrue(setupBlocksHome, state(2))
 
         // The shell recomposes into the setup gate: the Home host's effect leaves the composition.
         homeRun.cancel()
         advanceUntilIdle()
-        assertTrue(host.logs.contains("navigation_intake_run_stop shell=shell:default mode=home"))
+        assertTrue(host.logs.contains("navigation_intake_run_stop shell=shell:default mode=home"), state(3))
 
         // Without an intake (before the fix) the second link stays pending, unlogged.
         setupDialogInbox.submit(RaftSetupDialogLink("new-server", RaftSetupDialog.CreateAgent), "message_link_tap")
         advanceUntilIdle()
-        assertEquals(2L, setupDialogInbox.pending.value?.id)
-        assertTrue(host.logs.none { it.startsWith("setup_dialog_link_take") && it.contains("id=2") })
+        assertEquals(2L, setupDialogInbox.pending.value?.id, state(4))
+        assertTrue(host.logs.none { it.startsWith("setup_dialog_link_take") && it.contains("id=2") }, state(5))
 
         // Meanwhile a message link and a notification's Activity target arrive: they need Home.
         inbox.submit(RaftMessageLink("acme", ConversationKind.Channel, "channel-1", messageId = "message-9"), "ios_universal_link")
         intake.enqueueActivityTarget(SERVER)
 
         // 2. The setup gate's effect runs the intake with the setup-blocked host.
-        val blockedLogs = mutableListOf<String>()
         val blockedOpened = mutableListOf<RaftPendingSetupDialogLink>()
         val blockedPickers = mutableListOf<RaftPendingServerPickerLink>()
         var signedIn = true
@@ -1287,42 +1288,42 @@ class RaftShellNavigationIntakeTest {
         )
         val blockedRun = launch { intake.run(blockedHost) }
         advanceUntilIdle()
-        assertEquals(listOf(RaftSetupDialog.CreateAgent), blockedOpened.map { it.link.dialog })
+        assertEquals(listOf(RaftSetupDialog.CreateAgent), blockedOpened.map { it.link.dialog }, state(6))
         assertNull(setupDialogInbox.pending.value, "the second link was taken")
-        assertTrue(blockedLogs.contains("navigation_intake_run_start shell=shell:default mode=setup_blocked"))
-        assertTrue(blockedLogs.contains("setup_dialog_link_wake id=2 mode=setup_blocked"))
-        assertTrue(blockedLogs.contains("setup_dialog_link_take id=2 source=message_link_tap"))
+        assertTrue(blockedLogs.contains("navigation_intake_run_start shell=shell:default mode=setup_blocked"), state(7))
+        assertTrue(blockedLogs.contains("setup_dialog_link_wake id=2 mode=setup_blocked"), state(8))
+        assertTrue(blockedLogs.contains("setup_dialog_link_take id=2 source=message_link_tap"), state(9))
 
         // `/servers` is taken there too; a link submitted while signed out waits and is logged once.
         serverPickerInbox.submit("message_link_tap")
         advanceUntilIdle()
-        assertEquals(1, blockedPickers.size)
+        assertEquals(1, blockedPickers.size, state(10))
         signedIn = false
         setupDialogInbox.submit(RaftSetupDialogLink("new-server", RaftSetupDialog.AddComputer), "message_link_tap")
         advanceUntilIdle()
         intake.wake()
         advanceUntilIdle()
-        assertEquals(1, blockedLogs.count { it == "setup_dialog_link_take_skipped id=3 reason=session_not_ready" })
+        assertEquals(1, blockedLogs.count { it == "setup_dialog_link_take_skipped id=3 reason=session_not_ready" }, state(11))
         signedIn = true
         intake.wake()
         advanceUntilIdle()
-        assertEquals(2, blockedOpened.size)
+        assertEquals(2, blockedOpened.size, state(12))
 
         // The message link and the Activity target were neither taken nor dropped.
-        assertEquals(1L, inbox.pending.value?.id)
-        assertTrue(blockedLogs.contains("message_link_take_skipped id=1 reason=session_not_ready"))
-        assertTrue(host.openedActivityServers.isEmpty())
+        assertEquals(1L, inbox.pending.value?.id, state(13))
+        assertTrue(blockedLogs.contains("message_link_take_skipped id=1 reason=session_not_ready"), state(14))
+        assertTrue(host.openedActivityServers.isEmpty(), state(15))
 
         // 3. The server's first computer lets Home show: the Home host takes over and opens them.
         blockedRun.cancel()
         advanceUntilIdle()
-        assertTrue(blockedLogs.contains("navigation_intake_run_stop shell=shell:default mode=setup_blocked"))
+        assertTrue(blockedLogs.contains("navigation_intake_run_stop shell=shell:default mode=setup_blocked"), state(16))
         host.sessionReady = true
         homeRun = launch { intake.run(host) }
         advanceUntilIdle()
-        assertNull(inbox.pending.value)
-        assertIs<WindowNavigationAction.OpenConversation>(host.performed.single())
-        assertEquals(listOf(SERVER), host.openedActivityServers)
+        assertNull(inbox.pending.value, state(17))
+        assertIs<WindowNavigationAction.OpenConversation>(host.performed.single(), state(18))
+        assertEquals(listOf(SERVER), host.openedActivityServers, state(19))
         assertEquals(1, host.openedSetupDialogLinks.size, "the Home host did not reopen what the setup host opened")
         homeRun.cancel()
     }
