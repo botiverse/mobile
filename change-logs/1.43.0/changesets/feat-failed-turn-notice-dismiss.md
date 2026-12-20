@@ -2,7 +2,7 @@
 type: added
 area: thread
 platforms: [android, ios, desktop]
-pull_request: 0
+pull_request: 7061
 rollout: flag
 flag: failed_turn_notice
 ---
