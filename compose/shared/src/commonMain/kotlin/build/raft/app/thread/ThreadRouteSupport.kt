@@ -2,6 +2,7 @@ package build.raft.app.thread
 
 import androidx.compose.runtime.Immutable
 
+import build.raft.app.compat.ui.raftImeDiagComposerFocus
 import build.raft.app.data.RaftClientConfigAppHosts
 import build.raft.app.links.toParsedRaftPermalink
 import build.raft.app.messages
@@ -1374,6 +1375,8 @@ internal fun ThreadRouteScaffold(
                                                             composerDock.composerModifier.onFocusChanged { focusState ->
                                                                 latestOnFocusChanged?.invoke(focusState.hasFocus)
                                                             }
+                                                                // dm:@artin:#236 diagnostics (ime_diag composer_focus).
+                                                                .raftImeDiagComposerFocus()
                                                                 // #338: typed in where only it fits above the keyboard, it runs the
                                                                 // wide shell's full width (raftWideKeyboardComposerOnly).
                                                                 .raftWideKeyboardComposerFocus(),

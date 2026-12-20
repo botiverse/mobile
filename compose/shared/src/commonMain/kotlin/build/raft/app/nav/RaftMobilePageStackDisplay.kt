@@ -166,7 +166,7 @@ fun RaftMobilePageStackDisplay(
                                 LocalRaftStackPageLeaving provides leaving,
                                 LocalRaftStackPageCover provides pageCover,
                             ) {
-                                RaftProvideStackPageHostImeInsets(active = hostImeActive) {
+                                RaftProvideStackPageHostImeInsets(active = hostImeActive, diagPage = page.args.pageName) {
                                     RaftStackPageActivity(resumed = top, active = top && settled, toastAvoidActive = top) { pageContent(page) }
                                 }
                             }
@@ -226,7 +226,7 @@ private fun RaftMobileStackRootPage(
                     LocalRaftStackPageLeaving provides false,
                     LocalRaftStackRootCover provides cover,
                 ) {
-                    RaftProvideStackPageHostImeInsets(active = top) {
+                    RaftProvideStackPageHostImeInsets(active = top, diagPage = root.args.pageName) {
                         RaftStackPageActivity(
                             maxLifecycle = maxLifecycle,
                             active = top && settled,

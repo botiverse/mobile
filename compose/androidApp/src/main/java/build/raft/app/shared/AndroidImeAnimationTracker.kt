@@ -53,6 +53,9 @@ internal class AndroidImeAnimationTracker<Token : Any>(
     private val preparedVsyncFramesToSettle: Int = IME_PREPARED_VSYNC_FRAMES_TO_SETTLE,
     private val idleVsyncFramesToSettle: Int = IME_IDLE_VSYNC_FRAMES_TO_SETTLE,
     private val staleUserDrivenVsyncFramesToSettle: Int = IME_STALE_USER_DRIVEN_VSYNC_FRAMES_TO_SETTLE,
+    // dm:@artin:#236 diagnostics: one line per decision that holds back or releases the inset
+    // (`ime_diag tracker_*`), never per frame.
+    private val diag: (String) -> Unit = {},
 ) {
     private val preparedAnimations = HashSet<Token>()
     private val runningAnimations = HashSet<Token>()
@@ -96,6 +99,9 @@ internal class AndroidImeAnimationTracker<Token : Any>(
         ) {
             // Held behind a user-driven animation only: watch for it going stale (its onEnd dropped,
             // dm:@artin:#236), or every later dispatch would be held back for good.
+            if (!appliedBehindUserDriven) {
+                diag("tracker_held_behind_user_driven windowImePx=$clamped stateImePx=${state.imeBottomPx} ${diagState()}")
+            }
             appliedBehindUserDriven = true
             userDrivenIdleFrames = 0
             sawProgressSinceLastFrame = false
@@ -266,6 +272,7 @@ internal class AndroidImeAnimationTracker<Token : Any>(
         if (userDrivenAnimations.isEmpty()) return
         val stale = userDrivenAnimations.filter { it != except }
         if (stale.isEmpty()) return
+        diag("tracker_supersede_user_driven stale=${stale.size} ${diagState()}")
         userDrivenAnimations.removeAll(stale.toSet())
         runningAnimations.removeAll(stale.toSet())
         preparedAnimations.removeAll(stale.toSet())
@@ -351,6 +358,13 @@ internal class AndroidImeAnimationTracker<Token : Any>(
     }
 
     private fun settleOrphaned() {
+        val reason =
+            when {
+                userDrivenAnimations.isNotEmpty() -> "stale_user_driven"
+                runningAnimations.isEmpty() -> "prepared_without_start"
+                else -> "idle_without_progress"
+            }
+        val before = diagState()
         cancelFrameWatcher()
         timedOutAnimations.addAll(preparedAnimations)
         timedOutAnimations.addAll(runningAnimations)
@@ -358,6 +372,18 @@ internal class AndroidImeAnimationTracker<Token : Any>(
         runningAnimations.clear()
         userDrivenAnimations.clear()
         resetIdleCounters()
+        val stateBefore = state.imeBottomPx
         writeImeBottomPx(resolveAuthoritativeWindowImePx())
+        diag("tracker_settle_orphaned reason=$reason stateImePx=$stateBefore->${state.imeBottomPx} $before")
     }
+
+    /** Tracked IME animations and holdback flags, for diagnostics lines (keys and counts only). */
+    fun diagState(): String =
+        "prepared=${preparedAnimations.size} running=${runningAnimations.size} " +
+            "userDriven=${userDrivenAnimations.size} timedOut=${timedOutAnimations.size} " +
+            "heldBehindUserDriven=$appliedBehindUserDriven settledWindowImePx=$settledWindowImePx"
+
+    /** Whether a prepared or running IME animation currently holds plain inset dispatches back. */
+    val animationInFlight: Boolean
+        get() = preparedAnimations.isNotEmpty() || runningAnimations.isNotEmpty()
 }

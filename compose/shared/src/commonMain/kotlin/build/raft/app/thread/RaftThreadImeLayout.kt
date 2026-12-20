@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.ui.LocalRaftHostImeInsets
+import build.raft.app.compat.ui.RaftImeDiagnostics
 import build.raft.app.compat.ui.raftImeBottomPx
 import build.raft.app.compat.ui.raftKeyboardHeightExcludesNavigationBars
 
@@ -76,6 +77,7 @@ internal fun Modifier.raftThreadComposerLiveKeyboardPadding(
     val padding =
         remember(ime, navigationBars, hostIme, bottomSafeArea, keyboardInsetExcludesBottomSafeArea) {
             val measureMemory = RaftThreadComposerStableMeasureMemory()
+            val imeDiagProbe = RaftImeDiagnostics.ComposerProbe()
             val reclampGeneration = mutableIntStateOf(0)
             Modifier.layout { measurable, constraints ->
                 @Suppress("UNUSED_VARIABLE")
@@ -92,6 +94,7 @@ internal fun Modifier.raftThreadComposerLiveKeyboardPadding(
                         bottomSafeArea = bottomSafeArea,
                         keyboardInsetExcludesBottomSafeArea = keyboardInsetExcludesBottomSafeArea,
                     ).roundToPx().coerceAtLeast(0)
+                RaftImeDiagnostics.onComposerLayout(imeDiagProbe, keyboardPx = keyboardPx, bottomPx = bottomPx, host = hostIme)
                 // #338: the composer is measured with at least RAFT_THREAD_COMPOSER_KEPT_HEIGHT of the slot, not only
                 // the slot less the keyboard, so it keeps its own height; where the slot is too short for it above the
                 // keyboard (a landscape phone in the wide shell) it rises over what is above it instead of being

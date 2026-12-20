@@ -109,6 +109,8 @@ val LocalRaftHostImeInsets = staticCompositionLocalOf<RaftHostImeInsets?> { null
 @Composable
 internal fun RaftProvideStackPageHostImeInsets(
     active: Boolean,
+    /** Page name for the dm:@artin:#236 `ime_diag stack_page_ime_proxy` lines; null logs nothing. */
+    diagPage: String? = null,
     content: @Composable () -> Unit,
 ) {
     val parentHostIme = LocalRaftHostImeInsets.current
@@ -123,6 +125,11 @@ internal fun RaftProvideStackPageHostImeInsets(
     SideEffect {
         if (proxy.active != active) {
             proxy.active = active
+            if (diagPage != null) {
+                RaftImeDiagnostics.log(
+                    "stack_page_ime_proxy page=$diagPage active=$active windowImePx=${parentHostIme.effectiveImeBottomPx}",
+                )
+            }
         }
     }
     CompositionLocalProvider(LocalRaftHostImeInsets provides proxy, content = content)
