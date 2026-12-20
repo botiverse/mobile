@@ -20,10 +20,6 @@ enum class AgentDetailReadScope {
 /** The server's refusal of a Guest on an agent route other than the public profile reads. */
 const val AGENT_DIRECTORY_GUEST_FORBIDDEN_CODE: String = "agent_directory_guest_forbidden"
 
-/** True when [serverRole] (the viewer's role on the current server) is a Guest's. */
-fun isGuestServerRole(serverRole: String?): Boolean =
-    serverRole?.trim()?.equals("guest", ignoreCase = true) == true
-
 /** The read a viewer with [serverRole] may make of an agent of that server. An unknown role reads [AgentDetailReadScope.Full]. */
 fun agentDetailReadScopeFor(serverRole: String?): AgentDetailReadScope =
     if (isGuestServerRole(serverRole)) AgentDetailReadScope.PublicProfile else AgentDetailReadScope.Full
