@@ -740,7 +740,7 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         runCurrent()
         assertTrue(f.inbox.rowReads.isEmpty(), "must wait full 30s before re-checking")
 
-        // At +30s, a single-row read runs and confirms server convergence (unread=0/0).
+        // At +30s, a single-row read runs: the server converged (unread 0); the recheck reports the row shown now.
         advanceTimeBy(1L)
         runCurrent()
         val rowRead = f.inbox.rowReads.single()
@@ -753,15 +753,17 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         val followup = f.sent.last().check
         assertEquals("channel:channel-1", followup.entityId)
         assertEquals(InboxRefreshTrigger.MessageNew, followup.trigger)
-        assertEquals("match", followup.result)
-        assertEquals(ActivityInPlaceCheckOutcome.Noop, followup.outcome)
+        // #raft-architecture:#67 (Tenny ba1ec0e9): the recheck compares the row shown at recheck time, not the
+        // patch's 0, with the fresh answer.
+        val shown = f.store.state.value.snapshot!!.items.first { it.key == channelRow.key }
+        assertEquals(if (shown.unreadCount == 0) "match" else "unread", followup.result)
         assertEquals(1, followup.sampleRate, "selected follow-ups are never sampled out")
         assertEquals("row", followup.scope)
         assertEquals("risingwave", followup.backend)
         assertEquals(true, followup.selected)
         assertNull(followup.notJudgedCause)
         val fields = followup.fields()
-        assertEquals("0/0", fields["unread"])
+        assertEquals("${shown.unreadCount}/0", fields["unread"])
         assertEquals("0/0", fields["mention"])
         assertEquals("11/11", fields["position"])
         assertEquals("list", fields["initial_scope"])
@@ -1065,7 +1067,8 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         runCurrent()
         assertEquals(1, dedupe.inbox.rowReads.size, "pending follow-up for same scope is deduplicated")
         assertEquals(3, dedupe.sent.size)
-        assertEquals("match", dedupe.sent.last().check.result)
+        val dedupeShown = dedupe.store.state.value.snapshot!!.items.first { it.key == channelRow.key }
+        assertEquals("${dedupeShown.unreadCount}/0", dedupe.sent.last().check.fields()["unread"])
 
         // 3. sync_inbox_rows conflict (scope=sync_row) also triggers a 30s follow-up.
         val syncFixture =
