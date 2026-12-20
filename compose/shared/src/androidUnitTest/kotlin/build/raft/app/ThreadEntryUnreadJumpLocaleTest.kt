@@ -12,7 +12,7 @@ import org.robolectric.annotation.Config
 
 /**
  * Verifies the floating `"↑ N unread"` jump pill copy resolves from every supported app locale's
- * catalog for singular (`1`), plural (`5`), and capped (`99+`) unread counts.
+ * catalog for singular (`1`), plural (`5`), and large (`120`) unread counts.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
