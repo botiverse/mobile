@@ -2319,6 +2319,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     private fun applyRealtimeEventImmediately(intent: SharedActivityIntent.ApplyRealtimeEvent) {
+        enqueueReadOnArrival(intent.event)
         val reconcileJob = synchronized(realtimeOwnerLock) { applyRealtimeEventLocked(intent) }
         reconcileJob?.start()
         ensureDmPeerNames()
@@ -3658,6 +3659,53 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     private enum class ReconcileStep { Load, Again, Stop }
+
+    /**
+     * #proj-mobile:#722 (web slock#19544, Tenny #raft-architecture:#67): a live message on a stream a page
+     * reads on sight ([conversationsReadOnSight]) is read on arrival here, so its read is queued now, in
+     * the process [ReadReceiptCoordinator] (saved before the POST, replayed until it lands), up to that
+     * message's seq. The page's own visible read used to be the only one: it goes out only once the page
+     * renders the message, after its coalesce window, on the page's scope, so a page left, scrolled up
+     * or cleared in between dropped it while this list (and #7043's noted read) kept it read, and the
+     * server, other devices and a reinstall kept it unread. The registry holds a stream only while its
+     * page shows it at the live tail, following the latest message, in use and not held unread
+     * ([build.raft.app.thread.ThreadVisibleRead]), so nothing above what the person could see is read.
+     * The page's later read of the same seq joins this one or is already acknowledged (no second POST);
+     * a Mark as Unread waits for it ([ReadReceiptCoordinator.settleReadsBeforeUnread]) and wins. The
+     * reader's own message is not queued: the server reads through it on send.
+     */
+    private fun enqueueReadOnArrival(event: RealtimeEvent) {
+        val arrival =
+            when (event) {
+                is MessageNew -> {
+                    val message = event.message
+                    val stream = (message.channelId ?: message.threadChannelId)?.value
+                    val ownerUserId = _state.value.ownerUserId
+                    val own = message.author.kind == MemberKind.Human && message.author.id.value == ownerUserId
+                    if (own) null else stream?.let { it to message.seq }
+                }
+                is ThreadUpdated -> {
+                    val reply = event.latestReply ?: return
+                    val own = reply.senderType.equals("user", ignoreCase = true) && reply.senderId == _state.value.ownerUserId
+                    if (own) null else event.threadChannelId.value to reply.seq
+                }
+                else -> null
+            } ?: return
+        val stream = arrival.first.trim().takeIf { it.isNotEmpty() } ?: return
+        val seq = arrival.second?.takeIf { it > 0L } ?: return
+        val reading = conversationsReadOnSight() ?: return
+        if (stream !in reading) return
+        val coordinator = readReceiptCoordinator ?: return
+        val current = _state.value
+        val serverId = current.ownerServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val userId = current.ownerUserId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val owner = readReceiptOwnerFactory?.invoke(serverId, userId) ?: return
+        val channelId = ChannelId(stream)
+        val queued = coordinator.queuedReadSeqs(owner)[channelId]
+        if (queued != null && queued >= seq) return
+        diagnosticsLogger("activity_read_on_arrival_queued channelId=$stream seq=$seq")
+        coordinator.markReadToSeq(owner, channelId, seq)
+    }
 
     /** #raft-architecture:#67: the reads queued or in flight for the list's reader ([ReadReceiptCoordinator.queuedReadSeqs]). */
     private fun queuedReadSeqsLocked(): Map<String, Long> {
@@ -5942,6 +5990,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             applyPerReceiverReadStateChanged(event)
             return
         }
+        enqueueReadOnArrival(event)
         // A list off screen keeps the row too: the pull reaches it there as well.
         if (event is NotificationRetracted) {
             requestSyncPullForRetract(event)
