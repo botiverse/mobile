@@ -2,8 +2,8 @@
   "formatVersion": 1,
   "id": "stream_only_held_resets_no_answer_watchdog",
   "rule": "sync_inbox_stream_only",
-  "title": "Stream-only: a held answer counts as an answer for the 30 s no-answer watchdog; only no answer at all for longer than 30 s bootstraps",
-  "why": "Contract §6.2c (d) (Tenny daef4b18): a held answer means the server is reachable and keeps its own 30 s bound, after which it sends inboxReset itself. So the watchdog of §6.0 restarts at the held answer: 50 s after the last ok answer but 25 s after the held one, a failed pull is still only retried (step 5). 35 s after the held answer it bootstraps (step 7).",
+  "title": "Stream-only: a held answer counts as an answer for the 30 s no-answer watchdog; only no answer at all for 30 s bootstraps",
+  "why": "Contract §6.2c (d) (Tenny daef4b18), §6.5 (4) (c84218de): a held answer means the server is reachable and keeps its own 30 s bound, after which it sends inboxReset itself. So it clears the watchdog, which starts again at the next pull without an answer: 35 s after the first failure but the first since the held answer, a failed pull is only retried (step 5), still on the next step of the backoff (15 s). 30 s after that one it bootstraps (step 9).",
   "status": "agreed",
   "sources": {
     "web": [
@@ -40,11 +40,11 @@
   },
   "steps": [
     {
-      "act": "wait",
-      "ms": 25000
+      "act": "pullFailed"
     },
     {
-      "act": "pullFailed"
+      "act": "wait",
+      "ms": 25000
     },
     {
       "act": "pull",
@@ -59,7 +59,14 @@
     },
     {
       "act": "wait",
-      "ms": 25000
+      "ms": 10000
+    },
+    {
+      "act": "pullFailed"
+    },
+    {
+      "act": "wait",
+      "ms": 20000
     },
     {
       "act": "pullFailed"
@@ -74,10 +81,11 @@
   ],
   "checkpoints": [
     {
-      "afterStep": 2,
+      "afterStep": 1,
       "session": {
         "next": {
-          "request": "pull"
+          "request": "pull",
+          "afterMs": 5000
         }
       }
     },
@@ -93,27 +101,36 @@
     {
       "afterStep": 5,
       "session": {
-        "cursor": "c1",
         "next": {
-          "request": "pull"
+          "request": "pull",
+          "afterMs": 15000
+        }
+      }
+    },
+    {
+      "afterStep": 7,
+      "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 10000
         }
       }
     }
   ],
   "expect": {
     "session": {
+      "next": {
+        "request": "snapshot",
+        "afterMs": 0,
+        "since": "c1"
+      },
       "cursor": "c1",
       "rows": [
         {
           "id": "a",
           "position": "100"
         }
-      ],
-      "next": {
-        "request": "snapshot",
-        "afterMs": 0,
-        "since": "c1"
-      }
+      ]
     }
   }
 }

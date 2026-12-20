@@ -112,6 +112,14 @@ internal sealed interface ActivityRowCasePlan {
 internal val ActivityRowCaseDrivers: List<ActivityRowCaseDriver> =
     listOf(positionDriver(), syncInboxRowDriver(), leftOutDriver(), readStateFoldDriver(), predicateDriver(), jointLiveDriver(), inPlaceCheckDriver())
 
+/**
+ * A `sync_inbox_pull` / `sync_inbox_stream_only` case the case itself lists as an app gap: no app driver exists until
+ * the stage-3 inbox_row.v2 consumer (#raft-architecture:#67). Reported as "no app driver", not as an unplanned case;
+ * the reference reducer still runs it (ActivityRowContractCaseReducerTest). A session case WITHOUT an app gap has no
+ * such excuse: it is Misconfigured until a driver runs it.
+ */
+internal fun ActivityRowContractCase.hasNoAppDriverYet(): Boolean = rule in ActivityRowSessionRules && knownGaps.any { it.client == "app" }
+
 internal fun planActivityRowCase(case: ActivityRowContractCase): ActivityRowCasePlan {
     if (case.status == "pending-product-decision") {
         return ActivityRowCasePlan.Skip(
@@ -127,6 +135,11 @@ internal fun planActivityRowCase(case: ActivityRowContractCase): ActivityRowCase
             reason == null
         }
     case.knownGaps.firstOrNull { it.client == "app" }?.let { gap ->
+        if (driver == null && case.hasNoAppDriverYet()) {
+            return ActivityRowCasePlan.Skip(
+                "no app driver (stage 3: the App has no inbox_row.v2 consumer; ActivityRowContractCaseReducerTest runs it through the reference reducer): app gap: ${gap.reason}"
+            )
+        }
         return ActivityRowCasePlan.Skip("app gap: ${gap.reason}", driver)
     }
     AppActivityRowKnownGaps[case.id]?.let { reason -> return ActivityRowCasePlan.Skip("app gap: $reason", driver) }
@@ -515,6 +528,7 @@ private fun TestScope.runPositionCase(case: ActivityRowContractCase): List<Strin
             is ActivityRowStep.ReadState,
             ActivityRowStep.ReadStateGone -> return listOf("step ${index + 1}: read_state_fold act in non-fold case")
             is ActivityRowStep.Wait -> return listOf("step ${index + 1}: ${step::class.simpleName} is a joint_live act here")
+            is ActivityRowSessionStep -> return listOf("step ${index + 1}: ${step::class.simpleName} is a session act (no app driver)")
         }
         settle()
         case.checkpoints.filter { it.afterStep == index + 1 }.forEach { checkpoint ->
@@ -640,7 +654,8 @@ internal fun TestScope.runReadStateFoldCase(
             is ActivityRowStep.LeftOut,
             is ActivityRowStep.LocalRead,
             is ActivityRowStep.Recount,
-            is ActivityRowStep.Wait -> return listOf("step ${index + 1}: ${step::class.simpleName} is not a read_state_fold act")
+            is ActivityRowStep.Wait,
+            is ActivityRowSessionStep -> return listOf("step ${index + 1}: ${step::class.simpleName} is not a read_state_fold act")
         }
         settle()
         checkpoints.filter { it.afterStep == index + 1 }.forEach { checkpoint ->
@@ -1051,6 +1066,7 @@ private fun TestScope.runInPlaceCheckCase(case: ActivityRowContractCase): List<S
     val shown = activityRowMismatches("as served", case.given.row.toExpectation(), h.observed())
     if (shown.isNotEmpty()) return listOf("the harness did not show the given row: $shown")
 
+    val readOwner = ReadReceiptOwner("production", ViewerId, ServerIdValue)
     case.steps.forEachIndexed { index, step ->
         val before = sent.size
         when (step) {
@@ -1083,6 +1099,14 @@ private fun TestScope.runInPlaceCheckCase(case: ActivityRowContractCase): List<S
                     return failures + "step ${index + 1}: the store has no row re-read in flight to answer"
                 }
                 pending.complete(snapshot(listOf(step.row.toChannelRow()), serverId = ServerIdValue))
+            }
+            is ActivityRowStep.LocalRead -> {
+                // A read this client sent, not acknowledged yet (as in a position case): the store's read prediction.
+                h.store.dispatch(
+                    SharedActivityIntent.ApplyReadReceiptPrediction(
+                        ReadReceiptPrediction(readOwner, ChannelId(PositionChannel), index + 1L, ReadReceiptTarget.All)
+                    )
+                )
             }
             else -> return failures + "step ${index + 1}: ${step::class.simpleName} is not an inplace_check act"
         }

@@ -2,8 +2,8 @@
   "formatVersion": 1,
   "id": "stream_only_pull_before_row_change_repulls_and_keeps_nudge",
   "rule": "sync_inbox_stream_only",
-  "title": "Stream-only: a pull that answers before the row's change is in the stream pulls again after 1 s, 2 s, 4 s with the live nudge kept on top of the totals; the change arriving clears it, and so do the tries running out; a joint conversation's socket message never does, its row held or not",
-  "why": "Contract §6.5 (15) (Tenny, #67 msgs 9b4a2726, 47362d9e). A socket message event carries its seq and conversation; the client expects a pull answer to reflect it (an inbox_row upsert for that row at or past the seq, or the row held already there). Row a: the first two answers are older than the message (no change, totals without it), so the client pulls again after 1 s, then 2 s, and the nudge stays on top of those totals; the second try brings the row change: the row is unread from the stream, the totals are the server's, the nudge is gone, and pulls go back to the 60 s floor. Row b: the change never comes; a held answer between the tries spends none (it pulls after retryAfterMs, then the tries go on at 2 s, 4 s); after the third try the client stops, takes the server's totals as they are, and leaves it to the next socket event or the floor. Row j is a joint row (the pull excludes it, held from a list read with its kind): a socket message for it never sets an expected seq, so the next ok pull without its change does not pull again: its position and the message's seq are in two sequences (§6.5 (15), Tenny 03bfa492); pulls stay at the 60 s floor. The same holds for joint conversation k, whose row is not held yet: the socket message says its conversation is joint (the event's kind), so it sets no expected seq either.",
+  "title": "Stream-only: a pull that answers before the row's change is in the stream pulls again after 1 s, 2 s, 4 s with the message kept on the row and on top of the totals; the change arriving settles it, and so do the tries running out; a joint conversation's socket message never does, its row held or not",
+  "why": "Contract §6.5 (15) (Tenny, #67 msgs 9b4a2726, 47362d9e). A socket message event carries its seq and conversation; the client expects a pull answer to reflect it (an inbox_row upsert for that row at or past the seq, or the row held already there). The row itself shows the message at once (§6.5 (5), Tenny aab67081). Row a: the first two answers are older than the message (no change, totals without it), so the client pulls again after 1 s, then 2 s, and the nudge stays on top of those totals; the second try brings the row change: the row and the totals are the server's, the nudge is gone, and pulls go back to the 60 s floor. Row b: the change never comes; a held answer between the tries spends none (it pulls after retryAfterMs, then the tries go on at 2 s, 4 s); after the third try the client stops, takes the message back from the row and takes the server's totals as they are, and leaves it to the next socket event or the floor. Row j is a joint row (the pull excludes it, held from a list read with its kind): a socket message for it never sets an expected seq, so the next ok pull without its change does not pull again: its position and the message's seq are in two sequences (§6.5 (15), Tenny 03bfa492); pulls stay at the 60 s floor. The same holds for joint conversation k, whose row is not held yet: the socket message says its conversation is joint (the event's kind), so it sets no expected seq either. Both messages ask for totals (Tenny a2bb5866), which that pull answers; they ask for no repull.",
   "status": "agreed",
   "sources": {
     "web": [
@@ -383,6 +383,9 @@
       "trigger": "socket"
     },
     {
+      "act": "pullSent"
+    },
+    {
       "act": "pull",
       "cursor": "c9",
       "inboxRows": {
@@ -442,8 +445,8 @@
         "rows": [
           {
             "id": "a",
-            "position": "100",
-            "unreadCount": 2
+            "position": "101",
+            "unreadCount": 3
           },
           {
             "id": "b",
@@ -497,8 +500,8 @@
         "rows": [
           {
             "id": "a",
-            "position": "100",
-            "unreadCount": 2
+            "position": "101",
+            "unreadCount": 3
           },
           {
             "id": "b",
@@ -613,7 +616,24 @@
           ],
           "objectCount": 0,
           "objectUnreadCount": 0
-        }
+        },
+        "rows": [
+          {
+            "id": "a",
+            "position": "101",
+            "unreadCount": 3
+          },
+          {
+            "id": "b",
+            "position": "201",
+            "unreadCount": 1
+          },
+          {
+            "id": "j",
+            "position": "50",
+            "unreadCount": 0
+          }
+        ]
       }
     },
     {
@@ -642,7 +662,24 @@
         "next": {
           "request": "pull",
           "afterMs": 1000
-        }
+        },
+        "rows": [
+          {
+            "id": "a",
+            "position": "101",
+            "unreadCount": 3
+          },
+          {
+            "id": "b",
+            "position": "201",
+            "unreadCount": 1
+          },
+          {
+            "id": "j",
+            "position": "50",
+            "unreadCount": 0
+          }
+        ]
       }
     },
     {
@@ -671,7 +708,24 @@
         "next": {
           "request": "pull",
           "afterMs": 3000
-        }
+        },
+        "rows": [
+          {
+            "id": "a",
+            "position": "101",
+            "unreadCount": 3
+          },
+          {
+            "id": "b",
+            "position": "201",
+            "unreadCount": 1
+          },
+          {
+            "id": "j",
+            "position": "50",
+            "unreadCount": 0
+          }
+        ]
       }
     },
     {
@@ -700,7 +754,24 @@
         "next": {
           "request": "pull",
           "afterMs": 2000
-        }
+        },
+        "rows": [
+          {
+            "id": "a",
+            "position": "101",
+            "unreadCount": 3
+          },
+          {
+            "id": "b",
+            "position": "201",
+            "unreadCount": 1
+          },
+          {
+            "id": "j",
+            "position": "50",
+            "unreadCount": 0
+          }
+        ]
       }
     },
     {
@@ -729,7 +800,24 @@
         "next": {
           "request": "pull",
           "afterMs": 4000
-        }
+        },
+        "rows": [
+          {
+            "id": "a",
+            "position": "101",
+            "unreadCount": 3
+          },
+          {
+            "id": "b",
+            "position": "201",
+            "unreadCount": 1
+          },
+          {
+            "id": "j",
+            "position": "50",
+            "unreadCount": 0
+          }
+        ]
       }
     },
     {

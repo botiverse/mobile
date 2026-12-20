@@ -1,0 +1,236 @@
+{
+  "formatVersion": 1,
+  "id": "stream_only_failing_pulls_back_off_first_windows_do_not_reset",
+  "rule": "sync_inbox_stream_only",
+  "title": "Stream-only: pulls that get no answer are sent again after 5 s, 15 s, then every 60 s, also while the first windows read meanwhile succeed",
+  "why": "Contract §6.5 (3), (4) (Tenny 7c5f878f, c84218de). With every pull failing and the list read working, a first window used to start the pulls over: at once, then every 5 s, a whole list every 30 s, 12-14 pulls and 2 lists a minute for as long as it lasted (seen on staging, slock#19631). A first window says nothing of the pull: it resets neither the failed pulls' step nor the 30 s bound. Inside the bound a retry is never later than the bound (step 5: 10 s, not 60 s), so the client bootstraps 30 s after the first failure (step 7). After a first window the next pull waits its step (step 8: 60 s, not at once), and only its failure reads the next one: one pull and one list a minute. A socket event meanwhile asks for nothing sooner (step 10: what is left of the 60 s). A reconnect pulls at once (step 15), the network may be back, but starts nothing over: that pull failing bootstraps, and the pull after it waits 60 s again (step 17).",
+  "status": "agreed",
+  "sources": {
+    "web": [
+      "packages/shared/src/inboxRowsPull.ts (reduceInboxRowsPull, stream-only)"
+    ],
+    "server": [
+      "packages/server/src/routes/sync.ts (inboxRows.streamOnly from activity_stream_only_v0 on every v2 answer); pinned by packages/server/src/routes/syncChanges.inboxRowsV2.api.test.ts"
+    ]
+  },
+  "knownGaps": [
+    {
+      "client": "web",
+      "reason": "Web does not follow the stream-only rule yet (no client reads inboxRows.streamOnly): it implements contract §6 in its own store in its v2 consumer PR and turns this case on there (shared reduceInboxRowsPull is the reference). No client may request inbox_row.v2 before the #raft-architecture:#70 heartbeat gate is live on both clusters and its cost is accepted (contract, \"Before any client requests v2\"), and stream-only needs v2.",
+      "followUp": "#raft-architecture:#67 stage 3 consumers"
+    },
+    {
+      "client": "app",
+      "reason": "The app does not follow the stream-only rule yet (no client reads inboxRows.streamOnly): it ports this case with its v2 consumer. No client may request inbox_row.v2 before the #raft-architecture:#70 heartbeat gate is live on both clusters and its cost is accepted (contract, \"Before any client requests v2\"), and stream-only needs v2.",
+      "followUp": "#raft-architecture:#67 stage 3 consumers"
+    }
+  ],
+  "given": {
+    "session": {
+      "cursor": "c1",
+      "rows": [
+        {
+          "id": "a",
+          "activityAt": "2026-12-01T10:00:00.000Z",
+          "position": "100"
+        }
+      ],
+      "streamOnly": true
+    }
+  },
+  "steps": [
+    {
+      "act": "pullFailed"
+    },
+    {
+      "act": "wait",
+      "ms": 5000
+    },
+    {
+      "act": "pullFailed"
+    },
+    {
+      "act": "wait",
+      "ms": 15000
+    },
+    {
+      "act": "pullFailed"
+    },
+    {
+      "act": "wait",
+      "ms": 10000
+    },
+    {
+      "act": "pullFailed"
+    },
+    {
+      "act": "snapshot",
+      "syncCursor": "c2",
+      "rows": [
+        {
+          "id": "a",
+          "activityAt": "2026-12-01T10:01:00.000Z",
+          "position": "101"
+        }
+      ]
+    },
+    {
+      "act": "wait",
+      "ms": 10000
+    },
+    {
+      "act": "trigger",
+      "trigger": "socket"
+    },
+    {
+      "act": "wait",
+      "ms": 50000
+    },
+    {
+      "act": "pullFailed"
+    },
+    {
+      "act": "snapshot",
+      "syncCursor": "c3",
+      "rows": [
+        {
+          "id": "a",
+          "activityAt": "2026-12-01T10:02:00.000Z",
+          "position": "102"
+        }
+      ]
+    },
+    {
+      "act": "wait",
+      "ms": 20000
+    },
+    {
+      "act": "trigger",
+      "trigger": "reconnect"
+    },
+    {
+      "act": "pullFailed"
+    },
+    {
+      "act": "snapshot",
+      "syncCursor": "c4",
+      "rows": [
+        {
+          "id": "a",
+          "activityAt": "2026-12-01T10:03:00.000Z",
+          "position": "103"
+        }
+      ]
+    }
+  ],
+  "checkpoints": [
+    {
+      "afterStep": 1,
+      "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 5000
+        }
+      }
+    },
+    {
+      "afterStep": 3,
+      "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 15000
+        }
+      }
+    },
+    {
+      "afterStep": 5,
+      "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 10000
+        }
+      }
+    },
+    {
+      "afterStep": 7,
+      "session": {
+        "next": {
+          "request": "snapshot",
+          "afterMs": 0,
+          "since": "c1"
+        }
+      }
+    },
+    {
+      "afterStep": 8,
+      "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 60000
+        }
+      }
+    },
+    {
+      "afterStep": 10,
+      "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 50000
+        }
+      }
+    },
+    {
+      "afterStep": 12,
+      "session": {
+        "next": {
+          "request": "snapshot",
+          "afterMs": 0,
+          "since": "c2"
+        }
+      }
+    },
+    {
+      "afterStep": 13,
+      "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 60000
+        }
+      }
+    },
+    {
+      "afterStep": 15,
+      "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 0
+        }
+      }
+    },
+    {
+      "afterStep": 16,
+      "session": {
+        "next": {
+          "request": "snapshot",
+          "afterMs": 0,
+          "since": "c3"
+        }
+      }
+    }
+  ],
+  "expect": {
+    "session": {
+      "next": {
+        "request": "pull",
+        "afterMs": 60000
+      },
+      "cursor": "c4",
+      "rows": [
+        {
+          "id": "a",
+          "position": "103"
+        }
+      ]
+    }
+  }
+}

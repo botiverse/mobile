@@ -15,9 +15,11 @@ import org.junit.runners.Parameterized
  * per vendored file, named `<id>`. A case either runs through a driver in [ActivityRowCaseDrivers]
  * (the real SharedActivityStore with `mobile_inbox_inplace_v0` and `inbox_row_position_v1` on) and
  * passes or fails on what it asserts, or
- * is reported as skipped (JUnit assumption) with its reason: pending decision, app gap
- * ([AppActivityRowKnownGaps] or the case's own `knownGaps`), or a case this loader cannot read.
- * Nothing passes unchecked.
+ * is reported as skipped (JUnit assumption) with its reason: pending decision, or app gap
+ * ([AppActivityRowKnownGaps] or the case's own `knownGaps`; a `sync_inbox_pull` / `sync_inbox_stream_only` case
+ * is reported as "no app driver": the App has no inbox_row.v2 consumer yet, and
+ * ActivityRowContractCaseReducerTest runs those cases through the reference reducer). A case this loader cannot read
+ * fails, unless its rule is on [ActivityRowUnreadableAllowList]. Nothing passes unchecked.
  *
  * The copy lives in `src/commonTest/resources/contract-cases/activity-row/` with its `SOURCE_SHA`;
  * it is listed from the JVM classpath here because commonTest has no portable resource reader.
@@ -27,10 +29,18 @@ import org.junit.runners.Parameterized
 class ActivityRowContractCasesTest(private val fileId: String) {
     @Test
     fun case() {
-        val decoding = decodeActivityRowContractCase(fileId, caseFile(fileId).readText())
+        val text = caseFile(fileId).readText()
+        val decoding = decodeActivityRowContractCase(fileId, text)
         val case =
             when (decoding) {
-                is ActivityRowCaseDecoding.Unreadable -> skip("unreadable: ${decoding.reason}")
+                is ActivityRowCaseDecoding.Unreadable -> {
+                    // Never a quiet skip: only a rule on the allow-list (with its reason and follow-up) may be unreadable.
+                    val allowed = activityRowUnreadableAllowance(text) ?: run {
+                        report("unreadable: ${decoding.reason}", false)
+                        fail("$fileId is unreadable and its rule is not on ActivityRowUnreadableAllowList: ${decoding.reason}")
+                    }
+                    skip("unreadable (allowed: $allowed): ${decoding.reason}")
+                }
                 is ActivityRowCaseDecoding.Decoded -> decoding.case
             }
         assertEquals(fileId, case.id, "id must be the file name")
@@ -96,18 +106,36 @@ class ActivityRowContractCaseListsTest {
     @Test
     fun everyVendoredCaseIsReadableAndHasADriver() {
         val ids = ActivityRowContractCasesTest.cases()
+        val unreadable = mutableListOf<String>()
         val unplanned =
             ids.mapNotNull { id ->
-                when (val decoded = decodeActivityRowContractCase(id, ActivityRowContractCasesTest.caseFile(id).readText())) {
-                    is ActivityRowCaseDecoding.Unreadable -> null // reported by the case itself
+                val text = ActivityRowContractCasesTest.caseFile(id).readText()
+                when (val decoded = decodeActivityRowContractCase(id, text)) {
+                    is ActivityRowCaseDecoding.Unreadable -> {
+                        if (activityRowUnreadableAllowance(text) == null) unreadable += "$id: ${decoded.reason}"
+                        null
+                    }
                     is ActivityRowCaseDecoding.Decoded ->
                         id.takeIf {
                             decoded.case.status == "agreed" &&
+                                !decoded.case.hasNoAppDriverYet() &&
                                 ActivityRowCaseDrivers.none { driver -> driver.decline(decoded.case) == null }
                         }
                 }
             }
+        assertEquals(emptyList(), unreadable, "unreadable cases whose rule is not on ActivityRowUnreadableAllowList")
         assertEquals(emptyList(), unplanned, "agreed cases no app driver can run")
+    }
+
+    /** Every allow-list entry names a rule the vendored copy still has, with a reason (start empty; each entry justified). */
+    @Test
+    fun theUnreadableAllowListIsJustified() {
+        val rules =
+            ActivityRowContractCasesTest.cases().mapNotNull { activityRowCaseRawRule(ActivityRowContractCasesTest.caseFile(it).readText()) }.toSet()
+        ActivityRowUnreadableAllowList.forEach { (rule, reason) ->
+            assertTrue(rule in rules, "allow-listed rule '$rule' has no vendored case: drop it")
+            assertTrue(reason.isNotBlank(), "allow-listed rule '$rule' needs a reason and a follow-up")
+        }
     }
 }
 

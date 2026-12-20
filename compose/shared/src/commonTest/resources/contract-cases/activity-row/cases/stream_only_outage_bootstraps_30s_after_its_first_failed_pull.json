@@ -1,0 +1,134 @@
+{
+  "formatVersion": 1,
+  "id": "stream_only_outage_bootstraps_30s_after_its_first_failed_pull",
+  "rule": "sync_inbox_stream_only",
+  "title": "Stream-only: in a real outage the client bootstraps 30 s after the first failed pull, whatever pulls a reconnect or the foreground sent meanwhile",
+  "why": "Contract §6.0, §6.5 (3), (4) (Tenny c84218de). The first failure comes a quiet minute after the last answer (step 2). A reconnect and the foreground pull at once (steps 3 and 5) but reset nothing: the failure after each takes the next step (step 4: 15 s, not 5 s; step 6: 60 s, cut to the 30 s bound), and the pull at the bound, failing, bootstraps (step 8).",
+  "status": "agreed",
+  "sources": {
+    "web": [
+      "packages/shared/src/inboxRowsPull.ts (reduceInboxRowsPull, stream-only)"
+    ],
+    "server": [
+      "packages/server/src/routes/sync.ts (inboxRows.streamOnly from activity_stream_only_v0 on every v2 answer); pinned by packages/server/src/routes/syncChanges.inboxRowsV2.api.test.ts"
+    ]
+  },
+  "knownGaps": [
+    {
+      "client": "web",
+      "reason": "Web does not follow the stream-only rule yet (no client reads inboxRows.streamOnly): it implements contract §6 in its own store in its v2 consumer PR and turns this case on there (shared reduceInboxRowsPull is the reference). No client may request inbox_row.v2 before the #raft-architecture:#70 heartbeat gate is live on both clusters and its cost is accepted (contract, \"Before any client requests v2\"), and stream-only needs v2.",
+      "followUp": "#raft-architecture:#67 stage 3 consumers"
+    },
+    {
+      "client": "app",
+      "reason": "The app does not follow the stream-only rule yet (no client reads inboxRows.streamOnly): it ports this case with its v2 consumer. No client may request inbox_row.v2 before the #raft-architecture:#70 heartbeat gate is live on both clusters and its cost is accepted (contract, \"Before any client requests v2\"), and stream-only needs v2.",
+      "followUp": "#raft-architecture:#67 stage 3 consumers"
+    }
+  ],
+  "given": {
+    "session": {
+      "cursor": "c1",
+      "rows": [
+        {
+          "id": "a",
+          "activityAt": "2026-12-01T10:00:00.000Z",
+          "position": "100"
+        }
+      ],
+      "streamOnly": true
+    }
+  },
+  "steps": [
+    {
+      "act": "wait",
+      "ms": 60000
+    },
+    {
+      "act": "pullFailed"
+    },
+    {
+      "act": "trigger",
+      "trigger": "reconnect"
+    },
+    {
+      "act": "pullFailed"
+    },
+    {
+      "act": "trigger",
+      "trigger": "foreground"
+    },
+    {
+      "act": "pullFailed"
+    },
+    {
+      "act": "wait",
+      "ms": 30000
+    },
+    {
+      "act": "pullFailed"
+    }
+  ],
+  "checkpoints": [
+    {
+      "afterStep": 2,
+      "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 5000
+        }
+      }
+    },
+    {
+      "afterStep": 3,
+      "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 0
+        }
+      }
+    },
+    {
+      "afterStep": 4,
+      "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 15000
+        }
+      }
+    },
+    {
+      "afterStep": 5,
+      "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 0
+        }
+      }
+    },
+    {
+      "afterStep": 6,
+      "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 30000
+        }
+      }
+    }
+  ],
+  "expect": {
+    "session": {
+      "next": {
+        "request": "snapshot",
+        "afterMs": 0,
+        "since": "c1"
+      },
+      "cursor": "c1",
+      "rows": [
+        {
+          "id": "a",
+          "position": "100"
+        }
+      ]
+    }
+  }
+}

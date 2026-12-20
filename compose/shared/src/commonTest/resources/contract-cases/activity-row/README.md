@@ -49,7 +49,9 @@ schema.
   on every v2 answer as `inboxRows.streamOnly`): the list read is a bootstrap
   only; the client's own triggers, pages, own actions, a filtered view and
   time passing (the no-answer watchdog) on its cursor, rows, totals and next
-  request. Shared: `reduceInboxRowsPull` too. See
+  request; the two lanes, what the client already knows shown before the row
+  lane brings it, and the difference event when the answer comes. Shared:
+  `reduceInboxRowsPull` too. See
   [The stream-only rule](#the-stream-only-rule-sync_inbox_stream_only).
 - **`inplace_check`**: the in-place reconcile check
   (`activity:inplace_check`) a client records when a row re-read's answer
@@ -96,7 +98,7 @@ case per file in `cases/`.
 | `sources` | Where web / app / server implement it today. Documentation only. |
 | `knownGaps` | An agreed rule a side does not follow yet: `{client, reason, followUp}` (`client`: `web`, `app`, `server`). That side skips the case and reports the reason. |
 | `given` | `position`, `sync_inbox_row`, `read_state_fold`, `left_out`, `inplace_check`, `joint_live` (with `messageId`): `row`, the row as its last answer delivered it (nothing applied yet). `predicate`: `viewer {type, id}`, `scope`, `message`. `sync_inbox_pull`: `session {cursor, rows, totals?}`, the client's cursor (`null`: none yet) and the rows it holds. `sync_inbox_stream_only`: the same, plus `streamOnly?` (the latest answer said true; absent: false), `loadedThrough?` (where the loaded pages end, an activity time; absent or `null`: the end of the list) and `received?` (the row ids received from the stream or the bootstrap since the last bootstrap). |
-| `steps` | `position`, `sync_inbox_row`, `read_state_fold`, `left_out`, `sync_inbox_pull`, `sync_inbox_stream_only`, `joint_live`, `inplace_check` (`liveMessage`, `answer`, `read`): acts in order. `predicate`: always `[]`. |
+| `steps` | `position`, `sync_inbox_row`, `read_state_fold`, `left_out`, `sync_inbox_pull`, `sync_inbox_stream_only`, `joint_live`, `inplace_check` (`liveMessage`, `answer`, `read`, `localRead`): acts in order. `predicate`: always `[]`. |
 | `checkpoints` | `position`, `sync_inbox_row`, `left_out`: `{afterStep (1-based), row?, reread?}`; `sync_inbox_row` and `left_out` also `removed?`. `read_state_fold`: `{afterStep, row?, events?}`. `joint_live`: `{afterStep, row?, reread?}`. `sync_inbox_pull`, `sync_inbox_stream_only`: `{afterStep, session}`. `inplace_check`: `{afterStep, row?, checks?}`. |
 | `expect` | `position`: `{row?, reread}`. `sync_inbox_row`, `left_out`: `{row?, reread, removed?}`. `read_state_fold`: `{row?}`. `joint_live`: `{row, reread?}` (`reread`: a live message was placed for a re-read). `predicate`: `{verdict}`. `sync_inbox_pull`, `sync_inbox_stream_only`: `{session}`. `inplace_check`: `{row?, checks}` (`checks`: the last step's). |
 | `decision` | Pending cases only: `{question, owner, candidates[]}`. |
@@ -139,22 +141,28 @@ mention seq as its position.
 | `liveMessage` | `seq`, `counts` (`true`/`false`/`null`), `mentionsViewer`, `messageId` and `createdAt` (`joint_live` only, required there; `createdAt` `null`: the event has none) | A live message of the row's conversation arrives, with the predicate's verdict for it. `counts: null` = it cannot be judged (re-read the row). |
 | `answer` | `row` | An inbox answer with this row arrives (a list read or a single-row re-read). |
 | `read` | `seq` | The viewer's read up to `seq` is applied (a persisted read, a read change's `refSeq`). |
-| `localRead` | `seq`, `messageId?` (`joint_live` only) | position and `joint_live` only: a read made here, not yet persisted (a local read hold). It covers the applied seqs at or below seq and never a live message above it. A loader without a local hold applies it as read. `joint_live`: the read of the message the row shows, held by its id (`seq` is display only). |
+| `localRead` | `seq`, `messageId?` (`joint_live` only) | position, `joint_live` and `inplace_check` only: a read made here, not yet persisted (a local read hold). It covers the applied seqs at or below seq and never a live message above it. A loader without a local hold applies it as read. `joint_live`: the read of the message the row shows, held by its id (`seq` is display only). |
 | `markUnread` | none | The viewer marks the conversation unread (the read cursor moves back). |
 | `recount` | `seq`, `throughSeq`, `unreadCount`, `hasMention` | position only: the client re-counts the conversation from its loaded messages under the read cursor it holds (web: a read-state projection after a message load, a live message or a gap sync) and would raise the row shown read. Judged by `seq`, the newest message it COUNTED: at or below the row's read seq the row stays read; past it, the row takes the re-count's unread and @. `throughSeq`, the newest message it LOADED (a quiet line, the viewer's own), is never compared. Only the raise of a row shown read is this act's. A loader that does not re-count from loaded messages (the app) skips it. |
 | `syncDelete` | `position` (seq or `null`), `reason` (`done`/`left`/`not_listed`) | `sync_inbox_row` only: an `inbox_row` delete arrives. |
 | `leftOut` | `by` (`firstWindow`/`rowRead`) | `left_out` only: an answer that leaves the row out arrives: a first-window list answer (offset 0), or a single-row re-read asked for this row that the client accepts as decisive (rule `left_out` 3: after its retries while the view may be behind). |
 | `readState` | `readStateVersion`, `maxReadSeq`, `markedUnread?` (only `true`) | `read_state_fold` only: the ledger is offered this read state (a `read_state:updated`, a sync read change, a served row's `readState`); a version at or below the one held is stale. Then the fold runs. |
 | `readStateGone` | none | `read_state_fold` only: the ledger holds no read state for the conversation any more (a served row's `readState` absent: the cursor row was deleted, e.g. access lost). Then the fold runs. |
-| `pull` | `cursor`, `inboxRows? {version: 2, state, excludes?, streamOnly?}`, `changes`, `inboxReset? {reason}`, `retryAfterMs?`, `historyCutoff?`, `inboxTotals?` | `sync_inbox_pull` and `sync_inbox_stream_only` only: a v2 pull answer arrives. `changes` are its `inbox_row` changes in order: an upsert is a pull row with `op: "upsert"`, a delete `{op: "delete", id, position, reason}`. Other entities are not modelled. `streamOnly`: the server's `activity_stream_only_v0` for the viewer (absent: false). |
+| `pull` | `cursor`, `inboxRows? {version: 2, state, excludes?, streamOnly?}`, `changes`, `inboxReset? {reason}`, `retryAfterMs?`, `historyCutoff?`, `inboxTotals?`, `logSeq?`, `totalsPending? {from, retryAfterMs}` | `sync_inbox_pull` and `sync_inbox_stream_only` only: a v2 pull answer arrives (stream-only: the row lane's). One step is the whole pull: every page of it (`hasMore`), judged after the last. `changes` are its `inbox_row` changes in order: an upsert is a pull row with `op: "upsert"`, a delete `{op: "delete", id, position, reason}`. Other entities are not modelled. `streamOnly`: the server's `activity_stream_only_v0` for the viewer (absent: false). `logSeq` (stream-only): the highest `seq` of all its changes, whatever their entity; absent: it had none, or the case does not need it. `totalsPending` (stream-only): the totals this pull asked for wait for their position (rule 8). |
 | `snapshot` | `syncCursor` (cursor or `null`), `retryAfterMs?`, `rows`, `totals?`, `hasMore?` | `sync_inbox_pull` and `sync_inbox_stream_only` only: a bootstrap's first-window inbox answer (offset 0) arrives. `hasMore` (stream-only): the list goes on past it; absent: it ends here. |
+| `snapshotSent` | none | `sync_inbox_stream_only` only: a bootstrap's first-window read goes out; its answer is the next `snapshot`. Left out: it went out just before its answer. |
+| `logPull` | `cursor`, `changes` | `sync_inbox_stream_only` only: a log-lane answer arrives (a pull without inbox_row.v2), with only the changes the row lane needs to know of: `{entity: "conversation", id, seq}`, `{entity: "scope", op: "removed", id, seq}`, `{entity: "channel", op: "delete", id, seq}`. The log lane applies every other entity itself; that is not modelled. |
+| `knownRead` | `id`, `seq` | `sync_inbox_stream_only` only: a read of that row up to `seq` that the client knows: one made on another device (from the log lane or the socket, once the fold took it), or the viewer's own below what the row shows. The viewer's own read of all the row shows is `ownAction` `markRead`. |
 | `snapshotFailed` | none | `sync_inbox_pull` and `sync_inbox_stream_only` only: a bootstrap's first-window read fails. |
+| `excludedRow` | `id`, `row` (with its `kind`; `null`: no longer listed) | `sync_inbox_stream_only` only: a row the pull excludes, as the client now shows it by its own rule: its list read answered, a read the client knows, or a live message on a held joint row (then not also a `liveUnread`). |
+| `pullSent` | none | `sync_inbox_stream_only` only: a row-lane pull goes out, with the `totalsFrom` the rule gives it at that time. Its answer is the next `pull` or `pullFailed`. Left out: it was sent without `totalsFrom`. |
 | `page` | `rows`, `hasMore?` | `sync_inbox_stream_only` only: a later page (offset > 0) of the All list arrives. |
 | `trigger` | `trigger` (`socket`/`reconnect`/`foreground`) | `sync_inbox_stream_only` only: something asks for a pull. |
 | `wait` | `ms` | `sync_inbox_stream_only` and `joint_live` only: time passes with nothing else happening. The cases' only clock. |
 | `pullFailed` | none | `sync_inbox_stream_only` only: a pull gets no answer at all (network error, timeout, 5xx). |
-| `liveUnread` | `id`, `seq?`, `kind?` (`joint`) | `sync_inbox_stream_only` only: a live message the predicate counts arrives for that row. `seq`: the message's seq as the socket event carries it; a pull answer is then expected to reflect it (stream-only rule 10). `kind`: the message's conversation is one the pull excludes (joint), its row held or not: no expected seq. |
+| `liveUnread` | `id`, `seq?`, `kind?` (`joint`), `counts?`, `mentionsViewer?`, `moves?`, `at?` | `sync_inbox_stream_only` only: a live message arrives for that row, with the predicate's verdict as on a `liveMessage` (absent: it counts, no mention, it moves the row) and its createdAt (`at`). `seq`: the message's seq as the socket event carries it; with it the message applies to the held row at once (rule 12), and a pull answer is then expected to reflect it (rule 10). `kind`: the message's conversation is one the pull excludes (joint), its row held or not: no expected seq. |
 | `ownAction` | `action` (`markRead`/`done`/`markAllRead`), `id` (not for `markAllRead`) | `sync_inbox_stream_only` only: the viewer's own action, applied at once. |
+| `ownActionAccepted` | `action`, `id` (as `ownAction`) | `sync_inbox_stream_only` only: the server accepted that action. Only for a joint row does it do anything (rule 8, totals asked for). |
 | `ownActionFailed` | `action`, `id` (as `ownAction`) | `sync_inbox_stream_only` only: that action failed. |
 | `filteredList` | `ids` | `sync_inbox_stream_only` only: a filtered view's own list answer (its entry read or a re-read) arrives with the rows it shows. |
 | `leaveFilteredView` | none | `sync_inbox_stream_only` only: back to All. |
@@ -291,13 +299,14 @@ forward.
 9. **`inboxTotals`** (§4, Tenny 547281f9 option (i)): the viewer's totals for
    All (`totalCount`, `totalUnreadCount`, `activeUnreadCount`, `groups`,
    `objectCount`, `objectUnreadCount`), at the answer's cursor or later, never
-   earlier. A pull with at least one `inbox_row` change carries them, and so
-   does the bootstrap pull after a first window; a held answer never does.
+   earlier. A pull with at least one `inbox_row` change carries them; any other,
+   and a held answer, does not (a first window's own counts cover the
+   bootstrap, so the pull after it has nothing to add).
    Replace the client's totals with them as they are: no arithmetic from the
    changes applied, no list read to correct them
    (`pull_totals_replace_local_totals`). A pull without them, and a held
    answer, keep the client's (`pull_without_totals_keeps_totals`). A first
-   window's own counts replace them too, and the bootstrap pull's newer totals
+   window's own counts replace them too, and a later pull's newer totals
    then replace those (`snapshot_totals_then_bootstrap_pull_totals`). Between
    pulls a live message may move the shown count by one; the next totals
    overwrite it. Filtered views keep the counts of their own list read. In
@@ -328,8 +337,10 @@ paging and a filtered view's own list. Shared: `reduceInboxRowsPull`
    `stream_only_pull_state_off_returns_to_list_mode`). false → true: take a
    snapshot, then follow this rule (the same case, step 6). `off` with
    `streamOnly: true` stays list mode (`stream_only_off_state_stays_list_mode`).
-2. **Pull, never a list read.** A socket event, a reconnect, the foreground
-   pull at once (`stream_only_reconnect_pulls_no_list_read`); with nothing
+2. **Pull, never a list read.** A socket event, a reconnect, the foreground,
+   a log-lane `conversation` change and a row the position rule would re-read
+   (rule 14) pull the row lane at once (`stream_only_reconnect_pulls_no_list_read`;
+   while pulls fail, rule 6); with nothing
    new the client still pulls every 60 s (`INBOX_STREAM_ONLY_FLOOR_PULL_MS`;
    the app: only in the foreground with Activity visible, at once on return).
    A `held` pull keeps cursor, rows and totals and pulls after `retryAfterMs`
@@ -347,14 +358,26 @@ paging and a filtered view's own list. Shared: `reduceInboxRowsPull`
    pulls go on from the cursor held and their changes and totals apply, but
    the client is not caught up (`caughtUp: false`) and each re-read sends the
    cursor it holds then (`stream_only_null_cursor_pulls_other_entities_keeps_rereading`).
-6. **No answer at all** (§6.0, §6.2c (d)): longer than 30 s
-   (`INBOX_ROWS_HELD_BOUND_MS`) with no pull answer is `rows_unavailable`:
-   keep the rows, bootstrap with the §2 backoff
-   (`stream_only_no_answer_past_held_bound_is_rows_unavailable`). A held
-   answer is an answer and restarts the 30 s
-   (`stream_only_held_resets_no_answer_watchdog`). Within the bound a failed
-   pull is retried as a pull; its delay is the client's (`next` without
-   `afterMs`).
+6. **No answer at all** (§6.0, §6.2c (d), §6.5 (4)): 30 s
+   (`INBOX_ROWS_HELD_BOUND_MS`) with no pull answer, counted from the first
+   pull without one, is `rows_unavailable`: keep the rows, bootstrap with the
+   §2 backoff (`stream_only_no_answer_past_held_bound_is_rows_unavailable`,
+   `stream_only_outage_bootstraps_30s_after_its_first_failed_pull`). So one
+   failed pull after a quiet minute reads no list
+   (`stream_only_failed_pull_after_a_quiet_minute_reads_no_list`). An `ok` or a
+   held answer ends the 30 s (`stream_only_held_resets_no_answer_watchdog`), a
+   first window does not. Within the bound a failed
+   pull is retried as a pull. **Failed pulls back off** (§6.5 (3), Tenny
+   7c5f878f): 5 s, 15 s, then every 60 s, counted apart from the first window's
+   backoff, and within the bound never later than the bound. Only a pull
+   answered `ok` starts them over, not a first window, a held answer or an
+   error; a held answer still says when to pull next. A first window that
+   answers while pulls fail is followed by a pull after that step, not at
+   once. Meanwhile nothing on the page pulls sooner (a socket event, the log
+   lane, an ask for totals); a reconnect or the foreground does, and starts
+   nothing over
+   (`stream_only_failing_pulls_back_off_first_windows_do_not_reset`,
+   `stream_only_only_an_ok_pull_resets_the_failure_backoff`).
 7. **Pages** (§6.2b). A stream upsert for a row sorting after the loaded
    pages (older activity than `loadedThrough`) is held, not shown, until a
    page reaches it; one with new activity inside them is shown at once
@@ -367,17 +390,67 @@ paging and a filtered view's own list. Shared: `reduceInboxRowsPull`
 8. **Totals** (§6.2). The shown totals are the last `inboxTotals`, whole; a
    pull without them and a held one keep them
    (`stream_only_totals_absent_keeps_last`). Only two local moves: a counted
-   live message nudges `totalUnreadCount` up by one
-   (`stream_only_live_nudge_overwritten_by_totals`), and the viewer's own
+   live message nudges `totalUnreadCount`, and only it, up by one (rule 12: with
+   the row's own +1 when it is on a held row;
+   `stream_only_live_nudge_overwritten_by_totals`), and the viewer's own
    action moves the totals and its group's counts by that row's contribution
    (Mark read: its unread off `totalUnreadCount`, `activeUnreadCount` and its
    group's `unreadCount`; Done: also one off `totalCount` and its group's
-   `count`), rolled back exactly on failure with no list read
-   (`stream_only_own_mark_read_adjusts_totals_until_next_totals`,
+   `count`; a live message no answer has counted yet comes off
+   `totalUnreadCount` only), rolled back exactly on failure with no list read,
+   the live messages since kept
+   (`stream_only_own_action_and_live_messages_together`,
+   `stream_only_own_mark_read_adjusts_totals_until_next_totals`,
    `stream_only_own_action_failure_rolls_back`). Mark all read sets
    `totalUnreadCount`, `activeUnreadCount` and every group's `unreadCount`
    to 0 and reads the rows the stream covers; excluded (joint, object) rows
    stay as they are (`stream_only_mark_all_read_zeroes_until_next_totals`).
+   **A joint row** is not in the stream, so its own change moves the badge with
+   it (`excludedRow`, Tenny 541e4e04): when a held joint row's unread changes
+   here, by a read the client knows or by its own list read,
+   `totalUnreadCount`, and only it, moves by the difference in the same step
+   (`stream_only_joint_row_read_moves_badge`,
+   `stream_only_joint_row_list_read_moves_badge`). A joint row first held, and
+   any object row (counted in `objectCount` and `objectUnreadCount`), moves
+   nothing. A held joint row's live message is an `excludedRow` too, with the
+   row's new unread; a `liveUnread` for it moves the badge alone, so a client
+   sends one of the two.
+   **Totals asked for** (Tenny a2bb5866). A joint row and `inboxTotals` have no
+   order between them: totals that already have the change count it twice, older
+   ones put it back. So after a joint row's unread changed here for any reason,
+   the next row-lane pull adds `totalsFrom=now`: the server then sends
+   `inboxTotals` even with no row change, counted with everything committed
+   before the request, and that answer is final
+   (`stream_only_joint_read_already_in_totals_asks_again`,
+   `stream_only_joint_read_then_older_totals_asks_again`). A live message for a
+   joint row not held counts too, though only the badge moved
+   (`stream_only_joint_live_message_asks_for_totals`). The viewer's own action
+   on a joint row asks once the server accepted it (`ownActionAccepted`).
+   The read model is behind a position taken just now, so the answer to `now`
+   is a normal one (its rows, their totals, `held`, `retryAfterMs`: as without
+   the ask) plus `totalsPending {from, retryAfterMs}`: the client repeats the
+   ask with `totalsFrom=<from>` (opaque) on its next pull at or after that
+   time. Totals that come with rows meanwhile are shown and do not end the ask,
+   nor does any answer to a pull that carried no `totalsFrom`
+   (`stream_only_asked_totals_pending_rows_go_on`). An answer to a pull that
+   carried it without `totalsPending` ends it: with the asked `inboxTotals`,
+   which replace the shown ones whole (a joint row's move made meanwhile too;
+   only a stream row's live message no answer has yet stays on top, rule 15),
+   or with nothing, from an older server, and the next `inboxTotals` decide
+   (`stream_only_asked_totals_ignored_by_old_server`). At most 6 repeats
+   (`INBOX_TOTALS_ASK_REPEATS`; the server gives the delays, the client
+   counts): still pending after the last, the client keeps what it shows and
+   asks at the next joint change (`stream_only_asked_totals_stop_after_6_repeats`).
+   With no answer, or when a bootstrap drops it, the ask is sent again as it
+   was. One ask at a time and 5 s between two starts (`INBOX_TOTALS_ASK_GAP_MS`;
+   a repeat is no start), the first at once; changes meanwhile are covered by
+   one more with `now` after it (`stream_only_asked_totals_one_at_a_time_5s_apart`).
+   Shared: `next.totalsFrom`, and `inboxPullTotalsFrom` for a pull sent for
+   another reason.
+   **An object row's** own Mark read or Done moves only `objectUnreadCount`
+   (by one, if it was unread: it counts rows, not their events) and, for Done,
+   `objectCount` by one
+   (`stream_only_own_action_on_object_row_moves_object_counts`).
    The next `inboxTotals` overwrite every local move. A row ageing out of the
    history window is dropped, but the totals keep counting it until the next
    `inboxTotals`: a known, accepted gap a client must not fix locally
@@ -395,11 +468,12 @@ paging and a filtered view's own list. Shared: `reduceInboxRowsPull`
     `position` (`latestActivitySeq`) at or past it, or the row held has reached
     it. An `ok` answer that does not pulls again after 1 s, 2 s, then 4 s
     (`INBOX_STREAM_ONLY_REPULL_MS`, three tries, separate from the §2 backoff),
-    then stops and leaves it to the next socket event or the 60 s floor. Until
-    then the live nudge stays on top of each `inboxTotals`, so older totals do
-    not take the badge back down; it clears when the change arrives or the
-    tries run out. A `held` answer, and pulls while a first window owes a
-    `syncCursor`, spend no try; a bootstrap starts the expectations over
+    then stops (rule 15) and leaves it to the next socket event or the 60 s
+    floor. Until then the message stays on its row and on top of each
+    `inboxTotals`, so older totals do not take the badge back down. A `held`
+    answer, an `ok` one with `retryAfterMs` (the server is not done: pull again
+    then, however often; `stream_only_ok_with_retry_after_spends_no_try`), and
+    pulls while a first window owes a `syncCursor`, spend no try; a bootstrap starts the expectations over
     (`stream_only_pull_before_row_change_repulls_and_keeps_nudge`). A row the
     pull excludes (joint, object: held with its `kind`) never sets an expected
     seq: the stream never brings it, and its position and the message's seq are
@@ -408,6 +482,122 @@ paging and a filtered view's own list. Shared: `reduceInboxRowsPull`
     the row (`liveUnread` with `kind: "joint"`, from the message's
     conversation; row `k`). A `liveUnread` with no `kind` for a row not held is
     a covered conversation's: expected as before.
+11. **Two lanes** (§6.0b, Tenny 5b8b52ff). The **log lane** pulls without
+    inbox_row.v2, on a cursor of its own (`logCursor`), and applies every
+    other entity at once. The **row lane** pulls with it, on `cursor`, and
+    takes only the `inbox_row` changes, `inboxTotals`, `inboxRows`,
+    `inboxReset`, `historyCutoff` and `retryAfterMs` (and how far it has got:
+    `logSeq`). Neither waits for the other, retries because of it, or moves its
+    cursor; a first window's `syncCursor` (and `since=`) is the row lane's. One
+    thing is required between them: **every `conversation` change, `channel`
+    delete and channel `scope` removed in the log lane MUST ask for a row-lane
+    pull at once** (rule 13's healing rests on it). All
+    the rules above are the row lane's
+    (`stream_only_lanes_do_not_move_each_other`). The read model may stop the
+    row lane for seconds: what the client already knows shows at once (12, 13),
+    what only the server can tell waits (a row not held, the totals, the rest
+    of a partial read).
+12. **A live message of a held row shows at once** (§6.5 (5), Tenny aab67081),
+    the viewer's own included, by the position rule as it is: the row takes its
+    position and time (so its place), +1 if it counts, the @. The badge moves
+    by the row's own +1, never one without the other
+    (`stream_only_live_message_applies_to_held_row_at_once`). The row's group,
+    `activeUnreadCount` and the group counts wait for `inboxTotals`. For a row
+    not held no row is made up: only the nudge, until the stream brings it
+    (`stream_only_live_message_row_not_held_waits_for_stream`). An answer at or
+    past the row's last one stands, with the live messages it does not have on
+    top; an older one is ignored. A `done` hold (`done_frontier_hold`) reads
+    only the row and its frontier, which a row-lane upsert carries as a list
+    answer does, so it applies to these answers as it is.
+13. **A read the client knows shows at once** too; the totals give back only
+    the +1s it read and wait for the server for the rest
+    (`stream_only_known_read_applies_at_once`). One below what the row shows
+    leaves a remainder the client cannot compute: the row stays as it is
+    (Lagoon 49d19308), the row lane pulls, its answer decides
+    (`stream_only_partial_read_keeps_row_and_pulls`).
+    **A conversation lost or deleted** (log lane: `scope` removed, `channel`
+    delete) takes its own row out at once; the threads and tasks under it wait
+    for the row lane, since the server still lists a followed thread of a
+    public channel one left. (This rule is about Activity rows only: what else
+    the client keeps of the channel, such as its tasks page, goes by its own
+    rule.) They stay for one row-lane answer, about 3 s; while
+    the row lane is held, longer, at most until its 30 s bound
+    (`rows_unavailable`) bootstraps. No answer brings the row back until the row lane
+    has got as far as that change (its highest `logSeq` so far >= the change's
+    `seq`), and from there the answer decides. Never compare the row change's
+    own `seq`: the server sends a row under the first change that named it, so
+    one given back can carry a lower seq than the loss
+    (`stream_only_lost_conversation_goes_at_once_older_answer_does_not_return_it`).
+    The row lane already past it: the removal changes nothing
+    (`stream_only_removal_the_row_lane_already_passed_changes_nothing`). A first
+    window carries no seq: one requested before the removal was known does not
+    bring the row back, one requested after decides
+    (`stream_only_first_window_requested_before_removal_does_not_return_row`).
+    Known window: changes commit out of `seq` order now and then, so a removal
+    can commit after the row lane passed its `seq`, and is then taken as already
+    covered: the row stays until the row lane's own delete for it. It heals
+    itself: every log-lane change asks for a row-lane pull at once, so it lasts
+    at most that one pull (longer only while the read model holds it).
+14. **The position rule's re-read** (`ambiguous_seq`, `inversion`,
+    `null_position`, `unjudged`, `partial_read`) **is a row-lane pull** here,
+    never `?ids=` or the list: the stream sends a row again for each message or
+    read that commits, a late one included
+    (`stream_only_reread_asks_row_lane_pull`). A message at or below what the
+    row's answer counted shows and nudges nothing; one that cannot be placed
+    (no position, not judged) nudges if it counts, as for a row not held.
+15. **A message no answer ever brings.** When rule 10's tries run out the
+    server has answered for every message it has. The row goes back to what its
+    last answer left (position, time, unread, @), without the live messages,
+    and the badge gives back their +1s at the same moment, with or without
+    `inboxTotals`; reads known here stay
+    (`stream_only_message_never_brought_is_taken_back_with_its_nudge`).
+16. **The difference event.** What the client showed on its own, against the
+    row-lane answer that settles it: the in-place check of
+    [`inplace_check`](#the-in-place-check-rule-inplace_check), event
+    `activity:inplace_check`, scope `sync_row` (the app's `checkSyncRow`
+    records under it today). Every name below is a `result` of that one event,
+    never an event of its own. Expected results only: no client emits these from
+    this rule yet. Judged only for a row with something of the client's own on
+    it (a live message, a read, the viewer's own Mark read), once per answer:
+    the row shown just before the answer against the row with the answer taken.
+    - Nothing is recorded, since nothing is wrong: an answer **ahead** of the
+      row (newer messages are news; settled), one **older** than the row's last
+      (ignored; still open), the answer to a **partial read** (settled), a row
+      without a position on either side, and any row only the stream moved.
+    - The answer is at the row's position and has the client's reads: the
+      **full judgment**. `match` (`noop`, sampled), or what differs, `unread`,
+      `mention`, joined by `+` (`conflict`, always sent).
+    - The answer is **behind** what the client showed (a live message above it,
+      or a read it was computed before): `match_up_to_answer` or
+      `<drift>_up_to_answer`, `merged`, `noop`, always sent. It is not a
+      difference, and at most one per row and answer, only while something of
+      the client's own is open; the next full judgment says `afterUpToAnswer` and is always
+      sent, as in `inplace_check` rule 2.
+    - The message **taken back** (rule 15): a full judgment of the row shown
+      against what is left, a `conflict` (`position`, with `unread` and
+      `mention` as they apply).
+    - **`absent`**: a `not_listed` delete took out a row a live message had
+      raised. **`returned`**: a row taken out for a lost conversation came back
+      (not `appeared`, which is a row the client did not have).
+      By name only (`noop`, always sent): the stream cannot tell them from a
+      newer action. The delete that confirms a loss is a `match`; a `done` or
+      `left` delete says why, and records nothing.
+    - **`taken_back_then_brought`**: after rule 15 the row lane serves the row
+      at a message taken back: the server had it, and it was taken back too
+      early (the person saw +1, -1, +1). **`taken_back_then_passed`**: the row
+      comes past it instead, so whether the server has that message cannot be
+      told. By name only (`noop`, always sent), once per taking back, also for a
+      row not held when only the badge was nudged, and beside that answer's own
+      check if it has one. The two together over the messages taken back say
+      whether rule 15 is right (Tenny dad0ee2d). A `delete` of the row or a
+      bootstrap ends the wait, recording nothing
+      (`stream_only_message_taken_back_then_brought`).
+
+    Names a client may already use and these cases do not: `served_ahead` (with
+    its follow-up) and `expired`; a client may go on recording them where this
+    says nothing is recorded, outside the cases' `checks`
+    (`stream_only_sync_row_check_local_against_answer`,
+    `stream_only_sync_row_check_row_taken_out`).
 
 `wait` is the cases' clock: the watchdog and the 5 s bound count from it, and a
 case's given state starts at the moment of its last answer.
@@ -433,7 +623,7 @@ fallback bound (`JOINT_LIVE_KEEP_MS`, 90 s; web: the stale-list bound
    receive time) is applied: the predicate decides whether it adds one, and it
    becomes the row's latest message. Otherwise (the same time or older, or
    either time missing) the row is not patched: the client re-reads (web: the
-   list, refused `not_newer`; the app: the row) and the answer decides.
+   list, refused `joint`; the app: the row) and the answer decides.
    created_at is the transaction's start, so near-simultaneous messages may
    arrive older: re-read, which is fine (Ray). Non-joint rows keep the seq
    gate.
@@ -503,8 +693,21 @@ check only reports. Rule agreed by Tenny in #raft-architecture:#81
    `appeared`, which say nothing about the row's values (Tenny, 56812907).
 3. Otherwise as before: a plain match is sampled (one in the client's
    sample); a drift is always sent.
+4. **An answer behind the read this client sent** (`localRead` in these cases;
+   the answer's `readSeq` below it): not judged, before rules 1 and 2. The
+   result is `not_judged`, `cause: read_model_behind`
+   (`inbox.inplace.not_judged_cause`), outcome `noop`, sent always, or by the
+   sample when the answer says what the row shows. The row stays read where the
+   read covers it. An audit reads its row again about 35 s later, until an
+   answer has the read; that answer is judged by the rules above, and a
+   difference then is a conflict. The last look says when the read never came
+   (web: `inbox.inplace.behind_exhausted`), so late reads can be counted
+   (Tenny, c8f9177b). With no read sent, nothing is waited for
+   (Tenny, #raft-architecture:#67 590bd425, 8797581b). A client counts a read
+   as sent only once it is queued or on its way, never because it meant to
+   read; one that failed was not sent.
 
-A check in a case: `{result, outcome, answerBehind, merged?, afterUpToAnswer,
+A check in a case: `{result, cause?, outcome, answerBehind, merged?, afterUpToAnswer,
 reported}` (`outcome`: `noop` or `conflict`); `merged` (`{unreadCount, position}`) with `answerBehind` only;
 `reported`: `always` (sample rate 1) or `sampled` (a client may drop it by
 its sample; if sent, with its sample rate). `checks` lists what the step
@@ -513,7 +716,10 @@ row re-read check). The shared check runs the cases through a reference
 judge on the shared rule's rows (`judgeInPlaceAnswer` in
 `activityRowContractCaseRunner.ts`); no product code shares it.
 `inplace_check_answer_behind_match_up_to_answer`,
-`inplace_check_answer_behind_judges_merged_drift`.
+`inplace_check_answer_behind_judges_merged_drift`,
+`inplace_check_answer_behind_sent_read_not_judged`,
+`inplace_check_answer_with_sent_read_is_judged`,
+`inplace_check_no_read_sent_difference_is_conflict`.
 
 ### The left-out rule (`left_out`)
 
@@ -611,8 +817,11 @@ history-only notice; absent = true), `quietForPeople` (absent = false),
   `streamOnly` (the client follows the stream-only rule), `caughtUp`,
   `loadedThrough`, `filteredView` (`null`: All; else `{ids?, rereadAfterMs?}`,
   the rows it shows and the re-read it asks this long from now, `null`: none
-  due), each row's `unreadCount?` and `shown?` (within the loaded pages), and
-  `next` may leave `afterMs` out (only the request and its `since` asserted).
+  due), each row's `unreadCount?`, `hasMention?`, `activityAt?` and `shown?` (within
+  the loaded pages), `logCursor` (the log lane's; `cursor` is the row lane's),
+  `order` (the ids All shows, newest `activityAt` first), `checks` (what the
+  step recorded, rule 16; `[]`: nothing), and
+  `next` may leave `afterMs` out (only the request, its `since` and its `totalsFrom` asserted).
 - `session` (`sync_inbox_pull`): `{cursor?, mode?, rows?, excludes?, next?}`,
   only the listed keys asserted. `rows` is exactly the set held (any order),
   each `{id, position?}`; `mode` is `sync` or `list` (after `off`); `next` is
@@ -676,7 +885,7 @@ web's loader lists the case in its own `FLAG_OFF_DIFFERS`, not here.
 | 2026-11-27 | Kirby, Tenny | raft-chat README (line 69), #proj-raft-ui:#321 (Tenny 7ecafaa4) | `predicate_channel_uncounted_subtype`, `predicate_channel_self_unfollow_subtype`, `predicate_thread_self_unfollow_subtype`, `predicate_thread_task_deleted_summary_subtype`, `predicate_channel_history_only_notice`, `predicate_thread_history_only_notice`, `predicate_channel_agent_only_line`, `predicate_channel_history_only_mentioning_viewer` | Kirby's rule on every row: order a row by the last message of a kind that counts as unread. With `people_activity_rows_v0` on, a person's thread, channel and DM rows follow the whole people predicate, as task rows: a history-only, agents-only or noise line does not move the row, preview it or bring back its Done (`flagOn`: `moves: false`); their own message and a personal mention still do. The earlier `moves: true` only mirrored RisingWave (`rw_target_latest_v4`), it was not a product decision. Flag off: `moves: true` as before. Agents' rows are not affected. | RisingWave people views until Ray's `_full` variants (#proj-notification:#5) |
 | 2026-12-08 | Tenny | #raft-architecture:01d79dc0 (551b7bcc), #raft-architecture:#66 | `left_out_lifted_row_kept_and_reread`, `left_out_row_read_lists_it_stays`, `left_out_row_read_omits_it_removed` | A list answer speaks only for the rows it covers: a row a live message moved forward (inserted or lifted) that a first window leaves out is kept as it shows and re-read alone; the row read decides, "not listed" included (removed). Keyed on the position the live message moved it to; a time bound only as the client's fallback. One rule for inserted and lifted rows. | none (ported in `botiverse/mobile#6621`) |
 | 2026-12-08 | Tenny | #raft-architecture:#67 (1577829c, f87c373a, c9436c2e), #68 | `sync_delete_not_listed_removed`, `pull_held_keeps_cursor`, `pull_rows_unavailable_keeps_rows_and_backs_off`, `pull_rows_unavailable_waits_retry_after`, `pull_not_listed_delete_removes_row`, `pull_history_cutoff_drops_older_rows`, `pull_excludes_keeps_joint_and_object_rows`, `snapshot_null_sync_cursor_rereads_first_window`, `snapshot_cursor_older_than_content_redelivery_harmless`, `pull_state_off_list_mode`, `pull_state_ok_after_off_bootstraps`, `snapshot_since_held_cursor_older_resumes_from_it`, `snapshot_since_server_position_older_replay_harmless` | `inbox_row.v2` §0–3 as cases before either client implements it: a held answer keeps the cursor; `rows_unavailable` keeps the rows and backs off; `not_listed` removes; the client applies `historyCutoff` by time; `excludes` rows are kept from list reads; the snapshot's `syncCursor` is never newer than its rows nor than the `since` the bootstrap sends (Tenny c8d6b7c8: the older of the two, server-side), `null` re-reads it; `off` is list mode, re-asked on a bootstrap or every 10 minutes, and `ok` brings the client back with a snapshot. Totals (§4) later. | web and app (knownGaps, follow-up #raft-architecture:#68 consumers), except the app runs `sync_delete_not_listed_removed` since mobile#6723 (knownGap removed); server sends `held` / `rows_unavailable` with slock#18683, the rest not yet |
-| 2026-12-09 | Tenny | #raft-architecture:#67 (547281f9, §4 option (i)) | `pull_totals_replace_local_totals`, `pull_without_totals_keeps_totals`, `snapshot_totals_then_bootstrap_pull_totals` | `inboxTotals`: a pull with an `inbox_row` change (and the bootstrap pull) carries the totals at its cursor or later; the client replaces its totals with them as they are, with no arithmetic and no list read; without them, or on a held answer, it keeps its own. | web and app (knownGaps, follow-up #raft-architecture:#68 consumers); server not yet (#raft-architecture:#67 server step 4) |
+| 2026-12-09 | Tenny | #raft-architecture:#67 (547281f9, §4 option (i)) | `pull_totals_replace_local_totals`, `pull_without_totals_keeps_totals`, `snapshot_totals_then_bootstrap_pull_totals` | `inboxTotals`: a pull with an `inbox_row` change carries the totals at its cursor or later; the client replaces its totals with them as they are, with no arithmetic and no list read; without them, or on a held answer, it keeps its own. | web and app (knownGaps, follow-up #raft-architecture:#68 consumers); server not yet (#raft-architecture:#67 server step 4) |
 | 2026-12-10 | Tenny | #raft-architecture:#67 (0591334c, 1d798247, 305d82f7, daef4b18; §6, §6.2c) | the 21 `stream_only_*` cases | Stage 3, stream-only behind `activity_stream_only_v0`, stated per viewer on every v2 answer as `inboxRows.streamOnly`: the list read is a bootstrap only (plus paging and a filtered view's list); triggers only pull, 60 s floor; a gap is only an `inboxReset`; a bootstrap keeps only the first window; a null `syncCursor` backs off while pulls go on; no answer past 30 s is `rows_unavailable`, a held answer resets that; the stream wins over a page; totals move locally only by a live nudge and own actions (Mark all read included), rolled back on failure; a filtered view re-reads at most every 5 s on a row it does not show. | web and app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers); the history-cutoff totals lag is accepted (knownGaps server) |
 | 2026-12-10 | Tenny | #raft-architecture:#67 (9b4a2726, 47362d9e; contract v19 §6.5 (15)) | `stream_only_pull_before_row_change_repulls_and_keeps_nudge` | Stream-only: a pull that answers before the row's change is in the stream pulls again after 1 s, 2 s, 4 s (separate from the §2 backoff), then stops; the live nudge stays on top of `inboxTotals` until the change arrives or the tries run out; `held` and a null cursor spend no try. | web and app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers) |
 | 2026-12-10 | Lagoon, Scout | #raft-architecture:#67 (class A, the local read hold) | `read_then_newer_live_answer_at_old_position_keeps_it`, `local_read_hold_does_not_cover_newer_live`, `local_read_hold_covers_live_at_or_below_it` | A read, persisted or held here (`localRead`, new act), covers the applied seqs at or below it and never a live message that arrives above it: an answer at the old position, computed before the read or after it, shows that message as unread. | app until botiverse/mobile#6703 (its vendored copy skips `localRead` cases until synced) |
@@ -687,3 +896,8 @@ web's loader lists the case in its own `FLAG_OFF_DIFFERS`, not here.
 | 2026-12-13 | Tenny | #raft-architecture:#67 (8d7b996f) | `local_read_hold_quiet_line_recount_keeps_read` | A client re-count that would raise a row shown read is judged by the newest message it counted (`recount`, new act, `seq`), never by the newest one it loaded (`throughSeq`): a quiet line loaded past a read held here does not bring the read messages back. | app skips `recount` (no client re-count, Lagoon 6ddbf85a) |
 | 2026-12-13 | Tenny | #raft-architecture:#67 (f9020bd2) | `local_read_hold_answer_past_shown_keeps_read_until_past_ack` | A read hold is bounded by the read's own cursor, not by the row as shown: the read moves the cursor past a quiet line the row does not show, so an answer past the shown position can be one the read covered. Before the read's ack no answer ends the hold (a live counted message past the read, a failed write or the deadline does); after it, only an answer past the ack's `maxReadSeq` does. | app (this change, mobile); web (follow-up: its store driver sends the quiet line and holds the read-all until the `read`; web's in-flight read hold keeps a served answer from ending it before its own ack, and another device's read is not that ack, Tenny 19269854) |
 | 2026-12-13 | Tenny | #raft-architecture:#81 (fd900748 option A, 8e6dea96) | `inplace_check_answer_behind_match_up_to_answer`, `inplace_check_answer_behind_judges_merged_drift` | A row re-read's answer behind the row, whatever the trigger, judges the merged row: `match_up_to_answer` / `<drift>_up_to_answer`, `answer_behind=1`, the merged values, always sent with outcome noop (56812907); only an audit reads its row once more. The row's next full judgment is always sent with `after_up_to_answer=1`, then the in-memory mark is cleared; another partial check, `absent` and `appeared` keep it. | none: web since slock#19032 (its loader runs both cases, #raft-architecture:#82); app since mobile#6824 |
+| 2026-12-20 | Tenny, Lagoon, Scout | #raft-architecture:#67 (Tenny 5b8b52ff, aab67081, dad0ee2d; Lagoon 49d19308) | the 15 new cases of stream-only rules 10-16; changed: `stream_only_pull_before_row_change_repulls_and_keeps_nudge` (the held rows show the message while they wait), `stream_only_live_nudge_overwritten_by_totals` (wording), `snapshot_totals_then_bootstrap_pull_totals` (its second pull carries a row change) | Two lanes: the rows are pulled on their own cursor and nothing else waits for them. A live message or a read of a held row, and the loss of a conversation, show at once; the row lane's answer at or past it stands. No row is made up, no single row or list is re-read. A message no answer brings goes back off the row and the badge together; if the row lane serves it after all, that is recorded. The difference is recorded as `activity:inplace_check`, scope `sync_row`. The server sends `inboxTotals` only with an `inbox_row` change: it cannot tell a bootstrap's pull. | web and app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers) |
+| 2026-12-20 | Tenny | #raft-architecture:#67 (590bd425, 8797581b), #raft-architecture:#101 | `inplace_check_answer_behind_sent_read_not_judged`, `inplace_check_answer_with_sent_read_is_judged`, `inplace_check_no_read_sent_difference_is_conflict` | A row check whose answer is from before the read this client sent is `not_judged`, cause `read_model_behind`, and an audit looks again about 35 s later; an answer that has the read is judged, and with no read sent every difference is a conflict. | web: none (this change). app: until it records the read it sent and the one answered |
+| 2026-12-20 | Tenny | #raft-architecture:#67 (541e4e04) | `stream_only_joint_row_read_moves_badge`, `stream_only_joint_row_list_read_moves_badge` | Stream-only: when a held joint row's own unread changes locally (a read the client knows, or its list read brings another unread), the badge moves at once by that row's own difference, and the next `inboxTotals` overwrites: row and badge move together, as for other rows. | web and app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers) |
+| 2026-12-20 | Tenny, Scout | #raft-architecture:#67 (a2bb5866, 59b1b03b) | `stream_only_joint_read_already_in_totals_asks_again`, `stream_only_joint_read_then_older_totals_asks_again`, `stream_only_joint_live_message_asks_for_totals`, `stream_only_asked_totals_one_at_a_time_5s_apart`, `stream_only_asked_totals_ignored_by_old_server`, `stream_only_asked_totals_pending_rows_go_on`, `stream_only_asked_totals_stop_after_6_repeats`, `stream_only_own_action_on_object_row_moves_object_counts`; changed: `stream_only_pull_before_row_change_repulls_and_keeps_nudge` (its last pull is sent with the ask of its two joint messages) | Stream-only: after a joint row's unread changed, a pull asks for totals counted with everything committed before it (`totalsFrom=now`), and those are final; waiting for them (`totalsPending`) holds no row; one at a time, 5 s apart, at most 6 repeats. An own Mark read or Done on an object row moves only the object counts, by one row: the shared reducer took the row's unread off the conversations' counts too. No earlier case stated the old numbers. | web and app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers) |
+| 2026-12-20 | Tenny, Scout | #raft-architecture:#67 (7c5f878f, c84218de) | `stream_only_failing_pulls_back_off_first_windows_do_not_reset`, `stream_only_only_an_ok_pull_resets_the_failure_backoff`, `stream_only_failed_pull_after_a_quiet_minute_reads_no_list`, `stream_only_outage_bootstraps_30s_after_its_first_failed_pull`; changed: `stream_only_no_answer_past_held_bound_is_rows_unavailable` (after the first window the pull waits 60 s, not 0), `stream_only_held_resets_no_answer_watchdog` (the 30 s start at the first failure after the held answer) | Stream-only: failed pulls back off (5, 15, 60 s) and only a pull answered `ok` starts them over. A first window did, so with only the pull failing a client sent 12-14 pulls and read 2 whole lists a minute; now one of each. The 30 s without an answer count from the first failed pull, not from the last answer: one failed pull after a quiet minute read the whole list. | web and app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers) |

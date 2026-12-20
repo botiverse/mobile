@@ -1,0 +1,322 @@
+{
+  "formatVersion": 1,
+  "id": "stream_only_sync_row_check_row_taken_out",
+  "rule": "sync_inbox_stream_only",
+  "title": "Stream-only: a row a live message had raised here that the stream then takes out as not_listed is recorded by name (absent), never as a conflict; a Done or a lost conversation is a newer action and records nothing",
+  "why": "The stream cannot tell a wrong local result from something newer (the viewer unfollowed on another device), so whether a row is listed is told by its own name and counted apart; returned is the other way round (stream_only_lost_conversation_goes_at_once_older_answer_does_not_return_it). b: Done elsewhere at its newest message. c: a Done from before the live message (300) does not take the row out (the sync rule's delete).",
+  "status": "agreed",
+  "sources": {
+    "web": [
+      "packages/shared/src/inboxRowsPull.ts (reduceInboxRowsPull, stream-only)"
+    ],
+    "server": [
+      "packages/server/src/services/syncInboxRows.ts (what the row lane sends and when)"
+    ]
+  },
+  "knownGaps": [
+    {
+      "client": "web",
+      "reason": "Web does not follow the stream-only rule yet (no client reads inboxRows.streamOnly): it implements contract §6 in its own store in its v2 consumer PR and turns this case on there (shared reduceInboxRowsPull is the reference). No client may request inbox_row.v2 before the #raft-architecture:#70 heartbeat gate is live on both clusters and its cost is accepted (contract, \"Before any client requests v2\"), and stream-only needs v2.",
+      "followUp": "#raft-architecture:#67 stage 3 consumers"
+    },
+    {
+      "client": "app",
+      "reason": "The app does not follow the stream-only rule yet (no client reads inboxRows.streamOnly): it ports this case with its v2 consumer. No client may request inbox_row.v2 before the #raft-architecture:#70 heartbeat gate is live on both clusters and its cost is accepted (contract, \"Before any client requests v2\"), and stream-only needs v2.",
+      "followUp": "#raft-architecture:#67 stage 3 consumers"
+    }
+  ],
+  "given": {
+    "session": {
+      "cursor": "c1",
+      "rows": [
+        {
+          "id": "a",
+          "activityAt": "2026-12-01T10:00:00.000Z",
+          "position": "100",
+          "unreadCount": 2,
+          "group": "today"
+        },
+        {
+          "id": "b",
+          "activityAt": "2026-12-01T09:00:00.000Z",
+          "position": "200",
+          "unreadCount": 0,
+          "group": "today"
+        },
+        {
+          "id": "c",
+          "activityAt": "2026-12-01T08:00:00.000Z",
+          "position": "300",
+          "unreadCount": 0,
+          "group": "today"
+        }
+      ],
+      "totals": {
+        "totalCount": 12,
+        "totalUnreadCount": 2,
+        "activeUnreadCount": 2,
+        "groups": [
+          {
+            "key": "today",
+            "count": 4,
+            "unreadCount": 2
+          },
+          {
+            "key": "earlier",
+            "count": 8,
+            "unreadCount": 0
+          }
+        ],
+        "objectCount": 0,
+        "objectUnreadCount": 0
+      },
+      "streamOnly": true
+    }
+  },
+  "steps": [
+    {
+      "act": "liveUnread",
+      "id": "a",
+      "seq": "101",
+      "at": "2026-12-01T10:01:00.000Z"
+    },
+    {
+      "act": "liveUnread",
+      "id": "b",
+      "seq": "201",
+      "at": "2026-12-01T10:02:00.000Z"
+    },
+    {
+      "act": "liveUnread",
+      "id": "c",
+      "seq": "301",
+      "at": "2026-12-01T10:03:00.000Z"
+    },
+    {
+      "act": "pull",
+      "cursor": "c2",
+      "inboxRows": {
+        "version": 2,
+        "state": "ok",
+        "excludes": [
+          "joint",
+          "object"
+        ],
+        "streamOnly": true
+      },
+      "changes": [
+        {
+          "op": "delete",
+          "id": "a",
+          "position": null,
+          "reason": "not_listed"
+        },
+        {
+          "op": "delete",
+          "id": "b",
+          "position": "201",
+          "reason": "done"
+        },
+        {
+          "op": "delete",
+          "id": "c",
+          "position": "300",
+          "reason": "done"
+        }
+      ],
+      "inboxTotals": {
+        "totalCount": 9,
+        "totalUnreadCount": 0,
+        "activeUnreadCount": 0,
+        "groups": [
+          {
+            "key": "today",
+            "count": 1,
+            "unreadCount": 0
+          },
+          {
+            "key": "earlier",
+            "count": 8,
+            "unreadCount": 0
+          }
+        ],
+        "objectCount": 0,
+        "objectUnreadCount": 0
+      }
+    },
+    {
+      "act": "pull",
+      "cursor": "c3",
+      "inboxRows": {
+        "version": 2,
+        "state": "ok",
+        "excludes": [
+          "joint",
+          "object"
+        ],
+        "streamOnly": true
+      },
+      "changes": [
+        {
+          "op": "upsert",
+          "id": "c",
+          "activityAt": "2026-12-01T10:03:00.000Z",
+          "position": "301",
+          "unreadCount": 1,
+          "group": "today"
+        }
+      ],
+      "inboxTotals": {
+        "totalCount": 10,
+        "totalUnreadCount": 1,
+        "activeUnreadCount": 1,
+        "groups": [
+          {
+            "key": "today",
+            "count": 2,
+            "unreadCount": 1
+          },
+          {
+            "key": "earlier",
+            "count": 8,
+            "unreadCount": 0
+          }
+        ],
+        "objectCount": 0,
+        "objectUnreadCount": 0
+      }
+    }
+  ],
+  "checkpoints": [
+    {
+      "afterStep": 3,
+      "session": {
+        "rows": [
+          {
+            "id": "a",
+            "position": "101",
+            "unreadCount": 3
+          },
+          {
+            "id": "b",
+            "position": "201",
+            "unreadCount": 1
+          },
+          {
+            "id": "c",
+            "position": "301",
+            "unreadCount": 1
+          }
+        ],
+        "totals": {
+          "totalCount": 12,
+          "totalUnreadCount": 5,
+          "activeUnreadCount": 2,
+          "groups": [
+            {
+              "key": "today",
+              "count": 4,
+              "unreadCount": 2
+            },
+            {
+              "key": "earlier",
+              "count": 8,
+              "unreadCount": 0
+            }
+          ],
+          "objectCount": 0,
+          "objectUnreadCount": 0
+        }
+      }
+    },
+    {
+      "afterStep": 4,
+      "session": {
+        "rows": [
+          {
+            "id": "c",
+            "position": "301",
+            "unreadCount": 1
+          }
+        ],
+        "totals": {
+          "totalCount": 9,
+          "totalUnreadCount": 1,
+          "activeUnreadCount": 0,
+          "groups": [
+            {
+              "key": "today",
+              "count": 1,
+              "unreadCount": 0
+            },
+            {
+              "key": "earlier",
+              "count": 8,
+              "unreadCount": 0
+            }
+          ],
+          "objectCount": 0,
+          "objectUnreadCount": 0
+        },
+        "next": {
+          "request": "pull",
+          "afterMs": 1000
+        },
+        "checks": [
+          {
+            "id": "a",
+            "result": "absent",
+            "outcome": "noop",
+            "answerBehind": false,
+            "afterUpToAnswer": false,
+            "reported": "always"
+          }
+        ]
+      }
+    }
+  ],
+  "expect": {
+    "session": {
+      "rows": [
+        {
+          "id": "c",
+          "position": "301",
+          "unreadCount": 1
+        }
+      ],
+      "totals": {
+        "totalCount": 10,
+        "totalUnreadCount": 1,
+        "activeUnreadCount": 1,
+        "groups": [
+          {
+            "key": "today",
+            "count": 2,
+            "unreadCount": 1
+          },
+          {
+            "key": "earlier",
+            "count": 8,
+            "unreadCount": 0
+          }
+        ],
+        "objectCount": 0,
+        "objectUnreadCount": 0
+      },
+      "next": {
+        "request": "pull",
+        "afterMs": 60000
+      },
+      "checks": [
+        {
+          "id": "c",
+          "result": "match",
+          "outcome": "noop",
+          "answerBehind": false,
+          "afterUpToAnswer": false,
+          "reported": "sampled"
+        }
+      ]
+    }
+  }
+}

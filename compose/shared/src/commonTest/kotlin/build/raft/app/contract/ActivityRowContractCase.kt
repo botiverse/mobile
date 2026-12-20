@@ -29,8 +29,14 @@ import kotlinx.serialization.json.jsonPrimitive
  * `activity:inplace_check` a row re-read's answer records, above all one behind the row
  * (`_up_to_answer`, `answer_behind=1`, then `after_up_to_answer=1` on the row's next full judgment).
  *
- * The decoder is lenient per case, like [decodeUnreadContractCase]: an unknown `act`, `formatVersion`,
- * field or expectation key skips and reports that one case (never fails the suite, never passes it).
+ * Also `sync_inbox_pull` / `sync_inbox_stream_only` (#raft-architecture:#67, #68): inbox_row.v2 answers and the
+ * stream-only rule on the client's session (given.session, the pull acts, expect.session;
+ * ActivityRowSessionContractCase.kt). No app driver runs them yet (stage 3): slock's reducer, ported as
+ * [reduceInboxRowsPullReference], does.
+ *
+ * The decoder answers per case, like [decodeUnreadContractCase]: an unknown `act`, `formatVersion`, field or
+ * expectation key makes that one case [ActivityRowCaseDecoding.Unreadable]. The suites FAIL on an unreadable case
+ * unless its rule is on [ActivityRowUnreadableAllowList] (never silently skipped).
  */
 internal const val ActivityRowContractFormatVersion = 1
 
@@ -60,6 +66,8 @@ internal data class ActivityRowGiven(
     val viewer: ActivityRowViewer? = null,
     val scope: ActivityRowScope? = null,
     val message: ActivityRowMessage? = null,
+    /** `sync_inbox_pull` / `sync_inbox_stream_only`: the client before the steps (ActivityRowSessionContractCase.kt). */
+    val session: ActivityRowSessionGiven? = null,
 )
 
 /**
@@ -209,6 +217,8 @@ internal data class ActivityRowExpectation(
     val flagOn: ActivityRowFlagOnExpectations? = null,
     /** `inplace_check` only: the checks the last step recorded for the row, in order. */
     val checks: List<ActivityRowInPlaceCheck>? = null,
+    /** `sync_inbox_pull` / `sync_inbox_stream_only`: the client at the end; only the listed keys are asserted. */
+    val session: JsonObject? = null,
 )
 
 /**
@@ -218,6 +228,8 @@ internal data class ActivityRowExpectation(
 @Serializable
 internal data class ActivityRowInPlaceCheck(
     val result: String,
+    /** `not_judged` only: why (`read_model_behind`: the answer's readSeq is below the read this client sent). */
+    val cause: String? = null,
     /** `noop` or `conflict` (every `_up_to_answer` check is `noop`). */
     val outcome: String,
     val answerBehind: Boolean,
@@ -248,6 +260,8 @@ internal data class ActivityRowCheckpoint(
     val events: JsonElement? = null,
     /** `inplace_check` only: the checks this step recorded for the row, in order. */
     val checks: List<ActivityRowInPlaceCheck>? = null,
+    /** `sync_inbox_pull` / `sync_inbox_stream_only`: the client after this step. */
+    val session: JsonObject? = null,
 )
 
 @Serializable
@@ -285,7 +299,8 @@ private val ActivityRowActs = setOf("liveMessage", "answer", "read", "markUnread
 /** `joint_live` acts beyond [ActivityRowActs] (`localRead` and `read` are also position acts, README "Acts"). */
 private val ActivityRowJointActs = setOf("liveMessage", "answer", "localRead", "read", "wait")
 
-private val ActivityRowRules = setOf("position", "predicate", "sync_inbox_row", "read_state_fold", "left_out", "joint_live", "inplace_check")
+private val ActivityRowRules =
+    setOf("position", "predicate", "sync_inbox_row", "read_state_fold", "left_out", "joint_live", "inplace_check") + ActivityRowSessionRules
 
 private val ActivityRowFoldEventNames = setOf("markUnread", "read")
 
@@ -329,7 +344,13 @@ internal fun decodeActivityRowContractCase(fileId: String, text: String): Activi
     val acts =
         runCatching { root["steps"]?.jsonArray?.map { it.jsonObject["act"]?.jsonPrimitive?.contentOrNull } }.getOrNull()
             ?: return ActivityRowCaseDecoding.Unreadable(fileId, "steps is not a list of acts")
-    val knownActs = if (rule == "joint_live") ActivityRowJointActs else ActivityRowActs
+    val knownActs =
+        when (rule) {
+            "joint_live" -> ActivityRowJointActs
+            "sync_inbox_pull" -> ActivityRowSyncInboxPullActs
+            "sync_inbox_stream_only" -> ActivityRowStreamOnlyActs
+            else -> ActivityRowActs
+        }
     acts.firstOrNull { it !in knownActs }?.let { act ->
         return ActivityRowCaseDecoding.Unreadable(fileId, "unknown act '$act' (the vendored copy is newer than this loader)")
     }
@@ -356,6 +377,22 @@ internal fun decodeActivityRowContractCase(fileId: String, text: String): Activi
     }
     allCheckpoints.mapNotNull { it["events"] }.firstOrNull { !isKnownFoldEvents(it) }?.let { bad ->
         return ActivityRowCaseDecoding.Unreadable(fileId, "unknown fold events '$bad' (the vendored copy is newer than this loader)")
+    }
+    // A session expectation stays a JsonObject in the case; decoding it into its shape here makes an unknown key unreadable.
+    val sessions =
+        buildList {
+            (root["expect"] as? JsonObject)?.let { add(it["session"]) }
+            candidateObjects.forEach { candidate -> (candidate["expect"] as? JsonObject)?.let { add(it["session"]) } }
+            allCheckpoints.forEach { add(it["session"]) }
+        }.filterNotNull()
+    for (session in sessions) {
+        try {
+            activityRowCaseJson.decodeFromJsonElement(ActivityRowSessionExpectationShape.serializer(), session)
+        } catch (error: SerializationException) {
+            return ActivityRowCaseDecoding.Unreadable(fileId, "cannot decode a session expectation with this loader: ${error.message?.lineSequence()?.first()}")
+        } catch (error: IllegalArgumentException) {
+            return ActivityRowCaseDecoding.Unreadable(fileId, "cannot decode a session expectation with this loader: ${error.message?.lineSequence()?.first()}")
+        }
     }
     val carriesProvenance =
         ((root["given"] as? JsonObject)?.get("message") as? JsonObject)?.containsKey("systemSubtype") == true
@@ -401,3 +438,19 @@ internal fun activityRowMismatches(where: String, expected: JsonObject, observed
         if (actual == value) null else "$where: $key: expected $value, got $actual"
     }
 }
+
+/**
+ * The rules whose unreadable cases are tolerated (skipped and reported, not failed), each with its reason and
+ * follow-up. Every other unreadable case FAILS the activity-row suites: a re-sync that brings an act, field or rule
+ * this loader cannot read turns red instead of skipping quietly. Empty: every vendored case at the pinned
+ * SOURCE_SHA is readable (the session rules included, since #proj-mobile:#724). Add an entry only with a reason and
+ * a follow-up link, and remove it when the loader learns the rule.
+ */
+internal val ActivityRowUnreadableAllowList: Map<String, String> = emptyMap()
+
+/** The case's `rule` from its raw JSON (null: none readable), for an [ActivityRowCaseDecoding.Unreadable] case. */
+internal fun activityRowCaseRawRule(text: String): String? =
+    runCatching { (Json.parseToJsonElement(text).jsonObject["rule"] as? JsonPrimitive)?.contentOrNull }.getOrNull()
+
+/** Why an unreadable case may be skipped ([ActivityRowUnreadableAllowList]), or null: it fails the suite. */
+internal fun activityRowUnreadableAllowance(text: String): String? = activityRowCaseRawRule(text)?.let(ActivityRowUnreadableAllowList::get)

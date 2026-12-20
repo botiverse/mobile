@@ -2,8 +2,8 @@
   "formatVersion": 1,
   "id": "stream_only_no_answer_past_held_bound_is_rows_unavailable",
   "rule": "sync_inbox_stream_only",
-  "title": "Stream-only: with no pull answer at all for longer than 30 s, the client keeps showing the rows and bootstraps as for rows_unavailable, with the backoff",
-  "why": "Contract §6.0 (Tenny 305d82f7): an unreachable server must never leave a stream-only client silently frozen. A failed pull within the 30 s held bound is retried as a pull (the delay is the client's, not asserted). Past it (35 s here) it is treated as inboxReset rows_unavailable (§2): keep the rows on screen, bootstrap at once with since= the cursor held, then 5 s, 15 s, 60 s while the bootstrap fails; a successful one resets the backoff and pulls from its cursor.",
+  "title": "Stream-only: with no pull answer at all for 30 s from the first failed pull on, the client keeps showing the rows and bootstraps as for rows_unavailable, with the backoff",
+  "why": "Contract §6.0 (Tenny 305d82f7): an unreachable server must never leave a stream-only client silently frozen. A failed pull within the 30 s held bound is retried as a pull (its delay: stream_only_failing_pulls_back_off_first_windows_do_not_reset). Past it (35 s after the first failure here) it is treated as inboxReset rows_unavailable (§2): keep the rows on screen, bootstrap at once with since= the cursor held, then 5 s, 15 s, 60 s while the bootstrap fails; a successful one resets that backoff and the client pulls from its cursor, after the failed pulls' own step (60 s after the third failure: only a pull answered ok starts those over, Tenny 7c5f878f).",
   "status": "agreed",
   "sources": {
     "web": [
@@ -148,7 +148,7 @@
       ],
       "next": {
         "request": "pull",
-        "afterMs": 0
+        "afterMs": 60000
       }
     }
   }

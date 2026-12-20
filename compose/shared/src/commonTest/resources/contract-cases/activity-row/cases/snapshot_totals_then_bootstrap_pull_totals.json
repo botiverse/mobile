@@ -2,8 +2,8 @@
   "formatVersion": 1,
   "id": "snapshot_totals_then_bootstrap_pull_totals",
   "rule": "sync_inbox_pull",
-  "title": "A first window's totals replace the client's; the bootstrap pull after it brings newer totals, taken as they are",
-  "why": "On a bootstrap the first window's own counts are shown first. The pull from its syncCursor (the bootstrap pull) carries inboxTotals even with no inbox_row change, and those may be newer than the cursor (the server's rule: never older): the client takes them without checking them against its rows.",
+  "title": "A first window's totals replace the client's; a pull after it that carries newer totals replaces those, taken as they are",
+  "why": "The first window's own counts cover the bootstrap: they are shown as they are. The server sends inboxTotals only on a pull that carries an inbox_row change (it cannot tell a pull that follows a bootstrap); here that is a new row b. They may be newer than the cursor (the server's rule: never older): the client takes them without checking them against its rows.",
   "status": "agreed",
   "sources": {
     "web": [
@@ -70,7 +70,15 @@
         "version": 2,
         "state": "ok"
       },
-      "changes": [],
+      "changes": [
+        {
+          "op": "upsert",
+          "id": "b",
+          "activityAt": "2026-12-01T10:01:00.000Z",
+          "position": "101",
+          "unreadCount": 1
+        }
+      ],
       "inboxTotals": {
         "totalCount": 11,
         "totalUnreadCount": 5,
@@ -130,6 +138,10 @@
         {
           "id": "a",
           "position": "100"
+        },
+        {
+          "id": "b",
+          "position": "101"
         }
       ],
       "totals": {

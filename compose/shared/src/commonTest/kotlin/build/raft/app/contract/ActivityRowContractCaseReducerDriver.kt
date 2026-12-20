@@ -36,6 +36,8 @@ internal fun runActivityRowCaseOnReducer(case: ActivityRowContractCase): List<St
         "predicate" -> runPredicateOnReducer(case, expect)
         // inplace_check: its rows only; its checks are the store's (ActivityRowContractCasesTest).
         "position", "sync_inbox_row", "left_out", "inplace_check" -> runPositionOnReducer(case, expect)
+        // sync_inbox_pull, sync_inbox_stream_only: slock's session reducer, ported as the test-only reference.
+        "sync_inbox_pull", "sync_inbox_stream_only" -> runActivityRowSessionCaseOnReference(case)
         else -> listOf("unknown rule '${case.rule}'")
     }
 }
@@ -104,6 +106,7 @@ private fun ActivityRowStep.toEvent(): ActivityRowEvent =
         is ActivityRowStep.LocalRead -> ActivityRowEvent.Read(seq)
         is ActivityRowStep.Wait -> error("joint_live is driven by the store, not the position reducer")
         is ActivityRowStep.Recount -> error("recount is skipped (the app does not re-count from loaded messages)")
+        is ActivityRowSessionStep -> error("a session act is the session reference's (runActivityRowSessionCaseOnReference)")
     }
 
 /** The row as the case reads it: `position` is the shown one, `mentionOnly` the reducer's own flag. */

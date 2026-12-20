@@ -3,7 +3,7 @@
   "id": "pull_without_totals_keeps_totals",
   "rule": "sync_inbox_pull",
   "title": "A pull without inboxTotals, and a held answer, keep the client's totals",
-  "why": "Only a pull with an inbox_row change (or the bootstrap pull) carries totals; one with none says nothing about them, so the client keeps what it shows. A held answer read nothing, so it never carries totals and changes nothing (step 2). The client never re-reads the list to correct its totals.",
+  "why": "Only a pull with an inbox_row change carries totals; one with none says nothing about them, so the client keeps what it shows. A held answer read nothing, so it never carries totals and changes nothing (step 2). The client never re-reads the list to correct its totals.",
   "status": "agreed",
   "sources": {
     "web": [
