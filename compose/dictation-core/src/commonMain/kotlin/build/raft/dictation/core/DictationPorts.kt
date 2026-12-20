@@ -139,6 +139,12 @@ interface DictationAudioSource {
     fun hasPermission(): Boolean = false
 
     /**
+     * Synchronous, prompt-free microphone permission snapshot for `mic_permission_state` telemetry;
+     * `null` when the platform cannot tell. Read just before `connect_mode` is decided.
+     */
+    fun micPermissionState(): DictationMicPermissionState? = null
+
+    /**
      * Starts capture. [onChunk] may be invoked on any thread; `pcm16` may be empty when only
      * updating [level] (normalized `0f..1f`), and [level] may be `null` when only delivering PCM.
      */

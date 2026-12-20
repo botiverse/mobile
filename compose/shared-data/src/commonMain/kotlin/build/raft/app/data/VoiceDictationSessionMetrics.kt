@@ -118,6 +118,7 @@ fun voiceDictationSessionTraceAttrs(
         summary.sessionSeq?.takeIf { it > 0 }?.let { put("session_seq", it) }
         summary.enginePreloaded?.let { put("engine_preloaded", it) }
         summary.micWarmed?.let { put("mic_warmed", it) }
+        summary.micPermissionState?.let { put("mic_permission_state", it.wire) }
         summary.connectMode?.takeIf { it == "parallel" || it == "serial" }?.let { put("connect_mode", it) }
         summary.micStartMs?.let { put("mic_start_ms", it.coerceAtLeast(0L)) }
         summary.permitMs?.let { put("permit_ms", it.coerceAtLeast(0L)) }

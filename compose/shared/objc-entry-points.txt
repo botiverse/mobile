@@ -230,6 +230,7 @@ callable build.raft.app.data.RaftIosVoiceDictationNativeOpusEncoder.Companion.*
 function build.raft.app.data.RaftIosVoiceDictationNativeOpusEncoderFactory.createOpusEncoder
 callable build.raft.app.data.RaftIosVoiceDictationNativeOpusEncoderFactory.Companion.*
 function build.raft.app.data.RaftIosVoiceDictationNativeRecorder.hasMicrophonePermission
+function build.raft.app.data.RaftIosVoiceDictationNativeRecorder.microphonePermissionToken
 function build.raft.app.data.RaftIosVoiceDictationNativeRecorder.startCapture
 function build.raft.app.data.RaftIosVoiceDictationNativeRecorder.stopCapture
 property build.raft.app.data.RaftIosVoiceDictationNativeRecorder.sampleRateHz

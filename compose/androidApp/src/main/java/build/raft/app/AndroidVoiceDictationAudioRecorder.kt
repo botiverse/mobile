@@ -16,6 +16,7 @@ import build.raft.dictation.core.DICTATION_PCM16_BYTES_PER_SAMPLE
 import build.raft.dictation.core.DictationAudioLevelMeter
 import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.DictationMicPermissionState
 import build.raft.dictation.core.dictationChunkByteSize
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -149,6 +150,7 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
     private val logWarning: (String) -> Unit = { message -> RaftAppLog.w(LOG_TAG, message) },
     private val stopJoinTimeoutMs: Long = DEFAULT_STOP_JOIN_TIMEOUT_MS,
     private val hasRecordAudioPermissionProvider: () -> Boolean = { false },
+    private val micPermissionStateProvider: () -> DictationMicPermissionState? = { null },
 ) : DictationAudioSource {
 
     constructor(appContext: Context) : this(
@@ -162,6 +164,9 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
                 appContext.applicationContext,
                 Manifest.permission.RECORD_AUDIO,
             ) == PackageManager.PERMISSION_GRANTED
+        },
+        micPermissionStateProvider = {
+            AndroidRecordAudioPermissionBridge.recordAudioPermissionState(appContext.applicationContext)
         },
     )
 
@@ -180,6 +185,9 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
 
     override fun hasPermission(): Boolean =
         runCatching { hasRecordAudioPermissionProvider() }.getOrDefault(false)
+
+    override fun micPermissionState(): DictationMicPermissionState? =
+        runCatching { micPermissionStateProvider() }.getOrNull()
 
     override suspend fun start(
         onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
