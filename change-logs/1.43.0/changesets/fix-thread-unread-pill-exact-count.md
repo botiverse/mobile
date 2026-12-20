@@ -2,7 +2,7 @@
 type: changed
 area: thread
 platforms: [android, ios, desktop]
-pull_request: TBD
+pull_request: 7059
 rollout: full
 ---
 
