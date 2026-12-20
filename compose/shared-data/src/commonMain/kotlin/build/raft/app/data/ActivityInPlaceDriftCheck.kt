@@ -209,6 +209,11 @@ enum class ActivityAuditNotJudgedCause(val wireValue: String) {
     ReadChanged("read_changed"),
     /** The audit's read failed. */
     RequestFailed("request_failed"),
+    /**
+     * #raft-architecture:#67: the audited message was read on arrival, its read was not seen acked, the answer
+     * disagreed, and the re-check could not be asked for (one already waited for the row; `;followup_dropped=1`).
+     */
+    ReadPending("read_pending"),
     /** The answer left the row out (no longer the viewer's Activity row). */
     RowMissing("row_missing"),
     /** The answer had the row, but it is no longer listed here. */
@@ -436,6 +441,11 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
 enum class ActivityAuditFollowupOrigin(val wireValue: String) {
     Behind("behind"),
     Moved("moved"),
+    /**
+     * #raft-architecture:#67: an audit of a message read on arrival whose read was not seen acked found a drift;
+     * the re-check [ActivityAuditReadAckFollowupDelayMillis] later is its verdict.
+     */
+    ReadAck("read_ack"),
 }
 
 /** A follow-up an audit's answer asks for (web `AuditFollowup`): its origin and the answer's detail. */
@@ -446,7 +456,14 @@ enum class ActivityAuditFollowupOrigin(val wireValue: String) {
     origin?.let { ";followup=${it.wireValue}" } ?: ""
 
 /** An audited row as the patch left it, and which follow-up read the audit is, if one (web `audit` / `audit.followup`). */
-@RaftCoreInternalApi data class ActivityRowAudit(val moved: Boolean, val followup: ActivityAuditFollowupOrigin?)
+@RaftCoreInternalApi data class ActivityRowAudit(
+    val moved: Boolean,
+    val followup: ActivityAuditFollowupOrigin?,
+    /** #raft-architecture:#67: the audited message was read on arrival and that read was not seen acked before the read. */
+    val readUnacked: Boolean = false,
+    /** The audited live message's cause detail (`;read_on_arrival=0|1;own=0|1`), on every check of the audit. */
+    val cause: String = "",
+)
 
 /**
  * The attributes web `emitStateTransitionTrace` sends (shared `buildStateTransitionTraceAttrs`
@@ -1458,7 +1475,7 @@ private fun InboxItem.isConversationRow(): Boolean =
         val detail =
             ";unread=${local.unreadCount}/${served.unreadCount}" +
                 ";mention=${if (local.hasMention) 1 else 0}/${if (served.hasMention) 1 else 0}" +
-                ";position=${localSeq ?: "-"}/${servedSeq ?: "-"}$followup"
+                ";position=${localSeq ?: "-"}/${servedSeq ?: "-"}$followup${audit?.cause.orEmpty()}"
         if (audit?.moved == true) {
             if (audit.followup == null) return null to ActivityAuditFollowupAsk(ActivityAuditFollowupOrigin.Moved, detail)
             return notJudged(local, ActivityAuditNotJudgedCause.Moved, backend, detail) to null
@@ -1512,6 +1529,12 @@ private fun InboxItem.isConversationRow(): Boolean =
             ) to null
         }
         val agrees = drift.isEmpty()
+        // #raft-architecture:#67 (Tenny 590bd425): the page's read of a message read on arrival may not have landed
+        // when this answer was computed; the re-check is the verdict, so only a re-check that still disagrees is a
+        // conflict. Nothing is sent now: the audit stays one check.
+        if (!agrees && !upToAnswer && audit != null && audit.readUnacked && audit.followup == null) {
+            return null to ActivityAuditFollowupAsk(ActivityAuditFollowupOrigin.ReadAck, detail)
+        }
         val sampled = agrees && audit == null && !upToAnswer && !awaitsFullJudgment(local.key)
         if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) return null to null
         val result = (if (agrees) "match" else drift.joinToString("+")) + if (upToAnswer) "_up_to_answer" else ""

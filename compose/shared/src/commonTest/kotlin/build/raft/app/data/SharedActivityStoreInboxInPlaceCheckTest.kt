@@ -917,43 +917,42 @@ class SharedActivityStoreInboxInPlaceCheckTest {
 
     @Test
     fun selectedFollowupPreservesPositionAuditAccountingDeduplicatesAndWorksOnSyncRow() = runTest {
-        // 1. Position audit conflict with selected=1 unread=0/1 schedules a 30s follow-up whose trigger is NOT
-        //    position_audit, preserving `audits scheduled == checks with trigger position_audit`.
+        // 1. #raft-architecture:#67 (Tenny 590bd425): a position audit of a message read on arrival whose read cannot be
+        //    seen acked (no read coordinator here) sends no `selected=1 unread=0/1` conflict and so no selected follow-up:
+        //    its ~30s re-check is the audit's one check, still trigger position_audit (`audits scheduled == checks with
+        //    trigger position_audit`).
         val baseRow = channelRow.copy(readStateLatestActivitySeq = "10")
-        val auditServedUnread = baseRow.copy(latestActivitySeq = "30", readStateLatestActivitySeq = "30", unreadCount = 1)
-        val convergedAt30 = baseRow.copy(latestActivitySeq = "30", readStateLatestActivitySeq = "30", unreadCount = 0)
+        val auditServedUnread = baseRow.copy(latestActivitySeq = "15", readStateLatestActivitySeq = "15", unreadCount = 1)
+        val convergedAt15 = baseRow.copy(latestActivitySeq = "15", readStateLatestActivitySeq = "15", unreadCount = 0)
         val auditFixture =
             loadedStoreWithRows(
                 listAnswers = listOf(listOf(baseRow)),
                 rowAnswers = listOf(
                     DataResult.Content(snapshot(listOf(auditServedUnread))),
-                    DataResult.Content(snapshot(listOf(convergedAt30))),
+                    DataResult.Content(snapshot(listOf(convergedAt15))),
                 ),
                 readingOnSight = { setOf("channel-1") },
                 rowPosition = true,
             )
-        repeat(20) { idx ->
+        repeat(ActivityPositionAuditEvery) { idx ->
             auditFixture.store.dispatch(liveSelected("m-${11 + idx}", channelId = "channel-1", seq = 11L + idx))
         }
         advanceTimeBy(ActivityRowRereadDelayMillis + 1L)
         runCurrent()
-        assertEquals(1, auditFixture.sent.size)
-        assertEquals(InboxRefreshTrigger.PositionAudit, auditFixture.sent.single().check.trigger)
-        assertEquals("0/1", auditFixture.sent.single().check.fields()["unread"])
+        assertEquals(1, auditFixture.inbox.rowReads.size)
+        assertTrue(auditFixture.sent.isEmpty(), "an answer that may predate the page's read is no verdict")
 
-        advanceTimeBy(ActivitySelectedReadFollowupDelayMillis)
+        advanceTimeBy(ActivityAuditReadAckFollowupDelayMillis + ActivityRowRereadDelayMillis + 1L)
         runCurrent()
-        assertEquals(2, auditFixture.sent.size)
-        assertEquals(
-            1,
-            auditFixture.sent.count { it.check.trigger == InboxRefreshTrigger.PositionAudit },
-            "selected follow-up must not inflate position_audit count"
-        )
-        val auditFollowup = auditFixture.sent.last().check
-        assertEquals(InboxRefreshTrigger.Other, auditFollowup.trigger)
-        assertEquals("match", auditFollowup.result)
-        assertEquals("0/0", auditFollowup.fields()["unread"])
-        assertEquals("1", auditFollowup.fields()["selected_followup"])
+        assertEquals(2, auditFixture.inbox.rowReads.size)
+        val auditRecheck = auditFixture.sent.single().check
+        assertEquals(InboxRefreshTrigger.PositionAudit, auditRecheck.trigger)
+        assertEquals("match", auditRecheck.result)
+        assertEquals("0/0", auditRecheck.fields()["unread"])
+        assertEquals("read_ack", auditRecheck.fields()["followup"])
+        advanceTimeBy(ActivitySelectedReadFollowupDelayMillis + ActivityRowRereadDelayMillis + 1L)
+        runCurrent()
+        assertEquals(1, auditFixture.sent.size, "no selected follow-up after it")
 
         // 2. Deduplication per scope: two selected=1 unread=0/1 conflicts before 30s issue only one follow-up read.
         val served11 =

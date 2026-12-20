@@ -62,13 +62,28 @@ class SharedActivityStorePositionAuditTest {
         val inbox: RecordingInbox,
         val checks: MutableList<Pair<String, ActivityInPlaceCheck>>,
         val lowered: MutableList<ActivityListRowLowered>,
-        val foreground: MutableStateFlow<Boolean>
+        val foreground: MutableStateFlow<Boolean>,
+        val reads: GatedReadReceiptRepository? = null,
+        val coordinator: ReadReceiptCoordinator? = null,
     ) {
         fun row(key: String): InboxItem = store.state.value.items.first { it.key == key }
         val audits: List<ActivityInPlaceCheck> get() = checks.map { it.second }.filter { it.trigger == InboxRefreshTrigger.PositionAudit }
     }
 
-    private fun TestScope.loadedStore(lists: List<InboxSnapshot>, rowPosition: Boolean = true): Fixture {
+    /** Read-to-seq waits for [release] (the page's read on its way); everything else as [FakeReadReceiptRepository]. */
+    private class GatedReadReceiptRepository(
+        private val base: FakeReadReceiptRepository = FakeReadReceiptRepository(),
+    ) : ReadReceiptRepository by base {
+        val release = CompletableDeferred<Unit>()
+
+        override suspend fun markChannelReadToSeq(channelId: ChannelId, seq: Long): DataResult<ReadReceiptResult> {
+            release.await()
+            return DataResult.Content(ReadReceiptResult(channelId = channelId, seq = seq))
+        }
+    }
+
+    /** [coordinated]: the page's reads go through a [ReadReceiptCoordinator] the store can see acked. */
+    private fun TestScope.loadedStore(lists: List<InboxSnapshot>, rowPosition: Boolean = true, coordinated: Boolean = false): Fixture {
         val inbox = RecordingInbox(lists)
         val checks = mutableListOf<Pair<String, ActivityInPlaceCheck>>()
         val lowered = mutableListOf<ActivityListRowLowered>()
@@ -77,6 +92,7 @@ class SharedActivityStorePositionAuditTest {
             activityStore(
                 scope = backgroundScope,
                 inboxRepository = inbox,
+                readReceiptOwnerFactory = { serverId, accountId -> ReadReceiptOwner("test-env", accountId, serverId) },
                 realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
                 nowMillis = { testScheduler.currentTime },
                 appForeground = foreground,
@@ -85,45 +101,56 @@ class SharedActivityStorePositionAuditTest {
                 inPlaceCheckSink = { serverId, check -> checks += serverId to check },
                 listRowLoweredSink = { _, row -> lowered += row }
             )
+        val reads = if (coordinated) GatedReadReceiptRepository() else null
+        val coordinator = reads?.let { ReadReceiptCoordinator(scope = backgroundScope, repository = it) }
+        if (coordinator != null) store.updateRuntimeIntegrations(readReceiptCoordinator = coordinator)
         store.dispatch(SharedActivityIntent.LoadInitial)
         runCurrent()
-        return Fixture(store, inbox, checks, lowered, foreground)
+        return Fixture(store, inbox, checks, lowered, foreground, reads, coordinator)
     }
 
     private val channelRow =
         activityItem("channel-1").copy(latestActivitySeq = "10", readStateLatestActivitySeq = "10")
 
-    private fun live(id: String, channelId: String, seq: Long) =
-        SharedActivityIntent.ApplyRealtimeEvent(MessageNew(message(id, channelId = channelId, seq = seq)))
+    private fun live(id: String, channelId: String, seq: Long, activeConversationId: String? = null) =
+        SharedActivityIntent.ApplyRealtimeEvent(MessageNew(message(id, channelId = channelId, seq = seq)), activeConversationId = activeConversationId)
 
-    /** [count] live messages on channel-1 after seq 10 (each applied in place: 11, 12, ...). */
-    private fun TestScope.applyLive(f: Fixture, count: Int, from: Long = 11L) {
-        repeat(count) { index -> f.store.dispatch(live("m-${from + index}", "channel-1", seq = from + index)) }
+    /**
+     * [count] live messages on channel-1 after seq 10 (each applied in place: 11, 12, ...). [open]: channel-1 is the
+     * conversation open on screen, so each is read on arrival.
+     */
+    private fun TestScope.applyLive(f: Fixture, count: Int, from: Long = 11L, open: Boolean = false) {
+        repeat(count) { index ->
+            f.store.dispatch(live("m-${from + index}", "channel-1", seq = from + index, activeConversationId = "channel-1".takeIf { open }))
+        }
         runCurrent()
     }
+
+    private fun ActivityInPlaceCheck.fields(): Map<String, String> =
+        outcomeDetail.split(';').associate { it.substringBefore('=') to it.substringAfter('=', "") }
 
     private fun TestScope.untilRowRead() {
         advanceTimeBy(ActivityRowRereadDelayMillis + 1L)
         runCurrent()
     }
 
-    /** The row as the server would serve it after the 20 live messages (11..30). */
-    private val servedAt30 = channelRow.copy(unreadCount = 20, latestActivitySeq = "30", readStateLatestActivitySeq = "30")
+    /** The row as the server would serve it after the 5 live messages (11..15). */
+    private val servedAt15 = channelRow.copy(unreadCount = 5, latestActivitySeq = "15", readStateLatestActivitySeq = "15")
 
     @Test
-    fun theTwentiethAppliedLiveMessageAuditsItsRowOnce() = runTest {
+    fun theFifthAppliedLiveMessageAuditsItsRowOnce() = runTest {
         val f = loadedStore(listOf(snapshot(listOf(channelRow))))
-        applyLive(f, 19)
+        applyLive(f, 4)
         untilRowRead()
-        assertEquals(emptyList(), f.inbox.rowReads, "1 in 20: the 19 before read nothing")
+        assertEquals(emptyList(), f.inbox.rowReads, "1 in 5: the 4 before read nothing")
 
-        applyLive(f, 1, from = 30L)
+        applyLive(f, 1, from = 15L)
         untilRowRead()
         assertEquals(
             listOf(Read(InboxFetchReason.PositionAudit, InboxRefreshTriggerCount(InboxRefreshTrigger.PositionAudit), listOf("channel-1"))),
             f.inbox.rowReads
         )
-        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt30)).copy(inboxBackend = "risingwave")))
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt15)).copy(inboxBackend = "risingwave")))
         runCurrent()
 
         val (serverId, check) = f.checks.single()
@@ -137,8 +164,8 @@ class SharedActivityStorePositionAuditTest {
                 outcome = ActivityInPlaceCheckOutcome.Noop,
                 sampleRate = 1,
                 outcomeDetail =
-                    "trigger=position_audit;existed=1;result=match;unread=20/20;mention=0/0;position=30/30" +
-                        ";reread=position;age_ms=0;read_state=0",
+                    "trigger=position_audit;existed=1;result=match;unread=5/5;mention=0/0;position=15/15" +
+                        ";read_on_arrival=0;own=0;reread=position;age_ms=0;read_state=0",
                 timestampMillis = check.timestampMillis,
                 scope = "row",
                 reread = "position",
@@ -147,11 +174,11 @@ class SharedActivityStorePositionAuditTest {
             check
         )
 
-        // The 40th audits again; the 21st..39th do not.
-        applyLive(f, 19, from = 31L)
+        // The 10th audits again; the 6th..9th do not.
+        applyLive(f, 4, from = 16L)
         untilRowRead()
         assertEquals(1, f.inbox.rowReads.size)
-        applyLive(f, 1, from = 50L)
+        applyLive(f, 1, from = 20L)
         untilRowRead()
         assertEquals(2, f.inbox.rowReads.size)
     }
@@ -159,7 +186,7 @@ class SharedActivityStorePositionAuditTest {
     @Test
     fun theFlagOffKeepsTheMinuteReconcileAndTheFlagOnDropsIt() = runTest {
         val off = loadedStore(listOf(snapshot(listOf(channelRow))), rowPosition = false)
-        applyLive(off, 20)
+        applyLive(off, ActivityPositionAuditEvery)
         advanceTimeBy(ActivityInPlaceReconcileIntervalMillis + 1L)
         runCurrent()
         assertEquals(emptyList(), off.inbox.rowReads, "flag off: no audit")
@@ -167,7 +194,7 @@ class SharedActivityStorePositionAuditTest {
         assertEquals(emptyList(), off.checks)
 
         val on = loadedStore(listOf(snapshot(listOf(channelRow))))
-        applyLive(on, 20)
+        applyLive(on, ActivityPositionAuditEvery)
         advanceTimeBy(ActivityInPlaceReconcileIntervalMillis + 1L)
         runCurrent()
         assertEquals(listOf(InboxFetchReason.Initial), on.inbox.listReads.map { it.reason }, "flag on: no minute reconcile")
@@ -177,9 +204,9 @@ class SharedActivityStorePositionAuditTest {
     @Test
     fun anAuditThatDisagreesIsAConflict() = runTest {
         val f = loadedStore(listOf(snapshot(listOf(channelRow))))
-        applyLive(f, 20)
+        applyLive(f, 5)
         untilRowRead()
-        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt30.copy(unreadCount = 19)))))
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt15.copy(unreadCount = 4)))))
         runCurrent()
 
         val check = f.audits.single()
@@ -187,19 +214,19 @@ class SharedActivityStorePositionAuditTest {
         assertEquals(ActivityInPlaceDriftField.Unread, check.field)
         assertEquals(1, check.sampleRate)
         assertEquals(null, check.backend, "no X-Raft-Inbox-Backend: not sent")
-        assertEquals(19, f.row(channelRow.key).unreadCount, "the answer is taken")
+        assertEquals(4, f.row(channelRow.key).unreadCount, "the answer is taken")
     }
 
-    /** The row after a 21st live message (seq 31), as the server would serve it. */
-    private val servedAt31 = channelRow.copy(unreadCount = 21, latestActivitySeq = "31", readStateLatestActivitySeq = "31")
+    /** The row after a 6th live message (seq 16), as the server would serve it. */
+    private val servedAt16 = channelRow.copy(unreadCount = 6, latestActivitySeq = "16", readStateLatestActivitySeq = "16")
 
-    /** An audit (the 20th live message) whose row moves (seq 31) before its answer (at 30). */
+    /** An audit (the 5th live message) whose row moves (seq 16) before its answer (at 15). */
     private fun TestScope.movedAudit(): Fixture {
         val f = loadedStore(listOf(snapshot(listOf(channelRow))))
-        applyLive(f, 20)
+        applyLive(f, 5)
         untilRowRead()
-        applyLive(f, 1, from = 31L)
-        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt30))))
+        applyLive(f, 1, from = 16L)
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt15))))
         runCurrent()
         return f
     }
@@ -215,15 +242,15 @@ class SharedActivityStorePositionAuditTest {
         advanceTimeBy(ActivityAuditFollowupDelayMillis + 1L)
         untilRowRead()
         assertEquals(listOf(InboxFetchReason.PositionAudit, InboxFetchReason.PositionAudit), f.inbox.rowReads.map { it.reason })
-        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt31))))
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt16))))
         runCurrent()
 
         val check = f.audits.single()
         assertEquals("match", check.result)
         assertEquals(1, check.sampleRate)
         assertEquals(
-            "trigger=position_audit;existed=1;result=match;unread=21/21;mention=0/0;position=31/31;followup=moved" +
-                ";reread=position;age_ms=0;read_state=0",
+            "trigger=position_audit;existed=1;result=match;unread=6/6;mention=0/0;position=16/16;followup=moved" +
+                ";read_on_arrival=0;own=0;reread=position;age_ms=0;read_state=0",
             check.outcomeDetail
         )
         assertTrue(check.isFollowupCheck())
@@ -234,15 +261,15 @@ class SharedActivityStorePositionAuditTest {
         val f = movedAudit()
         advanceTimeBy(ActivityAuditFollowupDelayMillis + 1L)
         untilRowRead()
-        applyLive(f, 1, from = 32L)
-        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt31))))
+        applyLive(f, 1, from = 17L)
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt16))))
         runCurrent()
 
         val check = f.audits.single()
         assertEquals("not_judged" to ActivityAuditNotJudgedCause.Moved, check.result to check.notJudgedCause)
         assertEquals(
-            "trigger=position_audit;existed=1;result=not_judged;cause=moved;unread=22/21;mention=0/0;position=32/31;followup=moved" +
-                ";reread=position;age_ms=0;read_state=0",
+            "trigger=position_audit;existed=1;result=not_judged;cause=moved;unread=7/6;mention=0/0;position=17/16;followup=moved" +
+                ";read_on_arrival=0;own=0;reread=position;age_ms=0;read_state=0",
             check.outcomeDetail
         )
         // One follow-up only: nothing more is read.
@@ -255,21 +282,21 @@ class SharedActivityStorePositionAuditTest {
     @Test
     fun aMovedAuditWhileTheRowsFollowupWaitsEndsNotJudgedAtOnce() = runTest {
         val f = loadedStore(listOf(snapshot(listOf(channelRow))))
-        applyLive(f, 20)
+        applyLive(f, 5)
         untilRowRead()
         // Behind: judged up to the answer, and a `behind` follow-up waits for the row.
         f.inbox.rowAnswer!!.complete(
-            DataResult.Content(snapshot(listOf(servedAt30.copy(unreadCount = 19, latestActivitySeq = "29", readStateLatestActivitySeq = "29"))))
+            DataResult.Content(snapshot(listOf(servedAt15.copy(unreadCount = 4, latestActivitySeq = "14", readStateLatestActivitySeq = "14"))))
         )
         runCurrent()
         assertEquals("match_up_to_answer", f.audits.single().result)
 
-        // The 40th live message audits again; the row moves (51) before that answer (50).
-        applyLive(f, 20, from = 31L)
+        // The 10th live message audits again; the row moves (21) before that answer (20).
+        applyLive(f, 5, from = 16L)
         untilRowRead()
-        applyLive(f, 1, from = 51L)
+        applyLive(f, 1, from = 21L)
         f.inbox.rowAnswer!!.complete(
-            DataResult.Content(snapshot(listOf(channelRow.copy(unreadCount = 40, latestActivitySeq = "50", readStateLatestActivitySeq = "50"))))
+            DataResult.Content(snapshot(listOf(channelRow.copy(unreadCount = 10, latestActivitySeq = "20", readStateLatestActivitySeq = "20"))))
         )
         runCurrent()
 
@@ -277,8 +304,8 @@ class SharedActivityStorePositionAuditTest {
         assertEquals(2, f.audits.size, "every audit scheduled is still one check")
         assertEquals("not_judged" to ActivityAuditNotJudgedCause.Moved, dropped.result to dropped.notJudgedCause)
         assertEquals(
-            "trigger=position_audit;existed=1;result=not_judged;cause=moved;unread=41/40;mention=0/0;position=51/50" +
-                ";followup_dropped=1;reread=position;age_ms=0;read_state=0",
+            "trigger=position_audit;existed=1;result=not_judged;cause=moved;unread=11/10;mention=0/0;position=21/20" +
+                ";read_on_arrival=0;own=0;followup_dropped=1;reread=position;age_ms=0;read_state=0",
             dropped.outcomeDetail
         )
         assertFalse(dropped.isFollowupCheck())
@@ -287,7 +314,7 @@ class SharedActivityStorePositionAuditTest {
     @Test
     fun aRereadAskedWhileTheAuditWaitsSupersedesIt() = runTest {
         val f = loadedStore(listOf(snapshot(listOf(channelRow))))
-        applyLive(f, 20)
+        applyLive(f, 5)
         // At or below the row's position, never applied: ambiguous, the row is re-read.
         f.store.dispatch(live("m-5", "channel-1", seq = 5L))
         runCurrent()
@@ -303,7 +330,7 @@ class SharedActivityStorePositionAuditTest {
     @Test
     fun aFailedAuditReadIsNotJudgedAndReadsNoList() = runTest {
         val f = loadedStore(listOf(snapshot(listOf(channelRow))))
-        applyLive(f, 20)
+        applyLive(f, 5)
         untilRowRead()
         f.inbox.rowAnswer!!.complete(DataResult.Error(ScreenError(code = "network")))
         advanceTimeBy(ActivityRealtimeBackgroundRefreshIntervalMillis + 1L)
@@ -316,7 +343,7 @@ class SharedActivityStorePositionAuditTest {
     @Test
     fun anAuditedRowTheAnswerLeavesOutIsNotJudgedAndRetriesBeforeRemovingWithoutListReread() = runTest {
         val f = loadedStore(listOf(snapshot(listOf(channelRow))))
-        applyLive(f, 20)
+        applyLive(f, 5)
         untilRowRead()
         f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(emptyList())))
         runCurrent()
@@ -340,25 +367,25 @@ class SharedActivityStorePositionAuditTest {
     @Test
     fun anAuditAnswerBehindTheRowJudgesUpToItAndReadsTheRowOnceMore() = runTest {
         val f = loadedStore(listOf(snapshot(listOf(channelRow))))
-        applyLive(f, 20)
+        applyLive(f, 5)
         untilRowRead()
         // The view a moment behind: the answer is at 29 with 19 unread.
         f.inbox.rowAnswer!!.complete(
-            DataResult.Content(snapshot(listOf(servedAt30.copy(unreadCount = 19, latestActivitySeq = "29", readStateLatestActivitySeq = "29"))))
+            DataResult.Content(snapshot(listOf(servedAt15.copy(unreadCount = 4, latestActivitySeq = "14", readStateLatestActivitySeq = "14"))))
         )
         runCurrent()
         val first = f.audits.single()
         assertEquals("match_up_to_answer", first.result)
-        assertTrue(first.outcomeDetail.contains(";position=30/29;answer_behind=1;merged=20/30;kept_state="), first.outcomeDetail)
+        assertTrue(first.outcomeDetail.contains(";position=15/14;read_on_arrival=0;own=0;answer_behind=1;merged=5/15;kept_state="), first.outcomeDetail)
 
         advanceTimeBy(ActivityAuditFollowupDelayMillis + 1L)
         untilRowRead()
         assertEquals(listOf(InboxFetchReason.PositionAudit, InboxFetchReason.PositionAudit), f.inbox.rowReads.map { it.reason })
-        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt30))))
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt15))))
         runCurrent()
         val followup = f.audits.last()
         assertEquals("match", followup.result)
-        assertTrue(followup.outcomeDetail.contains(";position=30/30;followup=behind;"), followup.outcomeDetail)
+        assertTrue(followup.outcomeDetail.contains(";position=15/15;followup=behind;"), followup.outcomeDetail)
         // #raft-architecture:#81: the row's first full judgment after the partial one.
         assertTrue(followup.outcomeDetail.endsWith(";after_up_to_answer=1"), followup.outcomeDetail)
     }
@@ -617,17 +644,81 @@ class SharedActivityStorePositionAuditTest {
         assertEquals(emptyList(), f.inbox.rowReads, "background patches must not schedule audits")
         assertEquals(emptyList(), f.audits, "background patches must not emit page_hidden")
 
-        // Return to foreground with Activity visible: sampling resumes cleanly on the 20th visible patch.
+        // Return to foreground with Activity visible: sampling resumes cleanly on the 5th visible patch.
         f.foreground.value = true
         runCurrent()
-        applyLive(f, 19, from = 61L)
+        applyLive(f, 4, from = 61L)
         untilRowRead()
-        assertEquals(emptyList(), f.inbox.rowReads, "first 19 visible patches wait for 20th")
+        assertEquals(emptyList(), f.inbox.rowReads, "first 4 visible patches wait for the 5th")
 
-        applyLive(f, 1, from = 80L)
+        applyLive(f, 1, from = 65L)
         untilRowRead()
-        assertEquals(1, f.inbox.rowReads.size, "20th visible patch schedules audit")
+        assertEquals(1, f.inbox.rowReads.size, "5th visible patch schedules audit")
         assertEquals(InboxFetchReason.PositionAudit, f.inbox.rowReads.single().reason)
+    }
+
+    /**
+     * #raft-architecture:#67 (Tenny 590bd425): the 5th live message lands in the conversation open on screen and is
+     * read on arrival. The page coalesces its read ~2 s, past the audit's 1.5 s row read, so an answer read then
+     * still counts the message (`unread 0/1`, a false conflict). The audit's row read waits for that read's ack.
+     */
+    @Test
+    fun anAuditOfAMessageReadOnArrivalReadsItsRowOnlyOnceThePagesReadIsAcked() = runTest {
+        val f = loadedStore(listOf(snapshot(listOf(channelRow))), coordinated = true)
+        applyLive(f, 5, open = true)
+        assertEquals(0, f.row(channelRow.key).unreadCount, "read on arrival")
+        // The page's read through 15 goes out after its coalesce window and is not acked yet.
+        advanceTimeBy(2_000L)
+        f.coordinator!!.markReadToSeq(ReadReceiptOwner("test-env", "user-1", "server-1"), ChannelId("channel-1"), 15L)
+        advanceTimeBy(ActivityAuditReadAckWaitMaxMillis - 3_000L)
+        runCurrent()
+        assertEquals(emptyList(), f.inbox.rowReads, "the audit waits for the page's read")
+
+        f.reads!!.release.complete(Unit)
+        runCurrent()
+        untilRowRead()
+        untilRowRead()
+        assertEquals(listOf(InboxFetchReason.PositionAudit), f.inbox.rowReads.map { it.reason }, "read once the read is acked")
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt15.copy(unreadCount = 0)))))
+        runCurrent()
+
+        val check = f.audits.single()
+        assertEquals(ActivityInPlaceCheckOutcome.Noop to "match", check.outcome to check.result)
+        assertEquals("1" to "0", check.fields()["read_on_arrival"] to check.fields()["own"])
+    }
+
+    /**
+     * #raft-architecture:#67 (Tenny 590bd425): where the page's read is not seen acked in time, the audit still reads,
+     * but a drift it finds is not sent: the re-check ~30 s later is its verdict, sent as the audit's one check. A
+     * re-check that agrees is no conflict; one that still disagrees is.
+     */
+    @Test
+    fun anAuditWhoseReadOnArrivalIsNotSeenAckedIsJudgedByItsRecheck() = runTest {
+        fun TestScope.recheckAfterUnackedRead(recheckUnread: Int): Fixture {
+            val f = loadedStore(listOf(snapshot(listOf(channelRow))), coordinated = true)
+            applyLive(f, 5, open = true)
+            advanceTimeBy(ActivityAuditReadAckWaitMaxMillis)
+            untilRowRead()
+            assertEquals(1, f.inbox.rowReads.size, "read after the wait, its read never acked")
+            f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt15.copy(unreadCount = 1)))))
+            runCurrent()
+            assertEquals(emptyList(), f.audits, "an answer that may predate the read is no verdict")
+
+            advanceTimeBy(ActivityAuditReadAckFollowupDelayMillis)
+            untilRowRead()
+            assertEquals(listOf(InboxFetchReason.PositionAudit, InboxFetchReason.PositionAudit), f.inbox.rowReads.map { it.reason })
+            f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt15.copy(unreadCount = recheckUnread)))))
+            runCurrent()
+            return f
+        }
+
+        val converged = recheckAfterUnackedRead(recheckUnread = 0).audits.single()
+        assertEquals(ActivityInPlaceCheckOutcome.Noop to "match", converged.outcome to converged.result)
+        assertEquals(listOf("read_ack", "1"), listOf(converged.fields()["followup"], converged.fields()["read_on_arrival"]))
+
+        val stuck = recheckAfterUnackedRead(recheckUnread = 1).audits.single()
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict to "unread", stuck.outcome to stuck.result)
+        assertEquals("read_ack", stuck.fields()["followup"])
     }
 
     private fun readState(channelId: String, maxReadSeq: Long) =
