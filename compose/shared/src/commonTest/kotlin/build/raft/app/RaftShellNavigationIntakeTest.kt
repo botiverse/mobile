@@ -13,6 +13,11 @@ import build.raft.app.settings.MessageLinkNavigationSource
 import build.raft.app.settings.RAFT_APP_SHELL_PAGE
 import build.raft.app.agents.RaftPendingAgentDmLink
 import build.raft.app.agents.RaftPendingSetupDialogLink
+import build.raft.app.agents.RaftSetupDialog
+import build.raft.app.agents.RaftSetupDialogLink
+import build.raft.app.agents.RaftSetupDialogLinkInbox
+import build.raft.app.settings.appShellLivePageLinkSessionReady
+import build.raft.app.shell.RaftServerPickerLinkInbox
 import build.raft.app.settings.RaftPendingDataExportLink
 import build.raft.app.settings.appShellLiveNavigationHomeStartAllowed
 import build.raft.app.settings.appShellShouldClearToShellRoot
@@ -1157,6 +1162,112 @@ class RaftShellNavigationIntakeTest {
         assertFalse(appShellShouldClearToShellRoot(switchedServer = false, targetServerId = "server-b", hostTopPage = topShell))
     }
 
+    /**
+     * Jony, iOS 1.43.0: the recap's "Add computer" switched to a server still in setup, then its
+     * "Create agent" logged `raft_link_tap route=setup_dialog id=3` and nothing more. After the switch
+     * the message-link gate (setup admission of the new server, the covered shell's frozen
+     * composition) stayed false and the take returned silently. A setup-dialog link needs only a
+     * signed-in session, and a wait is logged.
+     */
+    @Test
+    fun aSetupDialogLinkAfterALinkSwitchedToAServerInSetupIsStillTaken() = runTest {
+        val setupDialogInbox = RaftSetupDialogLinkInbox(nowEpochMillis = { 1_000L })
+        val serverPickerInbox = RaftServerPickerLinkInbox(nowEpochMillis = { 1_000L })
+        val intake = RaftShellNavigationIntake(
+            coordinator = coordinator,
+            inbox = inbox,
+            setupDialogInbox = setupDialogInbox,
+            serverPickerInbox = serverPickerInbox,
+        )
+        // The first link switches to the new server: its setup blocks Home from then on; the
+        // signed-in session stays.
+        host.pageSessionReady = true
+        host.onOpenSetupDialog = { host.sessionReady = false }
+        val running = launch { intake.run(host) }
+        advanceUntilIdle()
+
+        setupDialogInbox.submit(RaftSetupDialogLink("new-server", RaftSetupDialog.AddComputer), "message_link_tap")
+        advanceUntilIdle()
+        assertEquals(listOf(RaftSetupDialog.AddComputer), host.openedSetupDialogLinks.map { it.link.dialog })
+        assertFalse(host.messageLinkSessionReady())
+
+        setupDialogInbox.submit(RaftSetupDialogLink("new-server", RaftSetupDialog.CreateAgent), "message_link_tap")
+        advanceUntilIdle()
+        assertNull(setupDialogInbox.pending.value, "the second link was taken")
+        assertEquals(
+            listOf(RaftSetupDialog.AddComputer, RaftSetupDialog.CreateAgent),
+            host.openedSetupDialogLinks.map { it.link.dialog },
+        )
+        assertTrue(host.logs.contains("setup_dialog_link_take id=2 source=message_link_tap"))
+
+        // `/servers` (the recap's "Create server") is not held by the new server's setup either.
+        serverPickerInbox.submit("message_link_tap")
+        advanceUntilIdle()
+        assertEquals(1, host.openedServerPickerLinks.size)
+
+        // A message link still waits for Home, says so once, and opens once the session is ready.
+        inbox.submit(RaftMessageLink("acme", ConversationKind.Channel, "channel-1", messageId = "message-9"), "ios_universal_link")
+        advanceUntilIdle()
+        repeat(3) {
+            intake.wake()
+            advanceUntilIdle()
+        }
+        assertTrue(host.performed.isEmpty())
+        assertEquals(1, host.logs.count { it == "message_link_take_skipped id=1 reason=session_not_ready" })
+        host.sessionReady = true
+        intake.wake()
+        advanceUntilIdle()
+        assertNull(inbox.pending.value)
+        assertIs<WindowNavigationAction.OpenConversation>(host.performed.single())
+        running.cancel()
+    }
+
+    @Test
+    fun aSetupDialogLinkSubmittedWhileSignedOutIsLoggedOnceAndTakenOnceReady() = runTest {
+        val setupDialogInbox = RaftSetupDialogLinkInbox(nowEpochMillis = { 1_000L })
+        val intake = RaftShellNavigationIntake(coordinator = coordinator, inbox = inbox, setupDialogInbox = setupDialogInbox)
+        host.sessionReady = false
+        val running = launch { intake.run(host) }
+        advanceUntilIdle()
+
+        setupDialogInbox.submit(RaftSetupDialogLink("acme", RaftSetupDialog.CreateAgent), "message_link_tap")
+        advanceUntilIdle()
+        repeat(3) {
+            intake.wake()
+            advanceUntilIdle()
+        }
+        assertTrue(host.openedSetupDialogLinks.isEmpty())
+        assertEquals(1, host.logs.count { it == "setup_dialog_link_take_skipped id=1 reason=session_not_ready" })
+
+        host.sessionReady = true
+        intake.wake()
+        advanceUntilIdle()
+        assertNull(setupDialogInbox.pending.value)
+        assertEquals(1, host.openedSetupDialogLinks.size)
+        intake.wake()
+        advanceUntilIdle()
+        assertEquals(1, host.openedSetupDialogLinks.size)
+        running.cancel()
+    }
+
+    @Test
+    fun aPageLinkNeedsASignedInSessionThatIsNotACachedRestore() {
+        val session =
+            StoredAuthSession(
+                user = StoredAuthUser(id = "user-1", email = "a@raft.build", displayName = "Artin"),
+                accessToken = "tok",
+                refreshToken = "ref",
+                selectedServerId = "server-b",
+                selectedServerSlug = "b",
+                servers = listOf(StoredAuthServer(id = "server-b", name = "B", slug = "b")),
+            )
+        assertFalse(appShellLivePageLinkSessionReady(SharedAuthGateState.AuthRequired))
+        assertFalse(
+            appShellLivePageLinkSessionReady(SharedAuthGateState.Ready(session, phase = SharedAuthReadyPhase.CachedRestorePending))
+        )
+        assertTrue(appShellLivePageLinkSessionReady(SharedAuthGateState.Ready(session, phase = SharedAuthReadyPhase.Confirmed)))
+    }
+
     /** [body] with the intake running (a foreground child, so advanceUntilIdle runs it), stopped after. */
     private fun intakeTest(body: suspend TestScope.() -> Unit) = runTest {
         val running = launch { intake.run(host) }
@@ -1209,7 +1320,14 @@ internal class FakeShellNavigationIntakeHost : RaftShellNavigationIntakeHost {
     /** Runs after each [perform] is recorded (a UI test shows the opened page). */
     var onPerform: (WindowNavigationAction) -> Unit = {}
 
+    /** [pageLinkSessionReady]; null: the same as [sessionReady]. */
+    var pageSessionReady: Boolean? = null
+    /** Runs when a setup-dialog link opens (a test switches servers there). */
+    var onOpenSetupDialog: () -> Unit = {}
+
     override fun messageLinkSessionReady(): Boolean = sessionReady
+
+    override fun pageLinkSessionReady(): Boolean = pageSessionReady ?: sessionReady
 
     override suspend fun resolveMessageLink(taken: RaftPendingMessageLink): WindowNavigationIntent =
         WindowNavigationIntent(
@@ -1248,6 +1366,7 @@ internal class FakeShellNavigationIntakeHost : RaftShellNavigationIntakeHost {
 
     override suspend fun openSetupDialogLink(taken: RaftPendingSetupDialogLink) {
         openedSetupDialogLinks += taken
+        onOpenSetupDialog()
     }
 
     override fun openDownloadCenter(taken: RaftPendingDownloadCenterLaunch) {
