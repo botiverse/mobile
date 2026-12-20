@@ -33,7 +33,8 @@ class RaftFilePreviewLaunchContractTest {
                 "galleryAttachmentIds",
                 "galleryIndex",
                 "agentId",
-                "workspacePath"
+                "workspacePath",
+                "commentImageChannelId"
             ),
             names
         )
@@ -138,6 +139,7 @@ class RaftFilePreviewLaunchContractTest {
                         attachmentId = "attachment-2",
                         attachmentCommentsEnabled = true,
                         commentsInitiallyOpen = true,
+                        commentImageChannelId = "channel-general",
                         imageGallery =
                             listOf(
                                 RaftFilePreviewGalleryImage(attachmentId = "attachment-1", name = "one.png"),
@@ -162,6 +164,8 @@ class RaftFilePreviewLaunchContractTest {
         assertEquals(1, trace.payload.imageGalleryIndex)
         assertTrue(trace.payload.attachmentCommentsEnabled)
         assertTrue(trace.payload.commentsInitiallyOpen)
+        // The comment box's Add image needs it (attachmentCommentTakesImages); the page is always rebuilt from the route.
+        assertEquals("channel-general", trace.payload.commentImageChannelId)
         assertEquals("", trace.payload.title)
         assertNull(trace.payload.imageUrl)
         assertEquals("", trace.payload.composerImageActionId)
