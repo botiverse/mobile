@@ -7,6 +7,7 @@ import build.raft.app.agents.RaftSetupDialogLinkExecutionHost
 import build.raft.app.agents.RaftSetupDialogLinkInbox
 import build.raft.app.agents.executeRaftSetupDialogLink
 import build.raft.app.agents.parseRaftSetupDialogLink
+import build.raft.app.agents.switchToRaftLinkServer
 import build.raft.app.data.ScreenError
 import build.raft.app.data.ScreenLoadState
 import build.raft.app.data.SettingsComputersSnapshot
@@ -171,6 +172,18 @@ class SetupDialogLinkTest {
         executeRaftSetupDialogLink(RaftPendingSetupDialogLink(3L, RaftSetupDialogLink("elsewhere", RaftSetupDialog.AddComputer), 1_000L, "tap"), stranger)
         assertEquals(1, stranger.serverNotFound)
         assertTrue(stranger.opened.isEmpty())
+    }
+
+    /** The setup-blocked shell's switch for an agent-DM link into another server (the recap's "Say hi"). */
+    @Test
+    fun aLinkServerSwitchSwitchesOnlyToAnotherOfTheAccountsServers() = runTest {
+        val host = FakeSetupDialogHost(session("server-1"))
+        assertEquals("switched", switchToRaftLinkServer("ACME", host))
+        assertEquals(listOf("server-2"), host.switchedServers)
+        assertEquals("same_server", switchToRaftLinkServer("acme", host))
+        assertEquals("server_not_found", switchToRaftLinkServer("elsewhere", host))
+        assertEquals(listOf("server-2"), host.switchedServers)
+        assertTrue(host.opened.isEmpty(), "a switch opens no page of its own")
     }
 
     @Test

@@ -12,6 +12,8 @@ import build.raft.app.resolveThreadRouteIdentity
 import build.raft.app.settings.MessageLinkNavigationSource
 import build.raft.app.settings.RAFT_APP_SHELL_PAGE
 import build.raft.app.agents.RaftPendingAgentDmLink
+import build.raft.app.agents.RaftAgentDmLink
+import build.raft.app.agents.RaftAgentDmLinkInbox
 import build.raft.app.agents.RaftPendingSetupDialogLink
 import build.raft.app.agents.RaftSetupDialog
 import build.raft.app.agents.RaftSetupDialogLink
@@ -1282,6 +1284,7 @@ class RaftShellNavigationIntakeTest {
             openSetupDialog = { blockedOpened += it },
             openServerPicker = { blockedPickers += it },
             closeCover = { false },
+            switchToServer = { "same_server" },
             shellId = "shell:default",
             observeLive = {},
             logger = { blockedLogs += it },
@@ -1291,7 +1294,6 @@ class RaftShellNavigationIntakeTest {
         assertEquals(listOf(RaftSetupDialog.CreateAgent), blockedOpened.map { it.link.dialog }, state(6))
         assertNull(setupDialogInbox.pending.value, "the second link was taken")
         assertTrue(blockedLogs.contains("navigation_intake_run_start shell=shell:default mode=setup_blocked"), state(7))
-        assertTrue(blockedLogs.contains("setup_dialog_link_wake id=2 mode=setup_blocked"), state(8))
         assertTrue(blockedLogs.contains("setup_dialog_link_take id=2 source=message_link_tap"), state(9))
 
         // `/servers` is taken there too; a link submitted while signed out waits and is logged once.
@@ -1326,6 +1328,71 @@ class RaftShellNavigationIntakeTest {
         assertEquals(listOf(SERVER), host.openedActivityServers, state(19))
         assertEquals(1, host.openedSetupDialogLinks.size, "the Home host did not reopen what the setup host opened")
         homeRun.cancel()
+    }
+
+    /**
+     * The recap's agent-DM buttons ("Say hi") name another server whose Home is fine while the
+     * current server's setup blocks Home: the setup-blocked host switches there once (it does not
+     * take the link), and that server's Home host takes and opens it. Into a server whose setup
+     * blocks Home too, the link keeps waiting.
+     */
+    @Test
+    fun anAgentDmLinkIntoAnotherServerSwitchesThereFromTheSetupBlockedShell() = runTest {
+        val agentDmInbox = RaftAgentDmLinkInbox(nowEpochMillis = { 1_000L })
+        val intake = RaftShellNavigationIntake(coordinator = coordinator, inbox = inbox, agentDmInbox = agentDmInbox)
+        val blockedLogs = mutableListOf<String>()
+        val switches = mutableListOf<String>()
+        var switchResult = "switched"
+        val blockedHost = RaftSetupBlockedShellNavigationIntakeHost(
+            signedIn = { true },
+            openSetupDialog = {},
+            openServerPicker = {},
+            closeCover = { false },
+            switchToServer = { slug ->
+                switches += slug
+                switchResult
+            },
+            shellId = "shell:default",
+            observeLive = {},
+            logger = { blockedLogs += it },
+        )
+        val blockedRun = launch { intake.run(blockedHost) }
+        advanceUntilIdle()
+
+        agentDmInbox.submit(RaftAgentDmLink("mobile-bench-large-v1", "agent-7"), "message_link_tap")
+        advanceUntilIdle()
+        repeat(3) {
+            intake.wake()
+            advanceUntilIdle()
+        }
+        val state = "logs=$blockedLogs switches=$switches"
+        assertEquals(listOf("mobile-bench-large-v1"), switches, "asked once: $state")
+        assertTrue(blockedLogs.contains("agent_dm_link_server_switch id=1 result=switched mode=setup_blocked"), state)
+        assertTrue(blockedLogs.contains("agent_dm_link_take_skipped id=1 reason=session_not_ready"), state)
+        assertEquals(1L, agentDmInbox.pending.value?.id, "the setup-blocked host never takes it: $state")
+
+        // The switched-to server's Home mounts: the Home host takes over and opens the link.
+        blockedRun.cancel()
+        advanceUntilIdle()
+        val homeRun = launch { intake.run(host) }
+        advanceUntilIdle()
+        assertNull(agentDmInbox.pending.value, "logs=${host.logs}")
+        assertEquals("agent-7", host.openedAgentDmLinks.single().link.agentId)
+        homeRun.cancel()
+        advanceUntilIdle()
+
+        // A link into a server whose setup blocks Home too: it switches (or is already there) and waits.
+        switchResult = "same_server"
+        val blockedAgain = launch { intake.run(blockedHost) }
+        advanceUntilIdle()
+        agentDmInbox.submit(RaftAgentDmLink("blocked-server", "agent-8"), "message_link_tap")
+        advanceUntilIdle()
+        intake.wake()
+        advanceUntilIdle()
+        assertEquals(listOf("mobile-bench-large-v1", "blocked-server"), switches, "logs=$blockedLogs")
+        assertEquals(2L, agentDmInbox.pending.value?.id, "logs=$blockedLogs")
+        assertEquals(1, host.openedAgentDmLinks.size)
+        blockedAgain.cancel()
     }
 
     @Test

@@ -102,6 +102,14 @@ internal interface RaftShellNavigationIntakeHost {
      */
     val intakeMode: String get() = "home"
 
+    /**
+     * A pending link that needs Home names the server [serverSlug] while this shell cannot show
+     * Home: switch to it when it is another server, so that server's Home mounts and takes the link.
+     * Returns the outcome for the log (`switched`, `same_server`, `server_not_found`, ...); null when
+     * this host never switches (the Home host: its Home shows or is on its way).
+     */
+    suspend fun switchToPendingLinkServer(serverSlug: String): String? = null
+
     /** The coordinator's readiness, or null while Home may not start (nothing advances). */
     fun readiness(): WindowNavigationReadiness?
 
@@ -183,6 +191,9 @@ internal class RaftShellNavigationIntake(
 
     /** The last pending id per link kind logged as waiting for the session, so a wait logs once, not per wake. */
     private val notReadyLogged = mutableMapOf<String, Long>()
+
+    /** The last pending id per link kind its server switch was asked for, so a link asks once. */
+    private val serverSwitchAsked = mutableMapOf<String, Long>()
 
     /** Queues [intent] (a notification, banner or shortcut open) and wakes the intake. */
     fun enqueue(intent: WindowNavigationIntent): Boolean = coordinator.enqueue(intent).also { wake() }
@@ -267,9 +278,17 @@ internal class RaftShellNavigationIntake(
                     host.closeIncomingNavigationCover()
                     launch { host.openDataExportLink(taken) }
                 }
-                takeAgentDmLink(host)?.let { taken ->
+                val agentDmTaken = takeAgentDmLink(host)
+                if (agentDmTaken != null) {
                     host.closeIncomingNavigationCover()
-                    launch { host.openAgentDmLink(taken) }
+                    launch { host.openAgentDmLink(agentDmTaken) }
+                } else {
+                    agentDmLinkServerToSwitchTo(host)?.let { (id, serverSlug) ->
+                        launch {
+                            val result = host.switchToPendingLinkServer(serverSlug) ?: return@launch
+                            host.log("agent_dm_link_server_switch id=$id result=$result mode=${host.intakeMode}")
+                        }
+                    }
                 }
                 takeSetupDialogLink(host)?.let { taken ->
                     host.closeIncomingNavigationCover()
@@ -412,6 +431,19 @@ internal class RaftShellNavigationIntake(
         return taken
     }
 
+    /**
+     * A pending agent-DM link this shell cannot take for want of Home while signed in (the current
+     * server's setup blocks it): its id and server, once per link, for
+     * [RaftShellNavigationIntakeHost.switchToPendingLinkServer].
+     */
+    private fun agentDmLinkServerToSwitchTo(host: RaftShellNavigationIntakeHost): Pair<Long, String>? {
+        val pending = agentDmInbox.pending.value ?: return null
+        if (host.messageLinkSessionReady() || !host.pageLinkSessionReady()) return null
+        if (serverSwitchAsked["agent_dm_link"] == pending.id) return null
+        serverSwitchAsked["agent_dm_link"] = pending.id
+        return pending.id to pending.link.serverSlug
+    }
+
     private fun takeSetupDialogLink(host: RaftShellNavigationIntakeHost): RaftPendingSetupDialogLink? {
         val pending = setupDialogInbox.pending.value ?: return null
         if (!sessionReadyFor("setup_dialog_link", pending.id, host.pageLinkSessionReady(), host)) return null
@@ -508,13 +540,16 @@ internal class RaftShellNavigationIntake(
  * only running intake, so the recap's "Create agent" logged `raft_link_tap` and nothing else.
  * This host keeps the intake running there: the links that open a page of their own (setup dialog,
  * `/servers`) are taken and opened; every link or notification target that needs Home waits for
- * the Home host (never taken, never cleared here) and says so once.
+ * the Home host (never taken, never cleared here) and says so once. An agent-DM link into another
+ * server (the recap's "Say hi") switches to that server, whose Home then takes it; into this server,
+ * or one whose setup blocks Home too, it keeps waiting.
  */
 internal class RaftSetupBlockedShellNavigationIntakeHost(
     private val signedIn: () -> Boolean,
     private val openSetupDialog: suspend (RaftPendingSetupDialogLink) -> Unit,
     private val openServerPicker: (RaftPendingServerPickerLink) -> Unit,
     private val closeCover: suspend () -> Boolean,
+    private val switchToServer: suspend (serverSlug: String) -> String,
     private val shellId: String?,
     private val observeLive: suspend (wake: () -> Unit) -> Unit,
     private val logger: (String) -> Unit,
@@ -541,6 +576,9 @@ internal class RaftSetupBlockedShellNavigationIntakeHost(
     override fun topPageRoute(): ThreadRouteIdentity? = null
 
     override suspend fun closeIncomingNavigationCover(): Boolean = closeCover()
+
+    // An agent-DM link into another server switches there; that server's Home host then takes it.
+    override suspend fun switchToPendingLinkServer(serverSlug: String): String = switchToServer(serverSlug)
 
     override suspend fun observeLiveUpdates(wake: () -> Unit) = observeLive(wake)
 
