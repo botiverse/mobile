@@ -147,7 +147,7 @@ class SharedThreadStoreReadHandoffTest {
     )
 
     /** The page on its own scope; the read coordinator on the process' (the test's background scope). */
-    private fun TestScope.harness(
+    private suspend fun TestScope.harness(
         gateReads: Boolean = false,
         readOnSight: ConversationReadOnSight = ConversationReadOnSight(),
     ): Harness {
