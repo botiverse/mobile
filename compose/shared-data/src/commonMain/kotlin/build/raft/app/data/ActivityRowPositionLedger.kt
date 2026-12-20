@@ -205,6 +205,19 @@ import kotlinx.atomicfu.locks.synchronized
     }
 
     /**
+     * #proj-mobile:#723: a read noted through [seq] ([noteRead], a read on arrival) never reached the server: the
+     * read seq goes when nothing higher was noted since (a higher read, an ack, still holds). No ceiling is kept,
+     * unlike [forgetRead]: nothing was marked unread, and a later read of the same seq must still count.
+     */
+    fun withdrawRead(scopeId: String, seq: String) {
+        if (!isCanonicalActivitySeq(seq)) return
+        synchronized(lock) {
+            val kept = readSeqs[scopeId] ?: return
+            if (compareActivityRowSeq(kept, seq) <= 0) readSeqs.remove(scopeId)
+        }
+    }
+
+    /**
      * The server's read cursor for the conversation, from the durable read-state path (read state v1), which
      * keeps its own versions: its read seq becomes [seq], lower too. The last fold's cursor follows it (its
      * version stays: the checkpoint's), so a later checkpoint fold judges a rewind from the cursor applied here.

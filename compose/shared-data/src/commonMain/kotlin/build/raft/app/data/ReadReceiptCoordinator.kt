@@ -105,6 +105,8 @@ class ReadReceiptCoordinator(
     private val channels = mutableMapOf<ReadReceiptKey, ChannelQueue>()
     private val acknowledgedSeqs = mutableMapOf<ReadReceiptKey, Long>()
     private val knownFrontiers = mutableMapOf<ReadReceiptKey, ReadReceiptFrontier>()
+    private val unreadMarks = mutableMapOf<ReadReceiptKey, Long>()
+    private var unreadMarkCounter = 0L
     private var nextRevision = 0L
     private var generation = 0L
     private var replayAttempt = 0
@@ -242,6 +244,7 @@ class ReadReceiptCoordinator(
      * from here on cannot replay it over the mark, then waits for reads already on their way.
      */
     suspend fun settleReadsBeforeUnread(owner: ReadReceiptOwner, channelId: ChannelId) {
+        synchronized(lock) { unreadMarks[ReadReceiptKey(owner, channelId)] = ++unreadMarkCounter }
         pendingStore?.remove(owner, channelId)
         forgetAcknowledged(owner, channelId)
         // This device is moving the cursor back: what it knew no longer holds for its next read.
@@ -249,6 +252,15 @@ class ReadReceiptCoordinator(
         val behind = synchronized(lock) { channels[ReadReceiptKey(owner, channelId)]?.job }
         behind?.join()
     }
+
+    /**
+     * #proj-mobile:#723: changes each time a Mark as Unread starts for ([owner], [channelId])
+     * ([settleReadsBeforeUnread], every Mark as Unread path). A read held back before it was queued
+     * (Activity's read on arrival, debounced) compares it at send time: changed, the person marked the
+     * conversation unread meanwhile, and the held read is dropped instead of undoing the mark.
+     */
+    fun unreadMark(owner: ReadReceiptOwner, channelId: ChannelId): Long =
+        synchronized(lock) { unreadMarks[ReadReceiptKey(owner, channelId)] ?: 0L }
 
     /**
      * Forgets the read point acknowledged for ([owner], [channelId]), so the next read-to-seq goes out

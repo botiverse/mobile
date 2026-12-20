@@ -505,6 +505,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * them is it. Null (the default): the selection alone decides, as before.
      */
     private val conversationsReadOnSight: () -> Set<String>? = { null },
+    /**
+     * #proj-mobile:#723: subscribes to each stream channel leaving [conversationsReadOnSight] (the app passes
+     * [ConversationReadOnSight.addLeftListener]); returns the unsubscribe. A read held for that stream's
+     * arrivals is sent at once.
+     */
+    private val subscribeReadOnSightLeft: ((String) -> Unit) -> (() -> Unit) = { {} },
     /** See [ActivityInPlaceReconcileIntervalMillis]; injectable for virtual time. */
     private val inPlaceReconcileIntervalMillis: Long = ActivityInPlaceReconcileIntervalMillis,
     /**
@@ -795,6 +801,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     // One owner for live row patches, version-ledger changes, background reconcile scheduling,
     // and canonical load folds.
     private val realtimeOwnerLock = SynchronizedObject()
+    /** Guards [pendingArrivalReads] and [sentArrivalReads] (#proj-mobile:#723); never held while calling out. */
+    private val arrivalReadLock = SynchronizedObject()
+    /** #proj-mobile:#723: per stream channel, the read on arrival waiting for its burst to go quiet. */
+    private val pendingArrivalReads = mutableMapOf<String, PendingArrivalRead>()
+    /** #proj-mobile:#723: per stream channel, the read on arrival queued and not yet answered. */
+    private val sentArrivalReads = mutableMapOf<String, SentArrivalRead>()
     // Seqs the summary already counted from realtime (guarded by realtimeOwnerLock). Exact catch-up
     // (slock #10982) can deliver a message twice — live, then in a `sync:resume` batch — and the
     // summary path never patches rows, so the rows alone cannot tell. Seqs are server-global.
@@ -978,6 +990,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
 
     init {
+        // #proj-mobile:#723: judged on the store scope, after the page's own call returns: a page's visible read
+        // takes its stream out and shows it again in one go (ThreadVisibleRead.markVisibleRead), and that is
+        // no leave.
+        subscribeReadOnSightLeft { stream ->
+            scope.launch {
+                if (conversationsReadOnSight()?.contains(stream) != true) flushReadOnArrival(stream, reason = "left")
+            }
+        }
         scope.launch {
             var previous = appForeground.value
             appForeground.collect { foreground ->
@@ -985,6 +1005,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 // The app went to the background: held `local_read` rows go now, as lowerings,
                 // and pending `served_ahead` follow-ups expire (`followup_missing`).
                 if (previous && !foreground) {
+                    // #proj-mobile:#723: reads on arrival waiting for a quiet gap go now: the process may not live
+                    // to send them later.
+                    flushAllReadsOnArrival(reason = "background")
                     localReadAckHold.flush(ActivityListRowHeldEnd.Background)
                     synchronized(realtimeOwnerLock) { expireServedAheadFollowupsLocked(forceAll = true) }
                 }
@@ -1627,6 +1650,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     fun clear() {
+        // #proj-mobile:#723: before the reset, each with the owner it was read by.
+        flushAllReadsOnArrival(reason = "clear")
         val (ownerServerId, clearedGeneration) = synchronized(realtimeOwnerLock) {
             val owner = _state.value.ownerServerId
             loadGeneration += 1L
@@ -2210,6 +2235,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private fun selectServer(intent: SharedActivityIntent.ServerSelected) {
         val serverId = intent.serverId.trim().takeIf { it.isNotBlank() } ?: return
+        // #proj-mobile:#723: reads on arrival held for the server left go now, with the owner they were read by.
+        if (_state.value.ownerServerId != serverId) flushAllReadsOnArrival(reason = "server_switch")
         var warmHit = false
         val switched =
             synchronized(realtimeOwnerLock) {
@@ -2640,7 +2667,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 principalId,
                 readOnArrivalConversationId(intent.activeConversationId, snapshot, event),
                 acceptedReadThroughLocked(current),
-                queuedReadSeqsLocked()
+                readOnArrivalSeqsLocked()
             )
         val unread = context.unreadFor(kept, message, snapshot, (event as? MessageNew)?.systemProvenance)
         if (unread == null || (!unread.counts && !unread.mention)) return false
@@ -3662,17 +3689,19 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
 
     /**
      * #proj-mobile:#722 (web slock#19544, Tenny #raft-architecture:#67): a live message on a stream a page
-     * reads on sight ([conversationsReadOnSight]) is read on arrival here, so its read is queued now, in
+     * reads on sight ([conversationsReadOnSight]) is read on arrival here, so its read is sent from here, in
      * the process [ReadReceiptCoordinator] (saved before the POST, replayed until it lands), up to that
-     * message's seq. The page's own visible read used to be the only one: it goes out only once the page
-     * renders the message, after its coalesce window, on the page's scope, so a page left, scrolled up
-     * or cleared in between dropped it while this list (and #7043's noted read) kept it read, and the
-     * server, other devices and a reinstall kept it unread. The registry holds a stream only while its
+     * message's seq, whether or not the page ever renders it. The registry holds a stream only while its
      * page shows it at the live tail, following the latest message, in use and not held unread
      * ([build.raft.app.thread.ThreadVisibleRead]), so nothing above what the person could see is read.
-     * The page's later read of the same seq joins this one or is already acknowledged (no second POST);
-     * a Mark as Unread waits for it ([ReadReceiptCoordinator.settleReadsBeforeUnread]) and wins. The
-     * reader's own message is not queued: the server reads through it on send.
+     * The reader's own message is not read here: the server reads through it on send.
+     *
+     * #proj-mobile:#723 (web: Scout 62c9247a, Tenny 0c533cc3, #raft-architecture:#67): not queued at once. A
+     * burst would send a POST per in-flight slot; the read waits for [ActivityReadOnArrivalQuietMillis] with
+     * no newer arrival on the stream, at most [ActivityReadOnArrivalMaxWaitMillis] from the burst's first,
+     * then ONE read goes to the highest seq ([holdReadOnArrival]). It goes at once when the app goes to the
+     * background, the stream leaves the registry, or the store is cleared or switches server. The row shows
+     * the message read from its arrival meanwhile ([readOnArrivalSeqsLocked], #7043's noted read).
      */
     private fun enqueueReadOnArrival(event: RealtimeEvent) {
         val arrival =
@@ -3703,8 +3732,130 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val channelId = ChannelId(stream)
         val queued = coordinator.queuedReadSeqs(owner)[channelId]
         if (queued != null && queued >= seq) return
-        diagnosticsLogger("activity_read_on_arrival_queued channelId=$stream seq=$seq")
-        coordinator.markReadToSeq(owner, channelId, seq)
+        holdReadOnArrival(coordinator, owner, channelId, seq)
+    }
+
+    /**
+     * #proj-mobile:#723: holds the read of [seq] on [channelId] for the burst. Its timers run on the store's
+     * [scope], not a page's. The owner (and coordinator) are the ones the message was read by, kept for the
+     * send whatever the store reads by then. A Mark as Unread since the held read began
+     * ([ReadReceiptCoordinator.unreadMark]) replaces it: that read is dropped at its send.
+     */
+    private fun holdReadOnArrival(
+        coordinator: ReadReceiptCoordinator,
+        owner: ReadReceiptOwner,
+        channelId: ChannelId,
+        seq: Long,
+    ) {
+        val stream = channelId.value
+        val mark = coordinator.unreadMark(owner, channelId)
+        val toStart = mutableListOf<Job>()
+        val replaced =
+            synchronized(arrivalReadLock) {
+                val held = pendingArrivalReads[stream]
+                val same = held != null && held.owner == owner && held.coordinator === coordinator && held.unreadMark == mark
+                val previous = if (held != null && !same) pendingArrivalReads.remove(stream) else null
+                val pending =
+                    pendingArrivalReads.getOrPut(stream) {
+                        val cap =
+                            scope.launch(start = CoroutineStart.LAZY) {
+                                delay(ActivityReadOnArrivalMaxWaitMillis)
+                                flushReadOnArrival(stream, reason = "max_wait")
+                            }
+                        toStart += cap
+                        PendingArrivalRead(coordinator, owner, mark, seq, cap)
+                    }
+                pending.seq = maxOf(pending.seq, seq)
+                pending.quietJob?.cancel()
+                val quiet =
+                    scope.launch(start = CoroutineStart.LAZY) {
+                        delay(ActivityReadOnArrivalQuietMillis)
+                        flushReadOnArrival(stream, reason = "quiet")
+                    }
+                pending.quietJob = quiet
+                toStart += quiet
+                previous
+            }
+        // Another owner's held read (none in practice: a switch sends it first) goes as it would have.
+        replaced?.let { sendHeldReadOnArrival(stream, it, reason = "replaced") }
+        toStart.forEach(Job::start)
+    }
+
+    /** #proj-mobile:#723: sends the read held for [stream] now, if one is. */
+    private fun flushReadOnArrival(stream: String, reason: String) {
+        val held = synchronized(arrivalReadLock) { pendingArrivalReads.remove(stream) } ?: return
+        sendHeldReadOnArrival(stream, held, reason)
+    }
+
+    private fun flushAllReadsOnArrival(reason: String) {
+        val held =
+            synchronized(arrivalReadLock) {
+                pendingArrivalReads.toMap().also { pendingArrivalReads.clear() }
+            }
+        held.forEach { (stream, pending) -> sendHeldReadOnArrival(stream, pending, reason) }
+    }
+
+    private fun sendHeldReadOnArrival(stream: String, held: PendingArrivalRead, reason: String) {
+        held.capJob.cancel()
+        held.quietJob?.cancel()
+        val channelId = ChannelId(stream)
+        if (held.coordinator.unreadMark(held.owner, channelId) != held.unreadMark) {
+            // Marked unread meanwhile: the mark wins, and the read it would undo is not sent.
+            diagnosticsLogger("activity_read_on_arrival_dropped channelId=$stream seq=${held.seq} reason=marked_unread")
+            return
+        }
+        diagnosticsLogger("activity_read_on_arrival_queued channelId=$stream seq=${held.seq} reason=$reason")
+        synchronized(arrivalReadLock) {
+            val sent = sentArrivalReads[stream]
+            if (sent == null || sent.owner != held.owner || sent.seq <= held.seq) {
+                sentArrivalReads[stream] = SentArrivalRead(held.owner, held.seq)
+            }
+        }
+        held.coordinator.markReadToSeq(held.owner, channelId, held.seq)
+    }
+
+    /**
+     * #proj-mobile:#723: the seqs a live message is read on arrival at or below, by stream channel: a read
+     * queued or in flight ([queuedReadSeqsLocked]) or one held for its burst. Not "sent" ([sentReadSeqLocked]):
+     * a held read has not left; audits wait for the ack anyway.
+     */
+    private fun readOnArrivalSeqsLocked(): Map<String, Long> {
+        val queued = queuedReadSeqsLocked()
+        val held = synchronized(arrivalReadLock) { pendingArrivalReads.toMap() }
+        if (held.isEmpty()) return queued
+        val merged = queued.toMutableMap()
+        held.forEach { (stream, pending) ->
+            if (pending.coordinator.unreadMark(pending.owner, ChannelId(stream)) != pending.unreadMark) return@forEach
+            merged[stream] = maxOf(merged[stream] ?: pending.seq, pending.seq)
+        }
+        return merged
+    }
+
+    /**
+     * #proj-mobile:#723: the coordinator answered a read of [request]'s channel. A read on arrival it covers is
+     * settled: on success nothing more to do; on a final failure (a refusal, the owner lost; a transient one is
+     * replayed and not reported) the message was never read on the server, so the read noted for its row goes
+     * and the row is read again, showing it unread as the server counts it. True: such a read failed.
+     */
+    private fun settleArrivalRead(request: ReadReceiptRequest, succeeded: Boolean): Boolean {
+        val stream = request.channelId.value
+        val sent =
+            synchronized(arrivalReadLock) {
+                val sent = sentArrivalReads[stream] ?: return false
+                if (sent.owner != request.owner) return false
+                val covers =
+                    when (request) {
+                        is ReadReceiptRequest.ToSeq -> request.seq >= sent.seq
+                        is ReadReceiptRequest.All -> true
+                    }
+                if (!covers) return false
+                sentArrivalReads.remove(stream)
+                sent
+            }
+        if (succeeded) return false
+        diagnosticsLogger("activity_read_on_arrival_failed channelId=$stream seq=${sent.seq} revision=${request.revision}")
+        rowPositions.withdrawRead(stream, sent.seq.toString())
+        return true
     }
 
     /** #raft-architecture:#67: the reads queued or in flight for the list's reader ([ReadReceiptCoordinator.queuedReadSeqs]). */
@@ -3766,7 +3917,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             principalId,
             readOnArrivalConversationId(intent.activeConversationId, current.snapshot, intent.event),
             acceptedReadThroughLocked(current),
-            queuedReadSeqsLocked()
+            readOnArrivalSeqsLocked()
         )
     }
 
@@ -6126,7 +6277,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 currentUserId,
                 readOnArrivalConversationId(activeConversationId, snapshot, event),
                 acceptedReadThroughLocked(_state.value),
-                queuedReadSeqsLocked()
+                readOnArrivalSeqsLocked()
             )
         val patch =
             when (event) {
@@ -9552,6 +9703,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     private fun handleReadReceiptFailureOnStore(request: ReadReceiptRequest) {
+        if (settleArrivalRead(request, succeeded = false)) {
+            load(refresh = true, pullRefresh = false, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
+            return
+        }
         val shouldRefresh =
             synchronized(realtimeOwnerLock) {
                 val current = _state.value
@@ -9596,6 +9751,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         readSeq: Long? = null,
     ) {
         if (!succeeded) return
+        settleArrivalRead(request, succeeded = true)
         var offPageReconcileJob: Job? = null
         var loweredUnreadForBadge = 0
         val owned =
@@ -12243,3 +12399,23 @@ private class ActivityAbsentLive(val intent: SharedActivityIntent.ApplyRealtimeE
 
 /** Live messages kept per unlisted row for its listing ([ActivityAbsentLive]); the newest stay. */
 private const val ActivityAbsentLivePerRowCap = 20
+
+/** #proj-mobile:#723: a read on arrival held for its burst ([SharedActivityStore] `holdReadOnArrival`). */
+private class PendingArrivalRead(
+    val coordinator: ReadReceiptCoordinator,
+    val owner: ReadReceiptOwner,
+    /** [ReadReceiptCoordinator.unreadMark] when the burst began. */
+    val unreadMark: Long,
+    var seq: Long,
+    val capJob: Job,
+    var quietJob: Job? = null,
+)
+
+/** #proj-mobile:#723: a read on arrival queued in the coordinator, until its answer. */
+private class SentArrivalRead(val owner: ReadReceiptOwner, val seq: Long)
+
+/** #proj-mobile:#723 (same as web): a read on arrival goes once its stream has had no newer arrival this long. */
+@RaftCoreInternalApi const val ActivityReadOnArrivalQuietMillis: Long = 500L
+
+/** #proj-mobile:#723 (same as web): ... and at most this long after the burst's first arrival. */
+@RaftCoreInternalApi const val ActivityReadOnArrivalMaxWaitMillis: Long = 2_000L

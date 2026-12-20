@@ -5805,6 +5805,7 @@ internal class RaftSharedStoreProvider private constructor(
                 syncReloads = syncReloadLedger,
                 inboxInPlaceEnabled = ::inboxInPlaceEnabled,
                 conversationsReadOnSight = raftConversationReadOnSight::readingChannels,
+                subscribeReadOnSightLeft = raftConversationReadOnSight::addLeftListener,
                 inPlaceCheckSink = RaftClientTraceEvents::emitInPlaceCheck,
                 listRowLoweredSink = RaftClientTraceEvents::emitListRowLowered,
                 activityDoneTraceSink = RaftClientTraceEvents::emitActivityDoneTrace,
