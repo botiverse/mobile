@@ -565,6 +565,16 @@ interface MemberRepository {
         priority: DataRequestPriority,
         agentId: MemberId
     ): DataResult<AgentDetailSnapshot>
+    /**
+     * [getAgentDetail] limited to what the viewer may read ([AgentDetailReadScope]): a Guest's
+     * [AgentDetailReadScope.PublicProfile] asks `GET /agents/:id` only, never the private sections
+     * the server refuses it (`agent_directory_guest_forbidden`).
+     */
+    suspend fun getAgentDetail(
+        priority: DataRequestPriority,
+        agentId: MemberId,
+        scope: AgentDetailReadScope
+    ): DataResult<AgentDetailSnapshot> = getAgentDetail(priority, agentId)
     suspend fun getAgentDirectMessages(
         priority: DataRequestPriority,
         agentId: MemberId

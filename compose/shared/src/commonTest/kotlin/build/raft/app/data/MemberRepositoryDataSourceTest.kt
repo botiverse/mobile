@@ -18,6 +18,22 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 
+private val CHANNEL_SUMMARY_AGENT_BODY =
+    """
+    {
+      "id":"agent-1",
+      "serverId":"server-1",
+      "name":"helper",
+      "displayName":"Helper",
+      "avatarUrl":null,
+      "description":null,
+      "status":"active",
+      "activity":"idle",
+      "activityDetail":"",
+      "profileProjection":"channel_summary"
+    }
+    """.trimIndent()
+
 class MemberRepositoryDataSourceTest {
     @Test
     fun aProfileOpenedFromAChannelSendsItAndKeepsTheServersAnswer() = runBlocking {
@@ -541,6 +557,84 @@ class MemberRepositoryDataSourceTest {
             "Failed to load agent integrations",
             detail.appLogins.screenError?.serverMessage
         )
+    }
+
+    @Test
+    fun guestAgentDetailReadsThePublicProfileOnly() = runBlocking {
+        // #triage:#939: a Guest's GET /agents/:id/{agent-dms,channels,activity-log,...} is 403
+        // agent_directory_guest_forbidden; the public profile read asks GET /agents/:id alone.
+        val network =
+            FakeMemberNetworkClient().apply {
+                agentSummaryResponse = HomeNetworkResponse(code = 200, bodyText = CHANNEL_SUMMARY_AGENT_BODY)
+            }
+        val repository = RealMemberRepository(sampleStore(), network)
+
+        val detail =
+            assertIs<DataResult.Content<AgentDetailSnapshot>>(
+                repository.getAgentDetail(
+                    DataRequestPriority.Visible,
+                    MemberId("agent-1"),
+                    AgentDetailReadScope.PublicProfile,
+                )
+            ).data
+
+        assertEquals("agent-1", detail.summary?.id)
+        assertEquals("channel_summary", detail.summary?.profileProjection)
+        assertTrue(detail.directMessages.isEmpty())
+        assertTrue(detail.channels.isEmpty())
+        assertTrue(detail.reminders.isEmpty())
+        assertTrue(detail.activity.isEmpty())
+        assertEquals(listOf("GET agents/agent-1"), network.requests.map { "${it.method} ${it.path}" })
+    }
+
+    @Test
+    fun fullAgentDetailScopeStillReadsEveryPrivateSection() = runBlocking {
+        val network = FakeMemberNetworkClient()
+        val repository = RealMemberRepository(sampleStore(), network)
+
+        assertIs<DataResult.Content<AgentDetailSnapshot>>(
+            repository.getAgentDetail(DataRequestPriority.Visible, MemberId("agent-1"), AgentDetailReadScope.Full)
+        )
+
+        assertTrue(network.requests.any { it.matches("GET", "agents/agent-1/agent-dms") })
+        assertTrue(network.requests.any { it.matches("GET", "agents/agent-1/channels") })
+        assertTrue(network.requests.any { it.matches("GET", "agents/agent-1/activity-log") })
+        assertTrue(network.requests.any { it.matches("GET", "agents/agent-1/skills") })
+    }
+
+    @Test
+    fun channelSummaryAnswerAsksNoSummaryGatedPrivateSection() = runBlocking {
+        // A Guest whose role was not known up front: once the answer is the bounded public
+        // projection, skills / external-status (both 403 for a Guest) are not asked.
+        val network =
+            FakeMemberNetworkClient().apply {
+                agentSummaryResponse =
+                    HomeNetworkResponse(
+                        code = 200,
+                        bodyText =
+                            """
+                            {
+                              "id":"agent-1",
+                              "name":"helper",
+                              "status":"active",
+                              "runtime":"external",
+                              "external":true,
+                              "machineId":"machine-1",
+                              "profileProjection":"channel_summary"
+                            }
+                            """.trimIndent(),
+                    )
+            }
+
+        val detail =
+            assertIs<DataResult.Content<AgentDetailSnapshot>>(
+                RealMemberRepository(sampleStore(), network)
+                    .getAgentDetail(DataRequestPriority.Visible, MemberId("agent-1"))
+            ).data
+
+        assertEquals("channel_summary", detail.summary?.profileProjection)
+        assertTrue(network.requests.none { it.matches("GET", "agents/agent-1/skills") })
+        assertTrue(network.requests.none { it.matches("GET", "agents/agent-1/external-status") })
     }
 
     @Test

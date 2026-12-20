@@ -1097,6 +1097,20 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
 
     override suspend fun getAgentDetail(
         priority: DataRequestPriority,
+        agentId: MemberId,
+        scope: AgentDetailReadScope
+    ): DataResult<AgentDetailSnapshot> =
+        when (scope) {
+            AgentDetailReadScope.Full -> getAgentDetail(priority, agentId)
+            AgentDetailReadScope.PublicProfile -> {
+                // A Guest: the public profile only (web AgentDetailPanel `isBoundedPublicProjection`).
+                // Every private section is a 403 `agent_directory_guest_forbidden` for it.
+                currentContext()?.let { agentsApiClient.publicAgentDetail(agentId) } ?: authRequired()
+            }
+        }
+
+    override suspend fun getAgentDetail(
+        priority: DataRequestPriority,
         agentId: MemberId
     ): DataResult<AgentDetailSnapshot> = coroutineScope {
         currentContext() ?: return@coroutineScope authRequired()
@@ -1110,19 +1124,22 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
         }
 
         val summary = summaryRequest.await()
+        // A bounded public projection (`channel_summary`, a Guest's answer when the role was not
+        // known up front) carries no private sections: ask none of the summary-gated ones.
         val summaryContent = summary.contentOrNull()
+        val privateSummary = summaryContent?.takeIf { !isChannelSummaryProjection(it.profileProjection) }
         // React AgentDetailPanel parity: external setup/activity status is a
         // separate, per-agent, permission-gated request. Only external agents
         // are asked; 400/403/failure collapse to null (= not provided), never
         // to a "waiting for login" reading.
         val externalStatusRequest =
-            summaryContent
+            privateSummary
                 ?.takeIf { it.isExternal }
                 ?.let { async { agentsApiClient.agentExternalStatus(agentId).contentOrNull() } }
         // Web AgentSkills parity (slock #17612): an agent with no Computer (machineId null)
         // has no skills Raft can read; skip GET /agents/:id/skills instead of triggering 409 machine_offline.
         val skillsRequest =
-            summaryContent
+            privateSummary
                 ?.takeIf { !it.machineId.isNullOrBlank() }
                 ?.let { async { getAgentSkills(priority, agentId) } }
         val directMessages = directMessagesRequest.await()
