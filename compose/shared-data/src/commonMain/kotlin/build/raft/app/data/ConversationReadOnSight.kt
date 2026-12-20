@@ -22,17 +22,40 @@ import kotlinx.atomicfu.locks.synchronized
 @RaftCoreInternalApi class ConversationReadOnSight {
     private val lock = SynchronizedObject()
     private val readingByOwner = mutableMapOf<Any, String>()
+    private val leftListeners = mutableListOf<(String) -> Unit>()
 
     /** [owner] reads [streamChannelId] on sight from now on (replacing what it read before). */
     fun show(owner: Any, streamChannelId: String) {
         val channelId = streamChannelId.trim().takeIf { it.isNotEmpty() } ?: return hide(owner)
-        synchronized(lock) { readingByOwner[owner] = channelId }
+        val (left, listeners) =
+            synchronized(lock) {
+                val before = readingByOwner.put(owner, channelId)
+                leftLocked(before) to leftListeners.toList()
+            }
+        if (left != null) listeners.forEach { it(left) }
     }
 
     /** [owner] no longer reads anything on sight. */
     fun hide(owner: Any) {
-        synchronized(lock) { readingByOwner.remove(owner) }
+        val (left, listeners) =
+            synchronized(lock) {
+                val before = readingByOwner.remove(owner)
+                leftLocked(before) to leftListeners.toList()
+            }
+        if (left != null) listeners.forEach { it(left) }
     }
+
+    /**
+     * #proj-mobile:#723: [listener] hears each stream channel no page reads on sight any more, on the
+     * caller's thread, right after the change ([SharedActivityStore] sends the read it was holding for
+     * that stream's arrivals). Returns the call that removes it.
+     */
+    fun addLeftListener(listener: (String) -> Unit): () -> Unit {
+        synchronized(lock) { leftListeners += listener }
+        return { synchronized(lock) { leftListeners.remove(listener) } }
+    }
+
+    private fun leftLocked(before: String?): String? = before?.takeIf { it !in readingByOwner.values }
 
     fun isReading(streamChannelId: String): Boolean =
         synchronized(lock) { streamChannelId in readingByOwner.values }
