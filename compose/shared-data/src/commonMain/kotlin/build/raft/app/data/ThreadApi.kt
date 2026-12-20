@@ -8,6 +8,7 @@ import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageType
 import build.raft.app.parsedMessageTypeOrNull
+import build.raft.app.raftLogInfo
 import build.raft.app.model.ServerId
 import build.raft.app.model.ThreadId
 import build.raft.app.network.RaftFailedRequestTraceIds
@@ -381,12 +382,14 @@ private val threadApiJson = Json {
         variant: String?,
     ): ThreadApiResult<ThreadAttachmentOpenTarget> {
         val normalizedVariant = variant?.trim()?.takeIf { it.isNotEmpty() }
+        var retriedWithoutVariant = false
         val response =
             if (normalizedVariant != null) {
                 val first = transport.attachmentUrl(priority, attachmentId, disposition, normalizedVariant)
                 // Belt-and-suspenders fallback: if an older strict proxy/server refuses the
                 // `variant` query parameter with 400, retry once without it so playback never breaks.
                 if (first.code == 400) {
+                    retriedWithoutVariant = true
                     transport.attachmentUrl(priority, attachmentId, disposition)
                 } else {
                     first
@@ -407,6 +410,7 @@ private val threadApiJson = Json {
                 thumbnailUrl = wire.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
                 rasterPreviewUrl = wire.rasterPreviewUrl?.trim()?.takeIf { it.isNotEmpty() },
                 variant = wire.variant?.trim()?.takeIf { it.isNotEmpty() },
+                retriedWithoutVariant = retriedWithoutVariant,
             )
         }
     }
@@ -425,10 +429,16 @@ private val threadApiJson = Json {
         val cleanIds = attachmentIds.map(String::trim).filter(String::isNotEmpty).distinct()
         if (cleanIds.isEmpty()) return ThreadApiResult.Success(emptyMap())
         val normalizedVariant = variant?.trim()?.takeIf { it.isNotEmpty() }
+        var retriedWithoutVariant = false
         val response =
             if (normalizedVariant != null) {
                 val first = transport.attachmentUrls(priority, cleanIds, normalizedVariant)
-                if (first.code == 400) transport.attachmentUrls(priority, cleanIds) else first
+                if (first.code == 400) {
+                    retriedWithoutVariant = true
+                    transport.attachmentUrls(priority, cleanIds)
+                } else {
+                    first
+                }
             } else {
                 transport.attachmentUrls(priority, cleanIds)
             }
@@ -455,6 +465,7 @@ private val threadApiJson = Json {
                                 thumbnailUrl = entry.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
                                 rasterPreviewUrl = entry.rasterPreviewUrl?.trim()?.takeIf { it.isNotEmpty() },
                                 variant = entry.variant?.trim()?.takeIf { it.isNotEmpty() },
+                                retriedWithoutVariant = retriedWithoutVariant,
                             )
                         )
                     }
@@ -990,9 +1001,48 @@ private data class ThreadReadToSeqRequest(val seq: Long)
     val rasterPreviewUrl: String? = null,
     /** `"playback"` when serving the ready 720p playback copy, `"original"` or null for the uploaded file. */
     val variant: String? = null,
+    /**
+     * True when the server refused the `variant` parameter with 400 and this URL came from the
+     * retry without it (an older strict proxy/server). Diagnostics only
+     * ([raftLogAttachmentUrlVariant]).
+     */
+    val retriedWithoutVariant: Boolean = false,
 ) {
     val isPlaybackVariant: Boolean
         get() = variant.equals(ATTACHMENT_URL_VARIANT_PLAYBACK, ignoreCase = true)
+
+    /** The `served=` value of [raftLogAttachmentUrlVariant] for this answer: its variant, `none` when the server sent none. */
+    val servedVariantToken: String
+        get() = variant?.trim()?.takeIf { it.isNotEmpty() } ?: "none"
+}
+
+/** Tag of the [raftLogAttachmentUrlVariant] line. */
+@RaftCoreInternalApi const val AttachmentUrlVariantLogTag = "SlockAttachmentVariant"
+
+/**
+ * One line per video playback URL resolve that asked for a variant (#raft-architecture:#85), so QA
+ * can tell from the app log / feedback diagnostics which copy the app played (the server cannot
+ * record it):
+ * `attachment_url_variant id=<8> requested=playback served=<s> retried_without_variant=<bool>`.
+ * [served] is the server's answer (`playback`, `original`, `none` from a server that predates
+ * variants), `cached:<variant>` for a still-valid signed URL from the in-process cache, or `local`
+ * for a downloaded copy on the device. Keys and enum values only; the id is cut to 8 characters.
+ *
+ * Goes straight to [raftLogInfo] (the app log and the feedback diagnostics ring on both platforms),
+ * not through a thread API client's diagnostics logger, which usually keeps only projection lines.
+ * The caller logs once per resolve, never per frame.
+ */
+@RaftCoreInternalApi fun raftLogAttachmentUrlVariant(
+    attachmentId: String,
+    requested: String,
+    served: String,
+    retriedWithoutVariant: Boolean = false,
+) {
+    raftLogInfo(
+        AttachmentUrlVariantLogTag,
+        "attachment_url_variant id=${attachmentId.trim().take(8)} requested=$requested " +
+            "served=$served retried_without_variant=$retriedWithoutVariant",
+    )
 }
 
 @RaftCoreInternalApi data class ThreadAttachmentCommentsPage(
