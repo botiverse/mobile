@@ -18,6 +18,7 @@ import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.failedTurnConversationTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -227,13 +228,32 @@ class ConversationFailedTurnsContractAndStoreTest {
                       "runtimeName": "Codex",
                       "createdAt": "2026-12-02T10:00:00.000Z"
                     },
+                    {
+                      "turnId": "t2",
+                      "agentId": "a2",
+                      "serverId": "srv-1",
+                      "channelId": "ch-1",
+                      "parentMessageId": null,
+                      "failureClass": "RuntimeError",
+                      "resetsAt": null,
+                      "partialOutput": false,
+                      "canRetry": true,
+                      "canManage": true,
+                      "managerDisplayName": null,
+                      "providerName": null,
+                      "runtimeName": null,
+                      "canDismiss": true,
+                      "createdAt": "2026-12-02T10:01:00.000Z"
+                    },
                     {"invalid": true}
                   ]
                 }
                 """.trimIndent(),
             )
-        assertEquals(1, list.size)
-        assertEquals("t1", list.single().turnId)
+        assertEquals(listOf("t1", "t2"), list.map { it.turnId })
+        // `canDismiss` (#proj-runtime:#173) is optional: servers before it omit it, which means no ×.
+        assertFalse(list[0].canDismiss)
+        assertTrue(list[1].canDismiss)
 
         assertEquals(
             "HTTP 503 upstream",
@@ -531,6 +551,95 @@ class ConversationFailedTurnsContractAndStoreTest {
         clock = atWeeklyResetMs
         assertEquals(1, store.pruneExpiredQuotaNotices(server, target, atWeeklyResetMs))
         assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty())
+    }
+
+    /** A store whose dismiss calls each wait on their own deferred, with the reads gated as in [gatedStore]. */
+    private fun TestScope.dismissStore(
+        reads: GatedFailedTurnReads,
+        dismissals: MutableList<CompletableDeferred<AgentFailedTurnDismissResult>>,
+        clock: () -> Long,
+    ) = SharedConversationFailedTurnStore(
+        scope = backgroundScope,
+        fetchNotices = { _, _ -> reads.fetch() },
+        fetchDetail = { _, _, _ -> null },
+        dispatchRetry = { _, _ -> AgentFailedTurnRetryResult.Success },
+        dispatchDismiss = { _, _ ->
+            val call = CompletableDeferred<AgentFailedTurnDismissResult>()
+            dismissals += call
+            call.await()
+        },
+        now = clock,
+    )
+
+    @Test
+    fun dismissHidesAtOnceAndARepublishOfTheSameFailureStaysHidden() = runTest {
+        var clock = 1_000L
+        val reads = GatedFailedTurnReads()
+        val dismissals = mutableListOf<CompletableDeferred<AgentFailedTurnDismissResult>>()
+        val store = dismissStore(reads, dismissals) { clock }
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+        val notice = noticeFixture(turnId = "turn-1").copy(canDismiss = true)
+        store.acquire(server, target)
+        runCurrent()
+        reads.pending[0].complete(listOf(notice))
+        runCurrent()
+
+        clock = 2_000L
+        val result = async { store.dismiss(server, notice) }
+        runCurrent()
+        assertEquals(1, dismissals.size)
+        assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty(), "hidden before the server answers")
+
+        // A blocker-cleared re-publish of the same turn racing the dismiss does not bring it back.
+        clock = 2_100L
+        store.consume(server, AgentTurnFailedUpdated(notice.copy(canRetry = true)))
+        dismissals[0].complete(AgentFailedTurnDismissResult.Success)
+        assertEquals(AgentFailedTurnDismissResult.Success, result.await())
+        assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty())
+
+        // Nor does a read that still lists it; a new failure of the same agent shows again.
+        store.refresh(server, target)
+        runCurrent()
+        reads.pending[1].complete(listOf(notice))
+        runCurrent()
+        assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty())
+        clock = 3_000L
+        store.consume(server, AgentTurnFailedUpdated(noticeFixture(turnId = "turn-2").copy(canDismiss = true)))
+        assertEquals(listOf("turn-2"), store.state.value.heldNoticesFor(server, target).map { it.notice.turnId })
+    }
+
+    @Test
+    fun dismissFailureBringsTheNoticeBackAndRereads() = runTest {
+        var clock = 1_000L
+        val reads = GatedFailedTurnReads()
+        val dismissals = mutableListOf<CompletableDeferred<AgentFailedTurnDismissResult>>()
+        val store = dismissStore(reads, dismissals) { clock }
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+        val notice = noticeFixture(turnId = "turn-1").copy(canDismiss = true)
+        store.acquire(server, target)
+        runCurrent()
+        reads.pending[0].complete(listOf(notice))
+        runCurrent()
+
+        clock = 2_000L
+        val result = async { store.dismiss(server, notice) }
+        runCurrent()
+        assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty())
+
+        clock = 2_100L
+        val traceId = "0123456789abcdef0123456789abcdef"
+        dismissals[0].complete(AgentFailedTurnDismissResult.Failed(traceId))
+        // The caller gets the failure (and its trace id) for the error toast.
+        assertEquals(AgentFailedTurnDismissResult.Failed(traceId), result.await())
+        runCurrent()
+        assertEquals(listOf("turn-1"), store.state.value.heldNoticesFor(server, target).map { it.notice.turnId })
+        assertEquals(2, reads.calls, "an authoritative read is queued after the rollback")
+
+        // The rolled-back turn is no longer suppressed: the read's copy and later pushes apply.
+        clock = 2_200L
+        reads.pending[1].complete(listOf(notice.copy(canRetry = false)))
+        runCurrent()
+        assertFalse(store.state.value.heldNoticesFor(server, target).single().notice.canRetry)
     }
 
     /** A store whose reads each wait on their own deferred, so a test controls when each lands. */

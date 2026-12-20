@@ -8224,6 +8224,7 @@
     <string name="thread_failed_turn_action_open_settings">開啟設定</string>
     <string name="thread_failed_turn_action_reset_session">重設工作階段</string>
     <string name="thread_failed_turn_action_view_logs">檢視記錄</string>
+    <string name="thread_failed_turn_action_dismiss">關閉 {agent} 的提示</string>
     <string name="thread_failed_turn_others_can_change_model">{manager} 可以幫它換模型。</string>
     <string name="thread_failed_turn_others_can_change_model_anon">它的管理者可以幫它換模型。</string>
     <string name="thread_failed_turn_others_can_sign_in">{manager} 可以幫它登入。</string>
@@ -8236,6 +8237,7 @@
     <string name="thread_failed_turn_others_can_retry_anon">它的管理者可以重試。</string>
     <string name="thread_failed_turn_toast_computer_offline">{agent} 所在的電腦離線了，等它上線後再重試。</string>
     <string name="thread_failed_turn_toast_rate_limited">{agent} 剛剛已經重試了好幾次，請過幾分鐘再試。</string>
+    <string name="thread_failed_turn_toast_dismiss_failed">無法關閉，請再試一次。</string>
     <string name="thread_failed_turn_detail_section_label">錯誤詳情</string>
     <string name="thread_failed_turn_detail_loading">正在載入錯誤詳情…</string>
     <string name="thread_failed_turn_action_copy_details">複製詳情</string>

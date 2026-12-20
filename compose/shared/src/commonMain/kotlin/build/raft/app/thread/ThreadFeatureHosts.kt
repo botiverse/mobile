@@ -257,6 +257,7 @@ internal fun rememberThreadFeatureHosts(
             serverMembersStore = serverMembersStore,
             realtimeEvents = realtimeEvents,
             onShowToast = { text -> bridge.briefToast(text) },
+            onShowErrorToast = { text, traceId -> bridge.errorToast(text, traceId) },
             onCopyText = { text ->
                 bridge.copyToPasteboard(text)
                 bridge.briefToast(copiedLabel)

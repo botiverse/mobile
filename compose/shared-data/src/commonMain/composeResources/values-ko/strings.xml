@@ -8224,6 +8224,7 @@
     <string name="thread_failed_turn_action_open_settings">설정 열기</string>
     <string name="thread_failed_turn_action_reset_session">세션 초기화</string>
     <string name="thread_failed_turn_action_view_logs">로그 보기</string>
+    <string name="thread_failed_turn_action_dismiss">{agent} 알림 닫기</string>
     <string name="thread_failed_turn_others_can_change_model">{manager}님이 모델을 변경할 수 있어요.</string>
     <string name="thread_failed_turn_others_can_change_model_anon">이 에이전트를 관리하는 사람이 모델을 변경할 수 있어요.</string>
     <string name="thread_failed_turn_others_can_sign_in">{manager}님이 로그인할 수 있어요.</string>
@@ -8236,6 +8237,7 @@
     <string name="thread_failed_turn_others_can_retry_anon">이 에이전트를 관리하는 사람이 다시 시도할 수 있어요.</string>
     <string name="thread_failed_turn_toast_computer_offline">{agent}의 컴퓨터가 오프라인이에요. 다시 연결되면 다시 시도해 주세요.</string>
     <string name="thread_failed_turn_toast_rate_limited">{agent}을(를) 방금 여러 번 다시 시도했어요. 몇 분 후 다시 시도해 주세요.</string>
+    <string name="thread_failed_turn_toast_dismiss_failed">닫지 못했어요. 다시 시도해 주세요.</string>
     <string name="thread_failed_turn_detail_section_label">오류 세부 정보</string>
     <string name="thread_failed_turn_detail_loading">오류 세부 정보 불러오는 중…</string>
     <string name="thread_failed_turn_action_copy_details">세부 정보 복사</string>

@@ -145,6 +145,24 @@ sealed interface AgentFailedTurnRetryResult {
     data object Failed : AgentFailedTurnRetryResult
 }
 
+/**
+ * `agent:turn_failed_cleared` reason sent to the dismisser's other sessions after
+ * `POST /api/agents/:agentId/failed-turns/:turnId/dismiss` (slock `FailedTurnClearedReason`).
+ */
+const val FAILED_TURN_CLEARED_REASON_DISMISSED: String = "dismissed"
+
+/**
+ * Outcome of `POST /api/agents/:agentId/failed-turns/:turnId/dismiss`. The server answers
+ * `dismissed`, `already_dismissed` or `already_cleared` (all success), and 404 when the row is gone
+ * or not visible to the caller: the notice must not show either way.
+ */
+sealed interface AgentFailedTurnDismissResult {
+    data object Success : AgentFailedTurnDismissResult
+
+    /** Network error, 5xx or another refusal; [traceId] is the response's `X-Trace-Id` when one came back. */
+    data class Failed(val traceId: String? = null) : AgentFailedTurnDismissResult
+}
+
 /** Live failed-turn notices for the bound server, keyed by conversation key then `agentId`. */
 data class ConversationFailedTurnStoreState(
     val serverId: String? = null,
@@ -202,6 +220,9 @@ private val failedTurnJson = Json {
     val providerName = obj.optionalNonBlankStringOrNull("providerName")
     val runtimeName = obj.optionalNonBlankStringOrNull("runtimeName")
     val authKind = AgentFailedTurnAuthKind.fromWireOrNull(obj.optionalNonBlankStringOrNull("authKind"))
+    // Optional and additive (`#proj-runtime:#173`): older servers omit it, so a missing or malformed
+    // value means "no ×" rather than dropping the notice.
+    val canDismiss = obj.optionalBoolean("canDismiss") ?: false
 
     return AgentFailedTurnNotice(
         turnId = turnId,
@@ -219,6 +240,7 @@ private val failedTurnJson = Json {
         runtimeName = runtimeName,
         authKind = authKind,
         createdAt = createdAt,
+        canDismiss = canDismiss,
     )
 }
 
@@ -293,6 +315,12 @@ private fun JsonObject.requiredNonBlankString(key: String): String? {
 }
 
 private fun JsonObject.requiredBoolean(key: String): Boolean? {
+    val primitive = this[key] as? JsonPrimitive ?: return null
+    if (primitive.isString) return null
+    return primitive.booleanOrNull
+}
+
+private fun JsonObject.optionalBoolean(key: String): Boolean? {
     val primitive = this[key] as? JsonPrimitive ?: return null
     if (primitive.isString) return null
     return primitive.booleanOrNull
@@ -404,6 +432,39 @@ private fun JsonObject.optionalNonBlankStringOrNull(key: String): String? {
     }
 }
 
+/**
+ * Per-user dismiss of a channel main-timeline notice (`#proj-runtime:#173`):
+ * `POST /api/agents/:agentId/failed-turns/:turnId/dismiss` with `{ channelId, parentMessageId: null }`.
+ * 2xx (`dismissed` / `already_dismissed` / `already_cleared`) and 404 (gone or not visible) are success.
+ */
+@RaftCoreInternalApi suspend fun dismissAgentFailedTurn(
+    networkClient: RaftNetworkClient,
+    serverId: ServerId,
+    notice: AgentFailedTurnNotice,
+): AgentFailedTurnDismissResult {
+    val payload =
+        buildJsonObject {
+            put("channelId", notice.channelId.value)
+            put("parentMessageId", JsonNull)
+        }.toString()
+    val response =
+        try {
+            networkClient.request(
+                priority = DataRequestPriority.Foreground,
+                path = "agents/${notice.agentId.value}/failed-turns/${notice.turnId}/dismiss",
+                method = "POST",
+                bodyText = payload,
+                serverIdOverride = serverId,
+            )
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            return AgentFailedTurnDismissResult.Failed()
+        }
+    if (response.isSuccessful || response.code == 404) return AgentFailedTurnDismissResult.Success
+    return AgentFailedTurnDismissResult.Failed(response.traceId)
+}
+
 private fun isNewerFailedTurnNotice(
     candidate: AgentFailedTurnNotice,
     existing: AgentFailedTurnNotice?,
@@ -437,6 +498,9 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
     private val fetchNotices: suspend (ServerId, FailedTurnConversationTarget) -> List<AgentFailedTurnNotice>?,
     private val fetchDetail: suspend (ServerId, String, String) -> String?,
     private val dispatchRetry: suspend (ServerId, AgentFailedTurnNotice) -> AgentFailedTurnRetryResult,
+    private val dispatchDismiss: suspend (ServerId, AgentFailedTurnNotice) -> AgentFailedTurnDismissResult = { _, _ ->
+        AgentFailedTurnDismissResult.Failed()
+    },
     private val isEnabledForServer: (String) -> Boolean = { true },
     private val isAutoResumeEnabledForServer: (String) -> Boolean = { false },
     private val now: () -> Long = ::defaultNowMillis,
@@ -461,6 +525,13 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
     private val inFlightReads = mutableMapOf<String, InFlightFailedTurnRead>()
     private val lastReadAtMs = mutableMapOf<String, Long>()
     private val inFlightDetails = mutableMapOf<String, Job>()
+
+    /**
+     * `turnId`s this session dismissed. Reads and pushes drop them, so a blocker-cleared or quota
+     * re-publish of the same failure racing the dismiss cannot bring the notice back (design §2.6).
+     * A new failure always has a new `turnId` and shows again.
+     */
+    private val dismissedTurnIds = mutableSetOf<String>()
 
     /** Routes one accepted realtime event for [serverId]. Ignored when flag is OFF or unmounted. */
     fun consume(serverId: String, event: RealtimeEvent) {
@@ -493,6 +564,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
             cancelAllJobsLocked()
             pushedAtMs.clear()
             mountedCounts.clear()
+            dismissedTurnIds.clear()
             mutableState.value = ConversationFailedTurnStoreState(serverId = clean)
             true
         }
@@ -681,6 +753,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
             val effectiveAutoResume = autoResumeEnabled ?: isAutoResumeEnabledForServer(cleanServer)
             if (shouldAutoExpireQuotaLocally(notice, nowMs, effectiveAutoResume)) return@synchronized false
             ensureServerLocked(cleanServer)
+            if (notice.turnId in dismissedTurnIds) return@synchronized false
             val key = notice.conversationKey()
             val agentId = notice.agentId.value
             val current = mutableState.value
@@ -832,6 +905,97 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
     }
 
     /**
+     * Hides [notice] for this user (`#proj-runtime:#173`). The notice disappears at once; when the
+     * server call fails it comes back (unless something newer for that agent arrived meanwhile), an
+     * authoritative read is queued, and `Failed` is returned so the caller shows an error toast.
+     */
+    suspend fun dismiss(
+        serverId: String,
+        notice: AgentFailedTurnNotice,
+    ): AgentFailedTurnDismissResult {
+        val cleanServer =
+            serverId.trim().takeIf { it.isNotEmpty() } ?: return AgentFailedTurnDismissResult.Failed()
+        if (!isEnabledForServer(cleanServer)) return AgentFailedTurnDismissResult.Failed()
+        val key = notice.conversationKey()
+        val agentId = notice.agentId.value
+        val turnId = notice.turnId
+        val hideMs = now()
+        val hidden =
+            synchronized(lock) {
+                ensureServerLocked(cleanServer)
+                if (!dismissedTurnIds.add(turnId)) return@synchronized null
+                val current = mutableState.value
+                val previous = current.byConversation[key].orEmpty()
+                val held = previous[agentId]?.takeIf { it.notice.turnId == turnId }
+                val pushes = pushedAtMs.getOrPut(key) { mutableMapOf() }
+                val previousPushMs = pushes[agentId]
+                if (held != null) {
+                    val nextEntries = previous - agentId
+                    mutableState.value =
+                        current.copy(
+                            byConversation =
+                                if (nextEntries.isEmpty()) {
+                                    current.byConversation - key
+                                } else {
+                                    current.byConversation + (key to nextEntries)
+                                },
+                            retryingTurnIds = current.retryingTurnIds - turnId,
+                        )
+                    pushes[agentId] = hideMs
+                }
+                OptimisticDismiss(held, previousPushMs)
+            } ?: return AgentFailedTurnDismissResult.Success
+        val result =
+            try {
+                dispatchDismiss(ServerId(cleanServer), notice)
+            } catch (cancellation: CancellationException) {
+                rollbackDismiss(cleanServer, key, agentId, turnId, hideMs, hidden)
+                throw cancellation
+            } catch (_: Exception) {
+                AgentFailedTurnDismissResult.Failed()
+            }
+        if (result is AgentFailedTurnDismissResult.Failed) {
+            rollbackDismiss(cleanServer, key, agentId, turnId, hideMs, hidden)
+            refresh(
+                cleanServer,
+                FailedTurnConversationTarget(
+                    channelId = notice.channelId.value,
+                    parentMessageId = notice.parentMessageId?.value,
+                ),
+            )
+        }
+        return result
+    }
+
+    private class OptimisticDismiss(
+        val held: HeldFailedTurnNotice?,
+        val previousPushMs: Long?,
+    )
+
+    /** Undoes an optimistic dismiss unless a push or read for that agent landed after it. */
+    private fun rollbackDismiss(
+        cleanServer: String,
+        key: String,
+        agentId: String,
+        turnId: String,
+        hideMs: Long,
+        hidden: OptimisticDismiss,
+    ) {
+        synchronized(lock) {
+            dismissedTurnIds.remove(turnId)
+            val held = hidden.held ?: return@synchronized
+            val current = mutableState.value
+            if (current.serverId != cleanServer) return@synchronized
+            val pushes = pushedAtMs[key] ?: return@synchronized
+            if (pushes[agentId] != hideMs) return@synchronized
+            val previous = current.byConversation[key].orEmpty()
+            if (agentId in previous) return@synchronized
+            if (hidden.previousPushMs != null) pushes[agentId] = hidden.previousPushMs else pushes.remove(agentId)
+            mutableState.value = current.copy(byConversation = current.byConversation + (key to (previous + (agentId to held))))
+        }
+    }
+
+    /**
      * Manager-only lazy fetch for scrubbed `rawDetail`. No-op if [notice.canManage] is false,
      * if the flag is OFF, or if this `turnId` has already been requested/loaded.
      */
@@ -898,6 +1062,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
             cancelAllJobsLocked()
             pushedAtMs.clear()
             mountedCounts.clear()
+            dismissedTurnIds.clear()
             mutableState.value = ConversationFailedTurnStoreState()
         }
     }
@@ -907,6 +1072,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
         cancelAllJobsLocked()
         pushedAtMs.clear()
         mountedCounts.clear()
+        dismissedTurnIds.clear()
         mutableState.value = ConversationFailedTurnStoreState(serverId = cleanServer)
     }
 
@@ -924,6 +1090,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
         val nextEntries = LinkedHashMap<String, HeldFailedTurnNotice>()
         for (incoming in notices) {
             if (shouldAutoExpireQuotaLocally(incoming, nowMs, autoResumeEnabled)) continue
+            if (incoming.turnId in dismissedTurnIds) continue
             val agentId = incoming.agentId.value
             if (isNewerPush(agentId)) continue
             if (isNewerFailedTurnNotice(incoming, nextEntries[agentId]?.notice)) {

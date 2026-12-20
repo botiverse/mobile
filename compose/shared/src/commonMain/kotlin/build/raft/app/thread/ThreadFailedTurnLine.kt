@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -64,6 +65,7 @@ import build.raft.app.raftCaptureLiveRootAnchor
 import build.raft.app.rememberRaftLocalClockFormatter
 import build.raft.app.resolveCurrentPlacement
 import build.raft.app.workingNowFaces
+import build.raft.app.data.AgentFailedTurnDismissResult
 import build.raft.app.data.AgentFailedTurnRetryResult
 import build.raft.app.data.AgentFailedTurnStrings
 import build.raft.app.data.DataRequestPriority
@@ -103,6 +105,8 @@ import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftCloseButton
+import build.raft.designsystem.components.RaftCloseButtonSize
 import build.raft.designsystem.components.RaftCodeBlock
 import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftDialogSize
@@ -161,6 +165,10 @@ internal data class ThreadFailedTurnsUi(
     val onCopyDetails: (text: String) -> Unit,
     val onOpenAgent: (agentId: String) -> Unit,
     val onResetSession: (agentId: String, onDone: () -> Unit) -> Unit,
+    /** "Dismiss {agent}'s notice": the × label (`#proj-runtime:#173`). */
+    val dismissLabelTemplate: String = "",
+    /** Hides one notice for this user; offered only where the server sent `canDismiss == true`. */
+    val onDismiss: (AgentFailedTurnNotice, agentName: String) -> Unit = { _, _ -> },
 )
 
 internal val LocalThreadFailedTurns = compositionLocalOf<ThreadFailedTurnsUi?> { null }
@@ -299,6 +307,8 @@ internal fun rememberThreadFailedTurns(
     serverMembersStore: SharedServerMembersStore?,
     realtimeEvents: RaftRealtimeEvents? = null,
     onShowToast: (String) -> Unit = {},
+    /** An error toast from a server request: shows its trace ID (`bridge.errorToast`). */
+    onShowErrorToast: (message: String, traceId: String?) -> Unit = { message, _ -> onShowToast(message) },
     onCopyText: (String) -> Unit = {},
     openAgent: (agentId: String) -> Unit = {},
 ): ThreadFailedTurnsUi? {
@@ -374,9 +384,13 @@ internal fun rememberThreadFailedTurns(
     val copyDetailsLabel = stringResource(Res.string.thread_failed_turn_action_copy_details)
     val resetConfirmTitle = stringResource(Res.string.thread_failed_turn_reset_confirm_title)
     val resetConfirmBodyTemplate = stringResource(Res.string.thread_failed_turn_reset_confirm_body)
+    val dismissLabelTemplate = stringResource(Res.string.thread_failed_turn_action_dismiss)
+    val dismissFailedLabel = stringResource(Res.string.thread_failed_turn_toast_dismiss_failed)
 
     val coroutineScope = rememberCoroutineScope()
     val latestShowToast by rememberUpdatedState(onShowToast)
+    val latestShowErrorToast by rememberUpdatedState(onShowErrorToast)
+    val latestDismissFailedLabel by rememberUpdatedState(dismissFailedLabel)
     val latestCopyText by rememberUpdatedState(onCopyText)
     val latestOpenAgent by rememberUpdatedState(openAgent)
     val latestStrings by rememberUpdatedState(strings)
@@ -462,6 +476,19 @@ internal fun rememberThreadFailedTurns(
             }
         }
 
+    val onDismiss =
+        remember(coroutineScope, store, server) {
+            { notice: AgentFailedTurnNotice, _: String ->
+                coroutineScope.launch {
+                    val result = store.dismiss(server, notice)
+                    if (result is AgentFailedTurnDismissResult.Failed) {
+                        latestShowErrorToast(latestDismissFailedLabel, result.traceId)
+                    }
+                }
+                Unit
+            }
+        }
+
     val onLoadRawDetail =
         remember(store, server) {
             { notice: AgentFailedTurnNotice ->
@@ -505,6 +532,8 @@ internal fun rememberThreadFailedTurns(
         onRetry,
         onLoadRawDetail,
         onResetSession,
+        dismissLabelTemplate,
+        onDismiss,
     ) {
         ThreadFailedTurnsUi(
             serverId = server,
@@ -523,6 +552,8 @@ internal fun rememberThreadFailedTurns(
             onCopyDetails = { text -> latestCopyText(text) },
             onOpenAgent = { agentId -> latestOpenAgent(agentId) },
             onResetSession = onResetSession,
+            dismissLabelTemplate = dismissLabelTemplate,
+            onDismiss = onDismiss,
         )
     }
 }
@@ -634,6 +665,8 @@ internal fun ThreadFailedTurnLine(
                             onRequestReset = { resetTarget = row.agentId to row.agentName },
                         )
                     },
+                    dismissLabel = failedTurns.dismissLabelFor(row),
+                    onDismiss = { failedTurns.onDismiss(row.notice, row.agentName) },
                 )
             } else {
                 ThreadAgentStatusFailure.Multiple(
@@ -754,6 +787,8 @@ internal fun ThreadFailedTurnLine(
                             )
                         },
                         onViewLogs = { failedTurns.onOpenAgent(row.agentId) },
+                        dismissLabel = failedTurns.dismissLabelFor(row),
+                        onDismiss = { failedTurns.onDismiss(row.notice, row.agentName) },
                     )
                 } else {
                     MultipleFailedTurnsTrigger(
@@ -934,6 +969,8 @@ private fun SingleFailedTurnSegment(
     onOpenDetail: () -> Unit,
     onAction: (FailedTurnActionKind) -> Unit,
     onViewLogs: () -> Unit,
+    dismissLabel: String,
+    onDismiss: () -> Unit,
 ) {
     Row(
         modifier = Modifier.testTag("agent-failed-turn-single"),
@@ -973,7 +1010,36 @@ private fun SingleFailedTurnSegment(
                 onViewLogs = onViewLogs,
             )
         }
+        FailedTurnDismissButton(row = row, label = dismissLabel, onDismiss = onDismiss)
     }
+}
+
+/** The × label for [row]: "Dismiss {agent}'s notice". */
+internal fun ThreadFailedTurnsUi.dismissLabelFor(row: ThreadFailedTurnRow): String =
+    dismissLabelTemplate.substituteFailedTurnTemplate(mapOf("agent" to row.agentName))
+
+/**
+ * The trailing × that hides one failure for this user (`#proj-runtime:#173`, web
+ * `AgentFailedTurnLine` dismiss). Drawn only when the server sent `canDismiss == true` (channel main
+ * timeline, the sender or a manager); DMs and threads never get it. The design system's close at
+ * its row-action size: 28dp in the layout, a 44dp touch target, named "Dismiss {agent}'s notice".
+ */
+@Composable
+internal fun FailedTurnDismissButton(
+    row: ThreadFailedTurnRow,
+    label: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified,
+) {
+    if (!row.notice.canDismiss) return
+    RaftCloseButton(
+        onClick = onDismiss,
+        label = label,
+        size = RaftCloseButtonSize.Sm,
+        color = color,
+        modifier = modifier.testTag("failed-turn-dismiss-${row.agentId}"),
+    )
 }
 
 /** The faces of the first [ThreadFailedTurnMaxFaces] agents whose turn failed. */
@@ -1135,6 +1201,8 @@ private fun ThreadFailedTurnListSheet(
                     onSelect = { onSelectRow(row) },
                     onAction = { action -> onAction(row, action) },
                     onViewLogs = { onViewLogs(row) },
+                    dismissLabel = failedTurns.dismissLabelFor(row),
+                    onDismiss = { failedTurns.onDismiss(row.notice, row.agentName) },
                 )
             }
         }
@@ -1150,6 +1218,8 @@ private fun FailedTurnListRow(
     onSelect: () -> Unit,
     onAction: (FailedTurnActionKind) -> Unit,
     onViewLogs: () -> Unit,
+    dismissLabel: String,
+    onDismiss: () -> Unit,
 ) {
     Row(
         modifier =
@@ -1185,6 +1255,7 @@ private fun FailedTurnListRow(
                 onViewLogs = onViewLogs,
             )
         }
+        FailedTurnDismissButton(row = row, label = dismissLabel, onDismiss = onDismiss)
     }
 }
 
@@ -1221,6 +1292,8 @@ private fun FailedTurnExpandedCard(
             onSelect = onSelect,
             onAction = onAction,
             onViewLogs = onViewLogs,
+            dismissLabel = failedTurns.dismissLabelFor(row),
+            onDismiss = { failedTurns.onDismiss(row.notice, row.agentName) },
         )
     }
 }
