@@ -11,7 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.performClick
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
@@ -141,9 +141,9 @@ class ThreadAgentStatusChipsUiTest {
 
             runOnIdle { canDismiss.value = true }
             waitForIdle()
-            val dismiss = onNode(hasTestTag("failed-turn-dismiss-agent-niko"))
-            dismiss.assertContentDescriptionEquals("Dismiss Niko's notice")
-            dismiss.performClick()
+            assertTrue(has("failed-turn-dismiss-agent-niko"), "the × shows with canDismiss")
+            // The tag sits on the tooltip around the button; the button itself carries the name.
+            onNode(hasContentDescription("Dismiss Niko's notice")).performClick()
             waitForIdle()
             assertEquals(listOf("turn-niko"), dismissed, "the × dismisses this failure")
         }
