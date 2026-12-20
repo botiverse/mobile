@@ -1066,6 +1066,7 @@ private fun TestScope.runInPlaceCheckCase(case: ActivityRowContractCase): List<S
     val shown = activityRowMismatches("as served", case.given.row.toExpectation(), h.observed())
     if (shown.isNotEmpty()) return listOf("the harness did not show the given row: $shown")
 
+    val readOwner = ReadReceiptOwner("production", ViewerId, ServerIdValue)
     case.steps.forEachIndexed { index, step ->
         val before = sent.size
         when (step) {
@@ -1098,6 +1099,14 @@ private fun TestScope.runInPlaceCheckCase(case: ActivityRowContractCase): List<S
                     return failures + "step ${index + 1}: the store has no row re-read in flight to answer"
                 }
                 pending.complete(snapshot(listOf(step.row.toChannelRow()), serverId = ServerIdValue))
+            }
+            is ActivityRowStep.LocalRead -> {
+                // A read this client sent, not acknowledged yet (as in a position case): the store's read prediction.
+                h.store.dispatch(
+                    SharedActivityIntent.ApplyReadReceiptPrediction(
+                        ReadReceiptPrediction(readOwner, ChannelId(PositionChannel), index + 1L, ReadReceiptTarget.All)
+                    )
+                )
             }
             else -> return failures + "step ${index + 1}: ${step::class.simpleName} is not an inplace_check act"
         }
