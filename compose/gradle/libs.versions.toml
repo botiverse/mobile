@@ -17,7 +17,7 @@ kotlinxSerialization = "1.13.0"
 # Time zones (kotlin.time.Instant API, Kotlin 2.2+).
 kotlinxDatetime = "0.8.0"
 atomicfu = "0.33.0"
-coreKtx = "1.19.1"
+coreKtx = "1.20.0"
 media3 = "1.11.1"
 coreSplashscreen = "1.2.0"
 webkit = "1.18.0"
@@ -29,13 +29,13 @@ espressoCore = "3.7.0"
 lifecycleRuntimeKtx = "2.11.1"
 window = "1.5.1"
 metricsPerformance = "1.0.0"
-activityCompose = "1.13.0"
+activityCompose = "1.13.1"
 # Android only, pinned above the transitive 1.1.1 (navigation3 / CMP navigationevent-compose): 1.2.0 drops
 # back events that reach an input already removed from its dispatcher. 1.1.x threw "This input is not
 # added to any dispatcher" when the system delivered a predictive back gesture to a closing popup's
 # callback (#proj-mobile-release:#77). Drop this once a transitive dependency requires 1.2.0 or newer.
 androidxNavigationEvent = "1.2.0"
-fragment = "1.9.1"
+fragment = "1.9.2"
 composeBom = "2026.12.00"
 recyclerview = "1.4.0"
 # The app's only OkHttp version: under the Ktor HTTP transport (ktor-client-okhttp 3.6.0 is built against
