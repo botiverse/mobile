@@ -2879,6 +2879,13 @@ private fun RaftFilePreviewStandalonePageContent() {
             owner = attachmentOwner,
             bypassedLocalUris = bypassedLocalMediaUris,
         )?.let { localPayload ->
+            if (!localPayload.audioOnly) {
+                build.raft.app.data.raftLogAttachmentUrlVariant(
+                    attachmentId = localPayload.attachmentId,
+                    requested = build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK,
+                    served = "local",
+                )
+            }
             payload = localPayload
             return@LaunchedEffect
         }
@@ -9037,6 +9044,14 @@ private suspend fun RaftFilePreviewPayload.loadThreadVideoAttachmentPreview(
             messageDesc = Res.string.file_preview_error_load_media.desc(),
             error = "video_preview_url_failed"
         )
+    if (!audioOnly && response is ThreadApiResult.Success) {
+        build.raft.app.data.raftLogAttachmentUrlVariant(
+            attachmentId = attachmentId,
+            requested = build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK,
+            served = response.data.servedVariantToken,
+            retriedWithoutVariant = response.data.retriedWithoutVariant,
+        )
+    }
     return copy(
         kind = "video",
         titleDesc = title,

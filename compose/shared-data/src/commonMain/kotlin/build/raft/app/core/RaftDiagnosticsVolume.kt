@@ -434,7 +434,7 @@ class RaftDiagnosticsVolumePolicy(
          * Always written (no per-minute budget): an event containing one of these. Auth, sends,
          * navigation and page opens, the artifact viewer and its WebView (#4455), thread reads
          * (read-after-leave), activity reconcile, tasks (task open), lifecycle, crash / exit /
-         * memory context, feedback and the diagnostics' own lines.
+         * memory context, feedback, the diagnostics' own lines and the video variant served.
          */
         @RaftCoreInternalApi val KeptEventMarkers: List<String> =
             listOf(
@@ -445,6 +445,8 @@ class RaftDiagnosticsVolumePolicy(
                 "foreground_reconcile", "activity_keep_top_pin", "sync_changes", "realtime_authority",
                 "reconnect", "rebaseline", "socket", "push", "notification",
                 "first_char_latency", "global_search_typeahead", "ds_nodes", "ds_node",
+                // Which video copy the app played (#raft-architecture:#85): one line per resolve, QA proof.
+                "attachment_url_variant",
             )
 
         @RaftCoreInternalApi val KeptTags: Set<String> =
