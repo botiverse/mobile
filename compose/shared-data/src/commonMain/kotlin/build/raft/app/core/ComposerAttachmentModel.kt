@@ -20,6 +20,12 @@ data class SharedThreadComposerAttachment(
     val externalShareToken: String? = null,
     val externalShareAccountId: String? = null,
     val externalShareServerId: String? = null,
+    /** The "Send original" box: this video's upload goes as picked, uncompressed. */
+    val sendOriginalVideo: Boolean = false,
+    /** What the finished upload declared as `videoEncoding`; null for anything but such a video. */
+    val videoEncoding: String? = null,
+    /** On a ready video: what was picked, to upload it again from [fileRef] when the box flips. */
+    val pickedVideo: SharedThreadComposerPickedVideo? = null,
     /**
      * The upload meter's state (owned by the upload attempt in the Thread page): null until the
      * upload starts sending, Done once the server confirmed it. Not persisted: a restored draft
@@ -28,4 +34,12 @@ data class SharedThreadComposerAttachment(
     @Transient val uploadTransfer: RaftTransferProgress? = null,
     /** Client-side video compression state before upload starts; null outside compression. */
     @Transient val compressionProgress: VideoCompressionUiProgress? = null,
+)
+
+/** A picked video as it was before compression renamed and shrank it. */
+@Serializable
+data class SharedThreadComposerPickedVideo(
+    val fileName: String,
+    val sizeBytes: Long,
+    val mimeType: String? = null,
 )

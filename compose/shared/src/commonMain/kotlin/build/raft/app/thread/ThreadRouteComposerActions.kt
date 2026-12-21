@@ -5,6 +5,15 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.input.TextFieldValue
+import build.raft.app.threadAttachmentUploadAttemptIdentity
+import build.raft.app.pickedVideoPlatformFile
+import build.raft.app.originalVideoRestarts
+import build.raft.app.originalVideoFailedRows
+import build.raft.app.data.newAttachmentUploadClientRequestId
+import build.raft.app.data.RaftProcessVideoSendCompression
+import build.raft.app.data.DataResult
+import build.raft.app.ThreadComposerUploadInterruptedErrorCode
+import build.raft.app.ThreadComposerToggleOriginalVideoAction
 import build.raft.app.RAFT_FILE_PREVIEW_IMAGE_COMPRESSION_ERROR_CODE
 import build.raft.app.RaftComposerServerUploads
 import build.raft.app.RaftFilePreviewCompressedImageResult
@@ -181,6 +190,82 @@ internal class ThreadRouteComposerActions(
             requireAllFiles,
             replaceAttachmentIdsByLocalId
         )
+
+    /**
+     * "Send original" flipped (web `useVideoSendOriginal` toggle): every draft video takes [enabled],
+     * and one whose upload ran under the other choice is uploaded again from the picked file, in its
+     * place. An unfinished upload is cancelled; a ready one's attachment is discarded first, so the
+     * month's quota has room for it again.
+     */
+    private fun setSendOriginalVideo(enabled: Boolean) {
+        val before = composerDraftViewModel.state.value
+        val draftKey = normalizeThreadAttachmentUploadDraftKey(before.draftKey) ?: return
+        val restarts = before.originalVideoRestarts(enabled).associateWith { "picked-${newAttachmentUploadClientRequestId()}" }
+        val files =
+            restarts.mapValues { (row, newId) ->
+                attachmentUploadFilesByLocalId.threadAttachmentUploadFile(row.id, draftKey)?.copy(id = newId)
+                    ?: row.pickedVideoPlatformFile(newId)
+            }
+        if (files.values.any { it == null }) {
+            bridge.logWarn("thread_composer_send_original_video result=missing_file_ref draftKey=$draftKey")
+            bridge.toast(attachmentRetryUnavailableLabel)
+            return
+        }
+        val receipt =
+            composerDraftViewModel.acceptWithState(
+                SharedThreadComposerDraftIntent.SetSendOriginalVideo(
+                    enabled = enabled,
+                    restartIdsByAttachmentId = restarts.entries.associate { (row, newId) -> row.id to newId },
+                    expectedDraftKey = draftKey,
+                )
+            )
+        bridge.log(
+            "thread_composer_send_original_video enabled=$enabled accepted=${receipt.accepted} " +
+                "restarts=${restarts.size} draftKey=$draftKey"
+        )
+        if (!receipt.accepted) return
+        val failedRows = before.originalVideoFailedRows(enabled)
+        // What the encoder decided for a failed one no longer holds: its Retry prepares the file again.
+        failedRows.forEach { row -> RaftProcessVideoSendCompression.coordinator.release(decisionKey = "$draftKey:${row.id}") }
+        val serverId = before.serverId?.trim()?.takeIf(String::isNotBlank) ?: attachmentUploads.serverId
+        restarts.keys.forEach { row ->
+            attachmentUploads.remove(draftKey, row.id)
+            attachmentUploadFilesByLocalId = attachmentUploadFilesByLocalId.withoutThreadAttachmentUploadFile(row.id, draftKey)
+        }
+        coroutineScope.launch {
+            failedRows.forEach { row ->
+                threadAttachmentUploadAttemptIdentity(row.id, draftKey)
+                    ?.let { threadRouteAttachmentUploader.threadDirectUploadClientRequestIds.reset(it) }
+            }
+            files.forEach { (row, file) ->
+                if (file == null) return@forEach
+                val launched =
+                    threadRouteAttachmentUploader.uploadComposerAttachmentFiles(
+                        files = listOf(file),
+                        beforeUpload =
+                            if (row.status == "ready") {
+                                {
+                                    val discarded = dataSource.discardDraftAttachment(serverId = serverId, attachmentId = row.id)
+                                    if (discarded !is DataResult.Content) {
+                                        // As on the web: whatever is left is the server's sweep's.
+                                        bridge.logWarn("thread_composer_send_original_video_discard_failed attachmentId=${row.id}")
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                    )
+                if (!launched) {
+                    composerDraftViewModel.dispatch(
+                        SharedThreadComposerDraftIntent.MarkAttachmentsFailed(
+                            attachmentIds = setOf(file.id),
+                            errorCode = ThreadComposerUploadInterruptedErrorCode,
+                        )
+                    )
+                }
+            }
+        }
+    }
 
     fun performComposerSend(
         optimisticResolvedQuotes: Map<String, build.raft.app.model.ResolvedInlineQuote>? = null,
@@ -766,6 +851,10 @@ internal class ThreadRouteComposerActions(
                     composerDraftViewModel.dispatch(
                         SharedThreadComposerDraftIntent.SetOriginalImage(enabled)
                     )
+                }
+                ThreadComposerToggleOriginalVideoAction -> {
+                    cancelPendingMarkdownRefOpen(ThreadMarkdownRefCancelReason.ComposerInteraction, "composer_toggle_original_video")
+                    asTask?.let(::setSendOriginalVideo)
                 }
                 "send" -> {
                     handleComposerSendRequest(

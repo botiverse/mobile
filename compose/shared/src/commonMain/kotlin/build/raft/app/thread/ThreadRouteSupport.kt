@@ -2,6 +2,7 @@ package build.raft.app.thread
 
 import androidx.compose.runtime.Immutable
 
+import build.raft.app.originalVideoToggle
 import build.raft.app.compat.ui.raftImeDiagComposerFocus
 import build.raft.app.data.RaftClientConfigAppHosts
 import build.raft.app.links.toParsedRaftPermalink
@@ -1173,7 +1174,8 @@ internal fun RaftThreadComposerPayload.withThreadComposerDraftState(
                 source = attachment.source,
                 externalShareToken = attachment.externalShareToken,
                 externalShareAccountId = attachment.externalShareAccountId,
-                externalShareServerId = attachment.externalShareServerId
+                externalShareServerId = attachment.externalShareServerId,
+                videoEncoding = attachment.videoEncoding
             )
         }
     return copy(
@@ -1181,6 +1183,9 @@ internal fun RaftThreadComposerPayload.withThreadComposerDraftState(
         seedText = draftState.seedText,
         seedAsTask = draftState.seedAsTask,
         originalImage = draftState.originalImage,
+        // Web hides it while the message is on its way.
+        originalVideo =
+            if (originalVideoAvailable && !draftState.sending && composerMode != "sending") draftState.originalVideoToggle() else null,
         syncNonce = draftState.syncNonce,
         editorCommand = draftState.editorCommand,
         focusRequestNonce = draftState.focusRequestNonce,

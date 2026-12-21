@@ -42,6 +42,7 @@ private data class WireAttachmentDto(
     val hasThumbnail: Boolean? = null,
     val presentation: String? = null,
     val sticker: StickerRef? = null,
+    val videoEncoding: String? = null,
 )
 
 @Serializable
@@ -79,6 +80,7 @@ private data class WireChannelFileDto(
     val hasThumbnail: Boolean? = null,
     val presentation: String? = null,
     val sticker: StickerRef? = null,
+    val videoEncoding: String? = null,
     val createdAt: String? = null,
     val messageId: String? = null,
     val uploader: WireChannelFileUploaderDto? = null,
@@ -158,6 +160,7 @@ private fun WireAttachmentDto.toDomain(index: Int): Attachment =
         hasThumbnail = hasThumbnail,
         presentation = presentation,
         sticker = sticker?.validatedOrNull(),
+        videoEncoding = videoEncoding,
     )
 
 private fun WireChannelFileDto.toChannelFileItem(index: Int): ChannelFileItem? {
@@ -174,6 +177,7 @@ private fun WireChannelFileDto.toChannelFileItem(index: Int): ChannelFileItem? {
             hasThumbnail = hasThumbnail,
             presentation = presentation,
             sticker = sticker?.validatedOrNull(),
+            videoEncoding = videoEncoding,
         )
     return ChannelFileItem(
         attachment = attachmentWire.toDomain(index),

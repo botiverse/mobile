@@ -140,6 +140,7 @@ private val threadMessagesJson = Json {
     val hasThumbnail: Boolean? = null,
     val presentation: String? = null,
     val sticker: StickerRef? = null,
+    val videoEncoding: String? = null,
     val commentCount: Int = 0,
 )
 
@@ -158,6 +159,7 @@ private val threadMessagesJson = Json {
         hasThumbnail = hasThumbnail,
         presentation = presentation,
         sticker = sticker?.validatedOrNull(),
+        videoEncoding = videoEncoding,
     )
 
 @RaftCoreInternalApi fun WireMessage.hasUnmodeledLocalSendMetadata(): Boolean =

@@ -931,6 +931,8 @@
     <string name="thread_composer_placeholder_reply">在消息列中回复</string>
     <string name="thread_composer_as_task">作为任务</string>
     <string name="thread_composer_original_image">原图</string>
+    <string name="thread_composer_send_original_video">发送原视频</string>
+    <string name="thread_composer_send_original_video_tooltip">视频发送前会压缩。勾选后按原画发送原文件。</string>
     <string name="thread_composer_members_parent_channel">父频道成员</string>
     <string name="composer_mention_actor_human">人类成员</string>
     <string name="composer_mention_actor_agent">Agent</string>
@@ -1388,6 +1390,7 @@
     <string name="thread_video_attachment_fallback_name">视频附件</string>
     <string name="thread_video_download_to_view">下载后查看</string>
     <string name="thread_video_open_in_preview">在预览中打开 %1$s</string>
+    <string name="thread_video_original_badge">原画</string>
     <string name="thread_video_download_file">下载 %1$s</string>
     <string name="thread_attachment_downloaded_again">已下载 · 再次下载</string>
     <string name="video_player_mute">静音</string>

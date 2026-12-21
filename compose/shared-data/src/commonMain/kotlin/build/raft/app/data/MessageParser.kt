@@ -85,6 +85,7 @@ private data class MessagesWireAttachment(
     val hasThumbnail: Boolean? = null,
     val presentation: String? = null,
     val sticker: StickerRef? = null,
+    val videoEncoding: String? = null,
 )
 
 @Serializable
@@ -757,6 +758,7 @@ private fun MessagesWireAttachment.toDomain(): Attachment = Attachment(
     hasThumbnail = hasThumbnail,
     presentation = presentation,
     sticker = sticker?.validatedOrNull(),
+    videoEncoding = videoEncoding,
 )
 
 private fun MessagesWireCommentRef.toDomain(): MessageCommentRef? {

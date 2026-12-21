@@ -840,6 +840,7 @@ internal fun ChannelFilesSnapshot.toRaftThreadFilesPayload(
             rasterPreviewUrl = attachment.rasterPreviewUrl,
             hasThumbnail = attachment.hasThumbnail,
             presentation = attachment.presentation,
+            videoEncoding = attachment.videoEncoding,
         )
     }
     val merged =

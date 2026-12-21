@@ -931,6 +931,8 @@
     <string name="thread_composer_placeholder_reply">스레드에서 답장</string>
     <string name="thread_composer_as_task">작업으로</string>
     <string name="thread_composer_original_image">원본 이미지</string>
+    <string name="thread_composer_send_original_video">원본 동영상 보내기</string>
+    <string name="thread_composer_send_original_video_tooltip">동영상은 보내기 전에 압축돼요. 선택하면 원본 화질 그대로 보내요.</string>
     <string name="thread_composer_members_parent_channel">상위 채널 멤버</string>
     <string name="composer_mention_actor_human">사람</string>
     <string name="composer_mention_actor_agent">에이전트</string>
@@ -1388,6 +1390,7 @@
     <string name="thread_video_attachment_fallback_name">동영상 첨부 파일</string>
     <string name="thread_video_download_to_view">다운로드해서 보기</string>
     <string name="thread_video_open_in_preview">미리보기에서 %1$s 열기</string>
+    <string name="thread_video_original_badge">원본 화질</string>
     <string name="thread_video_download_file">%1$s 다운로드</string>
     <string name="thread_attachment_downloaded_again">다운로드됨 · 다시 다운로드</string>
     <string name="video_player_mute">음소거</string>

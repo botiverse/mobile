@@ -984,6 +984,7 @@ private data class AttachmentWireDto(
     val hasThumbnail: Boolean? = null,
     val presentation: String? = null,
     val sticker: StickerRef? = null,
+    val videoEncoding: String? = null,
 )
 
 @Serializable
@@ -2110,6 +2111,7 @@ private fun AttachmentWireDto.toDomain(): Attachment = Attachment(
     hasThumbnail = hasThumbnail,
     presentation = presentation,
     sticker = sticker?.validatedOrNull(),
+    videoEncoding = videoEncoding,
 )
 
 private fun CommentRefWireDto.toDomain(): MessageCommentRef? {

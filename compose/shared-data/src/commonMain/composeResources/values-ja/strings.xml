@@ -931,6 +931,8 @@
     <string name="thread_composer_placeholder_reply">スレッドに返信</string>
     <string name="thread_composer_as_task">タスクとして</string>
     <string name="thread_composer_original_image">元画像</string>
+    <string name="thread_composer_send_original_video">元の動画を送信</string>
+    <string name="thread_composer_send_original_video_tooltip">動画は送信前に圧縮されます。チェックすると、オリジナル画質のまま送信します。</string>
     <string name="thread_composer_members_parent_channel">親チャンネルのメンバー</string>
     <string name="composer_mention_actor_human">人間</string>
     <string name="composer_mention_actor_agent">エージェント</string>
@@ -1388,6 +1390,7 @@
     <string name="thread_video_attachment_fallback_name">動画の添付ファイル</string>
     <string name="thread_video_download_to_view">ダウンロードして表示</string>
     <string name="thread_video_open_in_preview">%1$s をプレビューで開く</string>
+    <string name="thread_video_original_badge">オリジナル画質</string>
     <string name="thread_video_download_file">%1$s をダウンロード</string>
     <string name="thread_attachment_downloaded_again">ダウンロード済み · もう一度ダウンロード</string>
     <string name="video_player_mute">ミュート</string>

@@ -206,6 +206,8 @@ data class CanonicalAttachmentV2(
     val presentation: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val sticker: CanonicalAttachmentStickerWire? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val videoEncoding: String? = null,
 )
 
 /** Exact typed action-card action shared by the authoritative V2 node. */

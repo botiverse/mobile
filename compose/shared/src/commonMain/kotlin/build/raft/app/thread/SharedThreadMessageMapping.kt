@@ -662,6 +662,7 @@ private fun RaftThreadAttachmentItem.toAttachment(): Attachment =
         hasThumbnail = hasThumbnail,
         presentation = presentation,
         sticker = sticker,
+        videoEncoding = videoEncoding,
     )
 
 internal fun StoredAuthSession.currentServerSlug(): String? =
@@ -773,6 +774,7 @@ internal fun Message.toRaftThreadMessageItem(currentUserId: String?): RaftThread
                 hasThumbnail = attachment.hasThumbnail,
                 presentation = attachment.presentation,
                 sticker = attachment.sticker,
+                videoEncoding = attachment.videoEncoding,
             )
         },
         reactions = reactions.toRealtimeThreadReactionItems(currentUserId).orEmpty(),

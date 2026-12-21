@@ -172,6 +172,7 @@ private fun CanonicalAttachmentWire.toAppAttachment(): Attachment = Attachment(
     hasThumbnail = hasThumbnail,
     presentation = presentation,
     sticker = sticker?.toStickerRefOrNull(),
+    videoEncoding = videoEncoding,
 )
 
 private fun CanonicalReactionWire.toAppReaction(): MessageReaction? {

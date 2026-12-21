@@ -1732,6 +1732,7 @@ private fun replyParentMismatchOrNull(
                 hasThumbnail = it.hasThumbnail,
                 presentation = it.presentation,
                 sticker = it.sticker,
+                videoEncoding = it.videoEncoding,
             )
         },
         reactions = normalizedReactions,

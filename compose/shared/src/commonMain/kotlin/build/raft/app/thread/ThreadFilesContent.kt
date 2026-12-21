@@ -156,6 +156,7 @@ internal data class RaftThreadFileItem(
     val hasThumbnail: Boolean? = null,
     val presentation: String? = null,
     val sticker: build.raft.app.data.StickerRef? = null,
+    val videoEncoding: String? = null,
 )
 
 internal fun threadFileCreatedAtValue(value: String?): String = value.orEmpty()

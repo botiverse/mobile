@@ -192,6 +192,7 @@ private fun JsonObject.toCanonicalAttachment(): CanonicalAttachmentWire? {
         hasThumbnail = strictBoolean("hasThumbnail"),
         presentation = nullableString("presentation"),
         sticker = parseStickerRef(this["sticker"])?.toCanonicalStickerWire(),
+        videoEncoding = nullableString("videoEncoding"),
     )
 }
 

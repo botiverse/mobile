@@ -419,6 +419,29 @@ class VideoSendCompressionTest {
     }
 
     @Test
+    fun sendOriginalUploadsThePickedFileAndDeclaresIt() = runBlocking {
+        val fake = FakePlatformVideoCompressor()
+        val picked =
+            PlatformFile(
+                id = "vid-original",
+                fileName = "capture.MOV",
+                mimeType = "video/quicktime",
+                sizeBytes = 50_000_000L,
+                fileRef = "file:///picked/capture.MOV",
+            )
+        val prepared =
+            VideoSendCompressionCoordinator(compressorProvider = { fake }).prepareForUpload(
+                file = picked,
+                config = EffectiveVideoSendCompressionConfig(enabled = true, capability = profileV1, declareVideoEncodingOnWire = true),
+                decisionKey = "draft1:vid-original",
+                sendOriginal = true,
+            )
+        assertEquals(picked, prepared.uploadFile)
+        assertEquals("original", prepared.videoEncodingForWire)
+        assertEquals(0, fake.compressCount)
+    }
+
+    @Test
     fun retryReusesLiveTempOutputAndRecoversWhenTempFileEvictedPer19299() = runBlocking {
         val fake = FakePlatformVideoCompressor()
         fake.nextFacts =
