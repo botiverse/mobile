@@ -954,6 +954,7 @@ internal fun ThreadComposerUiState.isThreadComposerAtRest(): Boolean =
         pendingAttachments.isEmpty() &&
         pendingMentionActions.isEmpty() &&
         unresolvedMentionHandles.isEmpty() &&
+        deliveryWarnings.isEmpty() &&
         statusLabel == null &&
         memberSuggestions.isEmpty() &&
         channelSuggestions.isEmpty()

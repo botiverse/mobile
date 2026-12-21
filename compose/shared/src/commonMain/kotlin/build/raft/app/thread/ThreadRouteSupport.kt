@@ -1198,6 +1198,7 @@ internal fun RaftThreadComposerPayload.withThreadComposerDraftState(
         statusLabel = statusLabel,
         pendingMentionActions = draftState.pendingMentionActions,
         unresolvedMentionHandles = draftState.unresolvedMentionHandles,
+        deliveryWarnings = draftState.deliveryWarnings,
         mentionActionNoticeTitle = draftState.mentionActionNoticeTitle,
         mentionActionNotice = draftState.mentionActionNotice,
         mentionActionStates = draftState.mentionActionStates,

@@ -31,6 +31,7 @@ import build.raft.app.ThreadAttachmentUploadOrchestrator
 import build.raft.app.ThreadComposerAttachImageAction
 import build.raft.app.ThreadComposerAttachmentRemovalDispatchResult
 import build.raft.app.ThreadComposerCaptureImageAction
+import build.raft.app.ThreadComposerDismissDeliveryWarningsEvent
 import build.raft.app.ThreadComposerDismissUnresolvedMentionsEvent
 import build.raft.app.ThreadComposerImagePasteMaxImages
 import build.raft.app.ThreadComposerImagePasteRequests
@@ -875,6 +876,9 @@ internal class ThreadRouteComposerActions(
                 }
                 ThreadComposerDismissUnresolvedMentionsEvent -> {
                     composerDraftViewModel.dispatch(SharedThreadComposerDraftIntent.DismissUnresolvedMentions)
+                }
+                ThreadComposerDismissDeliveryWarningsEvent -> {
+                    composerDraftViewModel.dispatch(SharedThreadComposerDraftIntent.DismissDeliveryWarnings)
                 }
                 "addAllMentions" -> {
                     if (!pendingMentionActionBatchRequestGate.tryBegin()) return@ThreadPageContent

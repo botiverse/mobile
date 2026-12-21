@@ -961,6 +961,11 @@ private data class ThreadReadToSeqRequest(val seq: Long)
      * that reached nobody, in the server's order. Sender-only and never on a replayed `randomId`.
      */
     val unresolvedMentionHandles: List<String> = emptyList(),
+    /**
+     * A send's `deliveryWarnings` (`POST v2/messages`): DM warnings when the target agent is
+     * stopped, stuck on a tool, or running a tool without reported output (slock #19639).
+     */
+    val deliveryWarnings: List<RaftMessageDeliveryWarning> = emptyList(),
     /** The channel page's `channelArchived`; null where the response does not say (sync, send). */
     val channelArchived: Boolean? = null,
 ) {
@@ -1306,7 +1311,8 @@ private fun HomeNetworkResponse.mapThreadSendBodySync(contractCode: String): Thr
             canLoadMoreBefore = null,
             canLoadMoreAfter = null,
             pendingMentionActions = wrapped.pendingMentionActions.mapNotNull { it.toDomain() },
-            unresolvedMentionHandles = wrapped.unresolvedMentionHandles.sendUnresolvedMentionHandles()
+            unresolvedMentionHandles = wrapped.unresolvedMentionHandles.sendUnresolvedMentionHandles(),
+            deliveryWarnings = wrapped.deliveryWarnings.sendDeliveryWarnings(),
         )
     )
 }
@@ -1427,7 +1433,9 @@ private data class SendMessageResponseDto(
     val message: WireMessage? = null,
     val pendingMentionActions: List<PendingMentionActionDto> = emptyList(),
     /** Kept raw: web keeps only the string items, and a stray item must not fail the send. */
-    val unresolvedMentionHandles: JsonElement? = null
+    val unresolvedMentionHandles: JsonElement? = null,
+    /** Kept raw: web ignores unknown or malformed warning items and never fails the send. */
+    val deliveryWarnings: JsonElement? = null,
 )
 
 @Serializable
@@ -1758,6 +1766,38 @@ private data class PendingMentionActionExecuteRequestBody(
                 ?.takeIf { it.isString }
                 ?.content
                 ?.takeIf { it.isNotBlank() }
+        }
+        .orEmpty()
+
+/**
+ * `deliveryWarnings` of a send response, as web `normalizeDeliveryWarnings` reads it (slock #19639):
+ * keeps only agent warnings with a known `reason` and non-blank `targetId`, and literal `true` for
+ * `outputUnreported`. Any unknown or malformed item is ignored so it can never fail a send.
+ */
+@RaftCoreInternalApi fun JsonElement?.sendDeliveryWarnings(): List<RaftMessageDeliveryWarning> =
+    (this as? kotlinx.serialization.json.JsonArray)
+        ?.mapNotNull { item ->
+            val obj = item as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+            val targetType = (obj["targetType"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+            if (targetType != "agent") return@mapNotNull null
+            val reasonWire = (obj["reason"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+            val reason = RaftMessageDeliveryWarningReason.fromWire(reasonWire) ?: return@mapNotNull null
+            val targetId =
+                (obj["targetId"] as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.takeIf { it.isString }
+                    ?.content
+                    ?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+            val outputUnreported =
+                (obj["outputUnreported"] as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.takeIf { !it.isString }
+                    ?.content == "true"
+            RaftMessageDeliveryWarning(
+                targetType = targetType,
+                targetId = targetId,
+                reason = reason,
+                outputUnreported = outputUnreported,
+            )
         }
         .orEmpty()
 

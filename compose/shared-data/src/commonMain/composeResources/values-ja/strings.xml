@@ -979,6 +979,10 @@
     <string name="thread_composer_mention_batch_error_member_authority">チャンネル管理者のみがこのユーザーを追加できます。</string>
     <string name="thread_composer_unresolved_mentions">未通知：%1$s。必要に応じて、メンション候補から人間またはエージェントを選んで、もう一度お試しください。</string>
     <string name="thread_composer_dismiss_unresolved_mentions">未通知メンションの警告を閉じる</string>
+    <string name="thread_composer_agent_stopped_delivery_warning">メッセージは送信されましたが、このエージェントは停止中のため通知されていません。</string>
+    <string name="thread_composer_agent_stuck_delivery_warning">メッセージは送信されましたが、このエージェントは出力のないコマンドで止まっています。コマンドが終了するかエージェントを再起動すると、このメッセージが届きます。</string>
+    <string name="thread_composer_agent_busy_on_tool_delivery_warning">メッセージは送信されましたが、このエージェントはしばらく同じツールを実行しています。ツールが終わるか現在のターンを停止すると、このメッセージが届きます。</string>
+    <string name="thread_composer_dismiss_delivery_warning">配信の警告を閉じる</string>
     <string name="thread_composer_mention_batch_error_permission">現在このチャンネルでは、この相手を追加することも通知することもできません。</string>
     <string name="thread_composer_mention_batch_error_already_member">このユーザーはすでにチャンネルに参加しています。</string>
     <string name="thread_composer_mention_batch_error_target_unavailable">この相手は利用できなくなりました。</string>

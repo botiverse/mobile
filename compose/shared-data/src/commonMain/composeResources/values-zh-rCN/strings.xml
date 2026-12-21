@@ -979,6 +979,10 @@
     <string name="thread_composer_mention_batch_error_member_authority">只有频道管理员可以添加此人。</string>
     <string name="thread_composer_unresolved_mentions">未通知：%1$s。如需通知，请从提及选择器中选择具体的人类成员或 Agent 后重试。</string>
     <string name="thread_composer_dismiss_unresolved_mentions">关闭未通知提及提醒</string>
+    <string name="thread_composer_agent_stopped_delivery_warning">消息已发送，但该 Agent 已停止，未收到通知。</string>
+    <string name="thread_composer_agent_stuck_delivery_warning">消息已发送，但该 Agent 卡在一个命令上，一直没有输出。命令结束或重启 Agent 后，它才会看到这条消息。</string>
+    <string name="thread_composer_agent_busy_on_tool_delivery_warning">消息已发送，但该 Agent 运行同一个工具已经有一段时间了。等它结束或停止这一轮后，它才会看到这条消息。</string>
+    <string name="thread_composer_dismiss_delivery_warning">关闭投递提醒</string>
     <string name="thread_composer_mention_batch_error_permission">现在不能在这个频道里添加或通知对方。</string>
     <string name="thread_composer_mention_batch_error_already_member">该对象已在频道中。</string>
     <string name="thread_composer_mention_batch_error_target_unavailable">对方已不可用。</string>

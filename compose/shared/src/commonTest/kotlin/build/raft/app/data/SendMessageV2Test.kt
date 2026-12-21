@@ -88,6 +88,89 @@ class SendMessageV2Test {
 
         assertEquals(listOf("res-1"), page.pendingMentionActions.map { it.resolutionId })
         assertEquals(listOf("@ghost"), page.unresolvedMentionHandles)
+        assertEquals(
+            listOf(RaftMessageDeliveryWarning(targetId = "a1", reason = RaftMessageDeliveryWarningReason.AgentStopped)),
+            page.deliveryWarnings,
+        )
+    }
+
+    @Test
+    fun deliveryWarningsParsesKnownReasonsAndIgnoresUnknownOrMalformedItems() = runBlocking {
+        val body =
+            """{"message":$MessageRow,"deliveryWarnings":[""" +
+                """{"targetType":"agent","targetId":"a-stop","reason":"agent_stopped"},""" +
+                """{"targetType":"agent","targetId":"a-stuck","reason":"agent_stuck_on_tool"},""" +
+                """{"targetType":"agent","targetId":"a-busy","reason":"agent_stuck_on_tool","outputUnreported":true},""" +
+                """{"targetType":"agent","targetId":"a-str-flag","reason":"agent_stuck_on_tool","outputUnreported":"true"},""" +
+                """{"targetType":"agent","targetId":"a-num-flag","reason":"agent_stuck_on_tool","outputUnreported":1},""" +
+                """{"targetType":"agent","targetId":"a-false-flag","reason":"agent_stuck_on_tool","outputUnreported":false},""" +
+                """{"targetType":"agent","targetId":"a-null-flag","reason":"agent_stuck_on_tool","outputUnreported":null},""" +
+                """{"targetType":"agent","targetId":"a-unknown","reason":"agent_future_reason"},""" +
+                """{"targetType":"user","targetId":"u1","reason":"agent_stopped"},""" +
+                """{"targetType":"agent","targetId":123,"reason":"agent_stopped"},""" +
+                """{"targetType":"agent","targetId":"   ","reason":"agent_stopped"},""" +
+                """{"targetType":"agent","reason":"agent_stopped"},""" +
+                """null,42,"not-an-object",[]]}"""
+        val expected =
+            listOf(
+                RaftMessageDeliveryWarning(targetId = "a-stop", reason = RaftMessageDeliveryWarningReason.AgentStopped),
+                RaftMessageDeliveryWarning(targetId = "a-stuck", reason = RaftMessageDeliveryWarningReason.AgentStuckOnTool),
+                RaftMessageDeliveryWarning(
+                    targetId = "a-busy",
+                    reason = RaftMessageDeliveryWarningReason.AgentStuckOnTool,
+                    outputUnreported = true,
+                ),
+                RaftMessageDeliveryWarning(
+                    targetId = "a-str-flag",
+                    reason = RaftMessageDeliveryWarningReason.AgentStuckOnTool,
+                    outputUnreported = false,
+                ),
+                RaftMessageDeliveryWarning(
+                    targetId = "a-num-flag",
+                    reason = RaftMessageDeliveryWarningReason.AgentStuckOnTool,
+                    outputUnreported = false,
+                ),
+                RaftMessageDeliveryWarning(
+                    targetId = "a-false-flag",
+                    reason = RaftMessageDeliveryWarningReason.AgentStuckOnTool,
+                    outputUnreported = false,
+                ),
+                RaftMessageDeliveryWarning(
+                    targetId = "a-null-flag",
+                    reason = RaftMessageDeliveryWarningReason.AgentStuckOnTool,
+                    outputUnreported = false,
+                ),
+            )
+
+        val page = send(body)
+        assertEquals("m-v2", page.messages.single().id)
+        assertEquals(expected, page.deliveryWarnings)
+
+        val sharedBody =
+            """{"message":$SharedRow,"deliveryWarnings":[""" +
+                """{"targetType":"agent","targetId":"a-busy","reason":"agent_stuck_on_tool","outputUnreported":true},""" +
+                """{"targetType":"agent","targetId":"a-unknown","reason":"unknown_warning"}]}"""
+        val parsed = parseSharedSentMessagePayload(sharedBody, ThreadId("channel-1"))
+        assertEquals("m-v2", parsed.message?.id?.value)
+        assertEquals(
+            listOf(
+                RaftMessageDeliveryWarning(
+                    targetId = "a-busy",
+                    reason = RaftMessageDeliveryWarningReason.AgentStuckOnTool,
+                    outputUnreported = true,
+                )
+            ),
+            parsed.deliveryWarnings,
+        )
+    }
+
+    @Test
+    fun aMalformedDeliveryWarningsFieldNeverFailsTheSend() = runBlocking {
+        listOf("\"agent_stopped\"", "{}", "null", "42", "true").forEach { value ->
+            val page = send("""{"message":$MessageRow,"deliveryWarnings":$value}""")
+            assertEquals("m-v2", page.messages.single().id, value)
+            assertEquals(emptyList(), page.deliveryWarnings, value)
+        }
     }
 
     @Test
