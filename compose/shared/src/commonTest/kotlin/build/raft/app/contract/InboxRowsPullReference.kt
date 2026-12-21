@@ -21,7 +21,7 @@ import kotlin.time.Instant
  * - `reduceInboxRowsPull` and its helpers: slock `packages/shared/src/inboxRowsPull.ts`
  * - `checkInboxRow*`: slock `packages/shared/src/inboxRowCheck.ts`
  *
- * both at botiverse/slock c8f23ed3d547205afff45cd11c64c3b72ea7c705 (the activity-row SOURCE_SHA it was ported at).
+ * both at botiverse/slock f5303df74a241bc4c9ef18fdc4e2a2fcf4720848 (the activity-row SOURCE_SHA it was ported at).
  * Line for line, names kept (Kotlin case), so a slock change maps onto it. It reuses the app's own port of the per-row
  * position rule (ActivityRowPosition.kt = slock activityRowPosition.ts), whose `keep` returns the same instance as
  * slock's does, so slock's `===` identity checks are `===` here too.
@@ -29,6 +29,10 @@ import kotlin.time.Instant
  * It is NOT the app's consumer: the App does not follow inbox_row.v2 or the stream-only rule yet (stage 3), so those
  * cases keep their `knownGaps: app`. It proves the loader reads the cases, and is the spec a stage-3 consumer in
  * SharedActivityStore has to match.
+ *
+ * Left out, because no case can reach it (a stage-3 consumer needs it, see the activity-row README, stream-only rule 2):
+ * the 0-10 s spread of a reconnect's pull after a lost connection (it comes before the `trigger` step), the excluded
+ * reads after Mark all read, and which held joint rows to ask for by id when the joint list leaves them out.
  *
  * Differences from the TypeScript that change nothing the cases see: `undefined` vs absent keys are nullable fields
  * (OwnActionBefore keeps "totals absent" as [InboxOwnActionBefore.hasTotals]); maps are insertion-ordered as JS
@@ -204,6 +208,8 @@ internal data class InboxPullState(
     val totalsAsk: InboxTotalsAsk,
     /** Pulls have had no answer since the last one answered `ok` (slock `InboxPullBackoff`). null: none failed. */
     val pullBackoff: InboxPullBackoff?,
+    /** Stream-only (§6.1), on [nowMs]: a held answer said not to pull before this. null: none since the last `ok` answer. */
+    val heldUntilMs: Long?,
 )
 
 /**
@@ -212,7 +218,24 @@ internal data class InboxPullState(
  */
 internal data class InboxPullBackoff(val failures: Int, val retryAtMs: Long, val silentSinceMs: Long?)
 
-internal data class InboxPullResult(val state: InboxPullState, val next: InboxPullNext, val checks: List<InboxRowCheck>? = null)
+/**
+ * slock `InboxExcludedReads`: the reads of the rows a pull excludes. [joint]: the viewer's joint rows alone
+ * (`?scope=joint`); [ids]: joint rows by id; [objects]: the object rows alone (`?scope=artifacts`). Never the first window.
+ */
+internal data class InboxExcludedReads(val joint: Boolean, val ids: List<String>, val objects: Boolean)
+
+internal val InboxNoExcludedReads = InboxExcludedReads(joint = false, ids = emptyList(), objects = false)
+
+/** slock `INBOX_EXCLUDED_READS_AFTER_A_GAP`: events were missed, so both kinds are read, whatever is held. */
+internal val InboxExcludedReadsAfterAGap = InboxExcludedReads(joint = true, ids = emptyList(), objects = true)
+
+/** slock `InboxPullResult`. [excludedReads] (stream-only, a reconnect): beside the pull; null: none. */
+internal data class InboxPullResult(
+    val state: InboxPullState,
+    val next: InboxPullNext,
+    val checks: List<InboxRowCheck>? = null,
+    val excludedReads: InboxExcludedReads? = null,
+)
 
 /** slock `initialInboxPullState`. */
 internal fun initialInboxPullState(
@@ -229,7 +252,7 @@ internal fun initialInboxPullState(
         streamOnly = streamOnly ?: false, awaitingSyncCursor = false, loadedThrough = loadedThrough, received = received ?: emptyList(),
         ownActions = emptyMap(), nowMs = 0, filteredView = null, expected = emptyMap(),
         logCursor = logCursor, rowLaneSeq = null, removed = emptyMap(), removedAtRequest = null, local = emptyMap(), takenBack = emptyMap(),
-        totalsAsk = noTotalsAsk(null), pullBackoff = null,
+        totalsAsk = noTotalsAsk(null), pullBackoff = null, heldUntilMs = null,
     )
 
 private fun InboxTotalsAsk.notAsked() = copy(asked = null, sent = false, repeatAtMs = 0, repeats = 0)
@@ -267,24 +290,28 @@ internal fun inboxTimeMs(time: String): Double = runCatching { Instant.parse(tim
 
 /** slock `reduceInboxRowsPull`. */
 internal fun reduceInboxRowsPullReference(state: InboxPullState, event: InboxPullEvent): InboxPullResult {
-    val result = afterPullBackoff(event, reduceEvent(state, event))
+    val result = afterPullWait(event, reduceEvent(state, event))
     val next = withTotalsAsk(state, event, result)
     return if (next == result.next) result else result.copy(next = next)
 }
 
-/** How long until a failing pull may go out again, or the first pull after a first window meanwhile. 0: none failed. */
-private fun pullBackoffMs(state: InboxPullState): Long = state.pullBackoff?.let { max(0L, it.retryAtMs - state.nowMs) } ?: 0L
+/** How long until a pull may go out: a held answer's `retryAfterMs`, or while pulls fail their step. 0: now. */
+private fun pullWaitMs(state: InboxPullState): Long =
+    maxOf(0L, (state.pullBackoff?.retryAtMs ?: state.nowMs) - state.nowMs, (state.heldUntilMs ?: state.nowMs) - state.nowMs)
 
 /** The step the next pull waits after `failures` in a row: 5 s, 15 s, 60 s, capped. */
 private fun pullBackoffStepMs(failures: Int): Long = InboxRowsBootstrapBackoffMs[min(failures, InboxRowsBootstrapBackoffMs.size - 1)]
 
 private fun InboxPullEvent.isReconnectOrForeground() = this is InboxPullEvent.Trigger && trigger != ActivityRowPullTrigger.Socket
 
-/** Stream-only, while pulls fail (§6.5 (3)): nothing here asks for one sooner than the backoff says, but a reconnect or the foreground. */
-private fun afterPullBackoff(event: InboxPullEvent, result: InboxPullResult): InboxPullResult {
+/**
+ * Stream-only, after a held answer (§6.1) or while pulls fail (§6.5 (3)): nothing here asks for a pull sooner than that
+ * wait, but a reconnect or the foreground, once.
+ */
+private fun afterPullWait(event: InboxPullEvent, result: InboxPullResult): InboxPullResult {
     val next = result.next
     if (next.request != "pull" || event is InboxPullEvent.Pull || event.isReconnectOrForeground() || !inboxStreamOnly(result.state)) return result
-    val waitMs = pullBackoffMs(result.state)
+    val waitMs = pullWaitMs(result.state)
     return if (next.afterMs >= waitMs) result else result.copy(next = next.copy(afterMs = waitMs))
 }
 
@@ -293,8 +320,8 @@ private fun withTotalsAsk(before: InboxPullState, event: InboxPullEvent, result:
     val next = result.next
     val ask = state.totalsAsk
     if (!inboxStreamOnly(state) || next.request == "snapshot" || (ask.asked == null && !ask.due)) return next
-    // While pulls fail, with the next one; a reconnect or the foreground does not wait for it (afterPullBackoff).
-    val dueMs = max(totalsAskDueMs(state), if (event.isReconnectOrForeground()) 0L else pullBackoffMs(state))
+    // While a pull has to wait, with that one; a reconnect or the foreground does not wait for it (afterPullWait).
+    val dueMs = max(totalsAskDueMs(state), if (event.isReconnectOrForeground()) 0L else pullWaitMs(state))
     val totalsFrom = ask.asked ?: "now"
     // An event in between: only a change that starts an ask has a pull of its own.
     if (next.request == "none") return if (ask.asked != null || before.totalsAsk.due) next else InboxPullNext("pull", dueMs, totalsFrom = totalsFrom)
@@ -360,7 +387,8 @@ private fun reduceEvent(state: InboxPullState, event: InboxPullEvent): InboxPull
                     )
                 } else {
                     // Inside the bound the next step (5 s, 15 s, 60 s), but never past the bound: that pull's failure bootstraps.
-                    val afterMs = min(stepMs, InboxRowsHeldBoundMs - silentMs)
+                    // A held answer's time still running (this pull was a reconnect's or the foreground's) holds too.
+                    val afterMs = max(min(stepMs, InboxRowsHeldBoundMs - silentMs), (failed.heldUntilMs ?: failed.nowMs) - failed.nowMs)
                     InboxPullResult(failed.copy(pullBackoff = InboxPullBackoff(failures, failed.nowMs + afterMs, silentSinceMs)), InboxPullNext("pull", afterMs))
                 }
             }
@@ -426,11 +454,13 @@ private fun applyPull(state: InboxPullState, answer: InboxPullAnswer): InboxPull
     }
     // Held: nothing was read. Keep the cursor the client held; ask again, read no list. Stream-only turned off: list mode.
     if (served == ActivityRowInboxRowsState.Held) {
+        val afterMs = answer.retryAfterMs ?: InboxRowsDefaultRetryMs
         val held =
             state.copy(
                 streamOnly = streamOnly, totalsAsk = answeredAsk(state.totalsAsk, state.nowMs, answer.totalsPending),
                 // The server answers, and says when to pull; the next failure still takes the next step.
                 pullBackoff = state.pullBackoff?.copy(retryAtMs = state.nowMs, silentSinceMs = null),
+                heldUntilMs = state.nowMs + afterMs,
             )
         if (wasStreamOnly && !streamOnly) {
             return InboxPullResult(
@@ -438,7 +468,7 @@ private fun applyPull(state: InboxPullState, answer: InboxPullAnswer): InboxPull
                 snapshotNext(held, 0),
             )
         }
-        return InboxPullResult(held, InboxPullNext("pull", answer.retryAfterMs ?: InboxRowsDefaultRetryMs))
+        return InboxPullResult(held, InboxPullNext("pull", afterMs))
     }
 
     // Stream-only: no row comes back for a conversation the log lane said is lost until the row lane has got as far as
@@ -464,7 +494,7 @@ private fun applyPull(state: InboxPullState, answer: InboxPullAnswer): InboxPull
             rowLaneSeq = rowLaneSeq, removed = removed, local = applied.local, takenBack = applied.takenBack,
             totalsAsk = answeredAsk(state.totalsAsk, state.nowMs, answer.totalsPending),
             // Pulls are answered again: the next failure starts at the first step.
-            pullBackoff = null,
+            pullBackoff = null, heldUntilMs = null,
         )
 
     // Back from list mode (the flag turned on): the rows came from list reads, so take a snapshot.
@@ -846,7 +876,11 @@ private fun pagesEnd(before: String?, rows: List<InboxPullServedRow>, hasMore: B
 
 private fun applyTrigger(state: InboxPullState, trigger: ActivityRowPullTrigger): InboxPullResult {
     // Stream-only (§6.1): a socket event, a reconnect or the foreground only triggers a pull, never a list read.
-    if (inboxStreamOnly(state) || trigger == ActivityRowPullTrigger.Socket) return InboxPullResult(state, InboxPullNext("pull", 0))
+    if (inboxStreamOnly(state) || trigger == ActivityRowPullTrigger.Socket) {
+        // Events were missed: the pull brings what they changed, but for the rows it excludes, which are read alone.
+        val afterAGap = trigger == ActivityRowPullTrigger.Reconnect && inboxStreamOnly(state)
+        return InboxPullResult(state, InboxPullNext("pull", 0), excludedReads = if (afterAGap) InboxExcludedReadsAfterAGap else null)
+    }
     // Otherwise a reconnect or the foreground is a bootstrap.
     return InboxPullResult(state, snapshotNext(state, 0))
 }

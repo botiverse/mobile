@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "id": "stream_only_held_keeps_rows_and_totals_no_list_read",
   "rule": "sync_inbox_stream_only",
-  "title": "Stream-only: a held pull keeps the cursor, the rows and the totals, and pulls again after retryAfterMs; a socket event meanwhile only pulls; no list read",
+  "title": "Stream-only: a held pull keeps the cursor, the rows and the totals, and pulls again after retryAfterMs; a socket event meanwhile waits for it; no list read",
   "why": "Contract §6.1. Held means the server could not read the rows: still caught up as far as the client can tell. A list read would hit the same read model, so nothing but a pull is asked, and a held answer never carries totals, so the shown ones stay (§6.2).",
   "status": "agreed",
   "sources": {
@@ -14,11 +14,6 @@
     ]
   },
   "knownGaps": [
-    {
-      "client": "web",
-      "reason": "Web does not follow the stream-only rule yet (no client reads inboxRows.streamOnly): it implements contract §6 in its own store in its v2 consumer PR and turns this case on there (shared reduceInboxRowsPull is the reference). No client may request inbox_row.v2 before the #raft-architecture:#70 heartbeat gate is live on both clusters and its cost is accepted (contract, \"Before any client requests v2\"), and stream-only needs v2.",
-      "followUp": "#raft-architecture:#67 stage 3 consumers"
-    },
     {
       "client": "app",
       "reason": "The app does not follow the stream-only rule yet (no client reads inboxRows.streamOnly): it ports this case with its v2 consumer. No client may request inbox_row.v2 before the #raft-architecture:#70 heartbeat gate is live on both clusters and its cost is accepted (contract, \"Before any client requests v2\"), and stream-only needs v2.",
@@ -183,7 +178,7 @@
       "session": {
         "next": {
           "request": "pull",
-          "afterMs": 0
+          "afterMs": 2000
         }
       }
     },

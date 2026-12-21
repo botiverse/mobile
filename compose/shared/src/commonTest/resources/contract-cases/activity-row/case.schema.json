@@ -306,6 +306,13 @@
           }
         },
         "streamOnly": { "description": "sync_inbox_stream_only: the client follows the stream-only rule (the latest answer said inboxRows.streamOnly true, and the rows are in sync mode).", "type": "boolean" },
+        "excludedReads": {
+          "description": "sync_inbox_stream_only: the reads of rows the pull excludes that this step asks for. joint: one read of the viewer's joint rows alone (GET /channels/inbox?scope=joint). ids: the joint rows read by id, in one read (?ids=; empty: none). objects: one read of the object rows alone (?scope=artifacts). None is ever the first window.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["joint", "ids", "objects"],
+          "properties": { "joint": { "type": "boolean" }, "ids": { "type": "array", "items": { "type": "string", "minLength": 1 } }, "objects": { "type": "boolean" } }
+        },
         "caughtUp": { "description": "sync_inbox_stream_only: the client counts itself caught up: it holds a cursor and is not waiting for a first window's non-null syncCursor (contract §6.1, §6.2c (c)).", "type": "boolean" },
         "loadedThrough": { "description": "sync_inbox_stream_only: the activity time of the last row the loaded pages reach (the list sorts newest activity first); null: they reach the end of the list.", "anyOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] },
         "filteredView": {
