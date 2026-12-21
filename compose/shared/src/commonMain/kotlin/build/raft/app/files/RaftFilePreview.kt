@@ -8351,6 +8351,7 @@ private fun RaftFilePreviewPayload.withFilePreviewAuthorityRejected(): RaftFileP
         imageUrl = null,
         externalUrl = null,
         videoUrl = null,
+        videoEncoding = null,
         externalFileName = "",
         externalMimeType = "",
         source = "",

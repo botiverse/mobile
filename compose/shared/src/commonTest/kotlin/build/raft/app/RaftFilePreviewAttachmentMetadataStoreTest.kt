@@ -65,6 +65,21 @@ class RaftFilePreviewAttachmentMetadataStoreTest {
     }
 
     @Test
+    fun aVideoSentInOriginalQualityStillSaysSoOnTheRestoredPreviewPage() {
+        val store = RaftFilePreviewAttachmentMetadataStore()
+        store.capture(
+            owner(),
+            RaftFilePreviewPayload(
+                name = "clip.mp4",
+                videoEncoding = "original",
+                source = RaftFilePreviewSourceThreadAttachment,
+                attachmentId = "attachment-1",
+            ),
+        )
+        assertEquals("original", store.hydrate(owner(), restoredPayload("attachment-1")).videoEncoding)
+    }
+
+    @Test
     fun environmentAccountAndServerOwnerMismatchesFailClosed() {
         val store = RaftFilePreviewAttachmentMetadataStore()
         store.capture(

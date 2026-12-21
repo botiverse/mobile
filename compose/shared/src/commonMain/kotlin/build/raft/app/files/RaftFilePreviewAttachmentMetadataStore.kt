@@ -18,6 +18,8 @@ internal data class RaftFilePreviewAttachmentMetadata(
     val name: String = "",
     val mimeType: String = "",
     val sizeLabel: String = "",
+    /** The attachment's declared `videoEncoding` (the "Original quality" badge beside the title). */
+    val videoEncoding: String? = null,
 )
 
 private data class RaftFilePreviewAttachmentMetadataKey(
@@ -82,6 +84,7 @@ internal class RaftFilePreviewAttachmentMetadataStore(
             meta = payload.meta.ifBlank { metadata.sizeLabel },
             externalFileName = payload.externalFileName.ifBlank { metadata.name },
             externalMimeType = payload.externalMimeType.ifBlank { metadata.mimeType },
+            videoEncoding = payload.videoEncoding ?: metadata.videoEncoding,
             imageGallery =
                 payload.imageGallery.map { image ->
                     val candidate = metadataByAttachmentId[image.attachmentId.trim()]
@@ -109,6 +112,7 @@ private fun RaftFilePreviewPayload.threadAttachmentMetadataCandidates(): List<Ra
                     name = name.trim(),
                     mimeType = externalMimeType.trim(),
                     sizeLabel = meta.trim(),
+                    videoEncoding = videoEncoding,
                 ),
             )
         }
@@ -134,6 +138,7 @@ private fun RaftFilePreviewAttachmentMetadata.merge(
         name = newer.name.ifBlank { name },
         mimeType = newer.mimeType.ifBlank { mimeType },
         sizeLabel = newer.sizeLabel.ifBlank { sizeLabel },
+        videoEncoding = newer.videoEncoding ?: videoEncoding,
     )
 
 private val ProcessRaftFilePreviewAttachmentMetadataStore = RaftFilePreviewAttachmentMetadataStore()
