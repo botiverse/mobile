@@ -17,7 +17,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * [reduceInboxRowsPullReference] (the test-only port of slock's `reduceInboxRowsPull`), the session expectations after
  * each step, exactly as slock's runner does it (`runPullCase` / `assertSession` in
  * `packages/shared/src/activityRowContractCaseRunner.ts`): only the keys an expectation lists are asserted, `rows` as
- * the exact set held, `checks` as the last step's, `next` without `afterMs` when the case leaves it out.
+ * the exact set held, `checks` and `excludedReads` as the last step's, `next` without `afterMs` when the case leaves it out.
  *
  * Returns the mismatches; empty = the case holds. It drives no app code: the App has no inbox_row.v2 consumer yet.
  */
@@ -41,6 +41,7 @@ internal fun runActivityRowSessionCaseOnReference(case: ActivityRowContractCase)
         )
     var next = InboxPullNext("none", 0)
     var checks: List<InboxRowCheck> = emptyList()
+    var excludedReads = InboxNoExcludedReads
     for ((index, step) in case.steps.withIndex()) {
         val act = sessionActName(step)
         if (act == null || act !in acts) return failures + "step ${index + 1}: ${step::class.simpleName} is not a ${case.rule} act"
@@ -53,11 +54,12 @@ internal fun runActivityRowSessionCaseOnReference(case: ActivityRowContractCase)
         state = result.state
         next = result.next
         checks = result.checks ?: emptyList()
+        excludedReads = result.excludedReads ?: InboxNoExcludedReads
         case.checkpoints.filter { it.afterStep == index + 1 }.forEach { checkpoint ->
-            failures += sessionMismatches(state, next, checks, checkpoint.session, "after step ${index + 1}")
+            failures += sessionMismatches(state, next, checks, excludedReads, checkpoint.session, "after step ${index + 1}")
         }
     }
-    failures += sessionMismatches(state, next, checks, expect.session, "at the end")
+    failures += sessionMismatches(state, next, checks, excludedReads, expect.session, "at the end")
     return failures
 }
 
@@ -151,10 +153,20 @@ private fun InboxRowCheck.toJson(): JsonObject =
         }
     )
 
+private fun InboxExcludedReads.toJson(): JsonObject =
+    JsonObject(mapOf("joint" to JsonPrimitive(joint), "ids" to JsonArray(ids.map { JsonPrimitive(it) }), "objects" to JsonPrimitive(objects)))
+
 private fun sortedStrings(element: JsonElement): List<String?> = (element as? JsonArray)?.map { it.jsonPrimitive.contentOrNull }?.sortedBy { it } ?: listOf("<not a list: $element>")
 
 /** slock runner `assertSession`: every key [expected] lists, against the reference's state after the step. */
-private fun sessionMismatches(state: InboxPullState, next: InboxPullNext, checks: List<InboxRowCheck>, expected: JsonObject?, where: String): List<String> {
+private fun sessionMismatches(
+    state: InboxPullState,
+    next: InboxPullNext,
+    checks: List<InboxRowCheck>,
+    excludedReads: InboxExcludedReads,
+    expected: JsonObject?,
+    where: String,
+): List<String> {
     if (expected == null) return emptyList()
     val failures = mutableListOf<String>()
     fun compare(key: String, actual: Any?, wanted: Any?) {
@@ -163,6 +175,7 @@ private fun sessionMismatches(state: InboxPullState, next: InboxPullNext, checks
     expected["cursor"]?.let { compare("cursor", JsonPrimitive(state.cursor), it) }
     expected["logCursor"]?.let { compare("logCursor", JsonPrimitive(state.logCursor), it) }
     expected["checks"]?.let { compare("checks", JsonArray(checks.map { check -> check.toJson() }), it) }
+    expected["excludedReads"]?.let { compare("excludedReads", excludedReads.toJson(), it) }
     expected["order"]?.let {
         // The All list as shown: newest activity first.
         val shown = state.rows.values.filter { row -> inboxPullRowShown(state, row) }.sortedByDescending { row -> inboxTimeMs(row.activityAt) }

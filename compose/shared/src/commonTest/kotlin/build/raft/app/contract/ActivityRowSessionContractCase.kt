@@ -292,6 +292,7 @@ internal data class ActivityRowSessionExpectationShape(
     val totals: ActivityRowInboxTotals? = null,
     val next: ActivityRowExpectedNext? = null,
     val streamOnly: Boolean? = null,
+    val excludedReads: ActivityRowExpectedExcludedReads? = null,
     val caughtUp: Boolean? = null,
     val loadedThrough: String? = null,
     val filteredView: ActivityRowExpectedFilteredView? = null,
@@ -320,6 +321,10 @@ internal data class ActivityRowExpectedNext(
     val since: String? = null,
     val totalsFrom: String? = null,
 )
+
+/** `excludedReads`: the reads of rows the pull excludes that the step asks for (all three keys required). */
+@Serializable
+internal data class ActivityRowExpectedExcludedReads(val joint: Boolean, val ids: List<String>, val objects: Boolean)
 
 @Serializable
 internal data class ActivityRowExpectedFilteredView(val ids: List<String>? = null, val rereadAfterMs: Long? = null)

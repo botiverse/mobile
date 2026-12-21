@@ -340,11 +340,56 @@ paging and a filtered view's own list. Shared: `reduceInboxRowsPull`
 2. **Pull, never a list read.** A socket event, a reconnect, the foreground,
    a log-lane `conversation` change and a row the position rule would re-read
    (rule 14) pull the row lane at once (`stream_only_reconnect_pulls_no_list_read`;
-   while pulls fail, rule 6); with nothing
+   after a held answer, below; while pulls fail, rule 6); with nothing
    new the client still pulls every 60 s (`INBOX_STREAM_ONLY_FLOOR_PULL_MS`;
    the app: only in the foreground with Activity visible, at once on return).
+   **A reconnect after a lost connection** (Tenny 28f7c71c) asks for its pull
+   after a uniform 0 to `INBOX_STREAM_ONLY_LOST_CONNECTION_PULL_SPREAD_MS`
+   (10 s), once per reconnect: a crash or full restart drops every client of a
+   task within a second, and each retries about a second later. Lost: the
+   transport closed, failed or stopped answering under the socket (web:
+   socket.io's disconnect reason `transport close`, `ping timeout`,
+   `transport error`, `parse error`; a drain's transport close is one too). A
+   clean close (the server closed the socket, `io server disconnect`, after
+   which the client already waits 1–5 s to reconnect) pulls at once, as does
+   the foreground. A pull sent during the wait (the foreground, a socket
+   event) stands for the reconnect's: none follows when the wait ends. The
+   reconnect's reads of the excluded rows (below) do not wait for it. The
+   wait comes before the `trigger` step, so the cases (which have no socket)
+   are unchanged.
    A `held` pull keeps cursor, rows and totals and pulls after `retryAfterMs`
-   (`stream_only_held_keeps_rows_and_totals_no_list_read`).
+   (`stream_only_held_keeps_rows_and_totals_no_list_read`). **Until then
+   nothing here pulls sooner** (Tenny b98d3dbe): not a socket event, the log
+   lane, an ask for totals (it goes with that pull) or a first window read
+   meanwhile. A reconnect or the foreground pulls once at once; if that one
+   fails, the next waits for the later of the held time and rule 6's step. An
+   `ok` answer ends the wait (`stream_only_held_waits_for_retry_after`).
+   **The rows the pull excludes** (joint, object) are read alone, never from
+   the first window (Tenny b98d3dbe, 3c99d26e). After a reconnect both kinds
+   are read, **whatever the client holds** (Tenny ff1571e2, 1deb2ef6): a
+   conversation whose first row came meanwhile is held by no one, and that a
+   viewer has no such row is the server's answer, never the client's guess.
+   The joint rows in one read of theirs (`GET /channels/inbox?scope=joint`:
+   the viewer's joint channels and the threads and tasks under them,
+   `{items, hasMore}`, newest first), the object rows in one of theirs
+   (`?scope=artifacts`, the one app that has any), which is also what
+   `activity:changed` asks for. One reconnect reads each once. A joint row a
+   live message asks for is still read by id (`?ids=`).
+   A held joint row the joint answer leaves out: with `hasMore` and no newer
+   than the answer's last row, it may be past it and stays as it is; else it
+   is asked for by id, and only that read says it is gone
+   (`inboxJointRowsLeftOut`). A server that does not know `scope=joint`
+   answers the whole first window: its joint rows are taken, nothing else of
+   it, and no other row is dropped. That costs a first window per
+   reconnecting client, so the client never checks for `scope=joint`; the
+   rule is on the flag instead (Tenny 11082b88): `activity_stream_only_v0`
+   is turned on only where the server runs a release that carries
+   `scope=joint` (slock#19657), and if a server is rolled back below that
+   release the flag goes off first. The object list has no joint row, so it
+   neither drops one nor asks for it; its conversation totals (0) are never
+   taken; its `hasMore` bounds object rows only. A page not visible reads
+   nothing. Shared: `INBOX_EXCLUDED_READS_AFTER_A_GAP`
+   (`stream_only_reconnect_reads_excluded_rows_alone`).
 3. **A gap is only what the server says** (§6.1): `inboxReset` keeps the rows
    shown and bootstraps with `since=` the cursor held
    (`stream_only_reset_bootstraps_with_held_since`).
@@ -819,7 +864,9 @@ history-only notice; absent = true), `quietForPeople` (absent = false),
   the rows it shows and the re-read it asks this long from now, `null`: none
   due), each row's `unreadCount?`, `hasMention?`, `activityAt?` and `shown?` (within
   the loaded pages), `logCursor` (the log lane's; `cursor` is the row lane's),
-  `order` (the ids All shows, newest `activityAt` first), `checks` (what the
+  `order` (the ids All shows, newest `activityAt` first), `excludedReads`
+  (`{joint, ids, objects}`: whether this step reads the joint rows alone, the
+  joint rows it reads by id, and whether it reads the object rows alone, rule 2), `checks` (what the
   step recorded, rule 16; `[]`: nothing), and
   `next` may leave `afterMs` out (only the request, its `since` and its `totalsFrom` asserted).
 - `session` (`sync_inbox_pull`): `{cursor?, mode?, rows?, excludes?, next?}`,
@@ -861,10 +908,11 @@ Open: none today.
 
 A web `knownGaps` entry here is about web with `inbox_row_position_v1` on
 (`inboxRowPosition.ts`), the path that follows these cases. The only ones today
-are the `inbox_row.v2` cases (web and app, follow-up "#raft-architecture:#68
-consumers") and the stream-only ones (follow-up "#raft-architecture:#67 stage
-3 consumers"): web's loader skips them until its v2 consumer lands, and turns
-them on in the same PR. Web runs the `inplace_check` cases through its store
+are the `inbox_row.v2` cases outside stream-only (`sync_inbox_pull`, web and
+app, follow-up "#raft-architecture:#68 consumers"): web shows such rows only in
+stream-only, whose cases all run through its store
+(`packages/web/tests/inboxStreamOnlyContract.test.ts`; the app still has gaps
+there, follow-up "#raft-architecture:#67 stage 3 consumers"). Web runs the `inplace_check` cases through its store
 and its own check (#raft-architecture:#82). Where web's flag-off live patch
 (`inboxInPlaceUnread.ts`, kept as it was while the flag is off) differs,
 web's loader lists the case in its own `FLAG_OFF_DIFFERS`, not here.
@@ -901,3 +949,7 @@ web's loader lists the case in its own `FLAG_OFF_DIFFERS`, not here.
 | 2026-12-20 | Tenny | #raft-architecture:#67 (541e4e04) | `stream_only_joint_row_read_moves_badge`, `stream_only_joint_row_list_read_moves_badge` | Stream-only: when a held joint row's own unread changes locally (a read the client knows, or its list read brings another unread), the badge moves at once by that row's own difference, and the next `inboxTotals` overwrites: row and badge move together, as for other rows. | web and app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers) |
 | 2026-12-20 | Tenny, Scout | #raft-architecture:#67 (a2bb5866, 59b1b03b) | `stream_only_joint_read_already_in_totals_asks_again`, `stream_only_joint_read_then_older_totals_asks_again`, `stream_only_joint_live_message_asks_for_totals`, `stream_only_asked_totals_one_at_a_time_5s_apart`, `stream_only_asked_totals_ignored_by_old_server`, `stream_only_asked_totals_pending_rows_go_on`, `stream_only_asked_totals_stop_after_6_repeats`, `stream_only_own_action_on_object_row_moves_object_counts`; changed: `stream_only_pull_before_row_change_repulls_and_keeps_nudge` (its last pull is sent with the ask of its two joint messages) | Stream-only: after a joint row's unread changed, a pull asks for totals counted with everything committed before it (`totalsFrom=now`), and those are final; waiting for them (`totalsPending`) holds no row; one at a time, 5 s apart, at most 6 repeats. An own Mark read or Done on an object row moves only the object counts, by one row: the shared reducer took the row's unread off the conversations' counts too. No earlier case stated the old numbers. | web and app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers) |
 | 2026-12-20 | Tenny, Scout | #raft-architecture:#67 (7c5f878f, c84218de) | `stream_only_failing_pulls_back_off_first_windows_do_not_reset`, `stream_only_only_an_ok_pull_resets_the_failure_backoff`, `stream_only_failed_pull_after_a_quiet_minute_reads_no_list`, `stream_only_outage_bootstraps_30s_after_its_first_failed_pull`; changed: `stream_only_no_answer_past_held_bound_is_rows_unavailable` (after the first window the pull waits 60 s, not 0), `stream_only_held_resets_no_answer_watchdog` (the 30 s start at the first failure after the held answer) | Stream-only: failed pulls back off (5, 15, 60 s) and only a pull answered `ok` starts them over. A first window did, so with only the pull failing a client sent 12-14 pulls and read 2 whole lists a minute; now one of each. The 30 s without an answer count from the first failed pull, not from the last answer: one failed pull after a quiet minute read the whole list. | web and app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers) |
+| 2026-12-20 | Tenny, Scout | #raft-architecture:#67 (b98d3dbe, 3c99d26e) | `stream_only_held_waits_for_retry_after`, `stream_only_reconnect_reads_excluded_rows_alone`; changed: `stream_only_held_keeps_rows_and_totals_no_list_read`, `stream_only_only_an_ok_pull_resets_the_failure_backoff` (a socket event after a held answer waits 2 s, not 0), `stream_only_lanes_do_not_move_each_other` (the log lane's too) | Stream-only: after a held answer nothing pulls before its `retryAfterMs` but a reconnect or the foreground, once. After a reconnect the joint rows held are read by id and the object rows by their own list, never the first window. | app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers) |
+| 2026-12-20 | Tenny, Scout | #raft-architecture:#67 (ff1571e2, 1deb2ef6) | changed: `stream_only_reconnect_reads_excluded_rows_alone` (the joint rows by their own list, not by id, and both kinds read whatever is held; step 8) | Stream-only: after a reconnect a client always reads the joint rows (`scope=joint`) and the object rows (`scope=artifacts`), each alone and once. It read only what it held, so a joint or object row whose first event came while it was away never showed. | app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers) |
+| 2026-12-21 | Tenny | #raft-architecture:#67 (28f7c71c) | none (timing before the `trigger` step) | Stream-only rule 2: the row-lane pull of a reconnect after a lost connection waits a uniform 0–5 s (`INBOX_STREAM_ONLY_LOST_CONNECTION_PULL_SPREAD_MS`); a pull sent meanwhile stands for it. A clean close and the foreground pull at once. Web and app use the same window. | app (follow-up #raft-architecture:#67 stage 3 consumers) |
+| 2026-12-21 | Tenny | #raft-architecture:#67 (db8da425) | none (timing before the `trigger` step) | The lost-connection spread is 0–10 s, not 0–5 s: list mode's inbox rate after a crash is the only load production is known to survive, so parity with it is the target. At 1,217 clients a 0–5 s spread averaged about 2× list mode's inbox Postgres rate. Staging slows between 40 and 70 pulls/s, and one crashed task (321 clients) is ≈64 pulls/s at 5 s and ≈32 at 10 s. A socket event or the foreground during the wait still pulls at once. | app (same window, follow-up #raft-architecture:#67 stage 3 consumers) |
