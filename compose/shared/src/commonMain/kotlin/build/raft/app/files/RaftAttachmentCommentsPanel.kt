@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -57,7 +58,6 @@ import build.raft.app.markdown.toComposeLayoutDirection
 import build.raft.app.markdown.toComposeTextDirection
 import build.raft.app.model.Attachment
 import build.raft.app.model.MemberKind
-import build.raft.app.model.formatRaftTimestampLabel
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftCloseButton
@@ -74,23 +74,22 @@ import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.designsystem.tokens.RaftUiDimensionTokens
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import androidx.compose.foundation.shape.CircleShape
 
 // web AttachmentCommentsPanel (packages/web/src/components/message/AttachmentCommentsPanel.tsx):
-// a raft-ui PanelHeader over a `line-seam`, the comment cards in a `px-3 py-2`
-// list with `gap-3`, and the compact composer docked under one seam with `p-3` around it.
+// a raft-ui PanelHeader over a `line-seam`, the comments as message rows in a `px-3 py-2`
+// list, and the compact composer docked under one seam with `p-3` around it.
 // The translucent lines (`line-seam`, `line-hairline`) are drawn pre-composited on the opaque
 // surface under them, so they come out as the browser blends them (rounded, not truncated).
 private val CommentsEdge = 12.dp
 private val CommentsListPaddingVertical = 8.dp
-private val CommentsCardGap = 12.dp
-private val CommentCardPaddingVertical = 10.dp
-private val CommentAvatarSize = 19.dp
-// `pr-6` on the card's author row keeps the time clear of the card's corner control.
-private val CommentAuthorRowEndPadding = 24.dp
-private val CommentStackGap = 4.dp
+// raft-ui `MessageItem`: `px-2 py-timeline-row` under a `timeline-turn`.
+private val CommentRowPaddingHorizontal = 8.dp
+private val CommentRowPaddingTop = 12.dp
+private val CommentRowPaddingBottom = 4.dp
 // raft-ui `Composer`: 12 above the input, 8 under the toolbar, 12 at the sides (the input
 // itself is inset 2 more), 8 between the input and the toolbar.
 private val CommentComposerPaddingTop = 12.dp
@@ -100,9 +99,6 @@ private val CommentComposerGap = 8.dp
 private val CommentComposerInputMinHeight = 24.dp
 private val CommentComposerInputMaxHeight = 120.dp
 private val CommentChipIconSize = 12.dp
-// On the web the card's anchor chip is `inline-flex`, so it sits on a line box whose strut
-// reaches below the chip's baseline; the body starts that much lower than the `mt-1` alone.
-private val CommentChipLineBoxDescent = (8f / 3f).dp
 
 /**
  * The attachment comments panel: the web `AttachmentCommentsPanel` on a phone. [onClose] adds
@@ -315,20 +311,18 @@ private fun AttachmentCommentsList(
                     androidx.compose.foundation.layout.PaddingValues(
                         horizontal = CommentsEdge,
                         vertical = CommentsListPaddingVertical
-                    ),
-                verticalArrangement = Arrangement.spacedBy(CommentsCardGap)
+                    )
             ) {
                 items(rows.size, key = { rows[it].key }) { index ->
                     when (val row = rows[index]) {
                         is RaftAttachmentCommentRow.Comment ->
-                            AttachmentCommentCard(
+                            AttachmentCommentItemRow(
                                 comment = row.comment,
-                                filename = state.attachment.name,
                                 onAnchorJump = onAnchorJump,
                                 onOpenCommentImage = onOpenCommentImage,
                             )
                         is RaftAttachmentCommentRow.Draft ->
-                            AttachmentCommentDraftCard(
+                            AttachmentCommentDraftItemRow(
                                 draft = row.draft,
                                 editing = row.draft.id == drafts?.editingId,
                                 busy = drafts?.sending == true,
@@ -342,69 +336,97 @@ private fun AttachmentCommentsList(
     }
 }
 
+/**
+ * A comment, or a draft of one, as a message row (web `MessageItem`): the 35dp avatar in its gutter,
+ * then the sender's name with [headerEnd] after it, and [content] under them.
+ */
 @Composable
-private fun AttachmentCommentCard(
+internal fun AttachmentCommentRow(
+    avatar: @Composable (Modifier) -> Unit,
+    name: String,
+    headerEnd: @Composable RowScope.() -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(
+                    start = CommentRowPaddingHorizontal,
+                    top = CommentRowPaddingTop,
+                    end = CommentRowPaddingHorizontal,
+                    bottom = CommentRowPaddingBottom
+                ),
+        horizontalArrangement = Arrangement.spacedBy(RaftUiDimensionTokens.Compact.avatarColumnGap)
+    ) {
+        avatar(Modifier.size(RaftAvatarSize.Md.edge).testTag(AttachmentCommentAvatarTestTag))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 1.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                RaftText(
+                    text = name,
+                    style = RaftTheme.typography.subhead.copy(fontWeight = FontWeight.Bold).withRaftTextRendering(),
+                    color = RaftTheme.colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false).alignByBaseline()
+                )
+                headerEnd()
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun AttachmentCommentItemRow(
     comment: ThreadAttachmentCommentItem,
-    filename: String,
     onAnchorJump: ((ThreadAttachmentCommentAnchor) -> Unit)?,
     onOpenCommentImage: ((comment: ThreadAttachmentCommentItem, images: List<RaftThreadAttachmentItem>, index: Int) -> Unit)?,
 ) {
     val colors = RaftTheme.colors
-    val shape = RoundedCornerShape(RaftRadius.Container)
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.layerCard, shape)
-                .border(RaftStroke.Hairline, colors.lineHairline.compositeOver(colors.layerCard), shape)
-                .padding(
-                    horizontal = CommentsEdge + RaftStroke.Hairline,
-                    vertical = CommentCardPaddingVertical + RaftStroke.Hairline
-                ),
-        verticalArrangement = Arrangement.spacedBy(CommentStackGap)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(end = CommentAuthorRowEndPadding),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val agent = comment.senderType == "agent"
-            // web AttachmentCommentsPanel: AvatarSlot `type` by sender. A person's photo or built
-            // pixel avatar, an agent's face; with none (or a failed image) the robot / placeholder.
+    val agent = comment.senderType == "agent"
+    AttachmentCommentRow(
+        // web AttachmentCommentsPanel: AvatarSlot `type` by sender. A person's photo or built
+        // pixel avatar, an agent's face; with none (or a failed image) the robot / placeholder.
+        avatar = { avatarModifier ->
             RaftAppAvatarSticker(
                 kind = if (agent) RaftAvatarKind.Agent else RaftAvatarKind.Human,
                 avatarWireValue = comment.senderAvatarUrl,
                 label = comment.senderName,
-                size = RaftAvatarSize.Xs,
-                modifier = Modifier.size(CommentAvatarSize),
+                size = RaftAvatarSize.Md,
+                modifier = avatarModifier,
                 cacheSubject = raftMemberAvatarCacheSubject(if (agent) MemberKind.Agent else MemberKind.Human, comment.senderId),
             )
-            RaftText(
-                text = comment.senderName.ifBlank { stringResource(Res.string.thread_comments_unknown_author) },
-                style = RaftTheme.typography.footnote.copy(fontWeight = FontWeight.Bold).withRaftTextRendering(),
-                color = colors.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            val time = formatRaftTimestampLabel(comment.createdAt, currentRaftEffectiveDateTimeContext())
-            if (time.isNotBlank()) {
+        },
+        name = comment.senderName.ifBlank { stringResource(Res.string.thread_comments_unknown_author) },
+        headerEnd = {
+            val time = rememberRaftMessageTimeFormat().format(comment.createdAt, currentRaftEffectiveDateTimeContext())
+            if (time != null) {
                 RaftText(
                     text = time,
                     style = RaftTheme.typography.monoMeta.withRaftTextRendering(),
                     color = colors.foregroundHint,
-                    maxLines = 1
+                    maxLines = 1,
+                    modifier = Modifier.alignByBaseline().testTag(AttachmentCommentTimeTestTag)
                 )
             }
+        },
+    ) {
+        // Only a comment pinned to a spot gets a chip: the head already names the file.
+        comment.anchorLabel?.takeIf { it.isNotBlank() }?.let { label ->
+            val jumpAnchor = comment.anchor?.takeIf { onAnchorJump != null }
+            AttachmentCommentChip(
+                icon = RaftLucideIconName.MapPin,
+                label = label,
+                onClick = jumpAnchor?.let { anchor -> { onAnchorJump?.invoke(anchor) } },
+                onClickLabel = stringResource(Res.string.thread_comments_jump_to_location),
+                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+            )
         }
-        val jumpAnchor = comment.anchor?.takeIf { onAnchorJump != null }
-        AttachmentCommentChip(
-            icon = if (comment.anchorLabel.isNullOrBlank()) RaftLucideIconName.FileText else RaftLucideIconName.MapPin,
-            label = comment.anchorLabel?.takeIf { it.isNotBlank() } ?: filename,
-            onClick = jumpAnchor?.let { anchor -> { onAnchorJump?.invoke(anchor) } },
-            onClickLabel = stringResource(Res.string.thread_comments_jump_to_location)
-        )
         val commentImages = remember(comment.attachments) { comment.displayableCommentImages() }
         val displayBody = remember(comment.content, commentImages.size) {
             attachmentCommentDisplayBody(comment.content, commentImages.size)
@@ -414,7 +436,7 @@ private fun AttachmentCommentCard(
                 body = displayBody,
                 // Web AttachmentCommentsPanel: MessageItemBody text-body + MarkdownContent (16/24 400).
                 textStyle = RaftType.Body.copy(color = colors.foreground),
-                modifier = Modifier.padding(top = CommentChipLineBoxDescent),
+                modifier = Modifier.padding(top = 4.dp),
                 minInlineLineHeight = RaftTheme.typography.body.lineHeight
             )
         }
@@ -425,33 +447,29 @@ private fun AttachmentCommentCard(
                     onOpenCommentImage?.let { open ->
                         { index -> open(comment, commentImages, index) }
                     },
-                modifier =
-                    if (displayBody == null) {
-                        Modifier.padding(top = CommentChipLineBoxDescent)
-                    } else {
-                        Modifier
-                    }
+                modifier = Modifier.padding(top = 4.dp)
             )
         }
     }
 }
 
-/** raft-ui chip on `fill-muted`: `rounded-chip px-1.5 py-0.5 text-caption font-semibold`. */
+/** The place a comment points at: web `ReferenceChip variant="muted"`, on `inactive-soft` with a `foreground-muted` icon. */
 @Composable
-private fun AttachmentCommentChip(
+internal fun AttachmentCommentChip(
     icon: RaftLucideIconName,
     label: String,
     onRemove: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     onClickLabel: String? = null,
+    modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
     val shape = RoundedCornerShape(RaftRadius.Chip)
     Row(
         modifier =
-            Modifier
+            modifier
                 .clip(shape)
-                .background(colors.fillMuted, shape)
+                .background(colors.inactiveSoft, shape)
                 .then(
                     if (onClick != null) {
                         Modifier.raftClickable(onClick = onClick, onClickLabel = onClickLabel, shape = shape)
@@ -463,7 +481,7 @@ private fun AttachmentCommentChip(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        RaftLucideIcon(icon, modifier = Modifier.size(CommentChipIconSize), color = raftArgbHex(colors.foreground))
+        RaftLucideIcon(icon, modifier = Modifier.size(CommentChipIconSize), color = raftArgbHex(colors.foregroundMuted))
         RaftText(
             text = label,
             style = RaftTheme.typography.caption.copy(fontWeight = FontWeight.SemiBold).withRaftTextRendering(),
@@ -664,6 +682,8 @@ private fun AttachmentCommentComposer(
 
 internal const val ATTACHMENT_COMMENT_MAX_IMAGES = 4
 internal const val AttachmentCommentImagesTestTag = "attachment-comment-images"
+internal const val AttachmentCommentAvatarTestTag = "attachment-comment-avatar"
+internal const val AttachmentCommentTimeTestTag = "attachment-comment-time"
 internal const val AttachmentCommentAddImageTestTag = "attachment-comment-add-image"
 internal const val AttachmentCommentComposerTestTag = "attachment-comment-composer"
 

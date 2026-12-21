@@ -173,6 +173,11 @@ internal enum class ThreadMessageSheetMode {
 private val SheetReactionRowHeight = 44.dp
 private val SheetReactionRowVerticalPadding = 4.dp
 private val SheetListVerticalPadding = 4.dp
+private val SheetListHorizontalPadding = 8.dp
+
+/** web `ListRow variant="entry"`: 12dp, a 22dp line, 12dp; its icon is `size-4.5`. */
+private val SheetActionRowHeight = 46.dp
+private val SheetActionRowIconSize = 18.dp
 private val SheetListBottomSpacer = 12.dp
 
 /**
@@ -259,6 +264,7 @@ private fun ThreadMessageSheetActionRow(
         onClick = { if (enabled) onClick() },
         modifier =
             modifier
+                .padding(horizontal = SheetListHorizontalPadding)
                 .semantics { this[ThreadMessageSheetRowPressedKey] = visuallyPressed }
                 .threadMessageSheetImmediatePress(
                     enabled = pressTrackingEnabled,
@@ -284,6 +290,8 @@ private fun ThreadMessageSheetActionRow(
                 null
             },
         description = description,
+        minHeight = SheetActionRowHeight,
+        iconSize = SheetActionRowIconSize,
     )
 }
 
@@ -690,7 +698,7 @@ internal fun ThreadMessageActionSheet(
                                         },
                                 )
                             }
-                            RaftMenuSeparator(Modifier.padding(horizontal = 12.dp))
+                            RaftMenuSeparator()
                         }
                         val scrollState = rememberScrollState()
                         fit.scroll = scrollState
@@ -705,7 +713,8 @@ internal fun ThreadMessageActionSheet(
                                         fit.list = it
                                         refit(chrome)
                                     }
-                                    .padding(horizontal = 8.dp, vertical = SheetListVerticalPadding),
+                                    // The lines run edge to edge, so each row brings the list's side padding.
+                                    .padding(vertical = SheetListVerticalPadding),
                         ) {
                             if (confirmDeleteLocal) {
                                 ThreadMessageSheetInlineDeleteConfirm(
@@ -718,10 +727,10 @@ internal fun ThreadMessageActionSheet(
                                         )
                                     },
                                 )
-                                RaftMenuSeparator(Modifier.padding(horizontal = 4.dp))
+                                RaftMenuSeparator()
                             }
                             if (link != null) {
-                                ThreadMessageLinkMenuUrl(link.url)
+                                ThreadMessageLinkMenuUrl(link.url, Modifier.padding(horizontal = SheetListHorizontalPadding))
                                 link.items.forEachIndexed { index, item ->
                                     val rowKey = "link-$index"
                                     ThreadMessageSheetActionRow(
@@ -1013,7 +1022,7 @@ private fun ThreadMessageSheetInlineDeleteConfirm(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 8.dp)
+                .padding(horizontal = SheetListHorizontalPadding + 4.dp, vertical = 8.dp)
                 .clip(RoundedCornerShape(RaftRadius.Control))
                 .background(colors.dangerSoft)
                 .padding(12.dp),

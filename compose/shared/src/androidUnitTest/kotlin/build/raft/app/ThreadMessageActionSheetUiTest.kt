@@ -170,6 +170,12 @@ class ThreadMessageActionSheetUiTest {
             val lastRowBottom = onAllNodes(hasClickAction()).fetchSemanticsNodes().maxOf { it.boundsInRoot.bottom }
             assertTrue(lastRowBottom <= surfaceBottom + 1f, "every action row shows whole at Compact")
 
+            // web ListRow: 46dp rows (a menu's are 36dp).
+            val copy = rowNode("Copy Markdown").fetchSemanticsNode().boundsInRoot
+            val selectText = rowNode("Select text").fetchSemanticsNode().boundsInRoot
+            assertEquals(46f, copy.height / densityPxPerDp, 0.5f, "an action row's height")
+            assertEquals(46f, (selectText.top - copy.top) / densityPxPerDp, 0.5f, "from one row to the next")
+
             // Select text takes the full 82% (its only detent).
             rowNode("Select text").performClick()
             advance(400)
