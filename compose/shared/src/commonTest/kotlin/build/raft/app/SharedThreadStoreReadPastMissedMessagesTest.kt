@@ -284,6 +284,7 @@ class SharedThreadStoreReadPastMissedMessagesTest {
                 inboxRowPositionEnabled = { true },
                 conversationsReadOnSight = registry::readingChannels,
                 subscribeReadOnSightLeft = registry::addLeftListener,
+                readOnSightThrough = registry::readThrough,
                 appForeground = foreground,
             )
         activity.updateRuntimeIntegrations(readReceiptCoordinator = coordinator)

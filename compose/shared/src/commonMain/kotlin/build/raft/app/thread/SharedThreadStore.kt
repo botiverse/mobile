@@ -3674,6 +3674,17 @@ internal class SharedThreadStore(
                                         currentPayload
                                             .withThreadContentProjectionFrom(commitNextPayload)
                                             .let { payload ->
+                                                // A page answers for what was missed before it was asked. A hole
+                                                // opened since has its own fill running, which closes it.
+                                                val fillRunning =
+                                                    realtimeGapRecoveryState?.staleToken?.isCurrent(staleToken) == true
+                                                if (fillRunning && payload.missedAfterSeq == null) {
+                                                    payload.copy(missedAfterSeq = currentPayload.missedAfterSeq)
+                                                } else {
+                                                    payload
+                                                }
+                                            }
+                                            .let { payload ->
                                                 // Web #16398 (bug #555): when the focused target returned a final
                                                 // 404 / message_not_found and fell back quietly to the latest
                                                 // messages / replies, clear the stale focusedMessageId so the
@@ -6534,6 +6545,7 @@ internal fun RaftThreadScreenPayload.withDurableTimelineOverlay(
         durableHasOlderStored = resolvedDurableHasOlderStored,
         durableHasNewerStored = durable.durableHasNewerStored,
         canLoadMoreAfter = durable.canLoadMoreAfter,
+        missedAfterSeq = null,
         olderMessagesStatus = durable.olderMessagesStatus,
         newerMessagesStatus = durable.newerMessagesStatus,
         replySummariesAuthority = durable.replySummariesAuthority,

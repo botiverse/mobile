@@ -108,6 +108,9 @@ internal class ThreadRealtimeGapRecovery(
     var gapCatchUpRetryableFailures: Long = 0L
         private set
     private var resumeCatchUpGeneration: Long = 0L
+    // #wg-mobile-sync:#582: the same for a live gap's fill. A newer fill, live or on resume, bumps it: that one
+    // answers for the retry still waiting.
+    private var liveGapRetryGeneration: Long = 0L
     private var nextLoadNewerId: Long = 0L
     /** Unified Message Sync Engine Phase 2a: tracks a known newer tail seq when detached by a large realtime gap. */
     private var detachedTailNewerHintSeq: Long? = null
@@ -287,7 +290,8 @@ internal class ThreadRealtimeGapRecovery(
         if (!initial.canLoadMoreAfter || initial.newerMessagesStatus == "loading") {
             return ThreadNewerPageLoadOutcome.Ignored
         }
-        val afterSeq = initial.messages.mapNotNull { it.seq }.maxOrNull()
+        // From below what was missed: paging from a message shown above it would never load it.
+        val afterSeq = initial.missedAfterSeq ?: initial.messages.mapNotNull { it.seq }.maxOrNull()
         if (afterSeq == null) {
             reducePayloadPatch { currentPayload ->
                 currentPayload.copy(newerMessagesStatus = "error", errorCode = "missing_after_seq")
@@ -421,6 +425,7 @@ internal class ThreadRealtimeGapRecovery(
                         applied = true
                         latestPayload.copy(
                             canLoadMoreAfter = false,
+                            missedAfterSeq = null,
                             durableHasNewerStored = false,
                             newerMessagesStatus = "idle",
                         )
@@ -478,6 +483,7 @@ internal class ThreadRealtimeGapRecovery(
                         )
                     var appliedToCurrentRoute = false
                     var committedForCache: RaftThreadScreenPayload? = null
+                    val localPageMaxSeq = localNewerPage.messages.mapNotNull { it.seq }.maxOrNull()
                     fun commitLocalNewerPatch() {
                         reducePayloadPatch(cachePayload = false) { latestPayload ->
                             appliedToCurrentRoute = false
@@ -500,7 +506,7 @@ internal class ThreadRealtimeGapRecovery(
                                     canLoadMoreAfter = nextCanLoadMoreAfter,
                                     durableHasNewerStored = localNewerPage.hasNewerStored,
                                     newerMessagesStatus = "idle",
-                                )
+                                ).withNewerPageFillingMissed(localPageMaxSeq, active.pendingTargetSeq)
                             } else {
                                 val merged =
                                     latestPayload
@@ -516,6 +522,7 @@ internal class ThreadRealtimeGapRecovery(
                                             durableHasNewerStored = localNewerPage.hasNewerStored,
                                             newerMessagesStatus = "idle",
                                         )
+                                        .withNewerPageFillingMissed(localPageMaxSeq, active.pendingTargetSeq)
                                 val cacheThreadId = initial.cacheThreadId()
                                 val withFreshReplyFacts =
                                     if (localContext != null && cacheThreadId != null) {
@@ -597,7 +604,7 @@ internal class ThreadRealtimeGapRecovery(
                             }
                     }
                     loadNewerState = null
-                    val pageMaxSeq = localNewerPage.messages.mapNotNull { it.seq }.maxOrNull() ?: afterSeq
+                    val pageMaxSeq = localPageMaxSeq ?: afterSeq
                     val pendingTarget = active.pendingTargetSeq
                     if (appliedToCurrentRoute && pendingTarget != null && pendingTarget > pageMaxSeq) {
                         val streamChannelId =
@@ -729,13 +736,16 @@ internal class ThreadRealtimeGapRecovery(
                                             rawServerRowCount = result.data.rawServerRowCount,
                                             heldFacts = heldFacts,
                                         )
+                                        .withNewerPageFillingMissed(pageMaxSeq, active.pendingTargetSeq)
                                         .preserveStableTimelineFrom(currentPayload, heldFacts = heldFacts)
                                 (if (currentPayload.durableLastKnown) merged else dataSource.cacheCanonicalPayload(merged, visiblePayloadOwnerScopeId))
                                     .withRouteContext(initial)
                                     .preserveStableTimelineFrom(currentPayload, heldFacts = heldFacts)
                             }
                             is DataResult.Empty ->
-                                currentPayload.copy(canLoadMoreAfter = false, newerMessagesStatus = "idle")
+                                currentPayload
+                                    .copy(canLoadMoreAfter = false, newerMessagesStatus = "idle")
+                                    .withNewerPageFillingMissed(pageMaxSeq, active.pendingTargetSeq)
                             is DataResult.Error ->
                                 currentPayload.copy(newerMessagesStatus = "error", errorCode = result.error.code, errorTraceId = result.error.traceId)
                             is DataResult.NoPermission ->
@@ -894,6 +904,8 @@ internal class ThreadRealtimeGapRecovery(
 
     suspend fun refreshLatestAfterVisibleMaxSeq(retryAttempt: Int = 0): Boolean {
         val generation = if (retryAttempt == 0) ++resumeCatchUpGeneration else resumeCatchUpGeneration
+        // It asks for what a failed live fill still waits to ask again.
+        liveGapRetryGeneration += 1L
         val initial = currentState().payload
         val staleToken = routeStaleToken
         val streamChannelId =
@@ -947,6 +959,8 @@ internal class ThreadRealtimeGapRecovery(
          * network round trip. `false` (resume) awaits the catch-up, which the retry accounting needs.
          */
         launchCatchUp: Boolean = false,
+        /** With [launchCatchUp]: which retry of a failed fill this is (0: the first request). */
+        retryAttempt: Int = 0,
     ): Boolean {
         // The page is leaving: a catch-up already proved this account can no longer read it (web
         // #12696 stops the heartbeat's sync for a channel it was removed from).
@@ -1010,7 +1024,7 @@ internal class ThreadRealtimeGapRecovery(
             } ?: return false
         val snapshot = requestSnapshot ?: return false
         return if (launchCatchUp) {
-            launchRealtimeGapRecovery(initial, initialRequest, staleToken, recoveryId, snapshot)
+            launchRealtimeGapRecovery(initial, initialRequest, staleToken, recoveryId, snapshot, retryAttempt)
             true
         } else {
             runRealtimeGapRecovery(initial, initialRequest, staleToken, recoveryId, snapshot)
@@ -1023,6 +1037,10 @@ internal class ThreadRealtimeGapRecovery(
      * [realtimeGapRecoveryState], so live events applied while the fetch is in flight join it through the
      * `in_flight_gap` branch of [applyRealtimeEvent], and the result merges under the same recovery
      * mutex and stale-token / route fences as before.
+     *
+     * #wg-mobile-sync:#582: a fill that fails on a retryable error is asked again, as a resume's is and within the
+     * same bounds, while messages are known to be missing ([RaftThreadScreenPayload.missedAfterSeq]). Nothing else
+     * asked again until another message came, and no read goes past the hole meanwhile.
      */
     fun launchRealtimeGapRecovery(
         initial: RaftThreadScreenPayload,
@@ -1030,11 +1048,17 @@ internal class ThreadRealtimeGapRecovery(
         staleToken: MviStaleToken,
         recoveryId: Long,
         requestSnapshot: RaftThreadScreenPayload,
+        retryAttempt: Int = 0,
     ) {
+        val retryGeneration = ++liveGapRetryGeneration
         val job =
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
+                    val failuresBefore = gapCatchUpRetryableFailures
                     runRealtimeGapRecovery(initial, initialRequest, staleToken, recoveryId, requestSnapshot)
+                    if (gapCatchUpRetryableFailures != failuresBefore) {
+                        scheduleLiveGapRetry(initial, initialRequest, staleToken, retryGeneration, retryAttempt)
+                    }
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (throwable: Throwable) {
@@ -1049,6 +1073,35 @@ internal class ThreadRealtimeGapRecovery(
         realtimeGapRecoveryJob = job
         onRealtimeGapRecoveryLaunchedForTest?.invoke(job)
         job.start()
+    }
+
+    /** See [launchRealtimeGapRecovery]: the next request for a failed live fill, on its own delay. */
+    private fun scheduleLiveGapRetry(
+        initial: RaftThreadScreenPayload,
+        initialRequest: RealtimeVisibleStreamGapRequest,
+        staleToken: MviStaleToken,
+        retryGeneration: Long,
+        failedAttempt: Int,
+    ) {
+        fun stillOwed(): Boolean =
+            retryGeneration == liveGapRetryGeneration &&
+                staleToken.isCurrent(routeStaleToken) &&
+                currentState().payload.missedAfterSeq != null
+        if (failedAttempt >= RESUME_CATCH_UP_MAX_RETRIES || !stillOwed()) return
+        diagnosticsLogger?.invoke(
+            "thread_live_gap_retry_scheduled threadId=${initial.sourceThreadId.orEmpty()} attempt=${failedAttempt + 1}"
+        )
+        scope.launch {
+            delay(resumeCatchUpRetryDelayMs(failedAttempt))
+            if (!stillOwed()) return@launch
+            recoverRealtimeGap(
+                initial = initial,
+                initialRequest = initialRequest,
+                staleToken = staleToken,
+                launchCatchUp = true,
+                retryAttempt = failedAttempt + 1,
+            )
+        }
     }
 
     /**
@@ -1226,6 +1279,7 @@ internal class ThreadRealtimeGapRecovery(
                                             .preserveStableTimelineFrom(base, heldFacts = heldFacts)
                                     merged.copy(
                                         canLoadMoreAfter = false,
+                                        missedAfterSeq = null,
                                         newerMessagesStatus = "idle",
                                     )
                                 }
@@ -1342,6 +1396,7 @@ internal class ThreadRealtimeGapRecovery(
                         reducePayloadPatch(cachePayload = !currentPayload.durableLastKnown) { latestPayload ->
                             latestPayload.copy(
                                 canLoadMoreAfter = false,
+                                missedAfterSeq = null,
                                 newerMessagesStatus = "idle",
                             )
                         }

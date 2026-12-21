@@ -127,15 +127,17 @@ internal fun RaftThreadScreenPayload.visibleReadMarker(
         visibleTailIndex?.takeIf { it in messages.indices }?.let { tail ->
             messages.subList(0, tail + 1)
         } ?: messages
+    val missedAfter = missedAfterSeq
     val latest =
         markerCandidates
             .asSequence()
-            .filter { message -> message.seq != null }
+            .filter { message -> message.seq != null && (missedAfter == null || message.seq <= missedAfter) }
             .maxWithOrNull(
                 compareBy<RaftThreadMessageItem> { message -> message.seq ?: Long.MIN_VALUE }
                     .thenBy(RaftThreadMessageItem::id)
             )
-            ?: messages.lastOrNull()
+            // No seq to read to would be a read of everything, the missed messages too.
+            ?: messages.lastOrNull()?.takeIf { missedAfter == null }
             ?: return null
     return ThreadVisibleReadMarker(
         channelId = channelId,
@@ -371,11 +373,17 @@ internal fun gapCatchUpDecision(
         else -> GapCatchUpDecision.DetachFromTail
     }
 
-/** The newest server-backed message of the timeline (local sends and their shadows excluded). */
+/**
+ * The newest server-backed message of the timeline (local sends and their shadows excluded), below what was
+ * missed ([RaftThreadScreenPayload.missedAfterSeq]): a page that holds only a message shown above the hole
+ * does not close it.
+ */
 internal fun RaftThreadScreenPayload.gapCatchUpAnchorMessageId(): String? =
     messages.lastOrNull { message ->
+        val seq = message.seq
         message.id.isNotBlank() &&
-            message.seq != null &&
+            seq != null &&
+            seq <= (missedAfterSeq ?: Long.MAX_VALUE) &&
             message.pendingSendContext == null &&
             !message.isTransientLocalSendingMessage()
     }?.id
@@ -386,6 +394,22 @@ internal fun RaftThreadScreenPayload.newestServerSeqOrNull(): Long? =
         .filter { message -> message.pendingSendContext == null && !message.isTransientLocalSendingMessage() }
         .mapNotNull { message -> message.seq }
         .maxOrNull()
+
+/** [missedAfterSeq] once a live message came past messages that did not: the hole opens above the newest one held. */
+internal fun RaftThreadScreenPayload.missedAfterSeqForGap(): Long? =
+    missedAfterSeq ?: newestServerSeqOrNull()
+
+/**
+ * A newer page, asked after what was missed, landed through [pageMaxSeq] (null: it brought nothing): the hole now
+ * starts there, or is closed when the page reaches the conversation's end and no live message ([pendingTargetSeq])
+ * went past it meanwhile.
+ */
+internal fun RaftThreadScreenPayload.withNewerPageFillingMissed(pageMaxSeq: Long?, pendingTargetSeq: Long?): RaftThreadScreenPayload {
+    val missedAfter = missedAfterSeq ?: return this
+    val filledThrough = maxOf(missedAfter, pageMaxSeq ?: missedAfter)
+    val reachedEnd = !canLoadMoreAfter && (pendingTargetSeq == null || pendingTargetSeq <= filledThrough)
+    return copy(missedAfterSeq = if (reachedEnd) null else filledThrough)
+}
 
 /** Task #168 step 1: the gap catch-up page size — the enter snapshot's page, the server maximum. */
 internal const val SharedThreadGapCatchUpPageLimit: Int = 200

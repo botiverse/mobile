@@ -351,6 +351,7 @@ internal fun RaftThreadScreenPayload.withoutThreadTimelineContent(): RaftThreadS
         originErrorCode = null,
         canLoadMoreBefore = false,
         canLoadMoreAfter = false,
+        missedAfterSeq = null,
         olderMessagesStatus = "idle",
         newerMessagesStatus = "idle",
         emptyTitle = "",
@@ -447,11 +448,13 @@ internal fun ThreadTimelineSlice.hasSendingLocalSendAnchor(anchorKey: String?): 
 // "↓ x new" pill could never appear.
 internal fun ThreadTimelineSlice.visibleReadMarkerKey(
     sourceThreadId: String?,
-    visibleTailIndex: Int?
+    visibleTailIndex: Int?,
+    /** [RaftThreadScreenPayload.missedAfterSeq]: the marker stays below what was missed, and moves once it is there. */
+    missedAfterSeq: Long? = null,
 ): String? {
     val threadId = sourceThreadId?.takeIf { it.isNotBlank() } ?: return null
     if (status != "content") return null
-    val latest = readMarkerMessage(visibleTailIndex) ?: return null
+    val latest = readMarkerMessage(visibleTailIndex, missedAfterSeq) ?: return null
     return buildString {
         append(threadId)
         append(':')
@@ -470,9 +473,14 @@ internal fun ThreadTimelineSlice.visibleReadMarkerKey(sourceThreadId: String?): 
  * to the newest server-backed message at or before it; otherwise a failed send at the tail would
  * freeze the marker key and the read state would never advance past the messages around it.
  */
-private fun ThreadTimelineSlice.readMarkerMessage(visibleTailIndex: Int?): RaftThreadMessageItem? {
+private fun ThreadTimelineSlice.readMarkerMessage(visibleTailIndex: Int?, missedAfterSeq: Long?): RaftThreadMessageItem? {
     val tailIndex = visibleTailIndex?.takeIf { it in messages.indices } ?: messages.lastIndex
     if (tailIndex < 0) return null
+    if (missedAfterSeq != null) {
+        return (tailIndex downTo 0)
+            .map { index -> messages[index] }
+            .firstOrNull { message -> message.seq != null && message.seq <= missedAfterSeq }
+    }
     return (tailIndex downTo 0)
         .map { index -> messages[index] }
         .firstOrNull { message -> !message.hasLocalSendState() }

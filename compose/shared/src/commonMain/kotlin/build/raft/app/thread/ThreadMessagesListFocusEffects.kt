@@ -762,6 +762,18 @@ internal fun ThreadMessagesListFocusEffects(
             activeFocusedMessageId = null
         }
     }
+    ThreadFocusedTailFollowEffect(
+        threadInstanceKey = threadInstanceKey,
+        renderPayload = renderPayload,
+        listState = listState,
+        controllerState = viewportControllerMutableState,
+        focusedAnchorState = focusedAnchorState,
+        userScrollGeneration = userScrollGeneration,
+        sparseTopAnchoredState = currentSparseTopAnchoredState,
+        newerPageCycleActive = newerPageCycleActive,
+        dispatchViewportEvent = dispatchViewportEvent,
+        diagnosticsLogger = diagnosticsLogger,
+    )
 }
 
 // raft-ui located highlight (0.22.1 #719): the jumped-to row is located for LOCATED_MS.

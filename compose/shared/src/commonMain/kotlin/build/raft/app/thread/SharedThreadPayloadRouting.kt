@@ -102,6 +102,7 @@ internal fun RaftThreadScreenPayload.asRefreshEmpty(base: RaftThreadScreenPayloa
         messages = emptyList(),
         canLoadMoreBefore = false,
         canLoadMoreAfter = false,
+        missedAfterSeq = null,
         olderMessagesStatus = "idle",
         newerMessagesStatus = "idle",
         emptyTitle = ThreadEmptyConversationTitle,

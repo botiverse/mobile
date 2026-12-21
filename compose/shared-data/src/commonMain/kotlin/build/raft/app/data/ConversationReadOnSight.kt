@@ -21,28 +21,54 @@ import kotlinx.atomicfu.locks.synchronized
  */
 @RaftCoreInternalApi class ConversationReadOnSight {
     private val lock = SynchronizedObject()
-    private val readingByOwner = mutableMapOf<Any, String>()
+    private val readingByOwner = mutableMapOf<Any, Reading>()
     private val leftListeners = mutableListOf<(String) -> Unit>()
+    /** How far a channel could be read when its last page left ([readThrough]); no entry: no limit. */
+    private val leftLimits = mutableMapOf<String, Long>()
 
-    /** [owner] reads [streamChannelId] on sight from now on (replacing what it read before). */
-    fun show(owner: Any, streamChannelId: String) {
+    private class Reading(val channelId: String, val readThrough: () -> Long?)
+
+    /**
+     * [owner] reads [streamChannelId] on sight from now on (replacing what it read before). [readThrough]: the
+     * seq its reads may not pass, asked at each use; null while the page misses nothing.
+     */
+    fun show(owner: Any, streamChannelId: String, readThrough: () -> Long? = { null }) {
         val channelId = streamChannelId.trim().takeIf { it.isNotEmpty() } ?: return hide(owner)
+        replace(owner, Reading(channelId, readThrough))
+    }
+
+    /** [owner] no longer reads anything on sight. */
+    fun hide(owner: Any) = replace(owner, null)
+
+    private fun replace(owner: Any, next: Reading?) {
+        // The page's own state answers: never asked under the lock.
+        val limit = synchronized(lock) { readingByOwner[owner] }?.readThrough?.invoke()
         val (left, listeners) =
             synchronized(lock) {
-                val before = readingByOwner.put(owner, channelId)
-                leftLocked(before) to leftListeners.toList()
+                val before = if (next != null) readingByOwner.put(owner, next) else readingByOwner.remove(owner)
+                if (next != null) leftLimits.remove(next.channelId)
+                val left = before?.channelId?.takeIf { !isReadingLocked(it) }
+                if (left != null) {
+                    if (limit != null) leftLimits[left] = limit else leftLimits.remove(left)
+                }
+                left to leftListeners.toList()
             }
         if (left != null) listeners.forEach { it(left) }
     }
 
-    /** [owner] no longer reads anything on sight. */
-    fun hide(owner: Any) {
-        val (left, listeners) =
+    /**
+     * #wg-mobile-sync:#582: the seq a read of [streamChannelId] may not pass, because its page knows messages above
+     * it are missing ([build.raft.app.RaftThreadScreenPayload.missedAfterSeq]); null: no limit. The page that can
+     * read furthest decides; once none reads the channel, what the last one said as it left.
+     */
+    fun readThrough(streamChannelId: String): Long? {
+        val (limits, leftLimit) =
             synchronized(lock) {
-                val before = readingByOwner.remove(owner)
-                leftLocked(before) to leftListeners.toList()
+                readingByOwner.values.filter { it.channelId == streamChannelId }.map { it.readThrough } to
+                    leftLimits[streamChannelId]
             }
-        if (left != null) listeners.forEach { it(left) }
+        if (limits.isEmpty()) return leftLimit
+        return limits.map { it() ?: return null }.max()
     }
 
     /**
@@ -55,13 +81,13 @@ import kotlinx.atomicfu.locks.synchronized
         return { synchronized(lock) { leftListeners.remove(listener) } }
     }
 
-    private fun leftLocked(before: String?): String? = before?.takeIf { it !in readingByOwner.values }
+    private fun isReadingLocked(channelId: String): Boolean = readingByOwner.values.any { it.channelId == channelId }
 
     fun isReading(streamChannelId: String): Boolean =
-        synchronized(lock) { streamChannelId in readingByOwner.values }
+        synchronized(lock) { isReadingLocked(streamChannelId) }
 
     /** The stream channels read on sight now. */
-    fun readingChannels(): Set<String> = synchronized(lock) { readingByOwner.values.toSet() }
+    fun readingChannels(): Set<String> = synchronized(lock) { readingByOwner.values.mapTo(mutableSetOf()) { it.channelId } }
 }
 
 /** The process' pages (every shell window): what [SharedActivityStore] asks in the app. */

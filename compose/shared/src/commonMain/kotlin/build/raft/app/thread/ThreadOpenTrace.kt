@@ -78,6 +78,9 @@ internal object ThreadViewportOwnerTag {
     /** The typing / working line came or went while the list rested on its end (ThreadMessagesList). */
     const val TypingLineEnd = "typing_line_end"
 
+    /** A conversation opened on its newest message follows the ones that arrive (ThreadFocusedTailFollow). */
+    const val FocusedTailFollow = "focused_tail_follow"
+
     /** The reading anchor kept the anchored row's top in place across an in-place row height change (ThreadReadingAnchorKeeper). */
     const val ReadingAnchor = "reading_anchor"
 

@@ -567,6 +567,8 @@ internal class ThreadRealtimeFolding(
                         val merged =
                             folded.copy(
                                 canLoadMoreAfter = currentPayload.canLoadMoreAfter,
+                                // Shown above the messages the running fill is for: read only once it lands.
+                                missedAfterSeq = currentPayload.missedAfterSeqForGap(),
                             )
                         fun commitGapMerged(accepted: Map<String, ThreadRepliesAcceptedProjection>): Boolean {
                             val commitMerged =
@@ -615,7 +617,11 @@ internal class ThreadRealtimeFolding(
                             targetVersion = 1L,
                         )
                     reducePayloadPatch(cachePayload = !currentPayload.durableLastKnown) { latestPayload ->
-                        latestPayload.copy(newerMessagesStatus = "loading", errorCode = null)
+                        latestPayload.copy(
+                            newerMessagesStatus = "loading",
+                            errorCode = null,
+                            missedAfterSeq = latestPayload.missedAfterSeqForGap(),
+                        )
                     }
                     return@withLock RealtimeEventDecision(
                         source = "gap",

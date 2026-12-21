@@ -84,6 +84,7 @@ internal fun RaftThreadScreenPayload.withContentSliceFrom(patch: RaftThreadScree
             patch.knownMarkdownDirectMessagePeerNames.ifEmpty { knownMarkdownDirectMessagePeerNames },
         canLoadMoreBefore = patch.canLoadMoreBefore,
         canLoadMoreAfter = patch.canLoadMoreAfter,
+        missedAfterSeq = patch.missedAfterSeq,
         olderMessagesStatus = patch.olderMessagesStatus,
         newerMessagesStatus = patch.newerMessagesStatus,
         errorCode = patch.errorCode,

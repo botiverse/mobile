@@ -5810,6 +5810,7 @@ internal class RaftSharedStoreProvider private constructor(
                 inboxInPlaceEnabled = ::inboxInPlaceEnabled,
                 conversationsReadOnSight = raftConversationReadOnSight::readingChannels,
                 subscribeReadOnSightLeft = raftConversationReadOnSight::addLeftListener,
+                readOnSightThrough = raftConversationReadOnSight::readThrough,
                 inPlaceCheckSink = RaftClientTraceEvents::emitInPlaceCheck,
                 listRowLoweredSink = RaftClientTraceEvents::emitListRowLowered,
                 activityDoneTraceSink = RaftClientTraceEvents::emitActivityDoneTrace,
