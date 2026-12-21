@@ -1,7 +1,7 @@
 ---
 type: fixed
 area: navigation
-platforms: [android, ios]
+platforms: [android, ios, desktop]
 pull_request: 7093
 rollout: full
 ---
