@@ -783,8 +783,9 @@ private fun RaftArtifactViewerScreen() {
     // in-page switches), then close ([RaftArtifactViewerSystemBack]).
     val systemBack = remember { RaftArtifactViewerSystemBack() }
     // An overlay open in the page (its full-screen table, image viewer; `navigation:back-intercept`,
-    // phones only): Back asks the page to close it first ([RaftArtifactViewerBackIntercept]); the
-    // iOS back swipe then is one such Back, not the pop.
+    // phones only) or an in-page history entry (e.g. another Artifact opened from a Feed): Back
+    // handles that before closing the viewer, and the iOS edge back swipe becomes one such Back
+    // rather than popping the whole page (#wg-mobile-sync:#586).
     val backTimerScope = rememberCoroutineScope()
     val backIntercept =
         remember {
@@ -807,7 +808,11 @@ private fun RaftArtifactViewerScreen() {
     RaftBackHandler(enabled = !inColumn, label = "artifact_viewer", blocksBackSwipe = false) {
         backIntercept.onBack(::systemBackDefault)
     }
-    RaftTakeBackSwipe(enabled = !inColumn && backIntercept.takesBack) { backIntercept.onBack(::systemBackDefault) }
+    RaftTakeBackSwipe(
+        enabled = raftArtifactViewerTakesBackSwipe(inColumn, backIntercept.takesBack, systemBack.canGoBackInPage),
+    ) {
+        backIntercept.onBack(::systemBackDefault)
+    }
     // Desktop Mode: this device's choice, offered on a touch screen narrower than a desktop. In the Artifact column
     // (#189 step 6) the column's own choice, off until picked in its ⋯: the page lays out at the column's width.
     val desktopModePreference = remember(inColumn) { raftArtifactViewerDesktopModePreference(inColumn) }
@@ -826,7 +831,8 @@ private fun RaftArtifactViewerScreen() {
     val scope = remember(params.toString()) { host.scope() }
     val webBaseUrl = remember(params.toString()) { host.webBaseUrl }
     // The conversation it was opened from (`hostConversation`): the page's title then lists the Artifacts
-    // recently opened there, and picking one moves the page in place ([raftArtifactViewerSwitchesInPlace]).
+    // recently opened there, and picking one (or tapping a Feed Artifact row in full-screen viewers)
+    // moves the page in place ([raftArtifactViewerSwitchesInPlace]).
     val conversationId = remember(params.toString()) { params.raftArtifactViewerConversationOrNull() }
     val opening = remember(params.toString()) { params.raftArtifactViewerOpeningOrNull() }
     // The Artifact shown: the one opened, then the one the page moved to in place (its title, Open in
@@ -1240,8 +1246,9 @@ private fun RaftArtifactViewerScreen() {
                                 addressed = next
                             },
                             onSwitch = { next ->
-                                // Picked in the page's title (botiverse/slock #15103): the same viewer shows it now,
-                                // its header from the cache until its summary is read (keyed by [shown]).
+                                // In-page switch (title menu, botiverse/slock #15103, or Feed Artifact row,
+                                // botiverse/slock #19730): the same viewer shows it now, its header from the
+                                // cache until its summary is read (keyed by [shown]).
                                 shown = next
                                 addressed = null
                                 header = RaftArtifactViewerMemory.cache.header(scope, next.canonicalId)
@@ -1593,10 +1600,11 @@ private fun RaftArtifactViewerWebBody(
             }
         }
         val addressNavigation = raftArtifactViewerNavigation(url, scope.webOrigin, shownTarget.id)
-        val switched = if (armed) raftArtifactViewerSwitchesInPlace(addressNavigation, conversationId) else null
+        val switched = if (armed) raftArtifactViewerSwitchesInPlace(addressNavigation, conversationId, inColumn = inColumn) else null
         if (switched != null) {
-            // Picked in the page's title: the same document, now on [switched]. Nothing is waited for (the
-            // page writes no `hostLoaded=1` after this move) and the splash state stays as it is.
+            // In-page move to another Artifact (title menu or Feed Artifact row): the same document,
+            // now on [switched]. Nothing is waited for (the page writes no `hostLoaded=1` after this
+            // move) and the splash state stays as it is.
             raftLogInfo(RAFT_ARTIFACT_VIEWER_DIAGNOSTICS_TAG, "artifact_viewer_switched where=in_place version=${switched.version ?: "latest"}")
             val previousSlotKey =
                 raftArtifactViewerSlotKey(scope, shownTarget, conversationId, documentHostHead, langTag, useMultiSlot)
@@ -2202,6 +2210,18 @@ private fun RaftArtifactViewerWebBody(
 }
 
 /**
+ * Whether the Artifact viewer takes the host's edge back swipe as one Back (instead of letting iOS
+ * pop the whole viewer page): only on full-screen viewer pages ([inColumn] == false), when either
+ * the page has an overlay open ([overlayTakesBack]) or in-page history can step back to a previous
+ * Artifact/entry ([canGoBackInPage], #wg-mobile-sync:#586).
+ */
+internal fun raftArtifactViewerTakesBackSwipe(
+    inColumn: Boolean,
+    overlayTakesBack: Boolean,
+    canGoBackInPage: Boolean,
+): Boolean = !inColumn && (overlayTakesBack || canGoBackInPage)
+
+/**
  * The viewer's system Back (#proj-workspace:#512): while the WebView's current back-forward entry is
  * past the one this session started on ([anchorIndex]), Back goes back in the page (same-document
  * `pushState` entries included, e.g. the page's full-screen table, which closes on `popstate`);
@@ -2223,6 +2243,14 @@ internal class RaftArtifactViewerSystemBack {
     var anchorIndex: Int = -1
         private set
 
+    /**
+     * Whether system Back now goes back inside the page (Compose state: the iOS edge back swipe
+     * follows it through `RaftTakeBackSwipe` so swiping back from an in-page Artifact returns to
+     * the previous one instead of popping the whole viewer).
+     */
+    var canGoBackInPage: Boolean by mutableStateOf(false)
+        private set
+
     /** [owner]'s body takes Back over: nothing of an earlier body's session carries over. */
     fun attach(owner: Any) {
         this.owner = owner
@@ -2241,6 +2269,7 @@ internal class RaftArtifactViewerSystemBack {
         if (this.owner !== owner) return
         this.pageReady = pageReady
         this.askPage = askPage
+        syncCanGoBackInPage()
     }
 
     /**
@@ -2251,6 +2280,7 @@ internal class RaftArtifactViewerSystemBack {
         if (this.owner !== owner) return
         this.historyIndex = historyIndex
         if (anchorIndex < 0 && sessionEntry && historyIndex >= 0) anchorIndex = historyIndex
+        syncCanGoBackInPage()
     }
 
     /**
@@ -2262,6 +2292,7 @@ internal class RaftArtifactViewerSystemBack {
         if (this.owner !== owner) return
         historyIndex = -1
         anchorIndex = -1
+        syncCanGoBackInPage()
     }
 
     /**
@@ -2273,7 +2304,13 @@ internal class RaftArtifactViewerSystemBack {
         if (!raftArtifactViewerSystemBackGoesBackInPage(historyIndex, anchorIndex, pageReady)) return false
         if (!askPage()) return false
         historyIndex -= 1
+        syncCanGoBackInPage()
         return true
+    }
+
+    private fun syncCanGoBackInPage() {
+        val next = raftArtifactViewerSystemBackGoesBackInPage(historyIndex, anchorIndex, pageReady)
+        if (canGoBackInPage != next) canGoBackInPage = next
     }
 
     private fun reset() {
@@ -2281,6 +2318,7 @@ internal class RaftArtifactViewerSystemBack {
         askPage = { false }
         historyIndex = -1
         anchorIndex = -1
+        syncCanGoBackInPage()
     }
 }
 

@@ -735,7 +735,8 @@ internal const val RAFT_ARTIFACT_VIEWER_HOST_TOOLBAR_PARAM = "hostToolbar"
  * `hostConversation=<id>`, with the host shell and `hostMenu`, makes the page's title the menu of
  * the Artifacts this person recently opened there (kept in the WebView's storage). Picking one moves
  * the page to `/artifacts/<id>` in place (the web's keeper keeps the App's params), without a new
- * `hostLoaded=1` ([raftArtifactViewerSwitchesInPlace]). Set only where the App opens an Artifact from
+ * `hostLoaded=1` ([raftArtifactViewerSwitchesInPlace], which also follows Feed Artifact row moves
+ * in full-screen viewers). Set only where the App opens an Artifact from
  * a conversation (its messages, its Files); for a thread it is the channel it belongs to, as the web
  * records one opened from a thread beside its channel; a task conversation sends none (the web's task
  * dialog keeps the plain title and records nothing). The web latches it per
@@ -1777,15 +1778,28 @@ internal fun raftArtifactViewerIsHostCloseOnArtifact(
 
 /**
  * The Artifact the page moved to in place, which the viewer then shows (its title, Open in Browser,
- * the kept document), or null when [navigation] is handled as before. Opened from a conversation
- * ([conversationId], `hostConversation`), the page's title lists the Artifacts recently opened there
- * and picking one moves the page to `/artifacts/<id>` (botiverse/slock #15103): the viewer stays,
- * on the same document, and waits for nothing (the page writes no `hostLoaded=1` after such a move).
- * Its Back still closes the viewer in one step (the App's Back closes the page; the page's own is
- * `#host=close`). Without a conversation another Artifact's address opens its own viewer, as before.
+ * the kept document), or null when [navigation] is handled through the host leave path instead.
+ *
+ * - Full-screen viewers ([inColumn] == false): any in-page client-side move to `/artifacts/<id>` —
+ *   whether from a conversation's title menu (`hostConversation`, botiverse/slock #15103) or from a
+ *   Feed Artifact row opened via the Artifacts list, Activity, or a deep link (`useOpenArtifactPath`,
+ *   botiverse/slock #19730) — switches in place without waiting for `hostLoaded=1` so system Back
+ *   (Android back key/gesture and iOS edge swipe via [RaftArtifactViewerSystemBack.canGoBackInPage])
+ *   returns to the previous Artifact before closing, while the top-left Back (`#host=close`) still
+ *   closes the viewer in one step (#wg-mobile-sync:#586).
+ * - Wide split columns ([inColumn] == true): only conversation-backed columns ([conversationId]
+ *   present) switch in place. Conversationless split columns (wide Artifacts Home and Activity)
+ *   route through the host column (`openRaftArtifactViewerPage`) so the left list selection, desktop
+ *   back/forward history, and window-narrowing promotion stay in sync with the shown Artifact.
  */
-internal fun raftArtifactViewerSwitchesInPlace(navigation: RaftArtifactViewerNavigation, conversationId: String?): ArtifactLinkTarget? =
-    (navigation as? RaftArtifactViewerNavigation.OpenArtifact)?.target?.takeIf { raftArtifactViewerHostConversationOrNull(conversationId) != null }
+internal fun raftArtifactViewerSwitchesInPlace(
+    navigation: RaftArtifactViewerNavigation,
+    conversationId: String?,
+    inColumn: Boolean = false,
+): ArtifactLinkTarget? =
+    (navigation as? RaftArtifactViewerNavigation.OpenArtifact)?.target?.takeIf {
+        !inColumn || raftArtifactViewerHostConversationOrNull(conversationId) != null
+    }
 
 /** What the viewer does when its page's address leaves the Artifact. */
 internal enum class RaftArtifactViewerLeaveAction {

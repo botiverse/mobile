@@ -61,30 +61,57 @@ class RaftArtifactViewerHostConversationTest {
     }
 
     @Test
-    fun aPickInThePageTitleSwitchesInPlaceOnlyFromAConversation() {
+    fun inPageArtifactNavigationSwitchesInPlaceForEveryFullScreenEntryAndConversationColumn() {
         val picked = "$web/artifacts/$other?$embed&hostConversation=$channel"
         val navigation = raftArtifactViewerNavigation(picked, web, id)
         assertEquals(RaftArtifactViewerNavigation.OpenArtifact(ArtifactLinkTarget(other)), navigation)
-        assertEquals(ArtifactLinkTarget(other), raftArtifactViewerSwitchesInPlace(navigation, channel))
+        // Full-screen viewer from a conversation: switches in place.
+        assertEquals(ArtifactLinkTarget(other), raftArtifactViewerSwitchesInPlace(navigation, channel, inColumn = false))
+        // Full-screen viewer without a conversation (Artifacts list, Activity, deep link): a Feed
+        // Artifact row switches in place too so system Back returns to the Feed (#wg-mobile-sync:#586).
+        val fromArtifactsList = "$web/artifacts/$other?$embed"
+        assertEquals(
+            ArtifactLinkTarget(other),
+            raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation(fromArtifactsList, web, id), null, inColumn = false),
+        )
+        assertEquals(
+            ArtifactLinkTarget(other),
+            raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation(fromArtifactsList, web, id), "a/b", inColumn = false),
+        )
+        // Wide split column: conversation-backed column switches in place (title menu); conversationless
+        // split columns (Artifacts Home, Activity) route through the host pane so selection & desktop
+        // navigation history follow the new Artifact.
+        assertEquals(ArtifactLinkTarget(other), raftArtifactViewerSwitchesInPlace(navigation, channel, inColumn = true))
+        assertNull(raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation(fromArtifactsList, web, id), null, inColumn = true))
+        assertNull(raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation(fromArtifactsList, web, id), "a/b", inColumn = true))
         // The keeper may put the params back a moment later: the bare address is the same move.
         assertEquals(
             ArtifactLinkTarget(other),
-            raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation("$web/artifacts/$other", web, id), channel),
+            raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation("$web/artifacts/$other", web, id), null),
         )
         assertEquals(
             ArtifactLinkTarget(other, 4),
-            raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation("$web/s/acme/artifacts/$other/v/4?$embed", web, id), channel),
+            raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation("$web/s/acme/artifacts/$other/v/4?$embed", web, id), null),
         )
         // Then the address is this viewer's Artifact: it stays (Desktop Mode, Open in Browser, Copy link follow it).
         assertEquals(RaftArtifactViewerNavigation.Stay(null), raftArtifactViewerNavigation(picked, web, other))
-        // Its Back still closes the viewer in one step.
+        assertEquals(RaftArtifactViewerNavigation.Stay(null), raftArtifactViewerNavigation(fromArtifactsList, web, other))
+        // The top-left Back arrow (`#host=close`) still closes the viewer in one step for every entry point.
         assertEquals(RaftArtifactViewerNavigation.Close, raftArtifactViewerNavigation("$picked#host=close", web, other))
+        assertEquals(RaftArtifactViewerNavigation.Close, raftArtifactViewerNavigation("$fromArtifactsList#host=close", web, other))
         assertNull(raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation("$picked#host=close", web, other), channel))
-        // Without a conversation another Artifact opens its own viewer, as before.
-        assertNull(raftArtifactViewerSwitchesInPlace(navigation, null))
-        assertNull(raftArtifactViewerSwitchesInPlace(navigation, "a/b"))
-        // Anything else is never a switch.
-        for (url in listOf("$web/artifacts/$id?$embed", "$web/s/acme?$embed", "$web/")) {
+        assertNull(raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation("$fromArtifactsList#host=close", web, other), null))
+        // Anything else (same Artifact, server root, message link, external URL) is never a switch.
+        for (
+            url in listOf(
+                "$web/artifacts/$id?$embed",
+                "$web/s/acme?$embed",
+                "$web/s/acme/channel/$channel?msg=m1",
+                "$web/",
+                "https://example.org/handbook",
+            )
+        ) {
+            assertNull(raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation(url, web, id), null), url)
             assertNull(raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation(url, web, id), channel), url)
         }
     }
