@@ -3414,6 +3414,7 @@ private fun List<SettingsComputerAgentSnapshot>.enrichWithMembers(
         broadcastPolicy = computerBroadcastPolicy,
         upgradeRequest = upgradeRequest,
         remoteUpgradeSupported = remoteUpgradeSupported,
+        agentUptimeSlowdown = agentUptimeSlowdown,
         versionGate = versionGate,
         latestComputerVersion = latestComputerVersion,
         latestComputerReleaseNotes = latestComputerReleaseNotes,

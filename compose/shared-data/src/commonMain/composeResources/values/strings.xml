@@ -4181,6 +4181,8 @@
     <string name="settings_computers_upgrade_status_reading">Reading the version; check back shortly.</string>
     <string name="settings_computers_upgrade_status_cannot_check">Can't check for a new version right now. Try again later.</string>
     <string name="settings_computers_upgrade_status_in_progress">Upgrading to v%1$s. The Computer will disconnect briefly.</string>
+    <string name="settings_computers_uptime_slowdown_update">On this version, agents on this Computer take longer to respond the longer it runs. Updating to v%1$s fixes it; a restart only helps for a while.</string>
+    <string name="settings_computers_uptime_slowdown_ask_to_update">On this version, agents on this Computer take longer to respond the longer it runs. Ask the person who connected it, or a server owner or admin, to update it to v%1$s.</string>
     <string name="settings_computers_upgrade_status_available">v%1$s is available.</string>
     <string name="settings_computers_upgrade_status_manual">v%1$s is available. Run this on that machine:</string>
     <string name="settings_computers_upgrade_status_system_service">v%1$s is available. On that machine, stop its systemd service, run the install command below, then start the service again.</string>

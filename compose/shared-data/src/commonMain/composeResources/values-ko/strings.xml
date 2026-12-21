@@ -3964,6 +3964,8 @@
     <string name="settings_computers_upgrade_status_reading">버전을 확인하는 중이에요. 잠시 후 다시 확인해 주세요.</string>
     <string name="settings_computers_upgrade_status_cannot_check">지금은 새 버전을 확인할 수 없어요. 나중에 다시 시도해 주세요.</string>
     <string name="settings_computers_upgrade_status_in_progress">v%1$s 버전으로 업그레이드하는 중이에요. 잠시 컴퓨터 연결이 끊겨요.</string>
+    <string name="settings_computers_uptime_slowdown_update">이 버전에서는 이 컴퓨터가 오래 실행될수록 에이전트의 응답이 느려져요. v%1$s(으)로 업데이트하면 해결돼요. 다시 시작하면 잠시만 나아져요.</string>
+    <string name="settings_computers_uptime_slowdown_ask_to_update">이 버전에서는 이 컴퓨터가 오래 실행될수록 에이전트의 응답이 느려져요. 컴퓨터를 연결한 사람이나 서버 소유자 또는 관리자에게 v%1$s(으)로 업데이트해 달라고 요청하세요.</string>
     <string name="settings_computers_upgrade_status_available">v%1$s 버전을 사용할 수 있어요.</string>
     <string name="settings_computers_upgrade_status_manual">v%1$s 버전을 사용할 수 있어요. 해당 컴퓨터에서 다음 명령을 실행하세요:</string>
     <string name="settings_computers_upgrade_status_system_service">v%1$s 버전을 사용할 수 있어요. 해당 컴퓨터에서 systemd 서비스를 중지하고 아래 설치 명령을 실행한 다음 서비스를 다시 시작하세요.</string>

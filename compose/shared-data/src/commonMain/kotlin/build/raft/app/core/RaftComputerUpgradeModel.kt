@@ -128,6 +128,28 @@ private val raftComputerReleaseLookupFailedReasons =
     return RaftComputerVersionFact.Outdated(latest)
 }
 
+/** Shared `COMPUTER_AGENT_UPTIME_SLOWDOWN_VERSIONS` (slock #19674): from the first, up to but not including the second. */
+private const val AgentUptimeSlowdownFrom = "1.0.56"
+private const val AgentUptimeSlowdownFixedIn = "1.66.0"
+
+/** Shared `computerVersionHasAgentUptimeSlowdown`, on the release part only: 1.66.0-rc.1 has the fix. Null: not SemVer. */
+private fun computerVersionHasAgentUptimeSlowdown(version: String): Boolean? {
+    val release = version.trim().takeIf(::raftIsComputerSemver)?.computerReleasePart() ?: return null
+    return raftCompareComputerVersions(release, AgentUptimeSlowdownFrom) >= 0 &&
+        raftCompareComputerVersions(release, AgentUptimeSlowdownFixedIn) < 0
+}
+
+/**
+ * Web MachineInfoSection `uptimeSlowdownShown`: the version to update to when this Computer's own
+ * version slows its agents the longer it runs, or null for no notice. Only while online, and only
+ * when the update on offer has the fix.
+ */
+@RaftCoreInternalApi fun raftComputerUptimeSlowdownFixVersion(computer: SettingsComputerSnapshot): String? {
+    if (!computer.isComputer || !computer.online || computer.agentUptimeSlowdown != true) return null
+    val available = (raftComputerVersionFact(computer) as? RaftComputerVersionFact.Outdated)?.availableVersion ?: return null
+    return available.takeIf { computerVersionHasAgentUptimeSlowdown(it) == false }
+}
+
 /** Web `ComputerVersionTier` from the server's `versionGate` (null gate: no notice). */
 @RaftCoreInternalApi sealed interface RaftComputerVersionTier {
     data object None : RaftComputerVersionTier
