@@ -154,11 +154,11 @@ class ThreadFollowAfterFocusUiTest {
 
             runOnIdle {
                 page.payload =
-                    page.payload.copy(messages = page.payload.messages + (71..100).map(::message), canLoadMoreAfter = false)
+                    page.payload.copy(messages = page.payload.messages + (71..72).map(::message), canLoadMoreAfter = false)
             }
             settle()
 
-            assertNull(shown(100), "a page of newer messages is not something to follow")
+            assertNull(shown(72), "a page of newer messages is not something to follow")
             assertRestsAt(resting, shown(70), page, "the linked message")
         }
 

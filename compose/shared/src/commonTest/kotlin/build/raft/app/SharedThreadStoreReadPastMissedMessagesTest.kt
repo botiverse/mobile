@@ -19,6 +19,7 @@ import build.raft.app.data.ReadReceiptRepository
 import build.raft.app.data.ReadReceiptResult
 import build.raft.app.data.SharedActivityIntent
 import build.raft.app.data.SharedActivityStore
+import build.raft.app.data.StoredAuthServer
 import build.raft.app.data.activityItem
 import build.raft.app.data.activityStore
 import build.raft.app.data.snapshot
@@ -251,7 +252,7 @@ class SharedThreadStoreReadPastMissedMessagesTest {
         val pageScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         val reads = mutableListOf<String>()
         val coordinator = ReadReceiptCoordinator(scope = backgroundScope, repository = RecordingReads(reads))
-        val session = sampleSession()
+        val session = sampleSession().copy(servers = listOf(StoredAuthServer(id = "server-1", name = "Slock")))
         val owner = { serverId: String, accountId: String -> ReadReceiptOwner("production", accountId, serverId) }
         val api = FakeThreadApi(bodyText = messagesResponse("current body", id = "m10", seq = 10, historyLimited = false))
         val registry = ConversationReadOnSight()
@@ -291,6 +292,7 @@ class SharedThreadStoreReadPastMissedMessagesTest {
         page.accept(SharedThreadIntent.MarkVisibleRead())
         wait(5_000)
         assertEquals(listOf("read@10"), reads, "the page shows m10 and has read it")
+        assertEquals(1, activity.state.value.items.size, "Activity lists the conversation: ${activity.state.value.errorCode}")
         return Harness(page, pageScope, api, activity, registry, foreground, reads)
     }
 
