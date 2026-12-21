@@ -3,16 +3,10 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.model.ServerId
 import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 
-// Voice quality telemetry & user feedback proxy API (`#wg-call:#7`, parity with `botiverse/slock#17246`).
+// Voice dictation outcome telemetry proxy API (`#wg-call:#7`, parity with `botiverse/slock#17246`).
 // Authoritative contracts:
 // - `botiverse/slock/packages/shared/src/voiceFeedback.ts`
 // - `botiverse/slock/packages/server/src/routes/voiceDictation.ts` (`POST /api/voice/dictation/feedback`)
@@ -22,20 +16,11 @@ import kotlinx.serialization.json.put
 // 2. Clients NEVER supply `traceId` or `streamUrlSource` in feedback payloads (server-authoritative).
 // 3. Fail-closed under `RAFT_PRIVACY_MODE`: submission is blocked locally whenever
 //    `RaftTelemetryPrivacy.state.value != RaftPrivacyMode.Off` (both `Unknown` and `On`).
-// 4. `sample` is only serialized when `rating == VoiceFeedbackRating.Bad` and `sample.consent == true`.
-//    `note` and `sample` text are never logged.
+// 4. Only numeric `clientMetrics` are sent: never a rating, note or transcript sample (`botiverse/slock#19074`).
 
 /** Relative API path for composer voice dictation feedback (`POST /api/voice/dictation/feedback`). */
 @RaftCoreInternalApi
 const val VOICE_DICTATION_FEEDBACK_PATH: String = "voice/dictation/feedback"
-
-/** Max characters for optional user feedback note (`VOICE_FEEDBACK_NOTE_MAX_CHARS`). */
-@RaftCoreInternalApi
-const val VOICE_FEEDBACK_NOTE_MAX_CHARS: Int = 300
-
-/** Max characters per sample field (`VOICE_FEEDBACK_SAMPLE_TEXT_MAX_CHARS`). */
-@RaftCoreInternalApi
-const val VOICE_FEEDBACK_SAMPLE_TEXT_MAX_CHARS: Int = 2_000
 
 /** Max character length of server-minted `sessionId` (`permit.jti`). */
 @RaftCoreInternalApi
@@ -48,31 +33,6 @@ const val VOICE_FEEDBACK_MAX_CLIENT_CHARS: Int = 100_000
 /** Max integer value accepted for `clientConnectMs` and `clientFirstPartialMs`. */
 @RaftCoreInternalApi
 const val VOICE_FEEDBACK_MAX_CLIENT_LATENCY_MS: Int = 600_000
-
-private val voiceFeedbackJson = Json { ignoreUnknownKeys = true }
-
-/** Closed rating enum matching `VOICE_FEEDBACK_RATINGS` in `@botiverse/raft-shared`. */
-@RaftCoreInternalApi
-enum class VoiceFeedbackRating(val wire: String) {
-    Good("good"),
-    Bad("bad"),
-}
-
-/** Closed tag enum matching `VOICE_FEEDBACK_TAGS` in `@botiverse/raft-shared`. */
-@RaftCoreInternalApi
-enum class VoiceFeedbackTag(val wire: String) {
-    WrongWord("wrong_word"),
-    BadRefine("bad_refine"),
-    TooSlow("too_slow"),
-    WrongAnswer("wrong_answer"),
-    CutOff("cut_off"),
-    Interrupted("interrupted"),
-    Other("other"),
-}
-
-/** Max tags accepted per feedback request (`VOICE_FEEDBACK_MAX_TAGS`). */
-@RaftCoreInternalApi
-val VOICE_FEEDBACK_MAX_TAGS: Int = VoiceFeedbackTag.entries.size
 
 /** Closed client platform enum matching `VOICE_FEEDBACK_CLIENT_PLATFORMS` in `@botiverse/raft-shared`. */
 @RaftCoreInternalApi
@@ -138,227 +98,60 @@ data class VoiceDictationClientMetrics(
     val usedFallback: Boolean? = null,
 )
 
-/**
- * Explicit opt-in bad-case dictation sample (`voiceFeedbackSampleSchema`, internal servers only).
- * [consent] must be `true` for the sample to be serialized or accepted by the server.
- */
-@RaftCoreInternalApi
-data class VoiceFeedbackSample(
-    val consent: Boolean = true,
-    val raw: String,
-    val refined: String,
-    val sent: String? = null,
-)
-
 /** Request payload for `POST /api/voice/dictation/feedback`. */
 @RaftCoreInternalApi
 data class VoiceDictationFeedbackRequest(
     val sessionId: String,
-    val rating: VoiceFeedbackRating? = null,
-    val tags: List<VoiceFeedbackTag> = emptyList(),
-    val note: String? = null,
-    val clientMetrics: VoiceDictationClientMetrics? = null,
-    val sample: VoiceFeedbackSample? = null,
+    val clientMetrics: VoiceDictationClientMetrics,
 )
-
-/** Typed refusal/failure outcomes for Raft voice feedback proxy routes. */
-@RaftCoreInternalApi
-sealed interface VoiceFeedbackSubmitFailure {
-    val traceId: String?
-    val serverMessage: String?
-
-    /** Blocked locally because `RAFT_PRIVACY_MODE` is [RaftPrivacyMode.On] or [RaftPrivacyMode.Unknown]. */
-    data class PrivacyModeBlocked(
-        val mode: RaftPrivacyMode,
-    ) : VoiceFeedbackSubmitFailure {
-        override val traceId: String? = null
-        override val serverMessage: String? = null
-    }
-
-    /** `503 voice_feedback_unavailable` (including server-side `RAFT_PRIVACY_MODE` or unconfigured holt-live). */
-    data class Unavailable(
-        override val traceId: String? = null,
-        override val serverMessage: String? = null,
-    ) : VoiceFeedbackSubmitFailure
-
-    /** `429 voice_feedback_rate_limited` (burst or per-session cap exceeded). */
-    data class RateLimited(
-        val retryAfterSeconds: Int? = null,
-        override val traceId: String? = null,
-        override val serverMessage: String? = null,
-    ) : VoiceFeedbackSubmitFailure
-
-    /** `404` (`voice_dictation_disabled`, `voice_session_not_found`, or `agent_not_found`). */
-    data class NotFound(
-        val code: String? = null,
-        override val traceId: String? = null,
-        override val serverMessage: String? = null,
-    ) : VoiceFeedbackSubmitFailure
-
-    /** `400 invalid_request` or local contract validation failure before sending. */
-    data class InvalidRequest(
-        override val traceId: String? = null,
-        override val serverMessage: String? = null,
-    ) : VoiceFeedbackSubmitFailure
-
-    /** Unexpected HTTP status or transport failure. */
-    data class Failed(
-        val statusCode: Int? = null,
-        val code: String? = null,
-        override val traceId: String? = null,
-        override val serverMessage: String? = null,
-    ) : VoiceFeedbackSubmitFailure
-}
-
-/** Result of submitting voice dictation feedback via Raft proxy. */
-@RaftCoreInternalApi
-sealed interface VoiceFeedbackSubmitOutcome {
-    data object Submitted : VoiceFeedbackSubmitOutcome
-
-    data class Refused(val failure: VoiceFeedbackSubmitFailure) : VoiceFeedbackSubmitOutcome
-}
 
 /**
  * Encodes `POST /api/voice/dictation/feedback` matching `voiceDictationFeedbackRequestSchema`
- * (`z.strictObject`). Returns `null` when required invariants fail (blank/oversized `sessionId` or
- * neither `rating` nor `clientMetrics` supplied).
+ * (`z.strictObject`). Returns `null` when `sessionId` is blank or oversized.
  *
- * Omits absent optional fields (never emitting `null` for non-nullable Zod fields), omits `sample`
- * unless `rating == Bad && sample.consent == true`, and never emits `traceId` or `streamUrlSource`.
+ * Omits absent optional fields (never emitting `null` for non-nullable Zod fields) and never emits
+ * `traceId` or `streamUrlSource`.
  */
 @RaftCoreInternalApi
 fun buildVoiceDictationFeedbackRequestBody(request: VoiceDictationFeedbackRequest): String? {
     val cleanSessionId = request.sessionId.trim()
     if (cleanSessionId.isEmpty() || cleanSessionId.length > VOICE_FEEDBACK_SESSION_ID_MAX_CHARS) return null
-    if (request.rating == null && request.clientMetrics == null) return null
-
-    val dedupedTags = request.tags.distinct().take(VOICE_FEEDBACK_MAX_TAGS)
-    val cleanNote = request.note?.trim()?.takeIf { it.isNotEmpty() }?.take(VOICE_FEEDBACK_NOTE_MAX_CHARS)
-    val includeSample = request.sample != null && request.sample.consent && request.rating == VoiceFeedbackRating.Bad
+    val metrics = request.clientMetrics
 
     return buildJsonObject {
         put("sessionId", cleanSessionId)
-        request.rating?.let { put("rating", it.wire) }
-        if (dedupedTags.isNotEmpty()) {
-            put(
-                "tags",
-                buildJsonArray {
-                    dedupedTags.forEach { tag -> add(JsonPrimitive(tag.wire)) }
-                },
-            )
-        }
-        cleanNote?.let { put("note", it) }
-        request.clientMetrics?.let { metrics ->
-            put(
-                "clientMetrics",
-                buildJsonObject {
-                    metrics.dictatedChars?.let { put("dictatedChars", it.coerceIn(0, VOICE_FEEDBACK_MAX_CLIENT_CHARS)) }
-                    metrics.sentChars?.let { put("sentChars", it.coerceIn(0, VOICE_FEEDBACK_MAX_CLIENT_CHARS)) }
-                    metrics.editDistance?.let { put("editDistance", it.coerceIn(0, VOICE_FEEDBACK_MAX_CLIENT_CHARS)) }
-                    metrics.editRatio?.takeIf(Double::isFinite)?.let { put("editRatio", it.coerceIn(0.0, 1.0)) }
-                    metrics.sentAsIs?.let { put("sentAsIs", it) }
-                    metrics.abandoned?.let { put("abandoned", it) }
-                    metrics.reRecorded?.let { put("reRecorded", it) }
-                    metrics.sentBeforeRefineDone?.let { put("sentBeforeRefineDone", it) }
-                    metrics.clientConnectMs?.let {
-                        put("clientConnectMs", it.coerceIn(0, VOICE_FEEDBACK_MAX_CLIENT_LATENCY_MS))
-                    }
-                    metrics.clientFirstPartialMs?.let {
-                        put("clientFirstPartialMs", it.coerceIn(0, VOICE_FEEDBACK_MAX_CLIENT_LATENCY_MS))
-                    }
-                    metrics.clientPlatform?.let { put("clientPlatform", it.wire) }
-                    metrics.usedFallback?.let { put("usedFallback", it) }
-                },
-            )
-        }
-        if (includeSample) {
-            val sample = request.sample!!
-            put(
-                "sample",
-                buildJsonObject {
-                    put("consent", true)
-                    put("raw", sample.raw.take(VOICE_FEEDBACK_SAMPLE_TEXT_MAX_CHARS))
-                    put("refined", sample.refined.take(VOICE_FEEDBACK_SAMPLE_TEXT_MAX_CHARS))
-                    sample.sent?.let { put("sent", it.take(VOICE_FEEDBACK_SAMPLE_TEXT_MAX_CHARS)) }
-                },
-            )
-        }
+        put(
+            "clientMetrics",
+            buildJsonObject {
+                metrics.dictatedChars?.let { put("dictatedChars", it.coerceIn(0, VOICE_FEEDBACK_MAX_CLIENT_CHARS)) }
+                metrics.sentChars?.let { put("sentChars", it.coerceIn(0, VOICE_FEEDBACK_MAX_CLIENT_CHARS)) }
+                metrics.editDistance?.let { put("editDistance", it.coerceIn(0, VOICE_FEEDBACK_MAX_CLIENT_CHARS)) }
+                metrics.editRatio?.takeIf(Double::isFinite)?.let { put("editRatio", it.coerceIn(0.0, 1.0)) }
+                metrics.sentAsIs?.let { put("sentAsIs", it) }
+                metrics.abandoned?.let { put("abandoned", it) }
+                metrics.reRecorded?.let { put("reRecorded", it) }
+                metrics.sentBeforeRefineDone?.let { put("sentBeforeRefineDone", it) }
+                metrics.clientConnectMs?.let {
+                    put("clientConnectMs", it.coerceIn(0, VOICE_FEEDBACK_MAX_CLIENT_LATENCY_MS))
+                }
+                metrics.clientFirstPartialMs?.let {
+                    put("clientFirstPartialMs", it.coerceIn(0, VOICE_FEEDBACK_MAX_CLIENT_LATENCY_MS))
+                }
+                metrics.clientPlatform?.let { put("clientPlatform", it.wire) }
+                metrics.usedFallback?.let { put("usedFallback", it) }
+            },
+        )
     }.toString()
-}
-
-/** Parses a non-2xx response from the Raft voice feedback proxy route into a typed failure. */
-@RaftCoreInternalApi
-fun parseVoiceFeedbackRefusal(response: HomeNetworkResponse): VoiceFeedbackSubmitFailure {
-    val traceId = response.traceId
-    val rawBody = response.errorBodyText?.takeIf { it.isNotBlank() } ?: response.bodyText
-    val root =
-        rawBody
-            ?.takeIf { it.isNotBlank() }
-            ?.let { runCatching { voiceFeedbackJson.parseToJsonElement(it) }.getOrNull() as? JsonObject }
-
-    val code =
-        looseRefusalCode(
-            code = root?.strictFeedbackString("code"),
-            errorCode = root?.strictFeedbackString("errorCode"),
-            error = root?.strictFeedbackString("error"),
-        )?.lowercase()
-    val serverMessage = usableServerRefusalMessage(root?.strictFeedbackString("error"))
-
-    val bodyRetryAfter = root?.strictFeedbackInt("retryAfterSeconds")?.takeIf { it > 0 }
-    val headerRetryAfter =
-        response.retryAfterHeaderSeconds()
-            ?.takeIf { it > 0L }
-            ?.coerceAtMost(Int.MAX_VALUE.toLong())
-            ?.toInt()
-    val retryAfterSeconds = bodyRetryAfter ?: headerRetryAfter
-
-    return when {
-        code == "voice_feedback_unavailable" || response.code == 503 ->
-            VoiceFeedbackSubmitFailure.Unavailable(
-                traceId = traceId,
-                serverMessage = serverMessage,
-            )
-
-        code == "voice_feedback_rate_limited" || response.code == 429 ->
-            VoiceFeedbackSubmitFailure.RateLimited(
-                retryAfterSeconds = retryAfterSeconds,
-                traceId = traceId,
-                serverMessage = serverMessage,
-            )
-
-        code == "voice_dictation_disabled" ||
-            code == "voice_session_not_found" ||
-            code == "agent_not_found" ||
-            response.code == 404 ->
-            VoiceFeedbackSubmitFailure.NotFound(
-                code = code,
-                traceId = traceId,
-                serverMessage = serverMessage,
-            )
-
-        code == "invalid_request" || response.code == 400 ->
-            VoiceFeedbackSubmitFailure.InvalidRequest(
-                traceId = traceId,
-                serverMessage = serverMessage,
-            )
-
-        else ->
-            VoiceFeedbackSubmitFailure.Failed(
-                statusCode = response.code,
-                code = code,
-                traceId = traceId,
-                serverMessage = serverMessage,
-            )
-    }
 }
 
 /** Network contract for Raft's voice dictation feedback proxy route. */
 @RaftCoreInternalApi
 interface VoiceFeedbackApi {
+    /** Best-effort: a refused or failed report is dropped, never shown to the user or retried. */
     suspend fun submitDictationFeedback(
         serverId: String,
         request: VoiceDictationFeedbackRequest,
-    ): VoiceFeedbackSubmitOutcome
+    )
 }
 
 /**
@@ -376,67 +169,22 @@ class RaftVoiceFeedbackNetworkApi(
     override suspend fun submitDictationFeedback(
         serverId: String,
         request: VoiceDictationFeedbackRequest,
-    ): VoiceFeedbackSubmitOutcome {
-        val privacyMode = privacyModeProvider()
-        if (!voiceFeedbackAllowed(privacyMode)) {
-            return VoiceFeedbackSubmitOutcome.Refused(
-                VoiceFeedbackSubmitFailure.PrivacyModeBlocked(privacyMode),
-            )
-        }
-        val cleanServerId = serverId.trim()
-        if (cleanServerId.isEmpty()) {
-            return VoiceFeedbackSubmitOutcome.Refused(VoiceFeedbackSubmitFailure.InvalidRequest())
-        }
-        val bodyText =
-            buildVoiceDictationFeedbackRequestBody(request)
-                ?: return VoiceFeedbackSubmitOutcome.Refused(VoiceFeedbackSubmitFailure.InvalidRequest())
-
-        val priority =
-            if (request.rating != null) {
-                DataRequestPriority.Foreground
-            } else {
-                DataRequestPriority.Background
-            }
-
-        return postFeedback(
-            priority = priority,
-            path = VOICE_DICTATION_FEEDBACK_PATH,
-            serverId = cleanServerId,
-            bodyText = bodyText,
-        )
-    }
-
-    private suspend fun postFeedback(
-        priority: DataRequestPriority,
-        path: String,
-        serverId: String,
-        bodyText: String,
-    ): VoiceFeedbackSubmitOutcome =
+    ) {
+        if (!voiceFeedbackAllowed(privacyModeProvider())) return
+        val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return
+        val bodyText = buildVoiceDictationFeedbackRequestBody(request) ?: return
         try {
-            val response =
-                networkClient.request(
-                    priority = priority,
-                    path = path,
-                    method = "POST",
-                    serverIdOverride = ServerId(serverId),
-                    bodyText = bodyText,
-                )
-            if (response.isSuccessful) {
-                VoiceFeedbackSubmitOutcome.Submitted
-            } else {
-                VoiceFeedbackSubmitOutcome.Refused(parseVoiceFeedbackRefusal(response))
-            }
+            networkClient.request(
+                priority = DataRequestPriority.Background,
+                path = VOICE_DICTATION_FEEDBACK_PATH,
+                method = "POST",
+                serverIdOverride = ServerId(cleanServerId),
+                bodyText = bodyText,
+            )
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: Exception) {
-            VoiceFeedbackSubmitOutcome.Refused(
-                VoiceFeedbackSubmitFailure.Failed(code = "voice_feedback_network_error"),
-            )
+            // Telemetry must never interrupt the composer.
         }
+    }
 }
-
-private fun JsonObject.strictFeedbackString(key: String): String? =
-    (this[key] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull
-
-private fun JsonObject.strictFeedbackInt(key: String): Int? =
-    (this[key] as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.intOrNull

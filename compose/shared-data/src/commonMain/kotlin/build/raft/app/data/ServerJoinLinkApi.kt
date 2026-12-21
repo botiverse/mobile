@@ -49,7 +49,7 @@ data class ServerJoinInviteInfo(
     val agentCount: Int = 0,
     val insideCountsHidden: Boolean = false,
     val humanSeatLimitReached: Boolean = false,
-    /** The seats are full and the owners are told (pro_seat_add on for this server). */
+    /** The seats are full and the owners are told. */
     val seatNoticeEnabled: Boolean = false,
     val deploymentUserLimitReached: Boolean = false,
     val agreement: ServerJoinAgreement? = null,

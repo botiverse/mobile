@@ -17,8 +17,7 @@ import kotlinx.serialization.json.contentOrNull
  * `seatsAddPurposeSchema` / `SEAT_REQUEST_REASON_MAX_LENGTH`, `packages/server/src/routes/actions.ts`
  * `POST /api/actions/seat-requests`).
  *
- * Behind `pro_seat_add` (`PRO_SEAT_ADD_FEATURE_FLAG_KEY`); Android/Desktop ONLY (never offered on
- * iOS under App Store Guideline 3.1.1).
+ * Android/Desktop ONLY (never offered on iOS under App Store Guideline 3.1.1).
  */
 @RaftCoreInternalApi const val SEAT_REQUEST_REASON_MAX_LENGTH: Int = 500
 

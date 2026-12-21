@@ -37,9 +37,9 @@ class ThreadComposerLiveMarkdownUiTest {
     val activities = RobolectricComposeActivityRule()
 
     @Test
-    fun flagOffStaysInactiveEvenWhenExpandedOnFinePointer() =
+    fun touchHostStaysInactiveEvenWhenExpanded() =
         runRobolectricComposeUiTest {
-            showComposer(flagEnabled = false, finePointer = true)
+            showComposer(finePointer = false)
             onNodeWithContentDescription("Expand").performClick()
             waitForIdle()
             onNodeWithTag(ThreadComposerExpandedSurfaceTestTag, useUnmergedTree = true).assertExists()
@@ -47,19 +47,9 @@ class ThreadComposerLiveMarkdownUiTest {
         }
 
     @Test
-    fun touchHostStaysInactiveEvenWhenFlagOnAndExpanded() =
+    fun expandedFinePointerActivatesLiveMarkdownAndPreservesExactSourceBytes() =
         runRobolectricComposeUiTest {
-            showComposer(flagEnabled = true, finePointer = false)
-            onNodeWithContentDescription("Expand").performClick()
-            waitForIdle()
-            onNodeWithTag(ThreadComposerExpandedSurfaceTestTag, useUnmergedTree = true).assertExists()
-            onNodeWithTag(ThreadComposerLiveMarkdownActiveTestTag, useUnmergedTree = true).assertDoesNotExist()
-        }
-
-    @Test
-    fun flagOnExpandedFinePointerActivatesLiveMarkdownAndPreservesExactSourceBytes() =
-        runRobolectricComposeUiTest {
-            val events = showComposer(flagEnabled = true, finePointer = true)
+            val events = showComposer(finePointer = true)
             val editor = onNode(hasSetTextAction())
             // Collapsed: live Markdown stays off.
             onNodeWithTag(ThreadComposerLiveMarkdownActiveTestTag, useUnmergedTree = true).assertDoesNotExist()
@@ -87,7 +77,6 @@ class ThreadComposerLiveMarkdownUiTest {
         }
 
     private fun ComposeUiTest.showComposer(
-        flagEnabled: Boolean,
         finePointer: Boolean,
     ): List<Pair<String, String?>> {
         RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
@@ -105,7 +94,6 @@ class ThreadComposerLiveMarkdownUiTest {
                 CompositionLocalProvider(
                     LocalThreadComposerSuggestionPortal provides portal,
                     LocalThreadComposerExpandState provides expandState,
-                    LocalThreadComposerLiveMarkdownEnabled provides flagEnabled,
                     LocalThreadComposerLiveMarkdownFinePointerOverride provides finePointer,
                 ) {
                     Column(Modifier.fillMaxSize()) {

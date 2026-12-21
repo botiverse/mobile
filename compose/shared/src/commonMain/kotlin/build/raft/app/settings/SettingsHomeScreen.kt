@@ -456,7 +456,6 @@ internal fun SharedHomeScreen(
     val seatJoinBlocks =
         rememberHomeSeatJoinBlocks(
             store = seatJoinBlocksStore,
-            serverFeatureFlags = serverFeatureFlags,
             content = state.content,
             active = active,
         )

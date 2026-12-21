@@ -332,7 +332,7 @@ fun RaftPagerHost(
                                 if (RaftUpgradeDialogState.observeRequest()?.pagerId == pager.pagerId) {
                                     RaftDesignSystemTheme { RaftUpgradeDialogHost(pager) }
                                 }
-                                // Non-owner "Ask an owner for seats" dialog (RaftAskSeatsDialog.kt, pro_seat_add), if any.
+                                // Non-owner "Ask an owner for seats" dialog (RaftAskSeatsDialog.kt), if any.
                                 if (RaftAskSeatsDialogState.observeRequest()?.pagerId == pager.pagerId) {
                                     RaftDesignSystemTheme { RaftAskSeatsDialogHost(pager) }
                                 }

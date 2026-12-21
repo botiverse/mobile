@@ -74,7 +74,7 @@ import kotlinx.coroutines.launch
  * Native non-owner "Ask an owner for seats" dialog (`POST /api/actions/seat-requests`,
  * botiverse/slock `#11507`, web `AddSeatsDialog.tsx` `AskSeatsPart` + `OwnerPicker.tsx`).
  *
- * Gated behind `pro_seat_add` and Android/Desktop ONLY (`settingsBillingOffersUpgrade()`):
+ * Android/Desktop ONLY (`settingsBillingOffersUpgrade()`):
  * NEVER shown on iOS under App Store Guideline 3.1.1.
  */
 
@@ -87,18 +87,16 @@ internal const val ASK_SEATS_ERROR_BANNER_TAG: String = "ask_seats_error_banner"
 
 /**
  * Whether a Pro seat-limit hit should open the native non-owner Ask-an-owner dialog instead of
- * the generic web-handoff [RaftUpgradeDialog]: Android/Desktop only (`offersUpgrade`), flag
- * `pro_seat_add` ON, non-owner, [RaftUpgradeMode.AddSeats], and a typed [SeatRequestPurpose].
+ * the generic web-handoff [RaftUpgradeDialog]: Android/Desktop only (`offersUpgrade`), non-owner,
+ * [RaftUpgradeMode.AddSeats], and a typed [SeatRequestPurpose].
  */
 internal fun raftShouldOpenNativeAskSeatsDialog(
     mode: RaftUpgradeMode,
     isOwner: Boolean,
-    proSeatAddEnabled: Boolean,
     offersUpgrade: Boolean = settingsBillingOffersUpgrade(),
     purpose: SeatRequestPurpose?,
 ): Boolean =
     offersUpgrade &&
-        proSeatAddEnabled &&
         !isOwner &&
         mode == RaftUpgradeMode.AddSeats &&
         purpose != null

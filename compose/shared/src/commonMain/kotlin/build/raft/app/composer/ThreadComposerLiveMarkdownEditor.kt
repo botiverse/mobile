@@ -5,9 +5,7 @@ import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,48 +31,25 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
-import build.raft.app.data.SharedServerFeatureFlags
-import build.raft.app.model.ServerId
 
 internal const val ThreadComposerLiveMarkdownActiveTestTag = "composer-live-markdown-active"
-
-/**
- * Server-scoped gate (`composer_live_markdown_v0`, `#wg-mobile-sync:#371`, `botiverse/slock#17243`):
- * default OFF everywhere until explicitly enabled on a server.
- */
-internal val LocalThreadComposerLiveMarkdownEnabled =
-    staticCompositionLocalOf { false }
 
 /** Optional test-only override for [raftPlatformHasFinePointer] when exercising fine-pointer behavior in unit tests. */
 internal val LocalThreadComposerLiveMarkdownFinePointerOverride =
     staticCompositionLocalOf<Boolean?> { null }
 
-@OptIn(RaftCoreInternalApi::class)
-@Composable
-internal fun rememberComposerLiveMarkdownEnabled(
-    flags: SharedServerFeatureFlags,
-    serverId: ServerId?,
-): Boolean {
-    val revision by key(flags) { flags.snapshotRevision.collectAsState() }
-    return remember(flags, serverId, revision) {
-        flags.isComposerLiveMarkdownEnabled(serverId)
-    }
-}
-
 /**
  * Exact decision gate matching web `useComposerLiveMarkdown.ts` (`slock#17243`):
- * live Markdown runs only when `composer_live_markdown_v0` is on, the composer is expanded, the
- * host has a fine pointer (desktop; phones/touch devices keep the plain field until touch IME
- * testing passes — Tenny's condition 6), there are no quote-reply segments, and the field is not
- * plain text.
+ * live Markdown runs only when the composer is expanded, the host has a fine pointer (desktop;
+ * phones/touch devices keep the plain field until touch IME testing passes — Tenny's condition 6),
+ * there are no quote-reply segments, and the field is not plain text.
  */
 internal fun threadComposerLiveMarkdownActive(
-    flagEnabled: Boolean,
     expanded: Boolean,
     finePointer: Boolean,
     segmented: Boolean,
     plainText: Boolean,
-): Boolean = flagEnabled && expanded && finePointer && !segmented && !plainText
+): Boolean = expanded && finePointer && !segmented && !plainText
 
 internal data class LiveMarkdownEditorTheme(
     val inkColor: Color,

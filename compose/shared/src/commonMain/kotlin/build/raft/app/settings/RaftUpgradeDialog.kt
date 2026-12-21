@@ -738,15 +738,12 @@ internal fun Pager.openRaftUpgradeDialog(
             is RaftUpgradeOutcome.Dialog -> Unit
         }
         val mode = (outcome as RaftUpgradeOutcome.Dialog).mode
-        // Non-owner on a Pro server hitting a seat limit while `pro_seat_add` is enabled:
+        // Non-owner on a Pro server hitting a seat limit:
         // open the native Ask-an-owner seat request dialog (Android/Desktop only, never iOS 3.1.1).
-        val proSeatAddEnabled =
-            server != null && sharedStores.serverFeatureFlags.isProSeatAddEnabled(server.id)
         if (
             raftShouldOpenNativeAskSeatsDialog(
                 mode = mode,
                 isOwner = server?.role == "owner",
-                proSeatAddEnabled = proSeatAddEnabled,
                 offersUpgrade = settingsBillingOffersUpgrade(),
                 purpose = seatRequestPurpose,
             ) &&

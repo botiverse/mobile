@@ -164,7 +164,7 @@ internal fun ThreadVoiceDictationDictionarySnapshot.onSent(host: ThreadVoiceDict
 /**
  * Whether the one-time learning notice shows above this composer. Lowest banner priority
  * (`error > fallbackNotice > reconnecting > durationWarning > infoNotice > lowQuota > autoLearn`,
- * `#wg-live:#85`), above the post-dictation feedback; shown while dictating too, since it never blocks it.
+ * `#wg-live:#85`); shown while dictating too, since it never blocks it.
  */
 internal fun voiceDictationDictionaryNoticeVisible(
     hasNotice: Boolean,
@@ -259,26 +259,5 @@ internal fun ThreadVoiceDictationDictionaryNoticeSlot(
             )
         },
         modifier = modifier.testTag(ThreadVoiceDictionaryNoticeTestTag),
-    )
-}
-
-/**
- * The composer's post-dictation slot: the internal feedback card, unless the learning notice is
- * showing above this composer (the notice ranks above feedback; never both).
- */
-@Composable
-internal fun ThreadVoiceDictationPostDictationSlot(
-    host: ThreadVoiceDictationHost?,
-    composerEditable: Boolean,
-    composerWidthPx: Int,
-    stackedAbovePx: Int = 0,
-) {
-    if (host == null) return
-    if (rememberVoiceDictationDictionaryVisibleNotice(host, composerEditable) != null) return
-    ThreadVoiceDictationFeedbackOverlaySlot(
-        host = host,
-        composerEditable = composerEditable,
-        composerWidthPx = composerWidthPx,
-        stackedAbovePx = stackedAbovePx,
     )
 }

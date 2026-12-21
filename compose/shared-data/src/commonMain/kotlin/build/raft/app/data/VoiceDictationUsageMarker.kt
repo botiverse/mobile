@@ -23,7 +23,7 @@ import kotlinx.coroutines.withContext
 const val VOICE_DICTATION_USED_STORAGE_KEY: String = "raft:voice-dictation:used:v1"
 
 /**
- * Local-only non-PII marker repository gating passive `dictation_reusable_permit_v0` prewarm on
+ * Local-only non-PII marker repository gating passive reusable-permit prewarm on
  * prior device dictation usage (`#wg-live:#69`, parity with Web `voiceDictationUsageMarker.ts`).
  *
  * - Fails closed (`false`) when local preference storage is unavailable, throws, or contains any

@@ -355,12 +355,10 @@ data class DictationStartRequest(
     /** Opaque host context forwarded untouched on [DictationPermitRequest.sessionTag]. */
     val sessionTag: Any? = null,
     /**
-     * Memory-only reusable pool key (`"$serverId:$userId"`) when dictation v3 reusable 1-hour tokens
-     * are enabled for this session (`#wg-live:#62`).
+     * Memory-only reusable pool key (`"$serverId:$userId"`) for dictation v3 reusable 1-hour tokens
+     * (`#wg-live:#62`); `null` uses single-use permits.
      */
     val reusableScopeKey: String? = null,
-    /** True when server feature flag `dictation_reusable_permit_v0` is active for this session. */
-    val reusablePermitEnabled: Boolean = false,
     /** Per-utterance composer context forwarded on v3 reusable `{ "deck": "start" }` frames. */
     val startContext: DictationStartContext? = null,
 )

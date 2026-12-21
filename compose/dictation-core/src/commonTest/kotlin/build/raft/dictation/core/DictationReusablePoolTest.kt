@@ -432,7 +432,6 @@ class DictationReusablePoolTest {
                 DictationStartRequest(
                     scopeKey = "srv-1",
                     reusableScopeKey = "srv-1:u-1",
-                    reusablePermitEnabled = true,
                     language = "zh-CN",
                     startContext =
                         DictationStartContext(
@@ -515,7 +514,6 @@ class DictationReusablePoolTest {
                     DictationStartRequest(
                         scopeKey = "srv-off",
                         reusableScopeKey = "srv-off:u-1",
-                        reusablePermitEnabled = true,
                         language = "en-US",
                         startContext = DictationStartContext(draftBefore = "Draft"),
                     ),
@@ -565,7 +563,7 @@ class DictationReusablePoolTest {
             assertTrue(engine.prewarmReusable("srv-2:u-1", "srv-2", openWarmStream = true))
             val deadWarm = sockets[0]
             engine.start(
-                request = DictationStartRequest(scopeKey = "srv-2", reusableScopeKey = "srv-2:u-1", reusablePermitEnabled = true),
+                request = DictationStartRequest(scopeKey = "srv-2", reusableScopeKey = "srv-2:u-1"),
                 sink = DictationTranscriptSink { DictationApplyResult.Applied },
             )
             runCurrent()
@@ -608,7 +606,7 @@ class DictationReusablePoolTest {
             assertTrue(engine.prewarmReusable("srv-3:u-1", "srv-3", openWarmStream = true))
             val staleWarm = sockets[0]
             engine.start(
-                request = DictationStartRequest(scopeKey = "srv-3", reusableScopeKey = "srv-3:u-1", reusablePermitEnabled = true),
+                request = DictationStartRequest(scopeKey = "srv-3", reusableScopeKey = "srv-3:u-1"),
                 sink = DictationTranscriptSink { DictationApplyResult.Applied },
             )
             runCurrent()
@@ -659,7 +657,7 @@ class DictationReusablePoolTest {
 
         // First-time mic tap starts dictation (suspended on OS permission prompt) while prewarmReusable runs in parallel.
         engine.start(
-            request = DictationStartRequest(scopeKey = "srv-first", reusableScopeKey = "srv-first:u-1", reusablePermitEnabled = true),
+            request = DictationStartRequest(scopeKey = "srv-first", reusableScopeKey = "srv-first:u-1"),
             sink = DictationTranscriptSink { DictationApplyResult.Applied },
         )
         val prewarmJob = async { engine.prewarmReusable("srv-first:u-1", "srv-first", openWarmStream = true) }

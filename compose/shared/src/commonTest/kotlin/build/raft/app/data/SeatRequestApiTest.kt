@@ -20,8 +20,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Non-owner Pro seat requests (`POST /api/actions/seat-requests`, `botiverse/slock` `#11507`,
- * behind `pro_seat_add`).
+ * Non-owner Pro seat requests (`POST /api/actions/seat-requests`, `botiverse/slock` `#11507`).
  */
 class SeatRequestApiTest {
     private val validTraceId = "4bf92f3577b34da6a3ce929d0e0e4736"

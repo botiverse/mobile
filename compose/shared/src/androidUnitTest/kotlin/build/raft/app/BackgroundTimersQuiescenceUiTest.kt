@@ -8,19 +8,14 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.DataResult
-import build.raft.app.data.HomeNetworkResponse
 import build.raft.app.data.HomeSnapshot
-import build.raft.app.data.PRO_SEAT_ADD_FEATURE_FLAG_KEY
-import build.raft.app.data.RaftFeatureFlagsApi
 import build.raft.app.data.RaftProcessForegroundGate
 import build.raft.app.data.SEAT_JOIN_BLOCKS_POLL_MS
 import build.raft.app.data.SeatJoinBlocksDataSource
 import build.raft.app.data.SeatJoinBlocksResponse
-import build.raft.app.data.ServerFeatureFlagDiagnosticOverride
 import build.raft.app.data.ServerSystemAttentionSnapshot
 import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedSeatJoinBlocksStore
-import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.SharedUsageLimitAttentionStore
 import build.raft.app.data.StoredAuthServer
 import build.raft.app.data.StoredAuthSession
@@ -178,16 +173,6 @@ class BackgroundTimersQuiescenceUiTest {
                         return DataResult.Content(SeatJoinBlocksResponse(blocks = emptyList(), usage = null))
                     }
                 }
-            val featureFlags =
-                SharedServerFeatureFlags(
-                    api =
-                        object : RaftFeatureFlagsApi {
-                            override suspend fun evaluate(serverId: ServerId, keys: List<String>) =
-                                HomeNetworkResponse(code = 200, bodyText = """{"evaluations":[]}""")
-                        },
-                    diagnosticOverride =
-                        ServerFeatureFlagDiagnosticOverride { _, key, _ -> key == PRO_SEAT_ADD_FEATURE_FLAG_KEY },
-                )
             val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
             val store = SharedSeatJoinBlocksStore(dataSource = dataSource, scope = storeScope)
             val owner = TestLifecycleOwner(Lifecycle.State.CREATED)
@@ -200,7 +185,6 @@ class BackgroundTimersQuiescenceUiTest {
                         CompositionLocalProvider(LocalLifecycleOwner provides owner) {
                             rememberHomeSeatJoinBlocks(
                                 store = store,
-                                serverFeatureFlags = featureFlags,
                                 content = content,
                                 active = true,
                             )

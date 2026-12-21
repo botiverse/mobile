@@ -84,7 +84,6 @@ import build.raft.app.data.RaftClientTraceEvents
 import build.raft.app.data.RaftProcessForegroundGate
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.RaftShellStoreScope
-import build.raft.app.data.RaftTelemetryPrivacy
 import build.raft.app.data.RaftVoiceDictationAudioRecorder
 import build.raft.app.data.RaftVoiceDictationV2PermitApi
 import build.raft.app.data.defaultVoiceDictationPlatformPorts
@@ -98,16 +97,12 @@ import build.raft.dictation.core.DictationReusablePool
 import build.raft.app.data.RaftVoiceFeedbackNetworkApi
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.StoredAuthSession
-import build.raft.app.data.VOICE_DICTATION_FEEDBACK_AUTO_DISMISS_MS
-import build.raft.app.data.VOICE_DICTATION_FEEDBACK_THANKS_DISMISS_MS
 import build.raft.app.data.VoiceDictationButtonGesture
 import build.raft.app.data.VoiceDictationCodecCapabilityProbe
 import build.raft.app.data.VoiceDictationDurationCapReason
 import build.raft.app.data.VoiceDictationDurationWarning
 import build.raft.app.data.VoiceDictationFallbackRetryState
 import build.raft.app.data.VoiceDictationHttpUploader
-import build.raft.app.data.VoiceDictationFeedbackRequest
-import build.raft.app.data.VoiceDictationFeedbackThrottle
 import build.raft.app.data.VoiceDictationGestureMode
 import build.raft.app.data.VoiceDictationSessionMode
 import build.raft.app.data.VoiceDictationSessionSummary
@@ -125,8 +120,6 @@ import build.raft.app.data.VoiceDictationV2StreamClient
 import build.raft.app.data.VoiceDictationV2StreamConnection
 import build.raft.app.data.VoiceDictationV2StreamConnector
 import build.raft.app.data.VoiceFeedbackApi
-import build.raft.app.data.VoiceFeedbackSubmitOutcome
-import build.raft.app.data.createDefaultVoiceDictationFeedbackThrottleStore
 import build.raft.app.data.isNetworkFailure
 import build.raft.app.data.normalizeVoiceDictationLanguage
 import build.raft.app.data.offsetMinutesAt
@@ -441,9 +434,8 @@ private object VoiceDictationProcessWarmup {
 }
 
 /**
- * Shared low-quota banner dismissal state so the inline [ThreadVoiceDictationNoticeSlot] and
- * floating [ThreadVoiceDictationFeedbackOverlaySlot] always agree on whether the low-quota banner
- * is currently displayed.
+ * Shared low-quota banner dismissal state so the inline [ThreadVoiceDictationNoticeSlot] and the
+ * dictionary learning notice always agree on whether the low-quota banner is currently displayed.
  */
 internal class ThreadVoiceDictationLowQuotaDismissState {
     private data class DismissedQuotaWarning(
@@ -559,12 +551,9 @@ internal class ThreadVoiceDictationHost(
     val threadId: String?,
     val languageHint: String?,
     val controller: VoiceDictationV2Controller,
-    val sampleFeedbackEnabled: Boolean = false,
-    val onSubmitFeedback: (suspend (serverId: String, request: VoiceDictationFeedbackRequest) -> VoiceFeedbackSubmitOutcome)? = null,
     val collectContactHints: () -> List<String>? = { null },
     val collectConversationText: () -> String? = { null },
     val lowQuotaDismissState: ThreadVoiceDictationLowQuotaDismissState = ThreadVoiceDictationLowQuotaDismissState(),
-    val reusablePermitEnabled: Boolean = false,
     val reusableScopeKey: String? = null,
     val onDictationInitiated: () -> Unit = {},
     val onMicPrewarmInteraction: () -> Unit = {},
@@ -608,7 +597,6 @@ internal fun rememberComposerVoiceDictationHost(
     collectContactHints: () -> List<String>? = { null },
     collectConversationText: () -> String? = { null },
     onSessionTelemetry: ((serverId: String, summary: VoiceDictationSessionSummary) -> Unit)? = null,
-    feedbackThrottle: VoiceDictationFeedbackThrottle? = null,
     codecCapabilityProbe: VoiceDictationCodecCapabilityProbe? = SharedVoiceDictationCodecCapabilityProbe,
     httpUploader: VoiceDictationHttpUploader? = SharedVoiceDictationHttpUploader,
     audioSourceProvider: (() -> DictationAudioSource?)? = null,
@@ -649,14 +637,9 @@ internal fun rememberComposerVoiceDictationHost(
         remember(serverFeatureFlags, serverIdObj, flagRevision) {
             serverFeatureFlags.isVoiceDictationCoreLegacyEnabled(serverIdObj)
         }
-    val reusableFlagEnabled =
-        remember(serverFeatureFlags, serverIdObj, flagRevision, flagEnabled, useLegacyDictationController) {
-            flagEnabled && !useLegacyDictationController && serverFeatureFlags.isVoiceDictationReusablePermitEnabled(serverIdObj)
-        }
-    val sampleFeedbackEnabled =
-        remember(serverFeatureFlags, serverIdObj, flagRevision) {
-            serverFeatureFlags.isVoiceFeedbackSampleEnabled(serverIdObj)
-        }
+    // The legacy controller has no reusable permits; every other enabled server uses them (the server
+    // refuses with 404 `voice_dictation_reusable_disabled`, which falls back to single-use permits).
+    val reusablePermitsEnabled = flagEnabled && !useLegacyDictationController
     val platformPorts = LocalVoiceDictationPlatformPorts.current ?: remember { defaultVoiceDictationPlatformPorts() }
     val resolvedAudioSourceProvider: (() -> DictationAudioSource?)? =
         audioSourceProvider ?: if (audioRecorderProvider == null) platformPorts.audioSourceProvider else null
@@ -675,21 +658,6 @@ internal fun rememberComposerVoiceDictationHost(
 
     val dictationScope = rememberCoroutineScope()
     val currentOnSessionTelemetry by rememberUpdatedState(onSessionTelemetry)
-    val submitFeedbackHandler: (suspend (String, VoiceDictationFeedbackRequest) -> VoiceFeedbackSubmitOutcome)? =
-        remember(feedbackApi) {
-            feedbackApi?.let { api ->
-                { targetServerId, request ->
-                    api.submitDictationFeedback(serverId = targetServerId, request = request)
-                }
-            }
-        }
-    val resolvedFeedbackThrottle =
-        remember(feedbackThrottle, signedInUserId) {
-            feedbackThrottle
-                ?: VoiceDictationFeedbackThrottle(
-                    store = createDefaultVoiceDictationFeedbackThrottleStore(accountId = signedInUserId),
-                )
-        }
     val useProcessWarmup = streamConnector === SharedVoiceDictationStreamConnector
     val isolatedTestReusablePool =
         remember(useProcessWarmup, reusablePool) {
@@ -699,8 +667,7 @@ internal fun rememberComposerVoiceDictationHost(
         reusablePool ?: if (useProcessWarmup) VoiceDictationReusablePoolRegistry.pool else isolatedTestReusablePool
     val currentActive by rememberUpdatedState(active)
     val currentSurfaceEditable by rememberUpdatedState(surfaceEditable)
-    val currentFlagEnabled by rememberUpdatedState(flagEnabled)
-    val currentReusableFlagEnabled by rememberUpdatedState(reusableFlagEnabled)
+    val currentReusablePermitsEnabled by rememberUpdatedState(reusablePermitsEnabled)
     val currentViewerIsGuest by rememberUpdatedState(viewerIsGuest)
     val currentRecorderAvailable by rememberUpdatedState(recorderAvailable)
     val currentEffectiveServerId by rememberUpdatedState(effectiveServerId)
@@ -715,7 +682,6 @@ internal fun rememberComposerVoiceDictationHost(
             resolvedAudioSourceProvider,
             resolvedOpusEncoderFactoryProvider,
             feedbackApi,
-            resolvedFeedbackThrottle,
             codecCapabilityProbe,
             httpUploader,
             useLegacyDictationController,
@@ -743,7 +709,6 @@ internal fun rememberComposerVoiceDictationHost(
                 onSessionTelemetry = { targetServerId, summary ->
                     currentOnSessionTelemetry?.invoke(targetServerId, summary)
                 },
-                feedbackThrottle = resolvedFeedbackThrottle,
                 codecCapabilityProbe = codecCapabilityProbe,
                 httpUploader = httpUploader,
                 useLegacyController = useLegacyDictationController,
@@ -792,16 +757,16 @@ internal fun rememberComposerVoiceDictationHost(
         }
     }
 
-    LaunchedEffect(useProcessWarmup, effectiveServerId, flagEnabled, reusableFlagEnabled, serverFeatureFlags, serverIdObj, flagRevision) {
-        if (!flagEnabled || !reusableFlagEnabled) {
+    LaunchedEffect(useProcessWarmup, effectiveServerId, flagEnabled, reusablePermitsEnabled, serverFeatureFlags, serverIdObj, flagRevision) {
+        if (!reusablePermitsEnabled) {
             reusablePrewarmCoordinator.cancel()
         }
         if (!useProcessWarmup || effectiveServerId == null || serverIdObj == null) return@LaunchedEffect
         if (!serverFeatureFlags.snapshotFor(serverIdObj).resolved) return@LaunchedEffect
-        if (!flagEnabled || !reusableFlagEnabled) {
+        if (!reusablePermitsEnabled) {
             VoiceDictationReusablePoolRegistry.invalidateServer(
                 serverId = effectiveServerId,
-                reason = if (!flagEnabled) "dictation_flag_disabled" else "reusable_flag_disabled",
+                reason = if (!flagEnabled) "dictation_flag_disabled" else "legacy_controller",
             )
         }
     }
@@ -835,8 +800,7 @@ internal fun rememberComposerVoiceDictationHost(
             if (
                 !currentActive ||
                 !currentSurfaceEditable ||
-                !currentFlagEnabled ||
-                !currentReusableFlagEnabled ||
+                !currentReusablePermitsEnabled ||
                 currentViewerIsGuest ||
                 !currentRecorderAvailable ||
                 controller.state.value.isActive
@@ -855,8 +819,7 @@ internal fun rememberComposerVoiceDictationHost(
                     appForegroundFlow.value &&
                         currentActive &&
                         currentSurfaceEditable &&
-                        currentFlagEnabled &&
-                        currentReusableFlagEnabled &&
+                        currentReusablePermitsEnabled &&
                         !currentViewerIsGuest &&
                         currentRecorderAvailable &&
                         currentEffectiveServerId == targetServerId &&
@@ -871,7 +834,7 @@ internal fun rememberComposerVoiceDictationHost(
         controller,
         active,
         flagEnabled,
-        reusableFlagEnabled,
+        reusablePermitsEnabled,
         viewerIsGuest,
         recorderAvailable,
         surfaceEditable,
@@ -912,7 +875,7 @@ internal fun rememberComposerVoiceDictationHost(
             // Never-used devices mint zero permits and open zero warm WebSockets on conversation/form
             // open and warm on first mic interaction instead.
             if (
-                reusableFlagEnabled &&
+                reusablePermitsEnabled &&
                 effectiveServerId != null &&
                 appForegroundFlow.value &&
                 usageMarker.ensureLoaded() &&
@@ -929,8 +892,7 @@ internal fun rememberComposerVoiceDictationHost(
                         appForegroundFlow.value &&
                             currentActive &&
                             currentSurfaceEditable &&
-                            currentFlagEnabled &&
-                            currentReusableFlagEnabled &&
+                            currentReusablePermitsEnabled &&
                             !currentViewerIsGuest &&
                             currentRecorderAvailable &&
                             currentEffectiveServerId == effectiveServerId &&
@@ -945,8 +907,7 @@ internal fun rememberComposerVoiceDictationHost(
     return remember(
         active,
         flagEnabled,
-        reusableFlagEnabled,
-        sampleFeedbackEnabled,
+        reusablePermitsEnabled,
         viewerIsGuest,
         recorderAvailable,
         effectiveServerId,
@@ -955,7 +916,6 @@ internal fun rememberComposerVoiceDictationHost(
         signedInUserId,
         languageHint,
         controller,
-        submitFeedbackHandler,
         surfaceEditable,
         collectContactHints,
         collectConversationText,
@@ -967,7 +927,7 @@ internal fun rememberComposerVoiceDictationHost(
         appForegroundFlow,
     ) {
         val dictationEligible = flagEnabled && surfaceEditable && effectiveServerId != null && signedInUserId != null
-        val reusableEligible = dictationEligible && reusableFlagEnabled
+        val reusableEligible = dictationEligible && !useLegacyDictationController
         val reusableScopeKey =
             if (reusableEligible) {
                 if (useProcessWarmup) {
@@ -1038,8 +998,7 @@ internal fun rememberComposerVoiceDictationHost(
                                 appForegroundFlow.value &&
                                     currentActive &&
                                     currentSurfaceEditable &&
-                                    currentFlagEnabled &&
-                                    currentReusableFlagEnabled &&
+                                    currentReusablePermitsEnabled &&
                                     !currentViewerIsGuest &&
                                     currentRecorderAvailable &&
                                     currentEffectiveServerId == effectiveServerId &&
@@ -1061,12 +1020,9 @@ internal fun rememberComposerVoiceDictationHost(
             threadId = effectiveThreadId,
             languageHint = languageHint,
             controller = controller,
-            sampleFeedbackEnabled = sampleFeedbackEnabled && dictationEligible,
-            onSubmitFeedback = submitFeedbackHandler,
             collectContactHints = collectContactHints,
             collectConversationText = collectConversationText,
             lowQuotaDismissState = lowQuotaDismissState,
-            reusablePermitEnabled = reusableEligible,
             reusableScopeKey = reusableScopeKey,
             onDictationInitiated = onDictationInitiated,
             onMicPrewarmInteraction = onMicPrewarmInteraction,
@@ -1210,8 +1166,6 @@ internal fun rememberThreadVoiceDictationHost(
 /**
  * Renders the composer voice dictation dismissible error or low-quota banner inline above the
  * composer card when [host] has a notice to show. Emits nothing when idle with no error.
- * Post-dictation feedback is mounted separately via [ThreadVoiceDictationFeedbackOverlaySlot] so
- * feedback prompts float above the composer with zero layout shift.
  */
 @Composable
 internal fun ThreadVoiceDictationNoticeSlot(
@@ -1244,55 +1198,6 @@ internal fun ThreadVoiceDictationNoticeSlot(
         reconnecting = state.reconnecting,
         onRetryFallback = host.controller::retryFallbackTranscription,
         onDismissFallback = host.controller::dismissFallbackRetry,
-    )
-}
-
-/**
- * Floating post-dictation feedback overlay slot anchored to the composer frame. Contributes 0 dp
- * to the composer's layout height so showing, expanding, or dismissing feedback never shifts the
- * message list.
- */
-@Composable
-internal fun ThreadVoiceDictationFeedbackOverlaySlot(
-    host: ThreadVoiceDictationHost?,
-    composerEditable: Boolean,
-    composerWidthPx: Int,
-    stackedAbovePx: Int = 0,
-    autoDismissMs: Long = VOICE_DICTATION_FEEDBACK_AUTO_DISMISS_MS,
-    thanksDismissMs: Long = VOICE_DICTATION_FEEDBACK_THANKS_DISMISS_MS,
-) {
-    if (host == null) return
-    val onSubmitFeedback = host.onSubmitFeedback ?: return
-    if (!host.canShow(composerEditable)) return
-    val state by host.controller.state.collectAsState()
-    val recentFeedbackTarget = state.recentFeedbackTarget ?: return
-    val privacyMode by RaftTelemetryPrivacy.state.collectAsState()
-
-    val showLowQuota = host.lowQuotaDismissState.shouldShowLowQuota(state, serverId = host.serverId)
-    if (
-        !canShowVoiceDictationFeedbackStrip(
-            recentFeedbackTarget = recentFeedbackTarget,
-            sampleFeedbackEnabled = host.sampleFeedbackEnabled,
-            privacyMode = privacyMode,
-            hasError = state.error != null,
-            isDictationActive = state.isActive,
-            showLowQuota = showLowQuota,
-        )
-    ) {
-        return
-    }
-    ThreadVoiceDictationFeedbackOverlay(
-        target = recentFeedbackTarget,
-        composerWidthPx = composerWidthPx,
-        stackedAbovePx = stackedAbovePx,
-        onDismiss = host.controller::dismissFeedbackTarget,
-        onAutoDismiss = host.controller::autoDismissFeedbackTarget,
-        onSubmitted = host.controller::recordFeedbackSubmitted,
-        onSavedDismiss = host.controller::clearRecentFeedbackTarget,
-        onPageCoverDismiss = host.controller::clearRecentFeedbackTarget,
-        onSubmit = onSubmitFeedback,
-        autoDismissMs = autoDismissMs,
-        thanksDismissMs = thanksDismissMs,
     )
 }
 

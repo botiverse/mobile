@@ -34,8 +34,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * - Strict `{"v":2,"reusable":true}` permit request encoding & fail-closed parsing (`requireReusable`).
  * - `404 voice_dictation_reusable_disabled` refusal classification (distinct from `voice_dictation_disabled`).
  * - `VoiceDictationReusablePoolManager` collision-free scope keys & user/server/warm/global invalidation.
- * - `SharedServerFeatureFlags` registration of `dictation_reusable_permit_v0` & immediate flag-off eviction
- *   (without evicting on transient fetch failure).
+ * - Immediate eviction when `voice_dictation_v1` turns off (without evicting on transient fetch failure).
  */
 class VoiceDictationReusablePoolTest {
     private val validReusablePermitJson =
@@ -175,12 +174,7 @@ class VoiceDictationReusablePoolTest {
     }
 
     @Test
-    fun featureFlagIsRegisteredDefaultOffAndEvictsPoolOnlyOnConfirmedFlagOff() = runTest {
-        assertEquals("dictation_reusable_permit_v0", VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY)
-        assertTrue(VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
-        assertFalse(VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
-        assertFalse(VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
-
+    fun poolIsEvictedOnlyWhenDictationIsConfirmedOff() = runTest {
         val server1 = ServerId("srv-reusable-1")
         val server2 = ServerId("srv-reusable-2")
         var responseByServer =
@@ -189,13 +183,13 @@ class VoiceDictationReusablePoolTest {
                     HomeNetworkResponse(
                         code = 200,
                         bodyText =
-                            """{"evaluations":[{"key":"$VOICE_DICTATION_V1_FEATURE_FLAG_KEY","enabled":true},{"key":"$VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY","enabled":true}]}""",
+                            """{"evaluations":[{"key":"$VOICE_DICTATION_V1_FEATURE_FLAG_KEY","enabled":true}]}""",
                     ),
                 server2.value to
                     HomeNetworkResponse(
                         code = 200,
                         bodyText =
-                            """{"evaluations":[{"key":"$VOICE_DICTATION_V1_FEATURE_FLAG_KEY","enabled":true},{"key":"$VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY","enabled":true}]}""",
+                            """{"evaluations":[{"key":"$VOICE_DICTATION_V1_FEATURE_FLAG_KEY","enabled":true}]}""",
                     ),
             )
         val flags =
@@ -206,12 +200,8 @@ class VoiceDictationReusablePoolTest {
                             responseByServer[serverId.value] ?: HomeNetworkResponse(code = 500, bodyText = null)
                     },
             )
-        assertFalse(flags.isVoiceDictationReusablePermitEnabled(server1))
-
         flags.prefetch(server1)
         flags.prefetch(server2)
-        assertTrue(flags.isVoiceDictationReusablePermitEnabled(server1))
-        assertTrue(flags.isVoiceDictationReusablePermitEnabled(server2))
 
         // Populate process registry for both servers.
         val permit =
@@ -256,10 +246,9 @@ class VoiceDictationReusablePoolTest {
             HomeNetworkResponse(
                 code = 200,
                 bodyText =
-                    """{"evaluations":[{"key":"$VOICE_DICTATION_V1_FEATURE_FLAG_KEY","enabled":true},{"key":"$VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY","enabled":false}]}""",
+                    """{"evaluations":[{"key":"$VOICE_DICTATION_V1_FEATURE_FLAG_KEY","enabled":false}]}""",
             )
         flags.prefetch(server1, forceRefresh = true)
-        assertFalse(flags.isVoiceDictationReusablePermitEnabled(server1))
         assertFalse(VoiceDictationReusablePoolRegistry.pool.hasCachedPermit(key1))
         assertTrue(VoiceDictationReusablePoolRegistry.pool.hasCachedPermit(key2))
 

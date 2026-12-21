@@ -516,7 +516,7 @@ internal fun SharedCreateAgentDialog(
     errorOffersViewPlan: Boolean = false,
     /** Where Billing offers upgrades: "Upgrade for more" in the agent-limit banner opens Billing. */
     onUpgrade: (() -> Unit)? = null,
-    /** Like [onUpgrade], carrying the current agent name for a Pro `agent:create` seat request (`pro_seat_add`). */
+    /** Like [onUpgrade], carrying the current agent name for a Pro `agent:create` seat request. */
     onUpgradeWithAgentName: ((String) -> Unit)? = null,
     /**
      * Opens the Add Computer flow from the no-computer dialog (web `setShowAddMachine(true)`);

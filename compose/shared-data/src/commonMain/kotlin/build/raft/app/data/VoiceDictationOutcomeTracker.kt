@@ -12,8 +12,7 @@ import kotlinx.atomicfu.locks.synchronized
 // `botiverse/slock/packages/web/src/features/composer/voiceDictationOutcome.ts`).
 //
 // Automatic implicit outcomes carry ONLY numbers, booleans, and closed enums (zero transcript text)
-// and strictly obey `RAFT_PRIVACY_MODE` (`voiceFeedbackAllowed()`). Explicit bad-case sample
-// targets stay in memory until an internal user opts in via UI (Part 2).
+// and strictly obey `RAFT_PRIVACY_MODE` (`voiceFeedbackAllowed()`). No transcript sample is ever sent.
 
 /** Bounded character prefix for O(min(m, n))-memory Levenshtein DP (matches web MAX_EDIT_DISTANCE_CHARS). */
 @RaftCoreInternalApi
@@ -166,33 +165,6 @@ data class VoiceDictationOutcomeReport(
         )
 }
 
-/**
- * In-memory snapshot of the most recent completed dictation for internal-only opt-in feedback
- * reporting (`voice_feedback_sample_v0`, `#wg-call:#7`). Never sent unless the user explicitly
- * submits feedback (and `sample` only when negative feedback has consent checked).
- */
-@RaftCoreInternalApi
-data class VoiceDictationFeedbackTarget(
-    val serverId: String,
-    val sessionId: String,
-    val raw: String,
-    val refined: String,
-    val sent: String? = null,
-)
-
-/**
- * Candidate emitted when a pending dictation outcome reaches a terminal state (submitted, cleared/
- * abandoned, or re-recorded) so [VoiceDictationFeedbackThrottle] can decide whether to show the
- * floating post-dictation feedback prompt.
- */
-@RaftCoreInternalApi
-data class VoiceDictationFeedbackPromptCandidate(
-    val target: VoiceDictationFeedbackTarget,
-    val editRatio: Double?,
-    val abandoned: Boolean,
-    val reRecorded: Boolean,
-)
-
 /** Per-session v2 transcript snapshots accumulated for [VoiceDictationOutcomeTracker.capture]. */
 @RaftCoreInternalApi
 data class DictationTranscriptCapture(
@@ -223,9 +195,9 @@ data class VoiceDictationOutcomeCaptureInput(
 
 /**
  * Tracks post-dictation implicit outcomes (`sentAsIs`, `editRatio`, `abandoned`, `reRecorded`,
- * `sentBeforeRefineDone`, `clientConnectMs`, `clientFirstPartialMs`) and internal feedback target
- * snapshots. Strictly obeys `RAFT_PRIVACY_MODE` (emits zero reports while privacy mode is
- * [RaftPrivacyMode.On] or [RaftPrivacyMode.Unknown]).
+ * `sentBeforeRefineDone`, `clientConnectMs`, `clientFirstPartialMs`). Strictly obeys
+ * `RAFT_PRIVACY_MODE` (emits zero reports while privacy mode is [RaftPrivacyMode.On] or
+ * [RaftPrivacyMode.Unknown]).
  */
 @RaftCoreInternalApi
 class VoiceDictationOutcomeTracker(
@@ -239,8 +211,6 @@ class VoiceDictationOutcomeTracker(
         val sessionId: String,
         val endedAtMs: Long,
         val dictatedText: String,
-        val rawText: String,
-        val refinedText: String,
         val clientConnectMs: Int?,
         val clientFirstPartialMs: Int?,
         val sentBeforeRefineDone: Boolean,
@@ -255,30 +225,30 @@ class VoiceDictationOutcomeTracker(
     /**
      * Called right when a new dictation session starts: any unsent pending outcome from the
      * previous dictation is flushed as abandoned (`reRecorded = true` if within
-     * [VOICE_DICTATION_RE_RECORD_WINDOW_MS]), returning a [VoiceDictationFeedbackPromptCandidate]
-     * when a pending outcome was flushed.
+     * [VOICE_DICTATION_RE_RECORD_WINDOW_MS]).
      */
-    fun onStartNewSession(nowMs: Long = nowMillis()): VoiceDictationFeedbackPromptCandidate? {
-        val current = synchronized(lock) { pending } ?: return null
+    fun onStartNewSession(nowMs: Long = nowMillis()) {
+        val current = synchronized(lock) { pending } ?: return
         val elapsedMs = (nowMs - current.endedAtMs).coerceAtLeast(0L)
-        return flushAbandoned(reRecorded = elapsedMs <= VOICE_DICTATION_RE_RECORD_WINDOW_MS)
+        flushAbandoned(reRecorded = elapsedMs <= VOICE_DICTATION_RE_RECORD_WINDOW_MS)
     }
 
     /**
      * Captures a completed dictation session's text & timing for subsequent submit/clear/re-record
-     * tracking, returning an in-memory [VoiceDictationFeedbackTarget] (or `null` if `sessionId` is
-     * missing, no text was produced, or [VoiceDictationOutcomeCaptureInput.sentBeforeRefineDone] is
-     * `true`).
+     * tracking. Ignored when `sessionId` is missing or no text was produced.
      */
-    fun capture(input: VoiceDictationOutcomeCaptureInput): VoiceDictationFeedbackTarget? {
+    fun capture(input: VoiceDictationOutcomeCaptureInput) {
         val cleanSessionId = input.sessionId?.trim()?.takeIf { it.isNotEmpty() && it.length <= VOICE_FEEDBACK_SESSION_ID_MAX_CHARS }
-            ?: return null
-        val cleanServerId = input.serverId.trim().takeIf { it.isNotEmpty() } ?: return null
+            ?: return
+        val cleanServerId = input.serverId.trim().takeIf { it.isNotEmpty() } ?: return
 
-        val rawText = input.transcript.v2LastRawText.ifEmpty { input.composerText }
-        val refinedText = input.transcript.v2LastRefinedText ?: rawText
-        val dictatedText = if (input.composerText.trim().isNotEmpty()) input.composerText else refinedText
-        if (dictatedText.trim().isEmpty()) return null
+        val dictatedText =
+            if (input.composerText.trim().isNotEmpty()) {
+                input.composerText
+            } else {
+                input.transcript.v2LastRefinedText ?: input.transcript.v2LastRawText
+            }
+        if (dictatedText.trim().isEmpty()) return
 
         val connectMs =
             input.connectedAtMs
@@ -286,8 +256,6 @@ class VoiceDictationOutcomeTracker(
         val firstPartialMs =
             input.firstPartialAtMs
                 ?.let { (it - input.startedAtMs).coerceIn(0L, VOICE_FEEDBACK_MAX_CLIENT_LATENCY_MS.toLong()).toInt() }
-        val trimmedRaw = rawText.trim()
-        val trimmedRefined = refinedText.trim()
 
         synchronized(lock) {
             pending =
@@ -296,33 +264,22 @@ class VoiceDictationOutcomeTracker(
                     sessionId = cleanSessionId,
                     endedAtMs = nowMillis(),
                     dictatedText = dictatedText,
-                    rawText = trimmedRaw,
-                    refinedText = trimmedRefined,
                     clientConnectMs = connectMs,
                     clientFirstPartialMs = firstPartialMs,
                     sentBeforeRefineDone = input.sentBeforeRefineDone,
                     usedFallback = input.usedFallback,
                 )
         }
-        if (input.sentBeforeRefineDone) return null
-        return VoiceDictationFeedbackTarget(
-            serverId = cleanServerId,
-            sessionId = cleanSessionId,
-            raw = trimmedRaw.take(VOICE_FEEDBACK_SAMPLE_TEXT_MAX_CHARS),
-            refined = trimmedRefined.take(VOICE_FEEDBACK_SAMPLE_TEXT_MAX_CHARS),
-        )
     }
 
     /**
      * Records that the user submitted [sentText], computing edit metrics and emitting a numeric-only
-     * outcome report when [voiceFeedbackAllowed] permits it. Returns a
-     * [VoiceDictationFeedbackPromptCandidate] with the submitted text (bounded to 2,000 chars) and
-     * computed [DictationEditMetrics.editRatio].
+     * outcome report when [voiceFeedbackAllowed] permits it.
      */
-    fun reportSubmitted(sentText: String): VoiceDictationFeedbackPromptCandidate? {
+    fun reportSubmitted(sentText: String) {
         val current =
             synchronized(lock) {
-                val p = pending ?: return null
+                val p = pending ?: return
                 pending = null
                 p
             }
@@ -348,37 +305,18 @@ class VoiceDictationOutcomeTracker(
                     ),
             ),
         )
-        return VoiceDictationFeedbackPromptCandidate(
-            target =
-                VoiceDictationFeedbackTarget(
-                    serverId = current.serverId,
-                    sessionId = current.sessionId,
-                    raw = current.rawText.take(VOICE_FEEDBACK_SAMPLE_TEXT_MAX_CHARS),
-                    refined = current.refinedText.take(VOICE_FEEDBACK_SAMPLE_TEXT_MAX_CHARS),
-                    sent = sentText.trim().take(VOICE_FEEDBACK_SAMPLE_TEXT_MAX_CHARS),
-                ),
-            editRatio = metrics.editRatio,
-            abandoned = false,
-            reRecorded = false,
-        )
     }
 
     /** Call when the user edits the composer after dictation: clearing it to blank flushes abandoned. */
-    fun onComposerTextChanged(composerText: String): VoiceDictationFeedbackPromptCandidate? =
-        if (composerText.trim().isEmpty() && hasPendingOutcome()) {
-            flushAbandoned(reRecorded = false)
-        } else {
-            null
-        }
+    fun onComposerTextChanged(composerText: String) {
+        if (composerText.trim().isEmpty()) flushAbandoned(reRecorded = false)
+    }
 
-    /**
-     * Flushes any pending outcome as abandoned (`sentChars = 0, editRatio = 1.0, abandoned = true`),
-     * returning a [VoiceDictationFeedbackPromptCandidate] for throttle evaluation.
-     */
-    fun flushAbandoned(reRecorded: Boolean): VoiceDictationFeedbackPromptCandidate? {
+    /** Flushes any pending outcome as abandoned (`sentChars = 0, editRatio = 1.0, abandoned = true`). */
+    fun flushAbandoned(reRecorded: Boolean) {
         val current =
             synchronized(lock) {
-                val p = pending ?: return null
+                val p = pending ?: return
                 pending = null
                 p
             }
@@ -403,19 +341,6 @@ class VoiceDictationOutcomeTracker(
                         usedFallback = current.usedFallback,
                     ),
             ),
-        )
-        return VoiceDictationFeedbackPromptCandidate(
-            target =
-                VoiceDictationFeedbackTarget(
-                    serverId = current.serverId,
-                    sessionId = current.sessionId,
-                    raw = current.rawText.take(VOICE_FEEDBACK_SAMPLE_TEXT_MAX_CHARS),
-                    refined = current.refinedText.take(VOICE_FEEDBACK_SAMPLE_TEXT_MAX_CHARS),
-                    sent = null,
-                ),
-            editRatio = null,
-            abandoned = true,
-            reRecorded = reRecorded,
         )
     }
 
