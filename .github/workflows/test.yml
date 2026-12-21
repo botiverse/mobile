@@ -1670,6 +1670,10 @@ jobs:
             --console=plain \
             --stacktrace
 
+      # The simulator builds below pass DEBUG_INFORMATION_FORMAT=dwarf (#proj-mobile-release:#80):
+      # the project's Debug setting is dwarf-with-dsym, and each `xcodebuild test` ran dsymutil on
+      # the app again (~80 s, once 37 min on this runner, where the simulator already uses nearly
+      # all of the CPU). No step here reads a dSYM. Release archives (ios-release.yml) keep theirs.
       - name: Build iOS host app (simulator)
         working-directory: compose/iosApp
         run: |
@@ -1689,6 +1693,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED=YES \
             RAFT_IOS_REUSE_LINKED_FRAMEWORK=YES \
+            DEBUG_INFORMATION_FORMAT=dwarf \
             build > "$log" 2>&1
           status=$?
           tail -200 "$log"
@@ -1705,6 +1710,9 @@ jobs:
 
       - name: Test adaptive editor snapshots (UIKit)
         if: ${{ needs.plan.outputs.run_ios_tests == 'true' }}
+        # Both XCTest steps: a normal run takes 6-9 min; 35 leaves room for one hang plus the
+        # script's retry, so a hung run fails its step instead of using up the job's 150 min.
+        timeout-minutes: 35
         working-directory: compose/iosApp
         run: |
           set -o pipefail
@@ -1728,12 +1736,14 @@ jobs:
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
             OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED=YES \
             RAFT_IOS_REUSE_LINKED_FRAMEWORK=YES \
+            DEBUG_INFORMATION_FORMAT=dwarf \
             test || { python3 "$GITHUB_WORKSPACE/compose/iosApp/scripts/print_xctest_failures.py" "$log"; tail -200 "$log"; exit 1; }
           tail -60 "$log"
           python3 "$GITHUB_WORKSPACE/compose/iosApp/scripts/assert_xctest_ran.py" --xcresult "$bundle" "$log" RaftAdaptiveEditorSnapshotTests
 
       - name: Test iOS host XCTests (iosAppTests bundle, UIKit)
         if: ${{ needs.plan.outputs.run_ios_tests == 'true' }}
+        timeout-minutes: 35
         working-directory: compose/iosApp
         run: |
           set -o pipefail
@@ -1756,6 +1766,7 @@ jobs:
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
             OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED=YES \
             RAFT_IOS_REUSE_LINKED_FRAMEWORK=YES \
+            DEBUG_INFORMATION_FORMAT=dwarf \
             test || { python3 "$GITHUB_WORKSPACE/compose/iosApp/scripts/print_xctest_failures.py" "$log"; tail -200 "$log"; exit 1; }
           tail -60 "$log"
           # Every class in the bundle must have run at least one case; xcodebuild itself
@@ -1877,6 +1888,8 @@ jobs:
             xcodebuild-ios.log
             xcodebuild-adaptive-editor-tests.log
             xcodebuild-login-router-tests.log
+            ${{ runner.temp }}/adaptive-editor-tests.xcresult
+            ${{ runner.temp }}/ios-app-tests.xcresult
             compose/shared/build/test-results/iosSimulatorArm64Test/
             compose/shared/build/reports/tests/iosSimulatorArm64Test/
           if-no-files-found: ignore
