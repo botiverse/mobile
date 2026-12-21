@@ -2,12 +2,12 @@
   "schemaVersion": 1,
   "group": "build.hands",
   "artifact": "hands-android-sdk",
-  "version": "0.16.2",
+  "version": "0.16.3",
   "sourceRepo": "https://github.com/botiverse/hands",
-  "sourceCommit": "7890d9b827e1ea04700449476a49fd2831ef1227",
-  "sourceTag": "android-sdk-v0.16.2",
-  "publishRunId": "46139075520",
-  "nativeSymbolsArtifactId": "15261496365",
-  "aarSha256": "93461a8989d217918110161b2832c7a5875ce1f6424beee1b6879f434424fd57",
-  "nativeSymbolsSha256": "333dbd3e72c18f6f386e256a37d1302c77e7b0180687612728e26a2d1b0d313f"
+  "sourceCommit": "a2add50c20f9ed896069381d45318865dcbee04a",
+  "sourceTag": "android-sdk-v0.16.3",
+  "publishRunId": "50899911286",
+  "nativeSymbolsArtifactId": "17479204169",
+  "aarSha256": "16ead6b8d098bdb3880fccb5a629785973f877cb4f64d405ee777c284076e94f",
+  "nativeSymbolsSha256": "9518271e01ca6fd4f3e5ef8cb17d5810ae2cd0264b8bf18cecfcc52d076630b9"
 }

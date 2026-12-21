@@ -5,6 +5,7 @@ import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
 import java.io.File
+import java.io.InputStream
 
 internal data class HistoricalProcessExitSnapshot(
     val timestampMillis: Long,
@@ -83,10 +84,15 @@ internal object AndroidHistoricalProcessExitDiagnostics {
     private const val PreferencesName = "raft-process-exit-diagnostics"
     private const val LastReportedTimestampKey = "last-reported-timestamp-millis"
     private const val MaxHistoricalExits = 8
+    /** Also excluded from backup and device transfer (`backup_rules.xml`, `data_extraction_rules.xml`). */
+    internal const val TraceDirName = "process_exit_stacks"
+    /** Where versions before 1.44.0 kept the system's trace as it was, tombstones included. */
+    private const val RawTraceDirName = "process_exit_traces"
 
     fun recordLatest(context: Context, previousTelemetry: List<MemoryTelemetrySnapshot> = emptyList()) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val appContext = context.applicationContext
+        runCatching { deleteRawTraces(appContext.filesDir) }
         runCatching {
             val activityManager =
                 appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
@@ -169,30 +175,74 @@ internal object AndroidHistoricalProcessExitDiagnostics {
         }
     }
 
+    /**
+     * Deletes the raw system traces earlier versions saved: this class's own, and the Hands SDK's next to
+     * its unsent native crash records. The SDK (0.16.3) deletes its own only when it uploads, which
+     * privacy mode can put off for good ([RaftHandsLaunchUploads]).
+     */
+    internal fun deleteRawTraces(filesDir: File) {
+        File(filesDir, RawTraceDirName).deleteRecursively()
+        handsNativeCrashDir(filesDir).listFiles { file -> file.name.endsWith(".exit-trace.txt") }?.forEach { it.delete() }
+    }
+
     private fun persistLatestTrace(appContext: Context, latestExit: ApplicationExitInfo) {
-        val input = latestExit.traceInputStream ?: return
-        val dir = File(appContext.filesDir, "process_exit_traces").apply { mkdirs() }
-        dir.listFiles()?.forEach { it.delete() }
-        val file = File(dir, "exit-${latestExit.timestamp}.txt")
-        val buffer = ByteArray(8192)
-        var total = 0
-        input.use { stream ->
-            file.outputStream().buffered().use { out ->
-                while (true) {
-                    val read = stream.read(buffer)
-                    if (read <= 0) break
-                    val allowed = (ProcessExitTraceMaxBytes - total).coerceAtMost(read)
-                    if (allowed <= 0) break
-                    out.write(buffer, 0, allowed)
-                    total += allowed
-                }
+        keepExitTrace(
+            dir = File(appContext.filesDir, TraceDirName),
+            exitTimestampMillis = latestExit.timestamp,
+            reasonCode = latestExit.reason,
+            status = latestExit.status,
+        ) { latestExit.traceInputStream }
+    }
+
+    /**
+     * Keeps what the system's trace of the newest exit says in [dir], for the logs a user sends with
+     * feedback, in place of any earlier one. An ANR's trace is text (thread stacks) and is kept as it
+     * is, up to a size. A native crash's is a tombstone, which also holds process memory: only its
+     * parsed frames are kept ([readNativeCrashTrace]). No other exit has a trace.
+     */
+    internal fun keepExitTrace(
+        dir: File,
+        exitTimestampMillis: Long,
+        reasonCode: Int,
+        status: Int,
+        open: () -> InputStream?,
+    ) {
+        val file = File(dir, "exit-$exitTimestampMillis.txt")
+        when {
+            isNativeCrashExit(reasonCode, status) -> {
+                val text = readNativeCrashTrace(open).messageLines(maxFrames = Int.MAX_VALUE) ?: return
+                clearTraces(dir)
+                file.writeText(text)
+            }
+            reasonCode == ApplicationExitInfo.REASON_ANR -> {
+                val input = open() ?: return
+                clearTraces(dir)
+                input.use { stream -> copyUpTo(ProcessExitTraceMaxBytes, stream, file) }
+                if (file.length() == 0L) file.delete()
             }
         }
-        if (total == 0) file.delete()
+    }
+
+    private fun clearTraces(dir: File) {
+        dir.mkdirs()
+        dir.listFiles()?.forEach { it.delete() }
+    }
+
+    private fun copyUpTo(maxBytes: Int, input: InputStream, file: File) {
+        val buffer = ByteArray(8192)
+        var total = 0
+        file.outputStream().buffered().use { out ->
+            while (total < maxBytes) {
+                val read = input.read(buffer, 0, minOf(buffer.size, maxBytes - total))
+                if (read <= 0) break
+                out.write(buffer, 0, read)
+                total += read
+            }
+        }
     }
 
     internal fun traceFiles(context: Context): List<File> {
-        val dir = File(context.applicationContext.filesDir, "process_exit_traces")
+        val dir = File(context.applicationContext.filesDir, TraceDirName)
         return traceFilesIn(dir)
     }
 
