@@ -221,12 +221,14 @@ internal class ThreadVisibleRead(
         markedUnreadHoldChannelId = null
         pendingMarkUnreadChannelId = null
         // Read on sight only at the live tail: scrolled up, a live append is not read (task #232),
-        // so Activity must count it as the server does.
+        // so Activity must count it as the server does. Nor is the end of a window that stops short of the
+        // conversation's newest message its live tail (#wg-mobile-sync:#582).
         if (
+            !authorityState.payload.canLoadMoreAfter &&
             (visibleTailIndex == null || authorityState.payload.visibleReadMarker(null) == marker) &&
             currentViewportFollowsLatest()
         ) {
-            readOnSight.show(readOnSightOwner, marker.channelId)
+            readOnSight.show(readOnSightOwner, marker.channelId) { readOnSightThrough(marker.channelId) }
         }
         // #raft-architecture:#67: a newly shown message that @-mentions the viewer (a task's assignment
         // receipt, which the unread does not count) is read now: the server keeps the @ until the read
@@ -283,6 +285,12 @@ internal class ThreadVisibleRead(
         }
         sendRead(marker, expectedProvenance, ::authorityStillCurrent)
     }
+
+    /** How far a message of [channelId] that arrives here is read ([ConversationReadOnSight.readThrough]). */
+    private fun readOnSightThrough(channelId: String): Long? =
+        currentState().payload.takeIf { it.cacheThreadId() == channelId }?.let { payload ->
+            payload.missedAfterSeq ?: if (payload.canLoadMoreAfter) payload.newestServerSeqOrNull() else null
+        }
 
     /**
      * #raft-architecture:#67: a read the page queued for what it showed (the coalesce window's deferred

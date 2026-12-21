@@ -511,6 +511,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * arrivals is sent at once.
      */
     private val subscribeReadOnSightLeft: ((String) -> Unit) -> (() -> Unit) = { {} },
+    /**
+     * #wg-mobile-sync:#582: the seq a read of a stream channel may not pass, while its page misses messages above it
+     * ([ConversationReadOnSight.readThrough] in the app). Null: no limit.
+     */
+    private val readOnSightThrough: (streamChannelId: String) -> Long? = { null },
     /** See [ActivityInPlaceReconcileIntervalMillis]; injectable for virtual time. */
     private val inPlaceReconcileIntervalMillis: Long = ActivityInPlaceReconcileIntervalMillis,
     /**
@@ -3702,6 +3707,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * then ONE read goes to the highest seq ([holdReadOnArrival]). It goes at once when the app goes to the
      * background, the stream leaves the registry, or the store is cleared or switches server. The row shows
      * the message read from its arrival meanwhile ([readOnArrivalSeqsLocked], #7043's noted read).
+     *
+     * #wg-mobile-sync:#582: a message that came past others the page missed is not read before those are there
+     * ([readOnSightThrough]). Its read waits for them past its timers, at most [ActivityReadOnArrivalUnfilledMillis],
+     * and is dropped when they do not come or the page goes first ([dropUnfilledReadOnArrival]).
      */
     private fun enqueueReadOnArrival(event: RealtimeEvent) {
         val arrival =
@@ -3760,7 +3769,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         val cap =
                             scope.launch(start = CoroutineStart.LAZY) {
                                 delay(ActivityReadOnArrivalMaxWaitMillis)
-                                flushReadOnArrival(stream, reason = "max_wait")
+                                sendReadOnArrivalOnceFilled(stream, reason = "max_wait")
                             }
                         toStart += cap
                         PendingArrivalRead(coordinator, owner, mark, seq, cap)
@@ -3770,7 +3779,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 val quiet =
                     scope.launch(start = CoroutineStart.LAZY) {
                         delay(ActivityReadOnArrivalQuietMillis)
-                        flushReadOnArrival(stream, reason = "quiet")
+                        sendReadOnArrivalOnceFilled(stream, reason = "quiet")
                     }
                 pending.quietJob = quiet
                 toStart += quiet
@@ -3779,6 +3788,33 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // Another owner's held read (none in practice: a switch sends it first) goes as it would have.
         replaced?.let { sendHeldReadOnArrival(stream, it, reason = "replaced") }
         toStart.forEach(Job::start)
+    }
+
+    /** A held read's timer ran out: it goes now, or as soon as nothing below it is missing. */
+    private suspend fun sendReadOnArrivalOnceFilled(stream: String, reason: String) {
+        while (readOnArrivalWaitsForMissed(stream)) delay(ActivityReadOnArrivalQuietMillis)
+        flushReadOnArrival(stream, reason)
+    }
+
+    /** Whether [stream]'s held read is past what its page misses; starts the limit on that wait. */
+    private fun readOnArrivalWaitsForMissed(stream: String): Boolean {
+        val through = readOnSightThrough(stream) ?: return false
+        val giveUp =
+            synchronized(arrivalReadLock) {
+                val held = pendingArrivalReads[stream] ?: return false
+                if (held.seq <= through) return false
+                // A hole that moved is being filled: the wait starts over.
+                if (held.waitsPast == through) return true
+                held.waitsPast = through
+                held.unfilledJob?.cancel()
+                scope
+                    .launch(start = CoroutineStart.LAZY) {
+                        delay(ActivityReadOnArrivalUnfilledMillis)
+                        flushReadOnArrival(stream, reason = "unfilled")
+                    }.also { held.unfilledJob = it }
+            }
+        giveUp.start()
+        return true
     }
 
     /** #proj-mobile:#723: sends the read held for [stream] now, if one is. */
@@ -3798,10 +3834,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private fun sendHeldReadOnArrival(stream: String, held: PendingArrivalRead, reason: String) {
         held.capJob.cancel()
         held.quietJob?.cancel()
+        held.unfilledJob?.cancel()
         val channelId = ChannelId(stream)
         if (held.coordinator.unreadMark(held.owner, channelId) != held.unreadMark) {
             // Marked unread meanwhile: the mark wins, and the read it would undo is not sent.
             diagnosticsLogger("activity_read_on_arrival_dropped channelId=$stream seq=${held.seq} reason=marked_unread")
+            return
+        }
+        val through = readOnSightThrough(stream)
+        if (through != null && held.seq > through) {
+            dropUnfilledReadOnArrival(stream, held, through, reason)
             return
         }
         diagnosticsLogger("activity_read_on_arrival_queued channelId=$stream seq=${held.seq} reason=$reason")
@@ -3812,6 +3854,22 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
         }
         held.coordinator.markReadToSeq(held.owner, channelId, held.seq)
+    }
+
+    /**
+     * #wg-mobile-sync:#582: a held read past messages its page never got would read those too, so it is not sent:
+     * the server keeps them unread, and the page reads them once it has them. The row showed the message read from
+     * its arrival, so that goes as after a read the server refused ([settleArrivalRead]). Read again at once only
+     * while the app is in use on this server: a return to the app, or the next server, reads the list anyway.
+     */
+    private fun dropUnfilledReadOnArrival(stream: String, held: PendingArrivalRead, through: Long, reason: String) {
+        diagnosticsLogger(
+            "activity_read_on_arrival_dropped channelId=$stream seq=${held.seq} through=$through reason=missed_messages after=$reason"
+        )
+        rowPositions.withdrawRead(stream, held.seq.toString())
+        if (reason == "left" || reason == "unfilled") {
+            load(refresh = true, pullRefresh = false, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
+        }
     }
 
     /**
@@ -12409,6 +12467,9 @@ private class PendingArrivalRead(
     var seq: Long,
     val capJob: Job,
     var quietJob: Job? = null,
+    /** #wg-mobile-sync:#582: the seq it waits past, for the page's missed messages, and that wait's end. */
+    var waitsPast: Long? = null,
+    var unfilledJob: Job? = null,
 )
 
 /** #proj-mobile:#723: a read on arrival queued in the coordinator, until its answer. */
@@ -12419,3 +12480,6 @@ private class SentArrivalRead(val owner: ReadReceiptOwner, val seq: Long)
 
 /** #proj-mobile:#723 (same as web): ... and at most this long after the burst's first arrival. */
 @RaftCoreInternalApi const val ActivityReadOnArrivalMaxWaitMillis: Long = 2_000L
+
+/** #wg-mobile-sync:#582 (same as web): a read on arrival waits this long for messages missed below it. */
+@RaftCoreInternalApi const val ActivityReadOnArrivalUnfilledMillis: Long = 5_000L

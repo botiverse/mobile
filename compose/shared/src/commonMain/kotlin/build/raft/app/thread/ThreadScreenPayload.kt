@@ -183,6 +183,14 @@ internal data class RaftThreadScreenPayload(
     val knownMarkdownTaskNumbers: List<Int> = emptyList(),
     val canLoadMoreBefore: Boolean = false,
     val canLoadMoreAfter: Boolean = false,
+    /**
+     * #wg-mobile-sync:#582: messages after this seq may be missing from [messages]. A live message came past
+     * others that never did, and the fill for them ([ThreadRealtimeGapRecovery]) has not landed; anything
+     * listed above this seq stands behind the hole. No read goes past it. Null: nothing known to be missing
+     * (what is only not loaded yet is [canLoadMoreAfter]). Page-local, never stored.
+     */
+    @Transient
+    val missedAfterSeq: Long? = null,
     val olderMessagesStatus: String = "idle",
     val newerMessagesStatus: String = "idle",
     val errorCode: String? = null,

@@ -54,6 +54,7 @@ internal fun applyUnifiedScopeProjectionToPayload(
             originNeedsSilentHydration = false,
             canLoadMoreBefore = false,
             canLoadMoreAfter = false,
+            missedAfterSeq = null,
             olderMessagesStatus = "idle",
             newerMessagesStatus = "idle",
             backgroundRefreshing = false,

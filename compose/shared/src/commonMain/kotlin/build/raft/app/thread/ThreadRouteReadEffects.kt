@@ -134,12 +134,18 @@ internal fun ThreadVisibleReadEffects(
             renderedTimelineSlice.messages.size,
             renderedTimelineSlice.messages.lastOrNull()?.id,
             renderedTimelineSlice.messages.lastOrNull()?.seq,
-            visibleReadTailIndex
+            visibleReadTailIndex,
+            renderedThread.missedAfterSeq,
+            renderedThread.canLoadMoreAfter,
         ) {
             renderedTimelineSlice.visibleReadMarkerKey(
                 sourceThreadId = renderedThread.sourceThreadId,
-                visibleTailIndex = visibleReadTailIndex
-            )
+                visibleTailIndex = visibleReadTailIndex,
+                missedAfterSeq = renderedThread.missedAfterSeq,
+            )?.let { key ->
+                // The same tail stops, or starts, being the live one: read on sight only while it is.
+                if (renderedThread.canLoadMoreAfter) "$key:more" else key
+            }
     }
     // Seen = read only while the window is in use (desktop: focused, input in the last 3 minutes).
     // Keyed on it so coming back reads what is in front of the person then (web seenReadCatchUp).
