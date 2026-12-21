@@ -380,7 +380,7 @@ internal fun MembersAgentUsageDayBars(
                         RaftText(
                             text = kindLabels.getValue(kind),
                             style = typography.caption,
-                            color = if (figuresInLegend) colors.foregroundMuted else colors.foreground,
+                            color = colors.foregroundMuted,
                             maxLines = 1,
                         )
                         if (figuresInLegend) {

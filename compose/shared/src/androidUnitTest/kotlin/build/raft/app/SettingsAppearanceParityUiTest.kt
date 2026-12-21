@@ -106,7 +106,7 @@ class SettingsAppearanceParityUiTest {
             onNodeWithText("Saved on this device.").assertDoesNotExist()
 
             // No per-item descriptions on Appearance rows.
-            onNodeWithText("Font size").assertExists()
+            onNodeWithText("Message font size").assertExists()
             onNodeWithText("Live agent activity").assertExists()
             onNodeWithText("Show agent model").assertExists()
             onNodeWithText("Show member descriptions").assertExists()

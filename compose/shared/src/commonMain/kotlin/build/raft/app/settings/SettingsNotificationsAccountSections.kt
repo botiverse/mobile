@@ -77,8 +77,19 @@ import kotlinx.coroutines.supervisorScope
 // PauseAndScheduleCard, ContentCard, ServersCard). Everything here is account-wide and saved on the
 // server (`me/notification-settings`, `notification-levels`), which applies it to every device.
 
-/** The width of the web's `w-full max-w-sm` selects. */
+/** The width of the web's `w-full max-w-sm` selects when wrapped on narrow rows. */
 private val SettingsNotificationSelectMaxWidth = 384.dp
+
+/** Web `ContentCard` `MOBILE_DELAY_ORDER`: default first, then each step more eager, Always last. */
+internal val SettingsNotificationMobileDelayOptions: List<RaftNotificationMobileDelay> =
+    listOf(
+        RaftNotificationMobileDelay.Inactive,
+        RaftNotificationMobileDelay.Minutes1,
+        RaftNotificationMobileDelay.Minutes2,
+        RaftNotificationMobileDelay.Minutes5,
+        RaftNotificationMobileDelay.Minutes10,
+        RaftNotificationMobileDelay.Always,
+    )
 
 /** One server row of the Servers card; [current] is the server open now. */
 internal data class SettingsNotificationServer(val id: String, val name: String, val current: Boolean)
@@ -125,16 +136,6 @@ private fun SettingsNotificationsSection(
     }
 }
 
-/** A control's heading inside a card: `text-subhead font-semibold`. */
-@Composable
-private fun SettingsNotificationsControlTitle(text: String) {
-    RaftText(
-        text,
-        style = RaftTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-        color = RaftTheme.colors.foreground
-    )
-}
-
 @Composable
 private fun SettingsNotificationsNote(text: String, hint: Boolean = false) {
     RaftText(
@@ -176,55 +177,70 @@ internal fun SettingsNotificationPauseSection(
     val pausedUntil = settings.pausedUntilEpochMillis()?.takeIf { it > nowEpochMillis }
     val quiet = settings.quietHours
     val pauseTitle = stringResource(Res.string.settings_notifications_pause_title)
+    val quietTitle = stringResource(Res.string.settings_notifications_quiet_hours_title)
     SettingsNotificationsSection(RaftLucideIconName.Moon, stringResource(Res.string.settings_notifications_pause_section)) {
-        RaftCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (saveFailed) SettingsNotificationsSaveFailed(saveFailedTraceId)
-                Column(Modifier.settingsSearchAnchor("pause-notifications"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SettingsNotificationsControlTitle(pauseTitle)
-                    if (pausedUntil != null) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                val dateContext = currentRaftEffectiveDateTimeContext()
-                                SettingsNotificationsNote(
-                                    stringResource(
-                                        Res.string.settings_notifications_paused_until,
-                                        raftPausedUntilLabel(pausedUntil, nowEpochMillis, dateContext)
-                                    )
-                                )
-                            }
-                            RaftButton(
-                                text = stringResource(Res.string.settings_notifications_resume),
-                                onClick = { onSave(RaftNotificationAccountSettingsPatch(resume = true)) {} },
-                                size = RaftButtonSize.Md,
-                                enabled = !saving
+        if (saveFailed) SettingsNotificationsSaveFailed(saveFailedTraceId)
+        // Web `PauseAndScheduleCard`: one ListRowGroup with Pause notifications and Quiet hours as
+        // sibling plain settings rows separated by a hairline; custom pause and quiet-hours times
+        // open as attached content directly under their owning row.
+        RaftListRowGroup(Modifier.fillMaxWidth()) {
+            // Measure inside RaftListRowGroup (after horizontal safe-area and 2dp hairline insets)
+            // so `narrow` agrees identically with RaftListRow's internal `wrapTrailingBelowWidth`.
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val narrow = maxWidth < SettingsAppearanceInlineControlBreakpoint
+                val selectModifier =
+                    if (narrow) Modifier.widthIn(max = SettingsNotificationSelectMaxWidth).fillMaxWidth() else Modifier
+                Column(Modifier.fillMaxWidth()) {
+                    val pausedDescription =
+                        pausedUntil?.let { until ->
+                            val dateContext = currentRaftEffectiveDateTimeContext()
+                            stringResource(
+                                Res.string.settings_notifications_paused_until,
+                                raftPausedUntilLabel(until, nowEpochMillis, dateContext)
                             )
                         }
-                    } else {
-                        val labels = SettingsNotificationPauseChoice.entries.associateWith { it.localizedLabel() }
-                        RaftSelect(
-                            value = choice,
-                            options = SettingsNotificationPauseChoice.entries,
-                            onValueChange = { next ->
-                                val preset = next.preset
-                                if (preset == null) {
-                                    choice = next
-                                } else {
-                                    choice = null
-                                    onSave(RaftNotificationAccountSettingsPatch(pausedUntil = preset.pausedUntil(raftNowEpochMillisForSettings(), timeZoneId))) {}
-                                }
-                            },
-                            optionLabel = { labels.getValue(it) },
-                            modifier = Modifier.widthIn(max = SettingsNotificationSelectMaxWidth).fillMaxWidth(),
-                            placeholder = stringResource(Res.string.settings_notifications_pause_off),
-                            enabled = !saving,
-                            label = pauseTitle
-                        )
-                        if (choice == SettingsNotificationPauseChoice.Custom) {
+                    RaftListRow(
+                        title = pauseTitle,
+                        modifier = Modifier.settingsSearchAnchor("pause-notifications"),
+                        variant = RaftListRowVariant.Plain,
+                        titleMaxLines = 2,
+                        description = pausedDescription,
+                        wrapDescription = true,
+                        wrapTrailingBelowWidth = if (pausedUntil == null) SettingsAppearanceInlineControlBreakpoint else null,
+                        trailing = {
+                            if (pausedUntil != null) {
+                                RaftButton(
+                                    text = stringResource(Res.string.settings_notifications_resume),
+                                    onClick = { onSave(RaftNotificationAccountSettingsPatch(resume = true)) {} },
+                                    size = RaftButtonSize.Md,
+                                    enabled = !saving
+                                )
+                            } else {
+                                val labels = SettingsNotificationPauseChoice.entries.associateWith { it.localizedLabel() }
+                                RaftSelect(
+                                    value = choice,
+                                    options = SettingsNotificationPauseChoice.entries,
+                                    onValueChange = { next ->
+                                        val preset = next.preset
+                                        if (preset == null) {
+                                            choice = next
+                                        } else {
+                                            choice = null
+                                            onSave(RaftNotificationAccountSettingsPatch(pausedUntil = preset.pausedUntil(raftNowEpochMillisForSettings(), timeZoneId))) {}
+                                        }
+                                    },
+                                    optionLabel = { labels.getValue(it) },
+                                    modifier = selectModifier,
+                                    placeholder = stringResource(Res.string.settings_notifications_pause_off),
+                                    enabled = !saving,
+                                    label = pauseTitle,
+                                    fit = !narrow,
+                                )
+                            }
+                        }
+                    )
+                    if (pausedUntil == null && choice == SettingsNotificationPauseChoice.Custom) {
+                        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
                             SettingsNotificationCustomPause(
                                 value = custom,
                                 onValueChange = { custom = it },
@@ -239,12 +255,11 @@ internal fun SettingsNotificationPauseSection(
                             )
                         }
                     }
-                }
-                val quietTitle = stringResource(Res.string.settings_notifications_quiet_hours_title)
-                RaftListRowGroup(Modifier.settingsSearchAnchor("quiet-hours", SettingsSearchCardShape)) {
                     RaftListRow(
                         title = quietTitle,
+                        modifier = Modifier.settingsSearchAnchor("quiet-hours"),
                         variant = RaftListRowVariant.Plain,
+                        divider = true,
                         titleMaxLines = 2,
                         description = stringResource(Res.string.settings_notifications_quiet_hours_detail, timeZoneId),
                         wrapDescription = true,
@@ -257,31 +272,34 @@ internal fun SettingsNotificationPauseSection(
                             )
                         }
                     )
-                }
-                if (quiet.enabled) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            Modifier.widthIn(max = SettingsNotificationSelectMaxWidth).fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    if (quiet.enabled) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            SettingsNotificationQuietTime(
-                                label = stringResource(Res.string.settings_notifications_quiet_hours_start),
-                                minute = quiet.startMinute,
-                                modifier = Modifier.weight(1f),
-                                onPick = { onSave(raftQuietHoursPatch(quiet, timeZoneId, startMinute = it)) {} }
-                            )
-                            SettingsNotificationQuietTime(
-                                label = stringResource(Res.string.settings_notifications_quiet_hours_end),
-                                minute = quiet.endMinute,
-                                modifier = Modifier.weight(1f),
-                                onPick = { onSave(raftQuietHoursPatch(quiet, timeZoneId, endMinute = it)) {} }
-                            )
-                        }
-                        if (quiet.timeZone != timeZoneId) {
-                            SettingsNotificationsNote(
-                                stringResource(Res.string.settings_notifications_quiet_hours_stored_zone, quiet.timeZone),
-                                hint = true
-                            )
+                            Row(
+                                Modifier.widthIn(max = SettingsNotificationSelectMaxWidth).fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                SettingsNotificationQuietTime(
+                                    label = stringResource(Res.string.settings_notifications_quiet_hours_start),
+                                    minute = quiet.startMinute,
+                                    modifier = Modifier.weight(1f),
+                                    onPick = { onSave(raftQuietHoursPatch(quiet, timeZoneId, startMinute = it)) {} }
+                                )
+                                SettingsNotificationQuietTime(
+                                    label = stringResource(Res.string.settings_notifications_quiet_hours_end),
+                                    minute = quiet.endMinute,
+                                    modifier = Modifier.weight(1f),
+                                    onPick = { onSave(raftQuietHoursPatch(quiet, timeZoneId, endMinute = it)) {} }
+                                )
+                            }
+                            if (quiet.timeZone != timeZoneId) {
+                                SettingsNotificationsNote(
+                                    stringResource(Res.string.settings_notifications_quiet_hours_stored_zone, quiet.timeZone),
+                                    hint = true
+                                )
+                            }
                         }
                     }
                 }
@@ -369,10 +387,10 @@ private fun SettingsNotificationPauseChoice.localizedLabel(): String =
     }
 
 /**
- * Content (web `ContentCard`): what notifications show, when the phone alerts while a computer is
- * in use, sound, and replies in threads I follow. [previewMode] / [onPreviewChange] are the preview
- * row's value and writer; the phone alerts and followed-thread rows are not shown on a server
- * without those settings.
+ * All devices (web `ContentCard`): what notifications show, when the phone alerts while a computer
+ * is in use, sound, and replies in threads I follow. [previewMode] / [onPreviewChange] are the
+ * preview row's value and writer; the phone alerts and followed-thread rows are not shown on a
+ * server without those settings.
  */
 @Composable
 internal fun SettingsNotificationContentSection(
@@ -385,53 +403,69 @@ internal fun SettingsNotificationContentSection(
     onSave: (RaftNotificationAccountSettingsPatch) -> Unit
 ) {
     val mobileDelay = settings.mobileDelaySetting
+    val previewTitle = stringResource(Res.string.settings_notifications_preview_mode_title)
+    val soundTitle = stringResource(Res.string.settings_notifications_sound_title)
     SettingsNotificationsSection(RaftLucideIconName.Eye, stringResource(Res.string.settings_notifications_content_section)) {
-        RaftCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (saveFailed) SettingsNotificationsSaveFailed(saveFailedTraceId)
-                val previewTitle = stringResource(Res.string.settings_notifications_preview_mode_title)
-                Column(Modifier.settingsSearchAnchor("notification-preview"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SettingsNotificationsControlTitle(previewTitle)
-                    SettingsNotificationsNote(stringResource(Res.string.settings_notifications_preview_mode_detail))
-                    val labels = PushPreviewMode.entries.associateWith { stringResource(it.settingsPreviewModeLabel()) }
-                    RaftSelect(
-                        value = previewMode,
-                        options = PushPreviewMode.entries,
-                        onValueChange = { if (it != previewMode) onPreviewChange(it) },
-                        optionLabel = { labels.getValue(it) },
-                        modifier = Modifier.widthIn(max = SettingsNotificationSelectMaxWidth).fillMaxWidth(),
-                        enabled = !saving,
-                        label = previewTitle
-                    )
-                }
-                if (mobileDelay != null) {
-                    val delayTitle = stringResource(Res.string.settings_notifications_mobile_delay_title)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SettingsNotificationsControlTitle(delayTitle)
-                        SettingsNotificationsNote(stringResource(Res.string.settings_notifications_mobile_delay_detail))
-                        val labels = RaftNotificationMobileDelay.entries.associateWith { it.localizedMobileDelayLabel() }
-                        RaftSelect(
-                            value = mobileDelay,
-                            options = RaftNotificationMobileDelay.entries,
-                            onValueChange = { option -> settingsMobileDelayPatch(settings, option)?.let(onSave) },
-                            optionLabel = { labels.getValue(it) },
-                            modifier = Modifier.widthIn(max = SettingsNotificationSelectMaxWidth).fillMaxWidth(),
-                            enabled = !saving,
-                            label = delayTitle
-                        )
-                        if (mobileDelay == RaftNotificationMobileDelay.Always) {
-                            SettingsNotificationsNote(stringResource(Res.string.settings_notifications_mobile_delay_always_detail))
-                        }
-                    }
-                }
-                val soundTitle = stringResource(Res.string.settings_notifications_sound_title)
-                RaftListRowGroup(Modifier.settingsSearchAnchor("notification-sound", SettingsSearchCardShape)) {
+        if (saveFailed) SettingsNotificationsSaveFailed(saveFailedTraceId)
+        RaftListRowGroup(Modifier.fillMaxWidth()) {
+            // Measure inside RaftListRowGroup (after horizontal safe-area and 2dp hairline insets)
+            // so `narrow` agrees identically with RaftListRow's internal `wrapTrailingBelowWidth`.
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val narrow = maxWidth < SettingsAppearanceInlineControlBreakpoint
+                val selectModifier =
+                    if (narrow) Modifier.widthIn(max = SettingsNotificationSelectMaxWidth).fillMaxWidth() else Modifier
+                Column(Modifier.fillMaxWidth()) {
+                    val previewLabels = PushPreviewMode.entries.associateWith { stringResource(it.settingsPreviewModeLabel()) }
                     RaftListRow(
-                        title = soundTitle,
+                        title = previewTitle,
+                        modifier = Modifier.settingsSearchAnchor("notification-preview"),
                         variant = RaftListRowVariant.Plain,
                         titleMaxLines = 2,
-                        description = stringResource(Res.string.settings_notifications_sound_detail),
-                        wrapDescription = true,
+                        wrapTrailingBelowWidth = SettingsAppearanceInlineControlBreakpoint,
+                        trailing = {
+                            RaftSelect(
+                                value = previewMode,
+                                options = PushPreviewMode.entries,
+                                onValueChange = { if (it != previewMode) onPreviewChange(it) },
+                                optionLabel = { previewLabels.getValue(it) },
+                                modifier = selectModifier,
+                                enabled = !saving,
+                                label = previewTitle,
+                                fit = !narrow,
+                            )
+                        }
+                    )
+                    if (mobileDelay != null) {
+                        val delayTitle = stringResource(Res.string.settings_notifications_mobile_delay_title)
+                        val delayLabels = SettingsNotificationMobileDelayOptions.associateWith { it.localizedMobileDelayLabel() }
+                        RaftListRow(
+                            title = delayTitle,
+                            variant = RaftListRowVariant.Plain,
+                            divider = true,
+                            titleMaxLines = 2,
+                            description = stringResource(Res.string.settings_notifications_mobile_delay_detail),
+                            wrapDescription = true,
+                            wrapTrailingBelowWidth = SettingsAppearanceInlineControlBreakpoint,
+                            trailing = {
+                                RaftSelect(
+                                    value = mobileDelay,
+                                    options = SettingsNotificationMobileDelayOptions,
+                                    onValueChange = { option -> settingsMobileDelayPatch(settings, option)?.let(onSave) },
+                                    optionLabel = { delayLabels.getValue(it) },
+                                    modifier = selectModifier,
+                                    enabled = !saving,
+                                    label = delayTitle,
+                                    fit = !narrow,
+                                )
+                            }
+                        )
+                    }
+                    RaftListRow(
+                        title = soundTitle,
+                        modifier = Modifier.settingsSearchAnchor("notification-sound"),
+                        variant = RaftListRowVariant.Plain,
+                        divider = true,
+                        titleMaxLines = 2,
                         trailing = {
                             RaftSwitch(
                                 checked = settings.sound,
@@ -441,9 +475,9 @@ internal fun SettingsNotificationContentSection(
                             )
                         }
                     )
-                }
-                if (settings.followedThreadRepliesSupported) {
-                    SettingsNotificationFollowedThreadRepliesRow(settings, saving, onSave)
+                    if (settings.followedThreadRepliesSupported) {
+                        SettingsNotificationFollowedThreadRepliesRow(settings, saving, onSave, divider = true)
+                    }
                 }
             }
         }
@@ -465,29 +499,30 @@ internal const val SettingsNotificationFollowedThreadRepliesTestTag = "settings-
 internal fun SettingsNotificationFollowedThreadRepliesRow(
     settings: RaftNotificationAccountSettings,
     saving: Boolean,
-    onSave: (RaftNotificationAccountSettingsPatch) -> Unit
+    onSave: (RaftNotificationAccountSettingsPatch) -> Unit,
+    divider: Boolean = false,
 ) {
     val title = stringResource(Res.string.settings_notifications_followed_thread_replies_title)
-    RaftListRowGroup(
-        Modifier.settingsSearchAnchor("notification-followed-thread-replies", SettingsSearchCardShape)
-            .testTag(SettingsNotificationFollowedThreadRepliesTestTag)
-    ) {
-        RaftListRow(
-            title = title,
-            variant = RaftListRowVariant.Plain,
-            titleMaxLines = 2,
-            description = stringResource(Res.string.settings_notifications_followed_thread_replies_detail),
-            wrapDescription = true,
-            trailing = {
-                RaftSwitch(
-                    checked = settings.followedThreadRepliesEnabled,
-                    onCheckedChange = { enabled -> settingsFollowedThreadRepliesPatch(settings, enabled)?.let(onSave) },
-                    enabled = !saving,
-                    label = title
-                )
-            }
-        )
-    }
+    RaftListRow(
+        title = title,
+        modifier =
+            Modifier
+                .settingsSearchAnchor("notification-followed-thread-replies")
+                .testTag(SettingsNotificationFollowedThreadRepliesTestTag),
+        variant = RaftListRowVariant.Plain,
+        divider = divider,
+        titleMaxLines = 2,
+        description = stringResource(Res.string.settings_notifications_followed_thread_replies_detail),
+        wrapDescription = true,
+        trailing = {
+            RaftSwitch(
+                checked = settings.followedThreadRepliesEnabled,
+                onCheckedChange = { enabled -> settingsFollowedThreadRepliesPatch(settings, enabled)?.let(onSave) },
+                enabled = !saving,
+                label = title
+            )
+        }
+    )
 }
 
 /**

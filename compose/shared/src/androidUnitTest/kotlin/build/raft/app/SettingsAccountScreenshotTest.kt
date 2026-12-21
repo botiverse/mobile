@@ -1,5 +1,7 @@
 package build.raft.app
 
+import android.content.Context
+import android.os.Looper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -16,6 +18,7 @@ import build.raft.app.data.SecondFactorStepUpBanner
 import build.raft.app.data.SecondFactorStepUpDialogState
 import build.raft.app.data.SecondFactorStepUpMethod
 import build.raft.app.data.SharedAccountLoginSecurityState
+import build.raft.app.image.raftImageSourceOf
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.settings.RaftSettingsAccountPayload
 import build.raft.app.settings.RaftSettingsAccountProfile
@@ -23,10 +26,14 @@ import build.raft.app.settings.RaftSettingsConnectedAccount
 import build.raft.app.settings.SettingsAccountContent
 import build.raft.app.settings.SettingsAccountDeletionUi
 import build.raft.app.settings.SettingsAccountLoginSecurityUi
+import coil3.SingletonImageLoader
+import java.time.Duration
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.time.Instant
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
@@ -118,7 +125,16 @@ class SettingsAccountScreenshotTest {
         }
 
     private fun capture(name: String, appearance: RaftAppAppearance, loginSecurity: SharedAccountLoginSecurityState? = null) =
-        RaftRobolectricScreenshot.capture(name, appearance, reportDir = "build/reports/home-screenshots", activities = activities) {
+        RaftRobolectricScreenshot.capture(
+            name,
+            appearance,
+            reportDir = "build/reports/home-screenshots",
+            activities = activities,
+            // Wait for Coil's async `assets://` SVG decode of the GitHub/Google provider marks
+            // before the bitmap snapshot, so the first test in a cold JVM fork does not capture
+            // empty placeholders before Dispatchers.IO populates the memory cache.
+            interact = { view -> awaitProviderIconsDecoded(view.context, appearance) },
+        ) {
             Page {
                 SettingsAccountContent(
                     payload = accountFixture,
@@ -129,6 +145,25 @@ class SettingsAccountScreenshotTest {
                 )
             }
         }
+
+    private fun awaitProviderIconsDecoded(context: Context, appearance: RaftAppAppearance) {
+        val expectedKeys =
+            listOfNotNull(
+                providerIconAssetSource(ProviderIconKey.GoogleColor),
+                providerIconAssetSource(
+                    if (appearance == RaftAppAppearance.Dark) ProviderIconKey.GitHubWhite else ProviderIconKey.GitHubBlack
+                ),
+            ).mapNotNull { raftImageSourceOf(it)?.cacheKey }.toSet()
+        if (expectedKeys.isEmpty()) return
+        val loader = SingletonImageLoader.get(context)
+        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        while (System.nanoTime() < deadlineNanos) {
+            val loadedKeys = loader.memoryCache?.keys?.map { it.key }.orEmpty().toSet()
+            if (expectedKeys.all { it in loadedKeys }) return
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+            Thread.sleep(10)
+        }
+    }
 
     @Composable
     private fun Page(content: @Composable () -> Unit) {

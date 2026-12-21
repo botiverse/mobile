@@ -68,6 +68,9 @@ class SettingsSubpagesScreenshotTest {
     fun serverProfileLight() = capture("settings.server-profile", RaftAppAppearance.Light) { ServerProfileFixture() }
 
     @Test
+    fun serverProfileDark() = capture("settings.server-profile.dark", RaftAppAppearance.Dark) { ServerProfileFixture() }
+
+    @Test
     fun statesLight() = capture("settings.states", RaftAppAppearance.Light) { StatesFixture() }
 
     private fun capture(name: String, appearance: RaftAppAppearance, content: @Composable () -> Unit) =

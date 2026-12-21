@@ -202,7 +202,7 @@
     <string name="settings_account_logout_confirm">이 기기에서 로그아웃할까요? 계정과 데이터는 그대로 남아 있고, 언제든 다시 로그인할 수 있어요.</string>
     <string name="settings_account_logout_signing_out">로그아웃 중…</string>
     <string name="settings_account_delete">계정 삭제</string>
-    <string name="settings_account_delete_detail">Raft 계정과 개인 데이터의 영구 삭제를 요청해요.</string>
+    <string name="settings_account_delete_detail">모든 기기에서 로그아웃하고 계정 삭제를 예약해요. 삭제일 전까지는 언제든 취소할 수 있어요.</string>
     <string name="settings_account_delete_action">계정 삭제</string>
     <string name="settings_step_up_title">본인 확인</string>
     <string name="settings_step_up_description">로그인 방식을 변경하려면 2단계 인증을 다시 해야 해요. 인증은 10분 동안 유지돼요.</string>
@@ -3292,7 +3292,7 @@
     <string name="settings_option_on">켜짐</string>
     <string name="settings_option_off">끄기</string>
     <string name="settings_appearance_loading">모양 설정을 불러오는 중이에요.</string>
-    <string name="settings_appearance_message_font_size_title">글자 크기</string>
+    <string name="settings_appearance_message_font_size_title">메시지 글자 크기</string>
     <string name="settings_appearance_message_font_size_description">이 기기에서 앱 전체의 텍스트 크기를 조정해요. 이 기기에만 저장되며 계정에 동기화되지 않아요.</string>
     <string name="settings_appearance_message_font_size_small">작게</string>
     <string name="settings_appearance_message_font_size_medium">보통</string>
@@ -5596,12 +5596,12 @@
     <string name="settings_notifications_followed_thread_replies_title">팔로우한 스레드의 답글</string>
     <string name="settings_notifications_followed_thread_replies_detail">끄면 팔로우한 스레드나 작업의 답글은 나를 @멘션할 때만 알려요. 스레드는 활동에 그대로 남아요.</string>
     <string name="settings_notifications_account_save_failed">알림 설정을 저장하지 못했어요. 다시 시도해 주세요.</string>
-    <string name="settings_notifications_mobile_delay_title">휴대폰 알림 지연</string>
-    <string name="settings_notifications_mobile_delay_always">바로 알림</string>
+    <string name="settings_notifications_mobile_delay_title">휴대폰 알림</string>
+    <string name="settings_notifications_mobile_delay_always">항상</string>
     <string name="settings_notifications_mobile_delay_always_detail">컴퓨터를 쓰는 중에도 휴대폰이 울려요.</string>
-    <string name="settings_notifications_mobile_delay_inactive">컴퓨터를 사용하지 않을 때</string>
-    <string name="settings_notifications_mobile_delay_minute_1">컴퓨터를 사용하지 않은 지 1분 후</string>
-    <string name="settings_notifications_mobile_delay_minutes">컴퓨터를 사용하지 않은 지 %1$d분 후</string>
+    <string name="settings_notifications_mobile_delay_inactive">활동 중이 아닐 때</string>
+    <string name="settings_notifications_mobile_delay_minute_1">자리를 비운 지 1분 후</string>
+    <string name="settings_notifications_mobile_delay_minutes">자리를 비운 지 %1$d분 후</string>
     <string name="message_mention_sender">@%1$s 멘션</string>
     <string name="message_sender_copy_name">이름 복사</string>
     <string name="message_sender_copy_handle">핸들 복사</string>
@@ -5649,8 +5649,8 @@
     <string name="settings_notifications_pause_custom_label">다시 켤 시간</string>
     <string name="settings_notifications_pause_apply">일시 중지</string>
     <string name="settings_notifications_quiet_hours_stored_zone">%1$s 기준으로 저장되어 있어요. 시간을 바꾸면 이 기기의 시간대로 저장돼요.</string>
-    <string name="settings_notifications_content_section">내용</string>
-    <string name="settings_notifications_mobile_delay_detail">컴퓨터를 사용하는 동안 휴대폰 알림을 늦춰요</string>
+    <string name="settings_notifications_content_section">모든 기기</string>
+    <string name="settings_notifications_mobile_delay_detail">최근 3분 안에 컴퓨터에서 Raft를 사용했으면 활동 중이에요.</string>
     <string name="settings_notifications_servers_section">서버</string>
     <string name="settings_notifications_servers_current">%1$s(현재)</string>
     <string name="settings_notifications_servers_customized_one">채널 %1$d개 맞춤 설정됨</string>

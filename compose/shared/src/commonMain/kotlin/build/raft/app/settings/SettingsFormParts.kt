@@ -192,9 +192,9 @@ internal fun SettingsServerSectionHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (loading) {
-            RaftIconSpinner(size = 16.dp, color = RaftColor.TextBlack)
+            RaftIconSpinner(size = 16.dp, color = RaftTheme.colors.foregroundHint)
         } else {
-            RaftLucideIcon(iconName, modifier = Modifier.size(16.dp), color = RaftColor.TextBlackArgb)
+            RaftLucideIcon(iconName, modifier = Modifier.size(16.dp), color = raftArgbHex(RaftTheme.colors.foregroundHint))
         }
         Text(title, style = RaftType.SectionLabel.copy(color = RaftColor.TextMutedGray), color = RaftColor.TextMutedGray)
         if (count != null && count >= 0) {

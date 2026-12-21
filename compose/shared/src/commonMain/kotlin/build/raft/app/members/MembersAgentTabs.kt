@@ -483,7 +483,7 @@ private fun MembersAgentSkillRow(skill: AgentSkillSummary) {
                 RaftText(
                     text = detail,
                     style = typography.caption,
-                    color = colors.foreground,
+                    color = colors.foregroundMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
@@ -494,7 +494,7 @@ private fun MembersAgentSkillRow(skill: AgentSkillSummary) {
             RaftText(
                 text = detail,
                 style = typography.caption,
-                color = colors.foreground,
+                color = colors.foregroundMuted,
                 modifier = Modifier.padding(start = 22.dp, top = RaftAppSpacing.Xs)
             )
         }
@@ -921,7 +921,7 @@ internal fun MembersAgentReminderCard(
                     RaftText(
                         text = reminder.fireAt.membersReminderRelativeTime(timeContext),
                         style = typography.caption,
-                        color = colors.foreground,
+                        color = colors.foregroundMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1497,15 +1497,13 @@ private fun MembersAgentAppsSection(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    RaftText(
+                    RaftSectionEyebrow(
                         text =
                             if (agentDisplayName != null) {
                                 stringResource(Res.string.member_app_list_title, agentDisplayName)
                             } else {
                                 stringResource(Res.string.member_section_connected_apps)
                             },
-                        style = RaftTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                        color = RaftTheme.colors.foreground,
                         modifier = Modifier.weight(1f).testTag(MembersAgentAppsTitleTag),
                     )
                     if (canOfferGrant && !granting) {

@@ -468,7 +468,7 @@ internal fun AgentUsageCacheReadsToggle(
         RaftText(
             text = cacheReadsLabel,
             style = RaftTheme.typography.caption,
-            color = RaftTheme.colors.foreground,
+            color = RaftTheme.colors.foregroundMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -663,7 +663,7 @@ internal fun AgentUsageHeadline(
                 RaftText(
                     text = dash,
                     style = typography.caption,
-                    color = colors.foreground,
+                    color = colors.foregroundMuted,
                     maxLines = 1,
                 )
             } else {
@@ -684,7 +684,7 @@ internal fun AgentUsageHeadline(
                 RaftText(
                     text = label,
                     style = typography.caption,
-                    color = colors.foreground,
+                    color = colors.foregroundMuted,
                     maxLines = 1,
                 )
             }

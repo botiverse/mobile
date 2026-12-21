@@ -202,7 +202,7 @@
     <string name="settings_account_logout_confirm">Sign out of this device? Your account and data are kept; you can sign back in any time.</string>
     <string name="settings_account_logout_signing_out">Signing out…</string>
     <string name="settings_account_delete">Delete account</string>
-    <string name="settings_account_delete_detail">Ask us to permanently delete your Raft account and personal data.</string>
+    <string name="settings_account_delete_detail">Sign out everywhere and schedule your account for deletion. You can cancel until the date it's deleted.</string>
     <string name="settings_account_delete_action">Delete account</string>
     <string name="settings_step_up_title">Verify it's you</string>
     <string name="settings_step_up_description">Changing how you sign in needs a fresh second step. It lasts 10 minutes.</string>
@@ -3296,7 +3296,7 @@
     <string name="settings_option_on">On</string>
     <string name="settings_option_off">Off</string>
     <string name="settings_appearance_loading">Loading appearance settings.</string>
-    <string name="settings_appearance_message_font_size_title">Font size</string>
+    <string name="settings_appearance_message_font_size_title">Message font size</string>
     <string name="settings_appearance_message_font_size_description">Scale text across the entire app on this device only. Not synced to your account.</string>
     <string name="settings_appearance_message_font_size_small">Small</string>
     <string name="settings_appearance_message_font_size_medium">Medium</string>
@@ -5841,12 +5841,12 @@
     <string name="settings_notifications_followed_thread_replies_title">Replies in threads I follow</string>
     <string name="settings_notifications_followed_thread_replies_detail">Off: a reply in a thread or task you follow notifies you only when it @mentions you. The thread stays in Activity.</string>
     <string name="settings_notifications_account_save_failed">Couldn’t save notification settings. Try again.</string>
-    <string name="settings_notifications_mobile_delay_title">Phone notification delay</string>
-    <string name="settings_notifications_mobile_delay_always">Right away</string>
+    <string name="settings_notifications_mobile_delay_title">Phone alerts</string>
+    <string name="settings_notifications_mobile_delay_always">Always</string>
     <string name="settings_notifications_mobile_delay_always_detail">Your phone rings even while you're on a computer.</string>
-    <string name="settings_notifications_mobile_delay_inactive">When inactive on a computer</string>
-    <string name="settings_notifications_mobile_delay_minute_1">1 minute after going inactive on a computer</string>
-    <string name="settings_notifications_mobile_delay_minutes">%1$d minutes after going inactive on a computer</string>
+    <string name="settings_notifications_mobile_delay_inactive">When I'm not active</string>
+    <string name="settings_notifications_mobile_delay_minute_1">After 1 min away</string>
+    <string name="settings_notifications_mobile_delay_minutes">After %1$d min away</string>
     <string name="message_mention_sender">Mention @%1$s</string>
     <string name="message_sender_copy_name">Copy name</string>
     <string name="message_sender_copy_handle">Copy handle</string>
@@ -5894,8 +5894,8 @@
     <string name="settings_notifications_pause_custom_label">Pause until</string>
     <string name="settings_notifications_pause_apply">Pause</string>
     <string name="settings_notifications_quiet_hours_stored_zone">Saved for %1$s. Changing a time saves it for this device’s time zone.</string>
-    <string name="settings_notifications_content_section">Content</string>
-    <string name="settings_notifications_mobile_delay_detail">Delay phone alerts while you're active on a computer</string>
+    <string name="settings_notifications_content_section">All devices</string>
+    <string name="settings_notifications_mobile_delay_detail">Active means you used Raft on a computer in the last 3 minutes.</string>
     <string name="settings_notifications_servers_section">Servers</string>
     <string name="settings_notifications_servers_current">%1$s (current)</string>
     <string name="settings_notifications_servers_customized_one">%1$d channel customized</string>

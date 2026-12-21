@@ -202,7 +202,7 @@
     <string name="settings_account_logout_confirm">要在此裝置上登出嗎？你的帳戶和資料都會保留，隨時可以重新登入。</string>
     <string name="settings_account_logout_signing_out">正在登出…</string>
     <string name="settings_account_delete">刪除帳戶</string>
-    <string name="settings_account_delete_detail">申請永久刪除你的 Raft 帳戶和個人資料。</string>
+    <string name="settings_account_delete_detail">在所有裝置上登出，並安排刪除你的帳戶。在刪除日期之前，你隨時可以撤銷。</string>
     <string name="settings_account_delete_action">刪除帳戶</string>
     <string name="settings_step_up_title">確認是你本人</string>
     <string name="settings_step_up_description">變更登入方式前，需要重新進行第二步驟驗證，驗證後 10 分鐘內有效。</string>
@@ -3292,7 +3292,7 @@
     <string name="settings_option_on">已開啟</string>
     <string name="settings_option_off">關閉</string>
     <string name="settings_appearance_loading">正在載入外觀設定。</string>
-    <string name="settings_appearance_message_font_size_title">字型大小</string>
+    <string name="settings_appearance_message_font_size_title">訊息字型大小</string>
     <string name="settings_appearance_message_font_size_description">調整此裝置上整個應用程式的文字大小，僅儲存在本機，不會同步至帳號。</string>
     <string name="settings_appearance_message_font_size_small">小</string>
     <string name="settings_appearance_message_font_size_medium">中</string>
@@ -5596,12 +5596,12 @@
     <string name="settings_notifications_followed_thread_replies_title">我追蹤的討論串中的回覆</string>
     <string name="settings_notifications_followed_thread_replies_detail">關閉後，你追蹤的討論串或任務裡的回覆只有 @你 時才通知。討論串仍會出現在動態裡。</string>
     <string name="settings_notifications_account_save_failed">無法儲存通知設定，請再試一次。</string>
-    <string name="settings_notifications_mobile_delay_title">手機通知延遲</string>
-    <string name="settings_notifications_mobile_delay_always">立即提醒</string>
+    <string name="settings_notifications_mobile_delay_title">手機提醒</string>
+    <string name="settings_notifications_mobile_delay_always">一律</string>
     <string name="settings_notifications_mobile_delay_always_detail">在用電腦時，手機也會響。</string>
-    <string name="settings_notifications_mobile_delay_inactive">電腦端不活躍時</string>
-    <string name="settings_notifications_mobile_delay_minute_1">電腦端不活躍 1 分鐘後</string>
-    <string name="settings_notifications_mobile_delay_minutes">電腦端不活躍 %1$d 分鐘後</string>
+    <string name="settings_notifications_mobile_delay_inactive">我不活躍時</string>
+    <string name="settings_notifications_mobile_delay_minute_1">離開 1 分鐘後</string>
+    <string name="settings_notifications_mobile_delay_minutes">離開 %1$d 分鐘後</string>
     <string name="message_mention_sender">提及 @%1$s</string>
     <string name="message_sender_copy_name">複製名稱</string>
     <string name="message_sender_copy_handle">複製 Handle</string>
@@ -5649,8 +5649,8 @@
     <string name="settings_notifications_pause_custom_label">暫停到</string>
     <string name="settings_notifications_pause_apply">暫停</string>
     <string name="settings_notifications_quiet_hours_stored_zone">目前依 %1$s 儲存。修改時間後會改用這台裝置的時區。</string>
-    <string name="settings_notifications_content_section">內容</string>
-    <string name="settings_notifications_mobile_delay_detail">電腦端活躍時，延遲手機上的通知提醒</string>
+    <string name="settings_notifications_content_section">所有裝置</string>
+    <string name="settings_notifications_mobile_delay_detail">活躍指過去 3 分鐘內你在電腦上用過 Raft。</string>
     <string name="settings_notifications_servers_section">伺服器</string>
     <string name="settings_notifications_servers_current">%1$s（目前）</string>
     <string name="settings_notifications_servers_customized_one">%1$d 個頻道有自訂設定</string>

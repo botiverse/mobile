@@ -12,6 +12,7 @@ import build.raft.app.data.RaftFcmProbeUiStatus
 import build.raft.app.data.RaftNotificationAccountSettings
 import build.raft.app.data.RaftNotificationAccountSettingsPatch
 import build.raft.app.data.RaftNotificationMobileDelay
+import build.raft.app.settings.SettingsNotificationMobileDelayOptions
 import build.raft.app.settings.SettingsNotificationsBackgroundKeepAliveMode
 import build.raft.app.settings.settingsMobileDelayPatch
 import build.raft.app.settings.settingsNotificationPermissionGranted
@@ -73,6 +74,19 @@ class SettingsNotificationsUiContractTest {
         assertEquals(
             RaftNotificationAccountSettingsPatch(mobileDelay = RaftNotificationMobileDelay.Inactive),
             settingsMobileDelayPatch(unknown, RaftNotificationMobileDelay.Inactive)
+        )
+    }
+
+    @Test
+    fun mobileDelayOptionsMatchWebOrder() {
+        // Web ContentCard MOBILE_DELAY_ORDER: default ("inactive") first, then timed delays, "always" last.
+        assertEquals(
+            listOf("inactive", "1m", "2m", "5m", "10m", "always"),
+            SettingsNotificationMobileDelayOptions.map { it.wireName },
+        )
+        assertEquals(
+            RaftNotificationMobileDelay.entries.toSet(),
+            SettingsNotificationMobileDelayOptions.toSet(),
         )
     }
 

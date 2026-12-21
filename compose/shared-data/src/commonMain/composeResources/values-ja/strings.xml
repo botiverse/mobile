@@ -202,7 +202,7 @@
     <string name="settings_account_logout_confirm">このデバイスからログアウトしますか？アカウントとデータは保持され、いつでも再ログインできます。</string>
     <string name="settings_account_logout_signing_out">ログアウト中…</string>
     <string name="settings_account_delete">アカウントを削除</string>
-    <string name="settings_account_delete_detail">Raft アカウントと個人データの完全な削除を依頼します。</string>
+    <string name="settings_account_delete_detail">すべてのデバイスからログアウトし、アカウントの削除を予約します。削除日までならいつでも取り消せます。</string>
     <string name="settings_account_delete_action">アカウントを削除</string>
     <string name="settings_step_up_title">本人確認</string>
     <string name="settings_step_up_description">ログイン方法を変更するには、もう一度 2 段階認証が必要です。10 分間有効です。</string>
@@ -3295,7 +3295,7 @@
     <string name="settings_option_on">オン</string>
     <string name="settings_option_off">オフ</string>
     <string name="settings_appearance_loading">外観設定を読み込んでいます。</string>
-    <string name="settings_appearance_message_font_size_title">文字サイズ</string>
+    <string name="settings_appearance_message_font_size_title">メッセージの文字サイズ</string>
     <string name="settings_appearance_message_font_size_description">このデバイス上のアプリ全体の文字サイズを調整します。この端末のみに保存され、アカウントには同期されません。</string>
     <string name="settings_appearance_message_font_size_small">小</string>
     <string name="settings_appearance_message_font_size_medium">中</string>
@@ -5840,12 +5840,12 @@
     <string name="settings_notifications_followed_thread_replies_title">フォロー中のスレッドへの返信</string>
     <string name="settings_notifications_followed_thread_replies_detail">オフにすると、フォロー中のスレッドやタスクへの返信は、あなたへの @メンションがあるときだけ通知されます。スレッドはアクティビティに残ります。</string>
     <string name="settings_notifications_account_save_failed">通知設定を保存できませんでした。もう一度お試しください。</string>
-    <string name="settings_notifications_mobile_delay_title">スマートフォンの通知の遅延</string>
-    <string name="settings_notifications_mobile_delay_always">すぐに通知</string>
+    <string name="settings_notifications_mobile_delay_title">スマートフォンへの通知</string>
+    <string name="settings_notifications_mobile_delay_always">常に</string>
     <string name="settings_notifications_mobile_delay_always_detail">パソコンを使っているときもスマートフォンが鳴ります。</string>
-    <string name="settings_notifications_mobile_delay_inactive">パソコンで操作していないとき</string>
-    <string name="settings_notifications_mobile_delay_minute_1">パソコンで操作しなくなって 1 分後</string>
-    <string name="settings_notifications_mobile_delay_minutes">パソコンで操作しなくなって %1$d 分後</string>
+    <string name="settings_notifications_mobile_delay_inactive">アクティブでないとき</string>
+    <string name="settings_notifications_mobile_delay_minute_1">離席して 1 分後</string>
+    <string name="settings_notifications_mobile_delay_minutes">離席して %1$d 分後</string>
     <string name="message_mention_sender">@%1$s をメンション</string>
     <string name="message_sender_copy_name">名前をコピー</string>
     <string name="message_sender_copy_handle">ハンドルをコピー</string>
@@ -5893,8 +5893,8 @@
     <string name="settings_notifications_pause_custom_label">再開する日時</string>
     <string name="settings_notifications_pause_apply">一時停止</string>
     <string name="settings_notifications_quiet_hours_stored_zone">%1$s で保存されています。時刻を変更すると、このデバイスのタイムゾーンで保存されます。</string>
-    <string name="settings_notifications_content_section">内容</string>
-    <string name="settings_notifications_mobile_delay_detail">パソコンで操作している間は、スマートフォンへの通知を遅らせます</string>
+    <string name="settings_notifications_content_section">すべてのデバイス</string>
+    <string name="settings_notifications_mobile_delay_detail">アクティブとは、直近 3 分以内にパソコンで Raft を使ったことです。</string>
     <string name="settings_notifications_servers_section">サーバー</string>
     <string name="settings_notifications_servers_current">%1$s（現在）</string>
     <string name="settings_notifications_servers_customized_one">%1$d 個のチャンネルをカスタマイズ済み</string>

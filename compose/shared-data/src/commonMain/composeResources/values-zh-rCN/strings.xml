@@ -202,7 +202,7 @@
     <string name="settings_account_logout_confirm">要退出当前设备的登录状态吗？你的账户和数据会保留，随时可以重新登录。</string>
     <string name="settings_account_logout_signing_out">正在退出登录…</string>
     <string name="settings_account_delete">删除账户</string>
-    <string name="settings_account_delete_detail">申请永久删除你的 Raft 账户和个人数据。</string>
+    <string name="settings_account_delete_detail">在所有设备上退出登录，并安排注销你的账户。在注销日期之前，你随时可以取消。</string>
     <string name="settings_account_delete_action">删除账户</string>
     <string name="settings_step_up_title">确认是你本人</string>
     <string name="settings_step_up_description">更改登录方式前需要重新验证一次，10 分钟内有效。</string>
@@ -3295,7 +3295,7 @@
     <string name="settings_option_on">开启</string>
     <string name="settings_option_off">关闭</string>
     <string name="settings_appearance_loading">正在加载外观设置。</string>
-    <string name="settings_appearance_message_font_size_title">字体大小</string>
+    <string name="settings_appearance_message_font_size_title">消息字号</string>
     <string name="settings_appearance_message_font_size_description">调整此设备上整个应用的文字大小，仅保存在本机，不会同步到账号。</string>
     <string name="settings_appearance_message_font_size_small">小</string>
     <string name="settings_appearance_message_font_size_medium">中</string>
@@ -5840,12 +5840,12 @@
     <string name="settings_notifications_followed_thread_replies_title">我关注的消息列中的回复</string>
     <string name="settings_notifications_followed_thread_replies_detail">关闭后，你关注的消息列或任务里的回复只有 @你 时才通知。消息列仍会出现在动态里。</string>
     <string name="settings_notifications_account_save_failed">通知设置没能保存，请重试。</string>
-    <string name="settings_notifications_mobile_delay_title">手机通知延迟</string>
-    <string name="settings_notifications_mobile_delay_always">立即提醒</string>
+    <string name="settings_notifications_mobile_delay_title">手机提醒</string>
+    <string name="settings_notifications_mobile_delay_always">始终</string>
     <string name="settings_notifications_mobile_delay_always_detail">在用电脑时，手机也会响。</string>
-    <string name="settings_notifications_mobile_delay_inactive">电脑端不活跃时</string>
-    <string name="settings_notifications_mobile_delay_minute_1">电脑端不活跃 1 分钟后</string>
-    <string name="settings_notifications_mobile_delay_minutes">电脑端不活跃 %1$d 分钟后</string>
+    <string name="settings_notifications_mobile_delay_inactive">我不活跃时</string>
+    <string name="settings_notifications_mobile_delay_minute_1">离开 1 分钟后</string>
+    <string name="settings_notifications_mobile_delay_minutes">离开 %1$d 分钟后</string>
     <string name="message_mention_sender">提及 @%1$s</string>
     <string name="message_sender_copy_name">复制名称</string>
     <string name="message_sender_copy_handle">复制 Handle</string>
@@ -5893,8 +5893,8 @@
     <string name="settings_notifications_pause_custom_label">暂停到</string>
     <string name="settings_notifications_pause_apply">暂停</string>
     <string name="settings_notifications_quiet_hours_stored_zone">当前按 %1$s 保存。修改时间后会改用这台设备的时区。</string>
-    <string name="settings_notifications_content_section">内容</string>
-    <string name="settings_notifications_mobile_delay_detail">电脑端活跃时，延迟手机上的通知提醒</string>
+    <string name="settings_notifications_content_section">所有设备</string>
+    <string name="settings_notifications_mobile_delay_detail">活跃指过去 3 分钟内你在电脑上用过 Raft。</string>
     <string name="settings_notifications_servers_section">服务器</string>
     <string name="settings_notifications_servers_current">%1$s（当前）</string>
     <string name="settings_notifications_servers_customized_one">%1$d 个频道有自定义设置</string>

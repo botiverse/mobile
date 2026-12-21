@@ -2,6 +2,7 @@ package build.raft.app.members
 
 import build.raft.app.resources.*
 import build.raft.app.thread.key
+import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftRuntimeChip
 import build.raft.designsystem.components.RaftStatusDot
 import build.raft.designsystem.components.RaftStatusSize
@@ -266,6 +267,7 @@ internal fun MembersAgentRuntimeUsageChip(
     val chip: @Composable (onClick: (() -> Unit)?) -> Unit = { onClick ->
         RaftRuntimeChip(
             text = label,
+            leadingGlyph = RaftGlyph.SquareTerminal,
             // A button when it opens the usage (a card for a mouse, a sheet for a finger); its
             // long press copies the runtime name (never the usage status).
             onClick = onClick,

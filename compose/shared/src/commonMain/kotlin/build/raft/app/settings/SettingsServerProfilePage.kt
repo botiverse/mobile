@@ -57,6 +57,8 @@ import build.raft.app.data.MemberRemovalImpactState
 import build.raft.app.data.holdsLeaveConfirm
 import build.raft.app.data.isMemberHasComputerRefusalCode
 import build.raft.designsystem.components.RaftDialog
+import build.raft.designsystem.components.RaftListRow
+import build.raft.designsystem.components.RaftListRowVariant
 import androidx.compose.ui.platform.testTag
 import org.jetbrains.compose.resources.StringResource
 import build.raft.app.data.PROFILE_AVATAR_TOO_LARGE_CODE
@@ -617,36 +619,27 @@ private fun SettingsServerDangerZoneCard(
             expectedServerSlug = expectedServerSlug,
             typedSlug = modalConfirmationSlug,
         )
-    // Web DangerZoneSection: Leave Server and Delete Server are cards of their own, 12dp apart.
+    // Web DangerZoneSection: Leave Server and Delete Server are DangerActionRow inset groups, 12dp apart.
     SettingsFormSection(iconName = RaftLucideIconName.TriangleAlert, title = stringResource(Res.string.settings_section_danger_zone_title)) {
         if (canLeave) {
-            RaftCard(modifier = Modifier.fillMaxWidth().settingsSearchAnchor("leave-server", SettingsSearchCardShape)) {
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SettingsServerActionRow(
-                        title = stringResource(Res.string.settings_server_action_leave),
-                        detail = stringResource(Res.string.settings_server_leave_detail),
-                        buttonLabel = actionState.serverLocalizedStatusFor(SERVER_ACTION_LEAVE, stringResource(Res.string.settings_server_action_leave)),
-                        buttonIcon = RaftLucideIconName.DoorOpen,
-                        buttonVariant = RaftButtonVariant.Warning,
-                        enabled = !leaveBusy,
-                        // Web DangerZoneSection: Leave server asks first (LeaveServerConfirmDialog).
-                        onClick = {
-                            leaveImpactRevision = 0
-                            leaveAttemptPending = false
-                            leaveErrorVisible = false
-                            leaveSubmittedActionState = actionState
-                            showLeaveModal = true
-                        }
-                    )
-                    if (leaveConfirmed) {
-                        Text(
-                            stringResource(Res.string.settings_server_leave_confirm),
-                            style = RaftType.Caption.copy(color = RaftColor.TextMutedGray),
-                            color = RaftColor.TextMutedGray
-                        )
-                    }
+            SettingsDangerActionCard(
+                title = stringResource(Res.string.settings_server_action_leave),
+                detail = stringResource(Res.string.settings_server_leave_detail),
+                buttonLabel = actionState.serverLocalizedStatusFor(SERVER_ACTION_LEAVE, stringResource(Res.string.settings_server_action_leave)),
+                buttonIcon = RaftLucideIconName.DoorOpen,
+                buttonVariant = RaftButtonVariant.Warning,
+                enabled = !leaveBusy,
+                modifier = Modifier.settingsSearchAnchor("leave-server", SettingsSearchCardShape),
+                footnoteNote = if (leaveConfirmed) stringResource(Res.string.settings_server_leave_confirm) else null,
+                // Web DangerZoneSection: Leave server asks first (LeaveServerConfirmDialog).
+                onClick = {
+                    leaveImpactRevision = 0
+                    leaveAttemptPending = false
+                    leaveErrorVisible = false
+                    leaveSubmittedActionState = actionState
+                    showLeaveModal = true
                 }
-            }
+            )
         }
         if (canDelete) {
             SettingsDangerActionCard(
@@ -654,6 +647,7 @@ private fun SettingsServerDangerZoneCard(
                 detail = stringResource(Res.string.settings_server_delete_detail),
                 buttonLabel = stringResource(Res.string.settings_server_action_delete),
                 buttonIcon = RaftLucideIconName.Trash2,
+                buttonVariant = RaftButtonVariant.Danger,
                 enabled = !deleteBusy,
                 buttonTestTag = SETTINGS_SERVER_DELETE_OPEN_TAG,
                 onClick = { showDeleteModal = true }
@@ -894,8 +888,9 @@ internal fun SettingsServerLeaveConfirmationDialog(
 }
 
 /**
- * Web `DangerActionCard` on a phone: the title (subhead semibold) over the description (footnote,
- * muted), then the red button under them at its own width.
+ * Web `DangerActionRow` (DangerZoneSection): a plain settings row (`body` semibold title,
+ * `callout` muted description) in its own inset [RaftListRowGroup], with the action button at the
+ * row's end on wide layouts and wrapped below on phones (< [SettingsAppearanceInlineControlBreakpoint]).
  */
 @Composable
 private fun SettingsDangerActionCard(
@@ -903,28 +898,38 @@ private fun SettingsDangerActionCard(
     detail: String,
     buttonLabel: String,
     buttonIcon: RaftLucideIconName,
+    buttonVariant: RaftButtonVariant = RaftButtonVariant.Danger,
     enabled: Boolean,
+    modifier: Modifier = Modifier,
     buttonTestTag: String? = null,
+    footnoteNote: String? = null,
     onClick: () -> Unit
 ) {
-    RaftCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                RaftText(
-                    title,
-                    style = RaftTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                    color = RaftTheme.colors.foreground
+    RaftListRowGroup(modifier = modifier.fillMaxWidth()) {
+        RaftListRow(
+            title = title,
+            variant = RaftListRowVariant.Plain,
+            description = detail,
+            wrapDescription = true,
+            wrapTrailingBelowWidth = SettingsAppearanceInlineControlBreakpoint,
+            trailing = {
+                RaftButton(
+                    text = buttonLabel,
+                    onClick = onClick,
+                    modifier = if (buttonTestTag != null) Modifier.testTag(buttonTestTag) else Modifier,
+                    enabled = enabled,
+                    variant = buttonVariant,
+                    size = RaftButtonSize.Md,
+                    leadingIcon = { RaftSlotIcon(buttonIcon) }
                 )
-                RaftText(detail, style = RaftTheme.typography.footnote, color = RaftTheme.colors.foregroundMuted)
             }
-            RaftButton(
-                text = buttonLabel,
-                onClick = onClick,
-                modifier = if (buttonTestTag != null) Modifier.testTag(buttonTestTag) else Modifier,
-                enabled = enabled,
-                variant = RaftButtonVariant.Danger,
-                size = RaftButtonSize.Md,
-                leadingIcon = { RaftSlotIcon(buttonIcon) }
+        )
+        if (!footnoteNote.isNullOrBlank()) {
+            RaftText(
+                text = footnoteNote,
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                style = RaftTheme.typography.caption,
+                color = RaftTheme.colors.foregroundMuted,
             )
         }
     }

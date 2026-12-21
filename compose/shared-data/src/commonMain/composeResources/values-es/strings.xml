@@ -202,7 +202,7 @@
     <string name="settings_account_logout_confirm">¿Cerrar sesión en este dispositivo? Tu cuenta y tus datos se conservan; puedes volver a iniciar sesión en cualquier momento.</string>
     <string name="settings_account_logout_signing_out">Cerrando sesión…</string>
     <string name="settings_account_delete">Eliminar cuenta</string>
-    <string name="settings_account_delete_detail">Solicítanos eliminar de forma permanente tu cuenta de Raft y tus datos personales.</string>
+    <string name="settings_account_delete_detail">Cierra la sesión en todas partes y programa la eliminación de tu cuenta. Puedes cancelarla hasta la fecha en que se elimine.</string>
     <string name="settings_account_delete_action">Eliminar cuenta</string>
     <string name="settings_step_up_title">Confirma que eres tú</string>
     <string name="settings_step_up_description">Para cambiar cómo inicias sesión, tienes que volver a completar el segundo paso. Es válido durante 10 minutos.</string>
@@ -3292,7 +3292,7 @@
     <string name="settings_option_on">Activada</string>
     <string name="settings_option_off">Desactivado</string>
     <string name="settings_appearance_loading">Cargando la configuración de apariencia.</string>
-    <string name="settings_appearance_message_font_size_title">Tamaño de fuente</string>
+    <string name="settings_appearance_message_font_size_title">Tamaño de fuente de los mensajes</string>
     <string name="settings_appearance_message_font_size_description">Ajusta el tamaño del texto en toda la aplicación solo en este dispositivo. No se sincroniza con tu cuenta.</string>
     <string name="settings_appearance_message_font_size_small">Pequeño</string>
     <string name="settings_appearance_message_font_size_medium">Mediano</string>
@@ -5596,12 +5596,12 @@
     <string name="settings_notifications_followed_thread_replies_title">Respuestas en hilos que sigo</string>
     <string name="settings_notifications_followed_thread_replies_detail">Desactivado: una respuesta en un hilo o tarea que sigues solo te notifica si te @menciona. El hilo sigue en Actividad.</string>
     <string name="settings_notifications_account_save_failed">No se pudo guardar la configuración de notificaciones. Inténtalo de nuevo.</string>
-    <string name="settings_notifications_mobile_delay_title">Retraso de avisos en el teléfono</string>
-    <string name="settings_notifications_mobile_delay_always">Al momento</string>
+    <string name="settings_notifications_mobile_delay_title">Alertas en el teléfono</string>
+    <string name="settings_notifications_mobile_delay_always">Siempre</string>
     <string name="settings_notifications_mobile_delay_always_detail">Tu teléfono suena aunque estés en una computadora.</string>
-    <string name="settings_notifications_mobile_delay_inactive">Cuando no esté activo en una computadora</string>
-    <string name="settings_notifications_mobile_delay_minute_1">1 minuto después de dejar de estar activo en una computadora</string>
-    <string name="settings_notifications_mobile_delay_minutes">%1$d minutos después de dejar de estar activo en una computadora</string>
+    <string name="settings_notifications_mobile_delay_inactive">Cuando no esté activo</string>
+    <string name="settings_notifications_mobile_delay_minute_1">Tras 1 min ausente</string>
+    <string name="settings_notifications_mobile_delay_minutes">Tras %1$d min ausente</string>
     <string name="message_mention_sender">Mencionar a @%1$s</string>
     <string name="message_sender_copy_name">Copiar nombre</string>
     <string name="message_sender_copy_handle">Copiar identificador</string>
@@ -5649,8 +5649,8 @@
     <string name="settings_notifications_pause_custom_label">Pausar hasta</string>
     <string name="settings_notifications_pause_apply">Pausar</string>
     <string name="settings_notifications_quiet_hours_stored_zone">Guardado para %1$s. Al cambiar una hora se guarda con la zona horaria de este dispositivo.</string>
-    <string name="settings_notifications_content_section">Contenido</string>
-    <string name="settings_notifications_mobile_delay_detail">Retrasa los avisos del teléfono mientras estás activo en una computadora</string>
+    <string name="settings_notifications_content_section">Todos los dispositivos</string>
+    <string name="settings_notifications_mobile_delay_detail">Estás activo si usaste Raft en una computadora en los últimos 3 minutos.</string>
     <string name="settings_notifications_servers_section">Servidores</string>
     <string name="settings_notifications_servers_current">%1$s (actual)</string>
     <string name="settings_notifications_servers_customized_one">%1$d canal personalizado</string>
