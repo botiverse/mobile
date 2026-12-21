@@ -48,6 +48,7 @@
     <string name="tab_dms">MDs</string>
     <string name="tab_activity">Atividade</string>
     <string name="tab_more">Mais</string>
+    <string name="tab_chat_unread_dot">Mensagens não lidas</string>
     <string name="tab_activity_unread_dot">Atividade não lida</string>
     <string name="tab_tasks_unread_dot">Tarefas não lidas</string>
     <string name="tab_more_attention_dot">Há novidades em Mais</string>

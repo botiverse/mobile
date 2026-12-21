@@ -42,6 +42,13 @@ internal sealed interface RaftNavIcon {
 internal enum class RaftNavBadgeSource {
     None,
 
+    /**
+     * Unread in joined channels or DMs ([hasChatAttentionUnread]; web `chatAttentionUnread.ts` /
+     * `LeftRail.tsx` `hasChatUnread`). Shown on the wide rail only — web `MobileNav` has no dot on
+     * Home (`MainLayout.tsx`).
+     */
+    ChatUnread,
+
     /** Activity unread ([appShellActivityTabShowsDot]). */
     ActivityUnread,
 
@@ -105,7 +112,7 @@ internal enum class RaftAppDestination(
         id = "home",
         label = Res.string.tab_chat,
         icon = RaftNavIcon.Glyph(RaftConversationKindGlyph.Chat, RaftLucideIconName.MessageSquare),
-        badge = RaftNavBadgeSource.None,
+        badge = RaftNavBadgeSource.ChatUnread,
         route = RaftNavRoute.ShellTab,
         navEvent = RaftNavDestination.Home,
         compactLabel = Res.string.tab_home,
@@ -269,17 +276,25 @@ internal enum class RaftNavPresentation(
 internal fun raftNavPresentation(navRailActive: Boolean): RaftNavPresentation =
     if (navRailActive) RaftNavPresentation.Rail else RaftNavPresentation.PhoneBar
 
-/** What the badge sources read: the shell's Activity unread count, Tasks unread, and server-page signals. */
+/** What the badge sources read: Activity unread count, Tasks unread, wide-rail Chat unread, and server-page signals. */
 internal data class RaftNavBadgeInputs(
     val activityUnreadCount: Int = 0,
     val moreAttention: Set<RaftMoreAttention> = emptySet(),
     val tasksUnread: Boolean = false,
+    val chatUnread: Boolean = false,
 )
 
-/** Whether [destination] wears its attention dot; a selected destination never does. */
-internal fun raftNavShowsBadge(destination: RaftAppDestination, inputs: RaftNavBadgeInputs, selected: Boolean): Boolean =
+/** Whether [destination] wears its attention dot on [presentation]; a selected destination never does. */
+internal fun raftNavShowsBadge(
+    destination: RaftAppDestination,
+    inputs: RaftNavBadgeInputs,
+    selected: Boolean,
+    presentation: RaftNavPresentation = RaftNavPresentation.Rail,
+): Boolean =
     when (destination.badge) {
         RaftNavBadgeSource.None -> false
+        RaftNavBadgeSource.ChatUnread ->
+            presentation == RaftNavPresentation.Rail && !selected && inputs.chatUnread
         RaftNavBadgeSource.AppsReview -> !selected && RaftMoreAttention.AppsReview in inputs.moreAttention
         RaftNavBadgeSource.ActivityUnread -> appShellActivityTabShowsDot(inputs.activityUnreadCount, selected)
         RaftNavBadgeSource.TasksUnread -> !selected && inputs.tasksUnread
@@ -326,7 +341,7 @@ internal fun raftNavItems(
             label = labelFor(id),
             iconName = destination?.let { presentation.iconOf(it).lucide } ?: appShellLegacyTabIcon(id),
             selected = selected,
-            attentionDot = destination != null && raftNavShowsBadge(destination, badges, selected),
+            attentionDot = destination != null && raftNavShowsBadge(destination, badges, selected, presentation),
             nativeBadgeCount = destination?.let { raftNavNativeBadgeCount(it, badges, selected) } ?: 0,
         )
     }

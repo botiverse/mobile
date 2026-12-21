@@ -48,6 +48,7 @@
     <string name="tab_dms">Личные</string>
     <string name="tab_activity">Активность</string>
     <string name="tab_more">Ещё</string>
+    <string name="tab_chat_unread_dot">Непрочитанные сообщения</string>
     <string name="tab_activity_unread_dot">Непрочитанная активность</string>
     <string name="tab_tasks_unread_dot">Непрочитанные задачи</string>
     <string name="tab_more_attention_dot">Новое в разделе «Ещё»</string>

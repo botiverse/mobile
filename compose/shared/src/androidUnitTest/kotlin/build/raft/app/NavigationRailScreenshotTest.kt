@@ -57,10 +57,30 @@ class NavigationRailScreenshotTest {
     val activities = RobolectricComposeActivityRule()
 
     @Test
-    fun navigationRailLight() = capture("shell.navigation-rail", RaftAppAppearance.Light, 1280)
+    fun navigationRailLight() = capture("shell.navigation-rail", RaftAppAppearance.Light, 1280, chatUnread = true)
 
     @Test
-    fun navigationRailDark() = capture("shell.navigation-rail.dark", RaftAppAppearance.Dark, 1280)
+    fun navigationRailDark() = capture("shell.navigation-rail.dark", RaftAppAppearance.Dark, 1280, chatUnread = true)
+
+    @Test
+    fun navigationRailChatUnreadLight() =
+        capture(
+            name = "shell.navigation-rail.chat-unread",
+            appearance = RaftAppAppearance.Light,
+            windowWidth = 1280,
+            selectedTab = "activity",
+            chatUnread = true,
+        )
+
+    @Test
+    fun navigationRailChatUnreadDark() =
+        capture(
+            name = "shell.navigation-rail.chat-unread.dark",
+            appearance = RaftAppAppearance.Dark,
+            windowWidth = 1280,
+            selectedTab = "activity",
+            chatUnread = true,
+        )
 
     private val servers =
         listOf(
@@ -75,6 +95,8 @@ class NavigationRailScreenshotTest {
         name: String,
         appearance: RaftAppAppearance,
         windowWidth: Int,
+        selectedTab: String = "home",
+        chatUnread: Boolean = false,
         helpOpen: Boolean = false,
         assistant: Boolean = false,
         inlinePage: String? = null,
@@ -105,10 +127,11 @@ class NavigationRailScreenshotTest {
                         RaftNavigationRailTabBar(
                             items =
                                 appShellRailTabs(
-                                    selectedTab = "home",
+                                    selectedTab = selectedTab,
                                     labelFor = { labels.getValue(it) },
                                     activityUnreadCount = 3,
                                     moreAttention = attention,
+                                    chatUnread = chatUnread,
                                     assistant = assistant,
                                     inlinePageRailId = appShellRailInlinePageRailId(inlinePage),
                                 ),
@@ -116,7 +139,7 @@ class NavigationRailScreenshotTest {
                             modifier = Modifier.fillMaxHeight(),
                             bottomItems =
                                 appShellRailFooterTabs(
-                                    selectedTab = "home",
+                                    selectedTab = selectedTab,
                                     labelFor = { labels.getValue(it) },
                                     helpOpen = helpOpen,
                                     moreAttention = attention,

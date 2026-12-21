@@ -939,6 +939,7 @@ internal fun RaftDesktopRailPlacesNav(
     val moreHasDot = moreBuiltIns.any { (it.attentionDot || it.badgeCount > 0) && !it.selected }
     val dragKey = host.activePointerDrag?.placeKey ?: host.keyboardDragKey
     val showTooltips = !host.isDragging
+    val attentionDescriptions = raftNavRailAttentionDescriptions()
 
     Box {
         Column(
@@ -972,6 +973,7 @@ internal fun RaftDesktopRailPlacesNav(
                                 .onGloballyPositioned { host.updateFixedBounds(item.key, it.boundsInRoot()) },
                         enabled = item.enabled,
                         attention = item.attentionDot || item.badgeCount > 0,
+                        attentionDescription = attentionDescriptions(item.key),
                         showTooltip = showTooltips,
                     )
                 }
@@ -999,6 +1001,7 @@ internal fun RaftDesktopRailPlacesNav(
                                 .raftDesktopRailKeyboardReorder(host = host, placeKey = place.key),
                         enabled = item.enabled,
                         attention = item.attentionDot || item.badgeCount > 0,
+                        attentionDescription = attentionDescriptions(item.key),
                         showTooltip = showTooltips,
                     )
                 }

@@ -886,13 +886,15 @@ internal val RaftRailOttieFaceSize = 28.dp
 
 /** The screen-reader words for a rail item's dot, by its destination's badge source. */
 @Composable
-private fun raftNavRailAttentionDescriptions(): (String) -> String {
+internal fun raftNavRailAttentionDescriptions(): (String) -> String {
     val more = stringResource(Res.string.tab_more_attention_dot)
     val row = stringResource(Res.string.more_row_attention_dot)
+    val chat = stringResource(Res.string.tab_chat_unread_dot)
     val activity = stringResource(Res.string.tab_activity_unread_dot)
     val tasks = stringResource(Res.string.tab_tasks_unread_dot)
     return { key ->
         when (RaftAppDestination.fromId(key)?.badge) {
+            RaftNavBadgeSource.ChatUnread -> chat
             RaftNavBadgeSource.ServerPages, RaftNavBadgeSource.SettingsAttention -> more
             RaftNavBadgeSource.ComputersAttention, RaftNavBadgeSource.AppsReview -> row
             RaftNavBadgeSource.TasksUnread -> tasks
