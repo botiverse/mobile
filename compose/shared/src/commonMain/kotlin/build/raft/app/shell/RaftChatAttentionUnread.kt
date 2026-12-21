@@ -31,6 +31,7 @@ internal fun HomeChannelRow.isPublicChatAttentionChannel(): Boolean {
  * `selectChatAttentionChannelIds` + `hasChatAttentionUnread`).
  */
 internal fun HomeChannelRow.lightsChatAttentionUnread(): Boolean {
+    if (archived) return false
     if (!loungeAgentId.isNullOrBlank()) return false
     if (isPublicChatAttentionChannel() && !joined) return false
     if (unreadCount <= 0) return false
@@ -40,11 +41,11 @@ internal fun HomeChannelRow.lightsChatAttentionUnread(): Boolean {
 }
 
 /**
- * Whether [this] DM row lights the wide rail's Chat attention dot: any unmuted DM with unread > 0.
- * A muted DM never lights Chat, even if it mentions the viewer.
+ * Whether [this] DM row lights the wide rail's Chat attention dot: any non-archived, unmuted DM
+ * with unread > 0. A muted DM never lights Chat, even if it mentions the viewer.
  */
 internal fun HomeDirectMessageRow.lightsChatAttentionUnread(): Boolean =
-    !activityMuted && unreadCount > 0
+    !archived && !activityMuted && unreadCount > 0
 
 /**
  * Whether this server's Home snapshot has any eligible unread conversation for the wide rail's Chat

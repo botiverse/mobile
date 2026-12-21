@@ -1,23 +1,30 @@
 package build.raft.app.shell
 
 import build.raft.app.data.AgentLoungeSummary
-import build.raft.app.data.ChannelActivityNotificationPreference
 import build.raft.app.data.HomeChannelRow
 import build.raft.app.data.HomeDirectMessageRow
+import build.raft.app.data.HomeFollowedThreadUnread
+import build.raft.app.data.HomeRowRestoredHint
 import build.raft.app.data.HomeSnapshot
 import build.raft.app.data.HomeStandaloneLoungeRow
 import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedHomeState
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.StoredAuthUser
+import build.raft.app.model.ChannelActivityNotificationPreference
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
+import build.raft.app.model.Presence
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
 import build.raft.app.model.ThreadId
+import build.raft.app.settings.AppShellRailComputersKey
+import build.raft.app.settings.AppShellRailSearchKey
 import build.raft.app.settings.appShellPhoneBottomTabs
+import build.raft.app.settings.appShellRailEffectiveInlinePageId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -29,6 +36,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -51,6 +59,11 @@ class RaftChatAttentionUnreadTest {
         assertTrue(
             snapshot(
                 channels = listOf(channel(id = "priv", channelType = "private", joined = true, unreadCount = 2)),
+            ).hasChatAttentionUnread()
+        )
+        assertTrue(
+            snapshot(
+                channels = listOf(channel(id = "priv-joined-false", channelType = "private", joined = false, unreadCount = 1)),
             ).hasChatAttentionUnread()
         )
         assertTrue(
@@ -153,6 +166,22 @@ class RaftChatAttentionUnreadTest {
                     ),
             ).hasChatAttentionUnread()
         )
+        assertTrue(
+            snapshot(
+                channels =
+                    listOf(
+                        channel(
+                            id = "muted-joint",
+                            channelType = "joint",
+                            kind = ConversationKind.Joint,
+                            joined = true,
+                            activityMuted = true,
+                            unreadCount = 2,
+                            mentionCount = 1,
+                        ),
+                    ),
+            ).hasChatAttentionUnread()
+        )
         // A stale mention flag with nothing unread does not light Chat.
         assertFalse(
             snapshot(
@@ -237,6 +266,80 @@ class RaftChatAttentionUnreadTest {
                     ),
             )
         assertFalse(snap.hasChatAttentionUnread())
+    }
+
+    @Test
+    fun archivedRowsFollowedThreadUnreadMarkedUnreadAndDurableCacheHintsDoNotLightChat() {
+        assertFalse(
+            snapshot(
+                channels =
+                    listOf(
+                        channel(id = "archived-pub", channelType = "channel", joined = true, unreadCount = 3, archived = true),
+                    ),
+                directMessages =
+                    listOf(
+                        dm(id = "archived-dm", unreadCount = 2, archived = true),
+                    ),
+            ).hasChatAttentionUnread()
+        )
+        // Web LeftRail reads only unreadCounts + mentionFlags (not followedThreadUnread or markedUnreadStore).
+        val threadAndMarkedOnly =
+            snapshot(
+                channels = listOf(channel(id = "design", channelType = "channel", joined = true, unreadCount = 0)),
+                followedThreadUnread =
+                    mapOf(
+                        "thread-1" to
+                            HomeFollowedThreadUnread(
+                                parentChannelId = ChannelId("design"),
+                                unreadCount = 2,
+                                hasMention = true,
+                            ),
+                    ),
+                markedUnreadIds = setOf("design"),
+            )
+        assertFalse(threadAndMarkedOnly.hasChatAttentionUnread())
+
+        // Durable identity cache strips counts/activityMuted on snapshot rows and keeps display-only hints.
+        val durableCacheState =
+            SharedHomeState(
+                content =
+                    SharedHomeContentState.Content(
+                        snapshot = snapshot(serverId = "server-a", channels = listOf(channel(id = "general", unreadCount = 0))),
+                        session = sampleSession(),
+                        isDurableIdentityCache = true,
+                        restoredRowHints = mapOf("general" to HomeRowRestoredHint(unreadCount = 4)),
+                    ),
+            )
+        assertFalse(durableCacheState.hasChatAttentionUnreadFor("server-a"))
+    }
+
+    @Test
+    fun railEffectiveInlinePagePrecedenceKeepsMainAndFooterAligned() {
+        // Active App overlay takes precedence over any underlying inline page or Search.
+        assertEquals("", appShellRailEffectiveInlinePageId(AppShellRailComputersKey, mobileAppTabOverlayVisible = true))
+        assertEquals("", appShellRailEffectiveInlinePageId(AppShellRailSearchKey, mobileAppTabOverlayVisible = true))
+        assertEquals(AppShellRailSearchKey, appShellRailEffectiveInlinePageId(AppShellRailSearchKey, mobileAppTabOverlayVisible = false))
+        assertEquals("computers", appShellRailEffectiveInlinePageId(AppShellRailComputersKey, mobileAppTabOverlayVisible = false))
+        assertNull(appShellRailEffectiveInlinePageId(null, mobileAppTabOverlayVisible = false))
+
+        // Full Search or active App overlay clears both main Chat selection and footer Settings selection.
+        for (inlineId in listOf("", AppShellRailSearchKey)) {
+            val main = appShellRailTabs("home", labelFor = { it }, chatUnread = true, inlinePageRailId = inlineId)
+            val chat = main.first { it.key == "home" }
+            assertFalse(chat.selected)
+            assertTrue(chat.attentionDot)
+
+            val footer =
+                appShellRailFooterTabs(
+                    selectedTab = "",
+                    labelFor = { it },
+                    helpOpen = false,
+                    moreAttention = setOf(RaftMoreAttention.FeedbackReplies),
+                )
+            val settings = footer.first { it.key == "settings" }
+            assertFalse(settings.selected)
+            assertTrue(settings.attentionDot)
+        }
     }
 
     @Test
@@ -345,10 +448,10 @@ class RaftChatAttentionUnreadTest {
 
     private fun sampleSession(): StoredAuthSession =
         StoredAuthSession(
+            user = StoredAuthUser(id = "user-1", email = "tester@example.com", displayName = "Tester"),
             accessToken = "token",
             refreshToken = "refresh",
-            user = StoredAuthUser(id = "user-1", name = "tester", email = "tester@example.com"),
-            currentServerId = "server-a",
+            selectedServerId = "server-a",
         )
 
     private fun snapshot(
@@ -356,14 +459,25 @@ class RaftChatAttentionUnreadTest {
         channels: List<HomeChannelRow> = emptyList(),
         directMessages: List<HomeDirectMessageRow> = emptyList(),
         standaloneLounges: List<HomeStandaloneLoungeRow> = emptyList(),
+        followedThreadUnread: Map<String, HomeFollowedThreadUnread> = emptyMap(),
+        markedUnreadIds: Set<String> = emptySet(),
     ): HomeSnapshot =
         HomeSnapshot(
             server = ServerSummary(ServerId(serverId), "Test Server"),
-            currentMember = MemberProfile(MemberId("user-1"), "tester"),
+            currentMember =
+                MemberProfile(
+                    id = MemberId("user-1"),
+                    displayName = "Tester",
+                    handle = "tester",
+                    kind = MemberKind.Human,
+                    presence = Presence.Active,
+                ),
             channels = channels,
             directMessages = directMessages,
             unreadTotal = 0,
+            followedThreadUnread = followedThreadUnread,
             standaloneLounges = standaloneLounges,
+            markedUnreadIds = markedUnreadIds,
         )
 
     private fun channel(
@@ -374,6 +488,7 @@ class RaftChatAttentionUnreadTest {
         activityMuted: Boolean = false,
         unreadCount: Int = 0,
         mentionCount: Int = 0,
+        archived: Boolean = false,
         loungeAgentId: String? = null,
     ): HomeChannelRow =
         HomeChannelRow(
@@ -383,6 +498,7 @@ class RaftChatAttentionUnreadTest {
             kind = kind,
             name = id,
             joined = joined,
+            archived = archived,
             unreadCount = unreadCount,
             mentionCount = mentionCount,
             activityNotificationPreference =
@@ -398,6 +514,7 @@ class RaftChatAttentionUnreadTest {
         activityMuted: Boolean = false,
         unreadCount: Int = 0,
         mentionCount: Int = 0,
+        archived: Boolean = false,
         lounge: AgentLoungeSummary? = null,
     ): HomeDirectMessageRow =
         HomeDirectMessageRow(
@@ -405,6 +522,7 @@ class RaftChatAttentionUnreadTest {
             channelId = ChannelId(id),
             channelType = "dm",
             name = id,
+            archived = archived,
             unreadCount = unreadCount,
             mentionCount = mentionCount,
             activityNotificationPreference =

@@ -5083,7 +5083,7 @@ private fun RaftAppShellReadyContent(
     // Wide-rail Chat unread dot (#wg-mobile-sync:#580, web chatAttentionUnread.ts): derived from
     // the already-loaded Home list snapshot with distinctUntilChanged so incoming message count
     // increments never recompose the rail.
-    val chatRailHasUnread = rememberChatRailHasUnread(homeStore, readyServerId, enabled = navRailActive)
+    val chatRailHasUnread = rememberChatRailHasUnread(homeStore, readyServerId, enabled = leftRailDrawn)
     // Something new in More / Settings (app update -> About; an offline/outdated machine not yet
     // seen -> Computers; a feedback reply not read yet -> Feedback; pending App admin review -> Apps);
     // it dots the rail/panel entries and the matching Settings rows from this one set.
@@ -6433,9 +6433,9 @@ private fun RaftAppShellReadyContent(
                                 mobileAppTabOverlayVisible,
                             ) {
                                 appShellRailFooterTabs(
-                                    // An inline page (Computers, Apps) or active App tab is the selection: Settings is not.
+                                    // An inline page (Computers, Apps, Search) or active App tab is the selection: Settings is not.
                                     selectedTab =
-                                        if (mobileAppTabOverlayVisible || appShellRailInlinePageRailId(railInlineSecondaryDestination) != null) {
+                                        if (appShellRailEffectiveInlinePageId(railInlineSecondaryDestination, mobileAppTabOverlayVisible) != null) {
                                             ""
                                         } else {
                                             selectedTab
@@ -6483,12 +6483,7 @@ private fun RaftAppShellReadyContent(
                             reorder = railTabReorder,
                             desktopPlaces = desktopRailPlacesHost,
                             // The server tab at the foot is the phone's; the top bar holds the server.
-                            bottomItems =
-                                if (railWithoutTopBar && railInlineSecondaryDestination == AppShellRailSearchKey) {
-                                    railBottomItems.map { it.copy(selected = false) }
-                                } else {
-                                    railBottomItems
-                                },
+                            bottomItems = railBottomItems,
                             onBottomItemSelect = { key ->
                                 if (RaftAppDestination.fromId(key)?.route == RaftNavRoute.Menu) {
                                     if (!railHelpOpen) dismissAppShellKeyboard()
@@ -9843,16 +9838,27 @@ private fun rememberChatRailHasUnread(
     enabled: Boolean,
 ): Boolean {
     if (!enabled) return false
-    val flow =
-        remember(homeStore, serverId) {
-            homeStore.state
-                .map { state -> state.hasChatAttentionUnreadFor(serverId) }
-                .distinctUntilChanged()
-        }
-    return flow.collectAsState(
-        initial = homeStore.state.value.hasChatAttentionUnreadFor(serverId)
-    ).value
+    return key(homeStore, serverId) {
+        val initial = remember(homeStore, serverId) { homeStore.state.value.hasChatAttentionUnreadFor(serverId) }
+        val flow =
+            remember(homeStore, serverId) {
+                homeStore.state
+                    .map { state -> state.hasChatAttentionUnreadFor(serverId) }
+                    .distinctUntilChanged()
+            }
+        flow.collectAsState(initial = initial).value
+    }
 }
+
+internal fun appShellRailEffectiveInlinePageId(
+    railInlineSecondaryDestination: String?,
+    mobileAppTabOverlayVisible: Boolean,
+): String? =
+    when {
+        mobileAppTabOverlayVisible -> ""
+        railInlineSecondaryDestination == AppShellRailSearchKey -> AppShellRailSearchKey
+        else -> appShellRailInlinePageRailId(railInlineSecondaryDestination)
+    }
 
 @Composable
 private fun rememberAppShellRailTabItems(
@@ -9868,12 +9874,10 @@ private fun rememberAppShellRailTabItems(
     railAssistantShown: Boolean,
 ): List<build.raft.app.shell.RaftBottomTabItemPayload> {
     val inlinePageRailId =
-        appShellRailInlinePageRailId(railInlineSecondaryDestination)
-            ?: when {
-                mobileAppTabOverlayVisible -> ""
-                railInlineSecondaryDestination == AppShellRailSearchKey -> AppShellRailSearchKey
-                else -> null
-            }
+        appShellRailEffectiveInlinePageId(
+            railInlineSecondaryDestination = railInlineSecondaryDestination,
+            mobileAppTabOverlayVisible = mobileAppTabOverlayVisible,
+        )
     return remember(
         selectedTab,
         inlinePageRailId,
