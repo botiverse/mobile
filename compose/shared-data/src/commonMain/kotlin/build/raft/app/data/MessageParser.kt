@@ -58,7 +58,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
  *
  * - `GET /api/messages/sync` → `WireMessage[]` (bare array)
  *
- * - `POST /api/v2/messages` → `{ message: WireMessage, pendingMentionActions?, unresolvedMentionHandles? }`
+ * - `POST /api/v2/messages` → `{ message: WireMessage, pendingMentionActions?, unresolvedMentionHandles?, deliveryWarnings? }`
  *   (a bare `WireMessage`, the v1 `POST /api/messages` answer, is still read)
  *
  * Every field name matches the upstream TypeScript source verbatim — no
@@ -255,7 +255,8 @@ private data class MessagesWireCanonicalTarget(
 private data class MessagesWireSendResponse(
     val message: MessagesWireMessage? = null,
     val pendingMentionActions: List<MessagesWirePendingMentionAction> = emptyList(),
-    val unresolvedMentionHandles: kotlinx.serialization.json.JsonElement? = null
+    val unresolvedMentionHandles: kotlinx.serialization.json.JsonElement? = null,
+    val deliveryWarnings: kotlinx.serialization.json.JsonElement? = null,
 )
 
 @Serializable
@@ -373,6 +374,7 @@ data class SharedSentMessagePayload(
     val message: Message?,
     val pendingMentionActions: List<PendingMentionAction> = emptyList(),
     val unresolvedMentionHandles: List<String> = emptyList(),
+    val deliveryWarnings: List<RaftMessageDeliveryWarning> = emptyList(),
     val projectionRejected: Boolean = false,
 )
 
@@ -553,6 +555,7 @@ fun parseSharedSentMessagePayload(
         message = message,
         pendingMentionActions = wrapped?.pendingMentionActions.orEmpty().mapNotNull { it.toDomain() },
         unresolvedMentionHandles = wrapped?.unresolvedMentionHandles.sendUnresolvedMentionHandles(),
+        deliveryWarnings = wrapped?.deliveryWarnings.sendDeliveryWarnings(),
         projectionRejected = wrappedMessage != null && message == null,
     )
 }

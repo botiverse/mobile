@@ -979,6 +979,10 @@
     <string name="thread_composer_mention_batch_error_member_authority">只有頻道管理員可以新增此對象。</string>
     <string name="thread_composer_unresolved_mentions">未通知：%1$s。如需通知，請從提及選單中選擇對應的成員或 Agent，然後再試一次。</string>
     <string name="thread_composer_dismiss_unresolved_mentions">關閉未通知提及的警告</string>
+    <string name="thread_composer_agent_stopped_delivery_warning">訊息已傳送，但這個 Agent 已停止，沒有收到通知。</string>
+    <string name="thread_composer_agent_stuck_delivery_warning">訊息已傳送，但這個 Agent 卡在一個沒有輸出的指令上。等指令結束或 Agent 重新啟動後，它才會看到這則訊息。</string>
+    <string name="thread_composer_agent_busy_on_tool_delivery_warning">訊息已傳送，但這個 Agent 執行同一個工具已經有一段時間了。等工具結束或停止這一輪後，它才會看到這則訊息。</string>
+    <string name="thread_composer_dismiss_delivery_warning">關閉送達警告</string>
     <string name="thread_composer_mention_batch_error_permission">現在無法在這個頻道中新增或通知對方。</string>
     <string name="thread_composer_mention_batch_error_already_member">此對象已在頻道中。</string>
     <string name="thread_composer_mention_batch_error_target_unavailable">對方已無法使用。</string>

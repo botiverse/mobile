@@ -7,6 +7,7 @@ import build.raft.app.data.MviDispatchReceipt
 import build.raft.app.data.MviPersistSlice
 import build.raft.app.data.MviPersistSliceTransitionSnapshot
 import build.raft.app.data.MviStoreRuntime
+import build.raft.app.data.RaftMessageDeliveryWarning
 import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.SharedPreferenceStore
 import build.raft.app.data.ThreadSendMessageMention
@@ -88,6 +89,11 @@ internal data class SharedThreadComposerDraftState(
      * web MessageInput's "Not notified" banner until dismissed, the next send or a composer switch.
      */
     val unresolvedMentionHandles: List<String> = emptyList(),
+    /**
+     * The last send's `deliveryWarnings` (DM agent stopped / stuck / busy on a long-running tool),
+     * shown above the DM composer until dismissed, the next send or a composer switch (slock #19639).
+     */
+    val deliveryWarnings: List<RaftMessageDeliveryWarning> = emptyList(),
     val mentionActionNoticeTitle: String? = null,
     val mentionActionNotice: String? = null,
     val mentionActionStates: Map<String, String> = emptyMap(),
@@ -3043,6 +3049,7 @@ private fun SharedThreadComposerDraftIntent.toThreadComposerDraftIntentDiagnosti
         is SharedThreadComposerDraftIntent.FinishMentionActionBatch -> "FinishMentionActionBatch"
         SharedThreadComposerDraftIntent.ClearMentionActionNotice -> "ClearMentionActionNotice"
         SharedThreadComposerDraftIntent.DismissUnresolvedMentions -> "DismissUnresolvedMentions"
+        SharedThreadComposerDraftIntent.DismissDeliveryWarnings -> "DismissDeliveryWarnings"
         is SharedThreadComposerDraftIntent.MarkMentionActionRemoving -> "MarkMentionActionRemoving"
         is SharedThreadComposerDraftIntent.RemoveMentionAction -> "RemoveMentionAction"
         is SharedThreadComposerDraftIntent.AddUploadedAttachments -> "AddUploadedAttachments"
@@ -3106,14 +3113,18 @@ internal sealed interface SharedThreadComposerDraftIntent {
     data class ReplaceDraftText(val text: String, val focus: Boolean = true) : SharedThreadComposerDraftIntent
     data class CompleteSend(
         val pendingMentionActions: List<RaftPendingMentionActionItem> = emptyList(),
-        val unresolvedMentionHandles: List<String> = emptyList()
+        val unresolvedMentionHandles: List<String> = emptyList(),
+        val deliveryWarnings: List<RaftMessageDeliveryWarning> = emptyList(),
     ) : SharedThreadComposerDraftIntent
     data class ApplyPendingMentionActions(
         val pendingMentionActions: List<RaftPendingMentionActionItem> = emptyList(),
-        val unresolvedMentionHandles: List<String> = emptyList()
+        val unresolvedMentionHandles: List<String> = emptyList(),
+        val deliveryWarnings: List<RaftMessageDeliveryWarning> = emptyList(),
     ) : SharedThreadComposerDraftIntent
     /** The × of the "Not notified" banner (web `dismissUnresolvedMentionWarning`). */
     data object DismissUnresolvedMentions : SharedThreadComposerDraftIntent
+    /** The × of the DM delivery-warning banner (web `dismissDeliveryWarning`). */
+    data object DismissDeliveryWarnings : SharedThreadComposerDraftIntent
     data class DismissMentionAction(val resolutionId: String) : SharedThreadComposerDraftIntent
     data class BeginMentionAction(
         val resolutionId: String,
@@ -3487,8 +3498,9 @@ internal class SharedThreadComposerDraftStore(
                     uploadedAttachments = emptyList(),
                     attachmentAdmissionsByLocalId = emptyMap(),
                     externalShareSources = emptyList(),
-                    // web MessageInput: `setUnresolvedMentionHandles([])` as a send starts.
+                    // web MessageInput: `setUnresolvedMentionHandles([])` and `setDeliveryWarnings([])` as a send starts.
                     unresolvedMentionHandles = emptyList(),
+                    deliveryWarnings = emptyList(),
                     mentionActionNoticeTitle = null,
                     mentionActionNotice = null,
                     mentionActionStates = emptyMap(),
@@ -3585,6 +3597,7 @@ internal class SharedThreadComposerDraftStore(
                     externalShareSources = if (shouldClearComposer) emptyList() else current.externalShareSources,
                     pendingMentionActions = intent.pendingMentionActions,
                     unresolvedMentionHandles = intent.unresolvedMentionHandles,
+                    deliveryWarnings = intent.deliveryWarnings,
                     originalImage = if (shouldClearComposer) false else current.originalImage,
                     mentionActionNoticeTitle = null,
                     mentionActionNotice = null,
@@ -3599,6 +3612,7 @@ internal class SharedThreadComposerDraftStore(
                     syncNonce = current.syncNonce + 1,
                     pendingMentionActions = intent.pendingMentionActions,
                     unresolvedMentionHandles = intent.unresolvedMentionHandles,
+                    deliveryWarnings = intent.deliveryWarnings,
                     mentionActionNoticeTitle = null,
                     mentionActionNotice = null,
                     mentionActionStates = emptyMap(),
@@ -3671,6 +3685,8 @@ internal class SharedThreadComposerDraftStore(
                 current.copy(mentionActionNoticeTitle = null, mentionActionNotice = null)
             SharedThreadComposerDraftIntent.DismissUnresolvedMentions ->
                 current.copy(syncNonce = current.syncNonce + 1, unresolvedMentionHandles = emptyList())
+            SharedThreadComposerDraftIntent.DismissDeliveryWarnings ->
+                current.copy(syncNonce = current.syncNonce + 1, deliveryWarnings = emptyList())
             is SharedThreadComposerDraftIntent.MarkMentionActionRemoving ->
                 current.copy(
                     syncNonce = current.syncNonce + 1,

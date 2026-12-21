@@ -1,6 +1,8 @@
 package build.raft.app
 
 import build.raft.app.assistant.threadComposerComposing
+import build.raft.app.data.RaftMessageDeliveryWarning
+import build.raft.app.data.RaftMessageDeliveryWarningReason
 import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftDropdownMenu
 import build.raft.designsystem.components.RaftMenuItem
@@ -581,6 +583,7 @@ private val threadComposerContentPayloadKeys =
         "pendingAttachments",
         "pendingMentionActions",
         "unresolvedMentionHandles",
+        "deliveryWarnings",
         "mentionActionNoticeTitle",
         "mentionActionNotice",
         "mentionActionStates",
@@ -621,6 +624,8 @@ internal data class RaftThreadComposerPayload(
     val pendingMentionActions: List<RaftPendingMentionActionItem> = emptyList(),
     /** The last send's `unresolvedMentionHandles` (the "Not notified" banner); empty: none. */
     val unresolvedMentionHandles: List<String> = emptyList(),
+    /** The last send's `deliveryWarnings` (the DM agent delivery warning banner); empty: none. */
+    val deliveryWarnings: List<RaftMessageDeliveryWarning> = emptyList(),
     val mentionActionNoticeTitle: String? = null,
     val mentionActionNotice: String? = null,
     val mentionActionStates: Map<String, String> = emptyMap(),
@@ -761,6 +766,8 @@ internal data class ThreadComposerUiState(
     val pendingMentionTargets: PendingMentionTargetMap = PendingMentionTargetMap.Empty,
     /** The last send's `unresolvedMentionHandles` (the "Not notified" banner); empty: none. */
     val unresolvedMentionHandles: List<String> = emptyList(),
+    /** The last send's `deliveryWarnings` (the DM agent delivery warning banner); empty: none. */
+    val deliveryWarnings: List<RaftMessageDeliveryWarning> = emptyList(),
     val mentionActionNoticeTitle: String? = null,
     val mentionActionNotice: String? = null,
     val mentionActionStates: Map<String, String> = emptyMap(),
@@ -2545,6 +2552,7 @@ internal fun RaftThreadComposerPayload.toThreadComposerUiState(): ThreadComposer
         pendingAttachments = pendingAttachments,
         pendingMentionActions = pendingMentionActions,
         unresolvedMentionHandles = unresolvedMentionHandles,
+        deliveryWarnings = deliveryWarnings,
         mentionActionNoticeTitle = mentionActionNoticeTitle,
         mentionActionNotice = mentionActionNotice,
         mentionActionStates = mentionActionStates,
@@ -4902,6 +4910,14 @@ private fun ThreadComposerAboveFrameStack(
         localizedMentionActionNotice?.let { notice ->
             MentionActionNotice(title = localizedMentionActionNoticeTitle, detail = notice)
         }
+        // web MessageInput: `{isDmComposer && deliveryWarnings.length > 0 && <Banner …>}`,
+        // above unresolved-mention and pending-mention notices (slock #19639).
+        if (surface.showsDeliveryWarningNotice() && state.deliveryWarnings.isNotEmpty()) {
+            DeliveryWarningsNotice(
+                warnings = state.deliveryWarnings,
+                onDismiss = { onEvent(ThreadComposerDismissDeliveryWarningsEvent, null, null, null) }
+            )
+        }
         // web MessageInput: `{!isDmComposer && unresolvedMentionHandles.length > 0 && <Banner …>}`,
         // between the mention notice and the pending mention actions.
         if (surface.showsUnresolvedMentionNotice() && state.unresolvedMentionHandles.isNotEmpty()) {
@@ -6297,8 +6313,68 @@ private fun ComposerSuggestionSoftBadge(label: String) {
 internal fun ThreadComposerSurface.showsUnresolvedMentionNotice(): Boolean =
     kind != RaftThreadSurfaceKind.DirectMessage
 
+/** Web shows agent delivery warnings only in a DM composer (`isDmComposer`: the composer's own channel is a DM). */
+internal fun ThreadComposerSurface.showsDeliveryWarningNotice(): Boolean =
+    kind == RaftThreadSurfaceKind.DirectMessage
+
 /** Composer event of the "Not notified" banner's × ([SharedThreadComposerDraftIntent.DismissUnresolvedMentions]). */
 internal const val ThreadComposerDismissUnresolvedMentionsEvent = "dismissUnresolvedMentions"
+
+/** Composer event of the DM delivery-warning banner's × ([SharedThreadComposerDraftIntent.DismissDeliveryWarnings]). */
+internal const val ThreadComposerDismissDeliveryWarningsEvent = "dismissDeliveryWarnings"
+
+internal enum class ThreadComposerDeliveryWarningKind {
+    AgentStopped,
+    AgentBusyOnTool,
+    AgentStuckOnTool,
+}
+
+/**
+ * Web MessageInput's priority when a DM send returns `deliveryWarnings` (slock #19639):
+ * stopped wins over a long-running tool (`outputUnreported`), which wins over a stuck command.
+ */
+internal fun threadComposerDeliveryWarningKind(
+    warnings: List<RaftMessageDeliveryWarning>,
+): ThreadComposerDeliveryWarningKind? {
+    if (warnings.isEmpty()) return null
+    return when {
+        warnings.any { it.reason == RaftMessageDeliveryWarningReason.AgentStopped } ->
+            ThreadComposerDeliveryWarningKind.AgentStopped
+        warnings.any { it.outputUnreported } ->
+            ThreadComposerDeliveryWarningKind.AgentBusyOnTool
+        else ->
+            ThreadComposerDeliveryWarningKind.AgentStuckOnTool
+    }
+}
+
+/**
+ * Web MessageInput's DM delivery-warning banner: `<Banner intent="warning" density="sm" onClose
+ * closeLabel="Dismiss delivery warning">…</Banner>`. Stays until its ×, the next send or a
+ * composer switch (no timeout, as on web).
+ */
+@Composable
+private fun DeliveryWarningsNotice(
+    warnings: List<RaftMessageDeliveryWarning>,
+    onDismiss: () -> Unit,
+) {
+    val kind = threadComposerDeliveryWarningKind(warnings) ?: return
+    val descriptionRes =
+        when (kind) {
+            ThreadComposerDeliveryWarningKind.AgentStopped ->
+                Res.string.thread_composer_agent_stopped_delivery_warning
+            ThreadComposerDeliveryWarningKind.AgentBusyOnTool ->
+                Res.string.thread_composer_agent_busy_on_tool_delivery_warning
+            ThreadComposerDeliveryWarningKind.AgentStuckOnTool ->
+                Res.string.thread_composer_agent_stuck_delivery_warning
+        }
+    RaftBanner(
+        description = stringResource(descriptionRes),
+        status = RaftBannerStatus.Warning,
+        size = RaftBannerSize.Sm,
+        onDismiss = onDismiss,
+        dismissLabel = stringResource(Res.string.thread_composer_dismiss_delivery_warning),
+    )
+}
 
 /** Web `message.composer.unresolvedMentions`: the handles as the server sent them, joined by ", ". */
 internal fun threadComposerUnresolvedMentionHandlesLabel(handles: List<String>): String = handles.joinToString(", ")

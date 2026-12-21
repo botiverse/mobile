@@ -327,6 +327,7 @@ import build.raft.app.TaskOpenSurfaceIncomingNavigationEffect
 import build.raft.app.TaskOpenTarget
 import build.raft.app.TaskPageEditing
 import build.raft.app.ThreadAttachmentUploadAttemptIdentity
+import build.raft.app.ThreadComposerDismissDeliveryWarningsEvent
 import build.raft.app.ThreadComposerDismissUnresolvedMentionsEvent
 import build.raft.app.ThreadComposerDropAttachmentsAction
 import build.raft.app.ThreadComposerFileDropFolderNotice
@@ -3108,6 +3109,10 @@ private fun SharedThreadRouteContentContent(
                                 ThreadComposerDismissUnresolvedMentionsEvent ->
                                     composerDraftViewModel.dispatch(
                                         SharedThreadComposerDraftIntent.DismissUnresolvedMentions
+                                    )
+                                ThreadComposerDismissDeliveryWarningsEvent ->
+                                    composerDraftViewModel.dispatch(
+                                        SharedThreadComposerDraftIntent.DismissDeliveryWarnings
                                     )
                                 else -> {
                                     if (threadComposerEventRequiresWriteAccess(action)) {

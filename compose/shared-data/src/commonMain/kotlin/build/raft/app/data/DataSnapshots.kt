@@ -3531,11 +3531,32 @@ data class PendingMentionActionExecuteResult(
     val reason: String? = null
 )
 
+@Serializable
+enum class RaftMessageDeliveryWarningReason(val wire: String) {
+    AgentStopped("agent_stopped"),
+    AgentStuckOnTool("agent_stuck_on_tool");
+
+    companion object {
+        fun fromWire(value: String?): RaftMessageDeliveryWarningReason? =
+            entries.firstOrNull { it.wire == value }
+    }
+}
+
+@Serializable
+data class RaftMessageDeliveryWarning(
+    val targetType: String = "agent",
+    val targetId: String,
+    val reason: RaftMessageDeliveryWarningReason,
+    val outputUnreported: Boolean = false,
+)
+
 data class SendMessageResult(
     val message: Message,
     val pendingMentionActions: List<PendingMentionAction> = emptyList(),
     /** `POST v2/messages` `unresolvedMentionHandles`: `@handle` tokens that notified nobody. */
-    val unresolvedMentionHandles: List<String> = emptyList()
+    val unresolvedMentionHandles: List<String> = emptyList(),
+    /** `POST v2/messages` `deliveryWarnings`: DM agent delivery warnings (stopped, stuck, long-running tool). */
+    val deliveryWarnings: List<RaftMessageDeliveryWarning> = emptyList(),
 )
 
 data class ThreadActionResult(

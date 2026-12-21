@@ -979,6 +979,10 @@
     <string name="thread_composer_mention_batch_error_member_authority">Somente administradores do canal podem adicionar essa pessoa.</string>
     <string name="thread_composer_unresolved_mentions">Sem notificação: %1$s. Se necessário, selecione uma pessoa ou um agente no seletor de menções e tente novamente.</string>
     <string name="thread_composer_dismiss_unresolved_mentions">Dispensar aviso de menções sem notificação</string>
+    <string name="thread_composer_agent_stopped_delivery_warning">Mensagem enviada, mas este agente está parado e não foi notificado.</string>
+    <string name="thread_composer_agent_stuck_delivery_warning">Mensagem enviada, mas este agente está travado em um comando que não gera saída. Ele verá a mensagem quando o comando terminar ou quando o agente for reiniciado.</string>
+    <string name="thread_composer_agent_busy_on_tool_delivery_warning">Mensagem enviada, mas este agente está executando uma ferramenta há algum tempo. Ele verá a mensagem quando a ferramenta terminar ou o turno atual for interrompido.</string>
+    <string name="thread_composer_dismiss_delivery_warning">Dispensar aviso de entrega</string>
     <string name="thread_composer_mention_batch_error_permission">No momento, você não pode adicionar nem notificar essa pessoa neste canal.</string>
     <string name="thread_composer_mention_batch_error_already_member">Essa pessoa já está no canal.</string>
     <string name="thread_composer_mention_batch_error_target_unavailable">Essa pessoa não está mais disponível.</string>

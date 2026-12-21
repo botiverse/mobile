@@ -979,6 +979,10 @@
     <string name="thread_composer_mention_batch_error_member_authority">Only channel admins can add that person.</string>
     <string name="thread_composer_unresolved_mentions">Not notified: %1$s. Select a person or agent from the mention picker and try again if needed.</string>
     <string name="thread_composer_dismiss_unresolved_mentions">Dismiss unnotified mention warning</string>
+    <string name="thread_composer_agent_stopped_delivery_warning">Message sent, but this agent is stopped and was not notified.</string>
+    <string name="thread_composer_agent_stuck_delivery_warning">Message sent, but this agent is stuck on a command with no output. It will see the message once the command ends or the agent is restarted.</string>
+    <string name="thread_composer_agent_busy_on_tool_delivery_warning">Message sent, but this agent has been running one tool for a while. It will see the message once the tool finishes or its current turn is stopped.</string>
+    <string name="thread_composer_dismiss_delivery_warning">Dismiss delivery warning</string>
     <string name="thread_composer_mention_batch_error_permission">You can't add or notify them in this channel now.</string>
     <string name="thread_composer_mention_batch_error_already_member">That person is already in the channel.</string>
     <string name="thread_composer_mention_batch_error_target_unavailable">They're no longer available.</string>

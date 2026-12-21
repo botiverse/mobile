@@ -979,6 +979,10 @@
     <string name="thread_composer_mention_batch_error_member_authority">Добавить этого человека могут только администраторы канала.</string>
     <string name="thread_composer_unresolved_mentions">Уведомление не отправлено: %1$s. Если нужно, выберите человека или агента в списке упоминаний и попробуйте ещё раз.</string>
     <string name="thread_composer_dismiss_unresolved_mentions">Закрыть предупреждение об упоминаниях без уведомления</string>
+    <string name="thread_composer_agent_stopped_delivery_warning">Сообщение отправлено, но этот агент остановлен и не получил уведомление.</string>
+    <string name="thread_composer_agent_stuck_delivery_warning">Сообщение отправлено, но этот агент завис на команде, которая ничего не выводит. Он увидит сообщение, когда команда завершится или агента перезапустят.</string>
+    <string name="thread_composer_agent_busy_on_tool_delivery_warning">Сообщение отправлено, но этот агент уже какое-то время выполняет один инструмент. Он увидит сообщение, когда инструмент завершится или текущий ход остановят.</string>
+    <string name="thread_composer_dismiss_delivery_warning">Закрыть предупреждение о доставке</string>
     <string name="thread_composer_mention_batch_error_permission">Сейчас нельзя добавить или уведомить этого участника в этом канале.</string>
     <string name="thread_composer_mention_batch_error_already_member">Этот человек уже в канале.</string>
     <string name="thread_composer_mention_batch_error_target_unavailable">Этот участник больше недоступен.</string>

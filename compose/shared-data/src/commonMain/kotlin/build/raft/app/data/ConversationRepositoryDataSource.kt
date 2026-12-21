@@ -1876,7 +1876,8 @@ class RealConversationRepository private constructor(
                 SendMessageResult(
                     message,
                     pendingMentionActions = sentPayload.pendingMentionActions,
-                    unresolvedMentionHandles = sentPayload.unresolvedMentionHandles
+                    unresolvedMentionHandles = sentPayload.unresolvedMentionHandles,
+                    deliveryWarnings = sentPayload.deliveryWarnings,
                 )
             }
         )

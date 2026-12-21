@@ -504,14 +504,16 @@ internal class ThreadRoutePendingSender(
                         composerDraftViewModel.dispatch(
                             SharedThreadComposerDraftIntent.CompleteSend(
                                 pendingMentionActions = pendingMentionActions,
-                                unresolvedMentionHandles = sentPage.unresolvedMentionHandles
+                                unresolvedMentionHandles = sentPage.unresolvedMentionHandles,
+                                deliveryWarnings = sentPage.deliveryWarnings,
                             )
                         )
                     } else {
                         composerDraftViewModel.dispatch(
                             SharedThreadComposerDraftIntent.ApplyPendingMentionActions(
                                 pendingMentionActions = pendingMentionActions,
-                                unresolvedMentionHandles = sentPage.unresolvedMentionHandles
+                                unresolvedMentionHandles = sentPage.unresolvedMentionHandles,
+                                deliveryWarnings = sentPage.deliveryWarnings,
                             )
                         )
                     }
