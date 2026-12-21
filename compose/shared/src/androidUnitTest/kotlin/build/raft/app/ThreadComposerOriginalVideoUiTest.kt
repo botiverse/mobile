@@ -28,11 +28,14 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** The toolbar's "Send original" box (web ComposerOriginalVideoToggle, slock#19285). */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], qualifiers = "w320dp-h852dp-xhdpi")
+// Real text widths: whether the box fits beside the tools depends on them.
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w300dp-h852dp-xhdpi")
 class ThreadComposerOriginalVideoUiTest {
     @get:Rule
     val activities = RobolectricComposeActivityRule()
