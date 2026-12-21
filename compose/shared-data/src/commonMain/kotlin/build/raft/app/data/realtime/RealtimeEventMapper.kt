@@ -1284,6 +1284,8 @@ private data class AgentActivityDto(
     val quietSinceMs: Long? = null,
     val thresholdMs: Long? = null,
     val queuedMessages: Int? = null,
+    /** Only ever sent as true (slock #19639): the runtime does not report what a running call prints. */
+    val outputUnreported: Boolean? = null,
 )
 
 /** The stuck report, or null without a tool name or quiet start (not shown then). */
@@ -1303,6 +1305,7 @@ private data class AgentActivityDto(
         queuedMessages = (queuedMessages ?: 0).coerceAtLeast(0),
         quietMillisAtFrame = frameServerMillis?.let { (it - quietSince).coerceAtLeast(0L) },
         receivedAtMs = receivedAtMs,
+        outputUnreported = outputUnreported == true,
     )
 }
 

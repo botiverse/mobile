@@ -5039,6 +5039,8 @@
     <string name="agent_status_tool_stuck_waiting_one">1 条消息在等待</string>
     <string name="agent_status_tool_stuck_waiting_other">%1$d 条消息在等待</string>
     <string name="agent_status_tool_stuck_hint">这个 agent 运行的一个命令已经很久没有输出。新消息会一直等到命令结束，或者停止这一轮。</string>
+    <string name="agent_status_tool_running">正在运行 %1$s · 已 %2$d 分钟</string>
+    <string name="agent_status_tool_running_hint">这个 Agent 已经运行这个工具一段时间了，Raft 看不到它是否还有进展。新消息会一直等到它结束，或者停止这一轮。</string>
     <string name="agent_stop_turn_interrupted">已停止当前这一轮。</string>
     <string name="agent_stop_turn_not_running">当前没有在运行。</string>
     <string name="agent_stop_turn_failed">没能停止当前这一轮。</string>

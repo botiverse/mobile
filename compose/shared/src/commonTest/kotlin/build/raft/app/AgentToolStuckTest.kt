@@ -11,8 +11,11 @@ import build.raft.app.model.MemberPresenceUpdated
 import build.raft.app.model.Presence
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * `agent:activity` while the agent is stuck on one tool call: the daemon attaches the shared
@@ -87,6 +90,24 @@ class AgentToolStuckTest {
         assertEquals(10L, agentToolStuckMinutes(stuck, nowEpochMillis = 1_000L + 2 * 60_000L))
         // No threshold reported and a clock behind the Computer's: at least 1 minute.
         assertEquals(1L, agentToolStuckMinutes(stuck.copy(thresholdMs = 0L), nowEpochMillis = 0L))
+    }
+
+    @Test
+    fun aCallWhoseOutputIsNotReportedCountsFromItsStart() {
+        // slock #19639: `outputUnreported` is only ever sent as true; the call started at 1 s and has
+        // been quiet since 121 s.
+        val json = stuckJson.replace("\"quietSinceMs\":1000", "\"quietSinceMs\":121000")
+        val reported = assertNotNull(map(payload(serverSeq = 7, toolStuck = json)).toolStuck).copy(quietMillisAtFrame = null)
+        val unreported =
+            assertNotNull(map(payload(serverSeq = 8, toolStuck = json.replace("}", ""","outputUnreported":true}"""))).toolStuck)
+        assertFalse(reported.outputUnreported)
+        assertTrue(unreported.outputUnreported)
+
+        val now = 1_000L + 15 * 60_000L
+        assertEquals(13L, agentToolStuckMinutes(reported, now))
+        assertEquals(15L, agentToolStuckMinutes(unreported.copy(quietMillisAtFrame = null), now))
+        // From a live frame: 11 min quiet when sent, on top of the 2 min it had already run.
+        assertEquals(13L, agentToolStuckMinutes(unreported.copy(quietMillisAtFrame = 11 * 60_000L, receivedAtMs = now), now))
     }
 
     @Test

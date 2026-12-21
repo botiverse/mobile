@@ -2107,7 +2107,12 @@ data class AgentToolStuck(
      * meets the agent's Computer clock (Lagoon's review). Null: not known (a REST snapshot).
      */
     val quietMillisAtFrame: Long? = null,
-    val receivedAtMs: Long = 0L
+    val receivedAtMs: Long = 0L,
+    /**
+     * The runtime does not report what a running call prints (slock #19639), so this says only that
+     * the call has been running since [startedAtMs], not that it printed nothing: it may be healthy.
+     */
+    val outputUnreported: Boolean = false
 )
 
 @Serializable

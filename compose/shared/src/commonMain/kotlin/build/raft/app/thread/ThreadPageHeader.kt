@@ -2375,7 +2375,8 @@ private fun ThreadDmAgentActivity(
         return
     }
     val label = if (toolStuck != null) localizedAgentToolStuckText(toolStuck) else effectiveState.localizedMemberStatusLabel()
-    val labelColor = if (toolStuck != null) RaftColor.WarningStrong else RaftColor.ForegroundHint
+    // A call that is merely long (the runtime does not report its output) is no warning.
+    val labelColor = if (toolStuck != null && !toolStuck.outputUnreported) RaftColor.WarningStrong else RaftColor.ForegroundHint
     val openComputerMachineId =
         effectiveState.machineId?.trim()?.takeIf {
             it.isNotEmpty() &&

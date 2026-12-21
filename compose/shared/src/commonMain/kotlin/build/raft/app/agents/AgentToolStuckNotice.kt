@@ -28,19 +28,22 @@ import build.raft.designsystem.theme.RaftTheme
 private const val ToolStuckMinuteMillis = 60_000L
 
 /**
- * Whole minutes the agent has been quiet on the tool call, at least 1, never below the reported
+ * Whole minutes the agent has been quiet on the tool call, or, for a runtime that does not report
+ * output (`outputUnreported`), that the call has been running; at least 1, never below the reported
  * threshold (web `toolStuckMinutes`). From a live frame it is the quiet time when the server sent
  * it plus the time since this device received it, both differences on one clock each, so a skewed
  * device clock doesn't shift it (Lagoon's review). A REST snapshot has no frame time: it falls back
- * to this device's clock against `quietSinceMs` (the agent's Computer clock).
+ * to this device's clock against the start (the agent's Computer clock).
  */
 internal fun agentToolStuckMinutes(toolStuck: AgentToolStuck, nowEpochMillis: Long): Long {
-    val elapsed =
+    // How long the call had already run when the quiet stretch began (both on the Computer's clock).
+    val ranBeforeQuiet =
+        if (toolStuck.outputUnreported) (toolStuck.quietSinceMs - toolStuck.startedAtMs).coerceAtLeast(0L) else 0L
+    val quiet =
         toolStuck.quietMillisAtFrame?.let { atFrame ->
             atFrame + (nowEpochMillis - toolStuck.receivedAtMs).coerceAtLeast(0L)
         } ?: (nowEpochMillis - toolStuck.quietSinceMs)
-    val quietMillis = maxOf(elapsed, toolStuck.thresholdMs)
-    return maxOf(1L, quietMillis / ToolStuckMinuteMillis)
+    return maxOf(1L, maxOf(quiet + ranBeforeQuiet, toolStuck.thresholdMs) / ToolStuckMinuteMillis)
 }
 
 /**
@@ -96,13 +99,21 @@ internal fun agentToolStuckText(
         else -> "$stuckLine · $waitingOther"
     }
 
-/** The stuck line in this locale; re-read whenever the live clock ticks (once a minute). */
+/**
+ * The stuck line in this locale, or "Running bash for 12 min" when nobody knows whether the call
+ * prints (`outputUnreported`); re-read whenever the live clock ticks (once a minute).
+ */
 @Composable
 internal fun localizedAgentToolStuckText(toolStuck: AgentToolStuck): String {
     val now = currentRaftTimeContextProvider?.current?.nowEpochMillis ?: defaultNowMillis()
     val minutes = agentToolStuckMinutes(toolStuck, now)
     return agentToolStuckText(
-        stuckLine = stringResource(Res.string.agent_status_tool_stuck, toolStuck.toolName, minutes.toInt()),
+        stuckLine =
+            stringResource(
+                if (toolStuck.outputUnreported) Res.string.agent_status_tool_running else Res.string.agent_status_tool_stuck,
+                toolStuck.toolName,
+                minutes.toInt(),
+            ),
         queuedMessages = toolStuck.queuedMessages,
         waitingOne = stringResource(Res.string.agent_status_tool_stuck_waiting_one),
         waitingOther = stringResource(Res.string.agent_status_tool_stuck_waiting_other, toolStuck.queuedMessages),
@@ -115,7 +126,8 @@ internal fun localizedAgentToolStuckText(toolStuck: AgentToolStuck): String {
  * Current Turn right after it — the agent itself stays. The text gives up the width first (it
  * ends in "…"); its tooltip (tap or long press) holds the full line and then what it means. Stop
  * is the status line's action, a [RaftButtonSize.Compact] button (web `size="compact"`, slock
- * #18343), and never shrinks or wraps.
+ * #18343), and never shrinks or wraps. A call that is merely long (`outputUnreported`, slock #19639)
+ * reads as plain text, not a warning, with the same Stop.
  */
 @Composable
 internal fun AgentToolStuckNotice(
@@ -127,7 +139,10 @@ internal fun AgentToolStuckNotice(
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val text = localizedAgentToolStuckText(toolStuck)
-    val hint = stringResource(Res.string.agent_status_tool_stuck_hint)
+    val hint =
+        stringResource(
+            if (toolStuck.outputUnreported) Res.string.agent_status_tool_running_hint else Res.string.agent_status_tool_stuck_hint
+        )
     // Web `flex min-w-0 items-center gap-2`: no wrap; the text truncates, Stop keeps its width.
     Row(
         modifier = modifier.fillMaxWidth().testTag(AgentToolStuckNoticeTestTags.Notice),
@@ -138,7 +153,7 @@ internal fun AgentToolStuckNotice(
             RaftText(
                 text = text,
                 style = typography.footnote,
-                color = colors.warningStrong,
+                color = if (toolStuck.outputUnreported) colors.foregroundMuted else colors.warningStrong,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,

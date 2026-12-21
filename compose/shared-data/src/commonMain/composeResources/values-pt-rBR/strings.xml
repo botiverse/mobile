@@ -4823,6 +4823,8 @@
     <string name="agent_status_tool_stuck_waiting_one">1 mensagem aguardando</string>
     <string name="agent_status_tool_stuck_waiting_other">%1$d mensagens aguardando</string>
     <string name="agent_status_tool_stuck_hint">Um comando iniciado por este agente está há algum tempo sem produzir saída. As novas mensagens vão aguardar até ele terminar ou este turno ser interrompido.</string>
+    <string name="agent_status_tool_running">Executando %1$s há %2$d min</string>
+    <string name="agent_status_tool_running_hint">Este agente está executando esta ferramenta há algum tempo. O Raft não consegue ver se ela ainda está avançando. As novas mensagens vão aguardar até ela terminar ou este turno ser interrompido.</string>
     <string name="agent_stop_turn_interrupted">O turno atual foi interrompido.</string>
     <string name="agent_stop_turn_not_running">Nada estava em execução.</string>
     <string name="agent_stop_turn_failed">Não foi possível parar o turno atual.</string>
