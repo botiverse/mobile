@@ -71,15 +71,15 @@ internal data class NativeTraceRead(val state: NativeTraceState, val trace: Nati
             put("crash_native_frames", framesJson(trace.frames))
         }
 
-    /** The signal, thread and first frames for the ticket text; null without a trace. */
-    fun messageLines(): String? {
+    /** The signal, thread and first [maxFrames] frames for the ticket text; null without a trace. */
+    fun messageLines(maxFrames: Int = MaxMessageFrames): String? {
         val trace = trace ?: return null
         return buildString {
             append(trace.signalName ?: "native crash")
             trace.signalCodeName?.let { append(" (").append(it).append(')') }
             trace.faultAddressKind?.let { append(", fault address ").append(it) }
             trace.threadName?.let { append(", thread ").append(it) }
-            trace.frames.take(MaxMessageFrames).forEachIndexed { index, frame ->
+            trace.frames.take(maxFrames).forEachIndexed { index, frame ->
                 append("\n#").append(index.toString().padStart(2, '0')).append(' ')
                 append(frame.module).append("+0x").append(java.lang.Long.toHexString(frame.relativePc))
                 frame.function?.let { append(' ').append(it) }

@@ -3,6 +3,7 @@ package build.raft.app.core.data.diagnostics
 import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
 import android.app.ApplicationExitInfo
 import java.io.ByteArrayOutputStream
+import java.nio.file.Files
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -103,6 +104,28 @@ class NativeCrashTraceTest {
         assertEquals("0x1234", report.frames().first()["offset"])
         assertTrue((report.extras["crash_native_frames"] as String).length <= 5_000)
         assertTrue("message is ${report.message.length} chars", report.message.length < 2_000)
+    }
+
+    /** The logs a user sends with feedback carry the file this leaves. */
+    @Test
+    fun feedbackLogsGetTheFramesOfANativeCrashAndTheWholeTextOfAnAnr() {
+        val dir = Files.createTempDirectory("exit-traces").toFile()
+        try {
+            fun keep(at: Long, reason: Int, status: Int, trace: ByteArray) {
+                AndroidHistoricalProcessExitDiagnostics.keepExitTrace(dir, at, reason, status) { trace.inputStream() }
+            }
+            fun kept() = AndroidHistoricalProcessExitDiagnostics.traceFilesIn(dir).single().readText()
+
+            val anr = "----- pid 1 at 2026-12-21 -----\n\"main\" prio=5 tid=1 Blocked\n"
+            keep(1, ApplicationExitInfo.REASON_ANR, 0, anr.toByteArray())
+            assertEquals(anr, kept())
+
+            keep(2, ApplicationExitInfo.REASON_CRASH_NATIVE, 11, tombstone())
+            assertTrue(kept(), "libpeer.so+0x36af20 JNI_OnLoad" in kept())
+            assertEquals("leaked into the feedback logs", emptyList<String>(), Secrets.filter { it in kept() })
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     // --- The report as it is queued for upload -------------------------------------------------
