@@ -1,9 +1,10 @@
 ---
 type: fixed
-area: agents
+area: thread
 platforms: [android, ios, desktop]
-pull_request: 0
+pull_request: 7098
 rollout: flag
+flag: failed_turn_notice
 ---
 
 ## zh-CN
