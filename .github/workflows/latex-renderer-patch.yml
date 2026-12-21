@@ -1,11 +1,11 @@
-name: latex-renderer patch (1.7.2 iOS klibs)
+name: latex-renderer patch (1.9.0 iOS klibs)
 
 # Rebuilds ONLY io.github.huarangmeng:latex-renderer-iosarm64 and :latex-renderer-iossimulatorarm64
-# from upstream huarangmeng/latex release-1.7.2 plus third_party/latex-renderer-1.7.2/*.patch, as
-# 1.7.2-raft.1. Everything else keeps resolving the official 1.7.2 artifacts.
-# Before building it reproduces the crash on the unpatched source (iOS simulator) and records a
-# layout fingerprint that the patched build must match.
-# See third_party/latex-renderer-1.7.2/README.md. Manual only: never runs on push or pull_request.
+# from upstream huarangmeng/latex release-1.9.0 plus third_party/latex-renderer-1.9.0/*.patch, as
+# 1.9.0-raft.1. Everything else keeps resolving the official 1.9.0 artifacts.
+# Before building it runs the regression tests on the unpatched source (iOS simulator) and records a
+# layout fingerprint; formulas laid out from ASCII letters only must match it in the patched build.
+# See third_party/latex-renderer-1.9.0/README.md. Manual only: never runs on push or pull_request.
 
 on:
   workflow_dispatch:
@@ -36,17 +36,17 @@ concurrency:
 
 env:
   UPSTREAM_REPO: https://github.com/huarangmeng/latex.git
-  UPSTREAM_TAG: release-1.7.2
-  UPSTREAM_SHA: 7cfc3a7a4a98cf7888feedc3c18441313fbef022
-  UPSTREAM_VERSION: "1.7.2"
-  PATCHED_VERSION: 1.7.2-raft.1
-  # Kotlin compiler of the official 1.7.2 klibs (default/manifest compiler_version); upstream's
+  UPSTREAM_TAG: release-1.9.0
+  UPSTREAM_SHA: 0c36f3ee705c82e70f22d841f10a89cdec45fdb9
+  UPSTREAM_VERSION: "1.9.0"
+  PATCHED_VERSION: 1.9.0-raft.1
+  # Kotlin compiler of the official 1.9.0 klibs (default/manifest compiler_version); upstream's
   # gradle/libs.versions.toml at the tag pins the same, checked below.
   KOTLIN_VERSION: 2.4.21
   MAVEN_GROUP: io.github.huarangmeng
   ARTIFACTS: latex-renderer-iosarm64 latex-renderer-iossimulatorarm64
   OFFICIAL_REPO: https://repo1.maven.org/maven2
-  PATCH_DIR: third_party/latex-renderer-1.7.2
+  PATCH_DIR: third_party/latex-renderer-1.9.0
   # Generic Maven helpers shared with the Compose UI patch.
   TOOLS_DIR: third_party/compose-ui-1.13.0
   # Applied alone for the reproduction run; every *.patch (name order) for the patched build.
@@ -66,7 +66,7 @@ jobs:
       LOCAL_REPO: ${{ github.workspace }}/latex-patch-out/m2
       # -PVERSION is how upstream's publish workflow sets the version of every module, so the
       # project dependencies in the generated .pom/.module are written exactly as in the release.
-      GRADLE_ARGS: -PVERSION=1.7.2 --no-configuration-cache --stacktrace --console=plain
+      GRADLE_ARGS: -PVERSION=1.9.0 --no-configuration-cache --stacktrace --console=plain
     steps:
       - name: Refuse to publish from a non-default branch
         if: ${{ inputs.publish && github.ref_name != github.event.repository.default_branch }}
@@ -171,6 +171,8 @@ jobs:
           run_case bmpTextWhoseUtf8ReadsAsUnpairedSurrogateDoesNotAbort
           run_case multiCharAsciiDoesNotAbort
           run_case symbolsAndNonBmpDoNotAbort
+          run_case widthMatchesSkiaAdvanceSum
+          run_case singleNonAsciiCharacterHasItsOwnAdvance
           {
             echo "### Unpatched latex-renderer $UPSTREAM_VERSION on iosSimulatorArm64"
             echo '```'
@@ -211,7 +213,8 @@ jobs:
             --tests "$TEST_CLASS" \
             --tests 'com.hrm.latex.renderer.SkiaPlatformRenderingTest' $GRADLE_ARGS
           ./gradlew :latex-renderer:jvmTest \
-            --tests 'com.hrm.latex.renderer.utils.GlyphBoundsWidthJvmTest' $GRADLE_ARGS
+            --tests 'com.hrm.latex.renderer.utils.GlyphBoundsWidthJvmTest' \
+            --tests "$TEST_CLASS.layoutFingerprint" $GRADLE_ARGS
 
       - name: Check test results and layout fingerprint
         working-directory: upstream
@@ -246,7 +249,8 @@ jobs:
               if bad or skipped:
                   problems.append(f"{cls}.{name}")
           required_ios = {"multiCharAsciiDoesNotAbort", "bmpTextWhoseUtf8ReadsAsUnpairedSurrogateDoesNotAbort",
-                          "symbolsAndNonBmpDoNotAbort", "widthMatchesSkiaAdvanceSum"}
+                          "symbolsAndNonBmpDoNotAbort", "widthMatchesSkiaAdvanceSum",
+                          "singleNonAsciiCharacterHasItsOwnAdvance"}
           ran_ios = {name.split("[")[0] for (cls, name) in ios if cls.endswith("GlyphBoundsTextEncodingTest")}
           if required_ios - ran_ios:
               problems.append(f"missing iOS cases {sorted(required_ios - ran_ios)}")
@@ -263,13 +267,26 @@ jobs:
                   problems.append(f"patched {cls}.{name}")
           if not before or len(before) != 20:
               problems.append(f"expected 20 unpatched layout fingerprints, found {len(before)}")
-          elif before != after:
-              problems.append("layout fingerprint differs from the unpatched build")
-              for l in sorted(set(before) ^ set(after)):
-                  print(("unpatched " if l in before else "patched   ") + l)
+          elif len(after) != 20:
+              problems.append(f"expected 20 patched layout fingerprints, found {len(after)}")
           else:
-              print("layout identical to unpatched 1.7.2:")
-              print("\n".join(after))
+              # The unpatched width of a lone non-ASCII character is another character's advance, and
+              # 1.9.0 lays such characters out with it: these formulas may change, all others may not.
+              non_ascii = ("\\sum", "\\int", "\\to", "\\alpha", "\\pi", "\\prod")
+              for l in sorted(set(before) ^ set(after)):
+                  allowed = any(command in l for command in non_ascii)
+                  print(("unpatched " if l in before else "patched   ") + l + ("" if allowed else "  <- must not change"))
+                  if not allowed:
+                      problems.append("layout of an ASCII-only formula differs from the unpatched build")
+              print(f"{len(set(before) & set(after))} of 20 layouts identical to unpatched 1.9.0")
+              # For the reader: the JVM passes real UTF-16, so its sizes are the reference (not a gate,
+              # the two platforms rasterize and round text differently).
+              def sizes(found):
+                  return {tuple(l.split("|")[1:3]): l.split("|")[3] for l in found}
+              jvm_sizes = sizes(lines(f"{results}/jvmTest/**/TEST-*.xml", "LAYOUT_FINGERPRINT|"))
+              unpatched_sizes, patched_sizes = sizes(before), sizes(after)
+              for key in sorted(patched_sizes):
+                  print(f"size {key}: JVM {jvm_sizes.get(key)}, patched {patched_sizes[key]}, unpatched {unpatched_sizes.get(key)}")
           if problems:
               sys.exit("; ".join(problems))
           PY
