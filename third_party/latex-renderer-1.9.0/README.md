@@ -30,9 +30,9 @@ zero-terminated **UTF-8** byte array (`InteropScope.toInterop(String)` ->
 UTF-16:
 
 - one non-ASCII BMP character (`α`, `≤`, `−`) gets the advance of whatever character its first two UTF-8
-  bytes spell. Since 1.9.0 the renderer lays single letters and symbols out with this width
-  (`prepareBundledGlyphOutline` -> `PreparedMathRun`), so on iOS an unpatched 1.9.0 can also space
-  formulas wrongly. In 1.7.2 nothing read it;
+  bytes spell. 1.7.2 did not read this width; 1.9.0 does for single letters and symbols in some
+  two-dimensional layouts (`prepareBundledGlyphOutline` -> `PreparedMathRun`). The 20 sampled
+  layouts below came out the same unpatched (run 50715834738), so no wrong spacing has been seen;
 - multi-character ASCII (named operators, `\text{…}` runs) reads past the end of the buffer into
   whatever the heap holds there; text of 9+ ASCII characters already leaves the 8-byte-rounded
   allocation;
