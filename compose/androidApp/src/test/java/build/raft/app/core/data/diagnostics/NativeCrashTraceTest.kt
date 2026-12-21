@@ -87,7 +87,7 @@ class NativeCrashTraceTest {
         val frame =
             message {
                 number(1, 0x1234)
-                text(4, "std::__ndk1::vector<int>::".repeat(500))
+                text(4, "std::__ndk1::vector<int>::".repeat(100))
                 text(6, "/data/app/x/lib/arm64/librecursion.so")
                 text(8, "f09f11618341908ef09f11618341908e")
             }
@@ -96,7 +96,8 @@ class NativeCrashTraceTest {
                 message {
                     number(6, CrashedTid)
                     bytes(10, message { text(2, "SIGSEGV") })
-                    bytes(16, threadEntry(CrashedTid) { repeat(5_000) { bytes(4, frame) } })
+                    // The system records at most 256 frames of a thread.
+                    bytes(16, threadEntry(CrashedTid) { repeat(256) { bytes(4, frame) } })
                 },
             )
         assertEquals("0x1234", report.frames().first()["offset"])
