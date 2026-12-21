@@ -1790,11 +1790,6 @@ jobs:
             RaftIosShareSuggestionsHostTests \
             RaftIosToastOverlayTests
 
-      # compose/shared/src/iosTest used to be compiled only. Run the iOS-specific classes
-      # (*IosTest / *IosSmokeTest) on a simulator; commonTest already runs on the JVM in the
-      # android job. Gradle fails if the filters match no test, and the report check below
-      # fails on zero executed cases. It runs after the XCTest steps so a red iosTest does not
-      # hide their results.
       # A step's timeout does not stop its xcodebuild or the retry script (#proj-mobile-release:#80):
       # left running, they would take the runner's CPU from the step below.
       - name: Stop XCTests left running by a timeout
@@ -1803,6 +1798,11 @@ jobs:
           pkill -9 -f xctest_retry_on_runner_hang || true
           pkill -9 -x xcodebuild || true
 
+      # compose/shared/src/iosTest used to be compiled only. Run the iOS-specific classes
+      # (*IosTest / *IosSmokeTest) on a simulator; commonTest already runs on the JVM in the
+      # android job. Gradle fails if the filters match no test, and the report check below
+      # fails on zero executed cases. It runs after the XCTest steps so a red iosTest does not
+      # hide their results.
       - name: Run shared iosTest on the simulator
         working-directory: compose
         if: ${{ !cancelled() && needs.plan.outputs.run_ios_tests == 'true' }}
