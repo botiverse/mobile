@@ -310,7 +310,8 @@ private class BoundedProtoReader(private val input: InputStream, private var lim
 
     /** Reads a nested message with [read]; whatever it leaves unread is passed over. */
     fun <T> message(read: () -> T): T {
-        val end = position + length()
+        val length = length()
+        val end = position + length
         val outer = limit
         limit = end
         depth += 1
