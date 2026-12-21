@@ -26,7 +26,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -214,21 +216,7 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
         val chunkBytes = dictationChunkByteSize(sampleRateHz = sampleRateHz)
         val source =
             try {
-                withContext(captureDispatcher) {
-                    val created = sourceFactory.create(sampleRateHz, chunkBytes) ?: return@withContext null
-                    val started =
-                        try {
-                            created.startRecording()
-                        } catch (error: Throwable) {
-                            runCatching { created.stopAndRelease() }
-                            throw error
-                        }
-                    if (!started) {
-                        runCatching { created.stopAndRelease() }
-                        return@withContext null
-                    }
-                    created
-                }
+                openSource(chunkBytes)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: SecurityException) {
@@ -242,6 +230,7 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
             return DictationAudioStartResult.DeviceUnavailable
         }
 
+        // Nothing suspends from here until activeCapture is set, so a cancellation cannot drop the source.
         val capture = ActiveCapture(source = source)
         val job =
             captureScope.launch(start = CoroutineStart.LAZY) {
@@ -293,6 +282,30 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
         job.start()
 
         return DictationAudioStartResult.Started
+    }
+
+    /**
+     * Opens the microphone, or returns null when it is unavailable. If the caller gets no source, the
+     * created one is released here: `withContext` drops its result when start is cancelled before it
+     * resumes, and [stop] cannot find a source that never became [activeCapture].
+     */
+    private suspend fun openSource(chunkBytes: Int): AndroidVoiceDictationPcmSource? {
+        var unowned: AndroidVoiceDictationPcmSource? = null
+        try {
+            val opened =
+                withContext(captureDispatcher) {
+                    val created = sourceFactory.create(sampleRateHz, chunkBytes) ?: return@withContext null
+                    unowned = created
+                    ensureActive()
+                    if (created.startRecording()) created else null
+                }
+            if (opened != null) unowned = null
+            return opened
+        } finally {
+            unowned?.let { source ->
+                withContext(NonCancellable + captureDispatcher) { runCatching { source.stopAndRelease() } }
+            }
+        }
     }
 
     override suspend fun stop() {

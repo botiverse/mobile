@@ -9,8 +9,14 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -463,6 +469,53 @@ class AndroidVoiceDictationAudioRecorderTest {
     }
 
     @Test
+    fun releaseAfterMicrophoneOpensButBeforeStartResumesClosesIt() {
+        val caller = ManualDispatcher()
+        val capture = ManualDispatcher()
+        val source = OpenTrackingSource(capture)
+        val recorder =
+            AndroidVoiceDictationAudioRecorder(
+                permissionRequester = { AndroidRecordAudioPermissionOutcome.Granted },
+                sourceFactory = { _, _ -> source },
+                captureDispatcher = capture,
+                logWarning = {},
+            )
+        val startJob = CoroutineScope(caller).launch { recorder.start { _, _ -> } }
+        caller.runAll()
+        capture.runAll()
+        assertEquals("the microphone is open while start still waits for its caller", 1, source.startCount)
+
+        startJob.cancel()
+        drain(caller, capture)
+        assertTrue("start must end as cancelled", startJob.isCancelled && startJob.isCompleted)
+        CoroutineScope(caller).launch { recorder.stop() }
+        drain(caller, capture)
+
+        assertEquals("the microphone must be released once, on the capture dispatcher", listOf(true), source.releasedOnCaptureDispatcher)
+    }
+
+    @Test
+    fun releaseWhileMicrophoneIsBeingCreatedNeverOpensItAndReleasesIt() {
+        val caller = ManualDispatcher()
+        val capture = ManualDispatcher()
+        val source = OpenTrackingSource(capture)
+        lateinit var startJob: Job
+        val recorder =
+            AndroidVoiceDictationAudioRecorder(
+                permissionRequester = { AndroidRecordAudioPermissionOutcome.Granted },
+                sourceFactory = { _, _ -> source.also { startJob.cancel() } },
+                captureDispatcher = capture,
+                logWarning = {},
+            )
+        startJob = CoroutineScope(caller).launch { recorder.start { _, _ -> } }
+        drain(caller, capture)
+
+        assertTrue("start must end as cancelled", startJob.isCancelled && startJob.isCompleted)
+        assertEquals("a cancelled start must not open the microphone", 0, source.startCount)
+        assertEquals("the microphone must be released once, on the capture dispatcher", listOf(true), source.releasedOnCaptureDispatcher)
+    }
+
+    @Test
     fun pcmLevelMatchesZeroForSilenceAndRoomNoiseAndNonZeroForHandheldSpeech() {
         assertEquals(0f, computeDictationPcm16LeLevel(ByteArray(3_200)), 0.0001f)
         assertEquals(0f, computeDictationPcm16LeLevel(pcm16LeChunk(sample = 100, byteSize = 3_200)), 0.0001f)
@@ -546,6 +599,47 @@ class AndroidVoiceDictationAudioRecorderTest {
 
         override fun stopAndRelease() {
             releaseCount.incrementAndGet()
+        }
+    }
+
+    private class OpenTrackingSource(private val capture: ManualDispatcher) : AndroidVoiceDictationPcmSource {
+        var startCount = 0
+        val releasedOnCaptureDispatcher = mutableListOf<Boolean>()
+
+        override fun startRecording(): Boolean {
+            startCount += 1
+            return true
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, size: Int): Int = 0
+
+        override fun stopAndRelease() {
+            releasedOnCaptureDispatcher += capture.running
+        }
+    }
+
+    private fun drain(vararg dispatchers: ManualDispatcher) {
+        while (dispatchers.any { it.hasWork }) dispatchers.forEach { it.runAll() }
+    }
+
+    /** Runs queued work only when told to, so a test can cancel between a result and its resumption. */
+    private class ManualDispatcher : CoroutineDispatcher() {
+        private val tasks = ArrayDeque<Runnable>()
+        val hasWork: Boolean get() = tasks.isNotEmpty()
+        var running = false
+            private set
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            tasks.addLast(block)
+        }
+
+        fun runAll() {
+            running = true
+            try {
+                while (tasks.isNotEmpty()) tasks.removeFirst().run()
+            } finally {
+                running = false
+            }
         }
     }
 }

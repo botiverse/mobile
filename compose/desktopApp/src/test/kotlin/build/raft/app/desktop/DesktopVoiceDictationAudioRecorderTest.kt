@@ -14,12 +14,18 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sound.sampled.LineUnavailableException
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -349,6 +355,49 @@ class DesktopVoiceDictationAudioRecorderTest {
     }
 
     @Test
+    fun releaseAfterMicrophoneOpensButBeforeStartResumesClosesIt() {
+        val caller = ManualDispatcher()
+        val capture = ManualDispatcher()
+        val line = OpenTrackingLine(capture)
+        val recorder =
+            DesktopVoiceDictationAudioRecorder(
+                lineFactory = DesktopVoiceDictationLineFactory { line },
+                captureDispatcher = capture,
+            )
+        val startJob = CoroutineScope(caller).launch { recorder.start { _, _ -> } }
+        caller.runAll()
+        capture.runAll()
+        assertEquals(1, line.openCount, "the microphone is open while start still waits for its caller")
+
+        startJob.cancel()
+        drain(caller, capture)
+        assertTrue(startJob.isCancelled && startJob.isCompleted, "start must end as cancelled")
+        CoroutineScope(caller).launch { recorder.stop() }
+        drain(caller, capture)
+
+        assertEquals(listOf(true), line.releasedOnCaptureDispatcher, "the microphone must be closed once, on the capture dispatcher")
+    }
+
+    @Test
+    fun releaseWhileMicrophoneIsBeingCreatedNeverOpensItAndReleasesIt() {
+        val caller = ManualDispatcher()
+        val capture = ManualDispatcher()
+        val line = OpenTrackingLine(capture)
+        lateinit var startJob: Job
+        val recorder =
+            DesktopVoiceDictationAudioRecorder(
+                lineFactory = DesktopVoiceDictationLineFactory { line.also { startJob.cancel() } },
+                captureDispatcher = capture,
+            )
+        startJob = CoroutineScope(caller).launch { recorder.start { _, _ -> } }
+        drain(caller, capture)
+
+        assertTrue(startJob.isCancelled && startJob.isCompleted, "start must end as cancelled")
+        assertEquals(0, line.openCount, "a cancelled start must not open the microphone")
+        assertEquals(listOf(true), line.releasedOnCaptureDispatcher, "the microphone must be closed once, on the capture dispatcher")
+    }
+
+    @Test
     fun hostCreatesDirectDictationAudioSourcePlatformPortsWithoutOpusEncoder() {
         val ports = RaftDesktopVoiceDictationRecorderHost.createPlatformPorts()
         val source: DictationAudioSource? = ports.audioSourceProvider()
@@ -388,6 +437,46 @@ class DesktopVoiceDictationAudioRecorderTest {
 
         override fun stopAndClose() {
             closeCount.incrementAndGet()
+        }
+    }
+
+    private class OpenTrackingLine(private val capture: ManualDispatcher) : DesktopVoiceDictationPcmLine {
+        var openCount = 0
+        val releasedOnCaptureDispatcher = mutableListOf<Boolean>()
+
+        override fun openAndStart(bufferBytes: Int) {
+            openCount += 1
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int = 0
+
+        override fun stopAndClose() {
+            releasedOnCaptureDispatcher += capture.running
+        }
+    }
+
+    private fun drain(vararg dispatchers: ManualDispatcher) {
+        while (dispatchers.any { it.hasWork }) dispatchers.forEach { it.runAll() }
+    }
+
+    /** Runs queued work only when told to, so a test can cancel between a result and its resumption. */
+    private class ManualDispatcher : CoroutineDispatcher() {
+        private val tasks = ArrayDeque<Runnable>()
+        val hasWork: Boolean get() = tasks.isNotEmpty()
+        var running = false
+            private set
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            tasks.addLast(block)
+        }
+
+        fun runAll() {
+            running = true
+            try {
+                while (tasks.isNotEmpty()) tasks.removeFirst().run()
+            } finally {
+                running = false
+            }
         }
     }
 }
