@@ -77,7 +77,7 @@ coil = "3.7.0"
 # built against CMP 1.13.0 / Kotlin 2.5.0; Android, iOS and desktop artifacts.
 zoomable = "2.17.0"
 # huarangmeng/latex: message math (task #775). Pure Kotlin, MIT.
-hrmLatex = "1.7.2"
+hrmLatex = "1.9.0"
 # dev.snipme:highlights: message code block syntax colours (artin task #20 lane K). Pure Kotlin
 # Multiplatform (jvm + iosArm64/iosSimulatorArm64 klibs), Apache-2.0.
 snipmeHighlights = "1.2.0"

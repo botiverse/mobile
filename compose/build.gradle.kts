@@ -442,12 +442,12 @@ if (raftComposeFoundationIosPatchOn) {
 // f67238e4, 09e9da2a): latex-renderer's Apple glyph measuring called Skiko's
 // Font.measureTextWidth(String), which on Kotlin/Native reads a UTF-8 buffer as UTF-16. Every
 // configuration of every project that resolves the latex-renderer iOS platform klibs at the patch
-// base version gets the patched build instead (third_party/latex-renderer-1.7.2/README.md). Kotlin
+// base version gets the patched build instead (third_party/latex-renderer-1.9.0/README.md). Kotlin
 // Multiplatform reaches them through the root latex-renderer module's `available-at` redirect,
 // which this rule rewrites like a direct dependency. The root module, latex-parser and every other
 // target stay on the official release. Versions and klib SHA-256s: raft.latexRendererPatch.* in
 // gradle.properties. The build fails once hrmLatex moves off the base (drop or rebuild the patch).
-val raftLatexPatchReadme = "third_party/latex-renderer-1.7.2/README.md"
+val raftLatexPatchReadme = "third_party/latex-renderer-1.9.0/README.md"
 val raftLatexPatchBase = providers.gradleProperty("raft.latexRendererPatch.base").orNull
 val raftLatexPatchVersion = providers.gradleProperty("raft.latexRendererPatch.version").orNull
 val raftLatexPatchOn = raftLatexPatchBase != null && raftLatexPatchVersion != null

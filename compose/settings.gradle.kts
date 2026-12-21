@@ -160,7 +160,7 @@ dependencyResolutionManagement {
     }
 
     // iOS only: the patched latex-renderer klibs (glyph-width SIGABRT,
-    // third_party/latex-renderer-1.7.2/README.md). Only these two modules at the patched version
+    // third_party/latex-renderer-1.9.0/README.md). Only these two modules at the patched version
     // come from here; the root latex-renderer module, latex-parser and every other target stay on
     // Maven Central. The version is raft.latexRendererPatch.version in gradle.properties (root
     // build.gradle.kts pins the two modules to it); without that property this repository is not added.

@@ -39,7 +39,7 @@ published package metadata (Maven POM `<licenses>`, npm registry `license`, Coco
 | com.caverock:androidsvg-aar | 1.4 | Apache-2.0 |
 | com.tencent:mmkv | 2.5.0 | BSD-3-Clause |
 | org.jetbrains:markdown (coordinate reference only; sources vendored) | 0.7.5 | Apache-2.0 |
-| io.github.huarangmeng:latex-renderer / latex-parser / latex-base (message math) | 1.6.1 | MIT |
+| io.github.huarangmeng:latex-renderer / latex-parser / latex-base (message math) | 1.9.0 | MIT |
 | dev.snipme:highlights (message code block syntax colours) | 1.1.0 | Apache-2.0 |
 | net.engawapg.lib:zoomable (image lightbox zoom and pan) | 2.16.0 | Apache-2.0 |
 | io.github.alexzhirkevich:qrose (+ qrose-core / qrose-encoder-matrix / qrose-encoder-core; WeChat connect QR code) | 1.3.1 | MIT |

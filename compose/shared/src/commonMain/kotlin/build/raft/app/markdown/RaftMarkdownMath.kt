@@ -136,7 +136,15 @@ internal object RaftMathFormulas {
             }
         if (result.errors.isNotEmpty()) return false
         // An unknown command parses as a generic Command; KaTeX says "Undefined control sequence".
-        return !result.document.fold(false) { found, node -> found || node is LatexNode.Command || node is LatexNode.Hyperlink }
+        // Links, images and HTML attributes are refused here too: `\csname htmlId\endcsname` reaches them
+        // without the command name the scan looks for.
+        return !result.document.fold(false) { found, node ->
+            found ||
+                node is LatexNode.Command ||
+                node is LatexNode.Hyperlink ||
+                node is LatexNode.InlineImage ||
+                node is LatexNode.Html
+        }
     }
 
     private fun passesCommandScan(source: String): Boolean {
