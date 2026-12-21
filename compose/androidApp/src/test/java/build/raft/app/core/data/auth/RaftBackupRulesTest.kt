@@ -1,5 +1,6 @@
 package build.raft.app.core.data.auth
 
+import build.raft.app.core.data.diagnostics.AndroidHistoricalProcessExitDiagnostics
 import build.raft.app.data.RAFT_ACTIVITY_UNREAD_MMKV_NAMESPACE
 import build.raft.app.data.RAFT_APP_LOGIN_MMKV_NAMESPACE
 import build.raft.app.data.RAFT_AUTH_SESSION_MMKV_NAMESPACE
@@ -45,6 +46,10 @@ class RaftBackupRulesTest {
             add(Rule("sharedpref", RaftAndroidSqlDatabaseContext.RecoveryPrefsFileName))
             add(Rule("file", "qa-bootstrap/"))
             add(Rule("file", "raft_diagnostics_logs/"))
+            // Stacks and crash records of this device; earlier versions kept raw traces, memory included.
+            add(Rule("file", "${AndroidHistoricalProcessExitDiagnostics.TraceDirName}/"))
+            add(Rule("file", "process_exit_traces/"))
+            add(Rule("file", "quiver/native-crashes/"))
         }
 
     /** App-scope namespaces that hold nothing account- or install-bound and may be backed up. */

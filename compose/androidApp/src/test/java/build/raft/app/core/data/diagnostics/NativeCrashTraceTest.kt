@@ -3,6 +3,7 @@ package build.raft.app.core.data.diagnostics
 import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
 import android.app.ApplicationExitInfo
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.file.Files
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -125,6 +126,25 @@ class NativeCrashTraceTest {
             assertEquals("leaked into the feedback logs", emptyList<String>(), Secrets.filter { it in kept() })
         } finally {
             dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rawTracesOfEarlierVersionsAreDeletedAndTheUnsentCrashRecordStays() {
+        val filesDir = Files.createTempDirectory("files").toFile()
+        try {
+            fun save(path: String) = File(filesDir, path).apply { parentFile!!.mkdirs(); writeBytes(tombstone()) }
+            val feedbackCopy = save("process_exit_traces/exit-1.txt")
+            val sdkCopy = save("quiver/native-crashes/1.exit-trace.txt")
+            val record = save("quiver/native-crashes/1.qnc")
+
+            AndroidHistoricalProcessExitDiagnostics.deleteRawTraces(filesDir)
+
+            assertFalse(feedbackCopy.exists())
+            assertFalse(sdkCopy.exists())
+            assertTrue(record.exists())
+        } finally {
+            filesDir.deleteRecursively()
         }
     }
 

@@ -84,14 +84,15 @@ internal object AndroidHistoricalProcessExitDiagnostics {
     private const val PreferencesName = "raft-process-exit-diagnostics"
     private const val LastReportedTimestampKey = "last-reported-timestamp-millis"
     private const val MaxHistoricalExits = 8
-    private const val TraceDirName = "process_exit_stacks"
+    /** Also excluded from backup and device transfer (`backup_rules.xml`, `data_extraction_rules.xml`). */
+    internal const val TraceDirName = "process_exit_stacks"
     /** Where versions before 1.44.0 kept the system's trace as it was, tombstones included. */
     private const val RawTraceDirName = "process_exit_traces"
 
     fun recordLatest(context: Context, previousTelemetry: List<MemoryTelemetrySnapshot> = emptyList()) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val appContext = context.applicationContext
-        runCatching { File(appContext.filesDir, RawTraceDirName).deleteRecursively() }
+        runCatching { deleteRawTraces(appContext.filesDir) }
         runCatching {
             val activityManager =
                 appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
@@ -172,6 +173,16 @@ internal object AndroidHistoricalProcessExitDiagnostics {
                 message = "previous_process_exit_read_failed class=${error.javaClass.name}"
             )
         }
+    }
+
+    /**
+     * Deletes the raw system traces earlier versions saved: this class's own, and the Hands SDK's next to
+     * its unsent native crash records. The SDK (0.16.3) deletes its own only when it uploads, which
+     * privacy mode can put off for good ([RaftHandsLaunchUploads]).
+     */
+    internal fun deleteRawTraces(filesDir: File) {
+        File(filesDir, RawTraceDirName).deleteRecursively()
+        handsNativeCrashDir(filesDir).listFiles { file -> file.name.endsWith(".exit-trace.txt") }?.forEach { it.delete() }
     }
 
     private fun persistLatestTrace(appContext: Context, latestExit: ApplicationExitInfo) {

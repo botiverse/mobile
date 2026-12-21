@@ -61,6 +61,9 @@
     <exclude domain="file" path="attachment-public-downloads-v1.json" />
     <!-- Per-device process-exit diagnostics. -->
     <exclude domain="file" path="process_exit_traces/" />
+    <exclude domain="file" path="process_exit_stacks/" />
+    <!-- The Hands SDK's native crash records of this device, not sent yet. -->
+    <exclude domain="file" path="quiver/native-crashes/" />
     <exclude domain="sharedpref" path="raft-process-exit-diagnostics.xml" />
     <!-- Per-device diagnostics logs (RaftGeneralLogRing). -->
     <exclude domain="file" path="raft_diagnostics_logs/" />
