@@ -4,14 +4,13 @@ pluginManagement {
     // R8 9.1.31 (bundled by AGP 9.1.1) and the latest 9.1 patch (9.1.57) both emit
     // unverifiable code when minifying the very large RaftAppShellReadyContent composable: a
     // parallel move overwrites a >255 register holding an object with an int, then
-    // move-object reads it -> VerifyError at Home launch. R8 9.5.28 verifies cleanly
-    // (`cmd package compile -m verify`). This also replaces D8 for debug/alpha dexing.
-    // AGP 9.5.1 bundles R8 9.5.29 (com/android/tools/r8/Version in builder-9.5.1.jar), so the pin
-    // can go once a release build is re-verified on device with the bundled R8; until then 9.5.28
-    // (the verified one) stays.
+    // move-object reads it -> VerifyError at Home launch. So R8 is pinned, ahead of the one AGP
+    // 9.5 bundles (9.5.x), and each new version is checked on an R8 build before it ships:
+    // `cmd package compile -m verify -f <package>`, then no VerifyError / "Rejecting class" for
+    // our classes in logcat and Home opens. This also replaces D8 for debug/alpha dexing.
     buildscript {
         repositories { google(); mavenCentral() }
-        dependencies { classpath("com.android.tools:r8:9.5.28") }
+        dependencies { classpath("com.android.tools:r8:9.6.3") }
     }
 
     fun org.gradle.api.artifacts.dsl.RepositoryHandler.raftArtifactsKuiklyBase() {
