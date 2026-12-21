@@ -14,7 +14,11 @@ target 'iosApp' do
   # registered at startup (see iOSApp.swift). Pages draw images with the Kotlin
   # Raft Coil loader (coil-svg for SVG).
   pod 'SDWebImageSVGCoder'
-  pod 'MMKV', '~> 2.4.3'
+  # From the official git tag: MMKV 2.5.0 is not on CocoaPods trunk (last there: 2.4.3). MMKVCore, which
+  # MMKV depends on, needs its own entry for the same reason. Keep in step with `mmkv` in
+  # compose/gradle/libs.versions.toml (Android). Back to `pod 'MMKV', '~> 2.5.0'` once trunk has it.
+  pod 'MMKV', :git => 'https://github.com/Tencent/MMKV.git', :tag => 'v2.5.0'
+  pod 'MMKVCore', :git => 'https://github.com/Tencent/MMKV.git', :tag => 'v2.5.0'
   # In-app playback of the video containers AVPlayer cannot demux (WebM, MKV, MPEG-TS/PS, FLV):
   # RaftIosVlcEngine.m / RaftIosVlcVideoPlayer.swift. libVLC + VLCKit are LGPL-2.1-or-later and ship
   # as a dynamic framework (listed in THIRD_PARTY_NOTICES.md and Settings > About > Open Source

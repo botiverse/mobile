@@ -349,7 +349,7 @@ static NSDictionary *RaftIosOpenSourceLicensesResult(void) {
     NSArray<NSDictionary *> *items = @[
         item(@"Hands", @"Hands", @"0.3.0", @"MIT License",
              @"https://github.com/oranix-io/hands/blob/main/LICENSE", @"https://github.com/oranix-io/hands"),
-        item(@"MMKV", @"MMKV / MMKVCore", @"2.4.3", @"BSD 3-Clause License",
+        item(@"MMKV", @"MMKV / MMKVCore", @"2.5.0", @"BSD 3-Clause License",
              @"https://github.com/Tencent/MMKV/blob/master/LICENSE.TXT", @"https://github.com/Tencent/MMKV"),
         item(@"MobileVLCKit", @"MobileVLCKit (VLCKit and libVLC, video playback)", @"3.7.5-raft.1",
              @"GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)",

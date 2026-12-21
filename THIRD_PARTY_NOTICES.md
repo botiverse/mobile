@@ -37,7 +37,7 @@ published package metadata (Maven POM `<licenses>`, npm registry `license`, Coco
 | com.google.code.gson:gson | 2.11.0 | Apache-2.0 |
 | app.cash.sqldelight:runtime / android-driver / native-driver / sqlite-driver / coroutines-extensions | 2.4.1 | Apache-2.0 |
 | com.caverock:androidsvg-aar | 1.4 | Apache-2.0 |
-| com.tencent:mmkv | 2.4.0 | BSD-3-Clause |
+| com.tencent:mmkv | 2.5.0 | BSD-3-Clause |
 | org.jetbrains:markdown (coordinate reference only; sources vendored) | 0.7.5 | Apache-2.0 |
 | io.github.huarangmeng:latex-renderer / latex-parser / latex-base (message math) | 1.6.1 | MIT |
 | dev.snipme:highlights (message code block syntax colours) | 1.1.0 | Apache-2.0 |
@@ -56,7 +56,7 @@ published package metadata (Maven POM `<licenses>`, npm registry `license`, Coco
 |---|---|---|
 | OpenKuiklyIOSRender (Botiverse-built podspec) | 2.28.0-raft.15-2.1.21 | KuiklyUI license |
 | Hands (oranix-io/hands, tag ios-v0.3.0) | 0.3.0 | MIT |
-| MMKV / MMKVCore | 2.4.3 | BSD-3-Clause |
+| MMKV / MMKVCore (Tencent/MMKV, tag v2.5.0) | 2.5.0 | BSD-3-Clause |
 | MobileVLCKit (VLCKit + libVLC; in-app playback of WebM / MKV / MPEG-TS/PS / FLV; size-trimmed dynamic framework rebuilt from upstream VLCKit 3.7.5 / libvlc 3.0.x via `third_party/mobilevlckit-3.7.5`, sha256 pinned in `compose/iosApp/MobileVLCKit.podspec`) | 3.7.5-raft.1 | **LGPL-2.1-or-later** (VLCKit `COPYING.txt`; libVLC and its bundled codec/demux libraries under LGPL-2.1-or-later or compatible permissive licenses) — https://code.videolan.org/videolan/VLCKit |
 | WebRTC-SDK (prebuilt libwebrtc M150 framework; agent voice call over WebRTC) | 150.7871.09 | BSD-3-Clause (WebRTC `LICENSE` and `PATENTS` grant; the framework statically links permissive third-party code such as BoringSSL, Opus, libsrtp and Abseil) — https://github.com/webrtc-sdk/Specs |
 | SDWebImage | 5.21.7 | MIT |
