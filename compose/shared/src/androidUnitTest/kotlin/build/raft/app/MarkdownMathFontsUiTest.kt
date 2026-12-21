@@ -1,8 +1,5 @@
 package build.raft.app
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.unit.sp
@@ -17,6 +14,7 @@ import kotlin.test.assertFalse
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -47,8 +45,26 @@ class MarkdownMathFontsUiTest {
 /** Composes a formula setup until the library has loaded the KaTeX fonts (once per process). */
 @OptIn(ExperimentalTestApi::class)
 internal fun awaitRaftMathFonts() = runRobolectricComposeUiTest {
-    var ready by mutableStateOf(false)
-    setContent { ready = rememberRaftMathSetup(15.sp, Color.Black) != null }
-    // The load runs on Dispatchers.Default, which the test clock does not drive.
-    waitUntil("the KaTeX fonts of latex-fonts-katex are loaded", timeoutMillis = 30_000) { ready }
+    // Fails here, by name, when latex-fonts-katex is not packaged.
+    RuntimeEnvironment.getApplication().assets
+        .open("composeResources/com.hrm.latex.fonts.katex.resources/font/katex_main_regular.ttf").close()
+    val config = LatexConfig(fontSize = 18.sp)
+    var ready = false
+    var measurer: LatexMeasurerState? = null
+    setContent {
+        ready = rememberRaftMathSetup(15.sp, Color.Black) != null
+        measurer = rememberLatexMeasurer(config)
+    }
+    // The load runs on Dispatchers.Default, which the test clock does not drive, and Compose hears
+    // of it through the main looper, which only waitForIdle runs here.
+    val deadline = System.nanoTime() + 30_000_000_000
+    while (true) {
+        waitForIdle()
+        if (ready) break
+        if (System.nanoTime() > deadline) {
+            val height = runOnIdle { measurer?.measure("x", config)?.contentHeightPx }
+            error("waited 30 s for the KaTeX fonts; x is $height px high at ${with(density) { 18.sp.toPx() }} px")
+        }
+        Thread.sleep(10)
+    }
 }
