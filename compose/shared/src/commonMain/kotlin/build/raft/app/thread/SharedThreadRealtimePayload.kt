@@ -226,12 +226,19 @@ internal fun RaftThreadScreenPayload.applyRealtimeEvent(
         else -> this
     }
 
+/**
+ * The seq of a message in [event] that came past messages this timeline lacks; null: none did. With no fill on its
+ * way ([fillRunning]), any new message above messages already known to be missing ([missedAfterSeq]) is one, even
+ * right after a message shown above them: nothing else would ask for them again.
+ */
 internal fun RaftThreadScreenPayload.realtimeNewerGapServerSeq(
     event: RealtimeEvent,
-    activeReplyParentMessageId: MessageId? = null
+    activeReplyParentMessageId: MessageId? = null,
+    fillRunning: Boolean = false,
 ): Long? {
     val currentMaxSeq = messages.mapNotNull { it.seq }.maxOrNull() ?: 0L
     if (currentMaxSeq <= 0L) return null
+    val heldThroughSeq = missedAfterSeq?.takeUnless { fillRunning } ?: currentMaxSeq
     val existingIds = messages.mapTo(mutableSetOf()) { it.id }
     val eventMessages =
         when (event) {
@@ -244,7 +251,7 @@ internal fun RaftThreadScreenPayload.realtimeNewerGapServerSeq(
         .filter { message -> message.matchesSharedThread(this, activeReplyParentMessageId) }
         .filterNot { message -> message.id.value in existingIds }
         .mapNotNull { message -> message.seq }
-        .filter { seq -> seq > currentMaxSeq + 1L }
+        .filter { seq -> seq > currentMaxSeq && seq > heldThroughSeq + 1L }
         .maxOrNull()
 }
 
