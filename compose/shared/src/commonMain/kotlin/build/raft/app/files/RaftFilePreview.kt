@@ -5225,7 +5225,10 @@ internal fun RaftFilePreviewAttachmentCommentsPanel(
     resolveCommentImageFullUrl: (suspend (String) -> String?)? = null,
     invalidateCommentImageUrl: ((attachmentId: String, failedUrl: String) -> Unit)? = null,
     logger: (String) -> Unit = {},
-    modifier: Modifier = Modifier.fillMaxWidth().raftImeAwareSheetHeight(RaftFilePreviewCommentsSheetHeightFraction)
+    modifier: Modifier =
+        Modifier
+            .fillMaxWidth()
+            .raftImeAwareSheetHeight(RaftFilePreviewCommentsSheetHeightFraction, bottomSafeArea = raftBottomSafeAreaPadding())
 ) {
     val coroutineScope = rememberCoroutineScope()
     val currentRouteOwnerProvider by rememberUpdatedState(routeOwnerProvider)

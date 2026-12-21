@@ -3,6 +3,7 @@ package build.raft.app
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -29,6 +30,7 @@ import build.raft.app.thread.ThreadAttachmentCommentsDialogState
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -111,6 +113,9 @@ class AttachmentCommentsBottomInsetUiTest {
             val boxBottom =
                 onNodeWithTag(AttachmentCommentComposerTestTag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.bottom
             assertTrue(pageBottom() - boxBottom >= navBarPx, "box ends at $boxBottom of ${pageBottom()}, bar is $navBarPx")
+            // The panel grows by the bar, so the comments keep the height they have without one.
+            val panelHeight = pageBottom() - onNodeWithTag(AboveTag).fetchSemanticsNode().boundsInRoot.bottom
+            assertEquals(pageBottom() / 2 + navBarPx, panelHeight, absoluteTolerance = 2f)
         }
 
     private fun ComposeUiTest.pageBottom(): Float = onNodeWithTag(PageTag).fetchSemanticsNode().boundsInRoot.bottom
@@ -134,7 +139,7 @@ class AttachmentCommentsBottomInsetUiTest {
                 }
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
                 Column(Modifier.fillMaxSize().testTag(PageTag)) {
-                    Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.weight(1f).fillMaxWidth().testTag(AboveTag))
                     content()
                 }
             }
@@ -143,6 +148,7 @@ class AttachmentCommentsBottomInsetUiTest {
     }
 
     private companion object {
+        const val AboveTag = "attachment-comments-inset-above"
         const val PageTag = "attachment-comments-inset-page"
     }
 }
