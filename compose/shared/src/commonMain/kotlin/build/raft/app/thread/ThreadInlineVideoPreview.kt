@@ -331,6 +331,14 @@ internal fun ThreadInlineVideoAttachmentCard(
                     onDownload = onDownload
                 )
             }
+            // Web slock#19282: top-left, level with the corner actions. Kept on "can't play" (the original
+            // is often what this device can't play); none over a load failure, whose Retry may still show it.
+            if (host != null && renderMode != ThreadInlineVideoRenderMode.Error) {
+                VideoOriginalBadge(
+                    videoEncoding = attachment.videoEncoding,
+                    modifier = Modifier.align(Alignment.TopStart).padding(ThreadInlineVideoControlInset),
+                )
+            }
             // Web #16551: our own Download sits left of "Open in preview" (the inline player offers no
             // download of its own); both stay hidden while the message is still sending.
             if (!pending) {

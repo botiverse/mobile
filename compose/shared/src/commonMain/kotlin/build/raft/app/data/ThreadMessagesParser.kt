@@ -247,6 +247,7 @@ private fun WireAttachment.toAttachmentItem(index: Int): RaftThreadAttachmentIte
         hasThumbnail = hasThumbnail,
         presentation = presentation,
         sticker = sticker?.validatedOrNull(),
+        videoEncoding = videoEncoding,
     )
 
 private fun WireCommentRef.toMessageCommentRef(): RaftThreadMessageCommentRef? {

@@ -119,6 +119,28 @@ class MessageWireCanonicalDecoderTest {
         assertNull(appMsg.attachments[1].sticker)
     }
 
+    @Test
+    fun attachmentVideoEncodingReachesTheAppMessage() {
+        val attachments = kotlinx.serialization.json.buildJsonArray {
+            for ((id, encoding) in listOf("att-1" to "original", "att-2" to null)) {
+                add(
+                    buildJsonObject {
+                        put("id", id)
+                        put("filename", "clip.mp4")
+                        put("mimeType", "video/mp4")
+                        put("sizeBytes", 4096L)
+                        if (encoding != null) put("videoEncoding", encoding)
+                    }
+                )
+            }
+        }
+        val decoded = assertNotNull(
+            decodeCanonicalMessageWire(requiredRow("attachments" to attachments), ProductionFace.MessageNew)
+        )
+        val message = assertNotNull(decoded.row.toAppMessage(diagnostics = {}))
+        assertEquals(listOf("original", null), message.attachments.map { it.videoEncoding })
+    }
+
     private fun requiredRow(vararg additions: Pair<String, kotlinx.serialization.json.JsonElement>) = buildJsonObject {
         put("id", "m1")
         put("seq", 7L)

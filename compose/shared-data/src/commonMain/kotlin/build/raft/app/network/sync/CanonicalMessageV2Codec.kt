@@ -277,7 +277,7 @@ private val CANONICAL_ATTACHMENT_BASE_KEYS = setOf(
     "id", "filename", "mimeType", "sizeBytes", "width", "height", "thumbnailUrl",
 )
 private val CANONICAL_ATTACHMENT_OPTIONAL_KEYS = setOf(
-    "hasThumbnail", "presentation", "sticker",
+    "hasThumbnail", "presentation", "sticker", "videoEncoding",
 )
 
 /** Optional `$.fact` key (RFC 077): present only on a retracted message. */

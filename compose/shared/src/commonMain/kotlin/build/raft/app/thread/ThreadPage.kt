@@ -4,6 +4,7 @@ import build.raft.designsystem.haptics.rememberRaftHaptics
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 
+import build.raft.app.rememberThreadComposerOriginalVideoAvailable
 import build.raft.app.links.ParsedRaftPermalink
 import build.raft.app.assistant.LocalThreadAssistantPanelEmbed
 import build.raft.app.assistant.threadForegroundBannerOnPage
@@ -515,7 +516,8 @@ internal fun buildThreadPendingSendMessage(
                     mimeType = attachment.mimeType.orEmpty(),
                     sizeLabel = attachment.sizeLabel,
                     sizeBytes = attachment.sizeBytes,
-                    thumbnailUrl = attachment.previewUri
+                    thumbnailUrl = attachment.previewUri,
+                    videoEncoding = attachment.videoEncoding
                 )
             },
         deliveryState = ThreadMessageDeliverySending,
@@ -3963,9 +3965,11 @@ private fun SharedThreadRouteContentContent(
         }
     val effectiveComposerChannelId =
         resolvedAuxiliaryThreadId ?: renderedPayload.optimisticComposerChannelId(resolvedAuxiliaryThreadId)
+    val originalVideoAvailable = rememberThreadComposerOriginalVideoAvailable(composerDraftViewModel, dataSource)
     val scopedBaseComposerState =
         remember(
             baseComposerState,
+            originalVideoAvailable,
             stableComposerInstanceId,
             renderedPayload.canSend,
             effectiveComposerChannelId,
@@ -3974,6 +3978,7 @@ private fun SharedThreadRouteContentContent(
             baseComposerState.copy(
                 instanceId = stableComposerInstanceId,
                 streamChannelId = effectiveComposerChannelId,
+                originalVideoAvailable = originalVideoAvailable,
                 enabled = renderedPayload.canSend && resolvedAuxiliaryThreadId != null
             )
         }

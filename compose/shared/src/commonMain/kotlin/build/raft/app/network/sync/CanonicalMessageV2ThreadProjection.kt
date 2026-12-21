@@ -152,6 +152,7 @@ private fun CanonicalAttachmentV2.toAttachmentItem(index: Int): RaftThreadAttach
         hasThumbnail = hasThumbnail,
         presentation = presentation,
         sticker = sticker?.toStickerRefOrNull(),
+        videoEncoding = videoEncoding,
     )
 
 /**

@@ -1,5 +1,7 @@
 package build.raft.app
 
+import build.raft.app.thread.showsVideoOriginalBadge
+import build.raft.app.thread.VideoOriginalBadge
 import build.raft.app.data.ThreadAttachmentOpenTarget
 import build.raft.app.data.failureTraceIdOrNull
 import build.raft.app.files.RaftFilePreviewDiffPanel
@@ -1841,6 +1843,8 @@ internal data class RaftFilePreviewPayload(
     val error: String? = null,
     val externalUrl: String? = null,
     val videoUrl: String? = null,
+    /** The attachment's declared `videoEncoding`: a video sent as `original` says so in the header. */
+    val videoEncoding: String? = null,
     val audioOnly: Boolean = false,
     val externalFileName: String = "",
     val externalMimeType: String = "",
@@ -4711,6 +4715,12 @@ private fun RaftFilePreviewStandalonePageContent() {
         title = if (composerImageEditMode) stringResource(Res.string.file_preview_editor_title) else payload.previewHeaderTitle(),
         // A long press on the title copies the file name (not the editor title or a stand-in).
         titleCopyText = if (composerImageEditMode) null else payload.previewHeaderCopyText(),
+        titleBadge =
+            if (showsVideoOriginalBadge(payload.videoEncoding)) {
+                { VideoOriginalBadge(payload.videoEncoding) }
+            } else {
+                null
+            },
         subtitle = if (composerImageEditMode) null else payload.previewHeaderSubtitle(),
         iconName = if (composerImageEditMode) RaftLucideIconName.Pencil else payload.previewIconName(),
         onBack = {
@@ -8798,6 +8808,7 @@ internal fun RaftThreadAttachmentItem.toThreadAttachmentLazyPreviewPayload(
         messageDesc = Res.string.common_loading.desc(),
         externalFileName = name.ifBlank { "attachment-${id.take(8)}" },
         externalMimeType = mimeType,
+        videoEncoding = videoEncoding.takeIf { kind == "video" },
         source = RaftFilePreviewSourceThreadAttachment,
         attachmentId = id,
         attachmentCommentsEnabled = attachmentCommentsEnabled,
@@ -12869,6 +12880,7 @@ internal fun RaftFilePreviewPageScaffold(
     iconName: RaftLucideIconName,
     onBack: () -> Unit,
     titleCopyText: String? = null,
+    titleBadge: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
     contentPadding: androidx.compose.ui.unit.Dp = RaftAppSpacing.Md,
     trailingContent: (@Composable BoxScope.() -> Unit)? = null,
@@ -12884,6 +12896,7 @@ internal fun RaftFilePreviewPageScaffold(
                 RaftTopPageHeader(
                 title = title,
                 titleCopyText = titleCopyText,
+                titleBadge = titleBadge,
                 subtitle = subtitle,
                 iconName = iconName,
                 backgroundColor = RaftColor.SurfaceWhite,

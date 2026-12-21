@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
@@ -75,6 +76,7 @@ class ThreadInlineVideoDownloadActionUiTest {
     private fun ComposeUiTest.show(
         pending: Boolean,
         calls: Calls,
+        attachment: RaftThreadAttachmentItem = this@ThreadInlineVideoDownloadActionUiTest.attachment,
         openState: ThreadAttachmentOpenUiState? = null,
         centerEntry: RaftDownloadEntry? = null,
         downloadHost: ThreadAttachmentDownloadHost? =
@@ -128,6 +130,18 @@ class ThreadInlineVideoDownloadActionUiTest {
         waitForIdle()
         assertEquals(1, calls.download)
         assertEquals(0, calls.preview, "Download does not open the preview")
+    }
+
+    @Test
+    fun onlyAVideoSentAsPickedSaysOriginalQuality() = runRobolectricComposeUiTest {
+        show(pending = false, calls = Calls(), attachment = attachment.copy(videoEncoding = "original"))
+        onNodeWithText("Original quality").assertIsDisplayed()
+    }
+
+    @Test
+    fun aCompressedVideoHasNoQualityBadge() = runRobolectricComposeUiTest {
+        show(pending = false, calls = Calls(), attachment = attachment.copy(videoEncoding = "client_compressed"))
+        onNodeWithText("Original quality").assertDoesNotExist()
     }
 
     @Test

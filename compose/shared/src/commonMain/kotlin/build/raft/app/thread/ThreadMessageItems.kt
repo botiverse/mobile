@@ -378,6 +378,8 @@ internal data class RaftThreadAttachmentItem(
     val hasThumbnail: Boolean? = null,
     val presentation: String? = null,
     val sticker: StickerRef? = null,
+    /** How a video's bytes were made (`client_compressed` | `original`); unknown values kept raw. */
+    val videoEncoding: String? = null,
 )
 
 internal data class ThreadAttachmentCommentsDialogState(

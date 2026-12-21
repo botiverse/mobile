@@ -15,6 +15,7 @@ import build.raft.app.data.DataResult
 import build.raft.app.data.VideoSendPreparedResult
 import build.raft.app.data.isAuthSessionBlocker
 import build.raft.app.data.isExplicitUserChunkedUploadCancellation
+import build.raft.app.data.isCompressibleVideoMime
 import build.raft.app.data.isVideoUploadMime
 import build.raft.app.data.resolveEffectiveVideoSendCompression
 import build.raft.app.data.ThreadComposerDirectUploadDecision
@@ -29,6 +30,7 @@ import build.raft.app.model.ServerId
 import build.raft.app.network.sync.DiagnosticFeatureFlagScope
 import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
 import build.raft.app.normalizeThreadAttachmentUploadDraftKey
+import build.raft.app.originalVideoToggle
 import build.raft.app.settings.RaftUpgradeUploadFile
 import build.raft.app.settings.openRaftUpgradeDialog
 import build.raft.app.settings.raftUpgradeGateForErrorCode
@@ -58,6 +60,7 @@ import build.raft.app.SharedThreadComposerAttachment
 import build.raft.app.SharedThreadComposerAttachmentAdmission
 import build.raft.app.SharedThreadComposerDraftIntent
 import build.raft.app.SharedThreadComposerDraftViewModel
+import build.raft.app.SharedThreadComposerPickedVideo
 import build.raft.app.ThreadAttachmentUploadAttemptIdentity
 import build.raft.app.ThreadAttachmentUploadOrchestrator
 import build.raft.app.ThreadComposerSurface
@@ -189,7 +192,9 @@ internal class ThreadRouteAttachmentUploader(
         files: List<PlatformFile>,
         replaceAttachmentId: String? = null,
         requireAllFiles: Boolean = false,
-        replaceAttachmentIdsByLocalId: Map<String, String> = emptyMap()
+        replaceAttachmentIdsByLocalId: Map<String, String> = emptyMap(),
+        /** Runs first in each upload's own (draft-owned) job, and finishes even if that is cancelled. */
+        beforeUpload: (suspend () -> Unit)? = null,
     ): Boolean {
         // slock.attachment.upload_finished: the clock of each upload starts as the picked files arrive.
         val uploadPickedAt = TimeSource.Monotonic.markNow()
@@ -307,6 +312,8 @@ internal class ThreadRouteAttachmentUploader(
         }
         val existingAttachmentsById =
             composerDraftViewModel.state.value.uploadedAttachments.associateBy { attachment -> attachment.id }
+        // A video picked while "Send original" is ticked joins it.
+        val sendOriginalVideos = composerDraftViewModel.state.value.originalVideoToggle()?.checked == true
         val localAttachments =
             acceptedFiles
                 .filter { file -> file.id.isNotBlank() }
@@ -332,7 +339,8 @@ internal class ThreadRouteAttachmentUploader(
                             previewUri = file.composerLocalPreviewUri(),
                             status = "uploading",
                             fileRef = file.fileRef,
-                            source = file.source
+                            source = file.source,
+                            sendOriginalVideo = sendOriginalVideos && isCompressibleVideoMime(file.mimeType)
                         )
                 }
         if (requireAllFiles && localAttachments.size != acceptedFiles.size) {
@@ -814,6 +822,7 @@ internal class ThreadRouteAttachmentUploader(
                     val decisionKey = "$draftKey:$localAttachmentId"
                     var preparedVideo: VideoSendPreparedResult? = null
                     try {
+                        if (beforeUpload != null) withContext(NonCancellable) { beforeUpload() }
                         bridge.log(
                             "thread_composer_attachment_upload_start attachmentId=$localAttachmentId fileName=${file.fileName}"
                         )
@@ -879,6 +888,7 @@ internal class ThreadRouteAttachmentUploader(
                                                     environmentId = directUploadOperation?.authority?.environmentId.orEmpty(),
                                                     accountId = directUploadOperation?.authority?.accountId.orEmpty(),
                                                     serverId = uploadServerId.orEmpty(),
+                                                    sendOriginal = admittedSourceAttachment.sendOriginalVideo,
                                                     onProgress = { progress ->
                                                         draftUploads.compressionProgress(
                                                             draftKey,
@@ -1073,6 +1083,18 @@ internal class ThreadRouteAttachmentUploader(
                                                     externalShareToken = sourceAttachment?.externalShareToken,
                                                     externalShareAccountId = sourceAttachment?.externalShareAccountId,
                                                     externalShareServerId = sourceAttachment?.externalShareServerId,
+                                                    sendOriginalVideo = sourceAttachment.sendOriginalVideo,
+                                                    videoEncoding = preparedVideo?.videoEncodingForWire,
+                                                    pickedVideo =
+                                                        if (isCompressibleVideoMime(file.mimeType)) {
+                                                            SharedThreadComposerPickedVideo(
+                                                                fileName = file.fileName,
+                                                                sizeBytes = preparedVideo?.inputSizeBytes ?: file.sizeBytes ?: 0L,
+                                                                mimeType = file.mimeType,
+                                                            )
+                                                        } else {
+                                                            null
+                                                        },
                                                     // The server confirmed the upload: the transfer is done.
                                                     uploadTransfer = sourceAttachment?.uploadTransfer?.completed()
                                                 )

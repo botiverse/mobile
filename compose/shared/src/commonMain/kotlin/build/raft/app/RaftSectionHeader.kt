@@ -233,6 +233,8 @@ internal fun RaftTopPageHeader(
     inlineSubtitleStyle: TextStyle = RaftType.Caption,
     // Long-press copy (raftCopyable) of the title when it is an identifier (a file name).
     titleCopyText: String? = null,
+    // Right after the title, which gives up its room first (web FileViewerShell `titleBadge`).
+    titleBadge: (@Composable () -> Unit)? = null,
     // PROTOTYPE (native nav bar): what a host-drawn UINavigationBar shows for this head.
     nativeSubtitle: String? = subtitle,
     nativeActions: List<RaftNativeNavBarAction> = emptyList(),
@@ -410,10 +412,14 @@ internal fun RaftTopPageHeader(
                                 )
                             },
                             status = headerStatus,
-                            modifier = Modifier.then(if (subtitleContent == null) Modifier.alignByBaseline() else Modifier),
+                            modifier =
+                                Modifier
+                                    .then(if (titleBadge != null) Modifier.weight(3f, fill = false) else Modifier)
+                                    .then(if (subtitleContent == null) Modifier.alignByBaseline() else Modifier),
                             showDelayMillis = headerStatusShowDelayMillis,
                             textStyle = titleStyle,
                         )
+                        if (titleBadge != null) Box(Modifier.align(Alignment.CenterVertically)) { titleBadge() }
                         if (subtitleContent != null) {
                             Box(Modifier.raftSlot("panel-meta").weight(1f), contentAlignment = Alignment.CenterStart) {
                                 subtitleContent()
@@ -456,26 +462,33 @@ internal fun RaftTopPageHeader(
                         gap = 2.dp,
                         secondary = stackedSecondary,
                     ) {
-                        RaftHeaderStatusTitle(
-                            title = {
-                                Text(
-                                    text = title,
-                                    modifier =
-                                        Modifier
-                                            .raftSlot("panel-title")
-                                            .then(if (subtitleContent != null) titleTapModifier else Modifier)
-                                            .then(titleHeadingModifier)
-                                            .raftCopyable(titleCopyText),
-                                    style = titleStyle,
-                                    color = RaftColor.TextBlack,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            status = headerStatus,
-                            showDelayMillis = headerStatusShowDelayMillis,
-                            textStyle = titleStyle,
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(RaftPanelHeadInlineMetaGap),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RaftHeaderStatusTitle(
+                                title = {
+                                    Text(
+                                        text = title,
+                                        modifier =
+                                            Modifier
+                                                .raftSlot("panel-title")
+                                                .then(if (subtitleContent != null) titleTapModifier else Modifier)
+                                                .then(titleHeadingModifier)
+                                                .raftCopyable(titleCopyText),
+                                        style = titleStyle,
+                                        color = RaftColor.TextBlack,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                status = headerStatus,
+                                modifier = Modifier.weight(1f, fill = false),
+                                showDelayMillis = headerStatusShowDelayMillis,
+                                textStyle = titleStyle,
+                            )
+                            titleBadge?.invoke()
+                        }
                     }
                 }
             }

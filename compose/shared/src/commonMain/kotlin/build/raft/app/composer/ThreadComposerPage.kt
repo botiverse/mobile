@@ -612,6 +612,9 @@ internal data class RaftThreadComposerPayload(
      * does not serialize this value; a new composer starts with compressed images by default.
      */
     val originalImage: Boolean = false,
+    /** The server and this device compress videos, so a draft video offers "Send original". */
+    @Transient val originalVideoAvailable: Boolean = false,
+    @Transient val originalVideo: ThreadComposerOriginalVideo? = null,
     val showAsTaskToggle: Boolean = true,
     val composerMode: String = "idle",
     val statusLabel: String? = null,
@@ -749,6 +752,8 @@ internal data class ThreadComposerUiState(
      */
     val attachmentReorderEnabled: Boolean = true,
     val originalImage: Boolean = false,
+    /** The toolbar's "Send original" box; null: not shown. */
+    val originalVideo: ThreadComposerOriginalVideo? = null,
     val composerMode: String = "idle",
     val statusLabel: String? = null,
     val pendingAttachments: List<RaftPendingAttachmentItem> = emptyList(),
@@ -1569,6 +1574,8 @@ internal data class RaftPendingAttachmentItem(
     val externalShareToken: String? = null,
     val externalShareAccountId: String? = null,
     val externalShareServerId: String? = null,
+    /** What the finished upload of a video declared; the sender's own bubble shows it at once. */
+    val videoEncoding: String? = null,
     /** The upload meter's state; null until the upload starts sending. Not serialized. */
     @Transient val uploadTransfer: RaftTransferProgress? = null,
     /** Client-side video compression state before upload starts; null outside compression. */
@@ -2533,6 +2540,7 @@ internal fun RaftThreadComposerPayload.toThreadComposerUiState(): ThreadComposer
         attachmentActionsEnabled = attachmentActionsEnabled,
         originalImageOptionEnabled = originalImageOptionEnabled,
         originalImage = originalImage,
+        originalVideo = originalVideo,
         composerMode = composerMode,
         statusLabel = statusLabel,
         pendingAttachments = pendingAttachments,
@@ -5034,6 +5042,24 @@ private fun ThreadComposerToolbarRow(
                 )
             }
         }
+        val video = state.originalVideo
+        val originalVideo: (@Composable (withSize: Boolean) -> Unit)? =
+            if (video != null) {
+                { withSize ->
+                    RaftTooltip(text = stringResource(Res.string.thread_composer_send_original_video_tooltip)) {
+                        ComposerToolbarCheckbox(
+                            label = stringResource(Res.string.thread_composer_send_original_video),
+                            checked = video.checked,
+                            enabled = composerEnabled,
+                            onCheckedChange = { onEvent(ThreadComposerToggleOriginalVideoAction, null, it, null) },
+                            modifier = Modifier.testTag(ThreadComposerOriginalVideoToggleTestTag),
+                            detail = RaftFormat.bytes(video.totalBytes).takeIf { withSize && video.totalBytes > 0L },
+                        )
+                    }
+                }
+            } else {
+                null
+            }
         RaftComposerToolbarLayout(
             attachments = attachments,
             enabled = composerEnabled,
@@ -5078,34 +5104,17 @@ private fun ThreadComposerToolbarRow(
                     horizontalArrangement = Arrangement.spacedBy(ThreadComposerRightActionGroupSpacing)
                 ) {
                     if (surface.showTaskButton) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .testTag("composer-as-task-toggle")
-                                // The whole label row is the checkbox (one target, checkbox role).
-                                .toggleable(value = asTask, enabled = composerEnabled, role = Role.Checkbox, onValueChange = onToggleAsTask)
-                                .heightIn(min = 18.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(ThreadComposerToolbarLabelSpacing)
-                        ) {
-                            RaftCheckboxIndicator(checked = asTask, enabled = composerEnabled)
-                            // raft-ui `ComposerToolbarLabel`: text-callout (14/20) semibold on
-                            // foreground, foreground-disabled when the composer is off.
-                            val labelColor = if (composerEnabled) RaftColor.TextBlack else RaftColor.ForegroundDisabled
-                            Text(
-                                text = stringResource(Res.string.thread_composer_as_task),
-                                style =
-                                    RaftType.Caption
-                                        .withRaftFontWeight(FontWeight.SemiBold)
-                                        .copy(fontSize = 14.sp, lineHeight = 20.sp, color = labelColor),
-                                color = labelColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        ComposerToolbarCheckbox(
+                            label = stringResource(Res.string.thread_composer_as_task),
+                            checked = asTask,
+                            enabled = composerEnabled,
+                            onCheckedChange = onToggleAsTask,
+                            modifier = Modifier.weight(1f, fill = false).testTag("composer-as-task-toggle"),
+                        )
                     }
                 }
             },
+            originalVideo = originalVideo,
             voice = {
                 ThreadVoiceDictationToolbarButton(
                     host = voiceDictationHost,
@@ -5165,6 +5174,53 @@ private fun ThreadComposerToolbarRow(
     }
 }
 
+internal const val ThreadComposerOriginalVideoToggleTestTag = "composer-original-video-toggle"
+
+/** raft-ui `ComposerToolbarLabel` with a checkbox: the whole row is one target. */
+@Composable
+private fun ComposerToolbarCheckbox(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    detail: String? = null,
+) {
+    Row(
+        modifier =
+            modifier
+                .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onCheckedChange)
+                .heightIn(min = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(ThreadComposerToolbarLabelSpacing)
+    ) {
+        RaftCheckboxIndicator(checked = checked, enabled = enabled)
+        // raft-ui `ComposerToolbarLabel`: text-callout (14/20) semibold on foreground,
+        // foreground-disabled when the composer is off.
+        val labelColor = if (enabled) RaftColor.TextBlack else RaftColor.ForegroundDisabled
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f, fill = false),
+            style =
+                RaftType.Caption
+                    .withRaftFontWeight(FontWeight.SemiBold)
+                    .copy(fontSize = 14.sp, lineHeight = 20.sp, color = labelColor),
+            color = labelColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (detail != null) {
+            Text(text = detail, style = RaftTheme.typography.monoMeta, color = labelColor, maxLines = 1)
+        }
+    }
+}
+
+/** Web ComposerOriginalVideoToggle: the size follows the label from Tailwind's `sm` up. */
+private val ComposerOriginalVideoSizeMinWidth = 640.dp
+
+/** Its `mb-2`, on a line of its own above the tools. */
+private val ComposerOriginalVideoLineGap = 8.dp
+
 // Use the composer pane, not the window width. A tablet with a hardware keyboard
 // can show a phone-sized pane alongside navigation and a software keyboard.
 @Composable
@@ -5173,6 +5229,8 @@ private fun RaftComposerToolbarLayout(
     enabled: Boolean,
     compactMenu: @Composable (Int) -> Unit,
     task: @Composable () -> Unit,
+    /** "Send original" (with the videos' size or not): beside the task label, or a line above when that is full. */
+    originalVideo: (@Composable (withSize: Boolean) -> Unit)?,
     voice: @Composable () -> Unit,
     activeTask: @Composable () -> Unit,
     quote: @Composable () -> Unit,
@@ -5207,6 +5265,17 @@ private fun RaftComposerToolbarLayout(
         val controlsWidth = submit.width + actions.sumOf { it.width } + files.sumOf { it.width }
         val gaps = actions.size + files.size
         val compact = controlsWidth + gaps * minGap > constraints.maxWidth
+        val original =
+            originalVideo?.let { content ->
+                val withSize = constraints.maxWidth >= ComposerOriginalVideoSizeMinWidth.roundToPx()
+                measureSlot("original") { content(withSize) }
+            }
+        val originalInline =
+            original != null && !compact &&
+                controlsWidth + original.width + (gaps + 1) * minGap <= constraints.maxWidth
+        val originalInlineWidth = if (original != null && originalInline) original.width else 0
+        val originalLineHeight =
+            if (original != null && !originalInline) original.height + ComposerOriginalVideoLineGap.roundToPx() else 0
         val taskControl = if (compact) measureSlot("selected", activeTask) else taskLabel
         val right = if (compact) listOf(mic, taskControl, count).filter { it.width > 0 } else actions
         val rightWidth = submit.width + right.sumOf { it.width }
@@ -5227,30 +5296,32 @@ private fun RaftComposerToolbarLayout(
             addAll(files.take(visible))
             if (compact) add(measureSlot("more") { compactMenu(visible) })
         }
-        val preferred = used + (start.size - 1).coerceAtLeast(0) * fileGap +
-            (right.size + if (start.isEmpty()) 0 else 1) * preferredGap
+        val preferred = used + originalInlineWidth + (start.size - 1).coerceAtLeast(0) * fileGap +
+            (right.size + (if (originalInline) 1 else 0) + if (start.isEmpty()) 0 else 1) * preferredGap
         val width = constraints.constrainWidth(preferred)
         val gap = if (preferred <= width) preferredGap else minGap
         val height = constraints.constrainHeight(maxOf(
             submit.height, right.maxOfOrNull { it.height } ?: 0, start.maxOfOrNull { it.height } ?: 0,
         ))
-        layout(width, height) {
+        layout(width, constraints.constrainHeight(height + originalLineHeight)) {
             var end = width
+            if (originalLineHeight > 0) original?.placeRelative(width - original.width, 0)
             fun placeEnd(item: Placeable) {
                 if (item.width == 0) return
                 end -= item.width
-                item.placeRelative(end, (height - item.height) / 2)
+                item.placeRelative(end, originalLineHeight + (height - item.height) / 2)
                 end -= gap
             }
             placeEnd(submit)
             if (!compact) placeEnd(toggle)
             placeEnd(mic)
             if (taskControl.width <= end) placeEnd(taskControl)
+            if (originalInline) original?.let(::placeEnd)
             if (count.width <= end) placeEnd(count)
             var x = 0
             for (item in start) {
                 if (x + item.width > end) break
-                item.placeRelative(x, (height - item.height) / 2)
+                item.placeRelative(x, originalLineHeight + (height - item.height) / 2)
                 x += item.width + minOf(gap, fileGap)
             }
         }

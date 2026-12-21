@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.ThreadComposerToggleOriginalVideoAction
 import build.raft.app.nav.LocalRaftStackPageInMotion
 import build.raft.app.nonBlank
 import build.raft.app.normalizedThreadChannelKind
@@ -278,6 +279,7 @@ internal fun threadComposerEventRequiresWriteAccess(action: String): Boolean =
             "notifyMention",
             "attachImage",
             "toggleOriginalImage",
+            ThreadComposerToggleOriginalVideoAction,
             "attachFile",
             ThreadComposerDropAttachmentsAction,
             "removeAttachment",

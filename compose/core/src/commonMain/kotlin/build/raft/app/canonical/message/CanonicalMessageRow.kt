@@ -21,7 +21,7 @@ data class CanonicalAttachmentStickerWire(
     val stickerId: String,
 )
 
-/** attachment (10) — raw wire; sizeBytes NOT formatted sizeLabel; NO commentCount (viewer overlay). */
+/** attachment (11) — raw wire; sizeBytes NOT formatted sizeLabel; NO commentCount (viewer overlay). */
 data class CanonicalAttachmentWire(
     val id: String,
     val filename: String,
@@ -33,6 +33,8 @@ data class CanonicalAttachmentWire(
     val hasThumbnail: Boolean? = null,
     val presentation: String? = null,
     val sticker: CanonicalAttachmentStickerWire? = null,
+    /** `client_compressed` | `original` (#raft-architecture:#85); unknown values kept raw. */
+    val videoEncoding: String? = null,
 )
 
 /** commentRef host source (6) — raw wire; type/routeKind are string-union-raw. */

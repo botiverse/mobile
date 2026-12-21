@@ -2158,6 +2158,7 @@ internal class SharedThreadComposerDraftPersistSlice(
             is SharedThreadComposerDraftIntent.MarkAttachmentDiscardFailed,
             is SharedThreadComposerDraftIntent.MarkOrphanedDiscardsFailed,
             is SharedThreadComposerDraftIntent.ReorderAttachments,
+            is SharedThreadComposerDraftIntent.SetSendOriginalVideo,
             is SharedThreadComposerDraftIntent.RemoveAttachment ->
                 next.draftKey?.let { key ->
                     cancelPendingWrite(key)
@@ -3056,6 +3057,7 @@ private fun SharedThreadComposerDraftIntent.toThreadComposerDraftIntentDiagnosti
         is SharedThreadComposerDraftIntent.RemoveAttachment -> "RemoveAttachment"
         is SharedThreadComposerDraftIntent.RetryAttachment -> "RetryAttachment"
         is SharedThreadComposerDraftIntent.ReorderAttachments -> "ReorderAttachments"
+        is SharedThreadComposerDraftIntent.SetSendOriginalVideo -> "SetSendOriginalVideo"
     }
 
 internal fun Set<SharedThreadComposerDraftRecord>.toThreadComposerDraftDiagnosticsSummary(): String =
@@ -3217,6 +3219,13 @@ internal sealed interface SharedThreadComposerDraftIntent {
      * `attachmentIds`). Uploading and failed tiles move too.
      */
     data class ReorderAttachments(val orderedIds: List<String>) : SharedThreadComposerDraftIntent
+    /** "Send original" flipped for every draft video (see [withSendOriginalVideo]). */
+    data class SetSendOriginalVideo(
+        val enabled: Boolean,
+        /** Row id -> the new local id its upload restarts under ([originalVideoRestarts]). */
+        val restartIdsByAttachmentId: Map<String, String>,
+        val expectedDraftKey: String,
+    ) : SharedThreadComposerDraftIntent
 }
 
 internal class SharedThreadComposerDraftStore(
@@ -4054,6 +4063,7 @@ internal class SharedThreadComposerDraftStore(
                     current.copy(syncNonce = current.syncNonce + 1, uploadedAttachments = reordered)
                 }
             }
+            is SharedThreadComposerDraftIntent.SetSendOriginalVideo -> current.withSendOriginalVideo(intent)
             is SharedThreadComposerDraftIntent.RetryAttachment ->
                 current.copy(
                     syncNonce = current.syncNonce + 1,

@@ -931,6 +931,8 @@
     <string name="thread_composer_placeholder_reply">在討論串中回覆</string>
     <string name="thread_composer_as_task">作為任務</string>
     <string name="thread_composer_original_image">原圖</string>
+    <string name="thread_composer_send_original_video">傳送原始影片</string>
+    <string name="thread_composer_send_original_video_tooltip">影片傳送前會壓縮。勾選後會以原始畫質傳送原始檔案。</string>
     <string name="thread_composer_members_parent_channel">上層頻道成員</string>
     <string name="composer_mention_actor_human">真人</string>
     <string name="composer_mention_actor_agent">Agent</string>
@@ -1388,6 +1390,7 @@
     <string name="thread_video_attachment_fallback_name">影片附件</string>
     <string name="thread_video_download_to_view">下載後查看</string>
     <string name="thread_video_open_in_preview">在預覽中開啟 %1$s</string>
+    <string name="thread_video_original_badge">原始畫質</string>
     <string name="thread_video_download_file">下載 %1$s</string>
     <string name="thread_attachment_downloaded_again">已下載 · 再次下載</string>
     <string name="video_player_mute">靜音</string>

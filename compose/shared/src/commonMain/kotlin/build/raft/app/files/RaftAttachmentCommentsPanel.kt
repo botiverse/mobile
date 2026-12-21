@@ -700,6 +700,7 @@ internal fun Attachment.toCommentImageAttachmentItem(): RaftThreadAttachmentItem
         hasThumbnail = hasThumbnail,
         presentation = presentation,
         sticker = sticker,
+        videoEncoding = videoEncoding,
     )
 
 /**

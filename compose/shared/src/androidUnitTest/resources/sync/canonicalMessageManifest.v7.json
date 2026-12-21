@@ -348,6 +348,12 @@
         "nullable": true
       },
       {
+        "name": "videoEncoding",
+        "wireType": "string-union-raw",
+        "nullable": false,
+        "optionalKey": true
+      },
+      {
         "name": "width",
         "wireType": "number",
         "nullable": true

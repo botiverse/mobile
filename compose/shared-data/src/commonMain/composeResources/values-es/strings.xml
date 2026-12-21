@@ -931,6 +931,8 @@
     <string name="thread_composer_placeholder_reply">Responder en el hilo</string>
     <string name="thread_composer_as_task">Como tarea</string>
     <string name="thread_composer_original_image">Imagen original</string>
+    <string name="thread_composer_send_original_video">Enviar original</string>
+    <string name="thread_composer_send_original_video_tooltip">Los videos se comprimen antes de enviarse. Márcalo para enviarlos tal cual, en calidad original.</string>
     <string name="thread_composer_members_parent_channel">En el canal principal</string>
     <string name="composer_mention_actor_human">Persona</string>
     <string name="composer_mention_actor_agent">Agente</string>
@@ -1388,6 +1390,7 @@
     <string name="thread_video_attachment_fallback_name">Video adjunto</string>
     <string name="thread_video_download_to_view">Descargar para ver</string>
     <string name="thread_video_open_in_preview">Abrir %1$s en la vista previa</string>
+    <string name="thread_video_original_badge">Calidad original</string>
     <string name="thread_video_download_file">Descargar %1$s</string>
     <string name="thread_attachment_downloaded_again">Descargado · Descargar de nuevo</string>
     <string name="video_player_mute">Silenciar</string>

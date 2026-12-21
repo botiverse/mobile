@@ -931,6 +931,8 @@
     <string name="thread_composer_placeholder_reply">Responder na thread</string>
     <string name="thread_composer_as_task">Como tarefa</string>
     <string name="thread_composer_original_image">Imagem original</string>
+    <string name="thread_composer_send_original_video">Enviar original</string>
+    <string name="thread_composer_send_original_video_tooltip">Os vídeos são comprimidos antes do envio. Marque para enviá-los como estão, em qualidade original.</string>
     <string name="thread_composer_members_parent_channel">No canal principal</string>
     <string name="composer_mention_actor_human">Pessoa</string>
     <string name="composer_mention_actor_agent">Agente</string>
@@ -1388,6 +1390,7 @@
     <string name="thread_video_attachment_fallback_name">Vídeo anexado</string>
     <string name="thread_video_download_to_view">Baixar para ver</string>
     <string name="thread_video_open_in_preview">Abrir %1$s na pré-visualização</string>
+    <string name="thread_video_original_badge">Qualidade original</string>
     <string name="thread_video_download_file">Baixar %1$s</string>
     <string name="thread_attachment_downloaded_again">Baixado · Baixar novamente</string>
     <string name="video_player_mute">Silenciar</string>

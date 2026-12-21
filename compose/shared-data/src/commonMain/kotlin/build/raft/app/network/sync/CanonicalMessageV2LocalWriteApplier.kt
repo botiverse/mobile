@@ -284,6 +284,7 @@ import kotlinx.serialization.json.jsonObject
                                     hasThumbnail = it.hasThumbnail,
                                     presentation = it.presentation,
                                     sticker = it.sticker?.toCanonicalStickerWire(),
+                                    videoEncoding = it.videoEncoding,
                                 )
                             },
                         )

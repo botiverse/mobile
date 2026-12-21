@@ -931,6 +931,8 @@
     <string name="thread_composer_placeholder_reply">Ответить в ветке</string>
     <string name="thread_composer_as_task">Как задачу</string>
     <string name="thread_composer_original_image">Оригинал</string>
+    <string name="thread_composer_send_original_video">Отправить оригинал</string>
+    <string name="thread_composer_send_original_video_tooltip">Перед отправкой видео сжимаются. Отметьте, чтобы отправить как есть, в исходном качестве.</string>
     <string name="thread_composer_members_parent_channel">В канале ветки</string>
     <string name="composer_mention_actor_human">Человек</string>
     <string name="composer_mention_actor_agent">Агент</string>
@@ -1388,6 +1390,7 @@
     <string name="thread_video_attachment_fallback_name">Видеовложение</string>
     <string name="thread_video_download_to_view">Скачать для просмотра</string>
     <string name="thread_video_open_in_preview">Открыть предпросмотр: %1$s</string>
+    <string name="thread_video_original_badge">Исходное качество</string>
     <string name="thread_video_download_file">Скачать %1$s</string>
     <string name="thread_attachment_downloaded_again">Скачано · Скачать снова</string>
     <string name="video_player_mute">Выключить звук</string>
