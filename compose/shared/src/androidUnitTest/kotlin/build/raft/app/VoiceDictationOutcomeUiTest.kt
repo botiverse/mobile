@@ -37,6 +37,7 @@ import build.raft.app.data.VoiceDictationV2StreamConnection
 import build.raft.app.data.VoiceDictationV2StreamConnector
 import build.raft.app.data.VoiceDictationV2StreamEvent
 import build.raft.app.data.stringDescLocaleType
+import build.raft.app.resources.StringDesc
 import build.raft.app.thread.LocalThreadVoiceDictationHost
 import build.raft.app.thread.ThreadVoiceDictationHost
 import kotlin.test.AfterTest
