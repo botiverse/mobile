@@ -3964,6 +3964,8 @@
     <string name="settings_computers_upgrade_status_reading">正在讀取版本，請稍後再查看。</string>
     <string name="settings_computers_upgrade_status_cannot_check">目前無法檢查新版本，請稍後再試。</string>
     <string name="settings_computers_upgrade_status_in_progress">正在升級至 v%1$s，電腦會短暫中斷連線。</string>
+    <string name="settings_computers_uptime_slowdown_update">在這個版本上，這台電腦執行得越久，上面的 Agent 回覆就越慢。更新到 v%1$s 可以修復；重新啟動只能暫時緩解。</string>
+    <string name="settings_computers_uptime_slowdown_ask_to_update">在這個版本上，這台電腦執行得越久，上面的 Agent 回覆就越慢。請連接它的人，或伺服器擁有者、管理員，把它更新到 v%1$s。</string>
     <string name="settings_computers_upgrade_status_available">可升級至 v%1$s。</string>
     <string name="settings_computers_upgrade_status_manual">有新版本 v%1$s。請在那台電腦上執行：</string>
     <string name="settings_computers_upgrade_status_system_service">有新版本 v%1$s。請在那台電腦上先停止它的 systemd 服務，執行下方的安裝指令，再重新啟動該服務。</string>

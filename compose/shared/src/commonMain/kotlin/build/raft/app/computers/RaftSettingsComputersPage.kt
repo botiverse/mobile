@@ -3993,6 +3993,7 @@ private fun RaftComputerDetailBody(
                 RaftDescriptionList(direction = RaftDescriptionListDirection.Vertical) {
                     Item(stringResource(Res.string.settings_computers_label_os), snapshot.computer.platform?.takeIf { it.isNotBlank() })
                     Item(stringResource(Res.string.settings_computers_label_version), raftComputerVersionLine(computer), mono = true)
+                    RaftComputerUptimeSlowdownNotice(snapshot.computer, canControl = model.canControl)
                     // Web MachineRuntimeChips: the detected runtimes (and the ones this computer
                     // predates); the not-installed ones only after "Show all supported".
                     // Web MachineDetailPanel / MachineInfoSection (slock #18922): one rescan for the

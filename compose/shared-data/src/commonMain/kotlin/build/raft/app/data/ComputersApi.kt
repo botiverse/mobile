@@ -1272,6 +1272,8 @@ sealed interface ComputerProcJobStopResult {
     val computerBroadcastPolicy: SettingsComputerBroadcastPolicySnapshot? = null,
     val upgradeRequest: SettingsComputerUpgradeRequestSnapshot? = null,
     val remoteUpgradeSupported: Boolean? = null,
+    /** Server `agentUptimeSlowdown` (slock #19674): this version slows some agents here the longer it runs; null = unknown. */
+    val agentUptimeSlowdown: Boolean? = null,
     val versionGate: SettingsComputerVersionGateSnapshot? = null,
     /** List-level `latestComputerVersion`, copied onto each row by [RaftComputersApiClient.machines]. */
     val latestComputerVersion: String? = null,
@@ -1691,6 +1693,10 @@ private data class ComputerDto(
     val computerBroadcastPolicy: ComputerBroadcastPolicyDto? = null,
     val upgradeRequest: ComputerUpgradeRequestDto? = null,
     val remoteUpgradeSupported: Boolean? = null,
+    // routes/servers.ts GET /:id/machines `agentUptimeSlowdown` (slock #19674,
+    // packages/shared/src/computerAgentUptimeSlowdown.ts `MachineAgentUptimeSlowdownFields`):
+    // null when unknown or for a raw daemon; absent from older servers.
+    val agentUptimeSlowdown: Boolean? = null,
     val versionGate: ComputerVersionGateDto? = null,
     // GET /:id/machines in routes/servers.ts: `creator: computerLinkedMachineCreators.get(m.id) ?? null`,
     // the active attacher of a managed Computer (services/computerCredentialService.ts ComputerCreatorSummary).
@@ -2101,6 +2107,7 @@ private fun ComputerDto.toSummary(): ComputerSummary? {
         computerBroadcastPolicy = computerBroadcastPolicy?.toSnapshot(),
         upgradeRequest = upgradeRequest?.toSnapshot(),
         remoteUpgradeSupported = remoteUpgradeSupported,
+        agentUptimeSlowdown = agentUptimeSlowdown,
         versionGate = versionGate?.toSnapshot(),
         creator = creator?.toSnapshot(),
         ownerUserId = ownerUserId?.trim()?.takeIf { it.isNotBlank() },

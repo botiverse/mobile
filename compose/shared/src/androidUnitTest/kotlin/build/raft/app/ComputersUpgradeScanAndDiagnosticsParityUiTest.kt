@@ -1,7 +1,10 @@
 package build.raft.app
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -134,6 +137,31 @@ class ComputersUpgradeScanAndDiagnosticsParityUiTest {
             }
         }
         waitForIdle()
+    }
+
+    @Test
+    fun uptimeSlowdownTellsWhoeverCanUpdateWhyAndEveryoneElseWhomToAsk() = runRobolectricComposeUiTest {
+        val slow =
+            computer().copy(
+                computerVersion = "1.65.0",
+                broadcastPolicy = SettingsComputerBroadcastPolicySnapshot(eligibility = "eligible", targetVersion = "1.67.0"),
+                latestComputerVersion = "1.67.0",
+                agentUptimeSlowdown = true,
+            )
+        var canControl by mutableStateOf(true)
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                RaftComputersTheme { RaftComputerUptimeSlowdownNotice(slow, canControl = canControl) }
+            }
+        }
+        onNodeWithText(
+            "On this version, agents on this Computer take longer to respond the longer it runs. Updating to v1.67.0 fixes it; a restart only helps for a while."
+        ).assertIsDisplayed()
+
+        runOnIdle { canControl = false }
+        onNodeWithText(
+            "On this version, agents on this Computer take longer to respond the longer it runs. Ask the person who connected it, or a server owner or admin, to update it to v1.67.0."
+        ).assertIsDisplayed()
     }
 
     @Test

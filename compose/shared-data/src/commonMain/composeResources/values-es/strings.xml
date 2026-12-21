@@ -3964,6 +3964,8 @@
     <string name="settings_computers_upgrade_status_reading">Leyendo la versión; vuelve a consultar en un momento.</string>
     <string name="settings_computers_upgrade_status_cannot_check">No se puede buscar una versión nueva en este momento. Inténtalo de nuevo más tarde.</string>
     <string name="settings_computers_upgrade_status_in_progress">Actualizando a la v%1$s. La computadora se desconectará brevemente.</string>
+    <string name="settings_computers_uptime_slowdown_update">En esta versión, los agentes de esta computadora tardan más en responder cuanto más tiempo lleva en marcha. Actualizar a la v%1$s lo soluciona; reiniciarla solo ayuda por un tiempo.</string>
+    <string name="settings_computers_uptime_slowdown_ask_to_update">En esta versión, los agentes de esta computadora tardan más en responder cuanto más tiempo lleva en marcha. Pide a la persona que la conectó, o a un propietario o administrador del servidor, que la actualice a la v%1$s.</string>
     <string name="settings_computers_upgrade_status_available">La v%1$s está disponible.</string>
     <string name="settings_computers_upgrade_status_manual">La v%1$s está disponible. Ejecuta esto en esa máquina:</string>
     <string name="settings_computers_upgrade_status_system_service">La v%1$s está disponible. En esa máquina, detén su servicio de systemd, ejecuta el comando de instalación de abajo y vuelve a iniciar el servicio.</string>

@@ -101,6 +101,21 @@ class RaftComputerUpgradeModelTest {
     }
 
     @Test
+    fun uptimeSlowdownNamesOnlyAnUpdateThatHasTheFixWhileOnline() {
+        val slow = computer(version = "1.65.0", policy = eligible("1.67.0")).copy(agentUptimeSlowdown = true)
+        assertEquals("1.67.0", raftComputerUptimeSlowdownFixVersion(slow))
+        // A prerelease of 1.66.0 has the fix; 1.65.2 does not.
+        assertEquals("1.66.0-rc.1", raftComputerUptimeSlowdownFixVersion(slow.copy(broadcastPolicy = eligible("1.66.0-rc.1"))))
+        assertNull(raftComputerUptimeSlowdownFixVersion(slow.copy(broadcastPolicy = eligible("1.65.2"))))
+        // The server says no, or does not know.
+        assertNull(raftComputerUptimeSlowdownFixVersion(slow.copy(agentUptimeSlowdown = false)))
+        assertNull(raftComputerUptimeSlowdownFixVersion(slow.copy(agentUptimeSlowdown = null)))
+        // Offline, or nothing newer to update to.
+        assertNull(raftComputerUptimeSlowdownFixVersion(slow.copy(online = false)))
+        assertNull(raftComputerUptimeSlowdownFixVersion(slow.copy(computerVersion = "1.67.0", latestComputerVersion = "1.67.0")))
+    }
+
+    @Test
     fun cardOffersTheOneClickUpgradeOnlyWhenThePolicyIsEligibleAndTheGateOpen() {
         val oneClick = computer(policy = eligible("1.0.50"), upgradeAvailable = true)
         assertEquals(RaftComputerCardState.OneClick("1.0.50"), model(oneClick).card)

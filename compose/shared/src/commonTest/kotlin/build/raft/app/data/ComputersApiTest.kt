@@ -90,11 +90,11 @@ class ComputersApiTest {
             """
             {"machines":[
               {"id":"c-1","name":"Studio","status":"online","isComputer":true,"computerVersion":"1.0.0",
-               "computerUpgradeAvailable":true,"userId":"user-1","computerAttachedByCurrentUser":true,"agentCount":2},
+               "computerUpgradeAvailable":true,"agentUptimeSlowdown":true,"userId":"user-1","computerAttachedByCurrentUser":true,"agentCount":2},
               {"id":"c-2","name":"Laptop","status":"offline","isComputer":true,"computerVersion":"0.1.0",
                "computerUpgradeAvailable":false,"userId":"user-2","computerAttachedByCurrentUser":false,"agentCount":0},
               {"id":"d-1","name":"Daemon","status":"online","isComputer":false,"daemonVersion":"0.1.0",
-               "computerUpgradeAvailable":null,"userId":"user-3","computerAttachedByCurrentUser":false,"agentCount":1}
+               "computerUpgradeAvailable":null,"agentUptimeSlowdown":null,"userId":"user-3","computerAttachedByCurrentUser":false,"agentCount":1}
             ],"latestDaemonVersion":null,"latestComputerVersion":"9.9.9"}
             """.trimIndent()
         val summary =
@@ -106,6 +106,10 @@ class ComputersApiTest {
         assertEquals(true, snapshots.getValue("c-1").upgradeAvailable)
         assertEquals(false, snapshots.getValue("c-2").upgradeAvailable)
         assertEquals(false, snapshots.getValue("d-1").upgradeAvailable)
+        // slock #19674 @ 64b759c4c: additive; null for a raw daemon, absent from older servers.
+        assertEquals(true, snapshots.getValue("c-1").agentUptimeSlowdown)
+        assertEquals(null, snapshots.getValue("c-2").agentUptimeSlowdown)
+        assertEquals(null, snapshots.getValue("d-1").agentUptimeSlowdown)
         assertEquals("user-1", snapshots.getValue("c-1").creatorUserId)
         assertEquals(true, snapshots.getValue("c-1").attachedByCurrentUser)
         assertEquals(2, snapshots.getValue("c-1").agentCount)

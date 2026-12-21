@@ -364,6 +364,27 @@ internal fun RaftComputerVersionNotice(context: RaftComputerControlsContext) {
 
 // endregion
 
+/**
+ * Web MachineInfoSection (slock #19674): this version makes the agents here slower the longer it
+ * runs. Why the update matters, for whoever can do it ([canControl], the Update button's gate);
+ * anyone else is told whom to ask.
+ */
+@Composable
+internal fun RaftComputerUptimeSlowdownNotice(computer: SettingsComputerSnapshot, canControl: Boolean) {
+    val version = raftComputerUptimeSlowdownFixVersion(computer) ?: return
+    RaftComputerHelp(
+        stringResource(
+            if (canControl) {
+                Res.string.settings_computers_uptime_slowdown_update
+            } else {
+                Res.string.settings_computers_uptime_slowdown_ask_to_update
+            },
+            version,
+        ),
+        modifier = Modifier.testTag(if (canControl) "computer-uptime-slowdown-update" else "computer-uptime-slowdown-ask"),
+    )
+}
+
 // region Connection (offline / legacy daemon / revoked Computer)
 
 /**

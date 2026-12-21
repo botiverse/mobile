@@ -4180,6 +4180,8 @@
     <string name="settings_computers_upgrade_status_reading">バージョンを読み取り中です。しばらくしてから確認してください。</string>
     <string name="settings_computers_upgrade_status_cannot_check">現在、新しいバージョンを確認できません。しばらくしてからもう一度お試しください。</string>
     <string name="settings_computers_upgrade_status_in_progress">v%1$s にアップグレード中です。コンピューターの接続が一時的に切れます。</string>
+    <string name="settings_computers_uptime_slowdown_update">このバージョンでは、このコンピューターの稼働時間が長くなるほど、エージェントの応答が遅くなります。v%1$s に更新すると解消します。再起動の効果は一時的です。</string>
+    <string name="settings_computers_uptime_slowdown_ask_to_update">このバージョンでは、このコンピューターの稼働時間が長くなるほど、エージェントの応答が遅くなります。接続した人か、サーバーのオーナーまたは管理者に、v%1$s への更新を依頼してください。</string>
     <string name="settings_computers_upgrade_status_available">v%1$s が利用可能です。</string>
     <string name="settings_computers_upgrade_status_manual">v%1$s が利用可能です。そのコンピューターで次のコマンドを実行してください：</string>
     <string name="settings_computers_upgrade_status_system_service">v%1$s が利用可能です。そのコンピューターで systemd サービスを停止し、下のインストールコマンドを実行してから、サービスを再び起動してください。</string>

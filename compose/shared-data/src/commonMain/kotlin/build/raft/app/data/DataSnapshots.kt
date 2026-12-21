@@ -2554,6 +2554,11 @@ data class SettingsComputerSnapshot(
     val upgradeRequest: SettingsComputerUpgradeRequestSnapshot? = null,
     /** Server `remoteUpgradeSupported`: only true may be upgraded from the web; null = version unknown. */
     val remoteUpgradeSupported: Boolean? = null,
+    /**
+     * Server `agentUptimeSlowdown` (slock #19674): true when this Computer's version makes at least
+     * one of its agents slower the longer it runs; null = unknown (raw daemon, older server).
+     */
+    val agentUptimeSlowdown: Boolean? = null,
     /** Server `versionGate`: the version floor verdict; null = at or above the floor (or not reported). */
     val versionGate: SettingsComputerVersionGateSnapshot? = null,
     /** The list's `latestComputerVersion` (artifact hint), carried on each row for the detail page. */
