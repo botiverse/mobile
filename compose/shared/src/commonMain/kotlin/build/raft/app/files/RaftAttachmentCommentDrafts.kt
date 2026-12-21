@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.PlatformFile
@@ -593,6 +594,8 @@ internal fun RaftAttachmentCommentDraftStatusLine(
     onSend: () -> Unit,
     onRetryLoad: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The system navigation bar, when the line is the last thing on the page. */
+    bottomSafeArea: Dp = 0.dp,
 ) {
     val count = state.count
     val failedText =
@@ -610,8 +613,9 @@ internal fun RaftAttachmentCommentDraftStatusLine(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 44.dp)
                         .background(colors.layerCard)
+                        .padding(bottom = bottomSafeArea)
+                        .heightIn(min = 44.dp)
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically

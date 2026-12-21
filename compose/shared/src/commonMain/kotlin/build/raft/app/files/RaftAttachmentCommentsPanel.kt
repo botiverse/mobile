@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.ui.raftImeAwareBottomPadding
 import build.raft.app.components.RaftDesignSystemTheme
@@ -130,6 +131,8 @@ internal fun RaftAttachmentCommentsPanel(
     /** The box's Add image (slock#19510); null where the box takes no images. */
     onAddImage: (() -> Unit)? = null,
     onRemoveImage: ((localId: String) -> Unit)? = null,
+    /** The system navigation bar under the panel; the box stays above it, or above the open keyboard that covers it. */
+    bottomSafeArea: Dp = 0.dp,
 ) {
     RaftDesignSystemTheme {
         val colors = RaftTheme.colors
@@ -139,7 +142,7 @@ internal fun RaftAttachmentCommentsPanel(
             modifier =
                 modifier
                     .background(colors.layerCanvas)
-                    .raftImeAwareBottomPadding(baseBottomPadding = 0.dp, bottomSafeArea = 0.dp)
+                    .raftImeAwareBottomPadding(baseBottomPadding = 0.dp, bottomSafeArea = bottomSafeArea)
         ) {
             AttachmentCommentsHeader(
                 filename = state.attachment.name,

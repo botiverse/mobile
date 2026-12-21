@@ -5055,6 +5055,8 @@ private fun RaftFilePreviewStandalonePageContent() {
                     state = drafts,
                     onSend = commentDrafts::sendAll,
                     onRetryLoad = commentDrafts::reload,
+                    // With the comments open, their panel is under the line and clears the bar itself.
+                    bottomSafeArea = if (attachmentCommentsState == null) raftBottomSafeAreaPadding() else 0.dp,
                 )
             }
         }
@@ -5281,6 +5283,7 @@ internal fun RaftFilePreviewAttachmentCommentsPanel(
             onDeleteDraft = onDeleteDraft,
             onAddImage = onAddImage,
             onRemoveImage = onRemoveImage,
+            bottomSafeArea = raftBottomSafeAreaPadding(),
             onOpenCommentImage = { comment, images, index ->
                 commentImageLightboxRequest =
                     attachmentCommentImageLightboxRequest(
