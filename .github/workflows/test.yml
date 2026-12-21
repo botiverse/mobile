@@ -1699,6 +1699,10 @@ jobs:
           fi
           exit "$status"
 
+      # Without them every formula stays as source text and nothing else fails.
+      - name: Check the app carries the KaTeX fonts
+        run: bash scripts/ci/check_ios_math_fonts.sh "$RUNNER_TEMP"/ios-build/Build/Products/Debug-iphonesimulator/*.app
+
       - name: Test adaptive editor snapshots (UIKit)
         if: ${{ needs.plan.outputs.run_ios_tests == 'true' }}
         working-directory: compose/iosApp

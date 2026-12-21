@@ -55,6 +55,7 @@ jobs:
           python3 -I scripts/ci/check_compose_foundation_ios_patch_pin.py --self-test
           python3 -I scripts/ci/check_compose_foundation_ios_patch_pin.py
           python3 -I scripts/ci/check_ios_profile_entitlements.py --self-test
+          scripts/ci/check_ios_math_fonts.sh --self-test
           python3 -I scripts/ci/configure_ios_share_extension.py --self-test
           scripts/test_resolve_git_revision.sh
           scripts/tests/android_update_hands_fixture_test.sh

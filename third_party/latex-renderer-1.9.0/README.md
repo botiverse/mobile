@@ -30,7 +30,7 @@ zero-terminated **UTF-8** byte array (`InteropScope.toInterop(String)` ->
 UTF-16:
 
 - one non-ASCII BMP character (`α`, `≤`, `−`) gets the advance of whatever character its first two UTF-8
-  bytes spell. 1.7.2 did not read this width; 1.9.0 does for single letters and symbols in some
+  bytes spell. 1.9.0 is the first version that reads this width, for single letters and symbols in some
   two-dimensional layouts (`prepareBundledGlyphOutline` -> `PreparedMathRun`). The 20 sampled
   layouts below came out the same unpatched (run 50715834738), so no wrong spacing has been seen;
 - multi-character ASCII (named operators, `\text{…}` runs) reads past the end of the buffer into
