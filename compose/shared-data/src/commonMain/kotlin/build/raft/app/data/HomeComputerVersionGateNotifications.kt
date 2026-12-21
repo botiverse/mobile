@@ -104,7 +104,7 @@ private fun List<ReinstallCandidate>.noticeKind(): ReinstallNoticeKind {
     machines: List<ComputerSummary>,
     serverRole: String?,
     currentUserId: String?,
-    timeZone: TimeZone = TimeZone.currentSystemDefault(),
+    timeZone: TimeZone = cachedSystemDefaultTimeZone(),
     nowMillis: Long = defaultNowMillis(),
 ): List<SharedHomeNotification> {
     val reinstallCandidates = mutableListOf<ReinstallCandidate>()

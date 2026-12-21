@@ -9,6 +9,7 @@ import kotlin.test.assertEquals
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
 
 class RaftDatetimeFoundationTest {
     @Test
@@ -48,7 +49,7 @@ class RaftDatetimeFoundationTest {
     fun cachedSystemTimeZoneReusesWithinTtlExpiresAfterTtlAndInvalidatesImmediatelyOnOsChange() {
         val timeSource = TestTimeSource()
         var reads = 0
-        var simulatedZone = TimeZone.of("America/Los_Angeles")
+        var simulatedZone = TimeZoneContext.System.get("America/Los_Angeles")
         var osChangeCallback: (() -> Unit)? = null
         val cache =
             RaftCachedSystemTimeZone(
@@ -66,7 +67,7 @@ class RaftDatetimeFoundationTest {
 
         // Repeated reads within the 2s TTL hit the cache without querying the OS.
         timeSource += 1.seconds
-        simulatedZone = TimeZone.of("Asia/Tokyo")
+        simulatedZone = TimeZoneContext.System.get("Asia/Tokyo")
         assertEquals("America/Los_Angeles", cache.current().id)
         assertEquals(1, reads)
 
@@ -76,7 +77,7 @@ class RaftDatetimeFoundationTest {
         assertEquals(2, reads)
 
         // Advancing past the TTL forces a fresh OS read.
-        simulatedZone = TimeZone.of("Europe/London")
+        simulatedZone = TimeZoneContext.System.get("Europe/London")
         timeSource += 2.seconds
         assertEquals("Europe/London", cache.current().id)
         assertEquals(3, reads)

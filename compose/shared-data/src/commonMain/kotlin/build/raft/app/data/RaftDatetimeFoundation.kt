@@ -7,6 +7,7 @@ import androidx.compose.runtime.collectAsState
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.RaftTimeFormat24Hour
 import build.raft.app.model.normalizeRaftTimeFormatPreference
+import build.raft.app.raftLogWarn
 import kotlin.concurrent.Volatile
 import kotlin.time.Clock
 import kotlin.time.Duration
@@ -19,7 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.datetime.TimeZone
-import kotlinx.datetime.offsetAt
+import kotlinx.datetime.TimeZoneContext
 
 @RaftCoreInternalApi fun interface RaftEpochMillisSource {
     fun nowEpochMillis(): Long
@@ -55,18 +56,40 @@ import kotlinx.datetime.offsetAt
 
 internal expect fun ensurePlatformSystemTimeZoneChangeObserver(onChanged: () -> Unit)
 
+/**
+ * The device zone by another route, for when kotlinx-datetime cannot read it. The JVM platforms set it
+ * in [ensurePlatformSystemTimeZoneChangeObserver]; elsewhere there is none.
+ */
+@Volatile
+internal var platformSystemTimeZoneFallback: (() -> TimeZone?)? = null
+
+private val systemTimeZoneFailureLogged = atomic(false)
+
+/**
+ * The device zone; never throws. On the JVM `currentTimeZone()` throws when the default zone has a
+ * legacy three-letter id (`-Duser.timezone=PST`), which would fail every timestamp.
+ */
+private fun systemTimeZoneOrFallback(): TimeZone =
+    runCatching { TimeZoneContext.System.currentTimeZone() }.getOrElse { error ->
+        val zone = runCatching { platformSystemTimeZoneFallback?.invoke() }.getOrNull() ?: TimeZone.UTC
+        if (systemTimeZoneFailureLogged.compareAndSet(expect = false, update = true)) {
+            raftLogWarn("RaftTimeZone", "system_time_zone_unreadable error=${error::class.simpleName} using=${zone.id}")
+        }
+        zone
+    }
+
 @RaftCoreInternalApi val RaftSystemTimeZoneCacheTtl: Duration = 2.seconds
 
 /**
  * Short-TTL monotonic cache for the device system [TimeZone] so hot rendering paths on iOS do not
- * invoke `TimeZone.currentSystemDefault()` (which resets and re-queries Foundation `NSTimeZone`)
+ * invoke `TimeZoneContext.System.currentTimeZone()` (which resets and re-queries Foundation `NSTimeZone`)
  * on every message timestamp. Invalidated immediately on OS timezone change notifications.
  */
 @RaftCoreInternalApi class RaftCachedSystemTimeZone(
     private val ttl: Duration = RaftSystemTimeZoneCacheTtl,
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val ensureObserver: (() -> Unit) -> Unit = ::ensurePlatformSystemTimeZoneChangeObserver,
-    private val readSystemTimeZone: () -> TimeZone = { TimeZone.currentSystemDefault() },
+    private val readSystemTimeZone: () -> TimeZone = ::systemTimeZoneOrFallback,
 ) {
     private class Entry(
         val timeZone: TimeZone,
@@ -107,7 +130,7 @@ private var cachedNamedTimeZone: Pair<String, TimeZone>? = null
 private fun resolveIanaTimeZoneOrNull(id: String): TimeZone? {
     val cached = cachedNamedTimeZone
     if (cached != null && cached.first == id) return cached.second
-    return runCatching { TimeZone.of(id) }.getOrNull()?.also { zone ->
+    return runCatching { TimeZoneContext.System.get(id) }.getOrNull()?.also { zone ->
         cachedNamedTimeZone = id to zone
     }
 }
@@ -121,6 +144,7 @@ private fun resolveIanaTimeZoneOrNull(id: String): TimeZone? {
     cachedNamedTimeZone = null
 }
 
+/** The device zone: the one reader the app uses, which never throws. */
 @RaftCoreInternalApi fun cachedSystemDefaultTimeZone(): TimeZone =
     ProcessSystemTimeZoneCache.current()
 
