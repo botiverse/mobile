@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.TimeZoneContext
-import kotlinx.datetime.offsetAt
 
 @RaftCoreInternalApi fun interface RaftEpochMillisSource {
     fun nowEpochMillis(): Long
