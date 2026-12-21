@@ -675,6 +675,7 @@ class ConversationFailedTurnsContractAndStoreTest {
                     turnId = "turn-quota",
                     failureClass = AgentFailedTurnFailureClass.QuotaExhausted,
                     resetsAt = "2026-12-02T10:00:30.000Z",
+                    canRetry = false,
                     createdAt = "2026-12-02T10:00:10.000Z",
                 ),
             ),
