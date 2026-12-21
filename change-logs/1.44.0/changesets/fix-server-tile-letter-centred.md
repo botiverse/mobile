@@ -2,7 +2,7 @@
 type: fixed
 area: navigation
 platforms: [android, ios, desktop]
-pull_request: PRNUM
+pull_request: 7090
 rollout: full
 ---
 
