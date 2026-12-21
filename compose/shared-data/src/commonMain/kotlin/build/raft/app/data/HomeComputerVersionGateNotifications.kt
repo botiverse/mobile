@@ -8,7 +8,6 @@ import build.raft.app.raftComputerVersionTier
 import build.raft.app.resources.*
 import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
-import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.toLocalDateTime
 
 /*
@@ -105,7 +104,7 @@ private fun List<ReinstallCandidate>.noticeKind(): ReinstallNoticeKind {
     machines: List<ComputerSummary>,
     serverRole: String?,
     currentUserId: String?,
-    timeZone: TimeZone = TimeZoneContext.System.currentTimeZone(),
+    timeZone: TimeZone = cachedSystemDefaultTimeZone(),
     nowMillis: Long = defaultNowMillis(),
 ): List<SharedHomeNotification> {
     val reinstallCandidates = mutableListOf<ReinstallCandidate>()
