@@ -151,11 +151,13 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -191,6 +193,9 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
+import build.raft.app.compat.ui.LocalRaftHostImeInsets
+import build.raft.app.compat.ui.raftImeBottomPx
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -2983,6 +2988,10 @@ private fun ThreadComposerContentLeafBody(
     // field lose first-responder status before the restore effect can run.
     val composerFocusRequester = remember(state.instanceId) { FocusRequester() }
     val composerKeyboardIntent = remember(state.instanceId) { RaftEditorKeyboardIntent() }
+    var plainComposerFocusNonce by remember(state.instanceId) { mutableIntStateOf(0) }
+    var pendingPlainComposerFocus by remember(state.instanceId) {
+        mutableStateOf<ThreadComposerPlainFocusRequest?>(null)
+    }
     val composerFocusScope = rememberCoroutineScope()
     val focusOwnerRegistry = LocalRaftInputFocusOwnerRegistry.current
     val focusManager = LocalFocusManager.current
@@ -4156,6 +4165,11 @@ private fun ThreadComposerContentLeafBody(
             )
         }
     val density = LocalDensity.current
+    val composerImeInsets = WindowInsets.ime
+    val composerHostIme = LocalRaftHostImeInsets.current
+    val isComposerKeyboardOpen: () -> Boolean = {
+        raftImeBottomPx(composerImeInsets, composerHostIme, density) > 0
+    }
     val currentDismissSuggestions by rememberUpdatedState<() -> Unit> {
         dismissThreadComposerSuggestionsForFocusLoss(
             portalState = suggestionPortal,
@@ -4490,6 +4504,11 @@ private fun ThreadComposerContentLeafBody(
                                 }
                             }
                         if (isSegmentedQuoteComposer) {
+                            if (pendingPlainComposerFocus != null) {
+                                LaunchedEffect(pendingPlainComposerFocus?.nonce) {
+                                    pendingPlainComposerFocus = null
+                                }
+                            }
                             ThreadComposerQuoteBlocks(
                                 controller = quoteController,
                                 avatarLookup = quoteReplyHost.avatarLookup,
@@ -4525,6 +4544,7 @@ private fun ThreadComposerContentLeafBody(
                                         keyboardInsetDpState.value = nextInset
                                     }
                                 },
+                                isKeyboardOpen = isComposerKeyboardOpen,
                                 onActiveTextChange = { blockId, activeState, serialized ->
                                     editorOwner.applyProgrammaticText(
                                         sourceSessionId = sourceSessionId,
@@ -4593,21 +4613,22 @@ private fun ThreadComposerContentLeafBody(
                                     currentVoiceDictationHost?.controller?.onUserEditedComposer(serialized)
                                     emitChange(nextText = serialized)
                                     if (!quoteController.isSegmented) {
-                                        if (keyboardInsetDpState.value > 0f) {
-                                            composerFocusScope.launch {
-                                                composerKeyboardIntent.focusWithKeyboard(
-                                                    focusRequester = composerFocusRequester,
-                                                    softwareKeyboardController = softwareKeyboardController,
-                                                    hasActiveSession = hasActiveInputSession,
-                                                )
-                                            }
+                                        val raiseKeyboard = isComposerKeyboardOpen()
+                                        // Prime keyboard-show intent before the plain TextField mounts
+                                        // so frame 1 commits the right showKeyboardOnFocus with zero
+                                        // extra frame delay, then defer requestFocus until the plain
+                                        // branch has actually attached composerFocusRequester.
+                                        if (raiseKeyboard) {
+                                            composerKeyboardIntent.clearSuppression()
                                         } else {
-                                            composerFocusScope.launch {
-                                                composerKeyboardIntent.focusWithoutKeyboard(
-                                                    focusRequester = composerFocusRequester,
-                                                )
-                                            }
+                                            composerKeyboardIntent.suppressForFocusOnly()
                                         }
+                                        plainComposerFocusNonce += 1
+                                        pendingPlainComposerFocus =
+                                            ThreadComposerPlainFocusRequest(
+                                                nonce = plainComposerFocusNonce,
+                                                raiseKeyboard = raiseKeyboard,
+                                            )
                                     }
                                 },
                                 onJumpToQuotedMessage = quoteReplyHost.onJumpToQuotedMessage,
@@ -4620,6 +4641,18 @@ private fun ThreadComposerContentLeafBody(
                                 modifier = if (composerExpanded) Modifier.weight(1f) else Modifier,
                             )
                         } else {
+                        ThreadComposerPlainFocusHandoffEffect(
+                            request = pendingPlainComposerFocus,
+                            composerFocusRequester = composerFocusRequester,
+                            composerKeyboardIntent = composerKeyboardIntent,
+                            softwareKeyboardController = softwareKeyboardController,
+                            hasActiveInputSession = hasActiveInputSession,
+                            onConsumed = { consumedNonce ->
+                                if (pendingPlainComposerFocus?.nonce == consumedNonce) {
+                                    pendingPlainComposerFocus = null
+                                }
+                            },
+                        )
                         // Hebrew, Arabic: right to left from the first letter, skipping mentions (slock #15039).
                         val composerDirection = remember(text) { raftTextDirection(text) }
                         val composerLayoutDirection =
@@ -4847,6 +4880,42 @@ private fun ThreadComposerContentLeafBody(
                     with(density) { stackedAbovePx.toDp() },
                 )
             }
+        }
+    }
+}
+
+internal data class ThreadComposerPlainFocusRequest(
+    val nonce: Int,
+    val raiseKeyboard: Boolean,
+)
+
+@Composable
+private fun ThreadComposerPlainFocusHandoffEffect(
+    request: ThreadComposerPlainFocusRequest?,
+    composerFocusRequester: FocusRequester,
+    composerKeyboardIntent: RaftEditorKeyboardIntent,
+    softwareKeyboardController: SoftwareKeyboardController?,
+    hasActiveInputSession: () -> Boolean,
+    onConsumed: (Int) -> Unit,
+) {
+    val latestRequest by rememberUpdatedState(request)
+    val latestOnConsumed by rememberUpdatedState(onConsumed)
+    LaunchedEffect(request?.nonce) {
+        val pending = latestRequest ?: return@LaunchedEffect
+        try {
+            if (pending.raiseKeyboard) {
+                composerKeyboardIntent.focusWithKeyboard(
+                    focusRequester = composerFocusRequester,
+                    softwareKeyboardController = softwareKeyboardController,
+                    hasActiveSession = hasActiveInputSession,
+                )
+            } else {
+                composerKeyboardIntent.focusWithoutKeyboard(
+                    focusRequester = composerFocusRequester,
+                )
+            }
+        } finally {
+            latestOnConsumed(pending.nonce)
         }
     }
 }

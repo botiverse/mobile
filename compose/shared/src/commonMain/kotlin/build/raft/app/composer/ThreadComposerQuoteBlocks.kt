@@ -92,6 +92,7 @@ internal fun ThreadComposerQuoteBlocks(
     formatShortcutPresses: ThreadComposerFormatShortcutPresses? = null,
     onToggleInlineFormat: ((ThreadComposerInlineFormatTool) -> Unit)? = null,
     onKeyboardHeightChange: (Float) -> Unit,
+    isKeyboardOpen: () -> Boolean = { false },
     onActiveTextChange: (blockId: String, state: TextFieldState, serialized: String) -> Unit,
     onActiveFocus: (blockId: String) -> Unit,
     onActiveBlur: (blockId: String, collapsedSerialized: String?) -> Unit,
@@ -112,37 +113,62 @@ internal fun ThreadComposerQuoteBlocks(
             blocks[1] is ComposerBlock.Text
 
     val focusRequesters = remember { linkedMapOf<String, FocusRequester>() }
+    val keyboardIntents = remember { linkedMapOf<String, RaftEditorKeyboardIntent>() }
     val activeTextIds = remember(blocks) { blocks.filterIsInstance<ComposerBlock.Text>().mapTo(linkedSetOf()) { it.id } }
-    // Drop stale FocusRequesters for removed text blocks.
+    // Drop stale FocusRequesters and keyboard intents for removed text blocks.
     remember(activeTextIds) {
-        val stale = focusRequesters.keys.filterNot { it in activeTextIds }
-        stale.forEach { focusRequesters.remove(it) }
+        val staleFocus = focusRequesters.keys.filterNot { it in activeTextIds }
+        staleFocus.forEach { focusRequesters.remove(it) }
+        val staleIntents = keyboardIntents.keys.filterNot { it in activeTextIds }
+        staleIntents.forEach { keyboardIntents.remove(it) }
         true
     }
     fun focusRequesterFor(blockId: String): FocusRequester =
         focusRequesters.getOrPut(blockId) { FocusRequester() }
+    fun keyboardIntentFor(blockId: String): RaftEditorKeyboardIntent =
+        keyboardIntents.getOrPut(blockId) { RaftEditorKeyboardIntent() }
+    fun primeSegmentedFocusIntent(raiseKeyboard: Boolean) {
+        val targetBlockId = controller.pendingFocusRequest?.blockId ?: return
+        val targetIntent = keyboardIntentFor(targetBlockId)
+        if (raiseKeyboard) {
+            // Only clear prior suppression on blocks that do not already hold focus, so an already
+            // focused block tapped after focusWithoutKeyboard does not flip showKeyboardOnFocus
+            // mid-session and tear down its running PlatformTextInputSession.
+            if (controller.focusedTextBlockId != targetBlockId) {
+                targetIntent.clearSuppression()
+            }
+        } else {
+            targetIntent.suppressForFocusOnly()
+        }
+    }
 
     val softwareKeyboardController = LocalSoftwareKeyboardController.current
     val windowInputGate = LocalRaftWindowPlatformInputGate.current
-    val quoteKeyboardIntent = remember { RaftEditorKeyboardIntent() }
     val pendingFocus = controller.pendingFocusRequest
     LaunchedEffect(pendingFocus?.nonce) {
         val request = pendingFocus ?: return@LaunchedEffect
-        val requester = focusRequesters[request.blockId]
-        if (requester != null) {
-            if (request.raiseKeyboard) {
-                quoteKeyboardIntent.focusWithKeyboard(
-                    focusRequester = requester,
-                    softwareKeyboardController = softwareKeyboardController,
-                    hasActiveSession = { windowInputGate?.hasActiveHostSession == true },
-                )
-            } else {
-                quoteKeyboardIntent.focusWithoutKeyboard(
-                    focusRequester = requester,
-                )
+        try {
+            val requester = focusRequesters[request.blockId]
+            val targetIntent = keyboardIntents[request.blockId]
+            if (requester != null && targetIntent != null) {
+                if (request.raiseKeyboard) {
+                    targetIntent.focusWithKeyboard(
+                        focusRequester = requester,
+                        softwareKeyboardController = softwareKeyboardController,
+                        hasActiveSession = {
+                            controller.focusedTextBlockId == request.blockId &&
+                                windowInputGate?.hasActiveHostSession == true
+                        },
+                    )
+                } else {
+                    targetIntent.focusWithoutKeyboard(
+                        focusRequester = requester,
+                    )
+                }
             }
+        } finally {
+            controller.consumeFocusRequest(request.nonce)
         }
-        controller.consumeFocusRequest(request.nonce)
     }
 
     val quoteOrdinals =
@@ -205,7 +231,14 @@ internal fun ThreadComposerQuoteBlocks(
                                 onSerializedCommit(serialized, null)
                             },
                             onRemove = {
-                                val (serialized, focusOffset) = controller.removeQuote(block.id)
+                                val raiseKeyboard = isKeyboardOpen()
+                                val (serialized, focusOffset) =
+                                    controller.removeQuote(
+                                        quoteBlockId = block.id,
+                                        raiseKeyboard = raiseKeyboard,
+                                        preserveActiveCaret = true,
+                                    )
+                                primeSegmentedFocusIntent(raiseKeyboard)
                                 onSerializedCommit(serialized, focusOffset)
                             },
                         )
@@ -248,7 +281,7 @@ internal fun ThreadComposerQuoteBlocks(
                             composerKeyboardActions = composerKeyboardActions,
                             hardwareEnterConfig = hardwareEnterConfig,
                             focusRequester = focusRequesterFor(block.id),
-                            keyboardIntent = quoteKeyboardIntent,
+                            keyboardIntent = keyboardIntentFor(block.id),
                             nativeEditingStateReader = if (isPrimary) nativeEditingStateReader else null,
                             inputTransformation = inputTransformation,
                             voiceDictationHost = if (block.id == voiceDictationTargetBlockId) voiceDictationHost else null,
@@ -288,7 +321,14 @@ internal fun ThreadComposerQuoteBlocks(
                                         true
                                     }
                                     is ThreadComposerQuoteKeyDecision.RemoveArmedQuote -> {
-                                        val (serialized, focusOffset) = controller.removeQuote(decision.quoteBlockId)
+                                        val raiseKeyboard = isKeyboardOpen()
+                                        val (serialized, focusOffset) =
+                                            controller.removeQuote(
+                                                quoteBlockId = decision.quoteBlockId,
+                                                raiseKeyboard = raiseKeyboard,
+                                                preserveActiveCaret = false,
+                                            )
+                                        primeSegmentedFocusIntent(raiseKeyboard)
                                         onSerializedCommit(serialized, focusOffset)
                                         true
                                     }
