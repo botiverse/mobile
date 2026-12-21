@@ -79,6 +79,7 @@ import build.raft.app.data.RaftLiveAgentActivityItem
 import build.raft.app.data.RaftRealtimeEvents
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.RaftShellStoreScope
+import build.raft.app.data.SharedConversationFailedTurnStore
 import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.buildFailedTurnCopyText
 import build.raft.app.data.defaultNowMillis
@@ -317,6 +318,46 @@ internal fun rememberThreadFailedTurns(
     if (!failedTurnNoticeEnabled || server == null || target == null) return null
 
     val store = remember(sharedStores, storeScope) { sharedStores.conversationFailedTurnStore(storeScope) }
+    return rememberThreadFailedTurns(
+        store = store,
+        server = server,
+        target = target,
+        quotaResetAutoResumeEnabled = quotaResetAutoResumeEnabled,
+        payload = payload,
+        serverMembersStore = serverMembersStore,
+        realtimeEvents = realtimeEvents,
+        onShowToast = onShowToast,
+        onShowErrorToast = onShowErrorToast,
+        onCopyText = onCopyText,
+        openAgent = openAgent,
+        resetSession = { agentId ->
+            sharedStores.networkClient(storeScope).request(
+                priority = DataRequestPriority.Foreground,
+                path = "agents/$agentId/reset",
+                method = "POST",
+                bodyText = """{"mode":"session"}""",
+                serverIdOverride = ServerId(server),
+            )
+        },
+    )
+}
+
+/** The part of [rememberThreadFailedTurns] after the flag and the store are resolved. */
+@Composable
+internal fun rememberThreadFailedTurns(
+    store: SharedConversationFailedTurnStore,
+    server: String,
+    target: FailedTurnConversationTarget,
+    quotaResetAutoResumeEnabled: Boolean,
+    payload: RaftThreadScreenPayload,
+    serverMembersStore: SharedServerMembersStore?,
+    realtimeEvents: RaftRealtimeEvents?,
+    onShowToast: (String) -> Unit,
+    onShowErrorToast: (message: String, traceId: String?) -> Unit,
+    onCopyText: (String) -> Unit,
+    openAgent: (agentId: String) -> Unit,
+    resetSession: suspend (agentId: String) -> Unit,
+): ThreadFailedTurnsUi? {
     ThreadAfterMotionDisposableEffect(store, server, target, realtimeEvents) {
         store.bindServer(server)
         store.acquire(server, target)
@@ -365,6 +406,8 @@ internal fun rememberThreadFailedTurns(
             }
         }
     }
+    // Above the return below: dismissing the last notice must not cancel the work it started.
+    val coroutineScope = rememberCoroutineScope()
     if (heldNotices.isEmpty() || !canShow) return null
 
     // Only subscribe to retrying/raw-detail updates when this conversation actually has held notices.
@@ -387,12 +430,12 @@ internal fun rememberThreadFailedTurns(
     val dismissLabelTemplate = stringResource(Res.string.thread_failed_turn_action_dismiss)
     val dismissFailedLabel = stringResource(Res.string.thread_failed_turn_toast_dismiss_failed)
 
-    val coroutineScope = rememberCoroutineScope()
     val latestShowToast by rememberUpdatedState(onShowToast)
     val latestShowErrorToast by rememberUpdatedState(onShowErrorToast)
     val latestDismissFailedLabel by rememberUpdatedState(dismissFailedLabel)
     val latestCopyText by rememberUpdatedState(onCopyText)
     val latestOpenAgent by rememberUpdatedState(openAgent)
+    val latestResetSession by rememberUpdatedState(resetSession)
     val latestStrings by rememberUpdatedState(strings)
 
     val rows =
@@ -497,17 +540,11 @@ internal fun rememberThreadFailedTurns(
         }
 
     val onResetSession =
-        remember(coroutineScope, sharedStores, storeScope, store, server, target) {
+        remember(coroutineScope, store, server, target) {
             { agentId: String, onDone: () -> Unit ->
                 coroutineScope.launch {
                     try {
-                        sharedStores.networkClient(storeScope).request(
-                            priority = DataRequestPriority.Foreground,
-                            path = "agents/$agentId/reset",
-                            method = "POST",
-                            bodyText = """{"mode":"session"}""",
-                            serverIdOverride = ServerId(server),
-                        )
+                        latestResetSession(agentId)
                         store.refresh(server, target)
                     } catch (_: Exception) {
                         // Best-effort refresh even if the server reported an error.
