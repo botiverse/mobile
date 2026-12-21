@@ -2,7 +2,7 @@
 type: improved
 area: notifications
 platforms: [android]
-pull_request: 0
+pull_request: 7083
 rollout: full
 ---
 
