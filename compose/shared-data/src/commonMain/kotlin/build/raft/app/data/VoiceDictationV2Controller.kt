@@ -536,11 +536,6 @@ data class VoiceDictationV2State(
      * or detached by a manual user edit. Mirrors web `VoiceDictationState.provisionalRange`.
      */
     val provisionalRange: VoiceDictationTextRange? = null,
-    /**
-     * Most recent completed dictation snapshot eligible for internal-only opt-in bad-case reporting
-     * (`voice_feedback_sample_v0`, `#wg-call:#7`). Mirrors web `VoiceDictationState.recentFeedbackTarget`.
-     */
-    val recentFeedbackTarget: VoiceDictationFeedbackTarget? = null,
     /** True while a whole-utterance `POST /v1/dictate` fallback upload is running (`#wg-live:#42`). */
     val fallbackUploading: Boolean = false,
     /**
@@ -594,7 +589,7 @@ data class VoiceDictationV2State(
  * Thin-client v2 composer dictation facade over `:dictation-core`'s [DictationEngine].
  *
  * Owns Raft/UI concerns only: [VoiceDictationComposerSpan] writes, [VoiceDictationOutcomeTracker],
- * [VoiceDictationFeedbackThrottle], persistent quota-exhausted banner state, telemetry dispatch,
+ * persistent quota-exhausted banner state, telemetry dispatch,
  * and adapters for Raft's permit API, WebSocket connector, Ktor HTTP uploader/probe, and platform
  * audio recorder/encoder.
  *
@@ -615,11 +610,6 @@ class VoiceDictationV2Controller(
     private val privacyModeProvider: () -> RaftPrivacyMode = { RaftTelemetryPrivacy.state.value },
     private val clientPlatformProvider: () -> VoiceFeedbackClientPlatform = ::currentVoiceFeedbackClientPlatform,
     private val onSessionTelemetry: ((serverId: String, summary: VoiceDictationSessionSummary) -> Unit)? = null,
-    private val feedbackThrottle: VoiceDictationFeedbackThrottle =
-        VoiceDictationFeedbackThrottle(
-            store = InMemoryVoiceDictationFeedbackThrottleStore(),
-            nowMillis = nowMillis,
-        ),
     private val onDiagnosticLog: (tag: String, message: String) -> Unit = { tag, message ->
         raftLogInfo(tag, message)
     },
@@ -700,7 +690,6 @@ class VoiceDictationV2Controller(
                 privacyModeProvider = privacyModeProvider,
                 clientPlatformProvider = clientPlatformProvider,
                 onSessionTelemetry = onSessionTelemetry,
-                feedbackThrottle = feedbackThrottle,
                 onDiagnosticLog = onDiagnosticLog,
                 connectTimeoutMsOverride = connectTimeoutMsOverride,
                 fallbackAfterMsOverride = fallbackAfterMsOverride,
@@ -727,7 +716,6 @@ class VoiceDictationV2Controller(
     private var backgroundAppKey: DictationSessionKey? = null
     private var submitFlushAppKey: DictationSessionKey? = null
     private var pendingStartTag: RaftDictationSessionTag? = null
-    private var pendingReRecordSignal: Boolean = false
 
     private val outcomeTracker =
         VoiceDictationOutcomeTracker(
@@ -915,9 +903,7 @@ class VoiceDictationV2Controller(
         deferStartMode: Boolean = false,
         /** The segmented quote block id the dictation writes into; `null` for the plain composer. */
         targetKey: String? = null,
-        /** True when `dictation_reusable_permit_v0` is enabled for this server. */
-        reusablePermitEnabled: Boolean = false,
-        /** Memory-only reusable pool scope key (`serverId:userId`), null when reusable is disabled. */
+        /** Memory-only reusable pool scope key (`serverId:userId`), null uses single-use permits. */
         reusableScopeKey: String? = null,
         onComposerUpdate: (VoiceDictationComposerUpdate) -> Unit,
     ) {
@@ -955,12 +941,7 @@ class VoiceDictationV2Controller(
             )
 
         val now = nowMillis()
-        val abandonedCandidate = outcomeTracker.onStartNewSession(now)
-        if (abandonedCandidate?.reRecorded == true) {
-            synchronized(appLock) {
-                pendingReRecordSignal = true
-            }
-        }
+        outcomeTracker.onStartNewSession(now)
 
         if (cleanServerId.isEmpty()) {
             synchronized(appLock) { pendingStartTag = null }
@@ -1019,7 +1000,6 @@ class VoiceDictationV2Controller(
                 DictationStartRequest(
                     scopeKey = cleanServerId,
                     reusableScopeKey = reusableScopeKey?.trim()?.takeIf { it.isNotEmpty() },
-                    reusablePermitEnabled = reusablePermitEnabled,
                     conversationKey = owner.toConversationKey(),
                     language = language,
                     startContext = startContext,
@@ -1086,57 +1066,12 @@ class VoiceDictationV2Controller(
         }
     }
 
-    fun reportComposerSubmitted(sentText: String): VoiceDictationFeedbackTarget? {
-        legacy?.let { return it.reportComposerSubmitted(sentText) }
-        val candidate = outcomeTracker.reportSubmitted(sentText) ?: return null
-        return evaluateFeedbackPromptCandidate(candidate)
-    }
-
-    fun onComposerCleared() {
+    fun reportComposerSubmitted(sentText: String) {
         legacy?.let {
-            it.onComposerCleared()
+            it.reportComposerSubmitted(sentText)
             return
         }
-        val candidate = outcomeTracker.flushAbandoned(reRecorded = false) ?: return
-        evaluateFeedbackPromptCandidate(candidate)
-    }
-
-    fun clearRecentFeedbackTarget() {
-        legacy?.let {
-            it.clearRecentFeedbackTarget()
-            return
-        }
-        synchronized(appLock) {
-            if (stateFlow.value.recentFeedbackTarget != null) {
-                stateFlow.value = stateFlow.value.copy(recentFeedbackTarget = null)
-            }
-        }
-    }
-
-    fun dismissFeedbackTarget() {
-        legacy?.let {
-            it.dismissFeedbackTarget()
-            return
-        }
-        feedbackThrottle.recordManualDismiss(nowMillis())
-        clearRecentFeedbackTarget()
-    }
-
-    fun autoDismissFeedbackTarget() {
-        legacy?.let {
-            it.autoDismissFeedbackTarget()
-            return
-        }
-        feedbackThrottle.recordAutoDismiss(nowMillis())
-        clearRecentFeedbackTarget()
-    }
-
-    fun recordFeedbackSubmitted() {
-        legacy?.let {
-            it.recordFeedbackSubmitted()
-            return
-        }
-        feedbackThrottle.recordSubmitted(nowMillis())
+        outcomeTracker.reportSubmitted(sentText)
     }
 
     fun cancel(
@@ -1153,7 +1088,6 @@ class VoiceDictationV2Controller(
         var discardCallback: Pair<(VoiceDictationComposerUpdate) -> Unit, VoiceDictationComposerUpdate>? = null
         var discardUpdate: VoiceDictationComposerUpdate? = null
         synchronized(appLock) {
-            pendingReRecordSignal = false
             if (discardProvisional) {
                 val activeTag = activeAppKey?.let(sessionsByKey::get)
                 if (activeTag != null) {
@@ -1230,10 +1164,7 @@ class VoiceDictationV2Controller(
         }
         editedFallbacks.forEach { key -> engine!!.discardFallback(key) }
         if (!hasLiveSession && currentComposerText != null) {
-            val candidate = outcomeTracker.onComposerTextChanged(currentComposerText)
-            if (candidate != null) {
-                evaluateFeedbackPromptCandidate(candidate)
-            }
+            outcomeTracker.onComposerTextChanged(currentComposerText)
         }
     }
 
@@ -1278,8 +1209,7 @@ class VoiceDictationV2Controller(
                             current.quota != null ||
                             current.quotaWarning != VoiceDictationQuotaWarningLevel.None ||
                             current.quotaExhausted ||
-                            current.quotaExhaustedResetsAtIso != null ||
-                            current.recentFeedbackTarget != null
+                            current.quotaExhaustedResetsAtIso != null
                         ) {
                             stateFlow.value = VoiceDictationV2State(phase = VoiceDictationV2Phase.Idle, owner = nextOwner)
                         }
@@ -1292,9 +1222,6 @@ class VoiceDictationV2Controller(
         val abortedInEngine = engine!!.onConversationChanged(nextConversationKey)
         if (ownerChanged) {
             outcomeTracker.clear()
-            synchronized(appLock) {
-                pendingReRecordSignal = false
-            }
         }
         if (anySessionMismatch || abortedInEngine) {
             synchronized(appLock) {
@@ -1327,8 +1254,8 @@ class VoiceDictationV2Controller(
 
     /**
      * Prewarms a memory-only v3 1-hour reusable permit and optional warm idle WebSocket for
-     * `(serverId, userId)` (`#wg-live:#63`). Callers must only invoke this when both
-     * `voice_dictation_v1` and `dictation_reusable_permit_v0` are enabled for [serverId].
+     * `(serverId, userId)` (`#wg-live:#63`). Callers must only invoke this when
+     * `voice_dictation_v1` is enabled for [serverId].
      */
     suspend fun prewarmReusable(
         serverId: String,
@@ -1558,7 +1485,6 @@ class VoiceDictationV2Controller(
                 synchronized(appLock) {
                     if (!event.kept) {
                         if (activeAppKey == event.key) activeAppKey = null
-                        pendingReRecordSignal = false
                         if (event.key !in fallbackAppKeys) sessionsByKey.remove(event.key)
                         stateFlow.value =
                             stateFlow.value.copy(
@@ -1767,7 +1693,6 @@ class VoiceDictationV2Controller(
                         submitTimeoutOutcomeTag = tag
                     }
                     if (event.closeReason == DICTATION_CLOSE_REASON_USER_CANCEL) {
-                        pendingReRecordSignal = false
                         clearOutcome = true
                         stateFlow.value =
                             stateFlow.value.copy(
@@ -1836,43 +1761,18 @@ class VoiceDictationV2Controller(
         fallbackAppKeys.forEach { key -> sessionsByKey[key]?.span?.notify() }
     }
 
-    private fun evaluateFeedbackPromptCandidate(
-        candidate: VoiceDictationFeedbackPromptCandidate,
-    ): VoiceDictationFeedbackTarget? {
-        val effectiveReRecorded =
-            synchronized(appLock) {
-                val inherited = pendingReRecordSignal
-                pendingReRecordSignal = false
-                candidate.reRecorded || inherited
-            }
-        val shouldShow =
-            feedbackThrottle.shouldShowForOutcome(
-                editRatio = candidate.editRatio,
-                abandoned = candidate.abandoned,
-                reRecorded = effectiveReRecorded,
-                nowMs = nowMillis(),
-            )
-        val exposed = if (shouldShow) candidate.target else null
-        synchronized(appLock) {
-            if (stateFlow.value.recentFeedbackTarget != exposed) {
-                stateFlow.value = stateFlow.value.copy(recentFeedbackTarget = exposed)
-            }
-        }
-        return exposed
-    }
-
     private fun captureSessionOutcome(
         tag: RaftDictationSessionTag,
         sentBeforeRefineDone: Boolean,
-    ): VoiceDictationFeedbackTarget? {
+    ) {
         val input =
             synchronized(appLock) {
-                val sid = tag.sessionId ?: return null
+                val sid = tag.sessionId ?: return
                 val hasSpokenContent =
                     tag.span.hasAppliedText ||
                         tag.transcriptCapture.v2LastRawText.isNotBlank() ||
                         !tag.transcriptCapture.v2LastRefinedText.isNullOrBlank()
-                if (!hasSpokenContent) return null
+                if (!hasSpokenContent) return
                 VoiceDictationOutcomeCaptureInput(
                     serverId = tag.owner.serverId,
                     sessionId = sid,
@@ -1885,7 +1785,7 @@ class VoiceDictationV2Controller(
                     usedFallback = tag.usedFallback,
                 )
             }
-        return outcomeTracker.capture(input)
+        outcomeTracker.capture(input)
     }
 
     private fun applyErrorToStateLocked(

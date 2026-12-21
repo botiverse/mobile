@@ -9606,7 +9606,7 @@ private fun rememberAppShellNotificationStores(
                 scope = scope,
             )
         }
-    // Seat-join-blocked notices (GET /api/servers/:id/seat-join-blocks, slock #11576, behind pro_seat_add).
+    // Seat-join-blocked notices (GET /api/servers/:id/seat-join-blocks, slock #11576).
     val seatJoinBlocksStore =
         remember(appShellNetworkClient, scope) {
             build.raft.app.data.SharedSeatJoinBlocksStore(

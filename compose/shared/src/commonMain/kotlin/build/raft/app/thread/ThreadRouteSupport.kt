@@ -1003,27 +1003,25 @@ internal fun RaftThreadScreenPayload.threadComposerMemberScopedMentions(): Boole
                 channelKind.equals("joint", ignoreCase = true)
     }
 
-/** Effective `@mention` picker scope for the thread composer (`private_mention_add_v0`). */
+/** Effective `@mention` picker scope for the thread composer. */
 internal data class ThreadComposerMentionScope(
     val memberScopedMentions: Boolean,
     val excludeOutsiderGuests: Boolean = false,
 )
 
 /**
- * Add from a mention in a private or joint channel (`private_mention_add_v0`, botiverse/slock
- * #16718 / #16726, web `canAddFromPrivateMention`): true only when the flag is enabled, the
- * conversation's mention scope is a private or joint channel, the channel is not archived, and the
- * viewer has confirmed `canAddMembers` permission (matching the Add members button).
+ * Add from a mention in a private or joint channel (botiverse/slock #16718 / #16726, web
+ * `canAddFromPrivateMention`): true only when the conversation's mention scope is a private or joint
+ * channel, the channel is not archived, and the viewer has confirmed `canAddMembers` permission
+ * (matching the Add members button).
  */
 internal fun threadCanAddFromPrivateMention(
-    privateMentionAddEnabled: Boolean,
     baseMemberScopedMentions: Boolean,
     channelArchived: Boolean,
     canAddMembersKnown: Boolean,
     canAddMembers: Boolean,
 ): Boolean =
-    privateMentionAddEnabled &&
-        baseMemberScopedMentions &&
+    baseMemberScopedMentions &&
         !channelArchived &&
         canAddMembersKnown &&
         canAddMembers

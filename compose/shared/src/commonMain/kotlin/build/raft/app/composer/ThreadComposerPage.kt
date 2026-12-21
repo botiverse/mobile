@@ -14,7 +14,6 @@ import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.ThreadComposerQuoteCountBadge
 import build.raft.app.thread.ThreadTaskComposerPlaceholder
 import build.raft.app.thread.ThreadVoiceDictationDictionaryNoticeSlot
-import build.raft.app.thread.ThreadVoiceDictationPostDictationSlot
 import build.raft.app.thread.onSent
 import build.raft.app.thread.rememberThreadVoiceDictationDictionarySnapshot
 import build.raft.app.thread.ThreadVoiceDictationHost
@@ -2993,13 +2992,12 @@ private fun ThreadComposerContentLeafBody(
     val liveMarkdownFinePointer = LocalThreadComposerLiveMarkdownFinePointerOverride.current ?: raftPlatformHasFinePointer()
     val liveMarkdownActive =
         threadComposerLiveMarkdownActive(
-            flagEnabled = LocalThreadComposerLiveMarkdownEnabled.current,
             expanded = composerExpanded,
             finePointer = liveMarkdownFinePointer,
             segmented = isSegmentedQuoteComposer,
             plainText = false,
         )
-    // Lazy initialization (Tenny condition 7): zero work when flag is off or composer is collapsed.
+    // Lazy initialization (Tenny condition 7): zero work while the composer is collapsed.
     val liveMarkdownTheme = if (liveMarkdownActive) rememberLiveMarkdownEditorTheme() else null
     val liveMarkdownController =
         if (liveMarkdownActive && liveMarkdownTheme != null) {
@@ -4840,12 +4838,6 @@ private fun ThreadComposerContentLeafBody(
                     focused,
                     with(density) { stackedAbovePx.toDp() },
                 )
-                ThreadVoiceDictationPostDictationSlot(
-                    host = voiceDictationHost,
-                    composerEditable = composerEnabled,
-                    composerWidthPx = composerCardSize.width,
-                    stackedAbovePx = stackedAbovePx,
-                )
             }
         }
     }
@@ -5734,7 +5726,7 @@ private fun RaftPendingMentionActionItem.localizedPendingMentionActionDescriptio
     if (localState == "notified") {
         return stringResource(Res.string.thread_composer_mention_notified, target, channelLabel)
     }
-    // Add with no Notify: private/joint channel outsider (private_mention_add_v0, slock #16718 / #16726).
+    // Add with no Notify: private/joint channel outsider (slock #16718 / #16726).
     if (supportsMentionAction("invite") && !supportsMentionAction("notify")) {
         return stringResource(Res.string.thread_composer_mention_not_in_private_channel, target, channelLabel)
     }

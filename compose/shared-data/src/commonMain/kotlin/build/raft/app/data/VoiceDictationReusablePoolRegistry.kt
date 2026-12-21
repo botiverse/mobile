@@ -21,7 +21,7 @@ import kotlinx.coroutines.SupervisorJob
  * - Immediately evicts ALL server scopes for a user on any personal-dictionary mutation
  *   ([invalidateUser]), since personal dictionary `hot` terms are signed into the 1-hour token.
  * - Immediately evicts a server's scope on server leave/delete/removal or when
- *   `dictation_reusable_permit_v0` / `voice_dictation_v1` flips OFF ([invalidateServer]).
+ *   `voice_dictation_v1` flips OFF ([invalidateServer]).
  * - Closes idle warm sockets on active-server switch or app background ([closeWarmStreams]) while
  *   keeping valid 1-hour tokens for joined servers in memory.
  */

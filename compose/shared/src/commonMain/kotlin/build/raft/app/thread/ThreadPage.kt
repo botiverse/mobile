@@ -3675,7 +3675,6 @@ private fun SharedThreadRouteContentContent(
         )
     val effectiveMemberSuggestionScope =
         rememberThreadComposerMentionScope(
-            serverFeatureFlags = sharedStores.serverFeatureFlags,
             serverId = headerProjectionServerId,
             serverMembersStore = serverMembersStore,
             scopeChannelId = memberSuggestionScopeChannelId,
@@ -6023,7 +6022,6 @@ private fun rememberDmMainTimelineLabHidden(
 
 @Composable
 private fun rememberThreadComposerMentionScope(
-    serverFeatureFlags: build.raft.app.data.SharedServerFeatureFlags,
     serverId: ServerId?,
     serverMembersStore: SharedServerMembersStore?,
     scopeChannelId: String?,
@@ -6033,14 +6031,8 @@ private fun rememberThreadComposerMentionScope(
     channelArchived: Boolean,
     channelAuthorityStore: build.raft.app.data.SharedChannelAuthorityStore? = null,
 ): ThreadComposerMentionScope {
-    val flagRevision = rememberServerFeatureFlagRevision(serverFeatureFlags)
-    val privateMentionAddEnabled =
-        remember(serverFeatureFlags, serverId, flagRevision) {
-            serverFeatureFlags.isPrivateMentionAddEnabled(serverId)
-        }
     val usesAuthorityStore =
         baseMemberScopedMentions &&
-            privateMentionAddEnabled &&
             !channelArchived &&
             serverId != null &&
             scopeChannelId != null &&
@@ -6066,7 +6058,6 @@ private fun rememberThreadComposerMentionScope(
     val needsSeparateScopeSlice =
         !usesAuthorityStore &&
             baseMemberScopedMentions &&
-            privateMentionAddEnabled &&
             !channelArchived &&
             scopeChannelId != null &&
             scopeChannelId != threadMembersChannelId?.value
@@ -6110,7 +6101,6 @@ private fun rememberThreadComposerMentionScope(
         }
     val addFromPrivateMention =
         threadCanAddFromPrivateMention(
-            privateMentionAddEnabled = privateMentionAddEnabled,
             baseMemberScopedMentions = baseMemberScopedMentions,
             channelArchived = channelArchived,
             canAddMembersKnown = canAddMembersKnown,

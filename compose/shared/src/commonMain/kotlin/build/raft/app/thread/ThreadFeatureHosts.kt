@@ -18,10 +18,8 @@ import build.raft.app.members.LocalRaftMemberPreviewCardSource
 import build.raft.app.members.LocalRaftProfileDescriptionArtifacts
 import build.raft.app.LocalRaftTimeContextProvider
 import build.raft.app.LocalSharedFollowedTaskUnread
-import build.raft.app.LocalThreadComposerLiveMarkdownEnabled
 import build.raft.app.LocalToAnswerWaitingIndex
 import build.raft.app.SharedFollowedTaskUnreadContext
-import build.raft.app.rememberComposerLiveMarkdownEnabled
 import build.raft.app.rememberToAnswerWaitingIndex
 import build.raft.app.members.LocalRaftViewerServerLogos
 import build.raft.app.LocalTaskHandbackAnswersEnabled
@@ -668,11 +666,6 @@ internal fun rememberThreadProvidedValues(
                 rememberToAnswerWaitingIndex(
                     toAnswerStore = sharedStores.toAnswerStore,
                     serverFeatureFlags = sharedStores.serverFeatureFlags,
-                    serverId = headerProjectionServerId ?: currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId),
-                ),
-            LocalThreadComposerLiveMarkdownEnabled provides
-                rememberComposerLiveMarkdownEnabled(
-                    flags = sharedStores.serverFeatureFlags,
                     serverId = headerProjectionServerId ?: currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId),
                 ),
             LocalThreadMessageGenUiEnabled provides

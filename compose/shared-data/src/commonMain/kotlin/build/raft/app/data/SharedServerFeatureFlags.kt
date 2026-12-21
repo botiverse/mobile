@@ -95,6 +95,11 @@ const val THREAD_MARKDOWN_SINGLE_PARAGRAPH_LIGHT_FEATURE_FLAG_KEY: String =
 // channel_announcement_v0, and app_prompt_text_consent graduated to 100% in production and their
 // former "on" behavior is now active everywhere (their Feature Flag Admin rows stay until older
 // mobile versions age out).
+// Retired in 1.44 (#wg-mobile-sync:#576 weekly batch): composer_live_markdown_v0, pro_seat_add,
+// private_mention_add_v0, and dictation_reusable_permit_v0 graduated to 100% in production and are
+// always on (the server can still refuse reusable dictation permits with 404
+// voice_dictation_reusable_disabled). voice_feedback_sample_v0 was dropped with the dictation
+// feedback bar. Their Feature Flag Admin rows stay until older mobile versions age out.
 
 /**
  * Keys that are ON unless the server explicitly decides otherwise (artin 2026-10-10: DoH defaults on,
@@ -383,16 +388,6 @@ const val DM_MAIN_TIMELINE_LAB_FEATURE_FLAG_KEY: String = "dm_main_timeline_lab_
 @RaftCoreInternalApi const val DATA_EXPORT_FEATURE_FLAG_KEY: String = "data_export_v0"
 
 /**
- * Add from a mention in a private or joint channel (botiverse/slock
- * `packages/shared/src/featureFlags.ts` `PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY`, #16718 / #16726):
- * per server, default OFF (unresolved or missing evaluates false). When ON and the viewer can add
- * members to an unarchived private or joint channel, the `@mention` picker also lists same-server
- * non-members (excluding outsider guests) under "Not in this channel", and add-only pending mention
- * prompts explain that the target cannot see the message until added.
- */
-const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0"
-
-/**
  * Activity task waiting-on-you status (botiverse/slock `packages/shared/src/featureFlags.ts`
  * `TASK_WAITING_ON_YOU_FEATURE_FLAG_KEY`, #16759 / #17085): per server, default OFF (unresolved or
  * missing evaluates false). When ON, `GET /channels/inbox` task rows carry optional `waiting`
@@ -440,17 +435,6 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
 @RaftCoreInternalApi const val VOICE_DICTATION_V1_FEATURE_FLAG_KEY: String = "voice_dictation_v1"
 
 /**
- * Reusable 1-hour dictation WebSocket token & warm-stream pool (`#wg-live:#62`, `#wg-live:#63`,
- * botiverse/slock `#18437` / `#18447` `DICTATION_REUSABLE_PERMIT_FLAG_KEY`): per server, default
- * OFF (unresolved or missing evaluates false; not client-default-on and not persisted in
- * `SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS`). When ON (alongside [VOICE_DICTATION_V1_FEATURE_FLAG_KEY]),
- * mobile requests memory-only 1-hour reusable permits (`{"v": 2, "reusable": true}`) and keeps a
- * warm idle WebSocket ready so tap-to-first-text skips permit + TLS + WS handshake latency. When
- * flipped OFF, any cached reusable token and warm stream for that server are evicted immediately.
- */
-@RaftCoreInternalApi const val VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY: String = "dictation_reusable_permit_v0"
-
-/**
  * Temporary one-release rollback switch for `:dictation-core` (`#wg-live:#54`): per server,
  * default OFF (uses `:dictation-core`'s [build.raft.dictation.core.DictationEngine]). When
  * explicitly enabled by the server, [VoiceDictationV2Controller] falls back to the frozen pre-PR2
@@ -459,31 +443,6 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
  * within [FEATURE_FLAG_EVALUATE_MAX_BATCH_SIZE].
  */
 @RaftCoreInternalApi const val MOBILE_DICTATION_CORE_LEGACY_FEATURE_FLAG_KEY: String = "mobile_dictation_core_legacy_v0"
-
-/**
- * Live Markdown rendering in the expanded composer (`#wg-mobile-sync:#371`, botiverse/slock #17243
- * `COMPOSER_LIVE_MARKDOWN_FLAG_KEY`): per server, default OFF (unresolved or missing evaluates
- * false; not client-default-on and not persisted in `SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS`). When ON
- * on fine-pointer hosts (Compose Desktop) with the composer expanded and unsegmented, formats
- * Markdown syntax live over the untouched source buffer.
- */
-@RaftCoreInternalApi const val COMPOSER_LIVE_MARKDOWN_FEATURE_FLAG_KEY: String = "composer_live_markdown_v0"
-
-/**
- * Internal-only voice dictation bad-case sample opt-in (`#wg-call:#7`, botiverse/slock `#17246`
- * `VOICE_FEEDBACK_SAMPLE_FLAG_KEY`): per server, default OFF (unresolved or missing evaluates false;
- * non-last-known). When ON, members may explicitly opt in on a negative dictation feedback
- * submission (`rating: "bad"`, `sample.consent: true`) to forward that single raw/refined/sent
- * sample to `holt-live`'s 7-day internal review store.
- */
-@RaftCoreInternalApi const val VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY: String = "voice_feedback_sample_v0"
-
-/**
- * Pro seat add, non-owner seat-request cards, and seat-join-blocked notices (botiverse/slock
- * `#11507 #11576` `PRO_SEAT_ADD_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or
- * missing evaluates false; non-last-known).
- */
-@RaftCoreInternalApi const val PRO_SEAT_ADD_FEATURE_FLAG_KEY: String = "pro_seat_add"
 
 /**
  * Post-onboarding "How did you hear about Raft?" non-modal prompt for new accounts
@@ -726,8 +685,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     PEOPLE_ACTIVITY_ROWS_FEATURE_FLAG_KEY,
     // Data export (botiverse/slock #15418 / #15427 / #15451 / #15506 / #15517, default OFF).
     DATA_EXPORT_FEATURE_FLAG_KEY,
-    // Add from a mention in private/joint channels (botiverse/slock #16718 / #16726, default OFF).
-    PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY,
     // Activity task waiting-on-you status (botiverse/slock #16759 / #17085, default OFF).
     TASK_WAITING_ON_YOU_FEATURE_FLAG_KEY,
     // Activity "To answer" filter (botiverse/slock #17252 / #17261, default OFF).
@@ -738,14 +695,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MCP_ACCOUNT_MODEL_FEATURE_FLAG_KEY,
     // Composer streaming voice dictation (#wg-mobile-sync:#334, default OFF).
     VOICE_DICTATION_V1_FEATURE_FLAG_KEY,
-    // Reusable 1-hour dictation WebSocket token & warm-stream pool (#wg-live:#62, #wg-live:#63, default OFF).
-    VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY,
-    // Live Markdown editor in the expanded composer (#wg-mobile-sync:#371, slock #17243, default OFF).
-    COMPOSER_LIVE_MARKDOWN_FEATURE_FLAG_KEY,
-    // Internal-only voice dictation bad-case sample opt-in (#wg-call:#7, slock #17246, default OFF).
-    VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY,
-    // Pro seat add, non-owner seat requests, and seat-join-blocked notices (botiverse/slock #11507 #11576, default OFF).
-    PRO_SEAT_ADD_FEATURE_FLAG_KEY,
     // Post-onboarding "How did you hear about Raft?" prompt (botiverse/slock referral_source_prompt_v0, default OFF).
     REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY,
     // Human pixel avatar builder (botiverse/slock HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY, default OFF).
@@ -1293,20 +1242,14 @@ class SharedServerFeatureFlags(
     }
 
     private fun tracksVoiceDictationReusablePool(): Boolean =
-        VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY in keys || VOICE_DICTATION_V1_FEATURE_FLAG_KEY in keys
+        VOICE_DICTATION_V1_FEATURE_FLAG_KEY in keys
 
     private fun syncVoiceDictationReusablePoolForAcceptedSnapshot(serverId: ServerId) {
-        if (!tracksVoiceDictationReusablePool()) return
-        val dictationDisabled =
-            VOICE_DICTATION_V1_FEATURE_FLAG_KEY in keys && !isVoiceDictationEnabled(serverId)
-        val reusableDisabled =
-            VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY in keys && !isVoiceDictationReusablePermitEnabled(serverId)
-        if (dictationDisabled || reusableDisabled) {
-            VoiceDictationReusablePoolRegistry.invalidateServer(
-                serverId = serverId.value,
-                reason = if (dictationDisabled) "dictation_flag_disabled" else "reusable_flag_disabled",
-            )
-        }
+        if (!tracksVoiceDictationReusablePool() || isVoiceDictationEnabled(serverId)) return
+        VoiceDictationReusablePoolRegistry.invalidateServer(
+            serverId = serverId.value,
+            reason = "dictation_flag_disabled",
+        )
     }
 
     private fun markAttemptSettledWithoutSnapshot(serverId: ServerId, expectedClearEpoch: Long) {
@@ -1558,14 +1501,6 @@ class SharedServerFeatureFlags(
             .any { isEnabled(ServerId(it), DATA_EXPORT_FEATURE_FLAG_KEY) }
 
     /**
-     * Private/joint channel add-from-mention gate (`#wg-mobile-sync:#326`, botiverse/slock
-     * #16718 / #16726 `PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY`): per server, default OFF
-     * (unresolved or missing evaluates false).
-     */
-    fun isPrivateMentionAddEnabled(serverId: ServerId?): Boolean =
-        isEnabled(serverId, PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY)
-
-    /**
      * Activity task waiting-on-you gate (botiverse/slock `TASK_WAITING_ON_YOU_FEATURE_FLAG_KEY`,
      * #16759 / #17085): per server, default OFF (unresolved or missing evaluates false).
      */
@@ -1625,14 +1560,6 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isVoiceDictationEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, VOICE_DICTATION_V1_FEATURE_FLAG_KEY)
-
-    /**
-     * Reusable 1-hour dictation WebSocket token & warm-stream pool gate (`#wg-live:#62`,
-     * `#wg-live:#63`, botiverse/slock `dictation_reusable_permit_v0`): per server, default OFF
-     * (unresolved or missing evaluates false).
-     */
-    @RaftCoreInternalApi fun isVoiceDictationReusablePermitEnabled(serverId: ServerId?): Boolean =
-        isEnabled(serverId, VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY)
 
     /**
      * Evaluates [MOBILE_DICTATION_CORE_LEGACY_FEATURE_FLAG_KEY]. When the server already answered
@@ -1731,34 +1658,11 @@ class SharedServerFeatureFlags(
             isEnabled(serverId, MOBILE_DICTATION_CORE_LEGACY_FEATURE_FLAG_KEY)
 
     /**
-     * Expanded composer live Markdown editor gate (`#wg-mobile-sync:#371`, botiverse/slock #17243
-     * `composer_live_markdown_v0`): per server, default OFF (unresolved or missing evaluates false).
-     */
-    @RaftCoreInternalApi fun isComposerLiveMarkdownEnabled(serverId: ServerId?): Boolean =
-        serverId != null && isEnabled(serverId, COMPOSER_LIVE_MARKDOWN_FEATURE_FLAG_KEY)
-
-    /**
      * Inline generative UI in a message gate (`#wg-mobile-sync:#524`, botiverse/slock #18954
      * `MESSAGE_GEN_UI_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or missing evaluates false).
      */
     @RaftCoreInternalApi fun isMessageGenUiEnabled(serverId: ServerId?): Boolean =
         serverId != null && isEnabled(serverId, MESSAGE_GEN_UI_FEATURE_FLAG_KEY)
-
-    /**
-     * Internal-only voice dictation bad-case sample opt-in gate (`#wg-call:#7`, botiverse/slock
-     * `#17246` `voice_feedback_sample_v0`): per server, default OFF (unresolved or missing evaluates
-     * false).
-     */
-    @RaftCoreInternalApi fun isVoiceFeedbackSampleEnabled(serverId: ServerId?): Boolean =
-        isEnabled(serverId, VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY)
-
-/**
-     * Pro seat add, seat-join-blocked notices, and non-owner seat requests (`#wg-mobile-sync:#335`,
-     * botiverse/slock `#11507 #11576` `PRO_SEAT_ADD_FEATURE_FLAG_KEY`): per server, default OFF
-     * (unresolved or missing evaluates false; non-last-known).
-     */
-    @RaftCoreInternalApi fun isProSeatAddEnabled(serverId: ServerId?): Boolean =
-        isEnabled(serverId, PRO_SEAT_ADD_FEATURE_FLAG_KEY)
 
     /**
      * Post-onboarding referral source prompt (botiverse/slock `referral_source_prompt_v0`):

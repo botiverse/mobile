@@ -639,7 +639,7 @@ interface VoiceDictationV2PermitApi {
 @RaftCoreInternalApi
 const val VOICE_DICTATION_HTTP_FALLBACK_DISABLED_CODE: String = "voice_dictation_http_fallback_disabled"
 
-/** `404` refusal code when `dictation_reusable_permit_v0` is off: fall back smoothly to single-use v2 permits. */
+/** `404` refusal code when the server has reusable permits turned off: fall back smoothly to single-use v2 permits. */
 @RaftCoreInternalApi
 const val VOICE_DICTATION_REUSABLE_DISABLED_CODE: String = "voice_dictation_reusable_disabled"
 

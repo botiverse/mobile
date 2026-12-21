@@ -232,7 +232,7 @@ internal fun SharedServerInviteHumanDialogHost(
      * the error alone.
      */
     onSeatLimit: (() -> Unit)? = null,
-    /** Like [onSeatLimit], carrying the submitted emails for a Pro `invite` seat request (`pro_seat_add`). */
+    /** Like [onSeatLimit], carrying the submitted emails for a Pro `invite` seat request. */
     onSeatLimitWithEmails: ((List<String>) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()

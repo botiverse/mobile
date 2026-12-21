@@ -232,7 +232,7 @@ object RealtimeSocketEvents {
     /**
      * botiverse/slock `#11576` `packages/shared/src/listChangedEvents.ts` `SEAT_JOIN_BLOCKS_CHANGED_EVENT`:
      * `{ serverId }` to `server:<id>` whenever who a full invite or join link turned away may have
-     * changed. Payload-free: non-guest viewers with `pro_seat_add` read `GET /servers/:id/seat-join-blocks`.
+     * changed. Payload-free: non-guest viewers read `GET /servers/:id/seat-join-blocks`.
      */
     const val SeatJoinBlocksChanged = GeneratedRealtimeContract.SocketEvent.SeatJoinBlocksChanged
 

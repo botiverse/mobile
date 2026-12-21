@@ -27,7 +27,7 @@ import kotlin.test.assertTrue
 
 /**
  * Seat-join-blocked notices (`GET /api/servers/:id/seat-join-blocks` and `seat-join-blocks:changed`,
- * `botiverse/slock` `#11576`, behind `pro_seat_add`).
+ * `botiverse/slock` `#11576`).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SeatJoinBlocksApiTest {
@@ -203,13 +203,12 @@ class SeatJoinBlocksApiTest {
                     ),
                 session = session,
             )
-        assertTrue(homeSeatJoinBlocksAudience(memberHome, proSeatAddEnabled = true).canRead)
-        assertFalse(homeSeatJoinBlocksAudience(memberHome, proSeatAddEnabled = false).canRead)
-        assertFalse(homeSeatJoinBlocksAudience(guestHome, proSeatAddEnabled = true).canRead)
+        assertTrue(homeSeatJoinBlocksAudience(memberHome).canRead)
+        assertFalse(homeSeatJoinBlocksAudience(guestHome).canRead)
     }
 
     @Test
-    fun storeMakesZeroRequestsForGuestsOrFlagOffAndRefreshesOnPingAndStaleReturn() = runTest {
+    fun storeMakesZeroRequestsForGuestsAndRefreshesOnPingAndStaleReturn() = runTest {
         var clock = 1_000L
         val requestedServers = mutableListOf<String>()
         var nextResponse: DataResult<SeatJoinBlocksResponse> =
@@ -228,16 +227,15 @@ class SeatJoinBlocksApiTest {
             }
         val store = SharedSeatJoinBlocksStore(dataSource = dataSource, scope = this, nowMillis = { clock })
 
-        // Guest and flag-off make ZERO requests.
-        store.dispatch(SharedSeatJoinBlocksIntent.Load(serverId = "srv-1", proSeatAddEnabled = false, role = "owner"))
-        store.dispatch(SharedSeatJoinBlocksIntent.Load(serverId = "srv-1", proSeatAddEnabled = true, role = "guest"))
-        store.dispatch(SharedSeatJoinBlocksIntent.Load(serverId = null, proSeatAddEnabled = true, role = "owner"))
+        // A guest, or no server, makes ZERO requests.
+        store.dispatch(SharedSeatJoinBlocksIntent.Load(serverId = "srv-1", role = "guest"))
+        store.dispatch(SharedSeatJoinBlocksIntent.Load(serverId = null, role = "owner"))
         runCurrent()
         assertTrue(requestedServers.isEmpty())
         assertTrue(store.state.value.visibleBlocks.isEmpty())
 
-        // Flag ON + non-guest loads immediately.
-        store.dispatch(SharedSeatJoinBlocksIntent.Load(serverId = "srv-1", proSeatAddEnabled = true, role = "admin"))
+        // Non-guest loads immediately.
+        store.dispatch(SharedSeatJoinBlocksIntent.Load(serverId = "srv-1", role = "admin"))
         runCurrent()
         assertEquals(listOf("srv-1"), requestedServers)
         assertEquals(listOf("blk-1"), store.state.value.homeSeatJoinBlockRows("srv-1").map { it.id })
@@ -285,8 +283,8 @@ class SeatJoinBlocksApiTest {
         runCurrent()
         assertEquals(listOf("blk-2"), store.state.value.visibleBlocks.map { it.id })
 
-        // Turning flag off clears immediately.
-        store.dispatch(SharedSeatJoinBlocksIntent.Load(serverId = "srv-1", proSeatAddEnabled = false, role = "admin"))
+        // Becoming a guest clears immediately.
+        store.dispatch(SharedSeatJoinBlocksIntent.Load(serverId = "srv-1", role = "guest"))
         runCurrent()
         assertTrue(store.state.value.blocks.isEmpty())
         assertNull(store.state.value.usage)
@@ -309,9 +307,9 @@ class SeatJoinBlocksApiTest {
                     }
             }
         val store = SharedSeatJoinBlocksStore(dataSource = dataSource, scope = this)
-        store.dispatch(SharedSeatJoinBlocksIntent.Load("srv-1", proSeatAddEnabled = true, role = "owner"))
+        store.dispatch(SharedSeatJoinBlocksIntent.Load("srv-1", role = "owner"))
         runCurrent()
-        store.dispatch(SharedSeatJoinBlocksIntent.Load("srv-2", proSeatAddEnabled = true, role = "owner"))
+        store.dispatch(SharedSeatJoinBlocksIntent.Load("srv-2", role = "owner"))
         runCurrent()
         srv1Deferred.complete(
             DataResult.Content(

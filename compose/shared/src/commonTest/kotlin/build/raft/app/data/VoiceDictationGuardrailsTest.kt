@@ -140,7 +140,6 @@ class VoiceDictationGuardrailsTest {
         assertFalse(h.controller.state.value.hasBackgroundDrain)
         assertFalse(h.controller.state.value.fallbackUploading)
         assertNull(h.controller.state.value.fallbackRetry)
-        assertNull(h.controller.state.value.recentFeedbackTarget)
         assertTrue(h.uploads.isEmpty(), "short tap must never trigger HTTP fallback upload")
         assertEquals(1, h.recorder.stopCalls)
     }

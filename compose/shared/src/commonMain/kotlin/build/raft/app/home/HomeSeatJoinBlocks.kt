@@ -8,7 +8,6 @@ import androidx.compose.runtime.remember
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import build.raft.app.data.PRO_SEAT_ADD_FEATURE_FLAG_KEY
 import build.raft.app.data.RaftFreshnessSignal
 import build.raft.app.data.RaftFreshnessTrigger
 import build.raft.app.data.RaftProcessForegroundGate
@@ -19,11 +18,9 @@ import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedSeatJoinBlocksIntent
 import build.raft.app.data.SharedSeatJoinBlocksState
 import build.raft.app.data.SharedSeatJoinBlocksStore
-import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.repeatWhileProcessForeground
 import build.raft.app.data.seatJoinBlockedHomeNotificationId
 import build.raft.app.data.serverRoleCanReadSeatJoinBlocks
-import build.raft.app.model.ServerId
 import build.raft.app.resources.*
 import build.raft.app.settings.settingsBillingOffersUpgrade
 import build.raft.app.settings.toHomeNotificationItem
@@ -50,18 +47,17 @@ internal data class HomeSeatJoinBlocksAudience(
 )
 
 /**
- * Only non-guest members on servers where `pro_seat_add` is enabled fetch and render
+ * Only non-guest members fetch and render
  * `GET /api/servers/:id/seat-join-blocks` (`botiverse/slock` `#11576`, web `useSeatJoinBlocks.ts`).
  */
 internal fun homeSeatJoinBlocksAudience(
     content: SharedHomeContentState,
-    proSeatAddEnabled: Boolean,
 ): HomeSeatJoinBlocksAudience {
     val server = (content as? SharedHomeContentState.Content)?.snapshot?.server
     val serverId = server?.id?.value?.trim()?.takeIf { it.isNotEmpty() }
     val role = server?.role?.trim()?.takeIf { it.isNotEmpty() }
     val isOwner = role?.lowercase() == "owner"
-    val canRead = serverId != null && proSeatAddEnabled && serverRoleCanReadSeatJoinBlocks(role)
+    val canRead = serverId != null && serverRoleCanReadSeatJoinBlocks(role)
     return HomeSeatJoinBlocksAudience(
         serverId = serverId,
         serverName = server?.name.orEmpty(),
@@ -131,38 +127,29 @@ internal fun seatJoinBlockNotificationItem(
 
 /**
  * Server-scoped seat-join-blocked notices for the Home notification center
- * (`GET /api/servers/:id/seat-join-blocks`, `slock #11576`, gated by `pro_seat_add`).
+ * (`GET /api/servers/:id/seat-join-blocks`, `slock #11576`).
  *
- * - Fetches only when `pro_seat_add` is ON and role is non-guest; guests and flag-off servers make
- *   zero requests and clear state immediately.
+ * - Fetches only when the role is known and non-guest; guests make zero requests and clear state
+ *   immediately.
  * - Polls every 5 minutes while active, refreshes on reconnect/foreground/network restore, and
  *   updates immediately on `seat-join-blocks:changed` realtime pings via `AppShellSeatJoinBlocksEffect`.
  */
 @Composable
 internal fun rememberHomeSeatJoinBlocks(
     store: SharedSeatJoinBlocksStore?,
-    serverFeatureFlags: SharedServerFeatureFlags?,
     content: SharedHomeContentState,
     active: Boolean,
     offersUpgrade: Boolean = settingsBillingOffersUpgrade(),
 ): HomeSeatJoinBlocksUi {
     val fallbackStateFlow = remember { MutableStateFlow(SharedSeatJoinBlocksState()) }
     val state by (store?.state ?: fallbackStateFlow).collectAsState()
-    val fallbackFlagRevFlow = remember { MutableStateFlow(0L) }
-    val flagRevision by (serverFeatureFlags?.snapshotRevision ?: fallbackFlagRevFlow).collectAsState()
-    val currentServerId = (content as? SharedHomeContentState.Content)?.snapshot?.server?.id?.value?.trim()?.takeIf { it.isNotEmpty() }
-    val proSeatAddEnabled =
-        remember(serverFeatureFlags, currentServerId, flagRevision) {
-            currentServerId != null && serverFeatureFlags?.isEnabled(ServerId(currentServerId), PRO_SEAT_ADD_FEATURE_FLAG_KEY) == true
-        }
-    val audience = homeSeatJoinBlocksAudience(content, proSeatAddEnabled)
+    val audience = homeSeatJoinBlocksAudience(content)
     val serverId = audience.serverId
     val canRead = audience.canRead
-    LaunchedEffect(store, serverId, proSeatAddEnabled, audience.role) {
+    LaunchedEffect(store, serverId, audience.role) {
         store?.dispatch(
             SharedSeatJoinBlocksIntent.Load(
                 serverId = serverId,
-                proSeatAddEnabled = proSeatAddEnabled,
                 role = audience.role,
             )
         )

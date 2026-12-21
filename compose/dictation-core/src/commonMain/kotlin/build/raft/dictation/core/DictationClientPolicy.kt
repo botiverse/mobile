@@ -94,8 +94,8 @@ data class DictationClientPolicy(
      */
     val httpFallback: Boolean = false,
     /**
-     * Dictation v3 reusable 1-hour WebSocket tokens allowed (`clientPolicy.reusablePermit`, server
-     * switch `dictation_reusable_permit_v0`, `#wg-live:#62`). `false` when missing or not a boolean.
+     * Dictation v3 reusable 1-hour WebSocket tokens allowed (`clientPolicy.reusablePermit`,
+     * `#wg-live:#62`). `false` when missing or not a boolean.
      */
     val reusablePermit: Boolean = false,
     /**

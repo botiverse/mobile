@@ -44,10 +44,9 @@ class PrivateMentionAddTest {
     }
 
     @Test
-    fun canAddFromPrivateMentionRequiresFlagMemberScopedUnarchivedAndConfirmedPermission() {
+    fun canAddFromPrivateMentionRequiresMemberScopedUnarchivedAndConfirmedPermission() {
         assertTrue(
             threadCanAddFromPrivateMention(
-                privateMentionAddEnabled = true,
                 baseMemberScopedMentions = true,
                 channelArchived = false,
                 canAddMembersKnown = true,
@@ -56,16 +55,6 @@ class PrivateMentionAddTest {
         )
         assertFalse(
             threadCanAddFromPrivateMention(
-                privateMentionAddEnabled = false,
-                baseMemberScopedMentions = true,
-                channelArchived = false,
-                canAddMembersKnown = true,
-                canAddMembers = true,
-            )
-        )
-        assertFalse(
-            threadCanAddFromPrivateMention(
-                privateMentionAddEnabled = true,
                 baseMemberScopedMentions = false,
                 channelArchived = false,
                 canAddMembersKnown = true,
@@ -74,7 +63,6 @@ class PrivateMentionAddTest {
         )
         assertFalse(
             threadCanAddFromPrivateMention(
-                privateMentionAddEnabled = true,
                 baseMemberScopedMentions = true,
                 channelArchived = true,
                 canAddMembersKnown = true,
@@ -83,7 +71,6 @@ class PrivateMentionAddTest {
         )
         assertFalse(
             threadCanAddFromPrivateMention(
-                privateMentionAddEnabled = true,
                 baseMemberScopedMentions = true,
                 channelArchived = false,
                 canAddMembersKnown = false,
@@ -92,7 +79,6 @@ class PrivateMentionAddTest {
         )
         assertFalse(
             threadCanAddFromPrivateMention(
-                privateMentionAddEnabled = true,
                 baseMemberScopedMentions = true,
                 channelArchived = false,
                 canAddMembersKnown = true,

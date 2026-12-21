@@ -13,12 +13,8 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.members.MembersServerRoleEditor
 import build.raft.app.settings.SharedHomeSearchHistorySection
-import build.raft.app.voice.VoiceFeedbackTagChip
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
-import build.raft.designsystem.components.RaftButton
-import build.raft.designsystem.components.RaftButtonSize
-import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.theme.RaftTheme
 import kotlin.test.Test
 import org.junit.Rule
@@ -29,9 +25,8 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * Rows the #proj-mobile:#563 audit evened out (artin: an item a different height or style from
- * the controls beside it), at a 412dp phone: the search history (tags and Edit / Clear), the
- * voice feedback tags beside the form's 32dp buttons, and the member role editor beside the
- * read-only role badge it replaces. Verify / record as [RaftRobolectricScreenshot].
+ * the controls beside it), at a 412dp phone: the search history (tags and Edit / Clear) and
+ * the member role editor beside the read-only role badge it replaces. Verify / record as [RaftRobolectricScreenshot].
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -68,15 +63,6 @@ private fun AuditRows() {
             onRemove = {},
             onClear = {},
         )
-        Row(
-            Modifier.padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            VoiceFeedbackTagChip(label = "Wrong words", selected = true, enabled = true, onClick = {})
-            VoiceFeedbackTagChip(label = "Too slow", selected = false, enabled = true, onClick = {})
-            RaftButton(text = "Submit", onClick = {}, variant = RaftButtonVariant.Primary, size = RaftButtonSize.Md)
-        }
         Row(
             Modifier.padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),

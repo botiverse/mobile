@@ -36,7 +36,6 @@ import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.StoredAuthServer
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.StoredAuthUser
-import build.raft.app.data.VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY
 import build.raft.app.data.VOICE_DICTATION_USED_STORAGE_KEY
 import build.raft.app.data.VOICE_DICTATION_V1_FEATURE_FLAG_KEY
 import build.raft.app.data.VoiceDictationSessionMode
@@ -95,7 +94,7 @@ import org.robolectric.annotation.Config
 
 /**
  * Robolectric Compose UI tests verifying `#wg-live:#69` / `botiverse/slock#18599` parity:
- * passive `dictation_reusable_permit_v0` prewarm on composer mount is narrowed to devices with
+ * passive reusable-permit prewarm on composer mount is narrowed to devices with
  * prior voice dictation usage, while first-time mic taps immediately mark usage and warm the
  * reusable permit + WebSocket in parallel with mic permission/start.
  */
@@ -126,7 +125,7 @@ class VoiceDictationPrewarmGateUiTest {
             val serverId = "srv-prewarm-unused"
             val kvStore = ThreadSafeTestPreferenceStore()
             val usageMarker = VoiceDictationUsageMarkerRepository(storeProvider = { kvStore })
-            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true, reusableEnabled = true))
+            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true))
             val permitApi = RecordingPermitApi()
             val streamConnector = RecordingStreamConnector()
             val audioSource = FakeAudioSource(preAuthorized = true)
@@ -175,7 +174,7 @@ class VoiceDictationPrewarmGateUiTest {
             val serverId = "srv-prewarm-returning"
             val kvStore = ThreadSafeTestPreferenceStore(mapOf(VOICE_DICTATION_USED_STORAGE_KEY to "1"))
             val usageMarker = VoiceDictationUsageMarkerRepository(storeProvider = { kvStore })
-            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true, reusableEnabled = true))
+            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true))
             val permitApi = RecordingPermitApi()
             val streamConnector = RecordingStreamConnector()
             val audioSource = FakeAudioSource(preAuthorized = true)
@@ -216,7 +215,7 @@ class VoiceDictationPrewarmGateUiTest {
             val serverId = "srv-prewarm-first-tap"
             val kvStore = ThreadSafeTestPreferenceStore()
             val firstUsageMarker = VoiceDictationUsageMarkerRepository(storeProvider = { kvStore })
-            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true, reusableEnabled = true))
+            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true))
             val permitApi = RecordingPermitApi()
             val streamConnector = RecordingStreamConnector()
             val permissionGate = CompletableDeferred<DictationAudioStartResult>()
@@ -316,7 +315,7 @@ class VoiceDictationPrewarmGateUiTest {
             val serverId = "srv-prewarm-hover"
             val kvStore = ThreadSafeTestPreferenceStore()
             val usageMarker = VoiceDictationUsageMarkerRepository(storeProvider = { kvStore })
-            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true, reusableEnabled = true))
+            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true))
             val permitApi = RecordingPermitApi()
             val streamConnector = RecordingStreamConnector()
             val audioSource = FakeAudioSource(preAuthorized = true)
@@ -370,7 +369,7 @@ class VoiceDictationPrewarmGateUiTest {
             val serverId = "srv-prewarm-never-focus-fg"
             val kvStore = ThreadSafeTestPreferenceStore()
             val usageMarker = VoiceDictationUsageMarkerRepository(storeProvider = { kvStore })
-            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true, reusableEnabled = true))
+            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true))
             val permitApi = RecordingPermitApi()
             val streamConnector = RecordingStreamConnector()
             val audioSource = FakeAudioSource(preAuthorized = true)
@@ -456,7 +455,7 @@ class VoiceDictationPrewarmGateUiTest {
             val serverId = "srv-prewarm-focus-expiry"
             val kvStore = ThreadSafeTestPreferenceStore(mapOf(VOICE_DICTATION_USED_STORAGE_KEY to "1"))
             val usageMarker = VoiceDictationUsageMarkerRepository(storeProvider = { kvStore })
-            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true, reusableEnabled = true))
+            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true))
             val fakeNowMs = AtomicLong(Clock.System.now().toEpochMilliseconds())
             val permitApi = RecordingPermitApi(nowMsProvider = { fakeNowMs.get() })
             val streamConnector = RecordingStreamConnector()
@@ -542,7 +541,7 @@ class VoiceDictationPrewarmGateUiTest {
             val serverId = "srv-prewarm-fg-return"
             val kvStore = ThreadSafeTestPreferenceStore(mapOf(VOICE_DICTATION_USED_STORAGE_KEY to "1"))
             val usageMarker = VoiceDictationUsageMarkerRepository(storeProvider = { kvStore })
-            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true, reusableEnabled = true))
+            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true))
             val permitApi = RecordingPermitApi()
             val streamConnector = RecordingStreamConnector()
             val audioSource = FakeAudioSource(preAuthorized = true)
@@ -607,7 +606,7 @@ class VoiceDictationPrewarmGateUiTest {
             val serverId = "srv-prewarm-fg-skip"
             val kvStore = ThreadSafeTestPreferenceStore(mapOf(VOICE_DICTATION_USED_STORAGE_KEY to "1"))
             val usageMarker = VoiceDictationUsageMarkerRepository(storeProvider = { kvStore })
-            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true, reusableEnabled = true))
+            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true))
             val permitApi = RecordingPermitApi()
             val streamConnector = RecordingStreamConnector()
             val audioSource = FakeAudioSource(preAuthorized = true)
@@ -774,15 +773,13 @@ class VoiceDictationPrewarmGateUiTest {
 
     private class FakeFlagsApi(
         private val dictationEnabled: Boolean,
-        private val reusableEnabled: Boolean,
     ) : RaftFeatureFlagsApi {
         override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse =
             HomeNetworkResponse(
                 code = 200,
                 bodyText =
                     """{"evaluations":[""" +
-                        """{"key":"$VOICE_DICTATION_V1_FEATURE_FLAG_KEY","enabled":$dictationEnabled,"reason":"rule"},""" +
-                        """{"key":"$VOICE_DICTATION_REUSABLE_PERMIT_FEATURE_FLAG_KEY","enabled":$reusableEnabled,"reason":"rule"}""" +
+                        """{"key":"$VOICE_DICTATION_V1_FEATURE_FLAG_KEY","enabled":$dictationEnabled,"reason":"rule"}""" +
                         """]}""",
             )
     }

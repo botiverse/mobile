@@ -47,11 +47,6 @@ internal class LegacyVoiceDictationV2Controller(
     private val privacyModeProvider: () -> RaftPrivacyMode = { RaftTelemetryPrivacy.state.value },
     private val clientPlatformProvider: () -> VoiceFeedbackClientPlatform = ::currentVoiceFeedbackClientPlatform,
     private val onSessionTelemetry: ((serverId: String, summary: VoiceDictationSessionSummary) -> Unit)? = null,
-    private val feedbackThrottle: VoiceDictationFeedbackThrottle =
-        VoiceDictationFeedbackThrottle(
-            store = InMemoryVoiceDictationFeedbackThrottleStore(),
-            nowMillis = nowMillis,
-        ),
     private val onDiagnosticLog: (tag: String, message: String) -> Unit = { tag, message ->
         raftLogInfo(tag, message)
     },
@@ -337,7 +332,6 @@ internal class LegacyVoiceDictationV2Controller(
     private var activeSession: Session? = null
     private var backgroundSession: Session? = null
     private var pendingRecorderCleanupJob: Job? = null
-    private var pendingReRecordSignal: Boolean = false
     private val codecProbeJobs: HashMap<String, Job> = HashMap()
 
     private val outcomeTracker =
@@ -443,12 +437,7 @@ internal class LegacyVoiceDictationV2Controller(
         // upload's idle "Retry transcription" entry outlives a new dictation in the same conversation.
         clearFallbackEntries(VoiceDictationFallbackResult.Failed) { it.uploading || it.ctx.owner != owner }
         val now = nowMillis()
-        val abandonedCandidate = outcomeTracker.onStartNewSession(now)
-        if (abandonedCandidate?.reRecorded == true) {
-            synchronized(stateLock) {
-                pendingReRecordSignal = true
-            }
-        }
+        outcomeTracker.onStartNewSession(now)
         val previousCleanup =
             abortAllSessionsLocked(
                 resetState = false,
@@ -929,7 +918,6 @@ internal class LegacyVoiceDictationV2Controller(
                 ignoredShortTapTiming = session.timingSnapshotLocked()
                 modeToSettle = session.startModeDeferred to session.metrics.mode
                 activeSession = null
-                pendingReRecordSignal = false
                 ignoredShortTap = session
                 ignoredShortTapHelperJobs = collectHelperJobsLocked(session)
                 ignoredShortTapRunJob = session.runJob
@@ -1138,72 +1126,10 @@ internal class LegacyVoiceDictationV2Controller(
 
     /**
      * Records that the user submitted [sentText] in the composer, emitting numeric-only implicit
-     * edit metrics (when `RAFT_PRIVACY_MODE` is off) and evaluating [feedbackThrottle] to expose
-     * [VoiceDictationV2State.recentFeedbackTarget] only when permitted.
+     * edit metrics (when `RAFT_PRIVACY_MODE` is off).
      */
-    fun reportComposerSubmitted(sentText: String): VoiceDictationFeedbackTarget? {
-        val candidate = outcomeTracker.reportSubmitted(sentText) ?: return null
-        return evaluateFeedbackPromptCandidate(candidate)
-    }
-
-    /**
-     * Flushes any pending post-dictation outcome as abandoned (`reRecorded = false`) when the
-     * composer is cleared and evaluates [feedbackThrottle] for showing the post-dictation prompt.
-     */
-    fun onComposerCleared() {
-        val candidate = outcomeTracker.flushAbandoned(reRecorded = false) ?: return
-        evaluateFeedbackPromptCandidate(candidate)
-    }
-
-    /** Clears the in-memory [VoiceDictationV2State.recentFeedbackTarget] without altering cooldown state. */
-    fun clearRecentFeedbackTarget() {
-        synchronized(stateLock) {
-            if (stateFlow.value.recentFeedbackTarget != null) {
-                stateFlow.value = stateFlow.value.copy(recentFeedbackTarget = null)
-            }
-        }
-    }
-
-    /** Manual ✕ dismissal: records a 15-minute hard cooldown and clears [VoiceDictationV2State.recentFeedbackTarget]. */
-    fun dismissFeedbackTarget() {
-        feedbackThrottle.recordManualDismiss(nowMillis())
-        clearRecentFeedbackTarget()
-    }
-
-    /** Untouched 10 s auto-dismiss: enters the soft cooldown window (3 dictations or 5 minutes) and clears target. */
-    fun autoDismissFeedbackTarget() {
-        feedbackThrottle.recordAutoDismiss(nowMillis())
-        clearRecentFeedbackTarget()
-    }
-
-    /** Records a successful 👍/👎 feedback submission (starts 15-minute hard cooldown while Thanks stays briefly visible). */
-    fun recordFeedbackSubmitted() {
-        feedbackThrottle.recordSubmitted(nowMillis())
-    }
-
-    private fun evaluateFeedbackPromptCandidate(
-        candidate: VoiceDictationFeedbackPromptCandidate,
-    ): VoiceDictationFeedbackTarget? {
-        val effectiveReRecorded =
-            synchronized(stateLock) {
-                val inherited = pendingReRecordSignal
-                pendingReRecordSignal = false
-                candidate.reRecorded || inherited
-            }
-        val shouldShow =
-            feedbackThrottle.shouldShowForOutcome(
-                editRatio = candidate.editRatio,
-                abandoned = candidate.abandoned,
-                reRecorded = effectiveReRecorded,
-                nowMs = nowMillis(),
-            )
-        val exposed = if (shouldShow) candidate.target else null
-        synchronized(stateLock) {
-            if (stateFlow.value.recentFeedbackTarget != exposed) {
-                stateFlow.value = stateFlow.value.copy(recentFeedbackTarget = exposed)
-            }
-        }
-        return exposed
+    fun reportComposerSubmitted(sentText: String) {
+        outcomeTracker.reportSubmitted(sentText)
     }
 
     /**
@@ -1232,9 +1158,6 @@ internal class LegacyVoiceDictationV2Controller(
     ) {
         if (clearFallbacks) clearFallbackEntries(VoiceDictationFallbackResult.Failed)
         outcomeTracker.clear()
-        synchronized(stateLock) {
-            pendingReRecordSignal = false
-        }
         var discardCallback: Pair<(VoiceDictationComposerUpdate) -> Unit, VoiceDictationComposerUpdate>? = null
         abortAllSessionsLocked(
             resetState = true,
@@ -1295,10 +1218,7 @@ internal class LegacyVoiceDictationV2Controller(
             }
         edited.forEach { resolveFallbackEntry(it, VoiceDictationFallbackResult.DiscardedUserEdited, cancelAttempt = true) }
         if (!hasLiveSession && currentComposerText != null) {
-            val candidate = outcomeTracker.onComposerTextChanged(currentComposerText)
-            if (candidate != null) {
-                evaluateFeedbackPromptCandidate(candidate)
-            }
+            outcomeTracker.onComposerTextChanged(currentComposerText)
         }
     }
 
@@ -1342,8 +1262,7 @@ internal class LegacyVoiceDictationV2Controller(
                             current.quota != null ||
                             current.quotaWarning != VoiceDictationQuotaWarningLevel.None ||
                             current.quotaExhausted ||
-                            current.quotaExhaustedResetsAtIso != null ||
-                            current.recentFeedbackTarget != null
+                            current.quotaExhaustedResetsAtIso != null
                         ) {
                             stateFlow.value = VoiceDictationV2State(phase = VoiceDictationV2Phase.Idle, owner = nextOwner)
                         }
@@ -1357,9 +1276,6 @@ internal class LegacyVoiceDictationV2Controller(
         clearFallbackEntries(VoiceDictationFallbackResult.Failed) { it.ctx.owner != nextOwner }
         if (ownerChanged) {
             outcomeTracker.clear()
-            synchronized(stateLock) {
-                pendingReRecordSignal = false
-            }
         }
         if (shouldAbort) {
             abortAllSessionsLocked(
@@ -3203,15 +3119,15 @@ internal class LegacyVoiceDictationV2Controller(
     private fun captureSessionOutcome(
         session: Session,
         sentBeforeRefineDone: Boolean,
-    ): VoiceDictationFeedbackTarget? {
+    ) {
         val input =
             synchronized(stateLock) {
-                val sid = session.sessionId ?: return null
+                val sid = session.sessionId ?: return
                 val hasSpokenContent =
                     session.span.hasAppliedText ||
                         session.transcriptCapture.v2LastRawText.isNotBlank() ||
                         !session.transcriptCapture.v2LastRefinedText.isNullOrBlank()
-                if (!hasSpokenContent) return null
+                if (!hasSpokenContent) return
                 VoiceDictationOutcomeCaptureInput(
                     serverId = session.owner.serverId,
                     sessionId = sid,
@@ -3224,7 +3140,7 @@ internal class LegacyVoiceDictationV2Controller(
                     usedFallback = session.usedFallback,
                 )
             }
-        return outcomeTracker.capture(input)
+        outcomeTracker.capture(input)
     }
 
     private fun applyErrorToStateLocked(

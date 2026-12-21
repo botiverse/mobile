@@ -109,7 +109,6 @@ class DictationEngine(
         deferStartMode: Boolean,
         val sink: DictationTranscriptSink,
         val reusableScopeKey: String? = null,
-        val reusablePermitEnabled: Boolean = false,
         val startContext: DictationStartContext? = null,
     ) {
         var liveAudioChannel: Channel<QueuedAudioChunk> = Channel(Channel.UNLIMITED)
@@ -629,7 +628,6 @@ class DictationEngine(
                         deferStartMode = request.deferStartMode,
                         sink = sink,
                         reusableScopeKey = request.reusableScopeKey?.trim()?.takeIf { it.isNotEmpty() },
-                        reusablePermitEnabled = request.reusablePermitEnabled,
                         startContext = request.startContext,
                     )
                 val prev = stateFlow.value
@@ -663,7 +661,7 @@ class DictationEngine(
 
                     val reusablePool = deps.reusablePool
                     val reusableScopeKey = session.reusableScopeKey
-                    val useReusable = session.reusablePermitEnabled && reusablePool != null && reusableScopeKey != null
+                    val useReusable = reusablePool != null && reusableScopeKey != null
                     if (useReusable) {
                         takenWarmStream = reusablePool!!.takeWarmStream(reusableScopeKey!!)
                         if (takenWarmStream != null) {
@@ -4553,7 +4551,7 @@ class DictationEngine(
     private suspend fun acquireInitialPermitSafely(session: Session): DictationPermitResult {
         val pool = deps.reusablePool
         val rScope = session.reusableScopeKey
-        if (!session.reusablePermitEnabled || pool == null || rScope == null) {
+        if (pool == null || rScope == null) {
             return requestPermitSafely(session)
         }
         val startedAt = nowMillis()

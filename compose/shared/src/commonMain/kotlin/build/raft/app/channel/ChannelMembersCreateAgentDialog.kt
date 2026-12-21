@@ -44,7 +44,7 @@ internal fun ChannelMembersCreateAgentDialog(
     serverPlan: String? = null,
     /** "Upgrade for more" in the agent-limit banner; null leaves it as text. */
     onUpgrade: (() -> Unit)? = null,
-    /** Like [onUpgrade], carrying the agent name for `pro_seat_add` seat requests. */
+    /** Like [onUpgrade], carrying the agent name for Pro seat requests. */
     onUpgradeWithAgentName: ((String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()

@@ -307,13 +307,12 @@ class RaftUpgradeDialogTest {
     }
 
     @Test
-    fun nonOwnerProSeatLimitOpensNativeAskSeatsOnlyWhenFlagOnAndOffersUpgrade() {
+    fun nonOwnerProSeatLimitOpensNativeAskSeatsOnlyWhenOffersUpgrade() {
         val purpose = SeatRequestPurpose.AgentCreate("scout")
         assertTrue(
             raftShouldOpenNativeAskSeatsDialog(
                 mode = RaftUpgradeMode.AddSeats,
                 isOwner = false,
-                proSeatAddEnabled = true,
                 offersUpgrade = true,
                 purpose = purpose,
             )
@@ -323,17 +322,6 @@ class RaftUpgradeDialogTest {
             raftShouldOpenNativeAskSeatsDialog(
                 mode = RaftUpgradeMode.AddSeats,
                 isOwner = true,
-                proSeatAddEnabled = true,
-                offersUpgrade = true,
-                purpose = purpose,
-            )
-        )
-        // Flag OFF keeps legacy RaftUpgradeDialog behavior unchanged.
-        assertFalse(
-            raftShouldOpenNativeAskSeatsDialog(
-                mode = RaftUpgradeMode.AddSeats,
-                isOwner = false,
-                proSeatAddEnabled = false,
                 offersUpgrade = true,
                 purpose = purpose,
             )
@@ -343,7 +331,6 @@ class RaftUpgradeDialogTest {
             raftShouldOpenNativeAskSeatsDialog(
                 mode = RaftUpgradeMode.AddSeats,
                 isOwner = false,
-                proSeatAddEnabled = true,
                 offersUpgrade = false,
                 purpose = purpose,
             )
@@ -353,7 +340,6 @@ class RaftUpgradeDialogTest {
             raftShouldOpenNativeAskSeatsDialog(
                 mode = RaftUpgradeMode.Upgrade,
                 isOwner = false,
-                proSeatAddEnabled = true,
                 offersUpgrade = true,
                 purpose = purpose,
             )
@@ -362,7 +348,6 @@ class RaftUpgradeDialogTest {
             raftShouldOpenNativeAskSeatsDialog(
                 mode = RaftUpgradeMode.LimitNotice,
                 isOwner = false,
-                proSeatAddEnabled = true,
                 offersUpgrade = true,
                 purpose = purpose,
             )
@@ -371,7 +356,6 @@ class RaftUpgradeDialogTest {
             raftShouldOpenNativeAskSeatsDialog(
                 mode = RaftUpgradeMode.AddSeats,
                 isOwner = false,
-                proSeatAddEnabled = true,
                 offersUpgrade = true,
                 purpose = null,
             )
@@ -398,7 +382,6 @@ class RaftUpgradeDialogTest {
             raftShouldOpenNativeAskSeatsDialog(
                 mode = RaftUpgradeMode.AppSumoUploadLimit,
                 isOwner = false,
-                proSeatAddEnabled = true,
                 offersUpgrade = true,
                 purpose = SeatRequestPurpose.AgentCreate("scout"),
             )

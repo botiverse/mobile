@@ -18,7 +18,7 @@ import kotlinx.serialization.json.intOrNull
  *
  *     GET /api/servers/:id/seat-join-blocks
  *
- * Behind `pro_seat_add` (`PRO_SEAT_ADD_FEATURE_FLAG_KEY`); only non-guest members fetch it.
+ * Only non-guest members fetch it.
  */
 @RaftCoreInternalApi const val SEAT_JOIN_BLOCKED_HOME_NOTIFICATION_PREFIX: String = "seat-join-blocked:"
 

@@ -6,12 +6,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import build.raft.app.data.COMPOSER_LIVE_MARKDOWN_FEATURE_FLAG_KEY
-import build.raft.app.data.HomeNetworkResponse
-import build.raft.app.data.RaftFeatureFlagsApi
-import build.raft.app.data.SharedServerFeatureFlags
-import build.raft.app.model.ServerId
-import kotlinx.coroutines.test.runTest
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.flavours.gfm.GFMElementTypes
@@ -454,40 +448,11 @@ class ThreadComposerLiveMarkdownTest {
     }
 
     @Test
-    fun activationGateAndServerFeatureFlagDefaultOff() = runTest {
-        assertFalse(threadComposerLiveMarkdownActive(false, expanded = true, finePointer = true, segmented = false, plainText = false))
-        assertFalse(threadComposerLiveMarkdownActive(true, expanded = false, finePointer = true, segmented = false, plainText = false))
-        assertFalse(threadComposerLiveMarkdownActive(true, expanded = true, finePointer = false, segmented = false, plainText = false))
-        assertFalse(threadComposerLiveMarkdownActive(true, expanded = true, finePointer = true, segmented = true, plainText = false))
-        assertFalse(threadComposerLiveMarkdownActive(true, expanded = true, finePointer = true, segmented = false, plainText = true))
-        assertTrue(threadComposerLiveMarkdownActive(true, expanded = true, finePointer = true, segmented = false, plainText = false))
-
-        val server = ServerId("srv-live-md")
-        val flagsOff =
-            SharedServerFeatureFlags(
-                object : RaftFeatureFlagsApi {
-                    override suspend fun evaluate(serverId: ServerId, keys: List<String>) =
-                        HomeNetworkResponse(code = 200, bodyText = """{"evaluations":[]}""")
-                },
-            )
-        // Unresolved and missing flags both evaluate OFF.
-        assertFalse(flagsOff.isComposerLiveMarkdownEnabled(null))
-        assertFalse(flagsOff.isComposerLiveMarkdownEnabled(server))
-        flagsOff.prefetch(server)
-        assertFalse(flagsOff.isComposerLiveMarkdownEnabled(server))
-
-        val flagsOn =
-            SharedServerFeatureFlags(
-                object : RaftFeatureFlagsApi {
-                    override suspend fun evaluate(serverId: ServerId, keys: List<String>) =
-                        HomeNetworkResponse(
-                            code = 200,
-                            bodyText = """{"evaluations":[{"key":"$COMPOSER_LIVE_MARKDOWN_FEATURE_FLAG_KEY","enabled":true,"reason":"rule_match"}]}""",
-                        )
-                },
-            )
-        assertFalse(flagsOn.isComposerLiveMarkdownEnabled(server))
-        flagsOn.prefetch(server)
-        assertTrue(flagsOn.isComposerLiveMarkdownEnabled(server))
+    fun activationNeedsExpandedFinePointerUnsegmentedRichField() {
+        assertFalse(threadComposerLiveMarkdownActive(expanded = false, finePointer = true, segmented = false, plainText = false))
+        assertFalse(threadComposerLiveMarkdownActive(expanded = true, finePointer = false, segmented = false, plainText = false))
+        assertFalse(threadComposerLiveMarkdownActive(expanded = true, finePointer = true, segmented = true, plainText = false))
+        assertFalse(threadComposerLiveMarkdownActive(expanded = true, finePointer = true, segmented = false, plainText = true))
+        assertTrue(threadComposerLiveMarkdownActive(expanded = true, finePointer = true, segmented = false, plainText = false))
     }
 }

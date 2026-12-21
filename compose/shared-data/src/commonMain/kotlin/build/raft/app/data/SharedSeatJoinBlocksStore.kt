@@ -25,13 +25,11 @@ import kotlin.time.TimeSource
 
 @RaftCoreInternalApi sealed interface SharedSeatJoinBlocksIntent {
     /**
-     * Load seat-join-blocked notices for [serverId]. Only non-guest roles when [proSeatAddEnabled]
-     * is true issue network requests; guests, flag-off servers, and null servers clear state with
-     * zero requests.
+     * Load seat-join-blocked notices for [serverId]. Only non-guest roles issue network requests;
+     * guests and null servers clear state with zero requests.
      */
     data class Load(
         val serverId: String?,
-        val proSeatAddEnabled: Boolean,
         val role: String?,
         val force: Boolean = false,
     ) : SharedSeatJoinBlocksIntent
@@ -55,11 +53,11 @@ private val SeatJoinBlocksClockOrigin = TimeSource.Monotonic.markNow()
  * Server-scoped store for `GET /api/servers/:id/seat-join-blocks` (`botiverse/slock` `#11576`,
  * web `useSeatJoinBlocks.ts`).
  *
- * - Flag & role gated: fetches only when `serverId != null && proSeatAddEnabled && role != null && role != "guest"`.
+ * - Role gated: fetches only when `serverId != null && role != null && role != "guest"`.
  * - Generation guarded: responses from a prior server or superseded load are discarded.
  * - Matches web error policy: a failed refresh preserves the last known list for the current server
- *   so the next realtime ping or safety poll retries cleanly, while switching servers or disabling
- *   the gate clears immediately.
+ *   so the next realtime ping or safety poll retries cleanly, while switching servers or losing
+ *   the role clears immediately.
  */
 @RaftCoreInternalApi class SharedSeatJoinBlocksStore(
     private val dataSource: SeatJoinBlocksDataSource,
@@ -124,7 +122,7 @@ private val SeatJoinBlocksClockOrigin = TimeSource.Monotonic.markNow()
 
     private fun load(intent: SharedSeatJoinBlocksIntent.Load) {
         val cleanServerId = intent.serverId?.trim()?.takeIf { it.isNotEmpty() }
-        val canRead = cleanServerId != null && intent.proSeatAddEnabled && serverRoleCanReadSeatJoinBlocks(intent.role)
+        val canRead = cleanServerId != null && serverRoleCanReadSeatJoinBlocks(intent.role)
         if (!canRead || cleanServerId == null) {
             val changed = activeServerId != cleanServerId || activeCanRead
             activeServerId = cleanServerId
