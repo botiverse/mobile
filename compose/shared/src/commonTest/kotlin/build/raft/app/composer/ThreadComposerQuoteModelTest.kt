@@ -1,6 +1,7 @@
 package build.raft.app
 
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.text.TextRange
 import build.raft.app.data.MAX_INLINE_QUOTES_PER_MESSAGE
 import build.raft.app.model.ResolvedInlineQuote
 import build.raft.app.thread.RaftThreadMessageItem
@@ -272,6 +273,143 @@ class ThreadComposerQuoteModelTest {
         assertEquals("Before\nAfter", merged.text)
         assertEquals("t1", removed.focusBlockId)
         assertEquals("Before".length, removed.focusOffset)
+    }
+
+    @Test
+    fun resolveQuoteRemoveFocusPreservesActiveCaretAcrossLeadingMiddleAndMultiQuoteRemovals() {
+        // Leading quote removed by ×: preserves mid-text caret in the surviving text block.
+        val leadingBlocks =
+            listOf(
+                ComposerBlock.Quote(id = "q1", quote = qA),
+                ComposerBlock.Text(id = "t1", text = "hello"),
+            )
+        val leadingMutation = removeQuoteBlock(leadingBlocks, "q1")
+        assertEquals(
+            "t1" to 2,
+            resolveQuoteRemoveFocus(
+                previousBlocks = leadingBlocks,
+                quoteBlockId = "q1",
+                activeTextBlockId = "t1",
+                activeCaretOffset = 2,
+                mutation = leadingMutation,
+            ),
+        )
+        assertEquals(
+            "t1" to 5,
+            resolveQuoteRemoveFocus(
+                previousBlocks = leadingBlocks,
+                quoteBlockId = "q1",
+                activeTextBlockId = "t1",
+                activeCaretOffset = 5,
+                mutation = leadingMutation,
+            ),
+        )
+
+        // Middle quote removed by × with caret in trailing text: maps across the "\n" merge seam.
+        val middleBlocks =
+            listOf(
+                ComposerBlock.Text(id = "t1", text = "Before"),
+                ComposerBlock.Quote(id = "q1", quote = qA),
+                ComposerBlock.Text(id = "t2", text = "After"),
+            )
+        val middleMutation = removeQuoteBlock(middleBlocks, "q1")
+        assertEquals(
+            "t1" to "Before\nAft".length,
+            resolveQuoteRemoveFocus(
+                previousBlocks = middleBlocks,
+                quoteBlockId = "q1",
+                activeTextBlockId = "t2",
+                activeCaretOffset = 3,
+                mutation = middleMutation,
+            ),
+        )
+        // Caret in preceding text block stays in the untouched prefix.
+        assertEquals(
+            "t1" to 2,
+            resolveQuoteRemoveFocus(
+                previousBlocks = middleBlocks,
+                quoteBlockId = "q1",
+                activeTextBlockId = "t1",
+                activeCaretOffset = 2,
+                mutation = middleMutation,
+            ),
+        )
+
+        // Empty trailing block merges without inserting "\n".
+        val emptyTrailingBlocks =
+            listOf(
+                ComposerBlock.Text(id = "t1", text = "Before"),
+                ComposerBlock.Quote(id = "q1", quote = qA),
+                ComposerBlock.Text(id = "t2", text = ""),
+            )
+        val emptyTrailingMutation = removeQuoteBlock(emptyTrailingBlocks, "q1")
+        assertEquals(
+            "t1" to "Before".length,
+            resolveQuoteRemoveFocus(
+                previousBlocks = emptyTrailingBlocks,
+                quoteBlockId = "q1",
+                activeTextBlockId = "t2",
+                activeCaretOffset = 0,
+                mutation = emptyTrailingMutation,
+            ),
+        )
+
+        // Removing an unrelated earlier quote leaves active block & caret untouched.
+        val multiBlocks =
+            listOf(
+                ComposerBlock.Quote(id = "q1", quote = qA),
+                ComposerBlock.Text(id = "t1", text = "First"),
+                ComposerBlock.Quote(id = "q2", quote = qB),
+                ComposerBlock.Text(id = "t2", text = "Second"),
+            )
+        val multiMutation = removeQuoteBlock(multiBlocks, "q1")
+        assertEquals(
+            "t2" to 4,
+            resolveQuoteRemoveFocus(
+                previousBlocks = multiBlocks,
+                quoteBlockId = "q1",
+                activeTextBlockId = "t2",
+                activeCaretOffset = 4,
+                mutation = multiMutation,
+            ),
+        )
+    }
+
+    @Test
+    fun controllerRemoveQuoteForwardsRaiseKeyboardAndClearsSegmentedFocusWhenLastQuoteRemoved() {
+        val controller =
+            ThreadComposerQuoteController(
+                initialDraft = "> first question\n> msg=11111111\n\nFirst\n\n> second question\n> msg=22222222\n\nSecond",
+                resolveQuoteMeta = { refId, _ -> if (refId == "11111111") qA else qB },
+            )
+        val trailingBlock = assertIs<ComposerBlock.Text>(controller.blocks.last())
+        controller.onTextBlockFocus(trailingBlock.id)
+        controller.textFieldStateFor(trailingBlock).edit { selection = TextRange(3) }
+
+        val secondQuote = assertIs<ComposerBlock.Quote>(controller.blocks[2])
+        val (_, mergedOffset) =
+            controller.removeQuote(
+                quoteBlockId = secondQuote.id,
+                raiseKeyboard = true,
+                preserveActiveCaret = true,
+            )
+        assertTrue(controller.isSegmented)
+        assertEquals("First\nSec".length, mergedOffset)
+        assertEquals(true, controller.pendingFocusRequest?.raiseKeyboard)
+        assertEquals("First\nSec".length, controller.activeTextFieldState()?.selection?.start)
+
+        // Removing the final quote exits segmented mode and clears any stale segmented focus request.
+        val firstQuote = assertIs<ComposerBlock.Quote>(controller.blocks[0])
+        val (plainText, plainOffset) =
+            controller.removeQuote(
+                quoteBlockId = firstQuote.id,
+                raiseKeyboard = true,
+                preserveActiveCaret = true,
+            )
+        assertFalse(controller.isSegmented)
+        assertEquals("First\nSecond", plainText)
+        assertEquals("First\nSec".length, plainOffset)
+        assertNull(controller.pendingFocusRequest)
     }
 
     @Test

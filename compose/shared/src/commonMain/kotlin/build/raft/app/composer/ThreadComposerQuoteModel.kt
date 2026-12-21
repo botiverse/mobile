@@ -478,6 +478,59 @@ internal fun removeQuoteBlock(
     )
 }
 
+/**
+ * Resolves the post-removal focus block and caret offset when the user removes a quote via the
+ * chip remove button (`×`) while preserving their active editing position:
+ * - If the active text block sat directly after the removed quote and merged into the preceding
+ *   text block, maps the caret across the merge boundary (`\n` when both sides were non-empty).
+ * - If the active text block survived in [mutation] (leading quote removed, caret sat before the
+ *   removed quote, or caret sat in another text block), preserves that block and clamped caret.
+ * - Otherwise falls back to [mutation]'s seam coordinates.
+ */
+internal fun resolveQuoteRemoveFocus(
+    previousBlocks: List<ComposerBlock>,
+    quoteBlockId: String,
+    activeTextBlockId: String,
+    activeCaretOffset: Int?,
+    mutation: ComposerBlockFocusMutation,
+): Pair<String, Int> {
+    if (activeCaretOffset == null) {
+        return mutation.focusBlockId to mutation.focusOffset
+    }
+    val quoteIndex = previousBlocks.indexOfFirst { it is ComposerBlock.Quote && it.id == quoteBlockId }
+    val activeIndex = previousBlocks.indexOfFirst { it is ComposerBlock.Text && it.id == activeTextBlockId }
+    if (quoteIndex < 0 || activeIndex < 0) {
+        return mutation.focusBlockId to mutation.focusOffset
+    }
+    val activeBlock = previousBlocks[activeIndex] as ComposerBlock.Text
+    val clampedCaret = activeCaretOffset.coerceIn(0, activeBlock.text.length)
+
+    if (activeIndex == quoteIndex + 1) {
+        val prevBlock = previousBlocks.getOrNull(quoteIndex - 1) as? ComposerBlock.Text
+        if (prevBlock != null) {
+            val mergedBlock =
+                mutation.blocks.firstOrNull { it is ComposerBlock.Text && it.id == prevBlock.id } as? ComposerBlock.Text
+            if (mergedBlock != null) {
+                val prefixLength =
+                    if (prevBlock.text.isNotEmpty() && activeBlock.text.isNotEmpty()) {
+                        prevBlock.text.length + 1
+                    } else {
+                        prevBlock.text.length
+                    }
+                return mergedBlock.id to (prefixLength + clampedCaret).coerceIn(0, mergedBlock.text.length)
+            }
+        }
+    }
+
+    val surviving =
+        mutation.blocks.firstOrNull { it is ComposerBlock.Text && it.id == activeTextBlockId } as? ComposerBlock.Text
+    if (surviving != null) {
+        return surviving.id to clampedCaret.coerceIn(0, surviving.text.length)
+    }
+
+    return mutation.focusBlockId to mutation.focusOffset
+}
+
 /** web `serializeComposerBlocks`: serialize blocks to the unified Markdown wire/draft format. */
 internal fun serializeComposerBlocks(blocks: List<ComposerBlock>): String =
     serializeInlineQuoteBlocks(
@@ -1046,19 +1099,47 @@ internal class ThreadComposerQuoteController(
         }
     }
 
-    /** Removes a quote chip, merges surrounding text, and returns `(serializedDraft, focusOffset)`. */
-    fun removeQuote(quoteBlockId: String): Pair<String, Int> {
+    /**
+     * Removes a quote chip, merges surrounding text, and returns `(serializedDraft, focusOffset)`.
+     * Pass [raiseKeyboard] = `true` when the soft keyboard is already open so multi-quote removal
+     * keeps the active input session open, and [preserveActiveCaret] = `true` for button removal
+     * (`×`) so the user's cursor stays at its original position instead of jumping to the seam.
+     */
+    fun removeQuote(
+        quoteBlockId: String,
+        raiseKeyboard: Boolean = false,
+        preserveActiveCaret: Boolean = false,
+    ): Pair<String, Int> {
         armedDeleteQuoteId = null
-        val mutation = removeQuoteBlock(blocksWithLiveTextStates(), quoteBlockId)
+        val liveBlocks = blocksWithLiveTextStates()
+        val activeCaretOffset =
+            if (preserveActiveCaret) {
+                textFieldStatesByBlockId[activeTextBlockId]?.selection?.let { minOf(it.start, it.end) }
+            } else {
+                null
+            }
+        val mutation = removeQuoteBlock(liveBlocks, quoteBlockId)
+        val (focusBlockId, focusOffset) =
+            if (preserveActiveCaret) {
+                resolveQuoteRemoveFocus(
+                    previousBlocks = liveBlocks,
+                    quoteBlockId = quoteBlockId,
+                    activeTextBlockId = activeTextBlockId,
+                    activeCaretOffset = activeCaretOffset,
+                    mutation = mutation,
+                )
+            } else {
+                mutation.focusBlockId to mutation.focusOffset
+            }
         val serialized =
             commitBlocks(
                 nextBlocks = mutation.blocks,
-                preferredActiveId = mutation.focusBlockId,
-                focusOffsetOverride = mutation.focusOffset,
+                preferredActiveId = focusBlockId,
+                focusOffsetOverride = focusOffset,
                 requestFocus = true,
-                raiseKeyboard = false,
+                raiseKeyboard = raiseKeyboard,
             )
-        return serialized to mutation.focusOffset
+        return serialized to focusOffset
     }
 
     /** Inserts an explicit reply text block below a stacked quote chip and focuses it. */
@@ -1226,7 +1307,9 @@ internal class ThreadComposerQuoteController(
             focusedTextBlockId = null
         }
         lastCommittedSerialized = serialized
-        if (requestFocus) {
+        if (nextCount == 0) {
+            pendingFocusRequest = null
+        } else if (requestFocus) {
             val activeText = textFieldStatesByBlockId[nextActiveId]?.text?.toString().orEmpty()
             val clamped = (focusOffsetOverride ?: activeText.length).coerceIn(0, activeText.length)
             focusNonceCounter += 1
