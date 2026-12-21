@@ -28,6 +28,8 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
+import kotlinx.datetime.TransitionHandler
 import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
@@ -818,9 +820,9 @@ enum class RaftNotificationPauseOption {
                 Hour1 -> now + Duration.parse("1h")
                 Hours2 -> now + Duration.parse("2h")
                 TomorrowMorning -> {
-                    val zone = runCatching { TimeZone.of(timeZoneId) }.getOrDefault(TimeZone.UTC)
+                    val zone = runCatching { TimeZoneContext.System.get(timeZoneId) }.getOrDefault(TimeZone.UTC)
                     val tomorrow = now.toLocalDateTime(zone).date.plus(1, DateTimeUnit.DAY)
-                    LocalDateTime(tomorrow, LocalTime(9, 0)).toInstant(zone)
+                    LocalDateTime(tomorrow, LocalTime(9, 0)).toInstant(zone, TransitionHandler.USE_OFFSET_BEFORE)
                 }
             }
         return until.toString()
@@ -860,8 +862,8 @@ fun raftQuietHoursTimeOptions(current: Int? = null): List<Int> {
 data class RaftNotificationCustomPause(val date: LocalDate, val minuteOfDay: Int) {
     /** The ISO `pausedUntil` this means in [timeZoneId]. */
     fun pausedUntil(timeZoneId: String = raftCurrentTimeZoneId()): String {
-        val zone = runCatching { TimeZone.of(timeZoneId) }.getOrDefault(TimeZone.UTC)
-        return LocalDateTime(date, LocalTime(minuteOfDay / 60, minuteOfDay % 60)).toInstant(zone).toString()
+        val zone = runCatching { TimeZoneContext.System.get(timeZoneId) }.getOrDefault(TimeZone.UTC)
+        return LocalDateTime(date, LocalTime(minuteOfDay / 60, minuteOfDay % 60)).toInstant(zone, TransitionHandler.USE_OFFSET_BEFORE).toString()
     }
 
     /** Whether the server would take it at [nowEpochMillis]: in the future, at most 366 days on. */
@@ -871,7 +873,7 @@ data class RaftNotificationCustomPause(val date: LocalDate, val minuteOfDay: Int
     companion object {
         /** The first value the custom picker shows: an hour from now (the web's default), on the 15-minute grid. */
         fun initial(nowEpochMillis: Long, timeZoneId: String = raftCurrentTimeZoneId()): RaftNotificationCustomPause {
-            val zone = runCatching { TimeZone.of(timeZoneId) }.getOrDefault(TimeZone.UTC)
+            val zone = runCatching { TimeZoneContext.System.get(timeZoneId) }.getOrDefault(TimeZone.UTC)
             val inAnHour = Instant.fromEpochMilliseconds(nowEpochMillis) + Duration.parse("1h")
             val local = inAnHour.toLocalDateTime(zone)
             val minute = local.hour * 60 + local.minute
@@ -885,7 +887,7 @@ data class RaftNotificationCustomPause(val date: LocalDate, val minuteOfDay: Int
 
         /** The days the custom picker offers: today and the next [count] - 1 days in [timeZoneId]. */
         fun days(nowEpochMillis: Long, timeZoneId: String = raftCurrentTimeZoneId(), count: Int = 14): List<LocalDate> {
-            val zone = runCatching { TimeZone.of(timeZoneId) }.getOrDefault(TimeZone.UTC)
+            val zone = runCatching { TimeZoneContext.System.get(timeZoneId) }.getOrDefault(TimeZone.UTC)
             val today = Instant.fromEpochMilliseconds(nowEpochMillis).toLocalDateTime(zone).date
             return (0 until count).map { today.plus(it, DateTimeUnit.DAY) }
         }

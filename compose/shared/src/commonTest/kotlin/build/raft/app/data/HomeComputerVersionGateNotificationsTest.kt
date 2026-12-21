@@ -7,6 +7,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import build.raft.app.resources.*
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
 
 class HomeComputerVersionGateNotificationsTest {
     private val deadline = "2026-11-10T00:00:00.000Z"
@@ -288,7 +289,7 @@ class HomeComputerVersionGateNotificationsTest {
 
     @Test
     fun deadlineIsTheReadersLocalCalendarDay() {
-        listOf(TimeZone.UTC to 10, TimeZone.of("America/Los_Angeles") to 9).forEach { (zone, day) ->
+        listOf(TimeZone.UTC to 10, TimeZoneContext.System.get("America/Los_Angeles") to 9).forEach { (zone, day) ->
             val notice =
                 homeComputerVersionGateNotifications(listOf(computer()), "admin", "user-1", zone, nowMillis).single()
             val title = notice.titleDesc as ResourceFormattedStringDesc

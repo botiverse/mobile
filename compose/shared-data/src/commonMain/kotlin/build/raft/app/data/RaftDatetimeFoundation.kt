@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.offsetAt
 
 @RaftCoreInternalApi fun interface RaftEpochMillisSource {
@@ -59,14 +60,14 @@ internal expect fun ensurePlatformSystemTimeZoneChangeObserver(onChanged: () -> 
 
 /**
  * Short-TTL monotonic cache for the device system [TimeZone] so hot rendering paths on iOS do not
- * invoke `TimeZone.currentSystemDefault()` (which resets and re-queries Foundation `NSTimeZone`)
+ * invoke `TimeZoneContext.System.currentTimeZone()` (which resets and re-queries Foundation `NSTimeZone`)
  * on every message timestamp. Invalidated immediately on OS timezone change notifications.
  */
 @RaftCoreInternalApi class RaftCachedSystemTimeZone(
     private val ttl: Duration = RaftSystemTimeZoneCacheTtl,
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val ensureObserver: (() -> Unit) -> Unit = ::ensurePlatformSystemTimeZoneChangeObserver,
-    private val readSystemTimeZone: () -> TimeZone = { TimeZone.currentSystemDefault() },
+    private val readSystemTimeZone: () -> TimeZone = { TimeZoneContext.System.currentTimeZone() },
 ) {
     private class Entry(
         val timeZone: TimeZone,
@@ -107,7 +108,7 @@ private var cachedNamedTimeZone: Pair<String, TimeZone>? = null
 private fun resolveIanaTimeZoneOrNull(id: String): TimeZone? {
     val cached = cachedNamedTimeZone
     if (cached != null && cached.first == id) return cached.second
-    return runCatching { TimeZone.of(id) }.getOrNull()?.also { zone ->
+    return runCatching { TimeZoneContext.System.get(id) }.getOrNull()?.also { zone ->
         cachedNamedTimeZone = id to zone
     }
 }
