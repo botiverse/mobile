@@ -314,7 +314,8 @@ internal fun Modifier.raftImeExtraBottomPadding(bottomSafeArea: Dp = 0.dp): Modi
  * Resolves the total height of a bottom-split sheet (such as attachment comments under a file
  * preview) so it keeps [fraction] of the viewport when the keyboard is closed and expands upward
  * by [imeBottomPx] (clamped to [maxHeightPx]) while the keyboard is open, keeping the visible
- * sheet area above the keyboard unstarved.
+ * sheet area above the keyboard unstarved. [raftImeAwareSheetHeight] passes the bottom safe area
+ * the same way while the keyboard is closed.
  */
 internal fun resolveRaftImeAwareSheetHeightPx(
     maxHeightPx: Int,
@@ -327,11 +328,11 @@ internal fun resolveRaftImeAwareSheetHeightPx(
 }
 
 @Composable
-internal fun Modifier.raftImeAwareSheetHeight(fraction: Float): Modifier {
+internal fun Modifier.raftImeAwareSheetHeight(fraction: Float, bottomSafeArea: Dp = 0.dp): Modifier {
     val ime = WindowInsets.ime
     val hostIme = LocalRaftHostImeInsets.current
     return this.then(
-        remember(ime, hostIme, fraction) {
+        remember(ime, hostIme, fraction, bottomSafeArea) {
             Modifier.layout { measurable, constraints ->
                 if (!constraints.hasBoundedHeight) {
                     val placeable = measurable.measure(constraints)
@@ -341,7 +342,7 @@ internal fun Modifier.raftImeAwareSheetHeight(fraction: Float): Modifier {
                         resolveRaftImeAwareSheetHeightPx(
                             maxHeightPx = constraints.maxHeight,
                             fraction = fraction,
-                            imeBottomPx = raftImeBottomPx(ime, hostIme, this),
+                            imeBottomPx = maxOf(raftImeBottomPx(ime, hostIme, this), bottomSafeArea.roundToPx()),
                         ).coerceAtLeast(constraints.minHeight)
                     val placeable =
                         measurable.measure(
