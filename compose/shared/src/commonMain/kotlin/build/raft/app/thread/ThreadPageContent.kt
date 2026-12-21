@@ -275,6 +275,7 @@ internal data class ThreadPageContentCallbacks(
     val onToggleFocusMode: (() -> Unit)? = null,
     val focusModeActive: Boolean = false,
     val onVisibleReadTailChange: (Int?) -> Unit,
+    val onConversationInSightChange: (Boolean) -> Unit,
     val onViewportFollowsLatestChange: (Boolean) -> Unit,
     val onLoadNewer: suspend () -> ThreadNewerPageLoadOutcome,
     val onJumpToLatest: suspend () -> ThreadLatestJumpOutcome,
@@ -392,6 +393,7 @@ fun rememberThreadPageContentScaffoldSlots(
     onSaveShareImage: suspend (String) -> JSONObject?,
     onFirstContentReady: () -> Unit = {},
     onVisibleReadTailChange: (Int?) -> Unit = {},
+    onConversationInSightChange: (Boolean) -> Unit = {},
     onViewportFollowsLatestChange: (Boolean) -> Unit = {},
     adaptiveCloseRequest: RaftAdaptiveDetailCloseRequest? = null,
     adaptiveStoreScope: RaftShellStoreScope = RaftShellStoreScope.Legacy,
@@ -531,6 +533,7 @@ fun rememberThreadPageContentScaffoldSlots(
                 onSaveShareImage = onSaveShareImage,
                 onFirstContentReady = onFirstContentReady,
                 onVisibleReadTailChange = onVisibleReadTailChange,
+                onConversationInSightChange = onConversationInSightChange,
                 onViewportFollowsLatestChange = onViewportFollowsLatestChange,
                 onLoadNewer = onLoadNewer,
                 onJumpToLatest = onJumpToLatest,
@@ -1467,6 +1470,10 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                     emptyList()
                 },
             body = {
+            ThreadConversationInSightReport(
+                covered = sideCards.anyOpen && !sideCardsBeside,
+                onChange = callbacks.onConversationInSightChange,
+            )
             if (externalFreezeState != ExternalFreezeState.Active && jointBillingNotice != JointBillingNotice.None) {
                 val rawDeadline = jointGraceDeadlineLabel?.takeIf { it.isNotBlank() }
                 val deadlineLabel = if (rawDeadline != null) raftLocalizedMediumDateTime(rawDeadline) else null

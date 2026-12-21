@@ -90,7 +90,22 @@ internal object TaskTapFixture {
     @Volatile
     var threadViewModelCreatedByFixture: Boolean = false
 
-    fun reset(messages: Int, captureThreadViewModel: Boolean = false) {
+    /** Whether the page has the header's Tasks / Files cards (a channel's; a task's own page has none). */
+    @Volatile
+    var sideCards: Boolean = false
+
+    /** The highest seq the page asked the server to read its conversation to; null: nothing yet. */
+    val readThroughSeq: Long?
+        get() = readRequests.filter { it.first == TaskTapConversationId }.maxOfOrNull { it.second }
+
+    @Volatile
+    internal var threadApi: SharedThreadStoreTest.FakeThreadApi? = null
+    private val readRequests: List<Pair<String, Long>>
+        get() = threadApi?.readSeqRequests?.toList().orEmpty()
+
+    fun reset(messages: Int, captureThreadViewModel: Boolean = false, sideCards: Boolean = false) {
+        this.sideCards = sideCards
+        threadApi = null
         messageCount = messages
         threadServed = false
         taskServed = false
@@ -153,7 +168,7 @@ private fun TaskTapFixtureContent() {
     val dataSource =
         remember {
             SharedThreadDataSource(
-                networkApi = SharedThreadStoreTest.FakeThreadApi(),
+                networkApi = SharedThreadStoreTest.FakeThreadApi().also { TaskTapFixture.threadApi = it },
                 sessionStore = sessionStore,
                 conversationRepository = taskTapConversationRepository(TaskTapFixture.messageCount),
                 cacheEnvironmentIdProvider = { TapEnvironmentId },
@@ -173,7 +188,7 @@ private fun TaskTapFixtureContent() {
                 status = "loading",
                 selectedTab = "chat",
                 // As the app opens a task conversation (buildAppShellThreadPayload).
-                showModeTabs = false,
+                showModeTabs = TaskTapFixture.sideCards,
                 showMembersAction = false,
                 showSettingsAction = false,
                 joined = true,

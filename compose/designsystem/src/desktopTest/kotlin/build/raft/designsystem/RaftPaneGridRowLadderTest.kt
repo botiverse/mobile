@@ -29,6 +29,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
+import build.raft.designsystem.components.LocalRaftPaneGridColumnShown
 import build.raft.designsystem.components.LocalRaftPaneGridHeadTabs
 import build.raft.designsystem.components.LocalRaftPaneGridSizes
 import build.raft.designsystem.components.RAFT_PANE_GRID_COLUMN_TEST_TAG
@@ -219,6 +220,48 @@ class RaftPaneGridRowLadderTest {
             waitForIdle()
             val cardsBoundsFine = onNodeWithTag("cards-head", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
             assertTrue(abs(RaftControlMetrics.Desktop.headHeight.value - with(density) { cardsBoundsFine.bottom.toDp().value }) <= 1f, "fine cards head bottom: the head's height")
+        }
+
+    /**
+     * The main pane behind a row tab tells its pages it is out of sight, as a side column does, also
+     * through the grid its own page declares: a conversation there reads nothing (#wg-mobile-sync:#582).
+     */
+    @Test
+    fun theMainPaneBehindARowTabIsNotShownUntilItsTabIsPicked() =
+        runComposeUiTest {
+            var mainShown: Boolean? = null
+            var threadShown: Boolean? = null
+            setContent {
+                RaftTheme(appearance = RaftAppearance.Light, systemDark = false, pointerInput = RaftPointerInput.Touch) {
+                    val sizes = remember { RaftPaneGridMemorySizes() }
+                    CompositionLocalProvider(LocalRaftPaneGridSizes provides sizes) {
+                        Box(Modifier.wrapContentSize(Alignment.TopStart, unbounded = true).requiredSize(280.dp, 600.dp)) {
+                            RaftPaneGrid(
+                                columns =
+                                    listOf(
+                                        RaftPaneGridColumn(
+                                            thread,
+                                            "Resize thread",
+                                            listOf(RaftPaneGridCell("thread") { threadShown = LocalRaftPaneGridColumnShown.current }),
+                                            tabLabel = "Thread",
+                                        )
+                                    ),
+                                mainTabLabel = "Chat",
+                            ) {
+                                RaftPaneGrid(columns = emptyList()) { mainShown = LocalRaftPaneGridColumnShown.current }
+                            }
+                        }
+                    }
+                }
+            }
+            waitForIdle()
+            assertEquals(true to false, mainShown to threadShown, "the conversation's tab is the one shown at first")
+            onNodeWithText("Thread").performSemanticsAction(SemanticsActions.OnClick)
+            waitForIdle()
+            assertEquals(false to true, mainShown to threadShown, "the thread's tab shows, the conversation is behind it")
+            onNodeWithText("Chat").performSemanticsAction(SemanticsActions.OnClick)
+            waitForIdle()
+            assertEquals(true to false, mainShown to threadShown, "back on the conversation")
         }
 
     private fun ComposeUiTest.onAllTabs(bounds: RaftPaneGridColumnBounds) =
