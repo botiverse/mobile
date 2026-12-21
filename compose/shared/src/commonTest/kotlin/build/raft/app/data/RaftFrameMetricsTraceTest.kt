@@ -640,6 +640,34 @@ class RaftFrameMetricsTraceTest {
     }
 
     @Test
+    fun navTransitionSpanRecordsLongestFrameStartOnlyWhenCaptured() {
+        fun span(longestFrameStartMs: Long?) =
+            buildNavTransitionFrameTraceSpan(
+                navKind = "push",
+                outcome = "completed",
+                fromPage = "compose_slock_app_shell",
+                toPage = "compose_thread",
+                firstFrameMs = 12L,
+                durationMs = 520L,
+                frames = 19,
+                jankFrames = 4,
+                longestFrameMs = 140L,
+                p95FrameMs = 120L,
+                refreshRateHz = 60,
+                refreshRateEndHz = 60,
+                deviceModel = "Pixel 9",
+                osVersion = "15",
+                sampleRate = 1.0,
+                recordCondition = FRAME_METRICS_CONDITION_JANK,
+                endEpochMillis = 1_763_784_004_000L,
+                random = Random(11),
+                longestFrameStartMs = longestFrameStartMs,
+            )
+        assertEquals("230", span(230L).attrs["longest_frame_start_ms"]?.jsonPrimitive?.content)
+        assertNull(span(null).attrs["longest_frame_start_ms"])
+    }
+
+    @Test
     fun navTransitionSurfaceAllowlistIncludesAppShellSurfacesAndRedactsIds() {
         val allowedShellSurfaces =
             listOf(

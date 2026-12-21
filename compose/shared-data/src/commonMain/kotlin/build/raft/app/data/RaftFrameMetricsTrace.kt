@@ -301,6 +301,7 @@ private val ALLOWED_SCROLL_REASONS: Set<String> = setOf("stopped", "paused", "pa
     replyRebaselineMs: Long? = null,
     replyRebaselineOnMain: Boolean? = null,
     listRecompositionsAfterFirstFrame: Long? = null,
+    longestFrameStartMs: Long? = null,
 ): RaftWebSpanRecord {
     val clampedDurationMs = durationMs.coerceAtLeast(0L)
     val startEpochMillis = (endEpochMillis - clampedDurationMs).coerceAtLeast(0L)
@@ -325,6 +326,9 @@ private val ALLOWED_SCROLL_REASONS: Set<String> = setOf("stopped", "paused", "pa
             listRecompositionsAfterFirstFrame?.let {
                 put("list_recompositions_after_first_frame", JsonPrimitive(it.coerceAtLeast(0L)))
             }
+            // #proj-mobile:#729: navigate call to the start of the longest frame (first of equals),
+            // same origin as first_frame_ms; omitted when not captured.
+            longestFrameStartMs?.let { put("longest_frame_start_ms", JsonPrimitive(it.coerceAtLeast(0L))) }
             put("duration_ms", JsonPrimitive(clampedDurationMs))
             put("frames", JsonPrimitive(frames.coerceAtLeast(0)))
             put("jank_frames", JsonPrimitive(jankFrames.coerceAtLeast(0)))
@@ -504,6 +508,7 @@ object RaftFrameMetricsTraceReporter {
         replyRebaselineMs: Long? = null,
         replyRebaselineOnMain: Boolean? = null,
         listRecompositionsAfterFirstFrame: Long? = null,
+        longestFrameStartMs: Long? = null,
     ) {
         runCatching {
             val (serverId, flags) = currentServerAndFlags() ?: return
@@ -548,6 +553,7 @@ object RaftFrameMetricsTraceReporter {
                     replyRebaselineMs = replyRebaselineMs,
                     replyRebaselineOnMain = replyRebaselineOnMain,
                     listRecompositionsAfterFirstFrame = listRecompositionsAfterFirstFrame,
+                    longestFrameStartMs = longestFrameStartMs,
                 )
             RaftClientTraceEvents.emitSpan(serverId, span, emptyList())
         }

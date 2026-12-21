@@ -283,6 +283,7 @@ class RaftNavTransitionFrameProbe(
                 frames = summary.frames,
                 jankFrames = summary.jankFrames,
                 longestFrameMs = summary.longestFrameMs,
+                longestFrameStartMs = summary.longestFrameStartMs,
                 p95FrameMs = summary.p95FrameMs,
                 frameIntervalNanos = summary.frameIntervalNanos,
                 endFrameIntervalNanos = endFrameIntervalNanos,
@@ -336,6 +337,8 @@ internal fun raftNavTransitionFramesLine(
             imeOpenAtNavigate?.let { append(" imeOpen=").append(it) }
             shellRecompositions?.let { append(" shellRecomp=").append(it) }
             shellTabRecompositions?.let { append(" shellTabRecomp=").append(it) }
+            // #proj-mobile:#729: same origin as firstFrameMs and firstListMessagesMs.
+            summary.longestFrameStartMs?.let { append(" longestFrameStartMs=").append(it) }
             // #proj-mobile:#269: conversation work inside the window (absent fields: not captured).
             attribution?.firstListMessagesMs?.let { append(" firstListMessagesMs=").append(it) }
             attribution?.replyRebaselineMs?.let { append(" replyRebaselineMs=").append(it) }
