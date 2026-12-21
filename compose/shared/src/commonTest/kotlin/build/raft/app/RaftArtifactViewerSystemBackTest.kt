@@ -214,6 +214,57 @@ class RaftArtifactViewerSystemBackTest {
     }
 
     @Test
+    fun canGoBackInPageTracksAnchorMultiHopSwitchAndCleanup() {
+        val back = RaftArtifactViewerSystemBack()
+        assertFalse(back.canGoBackInPage)
+        val body = Body(back)
+        // Before the session anchors, and on the Feed's own anchor entry: native edge swipe closes.
+        body.history(1, sessionEntry = false)
+        assertFalse(back.canGoBackInPage)
+        body.history(2)
+        assertFalse(back.canGoBackInPage)
+        // Feed -> Artifact B -> Artifact C: edge swipe / system Back stays inside the page.
+        body.history(3)
+        assertTrue(back.canGoBackInPage)
+        body.history(4)
+        assertTrue(back.canGoBackInPage)
+        // First Back (C -> B): still past anchor, so canGoBackInPage stays true.
+        assertTrue(back.goBackInPage())
+        assertTrue(back.canGoBackInPage)
+        // Second Back (B -> Feed): back on anchor, immediately drops to false so the next swipe closes.
+        assertTrue(back.goBackInPage())
+        assertFalse(back.canGoBackInPage)
+        assertFalse(back.goBackInPage())
+        assertEquals(2, body.asked)
+
+        // Turning pageReady off, resetting the document, or detaching immediately drops canGoBackInPage.
+        body.history(3)
+        assertTrue(back.canGoBackInPage)
+        body.ready(false)
+        assertFalse(back.canGoBackInPage)
+        body.ready(true)
+        assertTrue(back.canGoBackInPage)
+        back.onDocumentReset(body.owner)
+        assertFalse(back.canGoBackInPage)
+
+        body.history(0)
+        body.history(1)
+        assertTrue(back.canGoBackInPage)
+        back.detach(body.owner)
+        assertFalse(back.canGoBackInPage)
+    }
+
+    @Test
+    fun takesBackSwipeOnlyForFullScreenOverlayOrInPageHistory() {
+        assertFalse(raftArtifactViewerTakesBackSwipe(inColumn = false, overlayTakesBack = false, canGoBackInPage = false))
+        assertTrue(raftArtifactViewerTakesBackSwipe(inColumn = false, overlayTakesBack = false, canGoBackInPage = true))
+        assertTrue(raftArtifactViewerTakesBackSwipe(inColumn = false, overlayTakesBack = true, canGoBackInPage = false))
+        assertTrue(raftArtifactViewerTakesBackSwipe(inColumn = false, overlayTakesBack = true, canGoBackInPage = true))
+        assertFalse(raftArtifactViewerTakesBackSwipe(inColumn = true, overlayTakesBack = false, canGoBackInPage = false))
+        assertFalse(raftArtifactViewerTakesBackSwipe(inColumn = true, overlayTakesBack = true, canGoBackInPage = true))
+    }
+
+    @Test
     fun historyBackScriptIsGuardedToTheTopLevelWebDocument() {
         val script = raftArtifactViewerHistoryBackScript(webOrigin)
         assertTrue("window.top !== window" in script)
