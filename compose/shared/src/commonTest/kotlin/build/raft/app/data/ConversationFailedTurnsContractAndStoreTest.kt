@@ -642,6 +642,54 @@ class ConversationFailedTurnsContractAndStoreTest {
         assertFalse(store.state.value.heldNoticesFor(server, target).single().notice.canRetry)
     }
 
+    /** "Agents working" drops an agent only for a genuinely new failure (botiverse/slock#19729). */
+    @Test
+    fun onlyAGenuinelyNewFailedTurnIsReported() = runTest {
+        var clock = parseRaftTimestampEpochMillisOrNull("2026-12-02T10:00:00.000Z")!!
+        val reported = mutableListOf<Pair<String, String>>()
+        val store =
+            SharedConversationFailedTurnStore(
+                scope = backgroundScope,
+                fetchNotices = { _, _ -> emptyList() },
+                fetchDetail = { _, _, _ -> null },
+                dispatchRetry = { _, _ -> AgentFailedTurnRetryResult.Success },
+                dispatchDismiss = { _, _ -> AgentFailedTurnDismissResult.Success },
+                onNewFailedTurn = { serverId, agentId -> reported += serverId to agentId },
+                now = { clock },
+            )
+        store.acquire(server, FailedTurnConversationTarget(channelId = "ch-1"))
+        runCurrent()
+
+        val first = noticeFixture(turnId = "turn-1")
+        store.consume(server, AgentTurnFailedUpdated(first))
+        assertEquals(listOf(server to "agent-niko"), reported)
+
+        // The same turn again, an older one, and an elapsed quota one.
+        store.consume(server, AgentTurnFailedUpdated(first.copy(canRetry = false)))
+        store.consume(server, AgentTurnFailedUpdated(noticeFixture(turnId = "turn-0", createdAt = "2026-12-02T09:00:00.000Z")))
+        clock += 60_000L
+        store.consume(
+            server,
+            AgentTurnFailedUpdated(
+                noticeFixture(
+                    turnId = "turn-quota",
+                    failureClass = AgentFailedTurnFailureClass.QuotaExhausted,
+                    resetsAt = "2026-12-02T10:00:30.000Z",
+                    createdAt = "2026-12-02T10:00:10.000Z",
+                ),
+            ),
+        )
+        assertEquals(1, reported.size)
+
+        // Dismissed, then re-published.
+        store.dismiss(server, first)
+        store.consume(server, AgentTurnFailedUpdated(first))
+        assertEquals(1, reported.size)
+
+        store.consume(server, AgentTurnFailedUpdated(noticeFixture(turnId = "turn-2", createdAt = "2026-12-02T10:01:00.000Z")))
+        assertEquals(2, reported.size)
+    }
+
     /** Hiding the last notice removes the line that asked for it: that must not cancel the request. */
     @Test
     fun cancellingTheDismissCallerKeepsTheRequestAndTheNoticeHidden() = runTest {

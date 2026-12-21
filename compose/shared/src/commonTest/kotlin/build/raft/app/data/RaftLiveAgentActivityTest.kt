@@ -115,4 +115,88 @@ class RaftLiveAgentActivityTest {
         assertEquals(listOf("kirby", "niko"), seen.last())
         job.cancel()
     }
+
+    /** Web `clearAgent` (botiverse/slock#19729), with presence as the app reads it. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aFailedAgentLeavesAtOnceAndReturnsOnlyWhenItWorksAgain() = runTest {
+        val working = MutableStateFlow(listOf(agent("niko"), agent("kirby")))
+        val store = SharedLiveAgentActivityStore(backgroundScope, workingAgents = { working }, now = { currentTime })
+        val items = store.itemsFlow("server-1")
+        backgroundScope.launch { items.collect {} }
+        runCurrent()
+        assertEquals(listOf("niko", "kirby"), items.value.ids())
+
+        // The failure comes before niko's own "online": only niko leaves.
+        store.clearFailedAgent("server-2", "kirby")
+        store.clearFailedAgent("server-1", "niko")
+        runCurrent()
+        assertEquals(listOf("kirby"), items.value.ids())
+
+        // Another agent's update still carries niko's old "working".
+        advanceTimeBy(100)
+        working.value = listOf(agent("niko"), agent("kirby"), agent("tenny"))
+        runCurrent()
+        assertEquals(listOf("kirby", "tenny"), items.value.ids())
+
+        // Niko's "online" lands: no idle grace for it.
+        working.value = listOf(agent("kirby"), agent("tenny"))
+        runCurrent()
+        assertEquals(listOf("kirby", "tenny"), items.value.ids())
+
+        // Working again shows it at once.
+        working.value = listOf(agent("niko"), agent("kirby"), agent("tenny"))
+        runCurrent()
+        assertEquals(listOf("kirby", "tenny", "niko"), items.value.ids())
+    }
+
+    /** The server can skip an "online" that a new turn replaced at once: presence then never leaves "working". */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aFailedAgentThatKeepsWorkingIsListedAgainAfterTheGrace() = runTest {
+        val store =
+            SharedLiveAgentActivityStore(
+                backgroundScope,
+                workingAgents = { MutableStateFlow(listOf(agent("niko"))) },
+                now = { currentTime },
+            )
+        val items = store.itemsFlow("server-1")
+        backgroundScope.launch { items.collect {} }
+        runCurrent()
+        store.clearFailedAgent("server-1", "niko")
+        advanceTimeBy(RaftLiveAgentIdleGraceMillis - 1)
+        runCurrent()
+        assertEquals(emptyList(), items.value.ids())
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals(listOf("niko"), items.value.ids())
+    }
+
+    /** Idle within its grace when the failure arrives: leaves at once; its Workers keep it in the workspace list. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aFailedAgentInItsIdleGraceLeavesButStaysListedForItsWorkers() = runTest {
+        val working = MutableStateFlow(listOf(agent("niko")))
+        val workerBusy = MutableStateFlow(emptyList<RaftWorkingAgent>())
+        val store =
+            SharedLiveAgentActivityStore(
+                backgroundScope,
+                workingAgents = { working },
+                workerBusyAgents = { workerBusy },
+                now = { currentTime },
+            )
+        val own = store.itemsFlow("server-1")
+        val workspace = store.workspaceItemsFlow("server-1")
+        backgroundScope.launch { workspace.collect {} }
+        runCurrent()
+        working.value = emptyList()
+        workerBusy.value = listOf(agent("niko", AgentStatus.Online).copy(runningWorkers = 2))
+        runCurrent()
+        assertEquals(listOf("niko"), own.value.ids())
+
+        store.clearFailedAgent("server-1", "niko")
+        runCurrent()
+        assertEquals(emptyList(), own.value.ids())
+        assertEquals(listOf("niko" to 2), workspace.value.map { it.agentId to it.runningWorkers })
+    }
 }

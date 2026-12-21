@@ -504,6 +504,8 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
     },
     private val isEnabledForServer: (String) -> Boolean = { true },
     private val isAutoResumeEnabledForServer: (String) -> Boolean = { false },
+    /** A live push brought a failed turn this store neither held nor dismissed: `(serverId, agentId)`. */
+    private val onNewFailedTurn: (String, String) -> Unit = { _, _ -> },
     private val now: () -> Long = ::defaultNowMillis,
     private val freshReadTtlMs: Long = CONVERSATION_FAILED_TURNS_FRESH_READ_TTL_MS,
 ) {
@@ -748,8 +750,9 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
         notice: AgentFailedTurnNotice,
         nowMs: Long = now(),
         autoResumeEnabled: Boolean? = null,
-    ): Boolean =
-        synchronized(lock) {
+    ): Boolean {
+        var isNewTurn = false
+        val applied = synchronized(lock) {
             val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return@synchronized false
             val effectiveAutoResume = autoResumeEnabled ?: isAutoResumeEnabledForServer(cleanServer)
             if (shouldAutoExpireQuotaLocally(notice, nowMs, effectiveAutoResume)) return@synchronized false
@@ -764,8 +767,13 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
             val nextEntries = previous + (agentId to HeldFailedTurnNotice(notice = notice, receivedAtMs = nowMs))
             pushedAtMs.getOrPut(key) { mutableMapOf() }[agentId] = nowMs
             mutableState.value = current.copy(byConversation = current.byConversation + (key to nextEntries))
+            // The server re-publishes a held turn (blocker cleared, quota): that is not a new failure.
+            isNewTurn = existing?.turnId != notice.turnId
             true
         }
+        if (isNewTurn) onNewFailedTurn(serverId.trim(), notice.agentId.value)
+        return applied
+    }
 
     /**
      * Immediately drops locally held `quota_exhausted` notices whose `resetsAt` has elapsed

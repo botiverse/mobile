@@ -5467,6 +5467,10 @@ internal class RaftSharedStoreProvider private constructor(
                 isAutoResumeEnabledForServer = { serverId ->
                     serverFeatureFlags.isQuotaResetAutoResumeEnabled(ServerId(serverId))
                 },
+                // "Couldn't reply" never sits beside "1 agent working" (botiverse/slock#19729).
+                onNewFailedTurn = { serverId, agentId ->
+                    liveAgentActivity(scope).clearFailedAgent(serverId, agentId)
+                },
                 now = ::defaultNowMillis,
             ).also { store ->
                 realtimeDomainEventOwner(scope).registerGuardedActiveThreadSink(

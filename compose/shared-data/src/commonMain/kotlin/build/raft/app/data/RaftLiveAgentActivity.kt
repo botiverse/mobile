@@ -6,15 +6,21 @@ import build.raft.app.model.AgentStatus
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 
 /**
@@ -131,41 +137,72 @@ fun nextLiveAgentActivityExpiry(items: List<RaftLiveAgentActivityItem>): Long? =
 /**
  * "Working now" timeline over authoritative presence facts: working/thinking rows stay until a
  * later presence/roster update settles them, and idle rows leave when [RaftLiveAgentIdleGraceMillis]
- * runs out.
+ * runs out. An agent whose turn failed leaves at once ([clearFailed]).
  */
 @RaftCoreInternalApi class LiveAgentActivityTimeline {
     var items: List<RaftLiveAgentActivityItem> = emptyList()
         private set
 
+    private var working: List<RaftWorkingAgent> = emptyList()
+
+    /**
+     * Agents cleared by a failed turn while presence still said working, and when. The failure can
+     * arrive before the agent's own "online", so that old "working" is not listed again until
+     * presence settles, or for [RaftLiveAgentIdleGraceMillis] at most: an agent that still says
+     * working by then really is.
+     */
+    private val failedAt = mutableMapOf<String, Long>()
+
     fun apply(working: List<RaftWorkingAgent>, now: Long): List<RaftLiveAgentActivityItem> {
-        prune(now)
-        items = reduceLiveAgentActivity(items, working, now)
+        this.working = working
+        return refresh(now)
+    }
+
+    /** Web `clearAgent` (botiverse/slock#19729): [agentId]'s turn failed, so its row skips the idle grace. */
+    fun clearFailed(agentId: String, now: Long): List<RaftLiveAgentActivityItem> {
+        items = items.filter { it.agentId != agentId }
+        failedAt[agentId] = now
+        return refresh(now)
+    }
+
+    /** The list at [now]: rows whose idle grace ran out leave, cleared agents still at work return. */
+    fun refresh(now: Long): List<RaftLiveAgentActivityItem> {
+        val atWork = working.filter { it.status.isLiveWork() }.mapTo(HashSet()) { it.agentId }
+        failedAt.entries.removeAll { (agentId, at) -> agentId !in atWork || now - at >= RaftLiveAgentIdleGraceMillis }
+        items = reduceLiveAgentActivity(pruneLiveAgentActivity(items, now), working.filter { it.agentId !in failedAt }, now)
         return items
     }
 
-    fun prune(now: Long): List<RaftLiveAgentActivityItem> {
-        items = pruneLiveAgentActivity(items, now)
-        return items
-    }
+    /** When the list next changes on its own; null when it will not. */
+    fun nextChangeAt(): Long? =
+        listOfNotNull(
+            nextLiveAgentActivityExpiry(items),
+            failedAt.values.minOrNull()?.let { it + RaftLiveAgentIdleGraceMillis },
+        ).minOrNull()
 }
 
 /**
  * "Working now" over [working] (the server's agents at work): each change goes through
- * [LiveAgentActivityTimeline.apply], and an idle row is pruned when its idle grace runs out.
+ * [LiveAgentActivityTimeline.apply], each agent in [failed] through
+ * [LiveAgentActivityTimeline.clearFailed], and an idle row is pruned when its idle grace runs out.
  */
 @RaftCoreInternalApi fun liveAgentActivityFlow(
     working: Flow<List<RaftWorkingAgent>>,
+    failed: Flow<String> = emptyFlow(),
     now: () -> Long = ::defaultNowMillis,
 ): Flow<List<RaftLiveAgentActivityItem>> =
     channelFlow {
         val timeline = LiveAgentActivityTimeline()
-        working.collectLatest { agents ->
-            send(timeline.apply(agents, now()))
+        merge(
+            working.map { agents -> { timeline.apply(agents, now()) } },
+            failed.map { agentId -> { timeline.clearFailed(agentId, now()) } },
+        ).collectLatest { change ->
+            send(change())
             while (true) {
-                val expiry = nextLiveAgentActivityExpiry(timeline.items) ?: break
+                val next = timeline.nextChangeAt() ?: break
                 // The Web prunes 50ms after the moment too.
-                delay((expiry - now()).coerceAtLeast(0L) + 50L)
-                send(timeline.prune(now()))
+                delay((next - now()).coerceAtLeast(0L) + 50L)
+                send(timeline.refresh(now()))
             }
         }
     }.distinctUntilChanged()
@@ -214,12 +251,25 @@ class SharedLiveAgentActivityStore @RaftCoreInternalApi constructor(
     private val flows = mutableMapOf<String, StateFlow<List<RaftLiveAgentActivityItem>>>()
     private val workspaceFlows = mutableMapOf<String, StateFlow<List<RaftLiveAgentActivityItem>>>()
 
+    /** (server, agent) of each new failed turn; nothing to clear while nobody watches the list. */
+    private val failedAgents =
+        MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /**
+     * Takes [agentId] off [serverId]'s list at once, without the idle grace: its turn just failed
+     * (Web `clearAgent`, botiverse/slock#19729). Workers it still runs keep it in the workspace list.
+     */
+    fun clearFailedAgent(serverId: String, agentId: String) {
+        failedAgents.tryEmit(serverId.trim() to agentId.trim())
+    }
+
     /** Agents whose own status is thinking or working (used by channel "working here"). */
     fun itemsFlow(serverId: String): StateFlow<List<RaftLiveAgentActivityItem>> {
         val key = serverId.trim()
         return synchronized(lock) {
             flows.getOrPut(key) {
-                liveAgentActivityFlow(workingAgents(key), now)
+                val failed = failedAgents.filter { it.first == key }.map { it.second }
+                liveAgentActivityFlow(workingAgents(key), failed, now)
                     // A page swap keeps the list (and its order); nobody watching for a while drops it.
                     .stateIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 30_000L), emptyList())
             }
