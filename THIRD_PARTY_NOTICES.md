@@ -47,7 +47,7 @@ published package metadata (Maven POM `<licenses>`, npm registry `license`, Coco
 | io.github.vinceglb:filekit-core (transitive, via composemediaplayer) | 0.14.2 | MIT |
 | org.mobilenativefoundation.store:store5 (+ core5 / cache5 / multicast5; offline-first resources) | 5.1.0-beta01 | Apache-2.0 |
 | co.touchlab:kermit (transitive, via store5) | 2.1.0 | Apache-2.0 |
-| KaTeX fonts (`compose/designsystem/src/commonMain/composeResources/font/katex_*.ttf`, from the `katex` npm package) | 0.19.0 | MIT |
+| KaTeX fonts (`katex_*.ttf` of the `katex` npm package, shipped by io.github.huarangmeng:latex-fonts-katex 1.9.0) | 0.19.0 | MIT |
 | Test-only: junit 4.13.2 (EPL-1.0), org.json:json 20090211 (JSON License), androidx.test.* (Apache-2.0), org.robolectric:robolectric 4.14.1 (MIT), androidx.benchmark / uiautomator (Apache-2.0) | — | as listed |
 | Gradle plugins: AGP 8.13.2, Kotlin 2.1.21, KSP, Compose plugin 1.7.3, SQLDelight 2.4.1, google-services 4.5.0 | — | Apache-2.0 (google-services plugin: Apache-2.0) |
 

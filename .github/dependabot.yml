@@ -41,6 +41,8 @@ updates:
       # - latex-renderer: patched 1.9.0 iOS klibs, checked in compose/build.gradle.kts
       #   (third_party/latex-renderer-1.9.0/README.md).
       - dependency-name: io.github.huarangmeng:latex-renderer
+      #   Same version as the renderer (one catalog entry).
+      - dependency-name: io.github.huarangmeng:latex-fonts-katex*
     groups:
       # AGP gets its own PR: its R8/D8 changes have broken release dexing before.
       agp:

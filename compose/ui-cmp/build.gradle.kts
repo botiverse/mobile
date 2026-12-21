@@ -92,6 +92,16 @@ val cmpComposeResourceModules =
         ":shared-data" to "build.raft.app.resources",
     )
 
+// The KaTeX fonts of io.github.huarangmeng:latex-fonts-katex (message math, :shared). A published
+// module's iOS resources are a zip of `composeResources/<package>/...`, the same for every iOS target.
+val latexFontsIosResources by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+    attributes { attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage::class, "kotlin-multiplatformresources")) }
+}
+
+dependencies { latexFontsIosResources(libs.hrm.latex.fonts.katex.iosarm64) }
+
 val syncComposeResourcesForXcodeApp by tasks.registering(Sync::class) {
     description = "Copies CMP compose resources into the iOS app bundle (see comment above)."
     val destination = providers.gradleProperty("raft.cmp.resources.dir")
@@ -102,5 +112,6 @@ val syncComposeResourcesForXcodeApp by tasks.registering(Sync::class) {
             into("composeResources/$resourcePackage")
         }
     }
+    from(latexFontsIosResources.elements.map { files -> files.map { zipTree(it) } })
     into(destination.map { file(it) }.orElse(provider { error("Pass -Praft.cmp.resources.dir=<App>.app/compose-resources") }))
 }

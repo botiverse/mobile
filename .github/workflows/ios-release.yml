@@ -701,6 +701,7 @@ jobs:
             find "${APP_RES}/${values_dir}" -name '*.cvr' -type f 2>/dev/null | grep -q . || { echo "Compose string catalog ${values_dir} missing from app" >&2; exit 1; }
           done
           [ -f "${APP_RES}/files/reactions/reaction_atlas_v1.png" ] || { echo "reaction atlas missing (expected files/reactions/reaction_atlas_v1.png in compose-resources)" >&2; exit 1; }
+          [ -f "${APP_PATH}/compose-resources/composeResources/com.hrm.latex.fonts.katex.resources/font/katex_main_regular.ttf" ] || { echo "KaTeX fonts missing (latex-fonts-katex in compose-resources)" >&2; exit 1; }
           find "${APP_PATH}" -name 'SDWebImageSVGCoder.framework' -type d | grep -q . || { echo "SDWebImageSVGCoder.framework missing" >&2; exit 1; }
           # The QA session bootstrap is compiled only into the Debug configuration; refuse an IPA
           # that carries any of it (docs/qa-acceptance/session-bootstrap.md).

@@ -188,6 +188,9 @@ coil-svg = { group = "io.coil-kt.coil3", name = "coil-svg", version.ref = "coil"
 coil-gif = { group = "io.coil-kt.coil3", name = "coil-gif", version.ref = "coil" }
 engawapg-zoomable = { group = "net.engawapg.lib", name = "zoomable", version.ref = "zoomable" }
 hrm-latex-renderer = { group = "io.github.huarangmeng", name = "latex-renderer", version.ref = "hrmLatex" }
+# The KaTeX fonts the renderer loads by itself; the iOS module's resources are copied by :ui-cmp.
+hrm-latex-fonts-katex = { group = "io.github.huarangmeng", name = "latex-fonts-katex", version.ref = "hrmLatex" }
+hrm-latex-fonts-katex-iosarm64 = { group = "io.github.huarangmeng", name = "latex-fonts-katex-iosarm64", version.ref = "hrmLatex" }
 snipme-highlights = { group = "dev.snipme", name = "highlights", version.ref = "snipmeHighlights" }
 qrose = { group = "io.github.alexzhirkevich", name = "qrose", version.ref = "qrose" }
 store5 = { group = "org.mobilenativefoundation.store", name = "store5", version.ref = "store5" }

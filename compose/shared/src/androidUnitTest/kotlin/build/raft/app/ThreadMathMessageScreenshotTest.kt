@@ -42,8 +42,8 @@ class ThreadMathMessageScreenshotTest {
     fun mathLight() = capture("thread.math", RaftAppAppearance.Light)
 
     private fun capture(name: String, appearance: RaftAppAppearance) {
-        // The formulas lay out once the KaTeX font bytes are read; until then they show as code.
-        kotlinx.coroutines.runBlocking { build.raft.app.markdown.awaitRaftMathFonts() }
+        // The formulas lay out once the KaTeX fonts are loaded; until then they show as code.
+        awaitRaftMathFonts()
         RaftRobolectricScreenshot.capture(name, appearance, reportDir = "build/reports/home-screenshots", activities = activities) {
             val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
