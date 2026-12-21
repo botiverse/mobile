@@ -492,13 +492,7 @@ internal object AndroidUnreadNotificationPoster {
                 serverId = serverId,
                 channelId = summaryChannelId(context, entries),
                 entries = entries,
-                contentIntent =
-                    unreadSummaryContentIntent(
-                        context = context,
-                        serverId = serverId,
-                        summaryId = summaryId,
-                        entries = entries,
-                    ),
+                contentIntent = unreadSummaryContentIntent(entries),
                 number = summaryNumber(serverId, entries)
             )
         )
@@ -970,68 +964,13 @@ internal object AndroidUnreadNotificationPoster {
     }
 
     /**
-     * A tap on a server's group summary opens the single conversation directly when only one
-     * conversation is in the group (OEMs such as Huawei/EMUI collapse even a single grouped
-     * notification onto its summary card), or switches to that server's Activity tab when multiple
-     * conversations are grouped — always preserving a live app shell instead of bouncing through
-     * MainActivity with `clearTask=true` (Hands `3fef070a`).
+     * What a tap on a server's group summary opens. With several conversations in the group: nothing.
+     * The system expands the group, and each conversation in it opens itself (dm:@artin:#237). With one
+     * conversation the summary opens it, because some systems (Huawei/EMUI) show only the summary card
+     * for a group of one.
      */
-    internal fun unreadSummaryContentIntent(
-        context: Context,
-        serverId: String,
-        summaryId: Int,
-        entries: List<UnreadSummaryEntry>,
-    ): PendingIntent? {
-        val appContext = context.applicationContext
-        if (entries.size == 1) {
-            entries.single().contentIntent?.let { return it }
-        }
-        val intent =
-            unreadSummaryLaunchIntent(
-                context = appContext,
-                serverId = serverId,
-                summaryId = summaryId,
-            ) ?: appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                putExtra(EXTRA_RAFT_APP_OPEN_SOURCE, RAFT_APP_OPEN_SOURCE_PUSH_NOTIFICATION)
-            } ?: return null
-        return PendingIntent.getActivity(
-            appContext,
-            summaryId,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
-    internal fun unreadSummaryLaunchIntent(
-        context: Context,
-        serverId: String,
-        summaryId: Int,
-        multiShellHostEnabled: Boolean =
-            runCatching {
-                KeyValueChatLayoutPreferenceStore(raftSharedPreferenceStore())
-                    .readMultiShellHostEnabledSync()
-            }.getOrDefault(false),
-        currentOwner: AndroidShellRouteOwner? = currentAndroidShellRouteOwner(context.applicationContext),
-        appTasksProvider: () -> List<AndroidAppTaskSnapshot>? = { snapshotAndroidAppTasks(context.applicationContext) },
-    ): Intent? {
-        val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return null
-        val basePageData =
-            RaftCmpActivity.buildNotificationActivityAppShellPageData(
-                serverId = cleanServerId,
-                notificationId = "summary-$summaryId",
-            )
-        return buildAppShellNotificationIntent(
-            context = context.applicationContext,
-            basePageData = basePageData,
-            notificationServerId = cleanServerId,
-            multiShellHostEnabled = multiShellHostEnabled,
-            currentOwner = currentOwner,
-            appTasksProvider = appTasksProvider,
-        ).apply {
-            putExtra(EXTRA_RAFT_APP_OPEN_SOURCE, RAFT_APP_OPEN_SOURCE_PUSH_NOTIFICATION)
-        }
-    }
+    internal fun unreadSummaryContentIntent(entries: List<UnreadSummaryEntry>): PendingIntent? =
+        entries.singleOrNull()?.contentIntent
 
     /**
      * Fired when the user dismisses conversation [notificationId], so it is forgotten and its server's
