@@ -3,6 +3,7 @@ package build.raft.app
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -138,7 +139,7 @@ class AttachmentCommentsBottomInsetUiTest {
                 }
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
                 Column(Modifier.fillMaxSize().testTag(PageTag)) {
-                    Spacer(Modifier.weight(1f).testTag(AboveTag))
+                    Spacer(Modifier.weight(1f).fillMaxWidth().testTag(AboveTag))
                     content()
                 }
             }
