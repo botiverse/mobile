@@ -45,7 +45,7 @@ class ThreadComposerOriginalVideoTest {
             SharedThreadComposerDraftIntent.SetSendOriginalVideo(
                 enabled = enabled,
                 restartIdsByAttachmentId = originalVideoRestarts(enabled).associate { it.id to "picked-again-${it.id}" },
-                expectedDraftKey = draftKey,
+                expectedDraftKey = this@ThreadComposerOriginalVideoTest.draftKey,
             )
         )
 
