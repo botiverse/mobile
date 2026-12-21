@@ -202,7 +202,7 @@
     <string name="settings_account_logout_confirm">Выйти из аккаунта на этом устройстве? Аккаунт и данные сохранятся, войти снова можно в любой момент.</string>
     <string name="settings_account_logout_signing_out">Выход…</string>
     <string name="settings_account_delete">Удалить аккаунт</string>
-    <string name="settings_account_delete_detail">Запросить безвозвратное удаление аккаунта Raft и личных данных.</string>
+    <string name="settings_account_delete_detail">Вы выйдете из аккаунта на всех устройствах, а его удаление будет запланировано. Отменить удаление можно до назначенной даты.</string>
     <string name="settings_account_delete_action">Удалить аккаунт</string>
     <string name="settings_step_up_title">Подтвердите, что это вы</string>
     <string name="settings_step_up_description">Чтобы изменить способ входа, нужно заново пройти второй шаг. Подтверждение действует 10 минут.</string>
@@ -3292,7 +3292,7 @@
     <string name="settings_option_on">Включено</string>
     <string name="settings_option_off">Выключено</string>
     <string name="settings_appearance_loading">Загрузка настроек оформления…</string>
-    <string name="settings_appearance_message_font_size_title">Размер шрифта</string>
+    <string name="settings_appearance_message_font_size_title">Размер шрифта сообщений</string>
     <string name="settings_appearance_message_font_size_description">Меняет размер текста во всём приложении только на этом устройстве. Не синхронизируется с аккаунтом.</string>
     <string name="settings_appearance_message_font_size_small">Мелкий</string>
     <string name="settings_appearance_message_font_size_medium">Средний</string>
@@ -5566,12 +5566,12 @@
     <string name="settings_notifications_followed_thread_replies_title">Ответы в ветках, на которые я подписан</string>
     <string name="settings_notifications_followed_thread_replies_detail">Если выключить, ответ в ветке или задаче, на которую вы подписаны, придёт уведомлением, только если в нём есть @упоминание вас. Ветка остаётся в Активности.</string>
     <string name="settings_notifications_account_save_failed">Не удалось сохранить настройки уведомлений. Попробуйте ещё раз.</string>
-    <string name="settings_notifications_mobile_delay_title">Задержка уведомлений на телефоне</string>
-    <string name="settings_notifications_mobile_delay_always">Сразу</string>
+    <string name="settings_notifications_mobile_delay_title">Оповещения на телефоне</string>
+    <string name="settings_notifications_mobile_delay_always">Всегда</string>
     <string name="settings_notifications_mobile_delay_always_detail">Уведомления приходят на телефон, даже когда вы за компьютером.</string>
-    <string name="settings_notifications_mobile_delay_inactive">Когда за компьютером нет активности</string>
-    <string name="settings_notifications_mobile_delay_minute_1">Через 1 минуту без активности за компьютером</string>
-    <string name="settings_notifications_mobile_delay_minutes">Через %1$d мин без активности за компьютером</string>
+    <string name="settings_notifications_mobile_delay_inactive">Когда я не активен</string>
+    <string name="settings_notifications_mobile_delay_minute_1">Через 1 мин отсутствия</string>
+    <string name="settings_notifications_mobile_delay_minutes">Через %1$d мин отсутствия</string>
     <string name="message_mention_sender">Упомянуть @%1$s</string>
     <string name="message_sender_copy_name">Копировать имя</string>
     <string name="message_sender_copy_handle">Копировать имя пользователя</string>
@@ -5619,8 +5619,8 @@
     <string name="settings_notifications_pause_custom_label">Приостановить до</string>
     <string name="settings_notifications_pause_apply">Приостановить</string>
     <string name="settings_notifications_quiet_hours_stored_zone">Сохранено для часового пояса %1$s. Если изменить время, оно сохранится для часового пояса этого устройства.</string>
-    <string name="settings_notifications_content_section">Содержимое</string>
-    <string name="settings_notifications_mobile_delay_detail">Задерживать уведомления на телефоне, пока вы активны за компьютером</string>
+    <string name="settings_notifications_content_section">Все устройства</string>
+    <string name="settings_notifications_mobile_delay_detail">Вы активны, если пользовались Raft на компьютере в последние 3 минуты.</string>
     <string name="settings_notifications_servers_section">Серверы</string>
     <string name="settings_notifications_servers_current">%1$s (текущий)</string>
     <string name="settings_notifications_servers_customized_one">%1$d канал с особыми настройками</string>

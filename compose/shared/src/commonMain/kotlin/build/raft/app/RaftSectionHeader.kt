@@ -383,6 +383,9 @@ internal fun RaftTopPageHeader(
                         Modifier
                     }
                 val shownSubtitle = subtitle?.takeIf { it.isNotBlank() }
+                // raft-ui PanelMeta on the frame layer (`foreground-on-frame-muted`); canvas heads keep `foreground-hint`.
+                val onFrameBackground = backgroundColor == RaftColor.Frame && !raftSideColumnActive()
+                val subtitleColor = if (onFrameBackground) RaftTheme.colors.foregroundOnFrameMuted else RaftColor.ForegroundHint
                 val titleHeadingModifier = if (title.isNotBlank()) Modifier.semantics { heading() } else Modifier
                 if (subtitleInline && (subtitleContent != null || shownSubtitle != null)) {
                     Row(
@@ -430,7 +433,7 @@ internal fun RaftTopPageHeader(
                                 modifier = Modifier.raftSlot("panel-meta").weight(1f).alignByBaseline(),
                                 // raft-ui PanelMeta: font-sans text-caption (12/16 500).
                                 style = inlineSubtitleStyle,
-                                color = RaftColor.ForegroundHint,
+                                color = subtitleColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -446,7 +449,7 @@ internal fun RaftTopPageHeader(
                                     modifier = Modifier.raftSlot("panel-meta"),
                                     // raft-ui PanelMeta: font-sans text-caption (12/16 500).
                                     style = RaftType.Caption,
-                                    color = RaftColor.ForegroundHint,
+                                    color = subtitleColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )

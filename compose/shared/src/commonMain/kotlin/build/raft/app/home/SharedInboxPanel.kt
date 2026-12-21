@@ -78,6 +78,7 @@ import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.LocalRaftContentColor
+import build.raft.app.shell.raftSideColumnActive
 import build.raft.app.data.InboxSnapshot
 import build.raft.app.data.RaftRealtimeEvents
 import build.raft.app.data.activityVisibleSummaryCounts
@@ -2130,6 +2131,12 @@ internal fun SharedActivityHeader(
                 "$unreadSubtitle · ${stringResource(Res.string.activity_header_to_answer_count, toAnswerCount)}"
             else -> unreadSubtitle
         }
+    val subtitleMetaColor =
+        if (mainTab && RaftTheme.scale != RaftScale.Wide && !raftSideColumnActive()) {
+            RaftTheme.colors.foregroundOnFrameMuted
+        } else {
+            RaftColor.ForegroundHint
+        }
     val subtitleContent: (@Composable () -> Unit)? =
         if (interactiveCounts) {
             {
@@ -2138,6 +2145,7 @@ internal fun SharedActivityHeader(
                     toAnswerCount = toAnswerCount,
                     onSelectUnreadFilter = onSelectUnreadFilter,
                     onSelectToAnswerFilter = onSelectToAnswerFilter,
+                    color = subtitleMetaColor,
                 )
             }
         } else {
@@ -2274,6 +2282,7 @@ private fun ActivityHeaderFilterSubtitle(
     toAnswerCount: Int,
     onSelectUnreadFilter: () -> Unit,
     onSelectToAnswerFilter: () -> Unit,
+    color: Color = RaftColor.ForegroundHint,
 ) {
     val toAnswerText =
         if (toAnswerCount > 0) stringResource(Res.string.activity_header_to_answer_count, toAnswerCount) else null
@@ -2291,7 +2300,7 @@ private fun ActivityHeaderFilterSubtitle(
                         tier = RaftHoverTier.Subtle,
                     ),
             style = RaftType.Caption,
-            color = RaftColor.ForegroundHint,
+            color = color,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -2299,7 +2308,7 @@ private fun ActivityHeaderFilterSubtitle(
             Text(
                 text = " · ",
                 style = RaftType.Caption,
-                color = RaftColor.ForegroundHint,
+                color = color,
                 maxLines = 1,
             )
             Text(
@@ -2314,7 +2323,7 @@ private fun ActivityHeaderFilterSubtitle(
                             tier = RaftHoverTier.Subtle,
                         ),
                 style = RaftType.Caption,
-                color = RaftColor.ForegroundHint,
+                color = color,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

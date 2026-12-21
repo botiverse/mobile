@@ -68,6 +68,7 @@ import build.raft.designsystem.tokens.RaftStroke
 import build.raft.designsystem.tokens.RaftUiThemeColors
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlin.math.roundToInt
 
 // Navigation selection (States > Selected: navigation): the selected tab, segment or
 // pressed toggle is the yellow active sticker (RaftStates.kt) in every one of these.
@@ -158,7 +159,9 @@ internal fun RaftTabStripImpl(
                     .fillMaxWidth()
                     .height((height - RaftStroke.Hairline).coerceAtLeast(0.dp))
                     // Read in the draw phase: reaching an edge redraws, the modifiers stay.
-                    .raftEdgeFade(colors.layerCanvas, start = { scroll.canScrollBackward }, end = { scroll.canScrollForward })
+                    // 1px threshold matches raft-ui `useScrollGroup` and `raftScrollEdgeFade` so
+                    // subpixel rounding on the last tab never leaves a phantom fade over it.
+                    .raftEdgeFade(colors.layerCanvas, start = { scroll.value > 1 }, end = { scroll.value < scroll.maxValue - 1 })
                     .then(backSwipe.modifier)
                     .horizontalScroll(scroll, enabled = backSwipe.userScrollEnabled),
                 contentAlignment = Alignment.CenterStart,
@@ -191,7 +194,9 @@ internal fun RaftTabStripImpl(
                 .fillMaxWidth()
                 .then(if (inHead) Modifier.raftRingRoom(raftTabsRingRoom(variant)) else Modifier)
                 // Read in the draw phase: reaching an edge redraws, the modifiers stay.
-                .raftEdgeFade(colors.layerCanvas, start = { scroll.canScrollBackward }, end = { scroll.canScrollForward })
+                // 1px threshold matches raft-ui `useScrollGroup` and `raftScrollEdgeFade` so
+                // subpixel rounding on the last tab never leaves a phantom fade over it.
+                .raftEdgeFade(colors.layerCanvas, start = { scroll.value > 1 }, end = { scroll.value < scroll.maxValue - 1 })
                 .then(backSwipe.modifier)
                 .horizontalScroll(scroll, enabled = backSwipe.userScrollEnabled),
         ) {
@@ -219,7 +224,7 @@ internal fun RaftTabStripImpl(
     }
 }
 
-/** A [RaftTabStrip]'s side padding (raft-ui ConversationPanelTabs `px-4`), also its reveal inset. */
+/** A [RaftTabStrip]'s side padding (raft-ui ConversationPanelTabs `px-4`). */
 private val RaftTabStripInset = 16.dp
 
 /**
@@ -334,9 +339,10 @@ fun RaftTab(
     val select = Modifier.selectable(selected, source, indication = null, enabled = enabled, role = Role.Tab, onClick = onClick)
     val target = if (variant == RaftTabsVariant.Default) Modifier.raftTouchTarget(enabled, source, onClick) else Modifier
     val strip = LocalRaftTabStripScroll.current
-    // raft-ui useTabsRowOverflow: the selected tab is revealed with the row's own padding round
-    // it, so the last tab lands at the strip's end (no fade left over it), not 8dp short.
-    val reveal = if (strip != null) Modifier.raftRevealInStripWhen(selected, strip, room = RaftTabStripInset) else Modifier
+    // Reveal with a full fade width (`RaftEdgeFadeWidth`, 24dp) of breathing room around the
+    // selected tab so an intermediate selected tab never sits inside the right/left edge fade, and
+    // the last tab clamps cleanly to `scroll.maxValue` (no fade left over it).
+    val reveal = if (strip != null) Modifier.raftRevealInStripWhen(selected, strip, room = RaftEdgeFadeWidth) else Modifier
     when (variant) {
         // raft-ui's `tabs-tab` slot; a page's own name on the tab wins.
         RaftTabsVariant.Default -> {
@@ -373,7 +379,7 @@ private fun Modifier.raftRevealInStripWhen(active: Boolean, strip: RaftTabStripS
         initial.pending = false
         val content = strip.content ?: return@LaunchedEffect
         if (!coordinates.isAttached || !content.isAttached) return@LaunchedEffect
-        val left = content.localPositionOf(coordinates, Offset.Zero).x.toInt()
+        val left = content.localPositionOf(coordinates, Offset.Zero).x.roundToInt()
         val right = left + coordinates.size.width
         // The scroll value runs from the start edge: from the right in right-to-left.
         val fromStart = if (layoutDirection == LayoutDirection.Rtl) content.size.width - right else left

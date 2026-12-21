@@ -195,8 +195,8 @@ fun RaftAgentTag(modifier: Modifier = Modifier, text: String = "agent") {
  * The runtime chip, after the web AgentDetailPanel `RUNTIME_CHIP_CLASS`: the soft
  * `information` Badge in machine type (`font-mono text-mono-meta font-normal`), so a runtime
  * name ("Claude Code", "Built-in Pi") reads as what a machine runs, not as a word.
- * [showCpuIcon] leads it with Lucide `cpu` (14dp, badge ink), as the profile hero does
- * (`agent-profile-runtime-chip`); the Runtime row of the config section leaves it out.
+ * [showCpuIcon] leads it with Lucide `cpu` (14dp, badge ink); [leadingGlyph] picks another
+ * leading glyph (the profile hero and Runtime config row pass [RaftGlyph.SquareTerminal]).
  * [trailing] is the account-usage light (web `RuntimeAccountUsageChip`: Status `sm`, `ml-1`).
  * [onClick], [onClickLabel] and [copyText] as on [RaftBadge]: a chip rendered as a button (it
  * opens the runtime's usage), whose long press copies [copyText].
