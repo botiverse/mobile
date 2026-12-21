@@ -153,7 +153,7 @@ internal fun AgentToolStuckNotice(
             RaftText(
                 text = text,
                 style = typography.footnote,
-                color = if (toolStuck.outputUnreported) colors.foregroundSecondary else colors.warningStrong,
+                color = if (toolStuck.outputUnreported) colors.foregroundMuted else colors.warningStrong,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
