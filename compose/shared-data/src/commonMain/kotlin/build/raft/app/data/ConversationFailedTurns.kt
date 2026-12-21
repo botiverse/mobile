@@ -19,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -908,6 +909,7 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
      * Hides [notice] for this user (`#proj-runtime:#173`). The notice disappears at once; when the
      * server call fails it comes back (unless something newer for that agent arrived meanwhile), an
      * authoritative read is queued, and `Failed` is returned so the caller shows an error toast.
+     * Cancelling the caller does not cancel the request.
      */
     suspend fun dismiss(
         serverId: String,
@@ -945,26 +947,31 @@ class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
                 }
                 OptimisticDismiss(held, previousPushMs)
             } ?: return AgentFailedTurnDismissResult.Success
-        val result =
-            try {
-                dispatchDismiss(ServerId(cleanServer), notice)
-            } catch (cancellation: CancellationException) {
-                rollbackDismiss(cleanServer, key, agentId, turnId, hideMs, hidden)
-                throw cancellation
-            } catch (_: Exception) {
-                AgentFailedTurnDismissResult.Failed()
-            }
-        if (result is AgentFailedTurnDismissResult.Failed) {
-            rollbackDismiss(cleanServer, key, agentId, turnId, hideMs, hidden)
-            refresh(
-                cleanServer,
-                FailedTurnConversationTarget(
-                    channelId = notice.channelId.value,
-                    parentMessageId = notice.parentMessageId?.value,
-                ),
-            )
-        }
-        return result
+        // In the store's scope: hiding the last notice removes the line that made this call (and the
+        // user may leave the page), and that must neither cancel the request nor bring the notice back.
+        return scope
+            .async {
+                val result =
+                    try {
+                        dispatchDismiss(ServerId(cleanServer), notice)
+                    } catch (cancellation: CancellationException) {
+                        rollbackDismiss(cleanServer, key, agentId, turnId, hideMs, hidden)
+                        throw cancellation
+                    } catch (_: Exception) {
+                        AgentFailedTurnDismissResult.Failed()
+                    }
+                if (result is AgentFailedTurnDismissResult.Failed) {
+                    rollbackDismiss(cleanServer, key, agentId, turnId, hideMs, hidden)
+                    refresh(
+                        cleanServer,
+                        FailedTurnConversationTarget(
+                            channelId = notice.channelId.value,
+                            parentMessageId = notice.parentMessageId?.value,
+                        ),
+                    )
+                }
+                result
+            }.await()
     }
 
     private class OptimisticDismiss(

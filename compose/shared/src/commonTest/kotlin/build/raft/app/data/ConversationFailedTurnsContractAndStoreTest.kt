@@ -642,6 +642,46 @@ class ConversationFailedTurnsContractAndStoreTest {
         assertFalse(store.state.value.heldNoticesFor(server, target).single().notice.canRetry)
     }
 
+    /** Hiding the last notice removes the line that asked for it: that must not cancel the request. */
+    @Test
+    fun cancellingTheDismissCallerKeepsTheRequestAndTheNoticeHidden() = runTest {
+        var clock = 1_000L
+        val reads = GatedFailedTurnReads()
+        val dismissals = mutableListOf<CompletableDeferred<AgentFailedTurnDismissResult>>()
+        var requestCompleted = false
+        val store =
+            SharedConversationFailedTurnStore(
+                scope = backgroundScope,
+                fetchNotices = { _, _ -> reads.fetch() },
+                fetchDetail = { _, _, _ -> null },
+                dispatchRetry = { _, _ -> AgentFailedTurnRetryResult.Success },
+                dispatchDismiss = { _, _ ->
+                    val call = CompletableDeferred<AgentFailedTurnDismissResult>()
+                    dismissals += call
+                    call.await().also { requestCompleted = true }
+                },
+                now = { clock },
+            )
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+        val notice = noticeFixture(turnId = "turn-1").copy(canDismiss = true)
+        store.acquire(server, target)
+        runCurrent()
+        reads.pending[0].complete(listOf(notice))
+        runCurrent()
+
+        clock = 2_000L
+        val caller = async { store.dismiss(server, notice) }
+        runCurrent()
+        caller.cancel()
+        runCurrent()
+        assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty(), "the notice does not come back")
+
+        dismissals.single().complete(AgentFailedTurnDismissResult.Success)
+        runCurrent()
+        assertTrue(requestCompleted, "the request ran to its end")
+        assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty())
+    }
+
     /** A store whose reads each wait on their own deferred, so a test controls when each lands. */
     private class GatedFailedTurnReads {
         val pending = mutableListOf<CompletableDeferred<List<AgentFailedTurnNotice>?>>()
