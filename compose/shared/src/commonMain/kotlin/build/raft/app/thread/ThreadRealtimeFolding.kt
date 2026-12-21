@@ -516,23 +516,24 @@ internal class ThreadRealtimeFolding(
                         event.refreshHeldRowsConversationIds.isNotEmpty() &&
                         currentPayload.matchesAnyConversationId(event.refreshHeldRowsConversationIds) &&
                         (currentPayload.messages.isNotEmpty() || currentPayload.originMessage != null)
+                val matchingRecovery =
+                    realtimeGapRecoveryState?.takeIf { state ->
+                        state.staleToken == eventStaleToken && state.routeIdentity == eventRouteIdentity
+                    }
+                val matchingPagination =
+                    loadNewerState?.takeIf { state ->
+                        state.staleToken == eventStaleToken && state.routeIdentity == eventRouteIdentity
+                    }
                 val realtimeGapServerSeq =
                     currentPayload.realtimeNewerGapServerSeq(
                         event = event,
                         activeReplyParentMessageId = activeReplyParentMessageId,
+                        fillRunning = matchingRecovery != null || matchingPagination != null,
                     )
                 if (realtimeGapServerSeq != null) {
                     // Messages are missing before this one: an answer in flight cannot be completed
                     // from the held events alone.
                     recordInFlightRealtime(eventStaleToken, event = null)
-                    val matchingRecovery =
-                        realtimeGapRecoveryState?.takeIf { state ->
-                            state.staleToken == eventStaleToken && state.routeIdentity == eventRouteIdentity
-                        }
-                    val matchingPagination =
-                        loadNewerState?.takeIf { state ->
-                            state.staleToken == eventStaleToken && state.routeIdentity == eventRouteIdentity
-                        }
                     if (matchingRecovery != null || matchingPagination != null) {
                         val missingThroughSeq = (realtimeGapServerSeq - 1L).coerceAtLeast(0L)
                         if (matchingRecovery != null && missingThroughSeq > matchingRecovery.targetSeq) {
