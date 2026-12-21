@@ -125,6 +125,35 @@ class SharedThreadStoreReadPastMissedMessagesTest {
         h.close()
     }
 
+    /** m16 comes right after m15, which is listed above the hole: no gap of its own, but m11-m13 are still missing. */
+    @Test
+    fun aMessageRightAfterOneShownAboveTheHoleAsksForTheMissedOnesAgain() = runTest {
+        val h = harness()
+        h.api.releaseCatchUp = CompletableDeferred()
+        h.failFills(1 + RESUME_CATCH_UP_MAX_RETRIES)
+        h.arrives(14L)
+        h.arrives(15L) // folded into the list while the fill runs
+        h.api.releaseCatchUp?.complete(Unit)
+        wait(30_000)
+        assertEquals(listOf(10L, 15L), h.shownSeqs)
+        assertEquals(1 + RESUME_CATCH_UP_MAX_RETRIES, h.api.catchUpCalls, "the retries are used up")
+
+        h.api.catchUpBodyTexts.addLast(pageRangeResponse(10L..16L))
+        h.arrives(16L)
+        wait(1)
+        assertEquals((10L..16L).toList(), h.shownSeqs)
+        assertEquals(2 + RESUME_CATCH_UP_MAX_RETRIES, h.api.catchUpCalls, "asked once more, for the new message")
+        h.pageShowsItsTail()
+        wait(ActivityReadOnArrivalMaxWaitMillis)
+        assertEquals(16L, h.lastReadSeq)
+
+        h.arrives(17L)
+        wait(1)
+        assertEquals((10L..17L).toList(), h.shownSeqs)
+        assertEquals(2 + RESUME_CATCH_UP_MAX_RETRIES, h.api.catchUpCalls, "nothing is missing any more")
+        h.close()
+    }
+
     @Test
     fun aLaterFillStartsFromBelowTheHoleNotFromTheMessageAboveIt() = runTest {
         val h = harness()
