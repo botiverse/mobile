@@ -1010,14 +1010,14 @@ internal fun appShellMobileServerMenuEntries(
  * - When [appsEnabled] is false: built-in places only (skips `app:` entries).
  * - When [appsEnabled] is true (and `!isGuest`): includes usable installed App places with their
  *   icon and zero unread badge/dot.
- * - Preserves `mobilePlaces` order, including `search` ([AppShellRailSearchKey]) in its exact
- *   `mobilePlaces` slot so folding/unfolding keeps positions 1..4 consistent.
+ * - Preserves `mobilePlaces` order, with [searchItem] ([AppShellRailSearchKey]) in its `search` slot;
+ *   null (the top bar holds Search) leaves it out.
  * - Filters hidden built-ins (`artifacts` behind flag; `members`/`computers`/`apps` hidden for guests).
  * - NEVER called on Desktop Compose (`raftPlatformIsDesktop() == true`).
  */
 internal fun projectNativeTabletRailItemsFromMobilePlaces(
     builtInItems: List<RaftBottomTabItemPayload>,
-    searchItem: RaftBottomTabItemPayload,
+    searchItem: RaftBottomTabItemPayload?,
     mobilePlaces: List<RaftRailPlace>?,
     artifactsEnabled: Boolean,
     isGuest: Boolean,
@@ -1025,7 +1025,7 @@ internal fun projectNativeTabletRailItemsFromMobilePlaces(
     resolveIconUrl: (String?) -> String? = { it },
 ): List<RaftBottomTabItemPayload> {
     val itemsByPlaceId = linkedMapOf<String, RaftBottomTabItemPayload>()
-    itemsByPlaceId["search"] = searchItem
+    searchItem?.let { itemsByPlaceId["search"] = it }
     builtInItems.forEach { item ->
         val placeId = raftMobilePlaceKeyForShellTab(item.key) ?: return@forEach
         if (placeId != "search") {
@@ -1306,13 +1306,14 @@ internal fun appShellTryOpenMobileAppTab(
 /**
  * Resolves the active navigation rail items:
  * - Native Android / iOS tablet & foldable with `tab_bar_places_v0` ON -> projects from `mobilePlaces`
- *   (including `search` in its slot so fold/unfold preserves positions 1..4, plus installed Apps
- *   when `tab_bar_apps_v1` is also ON).
+ *   (plus installed Apps when `tab_bar_apps_v1` is also ON). `search` keeps its slot only without
+ *   the top bar ([railWithoutTopBar]): the top bar has its own search field (artin 2026-12-21).
  * - Desktop Compose (always) or Android / iOS with `tab_bar_places_v0` OFF -> keeps existing
  *   `rail_places_v0` / `railTabOrder` untouched.
  */
 internal fun appShellResolvedRailItems(
     useNativeMobileRailPlaces: Boolean,
+    railWithoutTopBar: Boolean,
     baseRailItems: List<RaftBottomTabItemPayload>,
     searchLabel: String,
     railInlineSecondaryDestination: String?,
@@ -1327,14 +1328,20 @@ internal fun appShellResolvedRailItems(
     clearSelection: Boolean = false,
 ): List<RaftBottomTabItemPayload> {
     if (useNativeMobileRailPlaces) {
-        val searchOpen = !clearSelection && activeAppTabKey == null && railInlineSecondaryDestination == AppShellRailSearchKey
+        val searchOpen =
+            railWithoutTopBar && !clearSelection && activeAppTabKey == null &&
+                railInlineSecondaryDestination == AppShellRailSearchKey
         val searchItem =
-            RaftBottomTabItemPayload(
-                key = AppShellRailSearchKey,
-                label = searchLabel,
-                iconName = RaftNavPresentation.Rail.iconOf(RaftAppDestination.Search).lucide,
-                selected = searchOpen,
-            )
+            if (railWithoutTopBar) {
+                RaftBottomTabItemPayload(
+                    key = AppShellRailSearchKey,
+                    label = searchLabel,
+                    iconName = RaftNavPresentation.Rail.iconOf(RaftAppDestination.Search).lucide,
+                    selected = searchOpen,
+                )
+            } else {
+                null
+            }
         val projected =
             projectNativeTabletRailItemsFromMobilePlaces(
                 builtInItems = baseRailItems,

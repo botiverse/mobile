@@ -384,6 +384,7 @@ class MobileAppTabsStateTest {
         val activeRail =
             appShellResolvedRailItems(
                 useNativeMobileRailPlaces = true,
+                railWithoutTopBar = false,
                 baseRailItems = builtInRail,
                 searchLabel = "Search",
                 railInlineSecondaryDestination = null,
@@ -402,6 +403,7 @@ class MobileAppTabsStateTest {
         val clearedRail =
             appShellResolvedRailItems(
                 useNativeMobileRailPlaces = true,
+                railWithoutTopBar = false,
                 baseRailItems = builtInRail,
                 searchLabel = "Search",
                 railInlineSecondaryDestination = null,

@@ -6442,6 +6442,7 @@ private fun RaftAppShellReadyContent(
                         val railItems =
                             appShellResolvedRailItems(
                                 useNativeMobileRailPlaces = useNativeMobileRailPlaces,
+                                railWithoutTopBar = railWithoutTopBar,
                                 baseRailItems = baseRailItems,
                                 searchLabel = searchTabLabel,
                                 railInlineSecondaryDestination = railInlineSecondaryDestination,

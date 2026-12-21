@@ -681,10 +681,11 @@ class RaftMobileRailPlacesTest {
                     placeableApps = listOf(stampApp),
                 )
 
-            // Native tablet/foldable rail reads mobilePlaces (skipping `app:`, preserving `search` in slot 1).
-            val tabletRail =
+            // Native tablet/foldable rail reads mobilePlaces (skipping `app:`). Search is in the rail only without the top bar.
+            fun tabletRail(railWithoutTopBar: Boolean) =
                 appShellResolvedRailItems(
                     useNativeMobileRailPlaces = true,
+                    railWithoutTopBar = railWithoutTopBar,
                     baseRailItems = builtInItems,
                     searchLabel = "Search",
                     railInlineSecondaryDestination = null,
@@ -697,7 +698,11 @@ class RaftMobileRailPlacesTest {
                 )
             assertEquals(
                 listOf("tasks", AppShellRailSearchKey, "artifacts", "home", "activity", "members", "computers", "apps"),
-                tabletRail.map { it.key },
+                tabletRail(railWithoutTopBar = true).map { it.key },
+            )
+            assertEquals(
+                listOf("tasks", "artifacts", "home", "activity", "members", "computers", "apps"),
+                tabletRail(railWithoutTopBar = false).map { it.key },
             )
 
             // Native tablet rail for guest hides members/computers/apps.
@@ -715,6 +720,7 @@ class RaftMobileRailPlacesTest {
             val desktopRail =
                 appShellResolvedRailItems(
                     useNativeMobileRailPlaces = false,
+                    railWithoutTopBar = false,
                     baseRailItems = builtInItems,
                     searchLabel = "Search",
                     railInlineSecondaryDestination = null,
