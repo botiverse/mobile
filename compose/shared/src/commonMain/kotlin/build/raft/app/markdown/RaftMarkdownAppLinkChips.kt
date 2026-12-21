@@ -422,7 +422,7 @@ internal fun ArtifactKind.lucideIcon(): RaftLucideIconName =
         ArtifactKind.Video -> RaftLucideIconName.FileVideoCamera
         ArtifactKind.Csv -> RaftLucideIconName.FileSpreadsheet
         ArtifactKind.Other -> RaftLucideIconName.FileQuestionMark
-        ArtifactKind.Markdown, ArtifactKind.Text, ArtifactKind.Pdf -> RaftLucideIconName.FileText
+        ArtifactKind.Markdown, ArtifactKind.Feed, ArtifactKind.Text, ArtifactKind.Pdf -> RaftLucideIconName.FileText
     }
 
 internal const val RaftArtifactLinkTag = "raft.build.markdown.artifactLink"

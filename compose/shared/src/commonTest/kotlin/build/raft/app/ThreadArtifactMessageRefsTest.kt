@@ -16,6 +16,7 @@ import build.raft.app.data.ArtifactSummary
 import build.raft.app.data.ArtifactSummaryAnswer
 import build.raft.app.data.artifactWebUrl
 import build.raft.app.links.planRaftMessageLinks
+import build.raft.app.markdown.lucideIcon
 import build.raft.app.resources.*
 import build.raft.app.thread.ArtifactCardMenuAction
 import build.raft.app.thread.ArtifactCardMenuItemSpec
@@ -25,6 +26,7 @@ import build.raft.app.thread.ArtifactFactPart
 import build.raft.app.thread.ThreadArtifactMessageRef
 import build.raft.app.thread.ThreadArtifactMessageRefsView
 import build.raft.app.thread.artifactCardFactParts
+import build.raft.app.thread.artifactKindFactParts
 import build.raft.app.thread.artifactCardKeyboardMenuAnchorPx
 import build.raft.app.thread.artifactCardMenuItems
 import build.raft.app.thread.artifactCardOpensContextMenuForKey
@@ -117,6 +119,22 @@ class ThreadArtifactMessageRefsTest {
         )
         assertEquals(listOf(ArtifactFactPart.LatestIs(5)), artifactCardFactParts(summary(version = 3, pinned = true, latestVersion = 5)))
         assertEquals(emptyList(), artifactCardFactParts(summary(version = 3, pinned = false, latestVersion = 5)), "unpinned shows the latest")
+    }
+
+    @Test
+    fun feedArtifactUsesFeedBadgeFileTextIconAndNoRawSizeFact() {
+        assertEquals(ArtifactKind.Feed, ArtifactKind.fromWire("feed"))
+        assertEquals("FEED", ArtifactKind.Feed.badge)
+        assertEquals(RaftLucideIconName.FileText, ArtifactKind.Feed.lucideIcon())
+        assertEquals(RaftArtifactSplashIcon.Doc, raftArtifactSplashIcon(ArtifactKind.Feed))
+        assertEquals(
+            emptyList(),
+            artifactKindFactParts(summary(kind = ArtifactKind.Feed, facts = ArtifactFacts(sizeBytes = 2048))),
+        )
+        assertEquals(
+            listOf(ArtifactFactPart.LatestIs(5)),
+            artifactCardFactParts(summary(kind = ArtifactKind.Feed, version = 2, pinned = true, latestVersion = 5, facts = ArtifactFacts(sizeBytes = 2048))),
+        )
     }
 
     @Test

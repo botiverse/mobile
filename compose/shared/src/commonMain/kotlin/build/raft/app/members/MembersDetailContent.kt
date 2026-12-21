@@ -999,6 +999,7 @@ internal fun MembersDetailContent(
     var loadedWorkspaceDirs by remember(member.id.value) { mutableStateOf<Map<String, List<RaftWorkspaceNode>>>(emptyMap()) }
     var loadingWorkspaceDirs by remember(member.id.value) { mutableStateOf<Set<String>>(emptySet()) }
     var workspaceDirErrors by remember(member.id.value) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var workspaceGeneration by remember(member.id.value) { mutableStateOf(0) }
     // Hoisted above TabPager so Usage and App Events survive horizontal tab disposal (#proj-mobile:#386).
     val usageTabState = remember(member.id.value, currentServerId) { MembersAgentUsageTabState() }
     val appEventsState = remember(member.id.value, currentServerId) { MembersAgentAppEventsState() }
@@ -1079,18 +1080,19 @@ internal fun MembersDetailContent(
         visitedAgentTabs = visitedAgentTabs + selectedTab
     }
     fun loadWorkspaceRoot() {
+        val generation = ++workspaceGeneration
+        expandedWorkspaceDirs = emptySet()
+        loadedWorkspaceDirs = emptyMap()
+        loadingWorkspaceDirs = emptySet()
+        workspaceDirErrors = emptyMap()
         val callback = agentWorkspaceTreeLoader
         if (callback == null) {
             workspaceTreeState = MembersAgentWorkspaceTreeState.Error(ScreenError("workspace_loader_unavailable"))
             return
         }
+        workspaceTreeState = MembersAgentWorkspaceTreeState.Loading
         scope.launch {
-            workspaceTreeState = MembersAgentWorkspaceTreeState.Loading
-            expandedWorkspaceDirs = emptySet()
-            loadedWorkspaceDirs = emptyMap()
-            loadingWorkspaceDirs = emptySet()
-            workspaceDirErrors = emptyMap()
-            workspaceTreeState =
+            val nextTreeState =
                 try {
                     callback(member.id).toMembersWorkspaceTreeState()
                 } catch (cancellation: CancellationException) {
@@ -1098,36 +1100,34 @@ internal fun MembersDetailContent(
                 } catch (_: Throwable) {
                     MembersAgentWorkspaceTreeState.Error(ScreenError("workspace_root_failed"))
                 }
+            if (workspaceGeneration == generation) {
+                workspaceTreeState = nextTreeState
+            }
         }
     }
-    fun toggleWorkspaceDirectory(path: String) {
-        val expanded = path in expandedWorkspaceDirs
-        expandedWorkspaceDirs =
-            if (expanded) {
-                expandedWorkspaceDirs - path
-            } else {
-                expandedWorkspaceDirs + path
-            }
-        if (!expanded && path !in loadedWorkspaceDirs && path !in loadingWorkspaceDirs) {
-            val callback = agentWorkspaceChildrenLoader
-            if (callback == null) {
-                workspaceDirErrors = workspaceDirErrors +
-                    (path to "workspace_children_unavailable".userFacingErrorCodeMessage(errorStrings))
-                return
-            }
-            scope.launch {
-                loadingWorkspaceDirs = loadingWorkspaceDirs + path
-                workspaceDirErrors = workspaceDirErrors - path
-                when (
-                    val result =
-                        try {
-                            callback(member.id, path)
-                        } catch (cancellation: CancellationException) {
-                            throw cancellation
-                        } catch (_: Throwable) {
-                            DataResult.Error(ScreenError("workspace_children_failed"))
-                        }
-                ) {
+    fun loadWorkspaceDirectory(path: String) {
+        if (path in loadingWorkspaceDirs) return
+        val callback = agentWorkspaceChildrenLoader
+        if (callback == null) {
+            workspaceDirErrors = workspaceDirErrors +
+                (path to "workspace_children_unavailable".userFacingErrorCodeMessage(errorStrings))
+            return
+        }
+        val generation = workspaceGeneration
+        loadingWorkspaceDirs = loadingWorkspaceDirs + path
+        workspaceDirErrors = workspaceDirErrors - path
+        scope.launch {
+            try {
+                val result =
+                    try {
+                        callback(member.id, path)
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (_: Throwable) {
+                        DataResult.Error(ScreenError("workspace_children_failed"))
+                    }
+                if (workspaceGeneration != generation) return@launch
+                when (result) {
                     is DataResult.Content ->
                         loadedWorkspaceDirs = loadedWorkspaceDirs + (path to result.data.children)
                     is DataResult.Empty ->
@@ -1139,9 +1139,27 @@ internal fun MembersDetailContent(
                         workspaceDirErrors = workspaceDirErrors +
                             (path to result.error.userFacingMessage(errorStrings))
                 }
-                loadingWorkspaceDirs = loadingWorkspaceDirs - path
+            } finally {
+                if (workspaceGeneration == generation) {
+                    loadingWorkspaceDirs = loadingWorkspaceDirs - path
+                }
             }
         }
+    }
+    fun toggleWorkspaceDirectory(path: String) {
+        val expanded = path in expandedWorkspaceDirs
+        expandedWorkspaceDirs =
+            if (expanded) {
+                expandedWorkspaceDirs - path
+            } else {
+                expandedWorkspaceDirs + path
+            }
+        if (!expanded && path !in loadedWorkspaceDirs) {
+            loadWorkspaceDirectory(path)
+        }
+    }
+    fun retryWorkspaceDirectory(path: String) {
+        loadWorkspaceDirectory(path)
     }
     fun selectWorkspaceFile(path: String) {
         pager.openRaftFilePreviewPage(agentWorkspaceLazyPreviewPayload(agentId = member.id.value, path = path))
@@ -1623,6 +1641,7 @@ internal fun MembersDetailContent(
                             workspaceDirErrors = workspaceDirErrors,
                             onLoadWorkspaceRoot = { loadWorkspaceRoot() },
                             onToggleWorkspaceDirectory = { toggleWorkspaceDirectory(it) },
+                            onRetryWorkspaceDirectory = { retryWorkspaceDirectory(it) },
                             onSelectWorkspaceFile = { selectWorkspaceFile(it) },
                             runtimeEditorOpenRequested = runtimeEditorOpenRequested,
                             onRequestOpenRuntimeEditor = { runtimeEditorOpenRequested = true },
@@ -2028,6 +2047,7 @@ internal fun MembersDetailContent(
                                             onCopyPath = onCopyAgentIssueReference,
                                             onRefresh = { loadWorkspaceRoot() },
                                             onToggleDirectory = { toggleWorkspaceDirectory(it) },
+                                            onRetryDirectory = { retryWorkspaceDirectory(it) },
                                             onSelectFile = { selectWorkspaceFile(it) }
                                         )
                                     MembersAgentDetailTab.Apps ->

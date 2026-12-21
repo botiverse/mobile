@@ -276,13 +276,14 @@ private fun JsonElement?.nonBlankStringOrNull(): String? =
 
 /** `ArtifactKind`; an unknown one reads as [Other]. */
 enum class ArtifactKind(val wire: String) {
-    Html("html"), Markdown("markdown"), Text("text"), Csv("csv"), Image("image"), Pdf("pdf"), Video("video"), Other("other");
+    Html("html"), Markdown("markdown"), Feed("feed"), Text("text"), Csv("csv"), Image("image"), Pdf("pdf"), Video("video"), Other("other");
 
     /** web `ARTIFACT_KIND_BADGE`: the file type the card's glyph names; none for [Other]. */
     val badge: String?
         get() = when (this) {
             Html -> "HTML"
             Markdown -> "MD"
+            Feed -> "FEED"
             Text -> "TXT"
             Csv -> "CSV"
             Image -> "IMG"

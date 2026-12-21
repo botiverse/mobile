@@ -252,12 +252,13 @@ internal sealed interface ArtifactFactPart {
 
 /**
  * web `formatArtifactFacts`: the kind's own facts ("6 pages", "5 rows × 4 columns · a, b",
- * "1600 × 1000", "214 lines"), else the size. It never names the kind; HTML and Markdown have none.
+ * "1600 × 1000", "214 lines"), else the size. It never names the kind; HTML, Markdown and Feed
+ * have none.
  */
 internal fun artifactKindFactParts(summary: ArtifactSummary): List<ArtifactFactPart> {
     val kind = summary.kind
     val facts = summary.facts
-    if (kind == ArtifactKind.Html || kind == ArtifactKind.Markdown) return emptyList()
+    if (kind == ArtifactKind.Html || kind == ArtifactKind.Markdown || kind == ArtifactKind.Feed) return emptyList()
     val parts = mutableListOf<ArtifactFactPart>()
     if (kind == ArtifactKind.Text) facts.lines?.let { parts += ArtifactFactPart.Lines(it) }
     val csvRows = facts.rows
