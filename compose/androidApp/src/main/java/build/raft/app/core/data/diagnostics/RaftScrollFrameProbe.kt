@@ -409,6 +409,7 @@ internal class RaftScrollFrameStats(
     private var frames = 0
     private var jankFrames = 0
     private var longestGapNanos = 0L
+    private var longestGapStartNanos: Long? = null
     private var shortestGapNanos = Long.MAX_VALUE
 
     /** Updates the live vsync frame interval when LTPO/VRR shifts refresh rate mid-session. */
@@ -453,7 +454,10 @@ internal class RaftScrollFrameStats(
         if (firstGap * 4 >= 7 * effectiveInterval) {
             frames += 1
             jankFrames += 1
-            if (firstGap > longestGapNanos) longestGapNanos = firstGap
+            if (firstGap > longestGapNanos) {
+                longestGapNanos = firstGap
+                longestGapStartNanos = startNanos
+            }
             if (firstGap < shortestGapNanos) shortestGapNanos = firstGap
             histogram[(firstGap / 1_000_000L).toInt().coerceIn(0, HistogramBuckets - 1)] += 1
         }
@@ -480,7 +484,11 @@ internal class RaftScrollFrameStats(
         }
         val gap = (frameTimeNanos - previous).coerceAtLeast(0L)
         frames += 1
-        if (gap > longestGapNanos) longestGapNanos = gap
+        // Strictly longer only: of equal gaps the first keeps the start.
+        if (gap > longestGapNanos) {
+            longestGapNanos = gap
+            longestGapStartNanos = previous
+        }
         if (gap < shortestGapNanos) shortestGapNanos = gap
         // 1.75x: a missed vsync (~2 intervals) counts, a 60 Hz frame on a 90 Hz estimate (1.5x) does not.
         if (gap * 4 >= 7 * effectiveInterval) jankFrames += 1
@@ -493,6 +501,7 @@ internal class RaftScrollFrameStats(
             frames = frames,
             jankFrames = jankFrames,
             longestFrameMs = longestGapNanos / 1_000_000L,
+            longestFrameStartMs = longestGapStartNanos?.let { (it - startNanos).coerceAtLeast(0L) / 1_000_000L },
             shortestFrameMs = if (shortestGapNanos != Long.MAX_VALUE) shortestGapNanos / 1_000_000.0 else 0.0,
             p95FrameMs = percentileMs(95),
             frameIntervalNanos = frameIntervalNanos,
@@ -522,6 +531,8 @@ internal class RaftScrollFrameStats(
         val frameIntervalNanos: Long,
         val firstFrameMs: Long = -1L,
         val endFrameIntervalNanos: Long = frameIntervalNanos,
+        /** [startNanos] to the vsync that opened the longest gap; null when no gap was measured. */
+        val longestFrameStartMs: Long? = null,
     ) {
         fun wireFields(endFrameIntervalNanos: Long = this.endFrameIntervalNanos): String =
             "durationMs=$durationMs frames=$frames jankFrames=$jankFrames " +

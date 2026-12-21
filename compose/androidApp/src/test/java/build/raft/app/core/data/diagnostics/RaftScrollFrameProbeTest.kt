@@ -1,6 +1,7 @@
 package build.raft.app.core.data.diagnostics
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -85,6 +86,53 @@ class RaftScrollFrameProbeTest {
         assertEquals(interval60Hz, summary.frameIntervalNanos)
         assertEquals(interval120Hz, summary.endFrameIntervalNanos)
         assertTrue(summary.wireFields().contains("vsyncMs=16.6 vsyncEndMs=8.3"))
+    }
+
+    @Test
+    fun longestFrameStartIsFromTheStartToTheFirstOfEqualLongestFrames() {
+        val start = 30_000L * ms
+        val stats = RaftScrollFrameStats(startNanos = start, frameIntervalNanos = interval60Hz)
+        var t = start + 20L * ms
+        stats.onVsync(frameTimeNanos = t)
+        // Gaps of 16, 120 (starts at 36 ms), 16 and 120 ms (starts at 172 ms).
+        for (gap in listOf(16L, 120L, 16L, 120L)) {
+            t += gap * ms
+            stats.onVsync(frameTimeNanos = t)
+        }
+        val summary = stats.summary(t)
+        assertEquals(120L, summary.longestFrameMs)
+        assertEquals(36L, summary.longestFrameStartMs)
+        assertTrue(
+            raftNavTransitionFramesLine(
+                kind = build.raft.app.nav.RaftStackTransitionKind.Push,
+                outcome = build.raft.app.nav.RaftStackTransitionOutcome.Completed,
+                fromPage = "home",
+                toPage = "thread",
+                firstFrameMs = 20L,
+                summary = summary,
+            ).contains(" longestFrameStartMs=36 "),
+        )
+    }
+
+    @Test
+    fun longestFrameStartIsAbsentWithoutAMeasuredFrame() {
+        val start = 40_000L * ms
+        val stats = RaftScrollFrameStats(startNanos = start, frameIntervalNanos = interval60Hz)
+        assertNull(stats.summary(start).longestFrameStartMs)
+        // The first vsync only anchors the cadence.
+        stats.onVsync(frameTimeNanos = start + 20L * ms)
+        val summary = stats.summary(start + 20L * ms)
+        assertNull(summary.longestFrameStartMs)
+        assertTrue(
+            !raftNavTransitionFramesLine(
+                kind = build.raft.app.nav.RaftStackTransitionKind.Push,
+                outcome = build.raft.app.nav.RaftStackTransitionOutcome.Interrupted,
+                fromPage = "home",
+                toPage = "thread",
+                firstFrameMs = 20L,
+                summary = summary,
+            ).contains("longestFrameStartMs"),
+        )
     }
 
     @Test
