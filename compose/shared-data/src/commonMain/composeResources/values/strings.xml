@@ -2373,7 +2373,7 @@
     <string name="member_error_avatar_upload">Avatar upload failed: %1$s</string>
     <string name="member_error_workspace_load">Couldn't load files. Try again.</string>
     <string name="member_error_workspace_hidden">Workspace hidden: %1$s</string>
-    <string name="member_error_workspace_child_load">Couldn't load this folder. Try again.</string>
+    <string name="member_error_workspace_child_load">Couldn't load this folder.</string>
     <string name="member_error_apps_private">Only server owners and admins can view agent integrations.</string>
     <string name="member_error_apps_load">Couldn't load apps. Try again.</string>
     <string name="member_label_connected_since">Connected %1$s</string>

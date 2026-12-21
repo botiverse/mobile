@@ -992,6 +992,7 @@ internal fun MembersAgentWorkspaceTab(
     onCopyPath: (String) -> Unit,
     onRefresh: () -> Unit,
     onToggleDirectory: (String) -> Unit,
+    onRetryDirectory: (String) -> Unit,
     onSelectFile: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1083,6 +1084,7 @@ internal fun MembersAgentWorkspaceTab(
                         loadingDirs = loadingDirs,
                         dirErrors = dirErrors,
                         onToggleDirectory = onToggleDirectory,
+                        onRetryDirectory = onRetryDirectory,
                         onSelectFile = onSelectFile
                     )
             }
@@ -1136,6 +1138,7 @@ private fun MembersWorkspaceTreeView(
     loadingDirs: Set<String>,
     dirErrors: Map<String, String>,
     onToggleDirectory: (String) -> Unit,
+    onRetryDirectory: (String) -> Unit,
     onSelectFile: (String) -> Unit
 ) {
     val rows = remember(root, expandedDirs, loadedDirs) {
@@ -1152,9 +1155,11 @@ private fun MembersWorkspaceTreeView(
                 MembersWorkspaceNodeRow(
                     row = row,
                     expanded = row.node.path in expandedDirs,
+                    loaded = row.node.path in loadedDirs || row.node.children.isNotEmpty(),
                     loading = row.node.path in loadingDirs,
                     errorMessage = dirErrors[row.node.path],
                     onToggleDirectory = onToggleDirectory,
+                    onRetryDirectory = onRetryDirectory,
                     onSelectFile = onSelectFile
                 )
             }
@@ -1162,13 +1167,20 @@ private fun MembersWorkspaceTreeView(
     }
 }
 
+internal object MembersWorkspaceTestTags {
+    const val DirLoadErrorPrefix = "workspace-dir-load-error-"
+    const val DirLoadErrorRetryPrefix = "workspace-dir-load-error-retry-"
+}
+
 @Composable
 private fun MembersWorkspaceNodeRow(
     row: MembersWorkspaceFlatNode,
     expanded: Boolean,
+    loaded: Boolean,
     loading: Boolean,
     errorMessage: String?,
     onToggleDirectory: (String) -> Unit,
+    onRetryDirectory: (String) -> Unit,
     onSelectFile: (String) -> Unit
 ) {
     val node = row.node
@@ -1241,12 +1253,37 @@ private fun MembersWorkspaceNodeRow(
                 )
             }
         }
-        errorMessage?.let {
-            Box(Modifier.padding(start = ((row.depth + 1) * 16 + 22).dp, end = 12.dp, bottom = 6.dp)) {
+        // Web WorkspaceDirLoadError (slock #19718, #19728): shown only while the folder stays
+        // expanded, is neither loading nor loaded, and carries a load error.
+        if (folder && expanded && !loading && !loaded && errorMessage != null) {
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .testTag("${MembersWorkspaceTestTags.DirLoadErrorPrefix}${node.path}")
+                        .padding(start = ((row.depth + 1) * 16 + 22).dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RaftLucideIcon(
+                    RaftLucideIconName.TriangleAlert,
+                    Modifier.size(12.dp),
+                    color = raftArgbHex(colors.warningStrong),
+                )
                 RaftText(
                     text = stringResource(Res.string.member_error_workspace_child_load),
-                    style = typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.dangerStrong
+                    style = typography.caption,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                RaftButton(
+                    text = stringResource(Res.string.common_retry),
+                    onClick = { onRetryDirectory(node.path) },
+                    variant = RaftButtonVariant.Default,
+                    size = RaftButtonSize.Compact,
+                    modifier = Modifier.testTag("${MembersWorkspaceTestTags.DirLoadErrorRetryPrefix}${node.path}"),
                 )
             }
         }

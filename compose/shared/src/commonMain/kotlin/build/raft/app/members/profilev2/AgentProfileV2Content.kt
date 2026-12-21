@@ -254,6 +254,7 @@ internal class AgentProfileV2Inputs(
     val workspaceDirErrors: Map<String, String>,
     val onLoadWorkspaceRoot: () -> Unit,
     val onToggleWorkspaceDirectory: (String) -> Unit,
+    val onRetryWorkspaceDirectory: (String) -> Unit,
     val onSelectWorkspaceFile: (String) -> Unit,
     val runtimeEditorOpenRequested: Boolean,
     val onRequestOpenRuntimeEditor: () -> Unit,
@@ -1273,6 +1274,7 @@ private fun ColumnScope.AgentProfileV2PushedPage(
                             onCopyPath = inputs.agentCallbacks.onCopyAgentIssueReference,
                             onRefresh = inputs.onLoadWorkspaceRoot,
                             onToggleDirectory = inputs.onToggleWorkspaceDirectory,
+                            onRetryDirectory = inputs.onRetryWorkspaceDirectory,
                             onSelectFile = inputs.onSelectWorkspaceFile,
                         )
                     }

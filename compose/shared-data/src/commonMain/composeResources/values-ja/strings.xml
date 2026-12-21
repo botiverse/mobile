@@ -2372,7 +2372,7 @@
     <string name="member_error_avatar_upload">アバターのアップロードに失敗しました: %1$s</string>
     <string name="member_error_workspace_load">ファイルを読み込めませんでした。もう一度お試しください。</string>
     <string name="member_error_workspace_hidden">ワークスペースは非表示です: %1$s</string>
-    <string name="member_error_workspace_child_load">このフォルダーを読み込めませんでした。もう一度お試しください。</string>
+    <string name="member_error_workspace_child_load">このフォルダーを読み込めませんでした。</string>
     <string name="member_error_apps_private">エージェントの連携はサーバーのオーナーと管理者のみ表示できます。</string>
     <string name="member_error_apps_load">アプリを読み込めませんでした。もう一度お試しください。</string>
     <string name="member_label_connected_since">%1$s に連携</string>

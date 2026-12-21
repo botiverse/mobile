@@ -24,9 +24,10 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * JVM screenshot of the agent profile's stuck-tool notice (web AgentToolStuckNotice, botiverse/slock
- * #17570): one line, the warning text first and Stop Current Turn right after it as the status
- * row's chip-height outline button. A long tool name shortens the text ("…"); the button keeps
- * its width and never drops to its own line. Verify / record as [RaftRobolectricScreenshot].
+ * #17570, #19639): up to two lines, the warning text first and Stop Current Turn right after it as
+ * the status row's chip-height outline button. A long tool name wraps up to two lines and then
+ * shortens ("…"); the button keeps its width and never drops to its own line. Verify / record as
+ * [RaftRobolectricScreenshot].
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)

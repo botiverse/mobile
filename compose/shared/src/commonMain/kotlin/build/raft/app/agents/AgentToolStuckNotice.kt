@@ -121,13 +121,14 @@ internal fun localizedAgentToolStuckText(toolStuck: AgentToolStuck): String {
 }
 
 /**
- * The profile's notice under the status chip (web AgentToolStuckNotice, botiverse/slock #17570):
- * one line, the stuck line in the warning colour and, for whoever can control the agent, Stop
- * Current Turn right after it — the agent itself stays. The text gives up the width first (it
- * ends in "…"); its tooltip (tap or long press) holds the full line and then what it means. Stop
- * is the status line's action, a [RaftButtonSize.Compact] button (web `size="compact"`, slock
- * #18343), and never shrinks or wraps. A call that is merely long (`outputUnreported`, slock #19639)
- * reads as plain text, not a warning, with the same Stop.
+ * The profile's notice under the status chip (web AgentToolStuckNotice, botiverse/slock #17570,
+ * #19639): up to two lines so the elapsed time and waiting count still show on narrow widths, in
+ * the warning colour and, for whoever can control the agent, Stop Current Turn right after it —
+ * the agent itself stays. The text gives up the width first (it clamps at two lines and ends in
+ * "…"); its tooltip (tap or long press) holds the full line and then what it means. Stop is the
+ * status line's action, a [RaftButtonSize.Compact] button (web `size="compact"`, slock #18343),
+ * and never shrinks or wraps. A call that is merely long (`outputUnreported`, slock #19639) reads
+ * as plain text, not a warning, with the same Stop.
  */
 @Composable
 internal fun AgentToolStuckNotice(
@@ -143,7 +144,7 @@ internal fun AgentToolStuckNotice(
         stringResource(
             if (toolStuck.outputUnreported) Res.string.agent_status_tool_running_hint else Res.string.agent_status_tool_stuck_hint
         )
-    // Web `flex min-w-0 items-center gap-2`: no wrap; the text truncates, Stop keeps its width.
+    // Web `flex min-w-0 items-center gap-2`: the text takes up to 2 lines (`line-clamp-2`), Stop keeps its width.
     Row(
         modifier = modifier.fillMaxWidth().testTag(AgentToolStuckNoticeTestTags.Notice),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -154,8 +155,7 @@ internal fun AgentToolStuckNotice(
                 text = text,
                 style = typography.footnote,
                 color = if (toolStuck.outputUnreported) colors.foregroundMuted else colors.warningStrong,
-                maxLines = 1,
-                softWrap = false,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier =
                     Modifier
