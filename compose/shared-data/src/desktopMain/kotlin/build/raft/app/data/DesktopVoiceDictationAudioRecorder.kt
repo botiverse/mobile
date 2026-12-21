@@ -21,7 +21,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -127,16 +129,7 @@ class DesktopVoiceDictationAudioRecorder(
 
         val line =
             try {
-                withContext(captureDispatcher) {
-                    val created = lineFactory.create(format)
-                    try {
-                        created.openAndStart(bufferBytes)
-                        created
-                    } catch (error: Throwable) {
-                        runCatching { created.stopAndClose() }
-                        throw error
-                    }
-                }
+                openLine(format, bufferBytes)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: SecurityException) {
@@ -149,6 +142,7 @@ class DesktopVoiceDictationAudioRecorder(
                 return DictationAudioStartResult.Failed(error.message)
             }
 
+        // Nothing suspends from here until activeCapture is set, so a cancellation cannot drop the line.
         val capture = ActiveCapture(line = line)
         val job =
             captureScope.launch(start = CoroutineStart.LAZY) {
@@ -196,6 +190,31 @@ class DesktopVoiceDictationAudioRecorder(
         job.start()
 
         return DictationAudioStartResult.Started
+    }
+
+    /**
+     * Opens the microphone line. If the caller gets no line, the created one is closed here:
+     * `withContext` drops its result when start is cancelled before it resumes, and [stop] cannot
+     * find a line that never became [activeCapture].
+     */
+    private suspend fun openLine(format: AudioFormat, bufferBytes: Int): DesktopVoiceDictationPcmLine {
+        var unowned: DesktopVoiceDictationPcmLine? = null
+        try {
+            val opened =
+                withContext(captureDispatcher) {
+                    val created = lineFactory.create(format)
+                    unowned = created
+                    ensureActive()
+                    created.openAndStart(bufferBytes)
+                    created
+                }
+            unowned = null
+            return opened
+        } finally {
+            unowned?.let { line ->
+                withContext(NonCancellable + captureDispatcher) { runCatching { line.stopAndClose() } }
+            }
+        }
     }
 
     override suspend fun stop() {
