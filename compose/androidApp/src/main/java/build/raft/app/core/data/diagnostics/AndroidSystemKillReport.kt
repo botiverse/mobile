@@ -1830,6 +1830,8 @@ internal fun systemKillExtras(
     restart: SystemKillRestartInfo? = null,
     /** The start history's answer for this exit ([backfillStartInfo]); null when not looked up. */
     startBackfill: StartInfoBackfill? = null,
+    /** What the system's trace of a native crash said ([readNativeCrashTrace]); null for any other exit. */
+    nativeTrace: NativeTraceRead? = null,
 ): Map<String, Any?> =
     buildMap {
         installId?.let { put("crash_exit_event_id", systemKillExitEventId(it, exit)) }
@@ -1872,7 +1874,9 @@ internal fun systemKillExtras(
         put("crash_top_frame", reason)
         put("crash_at", exit.timestampMillis)
         put("crash_process_id", exit.pid)
-        put("crash_trace_attached", false)
+        // Parsed facts only (crash_native_frames ...); this report never uploads the trace itself.
+        put("crash_trace_attached", nativeTrace?.trace != null)
+        nativeTrace?.let { putAll(it.extras()) }
         put("crash_exit_reason", reason)
         put("crash_exit_reason_code", exit.reasonCode)
         put("crash_exit_status", exit.status)
@@ -2225,6 +2229,8 @@ internal object AndroidSystemKillReporter {
                 "hands_native_records pending=${nativeScan.records.size} unreadable=${nativeScan.unreadable}",
             )
         }
+        // The records of native crashes; a trace is only opened when its report is built.
+        val nativeCrashExits = HashMap<SystemKillExitKey, ApplicationExitInfo>()
         runSystemKillReports(
             store = PreferencesProgressStore(preferences),
             nowMillis = now,
@@ -2239,7 +2245,12 @@ internal object AndroidSystemKillReporter {
                 planSystemKillReports(
                     exits =
                         activityManager.getHistoricalProcessExitReasons(context.packageName, 0, MaxExitsQueried)
-                            .map { it.toSystemKillExit() },
+                            .map { info ->
+                                if (isNativeCrashExit(info.reason, info.status)) {
+                                    nativeCrashExits[SystemKillExitKey(info.pid, info.timestamp)] = info
+                                }
+                                info.toSystemKillExit()
+                            },
                     snapshots = snapshots,
                     // Before the first launch with this reporter nothing was decided; do not look back.
                     cutoffMillis = firstSeenMillis(preferences, packageUpdatedMillis, now),
@@ -2290,8 +2301,17 @@ internal object AndroidSystemKillReporter {
                             it.formatForExit(item.exit.timestampMillis),
                     )
                 }
+                val nativeTrace = nativeCrashExits[item.key]?.let { info -> readNativeCrashTrace { info.traceInputStream } }
+                nativeTrace?.let {
+                    RaftAndroidLocalDiagnostics.recordLog(
+                        "info",
+                        Tag,
+                        "native_crash_trace timestampMillis=${item.exit.timestampMillis} state=${it.state.label} " +
+                            "frames=${it.trace?.frames?.size ?: 0}",
+                    )
+                }
                 val message = systemKillMessage(item.exit, item.telemetry, startup, restart, startBackfill)
-                listOfNotNull(message, backgroundCpuMessageLine(backgroundCpu)).joinToString("\n") to
+                listOfNotNull(message, nativeTrace?.messageLines(), backgroundCpuMessageLine(backgroundCpu)).joinToString("\n") to
                     systemKillExtras(
                         item.exit,
                         item.telemetry,
@@ -2300,6 +2320,7 @@ internal object AndroidSystemKillReporter {
                         startup = startup,
                         restart = restart,
                         startBackfill = startBackfill,
+                        nativeTrace = nativeTrace,
                     ) + backgroundCpuExtras(backgroundCpu, item.exit.timestampMillis)
             },
             newBatchId = { UUID.randomUUID().toString() },
