@@ -86,4 +86,29 @@ class AgentToolStuckNoticeUiTest {
             waitForIdle()
             assertEquals(1, stopped)
         }
+
+    @Test
+    fun aCallWhoseOutputIsNotReportedReadsAsRunningNotStuck() =
+        runRobolectricComposeUiTest {
+            setContent {
+                RaftDesignSystemTheme {
+                    AgentToolStuckNotice(
+                        toolStuck =
+                            AgentToolStuck(
+                                toolName = "Bash",
+                                quietSinceMs = 0L,
+                                thresholdMs = 12 * 60_000L,
+                                queuedMessages = 2,
+                                quietMillisAtFrame = 0L,
+                                receivedAtMs = Long.MAX_VALUE / 2,
+                                outputUnreported = true,
+                            ),
+                        onStopTurn = {},
+                    )
+                }
+            }
+            waitForIdle()
+            onNodeWithText("Running Bash for 12 min · 2 messages waiting", useUnmergedTree = true).assertExists()
+            onNodeWithTag(AgentToolStuckNoticeTestTags.Stop).assertHasClickAction()
+        }
 }

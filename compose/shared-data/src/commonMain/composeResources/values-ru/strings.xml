@@ -4823,6 +4823,8 @@
     <string name="agent_status_tool_stuck_waiting_one">1 сообщение в очереди</string>
     <string name="agent_status_tool_stuck_waiting_other">сообщений в очереди: %1$d</string>
     <string name="agent_status_tool_stuck_hint">Команда, запущенная этим агентом, уже какое-то время ничего не выводит. Новые сообщения будут ждать, пока она не завершится или пока этот ход не будет остановлен.</string>
+    <string name="agent_status_tool_running">%1$s выполняется уже %2$d мин</string>
+    <string name="agent_status_tool_running_hint">Этот агент уже какое-то время выполняет этот инструмент. Raft не видит, есть ли прогресс. Новые сообщения будут ждать, пока он не завершится или пока этот ход не остановят.</string>
     <string name="agent_stop_turn_interrupted">Текущий ход остановлен.</string>
     <string name="agent_stop_turn_not_running">Ничего не выполнялось.</string>
     <string name="agent_stop_turn_failed">Не удалось остановить текущий ход.</string>
