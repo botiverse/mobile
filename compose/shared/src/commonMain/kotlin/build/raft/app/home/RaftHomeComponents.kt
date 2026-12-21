@@ -269,6 +269,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -8968,6 +8969,9 @@ private fun ServerAvatarFallbackLabel(label: String, tileSize: Dp = 32.dp) {
     ) {
     Text(
         label,
+        // The mono line can be taller than a small tile (19dp from font x1.15): it overflows both
+        // ways and stays centred, not cut to the tile and pushed down.
+        modifier = Modifier.wrapContentHeight(unbounded = true),
         style =
             RaftType.Button.copy(
                 fontFamily = raftMonoFamilyForWeight(FontWeight.Bold),
