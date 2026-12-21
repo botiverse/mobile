@@ -45,6 +45,13 @@ class MarkdownMathRenderTest {
     }
 
     @Test
+    fun aCommandNameBuiltWithCsnameIsRefusedLikeTheCommand() {
+        for (source in listOf("\\csname htmlId\\endcsname{evil}{y}", "\\csname includegraphics\\endcsname{https://x.example/a.png}")) {
+            assertFalse(raftMathFormulaRenders(source), source)
+        }
+    }
+
+    @Test
     fun formulasWithSurrogatesShowTheirSourceInsteadOfReachingSkia() {
         // A lone high surrogate, a lone low surrogate, and a whole emoji pair.
         for (source in listOf("a\uD83D", "\uDE00 + b", "x = 😀")) {

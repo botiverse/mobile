@@ -213,9 +213,10 @@ kotlin {
                 implementation(libs.coil.svg)
                 // Zoom / pan of the desktop & wide image lightbox (RaftImageLightbox.kt).
                 implementation(libs.engawapg.zoomable)
-                // Message math (task #775): KaTeX-style layout in pure Kotlin; the KaTeX fonts
-                // come from :designsystem, so the library's optional font module is not used.
+                // Message math (task #775): KaTeX-style layout in pure Kotlin, with its KaTeX
+                // font module (resources only; exact glyph sizes need the library's own fonts).
                 implementation(libs.hrm.latex.renderer)
+                implementation(libs.hrm.latex.fonts.katex)
                 // Message code blocks (artin task #20 lane K): keyword/string/comment/number
                 // ranges, coloured with raft-ui tokens in markdown/RaftMarkdownCodeHighlight.kt.
                 implementation(libs.snipme.highlights)
