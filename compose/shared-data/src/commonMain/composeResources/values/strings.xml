@@ -48,6 +48,7 @@
     <string name="tab_dms">DMs</string>
     <string name="tab_activity">Activity</string>
     <string name="tab_more">More</string>
+    <string name="tab_chat_unread_dot">Unread messages</string>
     <string name="tab_activity_unread_dot">Unread activity</string>
     <string name="tab_tasks_unread_dot">Unread tasks</string>
     <string name="tab_more_attention_dot">Something new in More</string>

@@ -594,6 +594,7 @@ import build.raft.app.shell.appShellRailFooterTabs
 import build.raft.app.shell.appShellRailItemsWithSearch
 import build.raft.app.shell.appShellRailPlacesEnabled
 import build.raft.app.shell.appShellRailTabs
+import build.raft.app.shell.hasChatAttentionUnreadFor
 import build.raft.app.shell.appShellResolvedRailItems
 import build.raft.app.shell.appShellResolvedRailTabReorder
 import build.raft.app.shell.appShellResolvedServerMenuEntries
@@ -5079,6 +5080,10 @@ private fun RaftAppShellReadyContent(
     // `rememberTaskConversationMapping` on `openTaskPage` does not recompose the full AppShell
     // mid-push; `SharedTasksScreen` passes `followedTaskUnreadStore` so rows subscribe individually.
     val tasksHasUnread = rememberTasksTabHasUnread(sharedStores.followedTaskUnreadStore, readyServerId)
+    // Wide-rail Chat unread dot (#wg-mobile-sync:#580, web chatAttentionUnread.ts): derived from
+    // the already-loaded Home list snapshot with distinctUntilChanged so incoming message count
+    // increments never recompose the rail.
+    val chatRailHasUnread = rememberChatRailHasUnread(homeStore, readyServerId, enabled = navRailActive)
     // Something new in More / Settings (app update -> About; an offline/outdated machine not yet
     // seen -> Computers; a feedback reply not read yet -> Feedback; pending App admin review -> Apps);
     // it dots the rail/panel entries and the matching Settings rows from this one set.
@@ -5176,18 +5181,19 @@ private fun RaftAppShellReadyContent(
         )
     // The wide rail keeps the web LeftRail entries (Direction A, #proj-mobile 10-30): Chat,
     // Activity, Tasks, Members, Computers, Apps; Members is a rail root there.
-    val appShellRailTabItems = remember(selectedTab, railInlineSecondaryDestination, railNavLabels, activityTabUnreadCount, moreAttention, tasksHasUnread, serverMenuArtifactsShown, railAssistantShown) {
-        appShellRailTabs(
-            artifacts = serverMenuArtifactsShown,
-            assistant = railAssistantShown,
+    val appShellRailTabItems =
+        rememberAppShellRailTabItems(
             selectedTab = selectedTab,
-            inlinePageRailId = appShellRailInlinePageRailId(railInlineSecondaryDestination),
-            activityUnreadCount = activityTabUnreadCount,
+            railInlineSecondaryDestination = railInlineSecondaryDestination,
+            mobileAppTabOverlayVisible = mobileAppTabOverlayVisible,
+            railNavLabels = railNavLabels,
+            activityTabUnreadCount = activityTabUnreadCount,
             moreAttention = moreAttention,
-            tasksUnread = tasksHasUnread,
-            labelFor = { key -> railNavLabels[key] ?: key },
+            tasksHasUnread = tasksHasUnread,
+            chatHasUnread = chatRailHasUnread,
+            serverMenuArtifactsShown = serverMenuArtifactsShown,
+            railAssistantShown = railAssistantShown,
         )
-    }
     // The rail's tabs in the person's own order, saved on the account (web SortableRailTabs,
     // slock #10279): the session's `auth/me` seeds it, a drop saves it.
     val railTabOrderStore = sharedStores.railTabOrderStore
@@ -9828,6 +9834,69 @@ private fun rememberTasksTabHasUnread(
     return flow.collectAsState(
         initial = serverId != null && followedTaskUnreadStore.state.value.hasUnreadFor(serverId)
     ).value
+}
+
+@Composable
+private fun rememberChatRailHasUnread(
+    homeStore: build.raft.app.data.SharedHomeStore,
+    serverId: String?,
+    enabled: Boolean,
+): Boolean {
+    if (!enabled) return false
+    val flow =
+        remember(homeStore, serverId) {
+            homeStore.state
+                .map { state -> state.hasChatAttentionUnreadFor(serverId) }
+                .distinctUntilChanged()
+        }
+    return flow.collectAsState(
+        initial = homeStore.state.value.hasChatAttentionUnreadFor(serverId)
+    ).value
+}
+
+@Composable
+private fun rememberAppShellRailTabItems(
+    selectedTab: String,
+    railInlineSecondaryDestination: String?,
+    mobileAppTabOverlayVisible: Boolean,
+    railNavLabels: Map<String, String>,
+    activityTabUnreadCount: Int,
+    moreAttention: Set<RaftMoreAttention>,
+    tasksHasUnread: Boolean,
+    chatHasUnread: Boolean,
+    serverMenuArtifactsShown: Boolean,
+    railAssistantShown: Boolean,
+): List<build.raft.app.shell.RaftBottomTabItemPayload> {
+    val inlinePageRailId =
+        appShellRailInlinePageRailId(railInlineSecondaryDestination)
+            ?: when {
+                mobileAppTabOverlayVisible -> ""
+                railInlineSecondaryDestination == AppShellRailSearchKey -> AppShellRailSearchKey
+                else -> null
+            }
+    return remember(
+        selectedTab,
+        inlinePageRailId,
+        railNavLabels,
+        activityTabUnreadCount,
+        moreAttention,
+        tasksHasUnread,
+        chatHasUnread,
+        serverMenuArtifactsShown,
+        railAssistantShown,
+    ) {
+        appShellRailTabs(
+            artifacts = serverMenuArtifactsShown,
+            assistant = railAssistantShown,
+            selectedTab = selectedTab,
+            inlinePageRailId = inlinePageRailId,
+            activityUnreadCount = activityTabUnreadCount,
+            moreAttention = moreAttention,
+            tasksUnread = tasksHasUnread,
+            chatUnread = chatHasUnread,
+            labelFor = { key -> railNavLabels[key] ?: key },
+        )
+    }
 }
 
 private fun prepareTaskConversationOpenHints(

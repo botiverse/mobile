@@ -48,6 +48,7 @@
     <string name="tab_dms">私訊</string>
     <string name="tab_activity">動態</string>
     <string name="tab_more">更多</string>
+    <string name="tab_chat_unread_dot">未讀訊息</string>
     <string name="tab_activity_unread_dot">未讀動態</string>
     <string name="tab_tasks_unread_dot">未讀任務</string>
     <string name="tab_more_attention_dot">「更多」中有新內容</string>

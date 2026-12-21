@@ -55,22 +55,33 @@ class RaftAppDestinationsTest {
 
     @Test
     fun eachDestinationHasOneBadgeSource() {
-        val all = RaftNavBadgeInputs(activityUnreadCount = 4, moreAttention = RaftMoreAttention.entries.toSet())
-        val lit = RaftAppDestination.entries.filter { raftNavShowsBadge(it, all, selected = false) }
+        val all =
+            RaftNavBadgeInputs(
+                activityUnreadCount = 4,
+                moreAttention = RaftMoreAttention.entries.toSet(),
+                tasksUnread = true,
+                chatUnread = true,
+            )
+        val litOnRail = RaftAppDestination.entries.filter { raftNavShowsBadge(it, all, selected = false, RaftNavPresentation.Rail) }
         assertEquals(
             listOf(
+                RaftAppDestination.Chat,
                 RaftAppDestination.Activity,
+                RaftAppDestination.Tasks,
                 RaftAppDestination.Computers,
                 RaftAppDestination.Apps,
                 RaftAppDestination.Server,
                 RaftAppDestination.Settings,
             ),
-            lit,
+            litOnRail,
         )
+        // Phone bottom bar (web MobileNav) never dots Home even when chatUnread is true.
+        assertFalse(raftNavShowsBadge(RaftAppDestination.Chat, all, selected = false, RaftNavPresentation.PhoneBar))
         // Selected never shows its dot.
         RaftAppDestination.entries.forEach { assertFalse(raftNavShowsBadge(it, all, selected = true), it.name) }
         // Only Activity has a count for the iOS system bar.
         assertEquals(4, raftNavNativeBadgeCount(RaftAppDestination.Activity, all, selected = false))
+        assertEquals(0, raftNavNativeBadgeCount(RaftAppDestination.Chat, all, selected = false))
         assertEquals(0, raftNavNativeBadgeCount(RaftAppDestination.Computers, all, selected = false))
     }
 

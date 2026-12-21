@@ -281,6 +281,8 @@ internal fun appShellRailTabs(
     activityUnreadCount: Int = 0,
     moreAttention: Set<RaftMoreAttention> = emptySet(),
     tasksUnread: Boolean = false,
+    /** Wide-rail Chat unread dot ([hasChatAttentionUnread]; web LeftRail `hasChatUnread`). */
+    chatUnread: Boolean = false,
     /** The rail page shown inline in the content area (Computers / Apps): it is the selected entry. */
     inlinePageRailId: String? = null,
     /** workspace_artifacts_v0 loaded and on ([appShellArtifactsShown]): the Artifacts entry shows. */
@@ -300,7 +302,7 @@ internal fun appShellRailTabs(
             },
         selectedKey = inlinePageRailId ?: retainedAppShellSelectedTab(selectedTab),
         labelFor = labelFor,
-        badges = RaftNavBadgeInputs(activityUnreadCount, moreAttention, tasksUnread),
+        badges = RaftNavBadgeInputs(activityUnreadCount, moreAttention, tasksUnread, chatUnread),
     )
 
 /** The rail's footer ([RaftNavPresentation.Rail]'s `footer`): Help (selected while its menu is open), Settings. */
