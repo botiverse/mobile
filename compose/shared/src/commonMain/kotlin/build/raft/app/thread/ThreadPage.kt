@@ -4209,7 +4209,7 @@ private fun SharedThreadRouteContentContent(
     )
     // task #232: rendered visible tail reported by the messages list; the read
     // marker must track what the user sees, not the loaded payload tail.
-    val visibleReadTailIndexState = remember(threadInstanceKey) { mutableStateOf<Int?>(null) }
+    val visibleReadReport = rememberThreadVisibleReadReport(threadInstanceKey)
     ThreadVisibleReadEffects(
         bridge = bridge,
         threadViewModel = threadViewModel,
@@ -4218,7 +4218,7 @@ private fun SharedThreadRouteContentContent(
         renderedThread = renderedThread,
         renderedTimelineSlice = renderedTimelineSlice,
         renderSliceState = renderSliceState,
-        visibleReadTailIndexState = visibleReadTailIndexState,
+        visibleReadReport = visibleReadReport,
         threadHostForegroundState = threadHostForegroundState,
     )
     // The pending local message send (ThreadRoutePendingSender.kt), built every composition by a
@@ -5554,7 +5554,9 @@ private fun SharedThreadRouteContentContent(
             onFirstContentReady = {
                 threadViewModel.dispatch(SharedThreadIntent.FirstContentReady)
             },
-            onVisibleReadTailChange = { index -> visibleReadTailIndexState.value = index },
+            onVisibleReadTailChange = { index -> visibleReadReport.tailIndex.value = index },
+            // One captured value with the tail index (see the JVM-limit note above).
+            onConversationInSightChange = { inSight -> visibleReadReport.conversationInSight.value = inSight },
             onViewportFollowsLatestChange = { follows -> threadViewModel.setViewportFollowsLatest(follows) },
             adaptiveCloseRequest = adaptiveCloseRequest,
             adaptiveStoreScope = storeScope,

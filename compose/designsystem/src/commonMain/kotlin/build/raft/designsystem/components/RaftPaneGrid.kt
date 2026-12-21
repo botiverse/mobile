@@ -1107,9 +1107,10 @@ internal val LocalRaftPaneGridRow = compositionLocalOf<RaftPaneGridRow?> { null 
 internal val LocalRaftPaneGridHost = compositionLocalOf<RaftPaneGridHost?> { null }
 
 /**
- * Whether the column a cell stands in is on screen: false while it is a row tab not shown (#189 rule 4) or out of
- * sight because another column fills the row ([RaftPaneGrid]'s `fillColumn`). Its pages stay composed; what acts on what the person sees
- * (Back, a page's foreground work) goes by this. True outside any column.
+ * Whether the column a cell stands in, or the main pane, is on screen: false while it is a row tab not shown (#189
+ * rule 4) or out of sight because another column fills the row ([RaftPaneGrid]'s `fillColumn`). Its pages stay
+ * composed; what acts on what the person sees (Back, a page's foreground work, reading a conversation) goes by this.
+ * True outside any grid.
  */
 val LocalRaftPaneGridColumnShown = compositionLocalOf { true }
 
@@ -1461,6 +1462,9 @@ fun RaftPaneGrid(
                                 LocalRaftPaneGridHost provides host,
                                 LocalRaftPaneGridDepth provides depth + 1,
                                 LocalRaftPaneGridRow provides row,
+                                // A page in the main pane behind a row tab is out of sight; so is one in a grid it declares.
+                                LocalRaftPaneGridColumnShown provides
+                                    (LocalRaftPaneGridColumnShown.current && !filling && !leadingFills && !mainHidden),
                                 // Unplanned (a nested grid, a row with no columns) the main pane is where it stands, as before.
                                 LocalRaftPaneGridVisibleWidth provides
                                     if (plan == null) LocalRaftPaneGridVisibleWidth.current else if (mainClipped) mainShownDp.dp else null,

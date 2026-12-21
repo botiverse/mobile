@@ -9,10 +9,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.NonRestartableComposable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import build.raft.designsystem.components.LocalRaftPaneGridColumnShown
 
 /** The `thread_render` log and reconcile marker of a conversation page. Runs whenever the page composes. */
 @Composable
@@ -61,9 +65,43 @@ internal fun ThreadRenderReconcileEffect(
     }
 }
 
+/** What the page's body reports for its visible reads ([ThreadVisibleReadEffects]). */
+internal class ThreadVisibleReadReport(
+    /** The rendered visible tail (task #232): the last loaded message on screen; null while none is known. */
+    val tailIndex: MutableState<Int?>,
+    /** Whether the conversation is in sight ([ThreadConversationInSightReport]); false until the body says so. */
+    val conversationInSight: MutableState<Boolean>,
+)
+
+/** The tail is the shown thread's; being in sight is the page's, which stays in place when its thread changes. */
+@Composable
+internal fun rememberThreadVisibleReadReport(threadInstanceKey: String): ThreadVisibleReadReport {
+    val tailIndex = remember(threadInstanceKey) { mutableStateOf<Int?>(null) }
+    val conversationInSight = remember { mutableStateOf(false) }
+    return remember(tailIndex) { ThreadVisibleReadReport(tailIndex, conversationInSight) }
+}
+
 /**
- * Marks what is on screen as read. Restartable so [visibleReadTailIndexState] updates recompose
- * only this leaf instead of the enclosing thread route.
+ * Reports whether the person can see the conversation this stands in, for its reads (web
+ * `useCoversMainChat`, slock #19644): not while a side card covers it ([covered]: beside it, a card
+ * covers nothing), nor while its pane is behind a row tab ([LocalRaftPaneGridColumnShown]). Placed
+ * in the page's body, inside every grid the page stands in or declares.
+ */
+@Composable
+internal fun ThreadConversationInSightReport(covered: Boolean, onChange: (Boolean) -> Unit) {
+    val inSight = !covered && LocalRaftPaneGridColumnShown.current
+    val latestOnChange by rememberUpdatedState(onChange)
+    DisposableEffect(inSight) {
+        latestOnChange(inSight)
+        onDispose { latestOnChange(false) }
+    }
+}
+
+/**
+ * Marks what is on screen as read. Restartable so [visibleReadReport] updates recompose
+ * only this leaf instead of the enclosing thread route. Out of sight
+ * ([ThreadVisibleReadReport.conversationInSight]) the page stays active (it loads and takes live updates) but
+ * reads nothing; in sight again it reads what is on screen then.
  */
 @Composable
 internal fun ThreadVisibleReadEffects(
@@ -74,12 +112,14 @@ internal fun ThreadVisibleReadEffects(
     renderedThread: RaftThreadScreenPayload,
     renderedTimelineSlice: ThreadTimelineSlice,
     renderSliceState: State<SharedThreadRenderSlice>,
-    visibleReadTailIndexState: State<Int?>,
+    visibleReadReport: ThreadVisibleReadReport,
     threadHostForegroundState: State<Boolean>,
 ) {
     val renderSlice by renderSliceState
-    val visibleReadTailIndex by visibleReadTailIndexState
+    val visibleReadTailIndex by visibleReadReport.tailIndex
     val threadHostForeground by threadHostForegroundState
+    val conversationInSight by visibleReadReport.conversationInSight
+    val seen = active && conversationInSight
     LaunchedEffect(visibleReadTailIndex) {
         bridge.log(
             "thread_read_tail index=${visibleReadTailIndex?.toString() ?: "null"} " +
@@ -104,11 +144,11 @@ internal fun ThreadVisibleReadEffects(
     // Seen = read only while the window is in use (desktop: focused, input in the last 3 minutes).
     // Keyed on it so coming back reads what is in front of the person then (web seenReadCatchUp).
     val hostInUse by RaftHostInUse.inUse.collectAsState()
-    LaunchedEffect(visibleReadMarkerKey, active, threadHostForeground, hostInUse, renderSlice.writeActionsEnabled) {
+    LaunchedEffect(visibleReadMarkerKey, seen, threadHostForeground, hostInUse, renderSlice.writeActionsEnabled) {
         if (
             renderSlice.writeActionsEnabled &&
             shouldMarkThreadVisibleRead(
-                routeActive = active,
+                routeActive = seen,
                 observedHostForeground = threadHostForeground,
                 currentHostVisibility = isRaftHostVisible(storeScope.shellInstanceId),
                 markerKey = visibleReadMarkerKey,
@@ -116,8 +156,8 @@ internal fun ThreadVisibleReadEffects(
             )
         ) {
             threadViewModel.dispatch(SharedThreadIntent.MarkVisibleRead(visibleReadTailIndex))
-        } else if (!active || !threadHostForeground || !hostInUse) {
-            // fb-4440a18c: left, covered by another page, or in the background. The store's
+        } else if (!seen || !threadHostForeground || !hostInUse) {
+            // fb-4440a18c: left, covered by another page or a side card, or in the background. The store's
             // deferred / queued reads for this page must not go out now.
             threadViewModel.dispatch(SharedThreadIntent.VisibleReadHidden)
         }
