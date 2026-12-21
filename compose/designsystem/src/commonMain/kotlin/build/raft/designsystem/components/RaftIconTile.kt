@@ -17,11 +17,11 @@ import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftUiPalette
 
 /** raft-ui IconTile `size`: the avatar sizes, so tiles and avatars line up in one column. */
-enum class RaftIconTileSize(val edge: Dp, val icon: Dp) {
-    Xs(19.dp, 11.dp),
-    Sm(27.dp, 14.dp),
-    Md(35.dp, 18.dp),
-    Lg(51.dp, 22.dp),
+enum class RaftIconTileSize(val edge: Dp, val icon: Dp, internal val radius: Dp) {
+    Xs(19.dp, 11.dp, RaftRadius.Sticker),
+    Sm(27.dp, 14.dp, RaftRadius.Chip),
+    Md(35.dp, 18.dp, RaftRadius.Control),
+    Lg(51.dp, 22.dp, RaftRadius.Container),
 }
 
 /** raft-ui IconTile `variant`. */
@@ -37,7 +37,7 @@ enum class RaftIconTileVariant {
 }
 
 /**
- * raft-ui 0.8.0 IconTile: a neutral square (sticker radius, no border) holding an icon,
+ * raft-ui 0.8.0 IconTile: a neutral square (its corner grows with the size, no border) holding an icon,
  * where an avatar would go. [icon] is drawn with [LocalRaftContentColor] set to the
  * tile's ink; size it to [RaftIconTileSize.icon].
  */
@@ -56,7 +56,7 @@ fun RaftIconTile(
             RaftIconTileVariant.Information -> colors.infoSoft to colors.foreground
         }
     Box(
-        modifier.size(size.edge).background(fill, RoundedCornerShape(RaftRadius.Sticker)),
+        modifier.size(size.edge).background(fill, RoundedCornerShape(size.radius)),
         contentAlignment = Alignment.Center,
     ) {
         CompositionLocalProvider(LocalRaftContentColor provides ink, content = icon)
@@ -67,7 +67,7 @@ fun RaftIconTile(
  * The sticker tile of app update, report-success and empty states: an icon on a block of
  * colour ([fill], a palette colour such as `RaftUiPalette.selected`), sticker radius, the
  * 1.5dp `sticker-ink` edge and ink, and the die-cut edge in dark. raft-ui has no part for
- * it; it is the IconTile shape made a sticker.
+ * it; it is the IconTile's size made a sticker.
  */
 @Composable
 fun RaftStickerTile(

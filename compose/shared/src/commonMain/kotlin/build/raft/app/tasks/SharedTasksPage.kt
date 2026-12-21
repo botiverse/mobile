@@ -535,7 +535,7 @@ internal fun SharedTasksPanel(
                 }
                 SharedTasksStateBody(
                     title = stringResource(Res.string.tasks_error_load),
-                    detail = loadState.error.code,
+                    detail = null,
                     actionLabel = stringResource(Res.string.common_retry),
                     onAction = { onIntent(SharedTasksRouteIntent.Refresh) },
                     traceId = loadState.error.traceId,
@@ -1455,7 +1455,7 @@ private fun SharedTasksLoadedBodyContent(
                     // The rows already shown stay; the failed read's trace id can be copied.
                     SharedTasksNotice(
                         stringResource(Res.string.tasks_error_load),
-                        error.code,
+                        detail = null,
                         modifier = Modifier.padding(RaftAppSpacing.Md),
                         traceId = error.traceId,
                     )
@@ -2398,12 +2398,9 @@ private fun SharedTasksBoardColumn(
                 Modifier
                     .fillMaxWidth()
                     .then(if (hasScrollableCards) Modifier.fillMaxHeight() else Modifier)
-                    .testTag(SharedTasksBoardTags.columnCard(status))
-                    .clip(RoundedCornerShape(RaftAppRadius.Container))
-                    // The design-system card surface: card layer, container radius, hairline.
-                    .raftCardSurface()
-                    .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .testTag(SharedTasksBoardTags.columnCard(status)),
+            // raft-ui TaskBoardColumn: no frame, a bare heading 8dp over cards 8dp apart.
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             BoardSectionHeader(
                 status = status,
@@ -2411,6 +2408,7 @@ private fun SharedTasksBoardColumn(
                 collapsed = collapsed,
                 onClick = onToggleCollapsed,
                 chevronLeading = false,
+                horizontalPadding = 0.dp,
             )
             if (!collapsed) {
                 if (tasks.isEmpty()) {
@@ -2419,7 +2417,7 @@ private fun SharedTasksBoardColumn(
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    .padding(vertical = 2.dp)
                                     .testTag(SharedTasksBoardTags.columnLoading(status)),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2435,12 +2433,7 @@ private fun SharedTasksBoardColumn(
                             )
                         }
                     } else {
-                        Text(
-                            text = localizedTasksEmptyStatus(status),
-                            style = RaftType.Caption,
-                            color = RaftColor.TextMutedGray,
-                            modifier = Modifier.padding(horizontal = 8.dp),
-                        )
+                        SharedTasksEmptySectionBox(text = localizedTasksEmptyStatus(status))
                     }
                 } else {
                     // Nested LazyColumn inside the outer LazyRow lets each column scroll its
@@ -2449,7 +2442,7 @@ private fun SharedTasksBoardColumn(
                         state = columnListState,
                         modifier = Modifier.fillMaxSize().raftDismissKeyboardOnScroll(),
                         contentPadding = PaddingValues(bottom = bottomContentPadding),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(tasks.size, key = { i -> "board-task-${tasks[i].id.value}" }) { index ->
                             val task = tasks[index]
@@ -2990,7 +2983,7 @@ internal fun tasksStatusMenuOwnerIdentity(taskId: String): String = "task:$taskI
 @Composable
 private fun SharedTasksNotice(
     title: String,
-    detail: String,
+    detail: String?,
     modifier: Modifier = Modifier,
     traceId: String? = null,
 ) {
@@ -2998,10 +2991,10 @@ private fun SharedTasksNotice(
     // for what cannot be undone).
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         RaftBanner(
-            description = detail,
+            description = detail ?: title,
             status = RaftBannerStatus.Warning,
             modifier = Modifier.fillMaxWidth(),
-            title = title,
+            title = title.takeIf { detail != null },
             size = RaftBannerSize.Sm
         )
         RaftTraceIdNote(traceId)
@@ -3357,7 +3350,7 @@ private fun SharedTasksQueryList(
         !anyRows && !allLoaded && error != null ->
             SharedTasksStateBody(
                 title = stringResource(Res.string.tasks_error_load),
-                detail = error.code,
+                detail = null,
                 actionLabel = stringResource(Res.string.common_retry),
                 onAction = onRetry
             )

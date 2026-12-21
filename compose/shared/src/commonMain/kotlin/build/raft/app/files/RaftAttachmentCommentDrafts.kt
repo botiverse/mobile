@@ -1,7 +1,6 @@
 package build.raft.app
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,11 +8,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,12 +22,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +54,8 @@ import build.raft.app.thread.ThreadImageAttachmentContent
 import build.raft.app.thread.clearAttachmentCommentsError
 import build.raft.app.thread.threadComposerMessageBodyForSend
 import build.raft.designsystem.components.RaftAvatarSize
+import build.raft.designsystem.components.RaftBadge
+import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
@@ -66,13 +67,13 @@ import build.raft.designsystem.components.RaftComposerAttachmentPhase
 import build.raft.designsystem.components.RaftComposerAttachmentRemove
 import build.raft.designsystem.components.RaftComposerAttachmentRemoveOverhang
 import build.raft.designsystem.components.RaftDialog
+import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftMessageImageFit
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
-import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -347,17 +348,13 @@ internal const val AttachmentCommentDraftRowTestTag = "attachment-comment-draft"
 internal const val AttachmentCommentDraftStatusTestTag = "attachment-comment-drafts-status"
 internal const val AttachmentCommentComposerImagesTestTag = "attachment-comment-composer-images"
 
-private val DraftCardEdge = 12.dp
-private val DraftCardPaddingVertical = 10.dp
-private val DraftAvatarSize = 19.dp
-
 /**
  * The viewer's draft among the comments (web `CommentDraftRow`), as the comment it will be, with
  * the hairline "Draft · only you see it" tag. A tap puts it back in the box ([onOpen]; left out
- * where the viewer can't comment); Edit and Delete beside it. [editing]: it is in the box now.
+ * where the viewer can't comment); Edit and Delete end its name's line. [editing]: it is in the box now.
  */
 @Composable
-internal fun AttachmentCommentDraftCard(
+internal fun AttachmentCommentDraftItemRow(
     draft: ThreadAttachmentCommentDraft,
     editing: Boolean,
     busy: Boolean,
@@ -367,7 +364,6 @@ internal fun AttachmentCommentDraftCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
-    val shape = RoundedCornerShape(RaftRadius.Container)
     val mark = stringResource(Res.string.thread_comments_draft_mark)
     val draftAtTemplate = Res.string.thread_comments_draft_at
     val draftAt = stringResource(draftAtTemplate, draft.anchor?.label.orEmpty())
@@ -377,90 +373,68 @@ internal fun AttachmentCommentDraftCard(
         }
     val editLabel = stringResource(Res.string.thread_comments_edit_draft, excerpt)
     val deleteLabel = stringResource(Res.string.thread_comments_delete_draft, excerpt)
-    val edge = if (editing) colors.lineStrong else colors.lineHairline.compositeOver(colors.layerCard)
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .testTag(AttachmentCommentDraftRowTestTag)
-                .alpha(if (busy) 0.6f else 1f)
-                .clip(shape)
-                .background(colors.layerCard, shape)
-                .border(RaftStroke.Hairline, edge, shape)
-                .then(
-                    if (onOpen != null && !busy) {
-                        Modifier.raftClickable(onClick = onOpen, onClickLabel = editLabel, shape = shape)
-                    } else {
-                        Modifier
-                    }
-                )
-                .padding(
-                    start = DraftCardEdge + RaftStroke.Hairline,
-                    end = 4.dp + RaftStroke.Hairline,
-                    top = 4.dp + RaftStroke.Hairline,
-                    bottom = DraftCardPaddingVertical + RaftStroke.Hairline,
-                ),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val you = stringResource(Res.string.thread_author_you)
+    val you = stringResource(Res.string.thread_author_you)
+    AttachmentCommentRow(
+        avatar = { avatarModifier ->
             RaftAppAvatarSticker(
                 kind = RaftAvatarKind.Human,
                 avatarWireValue = null,
                 label = you,
-                size = RaftAvatarSize.Xs,
-                modifier = Modifier.size(DraftAvatarSize),
+                size = RaftAvatarSize.Md,
+                modifier = avatarModifier,
             )
-            RaftText(
-                text = you,
-                style = RaftTheme.typography.footnote.copy(fontWeight = FontWeight.Bold).withRaftTextRendering(),
-                color = colors.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            if (onOpen != null) {
+        },
+        name = you,
+        nameFillsLine = true,
+        headerEnd = {
+            // web `-my-1`: the buttons are taller than the name's line and don't grow it.
+            Row(Modifier.height(20.dp).wrapContentHeight(unbounded = true)) {
+                if (onOpen != null) {
+                    RaftIconButton(
+                        onClick = onOpen,
+                        tooltip = editLabel,
+                        variant = RaftButtonVariant.Ghost,
+                        size = RaftIconButtonSize.Sm,
+                        enabled = !busy,
+                    ) {
+                        RaftLucideIcon(RaftLucideIconName.Pencil, modifier = Modifier.size(16.dp), color = raftArgbHex(colors.foregroundMuted))
+                    }
+                }
                 RaftIconButton(
-                    onClick = onOpen,
-                    tooltip = editLabel,
+                    onClick = onDelete,
+                    tooltip = deleteLabel,
                     variant = RaftButtonVariant.Ghost,
-                    size = RaftIconButtonSize.Md,
+                    size = RaftIconButtonSize.Sm,
                     enabled = !busy,
                 ) {
-                    RaftLucideIcon(RaftLucideIconName.Pencil, modifier = Modifier.size(16.dp), color = raftArgbHex(colors.foregroundMuted))
+                    RaftLucideIcon(RaftLucideIconName.Trash2, modifier = Modifier.size(16.dp), color = raftArgbHex(colors.foregroundMuted))
                 }
             }
-            RaftIconButton(
-                onClick = onDelete,
-                tooltip = deleteLabel,
-                variant = RaftButtonVariant.Ghost,
-                size = RaftIconButtonSize.Md,
-                enabled = !busy,
-            ) {
-                RaftLucideIcon(RaftLucideIconName.Trash2, modifier = Modifier.size(16.dp), color = raftArgbHex(colors.foregroundMuted))
-            }
-        }
+        },
+        modifier =
+            modifier
+                .testTag(AttachmentCommentDraftRowTestTag)
+                .semantics { selected = editing }
+                .alpha(if (busy) 0.6f else 1f)
+                .then(
+                    if (onOpen != null && !busy) {
+                        Modifier.raftClickable(onClick = onOpen, onClickLabel = editLabel, tier = RaftHoverTier.Subtle)
+                    } else {
+                        Modifier
+                    }
+                ),
+    ) {
         // The row's status, as an Artifact draft's hairline tag (web `Badge appearance="outline"`).
-        val tagShape = RoundedCornerShape(RaftRadius.Chip)
-        RaftText(
-            text = mark,
-            style = RaftTheme.typography.caption.copy(fontWeight = FontWeight.SemiBold).withRaftTextRendering(),
-            color = colors.foregroundMuted,
-            maxLines = 1,
-            modifier =
-                Modifier
-                    .border(RaftStroke.Hairline, colors.lineField, tagShape)
-                    .padding(horizontal = 6.dp, vertical = 1.dp)
-        )
+        RaftBadge(text = mark, modifier = Modifier.padding(top = 2.dp), appearance = RaftBadgeAppearance.Outline)
         val anchor = draft.anchor
         if (anchor != null) {
-            AttachmentCommentDraftTimeChip(
+            // Its time, as a comment's: pausing the open video there.
+            AttachmentCommentChip(
+                icon = RaftLucideIconName.MapPin,
                 label = anchor.label,
                 onClick = onAnchorJump?.let { jump -> { jump(anchor) } },
+                onClickLabel = stringResource(Res.string.thread_comments_jump_to_location),
+                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
             )
         }
         val words = draft.boxText
@@ -468,45 +442,14 @@ internal fun AttachmentCommentDraftCard(
             RaftMarkdownBody(
                 body = words,
                 textStyle = RaftType.Body.copy(color = colors.foreground),
-                modifier = Modifier.padding(end = DraftCardEdge - 4.dp),
+                modifier = Modifier.padding(top = 4.dp),
                 minInlineLineHeight = RaftTheme.typography.body.lineHeight
             )
         }
         if (draft.images.isNotEmpty()) {
             val images = remember(draft.images) { draft.images.map { it.toDraftImageItem() } }
-            AttachmentCommentImages(images = images, onOpenImage = null)
+            AttachmentCommentImages(images = images, onOpenImage = null, modifier = Modifier.padding(top = 4.dp))
         }
-    }
-}
-
-/** A draft's time, as a comment's anchor chip: pausing the open video there. */
-@Composable
-private fun AttachmentCommentDraftTimeChip(label: String, onClick: (() -> Unit)?) {
-    val colors = RaftTheme.colors
-    val shape = RoundedCornerShape(RaftRadius.Chip)
-    Row(
-        modifier =
-            Modifier
-                .clip(shape)
-                .background(colors.fillMuted, shape)
-                .then(
-                    if (onClick != null) {
-                        Modifier.raftClickable(onClick = onClick, onClickLabel = stringResource(Res.string.thread_comments_jump_to_location), shape = shape)
-                    } else {
-                        Modifier
-                    }
-                )
-                .padding(horizontal = 6.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        RaftLucideIcon(RaftLucideIconName.MapPin, modifier = Modifier.size(12.dp), color = raftArgbHex(colors.foreground))
-        RaftText(
-            text = label,
-            style = RaftTheme.typography.caption.copy(fontWeight = FontWeight.SemiBold).withRaftTextRendering(),
-            color = colors.foreground,
-            maxLines = 1,
-        )
     }
 }
 

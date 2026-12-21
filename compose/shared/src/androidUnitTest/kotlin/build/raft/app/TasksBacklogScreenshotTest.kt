@@ -38,6 +38,7 @@ import org.robolectric.annotation.GraphicsMode
  * outlined chip (no tint); a status this build does not know keeps its task in a last, neutral column.
  * - `tasks.backlog.board`: Backlog expanded, light.
  * - `tasks.backlog.board-dark`: the same in dark (the hollow pixel's edge stays visible).
+ * - `tasks.board.phone`: a phone: cards as wide as their column, an empty Todo column.
  * - `tasks.backlog.list`: the list as it opens: Backlog, Done and Closed collapsed.
  * - `tasks.backlog.unknown-status`: a task whose status the app does not know, in its last group (list).
  * Reports land in `build/reports/home-screenshots/`; verify / record as [RaftRobolectricScreenshot].
@@ -54,6 +55,17 @@ class TasksBacklogScreenshotTest {
 
     @Test
     fun boardShowsBacklogFirstInDark() = capture("tasks.backlog.board-dark", RaftAppAppearance.Dark, tasks, TasksViewMode.Board, backlogOpen)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w390dp-h640dp-xhdpi")
+    fun boardOnAPhone() =
+        capture(
+            "tasks.board.phone",
+            RaftAppAppearance.Light,
+            listOf(tasks.first(), task(3, "Sync stale task strings across 8 locales", "backlog")),
+            TasksViewMode.Board,
+            backlogOpen,
+        )
 
     // The panel reads its view-mode preference from the app-scope store; tests give it a blank one.
     @org.junit.Before

@@ -219,6 +219,8 @@ internal val LocalRaftMenuFieldType = staticCompositionLocalOf { false }
  * - [trailingIcon]: 16dp at the end, in `foreground-muted` (the leaving mark ↗ of a link item).
  * - [description]: a second line under the label, `text-footnote` regular `foreground-muted`,
  *   wrapping (why an item is disabled: an item can't carry a tooltip).
+ * - [minHeight] / [iconSize]: a roomier row outside a popup (a phone sheet's 46dp action with an
+ *   18dp icon); a menu keeps the defaults.
  * - [divider]: a 1dp `line-hairline` along the row's top edge, inside its 36dp (CSS
  *   `border-t` on a border-box row, as the web's menu rows that start a section inside a
  *   flush card): the row stays 36dp and its content centres in the 35dp under the line.
@@ -240,6 +242,8 @@ fun RaftMenuItem(
     interactionSource: MutableInteractionSource? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
     description: String? = null,
+    minHeight: Dp = RaftTheme.sizes.optionHeight,
+    iconSize: Dp = RaftMenuMetrics.IconSize,
 ) {
     val colors = RaftTheme.colors
     val source = interactionSource ?: remember { RaftDirectInteractionSource() }
@@ -273,7 +277,7 @@ fun RaftMenuItem(
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = RaftOptionHeight)
+            .heightIn(min = minHeight)
             .then(
                 if (nav != null) {
                     Modifier
@@ -291,13 +295,13 @@ fun RaftMenuItem(
             .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { if (checked) selected = true }
             .then(if (divider) Modifier.padding(top = RaftStroke.Hairline) else Modifier)
-            .padding(horizontal = RaftMenuMetrics.ItemPaddingHorizontal, vertical = raftOptionInset(labelStyle)),
+            .padding(horizontal = RaftMenuMetrics.ItemPaddingHorizontal, vertical = raftOptionInset(labelStyle) + (minHeight - RaftOptionHeight) / 2),
         horizontalArrangement = Arrangement.spacedBy(RaftMenuMetrics.ItemGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leadingIcon != null) {
             CompositionLocalProvider(LocalRaftContentColor provides iconInk) {
-                Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) { leadingIcon() }
+                Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) { leadingIcon() }
             }
         }
         if (description == null) {

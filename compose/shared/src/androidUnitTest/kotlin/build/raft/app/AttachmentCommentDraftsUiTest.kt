@@ -11,12 +11,14 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import build.raft.app.data.ThreadAttachmentCommentAnchor
 import build.raft.app.data.ThreadAttachmentCommentDraft
+import build.raft.app.data.ThreadAttachmentCommentItem
 import build.raft.app.data.ThreadAttachmentCommentsPage
 import build.raft.app.thread.RaftThreadAttachmentItem
 import build.raft.app.thread.ThreadAttachmentCommentComposerImage
@@ -139,8 +141,47 @@ class AttachmentCommentDraftsUiTest {
             onAllNodesWithTag(AttachmentCommentDraftRowTestTag, useUnmergedTree = true).assertCountEquals(1)
             onNodeWithText("Draft · only you see it", useUnmergedTree = true).assertIsDisplayed()
             onNodeWithText("tighten this cut", substring = true, useUnmergedTree = true).assertIsDisplayed()
+            val row = onNodeWithTag(AttachmentCommentDraftRowTestTag, useUnmergedTree = true).getBoundsInRoot()
+            val delete = onNodeWithContentDescription("Delete draft", substring = true, useUnmergedTree = true).getBoundsInRoot()
+            assertTrue((row.right - delete.right).value <= 16f, "Delete $delete ends the name's line in $row")
             onNodeWithTag(AttachmentCommentDraftRowTestTag, useUnmergedTree = true).performClick()
             assertEquals(listOf("d1"), opened)
+        }
+
+    @Test
+    fun aCommentIsAMessageRowAndOnlyAPinnedOneHasAChip() =
+        runRobolectricComposeUiTest {
+            val pinned =
+                ThreadAttachmentCommentItem(
+                    id = "c1",
+                    channelId = "thread",
+                    senderType = "user",
+                    senderId = "u1",
+                    senderName = "Artea",
+                    content = "tighten this cut",
+                    createdAt = "2026-06-25T10:32:00Z",
+                    reactions = emptyList(),
+                    anchorLabel = "0:07",
+                )
+            setContent {
+                RaftAttachmentCommentsPanel(
+                    state = loaded.copy(page = loaded.page?.copy(comments = listOf(pinned, pinned.copy(id = "c2", senderName = "Kate", anchorLabel = null)))),
+                    onDraftChange = {},
+                    onRetry = {},
+                    onSend = {},
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            val avatar = onAllNodesWithTag(AttachmentCommentAvatarTestTag, useUnmergedTree = true)[0].getBoundsInRoot()
+            val name = onNodeWithText("Artea", useUnmergedTree = true).getBoundsInRoot()
+            val time = onAllNodesWithTag(AttachmentCommentTimeTestTag, useUnmergedTree = true)[0].getBoundsInRoot()
+            val place = onNodeWithText("0:07", useUnmergedTree = true).getBoundsInRoot()
+            assertEquals(35f, (avatar.right - avatar.left).value, 0.5f, "the avatar's width")
+            assertEquals(12f, (name.left - avatar.right).value, 0.5f, "from the avatar to the name")
+            assertEquals(6f, (time.left - name.right).value, 1f, "the time comes right after the name")
+            assertTrue(place.top >= name.bottom && place.left > avatar.right, "the place $place is under the name $name, beside the avatar $avatar")
+            // The head names the file; a comment on the whole file doesn't repeat it.
+            onAllNodesWithText("cut.mp4", useUnmergedTree = true).assertCountEquals(1)
         }
 
     @Test

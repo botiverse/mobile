@@ -8,6 +8,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
@@ -44,6 +46,7 @@ import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.resources.StringDesc
 import build.raft.designsystem.components.LocalRaftSpinnerStillStep
+import build.raft.designsystem.components.RaftSlotKey
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -59,6 +62,7 @@ import org.robolectric.annotation.GraphicsMode
  * Phone Tasks Board layout and per-column state (#proj-mobile:#680, #triage:#874):
  * - Columns are 232dp wide (matching Web's 232px column so phone width shows ~1.5 columns).
  * - Empty and collapsed columns wrap snugly at top inside a full-height drop-zone slot.
+ * - Nothing frames a column: its cards and its empty box take the whole 232dp (raft-ui TaskBoardColumn).
  * - Populated expanded columns keep full-height bounded scroll inside the LazyRow.
  * - Loading columns show a subtle loading indicator instead of "No Todo tasks".
  * - Empty-state copy capitalizes status names ("No Todo tasks", "No Backlog tasks").
@@ -137,6 +141,8 @@ class SharedTasksBoardLayoutUiTest {
             todoCardHeight < todoSlotHeight / 2f,
             "empty card ($todoCardHeight) must stay compact vs full-height slot ($todoSlotHeight)",
         )
+        // The 32dp heading, 8dp, then the 64dp empty box.
+        assertEquals(104f, todoCardHeight.value, 1f, "an empty column's height")
     }
 
     @Test
@@ -173,16 +179,17 @@ class SharedTasksBoardLayoutUiTest {
     @Test
     fun populatedTodoColumnRendersTaskAndKeepsFullHeightScrollContainer() = runRobolectricComposeUiTest {
         val todoTask = boardTask(number = 42, title = "Fix board per-column fetch", status = "todo")
+        val nextTask = boardTask(number = 43, title = "Next in the column", status = "todo")
         val queryState =
             boardQueryState(
-                tasksByStatus = mapOf(TaskStatus.Todo to listOf(todoTask)),
-                countsByStatus = mapOf(TaskStatus.Todo to 1, TaskStatus.Done to 440),
+                tasksByStatus = mapOf(TaskStatus.Todo to listOf(todoTask, nextTask)),
+                countsByStatus = mapOf(TaskStatus.Todo to 2, TaskStatus.Done to 440),
                 loadingStatuses = emptySet(),
             )
         setContent {
             Host {
                 SharedTasksPanel(
-                    state = TasksUiState(loadState = ScreenLoadState.Content(TasksContent(emptyMap(), listOf(todoTask)))),
+                    state = TasksUiState(loadState = ScreenLoadState.Content(TasksContent(emptyMap(), listOf(todoTask, nextTask)))),
                     onIntent = {},
                     initialPresentationOverride =
                         TasksPresentationState.Default.copy(
@@ -206,6 +213,14 @@ class SharedTasksBoardLayoutUiTest {
             (todoSlotHeight - todoCardHeight).value in -2f..2f,
             "populated column card ($todoCardHeight) must match bounded slot height ($todoSlotHeight) for scrolling",
         )
+
+        val cards = onAllNodes(SemanticsMatcher.expectValue(RaftSlotKey, "task-card"), useUnmergedTree = true)
+        cards.assertCountEquals(2)
+        val first = cards[0].getUnclippedBoundsInRoot()
+        val second = cards[1].getUnclippedBoundsInRoot()
+        assertEquals(232f, (first.right - first.left).value, 0.5f, "a card takes the column's whole width")
+        assertEquals(todoSlot.left, first.left, "nothing insets the cards")
+        assertEquals(8f, (second.top - first.bottom).value, 0.5f, "the gap between two cards")
     }
 
     @Composable
