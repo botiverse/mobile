@@ -346,6 +346,8 @@ internal fun AttachmentCommentRow(
     name: String,
     headerEnd: @Composable RowScope.() -> Unit,
     modifier: Modifier = Modifier,
+    /** The name takes the line, so [headerEnd] sits at its far end. */
+    nameFillsLine: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Row(
@@ -372,7 +374,7 @@ internal fun AttachmentCommentRow(
                     color = RaftTheme.colors.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false).alignByBaseline()
+                    modifier = Modifier.weight(1f, fill = nameFillsLine).alignByBaseline()
                 )
                 headerEnd()
             }

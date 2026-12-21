@@ -1,13 +1,11 @@
 package build.raft.app
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,7 +27,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +54,8 @@ import build.raft.app.thread.ThreadImageAttachmentContent
 import build.raft.app.thread.clearAttachmentCommentsError
 import build.raft.app.thread.threadComposerMessageBodyForSend
 import build.raft.designsystem.components.RaftAvatarSize
+import build.raft.designsystem.components.RaftBadge
+import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
@@ -76,7 +74,6 @@ import build.raft.designsystem.components.RaftMessageImageFit
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
-import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -388,8 +385,8 @@ internal fun AttachmentCommentDraftItemRow(
             )
         },
         name = you,
+        nameFillsLine = true,
         headerEnd = {
-            Spacer(Modifier.weight(1f))
             // web `-my-1`: the buttons are taller than the name's line and don't grow it.
             Row(Modifier.height(20.dp).wrapContentHeight(unbounded = true)) {
                 if (onOpen != null) {
@@ -428,18 +425,7 @@ internal fun AttachmentCommentDraftItemRow(
                 ),
     ) {
         // The row's status, as an Artifact draft's hairline tag (web `Badge appearance="outline"`).
-        val tagShape = RoundedCornerShape(RaftRadius.Chip)
-        RaftText(
-            text = mark,
-            style = RaftTheme.typography.caption.copy(fontWeight = FontWeight.SemiBold).withRaftTextRendering(),
-            color = colors.foregroundMuted,
-            maxLines = 1,
-            modifier =
-                Modifier
-                    .padding(top = 2.dp)
-                    .border(RaftStroke.Hairline, colors.lineField, tagShape)
-                    .padding(horizontal = 6.dp, vertical = 1.dp)
-        )
+        RaftBadge(text = mark, modifier = Modifier.padding(top = 2.dp), appearance = RaftBadgeAppearance.Outline)
         val anchor = draft.anchor
         if (anchor != null) {
             // Its time, as a comment's: pausing the open video there.

@@ -141,6 +141,9 @@ class AttachmentCommentDraftsUiTest {
             onAllNodesWithTag(AttachmentCommentDraftRowTestTag, useUnmergedTree = true).assertCountEquals(1)
             onNodeWithText("Draft · only you see it", useUnmergedTree = true).assertIsDisplayed()
             onNodeWithText("tighten this cut", substring = true, useUnmergedTree = true).assertIsDisplayed()
+            val row = onNodeWithTag(AttachmentCommentDraftRowTestTag, useUnmergedTree = true).getBoundsInRoot()
+            val delete = onNodeWithContentDescription("Delete draft", substring = true, useUnmergedTree = true).getBoundsInRoot()
+            assertTrue((row.right - delete.right).value <= 16f, "Delete $delete ends the name's line in $row")
             onNodeWithTag(AttachmentCommentDraftRowTestTag, useUnmergedTree = true).performClick()
             assertEquals(listOf("d1"), opened)
         }
