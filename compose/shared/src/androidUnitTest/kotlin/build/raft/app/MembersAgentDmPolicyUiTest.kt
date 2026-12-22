@@ -4,6 +4,7 @@ package build.raft.app
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasAnyAncestor
@@ -12,6 +13,10 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import build.raft.app.compat.pager.LocalActivity
+import build.raft.app.compat.pager.PageData
+import build.raft.app.compat.pager.Pager
+import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.AgentDmPolicyDirection
 import build.raft.app.data.HomeNetworkResponse
@@ -33,6 +38,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import build.raft.app.compat.json.JSONObject
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -84,11 +90,16 @@ class MembersAgentDmPolicyUiTest {
 
     private val timeContext = RaftTimeContext(localOffsetMinutes = 0, todayEpochDay = 20_000L, nowEpochMillis = 1_728_000_000_000L)
 
-    /** The page host provides the live time context; a bare composition gets a fixed one. */
+    /** What the page host provides: its activity and a fixed live time context. */
     @androidx.compose.runtime.Composable
     private fun Host(content: @androidx.compose.runtime.Composable () -> Unit) {
+        val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
         RaftTheme(appearance = RaftAppearance.Light) {
-            CompositionLocalProvider(LocalRaftTimeContextProvider provides RaftTimeContextProvider(timeContext), content = content)
+            CompositionLocalProvider(
+                LocalActivity provides RaftPageActivity(pager),
+                LocalRaftTimeContextProvider provides RaftTimeContextProvider(timeContext),
+                content = content,
+            )
         }
     }
 
