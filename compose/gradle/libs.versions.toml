@@ -15,7 +15,7 @@ androidxComposeRuntime = "1.13.1"
 kotlinxCoroutines = "1.11.0"
 kotlinxSerialization = "1.13.0"
 # Time zones (kotlin.time.Instant API, Kotlin 2.2+).
-kotlinxDatetime = "0.9.0"
+kotlinxDatetime = "0.9.1"
 atomicfu = "0.33.0"
 coreKtx = "1.20.0"
 media3 = "1.11.1"
