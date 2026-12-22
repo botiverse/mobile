@@ -841,8 +841,10 @@ private fun <T> HomeNetworkResponse.toInboxLikeDataError(serverMessage: String?,
                     retryAfterSeconds = raftRetryAfterSecondsIfRwOverloaded()
                 )
             )
+        // No answer (`0`: no network, a timeout) or a 408 is worth retrying; any other 4xx is not
+        // (#raft-architecture:#81: the Activity list re-reads only a retryable failure).
         else ->
-            DataResult.Error(ScreenError(code = publicCode ?: "http_$code", retryable = code != 404, serverMessage = serverMessage))
+            DataResult.Error(ScreenError(code = publicCode ?: "http_$code", retryable = code == 0 || code == 408, serverMessage = serverMessage))
     }
 
 @Serializable

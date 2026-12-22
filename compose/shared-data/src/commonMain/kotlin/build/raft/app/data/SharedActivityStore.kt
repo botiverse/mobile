@@ -648,6 +648,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             diagnosticsLogger = { diagnosticsLogger(it) },
             delayMillis = staleRecoveryDelayMillis
         )
+    /**
+     * #raft-architecture:#81: [staleRecovery] is armed by a transient failure of the shown list's
+     * reset read, not by a stale answer (the list is not marked stale).
+     */
+    @Volatile
+    private var transientFailureRecovery = false
     /** Between [SharedActivityIntent.SurfaceHidden] and the next load the surface asks for. */
     // Written from the UI thread (dispatch), read by the reconcile loop under realtimeOwnerLock.
     @Volatile
@@ -1677,6 +1683,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             realtimeReconcileOwedOnForeground = false
             resumeFoldLoads = null
             resumeNotBeforeMillis = null
+            transientFailureRecovery = false
             staleRecovery.reset()
             channelAccessChecks.values.forEach(Job::cancel)
             channelAccessChecks.clear()
@@ -7657,25 +7664,53 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
 
     /**
      * Task #164: while the shown Activity is stale, one background recovery read is armed (backoff,
-     * see [RaftStaleReadRecovery]); a fresh canonical answer (Content or Empty) disarms it. Other
-     * failures change nothing: they are not the read warehouse.
+     * see [RaftStaleReadRecovery]); a fresh canonical answer (Content or Empty) disarms it.
+     * #raft-architecture:#81: a transient failure of the All list's reset read while it shows rows
+     * (no network, a timeout, a 5xx that is not the read warehouse's) arms the same read, without a
+     * Retry-After. Other failures (401/403/404, a non-retryable 4xx) arm nothing and end a
+     * transient-failure recovery.
      */
     private fun settleStaleRecovery(nextState: SharedActivityState, result: DataResult<InboxSnapshot>) {
         when {
             nextState.stale -> {
+                transientFailureRecovery = false
                 val retryAfterMillis =
                     (result as? DataResult.Content)?.data?.staleRetryAfterMillis
                         ?: (result as? DataResult.Error)?.error?.staleRetryAfterMillis
                 staleRecovery.schedule(retryAfterMillis) { recoverStaleActivity() }
             }
-            result is DataResult.Content || result is DataResult.Empty -> staleRecovery.reset()
+            result is DataResult.Content || result is DataResult.Empty -> {
+                transientFailureRecovery = false
+                staleRecovery.reset()
+            }
+            result is DataResult.Error && result.error.isTransientListReadFailure() &&
+                nextState.selectedFilter == InboxFilter.All && nextState.snapshot != null -> {
+                transientFailureRecovery = true
+                diagnosticsLogger("store_load domain=activity phase=transient_recovery_armed reason=${result.error.code}")
+                staleRecovery.schedule(null) { recoverStaleActivity() }
+            }
+            transientFailureRecovery -> {
+                transientFailureRecovery = false
+                staleRecovery.reset()
+            }
         }
     }
+
+    /**
+     * #raft-architecture:#81: a failed list read worth reading again on its own: no answer (no
+     * network, a timeout: `http_0`) or a 5xx other than the read warehouse's (`rw_overloaded` and 429
+     * mark the list stale instead; `rw_unconfigured` does not catch up). The inbox reads answer
+     * 401/403 as NoPermission and other 4xx but 408 as non-retryable; a body it could not parse is
+     * not transient either.
+     */
+    private fun ScreenError.isTransientListReadFailure(): Boolean =
+        retryable && !isRwOverloadedOrRateLimited && !isRwUnconfigured && !isLifecycleRetired() &&
+            code != "network_parse_failed"
 
     /** Returns whether a load runs whose answer settles recovery. */
     private fun recoverStaleActivity(): Boolean {
         val current = _state.value
-        if (!current.stale) return false
+        if (!current.stale && !transientFailureRecovery) return false
         if (activitySurfaceHidden) {
             // Entering Activity always refreshes; that read settles recovery.
             diagnosticsLogger("store_load domain=activity phase=stale_recovery_skip reason=surface_hidden")

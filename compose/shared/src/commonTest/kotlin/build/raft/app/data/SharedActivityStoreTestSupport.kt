@@ -543,6 +543,23 @@ internal fun rwStaleInboxResponse(
             }
     )
 
+/** A fresh `200` `GET channels/inbox` first page of channel rows ([channelId] to unread count). */
+internal fun freshInboxResponse(vararg rows: Pair<String, Int>): HomeNetworkResponse =
+    HomeNetworkResponse(
+        200,
+        """{"items":[${rows.joinToString(",") { (id, unread) -> inboxChannelRowJson(id, unread) }}],""" +
+            """"hasMore":false,"totalCount":${rows.size},"totalUnreadCount":${rows.sumOf { it.second }}}"""
+    )
+
+private fun inboxChannelRowJson(channelId: String, unreadCount: Int): String =
+    """
+    {"kind":"channel","channelId":"$channelId","channelName":"$channelId","channelType":"channel",
+     "lastMessageId":"m-$channelId","latestActivitySeq":"41","doneFrontierSeq":"41","firstUnreadMessageId":null,
+     "firstMentionMessageId":null,"lastMessageAt":"2026-10-24T09:50:00Z","lastMessagePreview":"hi",
+     "lastMessageSenderType":"user","lastMessageSenderId":"u-2","lastMessageSenderName":"U",
+     "unreadCount":$unreadCount,"hasMention":false}
+    """.trimIndent()
+
 /** slock `routes/errorResponse.ts`: `503` + `Retry-After: 2` + code `rw_overloaded`. */
 internal fun rwOverloadedInboxResponse(): HomeNetworkResponse =
     HomeNetworkResponse(
