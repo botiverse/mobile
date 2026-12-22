@@ -760,6 +760,13 @@
     <string name="thread_error_reason_cancelled">요청이 취소되었어요. 다시 시도해 주세요.</string>
     <string name="thread_error_reason_generic">문제가 발생했어요. 다시 시도해 주세요.</string>
     <string name="thread_send_failure_not_sent">보내지 못함</string>
+    <string name="thread_send_failure_reason_offline">인터넷 연결 없음</string>
+    <string name="thread_send_failure_reason_connection_lost">연결이 끊김</string>
+    <string name="thread_send_failure_reason_timed_out">시간 초과</string>
+    <string name="thread_send_failure_reason_server_unreachable">서버에 연결할 수 없음</string>
+    <string name="thread_send_failure_reason_secure_connection">보안 연결 실패</string>
+    <string name="thread_send_failure_reason_cancelled">취소됨</string>
+    <string name="thread_send_failure_reason_network">네트워크 오류</string>
     <string name="thread_send_failure_delete">삭제</string>
     <string name="thread_send_failure_summary">전송 실패: %1$s</string>
     <string name="thread_send_failure_retry">다시 시도</string>

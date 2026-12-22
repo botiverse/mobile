@@ -760,6 +760,13 @@
     <string name="thread_error_reason_cancelled">A solicitação foi cancelada. Tente novamente.</string>
     <string name="thread_error_reason_generic">Algo deu errado. Tente novamente.</string>
     <string name="thread_send_failure_not_sent">Não enviada</string>
+    <string name="thread_send_failure_reason_offline">Sem conexão</string>
+    <string name="thread_send_failure_reason_connection_lost">Conexão perdida</string>
+    <string name="thread_send_failure_reason_timed_out">Tempo esgotado</string>
+    <string name="thread_send_failure_reason_server_unreachable">Não foi possível acessar o servidor</string>
+    <string name="thread_send_failure_reason_secure_connection">Falha na conexão segura</string>
+    <string name="thread_send_failure_reason_cancelled">Cancelado</string>
+    <string name="thread_send_failure_reason_network">Erro de rede</string>
     <string name="thread_send_failure_delete">Excluir</string>
     <string name="thread_send_failure_summary">Falha no envio: %1$s</string>
     <string name="thread_send_failure_retry">Tentar novamente</string>

@@ -760,6 +760,13 @@
     <string name="thread_error_reason_cancelled">リクエストはキャンセルされました。もう一度お試しください。</string>
     <string name="thread_error_reason_generic">問題が発生しました。もう一度お試しください。</string>
     <string name="thread_send_failure_not_sent">未送信</string>
+    <string name="thread_send_failure_reason_offline">インターネット未接続</string>
+    <string name="thread_send_failure_reason_connection_lost">接続が切れました</string>
+    <string name="thread_send_failure_reason_timed_out">タイムアウト</string>
+    <string name="thread_send_failure_reason_server_unreachable">サーバーに接続できません</string>
+    <string name="thread_send_failure_reason_secure_connection">安全な接続に失敗しました</string>
+    <string name="thread_send_failure_reason_cancelled">キャンセルされました</string>
+    <string name="thread_send_failure_reason_network">ネットワークエラー</string>
     <string name="thread_send_failure_delete">削除</string>
     <string name="thread_send_failure_summary">送信に失敗しました: %1$s</string>
     <string name="thread_send_failure_retry">再試行</string>
