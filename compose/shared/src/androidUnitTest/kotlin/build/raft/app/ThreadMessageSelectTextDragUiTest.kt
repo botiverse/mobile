@@ -8,12 +8,17 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextStyle
 import build.raft.app.data.AppLocale
 import build.raft.app.data.stringDescLocaleType
@@ -43,9 +48,9 @@ import org.robolectric.shadows.ShadowDialog
 /**
  * dm:@artin:#225: the message sheet's Select Text page must not close on a drag down while text is
  * selected there (the drag was meant for the text or a handle, and closing throws the selection
- * away); with nothing selected a drag down closes it as before. A selection handle dragged toward
- * the bottom scrolls the text (the TextView asks its parent to bring the point into view), and the
- * sheet stays where it is.
+ * away); with nothing selected a drag down closes it as before. #proj-mobile:#731: the TextView
+ * scrolls its own text in the room under the page's head, so a selection handle dragged toward the
+ * bottom scrolls the text inside it (the platform's edge autoscroll) and nothing around it moves.
  */
 @OptIn(ExperimentalTestApi::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -213,39 +218,80 @@ class ThreadMessageSelectTextDragUiTest {
         }
 
     @Test
-    fun aHandleDraggedTowardTheBottomScrollsTheTextNotTheSheet() =
+    fun aHandleDraggedTowardTheBottomScrollsTheTextViewItselfNotTheSheet() =
         runRobolectricComposeUiTest {
             val dismissed = openSelectText(longBody)
             select(0, 5)
             val sheet = sheetTop()
             val text = textTop()
+            // #proj-mobile:#731: no Compose scroll around the text; the TextView is bounded by the
+            // page and scrolls its own text.
+            onNode(
+                hasTestTag("thread_message_selection_text") and
+                    hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)),
+                useUnmergedTree = true,
+            ).assertDoesNotExist()
+            val view = selectionView()
+            runOnIdle {
+                assertTrue(raftTextViewMaxScrollY(view) > 0, "a long text overflows its bounded TextView")
+                assertEquals(0, view.scrollY)
+            }
 
             // What a selection handle does as it is dragged past the visible text: the TextView moves
             // the selection's end and, before drawing, brings that point into view
-            // (TextView.onPreDraw -> bringPointIntoView -> requestRectangleOnScreen, the last only once
-            // the view has focus, which the long press gave it on a device). Compose's AndroidView
-            // turns the rectangle request into a bring-into-view of the sheet's scrolling body; the
-            // test makes that last call itself for the text's last line.
-            val view = selectionView()
+            // (TextView.onPreDraw -> bringPointIntoView, then requestRectangleOnScreen for what is
+            // left). The TextView now scrolls itself; the rectangle request finds no outer scroll.
             runOnIdle {
                 val end = view.text.length - 1
                 Selection.setSelection(view.text as Spannable, 0, end)
+                view.bringPointIntoView(end)
                 val layout = assertNotNull(view.layout, "the TextView is laid out")
                 val line = layout.getLineForOffset(end)
-                view.requestRectangleOnScreen(Rect(0, layout.getLineTop(line), view.width, layout.getLineBottom(line)))
+                view.requestRectangleOnScreen(
+                    Rect(0, layout.getLineTop(line) - view.scrollY, view.width, layout.getLineBottom(line) - view.scrollY),
+                )
             }
-            // Bring-into-view animates the scroll: give it time to settle.
             advance(2_000)
 
-            assertTrue(textTop() < text - 20f, "the text scrolled up to show the handle (from $text to ${textTop()})")
+            runOnIdle { assertTrue(view.scrollY > 0, "the TextView scrolled its own text to the handle (scrollY ${view.scrollY})") }
+            assertEquals(text, textTop(), 1f, "the text view itself stays where it is in the page")
             assertEquals(sheet, sheetTop(), 1f, "the sheet stays where it is")
             assertEquals(0, dismissed[0])
+            runOnIdle { assertEquals(view.text.length - 1, view.selectionEnd) }
 
             // A drag down on the scrolled text scrolls it back and never moves or closes the sheet.
+            val scrolled = runOnIdle { view.scrollY }
             dragDownOnText()
             dragDownOnText()
+            runOnIdle { assertTrue(view.scrollY < scrolled, "a drag down on the text scrolls the TextView back (${view.scrollY} from $scrolled)") }
             assertEquals(sheet, sheetTop(), 1f)
             assertEquals(0, dismissed[0])
             onNodeWithTag(ThreadMessageActionSheetSelectTextTag).assertIsDisplayed()
+        }
+
+    @Test
+    fun aDragUpOnALongTextScrollsTheTextViewAndKeepsTheHeadInPlace() =
+        runRobolectricComposeUiTest {
+            openSelectText(longBody)
+            val sheet = sheetTop()
+            val text = textTop()
+            onNodeWithTag("thread_message_selection_text", useUnmergedTree = true).performTouchInput {
+                swipeUp(startY = bottom - 8f, endY = top + 8f, durationMillis = 200)
+            }
+            advance(600)
+            runOnIdle { assertTrue(selectionView().scrollY > 0, "the drag scrolled the TextView's own text") }
+            assertEquals(text, textTop(), 1f)
+            assertEquals(sheet, sheetTop(), 1f)
+        }
+
+    @Test
+    fun aShortMessageWrapsItsTextAndDoesNotScroll() =
+        runRobolectricComposeUiTest {
+            openSelectText("Hello from the message sheet, a short one.")
+            val view = selectionView()
+            runOnIdle {
+                assertEquals(0, raftTextViewMaxScrollY(view), "a short text fits its TextView")
+                assertEquals(assertNotNull(view.layout).height, view.height, "the TextView wraps a short text")
+            }
         }
 }

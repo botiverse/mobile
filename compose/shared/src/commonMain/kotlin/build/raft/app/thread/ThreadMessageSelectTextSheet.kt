@@ -714,8 +714,17 @@ internal fun ThreadMessageSelectTextSheetContent(
                 text = shownText,
                 // The message body's size and face (the reader's text-size setting), in the theme's ink.
                 style = textStyle.copy(color = colors.foreground),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("thread_message_selection_text"),
+                // #proj-mobile:#731: the text view owns the scroll, up to the room the sheet has left
+                // under the header row, so its handles autoscroll it at its edges; the header and the
+                // Copy / Quote row stay put.
+                modifier =
+                    Modifier
+                        .weight(1f, fill = false)
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .testTag("thread_message_selection_text"),
                 selection = selection,
+                scrollsItself = true,
             )
         }
     }
@@ -753,6 +762,7 @@ internal fun ThreadMessageSelectTextSheetContent(
             showClose = true,
             closeLabel = stringResource(Res.string.common_close),
             rowActions = actions,
+            contentScrolls = false,
             content = body,
         )
     } else {
@@ -763,6 +773,7 @@ internal fun ThreadMessageSelectTextSheetContent(
             onClose = onDismiss,
             closeLabel = stringResource(Res.string.common_close),
             rowActions = actions,
+            contentScrolls = false,
             content = body,
         )
     }
