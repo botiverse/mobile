@@ -320,6 +320,36 @@ class RaftBackgroundCpuSamplerTest {
     }
 
     @Test
+    fun afterTheCachedCapItKeepsTheWatchUntilTheForeground() {
+        val host = FakeHost()
+        host.importanceNow = RaftBackgroundCpuSampler.CachedImportance
+        val start = host.uptime
+        val episodes = startedEpisodes(host)
+        host.runUntil(episodes, start + 90 * minute)
+        assertEquals(RaftBackgroundCpuSampler.MaxCachedSamples, host.tickTimes.size)
+        val capped = host.persisted.last()
+        assertEquals("cached_cap", capped.state)
+        assertEquals(90 * minute, capped.capUptimeMs)
+        assertTrue(host.logs.last().startsWith("bg_cpu_stop reason=cached_cap"))
+        assertEquals(start + 90 * minute + RaftBackgroundCpuSampler.WatchIntervalMillis, host.due)
+        val logsAtCap = host.logs.size
+
+        host.runUntil(episodes, start + 110 * minute)
+        assertEquals(start + 110 * minute, host.tickTimes.last())
+        val watch = host.persisted.last()
+        assertEquals("watch", watch.state)
+        assertEquals(91, watch.samples)
+        assertEquals(20 * minute, watch.windowUptimeMs)
+        assertEquals(90 * minute, watch.capUptimeMs)
+        assertEquals(start + 130 * minute, host.due)
+
+        episodes.stop("foreground")
+        assertNull(host.due)
+        assertEquals("foreground", host.persisted.last().state)
+        assertEquals(logsAtCap, host.logs.size)
+    }
+
+    @Test
     fun aLateTickIsRecordedAndTheMaxKept() {
         val host = FakeHost()
         val start = host.uptime
