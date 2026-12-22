@@ -4,7 +4,6 @@ package build.raft.app
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.remember
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasAnyAncestor
@@ -13,9 +12,12 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import build.raft.app.base.BridgeModule
+import build.raft.app.compat.pager.IModuleCreator
 import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.PageData
 import build.raft.app.compat.pager.Pager
+import build.raft.app.compat.pager.PagerManager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.AgentDmPolicyDirection
@@ -32,6 +34,8 @@ import build.raft.app.model.RaftTimeContext
 import build.raft.designsystem.theme.RaftAppearance
 import build.raft.designsystem.theme.RaftTheme
 import java.lang.reflect.Proxy
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlinx.coroutines.CompletableDeferred
@@ -84,19 +88,30 @@ class MembersAgentDmPolicyUiTest {
         }
     }
 
+    // MembersAgentChatTab's live time context reads LocalActivity + Utils.bridgeModule(pager.pagerId).
+    private val livePager =
+        object : Pager() {}.apply {
+            pagerId = "members-agent-dm-policy"
+            pageData = PageData(JSONObject())
+            registerModule(BridgeModule.MODULE_NAME, IModuleCreator { BridgeModule() })
+        }
+
+    @BeforeTest fun registerPager() = PagerManager.register(livePager)
+
+    @AfterTest fun unregisterPager() = PagerManager.unregister(livePager)
+
     private val agent = MemberId("agent-1")
     private val noChannelsNoDms =
         AgentDetailSnapshot(agentId = agent, directMessages = emptyList(), reminders = emptyList(), activity = emptyList())
 
     private val timeContext = RaftTimeContext(localOffsetMinutes = 0, todayEpochDay = 20_000L, nowEpochMillis = 1_728_000_000_000L)
 
-    /** What the page host provides: its activity and a fixed live time context. */
+    /** What the page host provides: its live page and a fixed time context. */
     @androidx.compose.runtime.Composable
     private fun Host(content: @androidx.compose.runtime.Composable () -> Unit) {
-        val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
         RaftTheme(appearance = RaftAppearance.Light) {
             CompositionLocalProvider(
-                LocalActivity provides RaftPageActivity(pager),
+                LocalActivity provides RaftPageActivity(livePager),
                 LocalRaftTimeContextProvider provides RaftTimeContextProvider(timeContext),
                 content = content,
             )
@@ -183,7 +198,8 @@ class MembersAgentDmPolicyUiTest {
     fun aChoiceSendsItsOverrideAndAFailedSaveGoesBackWithTheReason() = runRobolectricComposeUiTest {
         val api = FakeApi()
         showChatTab(api, enabled = true)
-        waitUntil { selectShows(AgentDmPolicyDirection.Send, "Default (on)") }
+        // "Default (off)" only shows once the settings arrived (before that every select reads Default (on)).
+        waitUntil { selectShows(AgentDmPolicyDirection.Receive, "Default (off)") }
 
         val answer = CompletableDeferred<HomeNetworkResponse>()
         api.patchAnswer = answer
