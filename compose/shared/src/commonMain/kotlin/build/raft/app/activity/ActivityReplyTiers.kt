@@ -18,7 +18,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -251,13 +250,16 @@ internal fun buildActivityReplyTierText(
 /**
  * Draws the tree guide down the leading edge of a reply-tier node (`botiverse/slock#19414`
  * `ActivityReplyTiers.tsx` `NODE_CLASS`):
- * - Non-last nodes draw a full vertical spine (overlapping 2dp upward) + a horizontal 10dp branch at midY.
+ * - Non-last nodes draw a full vertical spine + a horizontal 10dp branch at midY.
  * - The last node draws a single rounded L-elbow (6dp corner radius) from top to midY → 10dp branch.
+ * The line colour is translucent, so no two strokes may cover the same pixels: only the [isFirst]
+ * node reaches 2dp up to meet the row above, and spine + branch are one path stroked once.
+ * (#customer-support:#479: darker spots where the strokes overlapped.)
  */
-private fun Modifier.drawReplyTierGuide(color: Color, isLast: Boolean): Modifier =
+private fun Modifier.drawReplyTierGuide(color: Color, isFirst: Boolean, isLast: Boolean): Modifier =
     drawWithCache {
         val strokePx = ActivityReplyTierGuideStroke.toPx()
-        val topY = -ActivityReplyTierGuideTopOverlap.toPx()
+        val topY = if (isFirst) -ActivityReplyTierGuideTopOverlap.toPx() else 0f
         val branchWidth = ActivityReplyTierGuideBranchWidth.toPx()
         val midY = size.height / 2f
         val isRtl = layoutDirection == LayoutDirection.Rtl
@@ -282,21 +284,18 @@ private fun Modifier.drawReplyTierGuide(color: Color, isLast: Boolean): Modifier
                 drawPath(path = elbowPath, color = color, style = stroke)
             }
         } else {
+            // Spine and branch in ONE path, stroked once: the junction is painted a single time
+            // (no darker dot) and there is no seam at fractional densities.
+            val guidePath =
+                Path().apply {
+                    moveTo(lineX, topY)
+                    lineTo(lineX, size.height)
+                    moveTo(lineX, midY)
+                    lineTo(branchEnd, midY)
+                }
+            val stroke = Stroke(width = strokePx, cap = StrokeCap.Butt)
             onDrawBehind {
-                drawLine(
-                    color = color,
-                    start = Offset(lineX, topY),
-                    end = Offset(lineX, size.height),
-                    strokeWidth = strokePx,
-                    cap = StrokeCap.Butt,
-                )
-                drawLine(
-                    color = color,
-                    start = Offset(lineX, midY),
-                    end = Offset(branchEnd, midY),
-                    strokeWidth = strokePx,
-                    cap = StrokeCap.Butt,
-                )
+                drawPath(path = guidePath, color = color, style = stroke)
             }
         }
     }
@@ -351,7 +350,7 @@ internal fun ActivityReplyTiers(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = ActivityReplyTierMinHeight)
-                        .drawReplyTierGuide(color = colors.lineSeam, isLast = false)
+                        .drawReplyTierGuide(color = colors.lineSeam, isFirst = true, isLast = false)
                         .padding(start = ActivityReplyTierContentStartPad)
                         .testTag(ActivityReplyTiersMoreTag),
                 verticalAlignment = Alignment.CenterVertically,
@@ -373,6 +372,7 @@ internal fun ActivityReplyTiers(
             ActivityReplyTierRow(
                 tier = previousTier,
                 joint = replyTiers.joint,
+                isFirst = moreText == null,
                 isLast = false,
                 timeContext = timeContext,
             )
@@ -380,6 +380,7 @@ internal fun ActivityReplyTiers(
         ActivityReplyTierRow(
             tier = replyTiers.latest,
             joint = replyTiers.joint,
+            isFirst = moreText == null && replyTiers.previous == null,
             isLast = true,
             timeContext = timeContext,
         )
@@ -390,6 +391,7 @@ internal fun ActivityReplyTiers(
 private fun ActivityReplyTierRow(
     tier: ActivityConversationReplyTier,
     joint: Boolean,
+    isFirst: Boolean,
     isLast: Boolean,
     timeContext: RaftTimeContext?,
 ) {
@@ -468,7 +470,7 @@ private fun ActivityReplyTierRow(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = ActivityReplyTierMinHeight)
-                .drawReplyTierGuide(color = colors.lineSeam, isLast = isLast)
+                .drawReplyTierGuide(color = colors.lineSeam, isFirst = isFirst, isLast = isLast)
                 .padding(start = ActivityReplyTierContentStartPad)
                 .testTag(ActivityReplyTierTag)
                 .semantics {
