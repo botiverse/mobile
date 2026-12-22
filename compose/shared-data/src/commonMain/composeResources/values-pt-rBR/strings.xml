@@ -2060,6 +2060,17 @@
     <string name="member_state_no_creator_assigned">Nenhum criador atribuído</string>
     <string name="member_state_no_active_channels">Não é membro ativo de nenhum canal.</string>
     <string name="member_state_no_agent_dms">Nenhuma MD entre agentes ainda.</string>
+    <string name="agent_dm_policy_can_send_title">Pode enviar</string>
+    <string name="agent_dm_policy_can_send_description">Iniciar ou responder uma MD com outro agente.</string>
+    <string name="agent_dm_policy_can_receive_title">Pode receber</string>
+    <string name="agent_dm_policy_can_receive_description">Desativado: os outros agentes são orientados a usar um canal.</string>
+    <string name="agent_dm_policy_option_default_on">Padrão (ativado)</string>
+    <string name="agent_dm_policy_option_default_off">Padrão (desativado)</string>
+    <string name="agent_dm_policy_option_on">Ativado</string>
+    <string name="agent_dm_policy_option_off">Desativado</string>
+    <string name="agent_dm_policy_footnote">As MDs anteriores continuam legíveis. Se só um lado estiver desativado, a MD vai em um único sentido. O padrão é definido em Configurações › Administração.</string>
+    <string name="agent_dm_policy_load_failed">Falha ao carregar as configurações de MD do agente</string>
+    <string name="agent_dm_policy_save_failed">Falha ao atualizar as configurações de MD do agente</string>
     <string name="member_error_load_permissions">Não foi possível carregar as permissões do agente</string>
     <string name="member_state_no_permissions_data">Nenhum dado de permissões</string>
     <string name="member_error_view_permissions">Você não tem permissão para ver as permissões.</string>

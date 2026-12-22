@@ -1236,6 +1236,8 @@ private fun ColumnScope.AgentProfileV2PushedPage(
                             timeContext = inputs.timeContext,
                             pageVisibleTick = inputs.presentation.pageVisibleTick,
                             modifier = Modifier.padding(horizontal = MembersPageInset),
+                            agentDmPolicyEnabled = inputs.presentation.agentDmPolicyEnabled,
+                            agentsApiClient = inputs.agentsApiClient,
                         )
                     }
                     item { Spacer(Modifier.height(120.dp)) }

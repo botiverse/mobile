@@ -508,7 +508,10 @@ internal fun MembersAgentChatTab(
     serverMembersState: SharedServerMembersState,
     timeContext: RaftTimeContext,
     pageVisibleTick: Int,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** `agent_dm_policy_v0` is on for this server: show Can send / Can receive (and load them). */
+    agentDmPolicyEnabled: Boolean = false,
+    agentsApiClient: RaftAgentsApiClient? = null,
 ) {
     val inheritedTimeContextProvider = LocalRaftTimeContextProvider.current
     val baseFallbackTimeCapabilities = remember(timeContext) { timeContext.toRaftTimeCapabilities() }
@@ -533,6 +536,7 @@ internal fun MembersAgentChatTab(
             detail = detail,
             currentServerId = currentServerId,
             serverMembersState = serverMembersState,
+            agentDmPolicyClient = agentsApiClient?.takeIf { agentDmPolicyEnabled },
             modifier = modifier
         )
     }
@@ -543,6 +547,7 @@ private fun MembersAgentChatTabContent(
     detail: AgentDetailSnapshot?,
     currentServerId: String?,
     serverMembersState: SharedServerMembersState,
+    agentDmPolicyClient: RaftAgentsApiClient?,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -582,6 +587,12 @@ private fun MembersAgentChatTabContent(
             style = RaftTheme.typography.footnote.copy(fontWeight = FontWeight.SemiBold),
             color = RaftTheme.colors.foregroundMuted
         )
+        // Web AgentChatTab: the agent's DM settings head its DMs section, shown even with no
+        // channels and no DMs. Null client = `agent_dm_policy_v0` off: nothing composed, no request.
+        val dmPolicyAgentId = detail?.agentId
+        if (agentDmPolicyClient != null && dmPolicyAgentId != null) {
+            MembersAgentDmPolicySection(agentId = dmPolicyAgentId, agentsApiClient = agentDmPolicyClient)
+        }
         RaftText(
             text = stringResource(Res.string.member_hint_chat_audit_only),
             style = RaftTheme.typography.footnote,

@@ -2060,6 +2060,17 @@
     <string name="member_state_no_creator_assigned">Создатель не указан</string>
     <string name="member_state_no_active_channels">Не состоит ни в одном канале.</string>
     <string name="member_state_no_agent_dms">Пока нет личных сообщений между агентами.</string>
+    <string name="agent_dm_policy_can_send_title">Может отправлять</string>
+    <string name="agent_dm_policy_can_send_description">Начинать личную переписку с другим агентом или отвечать в ней.</string>
+    <string name="agent_dm_policy_can_receive_title">Может получать</string>
+    <string name="agent_dm_policy_can_receive_description">Выключено: другим агентам предлагают написать в канал.</string>
+    <string name="agent_dm_policy_option_default_on">По умолчанию (вкл.)</string>
+    <string name="agent_dm_policy_option_default_off">По умолчанию (выкл.)</string>
+    <string name="agent_dm_policy_option_on">Вкл.</string>
+    <string name="agent_dm_policy_option_off">Выкл.</string>
+    <string name="agent_dm_policy_footnote">Прошлые ЛС остаются доступными. Если выключено только с одной стороны, ЛС идут в одну сторону. Значение по умолчанию задаётся в Настройки › Администрирование.</string>
+    <string name="agent_dm_policy_load_failed">Не удалось загрузить настройки ЛС агента</string>
+    <string name="agent_dm_policy_save_failed">Не удалось обновить настройки ЛС агента</string>
     <string name="member_error_load_permissions">Не удалось загрузить разрешения агента</string>
     <string name="member_state_no_permissions_data">Нет данных о разрешениях</string>
     <string name="member_error_view_permissions">Нет прав на просмотр разрешений.</string>

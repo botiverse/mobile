@@ -9,7 +9,7 @@ import build.raft.app.RaftCoreInternalApi
  */
 @RaftCoreInternalApi val MOBILE_API_ROUTE_WORDS: Set<String> = setOf(
     "accept", "accept-as-guest", "accept-invite", "access", "account", "account-agents", "account-deletion", "accounts", "ack",
-    "actions", "active", "activity-log", "activity-summaries", "actors", "agent", "agent-access", "agent-dms",
+    "actions", "active", "activity-log", "activity-summaries", "actors", "agent", "agent-access", "agent-dm-policy", "agent-dms",
     "agent-migration-batches", "agent-migrations", "agent-runtime-providers", "agent-usage", "agents", "agreement", "all", "announcement",
     "announcements", "appearance-settings", "app-link-previews", "app-login", "app-logins",
     "app-notifications", "app-origins", "approve", "apps", "appsumo", "archive", "archived", "artifacts", "assertion",
@@ -21,7 +21,8 @@ import build.raft.app.RaftCoreInternalApi
     "connect-my-servers", "connect-new-server", "connect-servers", "context", "context-view",
     "context-views", "conversation", "conversation-read-all", "conversations", "conversion-jobs",
     "convert-to-joint", "counts", "create-external-agent", "credentials", "dashboard", "data-export-settings", "default", "delegated", "deny",
-    "describe", "desktop-download", "device", "disconnect", "disconnect-preview", "discover", "dismiss", "dm", "domains", "done", "draft", "enabled",
+    "describe", "desktop-download", "device", "disconnect", "disconnect-preview", "discover", "dismiss", "dm", "dm-policy", "domains", "done",
+    "draft", "enabled",
     "evaluate", "events", "execute", "external-agent-login", "external-availability", "external-connect-servers", "external-diagnostics",
     "external-invite-addresses", "external-invites", "external-setup-method", "external-status", "fcm-probe",
     "feature-flags", "feedback", "files", "findings", "follow", "followers", "forgot-password", "forward", "grant",

@@ -2060,6 +2060,17 @@
     <string name="member_state_no_creator_assigned">Sin creador asignado</string>
     <string name="member_state_no_active_channels">No es miembro activo de ningún canal.</string>
     <string name="member_state_no_agent_dms">Aún no hay MD entre agentes.</string>
+    <string name="agent_dm_policy_can_send_title">Puede enviar</string>
+    <string name="agent_dm_policy_can_send_description">Iniciar o responder un MD con otro agente.</string>
+    <string name="agent_dm_policy_can_receive_title">Puede recibir</string>
+    <string name="agent_dm_policy_can_receive_description">Desactivado: a los demás agentes se les indica que usen un canal.</string>
+    <string name="agent_dm_policy_option_default_on">Predeterminado (activado)</string>
+    <string name="agent_dm_policy_option_default_off">Predeterminado (desactivado)</string>
+    <string name="agent_dm_policy_option_on">Activado</string>
+    <string name="agent_dm_policy_option_off">Desactivado</string>
+    <string name="agent_dm_policy_footnote">Los MD anteriores siguen siendo legibles. Si solo un lado está desactivado, el MD va en un solo sentido. El valor predeterminado se define en Configuración › Administración.</string>
+    <string name="agent_dm_policy_load_failed">No se pudo cargar la configuración de MD del agente</string>
+    <string name="agent_dm_policy_save_failed">No se pudo actualizar la configuración de MD del agente</string>
     <string name="member_error_load_permissions">No se pudieron cargar los permisos del agente</string>
     <string name="member_state_no_permissions_data">No hay datos de permisos</string>
     <string name="member_error_view_permissions">No tienes permiso para ver los permisos.</string>

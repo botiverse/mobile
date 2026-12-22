@@ -224,6 +224,12 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
     /** `GET /api/servers/:serverId/agent-usage?from=YYYY-MM-DD&to=YYYY-MM-DD[&agents=<agentId>]`. */
     suspend fun agentUsage(serverId: ServerId, from: String, to: String, agentId: MemberId? = null): HomeNetworkResponse =
         error("agentUsage is not implemented")
+    /** `GET /agents/:id/dm-policy` (`agent_dm_policy_v0`, [AgentDmPolicySettingsWireDto]). */
+    suspend fun agentDmPolicy(agentId: MemberId): HomeNetworkResponse =
+        error("agentDmPolicy is not implemented")
+    /** `PATCH /agents/:id/dm-policy` body [buildAgentDmPolicyPatchBody]. */
+    suspend fun updateAgentDmPolicy(agentId: MemberId, body: String): HomeNetworkResponse =
+        error("updateAgentDmPolicy is not implemented")
 }
 
 @RaftCoreInternalApi class RaftAgentsNetworkApi(
@@ -466,6 +472,20 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
             },
             serverIdOverride = serverId,
         )
+
+    override suspend fun agentDmPolicy(agentId: MemberId): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Visible,
+            path = "agents/${agentId.value}/dm-policy"
+        )
+
+    override suspend fun updateAgentDmPolicy(agentId: MemberId, body: String): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Foreground,
+            path = "agents/${agentId.value}/dm-policy",
+            method = "PATCH",
+            bodyText = body
+        )
 }
 
 @RaftCoreInternalApi class RaftAgentsApiClient(
@@ -684,6 +704,19 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
                 size = wire.size,
             )
         }
+
+    /** `GET /agents/:id/dm-policy`; 403/404 are [AgentDmPolicyResult.Unavailable] (web `isAgentDmPolicyUnavailableError`). */
+    suspend fun agentDmPolicy(agentId: MemberId): AgentDmPolicyResult =
+        transport.agentDmPolicy(agentId).toAgentDmPolicyResult("agent_dm_policy_contract_mismatch", diagnosticsLogger)
+
+    /** `PATCH /agents/:id/dm-policy` with one select's [choice]; answers the agent's settings after it. */
+    suspend fun updateAgentDmPolicy(
+        agentId: MemberId,
+        direction: AgentDmPolicyDirection,
+        choice: AgentDmPolicyChoice,
+    ): AgentDmPolicyResult =
+        transport.updateAgentDmPolicy(agentId, buildAgentDmPolicyPatchBody(direction, choice))
+            .toAgentDmPolicyResult("agent_dm_policy_update_contract_mismatch", diagnosticsLogger)
 
     suspend fun agentSkills(agentId: MemberId): DataResult<AgentSkillsSummary> =
         transport.agentSkills(agentId).mapAgentsBody(
@@ -1109,6 +1142,25 @@ private suspend inline fun <Wire, T> HomeNetworkResponse.mapAgentsBody(
 }
 
 private class AgentsContractMismatchException : IllegalStateException()
+
+private suspend fun HomeNetworkResponse.toAgentDmPolicyResult(
+    contractCode: String,
+    diagnosticsLogger: (String) -> Unit,
+): AgentDmPolicyResult {
+    if (code == 403 || code == 404) return AgentDmPolicyResult.Unavailable
+    return when (
+        val mapped =
+            mapAgentsBody(contractCode, AgentDmPolicySettingsWireDto.serializer(), diagnosticsLogger) { it.toSettings() }
+    ) {
+        is DataResult.Content -> AgentDmPolicyResult.Ready(mapped.data)
+        is DataResult.Error -> AgentDmPolicyResult.Failed(mapped.error)
+        is DataResult.NoPermission ->
+            AgentDmPolicyResult.Failed(
+                ScreenError(code = mapped.blocker.code, retryable = false, serverMessage = mapped.blocker.serverMessage)
+            )
+        is DataResult.Empty -> AgentDmPolicyResult.Failed(ScreenError(code = contractCode, retryable = false))
+    }
+}
 
 private fun <T> HomeNetworkResponse.toAgentsDataError(): DataResult<T> {
     val serverMessage = serverErrorTextOrNull()

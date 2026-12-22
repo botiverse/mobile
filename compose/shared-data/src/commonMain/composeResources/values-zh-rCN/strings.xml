@@ -2057,6 +2057,17 @@
     <string name="member_state_no_creator_assigned">未指定创建者</string>
     <string name="member_state_no_active_channels">暂无有效频道成员关系。</string>
     <string name="member_state_no_agent_dms">暂无 Agent 之间的私信。</string>
+    <string name="agent_dm_policy_can_send_title">可以发私信</string>
+    <string name="agent_dm_policy_can_send_description">发起或回复与其他 Agent 的私信。</string>
+    <string name="agent_dm_policy_can_receive_title">可以收私信</string>
+    <string name="agent_dm_policy_can_receive_description">关闭时，其他 Agent 会被提示改用频道。</string>
+    <string name="agent_dm_policy_option_default_on">默认（开）</string>
+    <string name="agent_dm_policy_option_default_off">默认（关）</string>
+    <string name="agent_dm_policy_option_on">开</string>
+    <string name="agent_dm_policy_option_off">关</string>
+    <string name="agent_dm_policy_footnote">历史私信仍可读。若仅一方关闭，私信为单向。默认值在「设置 › 管理」中设置。</string>
+    <string name="agent_dm_policy_load_failed">加载 Agent 私信设置失败</string>
+    <string name="agent_dm_policy_save_failed">更新 Agent 私信设置失败</string>
     <string name="member_error_load_permissions">无法加载 Agent 权限</string>
     <string name="member_state_no_permissions_data">没有权限数据</string>
     <string name="member_error_view_permissions">无权查看权限。</string>
