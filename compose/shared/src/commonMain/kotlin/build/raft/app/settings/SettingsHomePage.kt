@@ -41,6 +41,7 @@ import build.raft.app.thread.openRaftMessageLinkPublicPreviewPage
 import build.raft.app.thread.replyThreadRealtimeRoomIds
 import build.raft.app.thread.threadComposerDraftKey
 import build.raft.app.thread.threadLaunchPageData
+import build.raft.app.thread.threadViewerIsGuest
 import build.raft.app.thread.threadLaunchPayloadOrNull
 import build.raft.app.thread.toInitialPayloadOrNull
 import build.raft.app.thread.toThreadLaunchConversationIdentity
@@ -1875,7 +1876,9 @@ private fun RaftAppShellReadyContent(
                 bridge = bridge,
                 openExternalUrl = linkNavigator::open,
                 refreshSignal = pageVisibleTick,
-                gateEnabled = serverSetupGateOn,
+                // slock refuses a guest `servers/:id/setup-projection` every time (routes/servers.ts:1327,
+                // guestHiddenServerSurfaces): no check, Home as with the gate off (#proj-mobile:#269).
+                gateEnabled = serverSetupGateOn && !readySession.threadViewerIsGuest(readyServerId),
             )
         } else {
             null

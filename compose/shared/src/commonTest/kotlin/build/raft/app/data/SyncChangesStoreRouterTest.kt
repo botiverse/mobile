@@ -325,15 +325,18 @@ class SyncChangesStoreRouterTest {
     }
 
     @Test
-    fun `a guest's first sync completes and keeps its cursor though the server roster is a 403`() = runTest {
+    fun `a guest's first sync completes and keeps its cursor though the roster and machine lists are a 403`() = runTest {
         // #proj-mobile:#112 must-fix: the 403 dropped the cursor, so every reconnect started over.
+        // #proj-mobile:#269: the machine list too (403 insufficient_role, no `viewMachines`).
         targets.rosterResults = listOf(guestForbidden)
+        targets.machineResults = listOf(guestForbidden)
         val first =
             engine(syncPage(syncChangesBody("c1.10.100")), syncPage(syncChangesBody("c1.11.100")))
                 .pull(syncTestScope, trigger = "server_selected")
 
         assertEquals(true, assertIs<RaftSyncPullResult.Synced>(first).firstSync)
         assertTrue("roster_reload" in targets.calls)
+        assertTrue("machines_reload" in targets.calls)
         assertEquals("c1.11.100", cursors.read(syncTestScope))
 
         // The reconnect pulls from that cursor: no snapshot is taken again.
@@ -345,15 +348,18 @@ class SyncChangesStoreRouterTest {
     }
 
     @Test
-    fun `a 5xx roster still fails the first sync and keeps no cursor`() = runTest {
-        targets.rosterResults = listOf(serverUnavailable)
+    fun `a 5xx roster or machine list still fails the first sync and keeps no cursor`() = runTest {
+        for ((roster, machines) in listOf<Pair<DataResult<*>, DataResult<*>>>(serverUnavailable to DataResult.Content(Unit), guestForbidden to serverUnavailable)) {
+            targets.rosterResults = listOf(roster)
+            targets.machineResults = listOf(machines)
 
-        val result = engine(syncPage(syncChangesBody("c1.10.100"))).pull(syncTestScope, trigger = "server_selected")
+            val result = engine(syncPage(syncChangesBody("c1.10.100"))).pull(syncTestScope, trigger = "server_selected")
 
-        val failed = assertIs<RaftSyncPullResult.Failed>(result)
-        assertEquals("snapshot_failed", failed.code)
-        assertTrue(failed.needsFullRefetchFallback)
-        assertNull(cursors.read(syncTestScope))
+            val failed = assertIs<RaftSyncPullResult.Failed>(result)
+            assertEquals("snapshot_failed", failed.code)
+            assertTrue(failed.needsFullRefetchFallback)
+            assertNull(cursors.read(syncTestScope))
+        }
     }
 
     @Test

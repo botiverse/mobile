@@ -658,6 +658,27 @@ class SharedComputersStoreTest {
         assertNull(store.state.value.selectComputerServerSlice("server-1").suggestedRuntimeVersions)
     }
 
+    @Test
+    fun syncMachineReloadRefusedByRoleIsNotReadableAndServerErrorStillFails() = runBlocking {
+        // #proj-mobile:#269: a guest's `servers/:id/machines` is 403 insufficient_role (slock
+        // routes/servers.ts:3924, no `viewMachines`). Sync read it as a failed snapshot, so every
+        // first sync ended snapshot_failed and never stored its cursor.
+        val api = RecordingComputersApi()
+        api.respond = { call ->
+            if (call == 1) {
+                HomeNetworkResponse(code = 403, bodyText = null, errorBodyText = """{"code":"insufficient_role","error":"Your role on this server can't see its Computers."}""")
+            } else {
+                HomeNetworkResponse(code = 500, bodyText = null, errorBodyText = """{"error":"boom"}""")
+            }
+        }
+        val store = store(api)
+
+        assertEquals(RaftSyncSnapshotRead.NotReadable, store.reloadMachinesForSync("server-1").syncSnapshotRead())
+        assertEquals(SharedComputersLoadStatus.Error, store.state.value.selectComputerServerSlice("server-1").status)
+        assertEquals(RaftSyncSnapshotRead.Failed, store.reloadMachinesForSync("server-1").syncSnapshotRead())
+        assertEquals(2, api.calls.size)
+    }
+
     private fun store(api: RecordingComputersApi): SharedComputersStore =
         SharedComputersStore(
             computersApiClient = RaftComputersApiClient(api),
