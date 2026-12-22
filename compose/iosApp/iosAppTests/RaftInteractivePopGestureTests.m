@@ -1,4 +1,5 @@
 #import <XCTest/XCTest.h>
+#import <WebKit/WebKit.h>
 #import "../iosApp/FDFullscreenPopGesture/UINavigationController+FDFullscreenPopGesture.h"
 #import <objc/runtime.h>
 
@@ -23,6 +24,33 @@
 @implementation RaftInteractivePopTestPan
 - (CGPoint)translationInView:(UIView *)view { return self.testTranslation; }
 - (CGPoint)velocityInView:(UIView *)view { return self.testVelocity; }
+@end
+
+/// Concrete UITextRange test double with configurable emptiness.
+@interface RaftInteractivePopTestTextRange : UITextRange
+@property (nonatomic, assign) BOOL testEmpty;
+@end
+
+@implementation RaftInteractivePopTestTextRange
+- (BOOL)isEmpty { return self.testEmpty; }
+@end
+
+/// Test double mimicking a custom UITextInput view (e.g. WKContentView or Compose's text input)
+/// with controllable first-responder, selection, and marked-text state. Conformance to UITextInput
+/// is attached at runtime in +initialize so the test avoids implementing unrelated protocol methods.
+@interface RaftInteractivePopTestTextInputView : UIView
+@property (nonatomic, assign) BOOL testFirstResponder;
+@property (nonatomic, strong) UITextRange *selectedTextRange;
+@property (nonatomic, strong) UITextRange *markedTextRange;
+@end
+
+@implementation RaftInteractivePopTestTextInputView
++ (void)initialize {
+    if (self == [RaftInteractivePopTestTextInputView class]) {
+        class_addProtocol(self, @protocol(UITextInput));
+    }
+}
+- (BOOL)isFirstResponder { return self.testFirstResponder; }
 @end
 
 @interface RaftInteractivePopGestureTests : XCTestCase
@@ -165,6 +193,212 @@ static Class RaftInteractivePopSelectionOnlyTextInputViewClass(void) {
     XCTAssertFalse(text.isFirstResponder);
     XCTAssertFalse([self receiveTouchInView:text x:100]);
     XCTAssertFalse([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+}
+
+- (void)testFirstResponderNonWebTextInputStillBlocksBackSwipe {
+    // A focused non-web UITextInput (Compose text editor or PDFKit selection) keeps its gestures.
+    RaftInteractivePopTestTextInputView *editor =
+        [[RaftInteractivePopTestTextInputView alloc] initWithFrame:CGRectMake(0, 0, 402, 120)];
+    editor.testFirstResponder = YES;
+    [self.page.view addSubview:editor];
+    XCTAssertFalse([self receiveTouchInView:editor x:10]);
+    XCTAssertFalse([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+}
+
+- (void)testTappedWebViewFirstResponderWithoutEditingOrSelectionKeepsBackSwipe {
+    // #wg-mobile-sync:#593: tapping any link or blank area in WKWebView leaves WKContentView as
+    // first responder even with no input focused. Without keyboard, marked text, or a non-empty
+    // selection, the back swipe (and page back-swipe taker for #586) must still work.
+    WKWebView *webView = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+    [self.page.view addSubview:webView];
+    RaftInteractivePopTestTextInputView *content =
+        [[RaftInteractivePopTestTextInputView alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+    content.testFirstResponder = YES;
+    [webView addSubview:content];
+
+    // Nil selectedTextRange: swipe admitted.
+    XCTAssertTrue([self receiveTouchInView:content x:10]);
+    XCTAssertTrue([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+
+    // Collapsed (empty) selectedTextRange without keyboard or marked text: swipe still admitted.
+    RaftInteractivePopTestTextRange *collapsed = [RaftInteractivePopTestTextRange new];
+    collapsed.testEmpty = YES;
+    content.selectedTextRange = collapsed;
+    XCTAssertTrue([self receiveTouchInView:content x:10]);
+    XCTAssertTrue([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+
+    // Page back-swipe taker (#586 in-page history) is reached over the tapped WKWebView,
+    // including touches hitting a child view inside WKContentView.
+    UIView *childSurface = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 200, 200)];
+    [content addSubview:childSurface];
+    __block NSUInteger takes = 0;
+    self.page.fd_interactivePopTakesBackSwipe = ^BOOL {
+        takes += 1;
+        return YES;
+    };
+    XCTAssertTrue([self receiveTouchInView:childSurface x:10]);
+    XCTAssertFalse([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+    XCTAssertEqual(takes, 1u);
+
+    // Native UITextField inside a WKWebView hierarchy still blocks back swipe unconditionally.
+    UITextField *embeddedField = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 200, 40)];
+    [content addSubview:embeddedField];
+    XCTAssertFalse([self receiveTouchInView:embeddedField x:10]);
+    XCTAssertFalse([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+}
+
+- (void)testWebViewWithNonEmptySelectionOrMarkedTextBlocksBackSwipe {
+    WKWebView *webView = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+    [self.page.view addSubview:webView];
+    RaftInteractivePopTestTextInputView *content =
+        [[RaftInteractivePopTestTextInputView alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+    content.testFirstResponder = YES;
+    [webView addSubview:content];
+
+    // Non-empty text selection blocks back swipe until cleared.
+    RaftInteractivePopTestTextRange *selection = [RaftInteractivePopTestTextRange new];
+    selection.testEmpty = NO;
+    content.selectedTextRange = selection;
+    XCTAssertFalse([self receiveTouchInView:content x:10]);
+    XCTAssertFalse([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+
+    content.selectedTextRange = nil;
+    XCTAssertTrue([self receiveTouchInView:content x:10]);
+    XCTAssertTrue([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+
+    // Active IME marked text blocks back swipe until composition ends.
+    RaftInteractivePopTestTextRange *marked = [RaftInteractivePopTestTextRange new];
+    marked.testEmpty = YES;
+    content.markedTextRange = marked;
+    XCTAssertFalse([self receiveTouchInView:content x:10]);
+    XCTAssertFalse([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+
+    content.markedTextRange = nil;
+    XCTAssertTrue([self receiveTouchInView:content x:10]);
+    XCTAssertTrue([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+}
+
+- (UIWindow *)makeAttachedTestWindow {
+    UIWindowScene *windowScene = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if ([scene isKindOfClass:UIWindowScene.class]) {
+            windowScene = (UIWindowScene *)scene;
+            if (scene.activationState == UISceneActivationStateForegroundActive) {
+                break;
+            }
+        }
+    }
+    UIWindow *window = nil;
+    if (windowScene != nil) {
+        window = [[UIWindow alloc] initWithWindowScene:windowScene];
+        window.frame = windowScene.coordinateSpace.bounds;
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        window = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+#pragma clang diagnostic pop
+    }
+    window.rootViewController = self.navigation;
+    window.hidden = NO;
+    [self.navigation.view layoutIfNeeded];
+    [self addTeardownBlock:^{
+        window.hidden = YES;
+        window.rootViewController = nil;
+    }];
+    return window;
+}
+
+- (CGRect)screenRectForWindowRect:(CGRect)rect inWindow:(UIWindow *)window {
+    UIScreen *screen = window.windowScene.screen;
+    if (screen != nil) {
+        return [window convertRect:rect toCoordinateSpace:screen.coordinateSpace];
+    }
+    return [window convertRect:rect toWindow:nil];
+}
+
+- (void)testWebViewWithKeyboardVisibleBlocksBackSwipeAndResumesOnHide {
+    UIWindow *window = [self makeAttachedTestWindow];
+    CGRect bounds = window.bounds;
+
+    WKWebView *webView = [[WKWebView alloc] initWithFrame:bounds];
+    [self.page.view addSubview:webView];
+    RaftInteractivePopTestTextInputView *content =
+        [[RaftInteractivePopTestTextInputView alloc] initWithFrame:bounds];
+    content.testFirstResponder = YES;
+    [webView addSubview:content];
+
+    CGRect onScreenFrame = [self screenRectForWindowRect:CGRectMake(0, CGRectGetHeight(bounds) - 300, CGRectGetWidth(bounds), 300)
+                                                inWindow:window];
+    CGRect offScreenFrame = [self screenRectForWindowRect:CGRectMake(0, CGRectGetHeight(bounds), CGRectGetWidth(bounds), 300)
+                                                 inWindow:window];
+    CGRect adjacentEdgeFrame = [self screenRectForWindowRect:CGRectMake(CGRectGetWidth(bounds), CGRectGetHeight(bounds) - 300, 300, 300)
+                                                    inWindow:window];
+
+    // Software keyboard shown over the window -> blocks back swipe on the focused WKWebView.
+    [NSNotificationCenter.defaultCenter
+        postNotificationName:UIKeyboardWillShowNotification
+                      object:nil
+                    userInfo:@{
+                        UIKeyboardFrameEndUserInfoKey: [NSValue valueWithCGRect:onScreenFrame],
+                        UIKeyboardIsLocalUserInfoKey: @YES,
+                    }];
+    XCTAssertFalse([self receiveTouchInView:content x:10]);
+    XCTAssertFalse([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+
+    // Interactive dismiss via frame change off-screen -> resumes back swipe.
+    [NSNotificationCenter.defaultCenter
+        postNotificationName:UIKeyboardWillChangeFrameNotification
+                      object:nil
+                    userInfo:@{
+                        UIKeyboardFrameEndUserInfoKey: [NSValue valueWithCGRect:offScreenFrame],
+                        UIKeyboardIsLocalUserInfoKey: @YES,
+                    }];
+    XCTAssertTrue([self receiveTouchInView:content x:10]);
+    XCTAssertTrue([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+
+    // Cancelled interactive dismiss: WillHide at drag start followed by DidChangeFrame back on-screen
+    // must restore keyboardVisible = YES so the visible keyboard still blocks back swipe.
+    [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardWillHideNotification object:nil];
+    XCTAssertTrue([self receiveTouchInView:content x:10]);
+    [NSNotificationCenter.defaultCenter
+        postNotificationName:UIKeyboardDidChangeFrameNotification
+                      object:nil
+                    userInfo:@{
+                        UIKeyboardFrameEndUserInfoKey: [NSValue valueWithCGRect:onScreenFrame],
+                        UIKeyboardIsLocalUserInfoKey: @YES,
+                    }];
+    XCTAssertFalse([self receiveTouchInView:content x:10]);
+    XCTAssertFalse([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+
+    // Zero-width vertical edge touch (adjacent Split View / Stage Manager window) must not block.
+    [NSNotificationCenter.defaultCenter
+        postNotificationName:UIKeyboardDidChangeFrameNotification
+                      object:nil
+                    userInfo:@{
+                        UIKeyboardFrameEndUserInfoKey: [NSValue valueWithCGRect:adjacentEdgeFrame],
+                        UIKeyboardIsLocalUserInfoKey: @YES,
+                    }];
+    XCTAssertTrue([self receiveTouchInView:content x:10]);
+    XCTAssertTrue([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+
+    // Foreign-app keyboard (iPad Split View / Stage Manager, UIKeyboardIsLocalUserInfoKey = @NO)
+    // must not block back swipe inside Raft's WKWebView even if its frame overlaps this window.
+    [NSNotificationCenter.defaultCenter
+        postNotificationName:UIKeyboardWillShowNotification
+                      object:nil
+                    userInfo:@{
+                        UIKeyboardFrameEndUserInfoKey: [NSValue valueWithCGRect:onScreenFrame],
+                        UIKeyboardIsLocalUserInfoKey: @NO,
+                    }];
+    XCTAssertTrue([self receiveTouchInView:content x:10]);
+    XCTAssertTrue([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
+
+    // Show without userInfo, then hide notification -> blocks then resumes.
+    [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardWillShowNotification object:nil];
+    XCTAssertFalse([self receiveTouchInView:content x:10]);
+    [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardWillHideNotification object:nil];
+    XCTAssertTrue([self receiveTouchInView:content x:10]);
+    XCTAssertTrue([self.popDelegate gestureRecognizerShouldBegin:self.pan]);
 }
 
 - (void)testScrollableHorizontalContentKeepsRightwardMotionUntilLeadingBoundary {
