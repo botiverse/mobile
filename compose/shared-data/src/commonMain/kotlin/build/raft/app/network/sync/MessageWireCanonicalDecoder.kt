@@ -249,6 +249,7 @@ private fun JsonObject.toCanonicalConversationContext(): CanonicalConversationCo
         parentChannelType = nullableString("parentChannelType"),
         parentMessageId = nullableString("parentMessageId"),
         taskId = nullableString("taskId"),
+        serverId = nullableString("serverId"),
     )
 }
 

@@ -294,6 +294,34 @@ class MessageShadowCompareTest {
         assertTrue(!nonTaskEncoded.contains("\"taskId\""), "non-task BLOB must omit null taskId: $nonTaskEncoded")
     }
 
+    @Test
+    fun messageNew_privateThreadConversationContextWithServerId_isParityAndOmitsNullInBlob() {
+        // slock#19646: a reply under a private channel or a DM names its server.
+        val payload = buildJsonObject {
+            richMessageFields(this)
+            putJsonObject("conversationContext") {
+                put("channelType", "thread")
+                put("parentChannelId", "c-private")
+                put("parentChannelType", "private")
+                put("parentMessageId", "m-root")
+                put("serverId", "server-b")
+            }
+        }
+        val legacy = legacyMessage(RealtimeSocketEvents.MessageNew, payload)
+        assertEquals("server-b", legacy.conversationContext?.serverId?.value)
+        assertParity(RealtimeSocketEvents.MessageNew, ProductionFace.MessageNew, payload)
+
+        val decoded = requireNotNull(decodeCanonicalMessageWire(payload, ProductionFace.MessageNew))
+        val encoded = encodeCanonicalFact(decoded.row)
+        assertTrue(encoded.contains("\"serverId\":\"server-b\""), "encoded fact must persist serverId: $encoded")
+        assertEquals("server-b", decodeCanonicalFact(encoded)?.conversationContext?.serverId)
+
+        // A row without it keeps the BLOB byte-identical: no "serverId" key.
+        val plainDecoded = requireNotNull(decodeCanonicalMessageWire(richMessagePayload(), ProductionFace.MessageNew))
+        val plainEncoded = encodeCanonicalFact(plainDecoded.row)
+        assertTrue(!plainEncoded.contains("\"serverId\""), "BLOB must omit null serverId: $plainEncoded")
+    }
+
     private fun richMessagePayload(): JsonObject = buildJsonObject { richMessageFields(this) }
 
     /** A fully-populated, well-formed canonical message payload (all aggregates present, non-degenerate). */

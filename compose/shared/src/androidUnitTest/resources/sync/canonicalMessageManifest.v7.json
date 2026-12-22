@@ -507,6 +507,12 @@
         "optionalKey": true
       },
       {
+        "name": "serverId",
+        "wireType": "string",
+        "nullable": false,
+        "optionalKey": true
+      },
+      {
         "name": "taskId",
         "wireType": "string",
         "nullable": false,

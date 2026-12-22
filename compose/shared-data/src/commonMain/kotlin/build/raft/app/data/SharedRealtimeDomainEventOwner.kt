@@ -9,6 +9,7 @@ import build.raft.app.data.realtime.MessageSeqRepairBatch
 import build.raft.app.data.realtime.RealtimeAppliedSeqCursorStore
 import build.raft.app.data.realtime.RealtimeSyncResumeRefresh
 import build.raft.app.data.realtime.SyncResumeRefreshCoordinator
+import build.raft.app.data.realtime.otherServerIdOrNull
 import build.raft.app.model.AgentActivitySubscribed
 import build.raft.app.model.AgentCreated
 import build.raft.app.model.ChannelId
@@ -795,6 +796,10 @@ private class RealtimeGuardedSinkRegistration(
                 } else {
                     rawAcceptedEvent
                 }
+            otherServerSkipLine(resolvedServerId, acceptedEvent, source)?.let { line ->
+                activeSinks?.log?.invoke(line)
+                return@forEach
+            }
             activeThreadSinks.forEach { sink -> sink.deliver(resolvedServerId, acceptedEvent) }
             if (acceptedEvent is Heartbeat) {
                 activeSinks?.log?.invoke(
@@ -851,6 +856,10 @@ private class RealtimeGuardedSinkRegistration(
         val acceptedEvents = acceptedEventsForFold(resolvedServerId, event, source)
         if (acceptedEvents.isEmpty()) return
         acceptedEvents.forEach { acceptedEvent ->
+            otherServerSkipLine(resolvedServerId, acceptedEvent, source)?.let { line ->
+                sinks?.log?.invoke(line)
+                return@forEach
+            }
             if (acceptedEvent !is Heartbeat) {
                 sinks?.applyHomeUnreadProjection?.invoke(resolvedServerId, acceptedEvent)
                 sinks?.log?.invoke(
@@ -882,6 +891,10 @@ private class RealtimeGuardedSinkRegistration(
                 } else {
                     rawAcceptedEvent
                 }
+            otherServerSkipLine(resolvedServerId, acceptedEvent, source)?.let { line ->
+                activeSinks?.log?.invoke(line)
+                return@forEach
+            }
             deliverToGuardedActiveThreadSinks(resolvedServerId, acceptedEvent)
             if (acceptedEvent is Heartbeat) {
                 activeSinks?.log?.invoke(
@@ -966,6 +979,10 @@ private class RealtimeGuardedSinkRegistration(
     ) {
         val resolvedServerId = serverId.takeIf { it.isNotBlank() } ?: return
         if (event is Heartbeat) return
+        otherServerSkipLine(resolvedServerId, event, source)?.let { line ->
+            activeSinks?.log?.invoke(line)
+            return
+        }
         event.patchSharedTaskProjection(resolvedServerId)
         event.deletedAgentIdOrNull()?.let { agentId -> onAgentDeleted?.invoke(resolvedServerId, agentId) }
         event.updatedChannelMembersOrNull()?.let { update ->
@@ -1025,6 +1042,10 @@ private class RealtimeGuardedSinkRegistration(
     ) {
         val resolvedServerId = serverId.takeIf { it.isNotBlank() } ?: return
         if (event is Heartbeat) return
+        otherServerSkipLine(resolvedServerId, event, source)?.let { line ->
+            sinks.log.invoke(line)
+            return
+        }
         sinks.applyHomeUnreadProjection.invoke(resolvedServerId, event)
         sinks.log.invoke(
             "realtime_domain_accept source=$source serverId=$resolvedServerId projection=home_unread_count"
@@ -1050,6 +1071,23 @@ private class RealtimeGuardedSinkRegistration(
         } catch (throwable: Throwable) {
             lane.logFailure(resolvedServerId, messageId = "unknown", throwable)
         }
+    }
+
+    /**
+     * slock#19646: a `dm:new` or a private thread's / task's `message:new` that names another server than this
+     * connection's (it came through the person's `user:<id>` room) reaches no sink of this server: no DM row, room
+     * join, unread, Activity row, thread or task reply. Its seq was already folded above, as web's `lastSeq` moves.
+     */
+    /**
+     * slock#19646: a `dm:new` or a private thread's / task's `message:new` that names another server than this
+     * connection's (it came through the person's `user:<id>` room) reaches no sink of this server: no DM row, room
+     * join, unread, Activity row, thread or task reply. Its seq was already folded, as web's `lastSeq` still moves.
+     * Non-null: the line to log, and the event is skipped.
+     */
+    private fun otherServerSkipLine(serverId: String, event: RealtimeEvent, source: String): String? {
+        val otherServerId = event.otherServerIdOrNull(serverId) ?: return null
+        return "realtime_domain_accept_skip source=$source reason=other_server serverId=$serverId " +
+            "eventServerId=$otherServerId type=${event::class.simpleName}"
     }
 
     private fun acceptedEventsForFold(serverId: String, event: RealtimeEvent, source: String): List<RealtimeEvent> {

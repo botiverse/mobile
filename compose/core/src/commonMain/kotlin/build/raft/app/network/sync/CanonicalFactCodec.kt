@@ -170,6 +170,10 @@ data class CanonicalConversationContextV1(
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val taskId: String? = null,
+    // slock#19646: the server of a private channel's or DM's reply. Omitted when null, as taskId.
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val serverId: String? = null,
 )
 
 @Serializable
@@ -226,7 +230,7 @@ fun CanonicalMessageRow.toPersistedV1(): CanonicalMessagePersistedV1 = Canonical
     },
     actionMetadata = actionMetadata,
     conversationContext = conversationContext?.let {
-        CanonicalConversationContextV1(it.channelType, it.parentChannelId, it.parentChannelType, it.parentMessageId, it.taskId)
+        CanonicalConversationContextV1(it.channelType, it.parentChannelId, it.parentChannelType, it.parentMessageId, it.taskId, it.serverId)
     },
     deletedAt = deletedAt,
     systemSubtype = systemSubtype,
@@ -286,7 +290,7 @@ fun CanonicalMessagePersistedV1.toCanonicalRow(): CanonicalMessageRow = Canonica
     },
     actionMetadata = actionMetadata,
     conversationContext = conversationContext?.let {
-        CanonicalConversationContextWire(it.channelType, it.parentChannelId, it.parentChannelType, it.parentMessageId, it.taskId)
+        CanonicalConversationContextWire(it.channelType, it.parentChannelId, it.parentChannelType, it.parentMessageId, it.taskId, it.serverId)
     },
     deletedAt = deletedAt,
     systemSubtype = systemSubtype,

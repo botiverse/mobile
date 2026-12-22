@@ -926,6 +926,11 @@ data class MessageConversationContext(
     val parentChannelKind: ConversationKind? = null,
     /** Task v2: the task a `channelType: "task"` conversation belongs to (slock `buildFrontendConversationContext`). */
     val taskId: TaskId? = null,
+    /**
+     * slock#19646: a reply under a private channel or a DM names the server it is on, as it reaches the person's
+     * sockets on their other servers too. Absent: any other message, or an older server.
+     */
+    val serverId: ServerId? = null,
 )
 
 @Serializable
@@ -1481,8 +1486,12 @@ data class MessageHidden(
     val hiddenForMe: Boolean = false,
 ) : RealtimeEvent
 
+/**
+ * `dm:new`. [serverId] (slock#19646) names the DM's server: the event also goes to the person's `user:<id>` room,
+ * which spans their servers. Null from an older server: taken as the connection's.
+ */
 @Serializable
-data class DirectMessageCreated(val channelId: ChannelId) : RealtimeEvent
+data class DirectMessageCreated(val channelId: ChannelId, val serverId: ServerId? = null) : RealtimeEvent
 
 @Serializable
 data class ThreadFollowersUpdated(val threadChannelId: ChannelId) : RealtimeEvent

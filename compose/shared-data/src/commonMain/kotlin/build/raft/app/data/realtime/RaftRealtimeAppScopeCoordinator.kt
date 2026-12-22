@@ -428,7 +428,8 @@ class RaftRealtimeAppScopeEngine {
                 )
         state.updateFromEvent(event)
         val roomCommandDecision =
-            if (event is DirectMessageCreated) {
+            // slock#19646: another server's DM (it came through the user room) is not joined here.
+            if (event is DirectMessageCreated && event.otherServerIdOrNull(currentServerId.value) == null) {
                 joinChannelDecision(event.channelId, reason = "direct_message_created")
             } else {
                 null

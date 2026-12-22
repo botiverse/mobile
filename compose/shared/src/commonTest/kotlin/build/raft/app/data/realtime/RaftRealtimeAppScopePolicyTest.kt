@@ -239,6 +239,25 @@ class RaftRealtimeAppScopePolicyTest {
     }
 
     @Test
+    fun coordinatorJoinsNoDirectMessageOfAnotherServer() = runBlocking {
+        // slock#19646: `dm:new` also reaches the person's other servers' sockets; it names its server.
+        val connection = FakeAppScopeConnection()
+        val sink = FakeAppScopeSink()
+        val coordinator = RaftRealtimeAppScopeCoordinator(connection, sink)
+        val context = RealtimeSocketConnectionContext(ServerId("server-1"), witness())
+        coordinator.connect(ServerId("server-1"), "token-1", requestedLastSeq = 0, forceReconnect = false, witness = context.witness)
+
+        coordinator.onMappedEvent(DirectMessageCreated(ChannelId("dm-other"), ServerId("server-2")))
+        coordinator.onMappedEvent(DirectMessageCreated(ChannelId("dm-same"), ServerId("server-1")))
+        coordinator.onMappedEvent(DirectMessageCreated(ChannelId("dm-unnamed")))
+
+        assertEquals(
+            listOf(RealtimeSocketEvents.JoinChannel to "dm-same", RealtimeSocketEvents.JoinChannel to "dm-unnamed"),
+            connection.roomCommands,
+        )
+    }
+
+    @Test
     fun coordinatorFansOutTheEpochBoundWhenTheSocketReceivedTheFrame() = runBlocking {
         // Task #168: an old socket's frame keeps the epoch it was received under, even when it is fanned out
         // after a reconnect, so the durable canary can refuse to append it to the newer window.

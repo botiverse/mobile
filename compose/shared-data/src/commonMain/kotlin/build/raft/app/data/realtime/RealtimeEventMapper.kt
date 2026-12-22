@@ -603,7 +603,8 @@ class RealtimeEventMapper(
         if ("id" in element || "senderId" in element || "senderType" in element || "content" in element) return null
         val channelId = (element["channelId"] as? JsonPrimitive)?.contentOrNull
             ?: return null
-        return DirectMessageCreated(ChannelId(channelId))
+        val serverId = (element["serverId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+        return DirectMessageCreated(ChannelId(channelId), serverId?.let(::ServerId))
     }
 
     private fun decodeChannelRefresh(
@@ -960,6 +961,8 @@ private data class MessageMentionWireDto(
     val parentChannelType: String? = null,
     // task v2 conversations only (slock messageService.ts `buildFrontendConversationContext`)
     val taskId: String? = null,
+    // slock#19646: under a private channel or a DM only, the conversation's server
+    val serverId: String? = null,
 )
 
 @Serializable
@@ -2043,6 +2046,7 @@ private fun List<MessageMentionWireDto>?.toDomainMentions(): List<MessageMention
         parentChannelId = parentChannelId?.takeIf { it.isNotBlank() }?.let(::ChannelId),
         parentChannelKind = parseConversationKindOrNull(parentChannelType),
         taskId = taskId?.trim()?.takeIf { it.isNotBlank() && parseConversationKindOrNull(channelType) == ConversationKind.Task }?.let(::TaskId),
+        serverId = serverId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId),
     )
     return context.takeIf {
         it.channelKind != null ||
