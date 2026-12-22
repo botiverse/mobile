@@ -789,12 +789,17 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
      */
     @RaftCoreInternalApi suspend fun reloadMachinesForSync(serverId: String): DataResult<SettingsComputersSnapshot> {
         val key = serverId.normalizedComputerServerId() ?: return DataResult.Empty(EmptyReason.NoSettingsAvailable)
-        ensureComputersForServer(
-            serverId = key,
-            force = true,
-            priority = DataRequestPriority.Visible,
-            supersedeInFlight = true,
-        )
+        val read =
+            ensureComputersForServer(
+                serverId = key,
+                force = true,
+                priority = DataRequestPriority.Visible,
+                supersedeInFlight = true,
+            )
+        // A 403 (a role without `viewMachines`, a guest) is the server's answer, not a failed read:
+        // the slice shows it as an error state, but sync must see the refusal itself
+        // (syncSnapshotRead: NotReadable), or a guest's first sync fails forever (#proj-mobile:#269).
+        if (read is DataResult.NoPermission) return DataResult.NoPermission(read.blocker)
         val state = _state.value
         return state.selectComputerServerSlice(key).toSettingsComputersResult(state.owner?.accountId)
     }

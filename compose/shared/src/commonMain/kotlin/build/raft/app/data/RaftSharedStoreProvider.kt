@@ -2472,6 +2472,14 @@ internal class RaftSharedStoreProvider private constructor(
         }.distinct()
     }
 
+    /**
+     * The viewer is a guest of [serverId] (`role` of `GET /api/servers`). slock answers a guest's
+     * roster and machine lists 403 every time, so incremental sync's snapshots do not ask for them
+     * (#proj-mobile:#269); an unknown role still asks, and a 403 then counts as not readable.
+     */
+    private suspend fun viewerIsServerGuest(serverId: String): Boolean =
+        authStore.readSession()?.servers?.firstOrNull { it.id == serverId }?.role?.trim()?.equals("guest", ignoreCase = true) == true
+
     private fun syncComputersStores(serverId: String): List<SharedComputersStore> {
         val activeScopes = scopesForServer(serverId).toSet()
         return shellComputersStores.entries().filter { (scope, _) -> scope in activeScopes }.map { it.second }.distinct()
@@ -2657,6 +2665,8 @@ internal class RaftSharedStoreProvider private constructor(
             }
 
             override suspend fun reloadRoster(serverId: String, reason: String): RaftSyncSnapshotRead {
+                // slock refuses a guest `servers/:id/members` every time (routes/servers.ts:2516): not asked.
+                if (viewerIsServerGuest(serverId)) return RaftSyncSnapshotRead.NotReadable
                 // A forced load joins a roster flight already running, read before this change: retire
                 // it first (generation bump, its late answer is dropped), then one fresh forced read
                 // through the process roster core that every shell store publishes (Tenny 10-27).
@@ -2711,6 +2721,8 @@ internal class RaftSharedStoreProvider private constructor(
             }
 
             override suspend fun reloadMachines(serverId: String, reason: String): RaftSyncSnapshotRead {
+                // A guest has no `viewMachines` (shared serverPermissions.ts:115; routes/servers.ts:3924): not asked.
+                if (viewerIsServerGuest(serverId)) return RaftSyncSnapshotRead.NotReadable
                 val stores = syncComputersStores(serverId)
                 // No Computers store open for the server: nothing in memory to refresh, its first load reads the server.
                 if (stores.isEmpty()) return RaftSyncSnapshotRead.Taken
