@@ -1,5 +1,6 @@
 package build.raft.app
 
+import build.raft.app.compat.pager.raftPlatformName
 import build.raft.app.data.ArtifactLinkTarget
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -61,37 +62,90 @@ class RaftArtifactViewerHostConversationTest {
     }
 
     @Test
+    fun conversationlessInPlaceSwitchIsEnabledOffIosAndDisabledOnIos() {
+        assertTrue(raftArtifactViewerAllowsConversationlessInPlaceSwitch("android"))
+        assertTrue(raftArtifactViewerAllowsConversationlessInPlaceSwitch("desktop"))
+        assertFalse(raftArtifactViewerAllowsConversationlessInPlaceSwitch("iOS"))
+        assertFalse(raftArtifactViewerAllowsConversationlessInPlaceSwitch("ios"))
+        assertEquals(
+            !raftPlatformName().equals("iOS", ignoreCase = true),
+            raftArtifactViewerAllowsConversationlessInPlaceSwitch(),
+        )
+    }
+
+    @Test
     fun inPageArtifactNavigationSwitchesInPlaceForEveryFullScreenEntryAndConversationColumn() {
         val picked = "$web/artifacts/$other?$embed&hostConversation=$channel"
         val navigation = raftArtifactViewerNavigation(picked, web, id)
         assertEquals(RaftArtifactViewerNavigation.OpenArtifact(ArtifactLinkTarget(other)), navigation)
-        // Full-screen viewer from a conversation: switches in place.
-        assertEquals(ArtifactLinkTarget(other), raftArtifactViewerSwitchesInPlace(navigation, channel, inColumn = false))
-        // Full-screen viewer without a conversation (Artifacts list, Activity, deep link): a Feed
-        // Artifact row switches in place too so system Back returns to the Feed (#wg-mobile-sync:#586).
+        // Full-screen viewer from a conversation: switches in place on every platform.
+        assertEquals(
+            ArtifactLinkTarget(other),
+            raftArtifactViewerSwitchesInPlace(navigation, channel, inColumn = false, allowConversationlessInPlace = true),
+        )
+        assertEquals(
+            ArtifactLinkTarget(other),
+            raftArtifactViewerSwitchesInPlace(navigation, channel, inColumn = false, allowConversationlessInPlace = false),
+        )
+        // Full-screen viewer without a conversation (Artifacts list, Activity, deep link):
+        // Android / Desktop switch in place so system Back returns to the Feed (#wg-mobile-sync:#586).
         val fromArtifactsList = "$web/artifacts/$other?$embed"
+        val fromArtifactsListNav = raftArtifactViewerNavigation(fromArtifactsList, web, id)
         assertEquals(
             ArtifactLinkTarget(other),
-            raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation(fromArtifactsList, web, id), null, inColumn = false),
+            raftArtifactViewerSwitchesInPlace(fromArtifactsListNav, null, inColumn = false, allowConversationlessInPlace = true),
         )
         assertEquals(
             ArtifactLinkTarget(other),
-            raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation(fromArtifactsList, web, id), "a/b", inColumn = false),
+            raftArtifactViewerSwitchesInPlace(fromArtifactsListNav, "a/b", inColumn = false, allowConversationlessInPlace = true),
         )
+        // iOS 1.44.0 fallback (#wg-mobile-sync:#586, follow-up #wg-mobile-sync:#593): conversationless
+        // links leave and open a fresh viewer page (1.43.0 behavior) so edge swipe back stays responsive.
+        assertNull(raftArtifactViewerSwitchesInPlace(fromArtifactsListNav, null, inColumn = false, allowConversationlessInPlace = false))
+        assertNull(raftArtifactViewerSwitchesInPlace(fromArtifactsListNav, "a/b", inColumn = false, allowConversationlessInPlace = false))
+        assertNull(
+            raftArtifactViewerSwitchesInPlace(
+                raftArtifactViewerNavigation("$web/artifacts/$other", web, id),
+                null,
+                inColumn = false,
+                allowConversationlessInPlace = false,
+            ),
+        )
+        assertNull(
+            raftArtifactViewerSwitchesInPlace(
+                raftArtifactViewerNavigation("$web/s/acme/artifacts/$other/v/4?$embed", web, id),
+                null,
+                inColumn = false,
+                allowConversationlessInPlace = false,
+            ),
+        )
+        // Default parameter follows the host platform (null on iOS, in-place off iOS).
+        val expectedDefault =
+            if (raftArtifactViewerAllowsConversationlessInPlaceSwitch()) ArtifactLinkTarget(other) else null
+        assertEquals(expectedDefault, raftArtifactViewerSwitchesInPlace(fromArtifactsListNav, null, inColumn = false))
         // Wide split column: conversation-backed column switches in place (title menu); conversationless
         // split columns (Artifacts Home, Activity) route through the host pane so selection & desktop
         // navigation history follow the new Artifact.
         assertEquals(ArtifactLinkTarget(other), raftArtifactViewerSwitchesInPlace(navigation, channel, inColumn = true))
-        assertNull(raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation(fromArtifactsList, web, id), null, inColumn = true))
-        assertNull(raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation(fromArtifactsList, web, id), "a/b", inColumn = true))
-        // The keeper may put the params back a moment later: the bare address is the same move.
+        assertNull(raftArtifactViewerSwitchesInPlace(fromArtifactsListNav, null, inColumn = true, allowConversationlessInPlace = true))
+        assertNull(raftArtifactViewerSwitchesInPlace(fromArtifactsListNav, "a/b", inColumn = true, allowConversationlessInPlace = true))
+        assertNull(raftArtifactViewerSwitchesInPlace(fromArtifactsListNav, null, inColumn = true, allowConversationlessInPlace = false))
+        // The keeper may put the params back a moment later: the bare address is the same move when allowed.
         assertEquals(
             ArtifactLinkTarget(other),
-            raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation("$web/artifacts/$other", web, id), null),
+            raftArtifactViewerSwitchesInPlace(
+                raftArtifactViewerNavigation("$web/artifacts/$other", web, id),
+                null,
+                allowConversationlessInPlace = true,
+            ),
         )
         assertEquals(
             ArtifactLinkTarget(other, 4),
-            raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation("$web/s/acme/artifacts/$other/v/4?$embed", web, id), null),
+            raftArtifactViewerSwitchesInPlace(
+                raftArtifactViewerNavigation("$web/s/acme/artifacts/$other/v/4?$embed", web, id),
+                null,
+                allowConversationlessInPlace = true,
+            ),
         )
         // Then the address is this viewer's Artifact: it stays (Desktop Mode, Open in Browser, Copy link follow it).
         assertEquals(RaftArtifactViewerNavigation.Stay(null), raftArtifactViewerNavigation(picked, web, other))
@@ -111,7 +165,8 @@ class RaftArtifactViewerHostConversationTest {
                 "https://example.org/handbook",
             )
         ) {
-            assertNull(raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation(url, web, id), null), url)
+            assertNull(raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation(url, web, id), null, allowConversationlessInPlace = true), url)
+            assertNull(raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation(url, web, id), null, allowConversationlessInPlace = false), url)
             assertNull(raftArtifactViewerSwitchesInPlace(raftArtifactViewerNavigation(url, web, id), channel), url)
         }
     }
