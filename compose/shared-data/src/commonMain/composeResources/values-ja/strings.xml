@@ -5068,6 +5068,7 @@
     <string name="agent_status_tool_stuck_waiting_one">1 件のメッセージが待機中</string>
     <string name="agent_status_tool_stuck_waiting_other">%1$d 件のメッセージが待機中</string>
     <string name="agent_status_tool_stuck_hint">このエージェントが実行したコマンドがしばらく何も出力していません。新しいメッセージは、コマンドが終わるかこのターンを停止するまで待機します。</string>
+    <string name="agent_status_tool_stuck_old_computer">止まったコマンドを確実に停止するには、Raft Computer v%1$s 以降が必要です。%2$s は v%3$s です。アップグレードすると、その上のエージェントが再起動し、止まっているこのターンも終了します。</string>
     <string name="agent_status_tool_running">%1$s を実行中 · %2$d 分経過</string>
     <string name="agent_status_tool_running_hint">このエージェントはしばらくこのツールを実行しています。進んでいるかどうかは Raft からは見えません。新しいメッセージは、ツールが終わるかこのターンを停止するまで待機します。</string>
     <string name="agent_stop_turn_interrupted">現在のターンを停止しました。</string>

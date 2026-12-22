@@ -4852,6 +4852,7 @@
     <string name="agent_status_tool_stuck_waiting_one">1 則訊息在等待</string>
     <string name="agent_status_tool_stuck_waiting_other">%1$d 則訊息在等待</string>
     <string name="agent_status_tool_stuck_hint">這個 Agent 執行的一個指令已經很久沒有輸出。新訊息會一直等到指令結束，或停止這一輪。</string>
+    <string name="agent_status_tool_stuck_old_computer">要可靠地停下卡住的指令，需要 Raft Computer v%1$s 或更新版本；%2$s 是 v%3$s。升級會重啟它上面的 Agent，卡住的這一輪也會隨之結束。</string>
     <string name="agent_status_tool_running">正在執行 %1$s · 已 %2$d 分鐘</string>
     <string name="agent_status_tool_running_hint">這個 Agent 已經執行這個工具一段時間了，Raft 看不到它是否還有進展。新訊息會一直等到它結束，或停止這一輪。</string>
     <string name="agent_stop_turn_interrupted">已停止目前這一輪。</string>

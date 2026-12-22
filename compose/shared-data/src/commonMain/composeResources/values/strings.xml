@@ -5069,6 +5069,7 @@
     <string name="agent_status_tool_stuck_waiting_one">1 message waiting</string>
     <string name="agent_status_tool_stuck_waiting_other">%1$d messages waiting</string>
     <string name="agent_status_tool_stuck_hint">A command started by this agent has produced no output for a while. New messages wait until it ends or this turn is stopped.</string>
+    <string name="agent_status_tool_stuck_old_computer">Stopping a stuck command reliably needs Raft Computer v%1$s or later; %2$s has v%3$s. Upgrading restarts its agents, which also ends this stuck turn.</string>
     <string name="agent_status_tool_running">Running %1$s for %2$d min</string>
     <string name="agent_status_tool_running_hint">This agent has been running this tool for a while. Raft can't see whether it is still making progress. New messages wait until it ends or this turn is stopped.</string>
     <string name="agent_stop_turn_interrupted">Stopped the current turn.</string>

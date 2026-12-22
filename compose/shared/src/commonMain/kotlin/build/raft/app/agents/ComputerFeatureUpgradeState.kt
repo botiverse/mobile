@@ -211,7 +211,7 @@ internal interface ComputerFeatureTooOldCopy {
     fun pickerBlockedNewer(model: String): String
 }
 
-private fun formatEndingSentence(
+internal fun formatEndingSentence(
     copy: ComputerFeatureTooOldCopy,
     resolution: ComputerFeatureUpgradeResolution,
     computer: String,
@@ -389,7 +389,7 @@ internal fun localizedComputerFeaturePickerSentence(
 }
 
 @Composable
-private fun rememberLocalizedComputerFeatureTooOldCopy(): ComputerFeatureTooOldCopy {
+internal fun rememberLocalizedComputerFeatureTooOldCopy(): ComputerFeatureTooOldCopy {
     val thisComputer = stringResource(Res.string.settings_computers_runtime_auth_this_computer)
     val blockedLeadMinCur = stringResource(Res.string.agent_readiness_computer_feature_too_old_blocked_lead_min_current, "\uE001", "\uE002", "\uE003", "\uE004")
     val blockedLeadMin = stringResource(Res.string.agent_readiness_computer_feature_too_old_blocked_lead_min, "\uE001", "\uE002")
@@ -527,6 +527,10 @@ internal data class ComputerFeatureUpgradeUiState(
     val onStartUpgrade: (() -> Unit)?,
     val onDismissConfirm: () -> Unit,
     val onConfirmUpgrade: () -> Unit,
+    /** The Computer row's `isComputer` (false for a raw daemon or no row yet). */
+    val isComputer: Boolean = false,
+    /** The Computer row's reported Raft Computer version; null when unknown. */
+    val computerVersion: String? = null,
 )
 
 @Composable
@@ -674,6 +678,8 @@ internal fun rememberComputerFeatureUpgradeUiState(
         onStartUpgrade = onStartUpgrade,
         onDismissConfirm = { pendingConfirmVersion = null },
         onConfirmUpgrade = onConfirmUpgrade,
+        isComputer = computer?.isComputer == true,
+        computerVersion = computer?.computerVersion,
     )
 }
 

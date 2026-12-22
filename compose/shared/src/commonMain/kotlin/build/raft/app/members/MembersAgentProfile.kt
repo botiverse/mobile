@@ -164,7 +164,9 @@ import build.raft.app.AgentStartFailureDetailNotice
 import build.raft.app.AgentStatusRetryLink
 import build.raft.app.AgentStatusRetryTestTags
 import build.raft.app.AgentStatusSpawnFailure
+import build.raft.app.AgentToolStuckComputerHint
 import build.raft.app.AgentToolStuckNotice
+import build.raft.app.stuckHintUpgradeButtonAllowed
 import build.raft.app.EmptyRaftAgentStatusResolver
 import build.raft.app.ErrorPresentationStrings
 import build.raft.app.MemberDetailAccessMode
@@ -1239,6 +1241,14 @@ internal fun MembersAgentProfileStatus(
             onStopTurn = onStopTurn,
             stopTurnEnabled = !stopTurnInProgress,
             modifier = Modifier.padding(top = partGap)
+        )
+        // Web AgentToolStuckComputerHint (slock #19739): Stop may not end the command on a Computer below 1.77.0.
+        AgentToolStuckComputerHint(
+            machineId = summary?.machineId ?: effectiveIndicator?.machineId,
+            onOpenComputer = onOpenComputer,
+            upgradeButtonAllowed = stuckHintUpgradeButtonAllowed(computerFeatureAdvisoryUpgrade?.resolution),
+            timeContext = timeContext,
+            modifier = Modifier.padding(top = partGap),
         )
     }
     // Web AgentStatusBadge (#17127): while a warm session is still live on a removed model,
