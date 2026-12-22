@@ -121,6 +121,43 @@ int main(void) {
     assert(!RaftInteractivePopShouldBeRequiredToFailBy(false, true));
     assert(!RaftInteractivePopShouldBeRequiredToFailBy(true, false));
 
+    // Native text controls (UITextField/UITextView) always keep gestures.
+    RaftInteractivePopTextInputState text = {0};
+    text.isTextControl = true;
+    assert(RaftInteractivePopTextInputShouldBlockSwipe(text));
+    text.insideWebView = true;
+    assert(RaftInteractivePopTextInputShouldBlockSwipe(text));
+
+    // Non-web UITextInput (Compose editor, PDFKit): unfocused allows, first responder blocks.
+    text = (RaftInteractivePopTextInputState){0};
+    assert(!RaftInteractivePopTextInputShouldBlockSwipe(text));
+    text.isFirstResponder = true;
+    assert(RaftInteractivePopTextInputShouldBlockSwipe(text));
+
+    // WKWebView UITextInput (#wg-mobile-sync:#593): idle first responder after a plain tap keeps
+    // the back swipe; only keyboard, IME marked text, or non-empty selection blocks it.
+    text = (RaftInteractivePopTextInputState){ .isFirstResponder = true, .insideWebView = true };
+    assert(!RaftInteractivePopTextInputShouldBlockSwipe(text));
+
+    text.keyboardVisible = true;
+    assert(RaftInteractivePopTextInputShouldBlockSwipe(text));
+    text.keyboardVisible = false;
+
+    text.hasMarkedText = true;
+    assert(RaftInteractivePopTextInputShouldBlockSwipe(text));
+    text.hasMarkedText = false;
+
+    text.hasNonEmptySelection = true;
+    assert(RaftInteractivePopTextInputShouldBlockSwipe(text));
+    text.hasNonEmptySelection = false;
+
+    // Unfocused WKWebView UITextInput never blocks even if keyboard is visible for another field.
+    text.isFirstResponder = false;
+    text.keyboardVisible = true;
+    text.hasMarkedText = true;
+    text.hasNonEmptySelection = true;
+    assert(!RaftInteractivePopTextInputShouldBlockSwipe(text));
+
     return 0;
 }
 C

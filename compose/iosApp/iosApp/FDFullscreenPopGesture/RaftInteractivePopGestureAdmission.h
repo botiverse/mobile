@@ -65,6 +65,36 @@ static inline bool RaftInteractivePopGestureShouldBegin(RaftInteractivePopGestur
     return backDirection && !input.contentConsumesBackSwipe;
 }
 
+typedef struct {
+    /** Native UIKit text controls (UITextField, UITextView) always keep their gestures. */
+    bool isTextControl;
+    /** View is currently first responder. */
+    bool isFirstResponder;
+    /** View lives inside a WKWebView (WKContentView stays first responder after any plain tap). */
+    bool insideWebView;
+    /** Software keyboard is currently visible on screen. */
+    bool keyboardVisible;
+    /** View holds uncommitted IME marked text (`markedTextRange != nil`). */
+    bool hasMarkedText;
+    /** View has a non-empty text selection (`selectedTextRange != nil && !selectedTextRange.isEmpty`). */
+    bool hasNonEmptySelection;
+} RaftInteractivePopTextInputState;
+
+/**
+ * Pure policy for whether a UITextInput view under a touch should keep the touch from
+ * interactive pop. Native UIKit text controls always keep it. Non-web UITextInput views
+ * (Compose editors, PDFKit selection) keep it while first responder. WKWebView's content
+ * view becomes first responder on any plain tap and does not resign, so inside a WKWebView
+ * only active editing/selection (keyboard shown, IME composition, or non-empty selection)
+ * blocks the back swipe (#wg-mobile-sync:#593).
+ */
+static inline bool RaftInteractivePopTextInputShouldBlockSwipe(RaftInteractivePopTextInputState state) {
+    if (state.isTextControl) return true;
+    if (!state.isFirstResponder) return false;
+    if (!state.insideWebView) return true;
+    return state.keyboardVisible || state.hasMarkedText || state.hasNonEmptySelection;
+}
+
 /**
  * Admitted back touches get priority over UIScrollView's own content pans
  * (pagers, lists), which wait for direction/scroll-conflict checks. Custom

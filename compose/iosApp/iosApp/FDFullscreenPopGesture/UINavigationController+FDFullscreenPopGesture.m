@@ -23,6 +23,7 @@
 #import "UINavigationController+FDFullscreenPopGesture.h"
 #import "RaftPageViewController.h"
 #import "RaftInteractivePopGestureAdmission.h"
+#import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 
 @interface _FDFullscreenPopGestureRecognizerDelegate : NSObject <UIGestureRecognizerDelegate>
@@ -33,29 +34,103 @@
 /// The page the touch began on and the start point in its view (content-consumption probe).
 @property (nonatomic, weak) UIViewController *touchPage;
 @property (nonatomic, assign) CGPoint touchLocationInPage;
+/// Latest local keyboard end frame in screen coordinates (evaluated live against the touch window).
+@property (nonatomic, assign) BOOL hasKeyboardEndFrame;
+@property (nonatomic, assign) CGRect keyboardEndFrame;
+/// Fallback visibility for notifications without UIKeyboardFrameEndUserInfoKey (or when no window is attached).
+@property (nonatomic, assign) BOOL keyboardVisibleFallback;
 
 @end
 
+static BOOL RaftViewIsInsideWKWebView(UIView *view, UIView *rootView)
+{
+    UIView *ancestor = view;
+    while (ancestor && ancestor != rootView) {
+        if ([ancestor isKindOfClass:WKWebView.class]) {
+            return YES;
+        }
+        ancestor = ancestor.superview;
+    }
+    return NO;
+}
+
 /**
  * Whether the touch is on text whose own gestures (caret, selection, focus) must keep it: UIKit's
- * text controls (UITextField, UITextView), or any other UITextInput while it is first responder (a
- * focused web field, a PDF selection in progress). WKWebView's content view and PDFKit's page views
- * also adopt UITextInput, for text selection only; unfocused, they are page content like any other
- * and keep the back swipe (#wg-mobile-sync:#503: no swipe back over a PDF or an Artifact).
+ * text controls (UITextField, UITextView), any non-web UITextInput while it is first responder
+ * (Compose editors, PDFKit selection), or a WKWebView's UITextInput only while actively editing or
+ * selecting text (software keyboard visible, uncommitted IME marked text, or non-empty selection).
+ * WebKit's content view adopts UITextInput and stays first responder after any plain tap on a page
+ * or link without focusing an input; treating that idle first-responder state as text editing broke
+ * back-swipe on any tapped Artifact or web page (#wg-mobile-sync:#503, #wg-mobile-sync:#593).
  */
-static BOOL RaftInteractivePopTextInputConflict(UIView *view, UIView *rootView)
+static BOOL RaftInteractivePopTextInputConflict(UIView *view, UIView *rootView, BOOL keyboardVisible)
 {
     UIView *candidate = view;
     while (candidate && candidate != rootView) {
-        if ([candidate conformsToProtocol:@protocol(UITextInput)] &&
-            ([candidate isKindOfClass:UITextField.class] ||
-             [candidate isKindOfClass:UITextView.class] ||
-             candidate.isFirstResponder)) {
-            return YES;
+        if ([candidate conformsToProtocol:@protocol(UITextInput)]) {
+            BOOL isTextControl =
+                [candidate isKindOfClass:UITextField.class] ||
+                [candidate isKindOfClass:UITextView.class];
+            BOOL isFirstResponder = candidate.isFirstResponder;
+            BOOL insideWebView = NO;
+            BOOL hasMarkedText = NO;
+            BOOL hasNonEmptySelection = NO;
+            if (!isTextControl && isFirstResponder) {
+                insideWebView = RaftViewIsInsideWKWebView(candidate, rootView);
+                if (insideWebView) {
+                    id<UITextInput> input = (id<UITextInput>)candidate;
+                    if ([input respondsToSelector:@selector(markedTextRange)]) {
+                        hasMarkedText = input.markedTextRange != nil;
+                    }
+                    if ([input respondsToSelector:@selector(selectedTextRange)]) {
+                        UITextRange *selected = input.selectedTextRange;
+                        hasNonEmptySelection = selected != nil && !selected.isEmpty;
+                    }
+                }
+            }
+            RaftInteractivePopTextInputState state = {
+                .isTextControl = isTextControl,
+                .isFirstResponder = isFirstResponder,
+                .insideWebView = insideWebView,
+                .keyboardVisible = keyboardVisible,
+                .hasMarkedText = hasMarkedText,
+                .hasNonEmptySelection = hasNonEmptySelection,
+            };
+            if (RaftInteractivePopTextInputShouldBlockSwipe(state)) {
+                return YES;
+            }
         }
         candidate = candidate.superview;
     }
     return NO;
+}
+
+static BOOL RaftKeyboardNotificationIsForeignApp(NSNotification *notification)
+{
+    NSNumber *isLocal = notification.userInfo[UIKeyboardIsLocalUserInfoKey];
+    return [isLocal isKindOfClass:NSNumber.class] && !isLocal.boolValue;
+}
+
+static BOOL RaftKeyboardEndFrameOverlapsViewWindow(CGRect endFrame, UIView *referenceView, BOOL fallbackWhenNoWindow)
+{
+    if (CGRectIsNull(endFrame) || CGRectIsEmpty(endFrame) ||
+        CGRectGetWidth(endFrame) <= 1.0 || CGRectGetHeight(endFrame) <= 1.0) {
+        return NO;
+    }
+    UIWindow *window = referenceView.window;
+    if (window == nil) {
+        return fallbackWhenNoWindow;
+    }
+    UIScreen *screen = window.windowScene.screen;
+    CGRect frameInWindow =
+        screen != nil
+            ? [window convertRect:endFrame fromCoordinateSpace:screen.coordinateSpace]
+            : [window convertRect:endFrame fromWindow:nil];
+    CGRect overlap = CGRectIntersection(frameInWindow, window.bounds);
+    return !CGRectIsNull(overlap) &&
+           !CGRectIsEmpty(overlap) &&
+           CGRectGetWidth(overlap) > 1.0 &&
+           CGRectGetHeight(overlap) > 1.0;
 }
 
 static BOOL RaftInteractivePopHorizontalScrollCanConsumeDirection(
@@ -87,6 +162,97 @@ static BOOL RaftInteractivePopHorizontalScrollCanConsumeDirection(
 
 @implementation _FDFullscreenPopGestureRecognizerDelegate
 
+- (instancetype)init
+{
+    self = [super init];
+    if (self) {
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        [center addObserver:self
+                   selector:@selector(raft_keyboardWillOrDidShow:)
+                       name:UIKeyboardWillShowNotification
+                     object:nil];
+        [center addObserver:self
+                   selector:@selector(raft_keyboardWillOrDidShow:)
+                       name:UIKeyboardDidShowNotification
+                     object:nil];
+        [center addObserver:self
+                   selector:@selector(raft_keyboardWillOrDidHide:)
+                       name:UIKeyboardWillHideNotification
+                     object:nil];
+        [center addObserver:self
+                   selector:@selector(raft_keyboardWillOrDidHide:)
+                       name:UIKeyboardDidHideNotification
+                     object:nil];
+        [center addObserver:self
+                   selector:@selector(raft_keyboardFrameDidChange:)
+                       name:UIKeyboardWillChangeFrameNotification
+                     object:nil];
+        [center addObserver:self
+                   selector:@selector(raft_keyboardFrameDidChange:)
+                       name:UIKeyboardDidChangeFrameNotification
+                     object:nil];
+    }
+    return self;
+}
+
+- (void)dealloc
+{
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)raft_keyboardWillOrDidShow:(NSNotification *)notification
+{
+    if (RaftKeyboardNotificationIsForeignApp(notification)) {
+        self.hasKeyboardEndFrame = NO;
+        self.keyboardEndFrame = CGRectZero;
+        self.keyboardVisibleFallback = NO;
+        return;
+    }
+    NSValue *frameValue = notification.userInfo[UIKeyboardFrameEndUserInfoKey];
+    if ([frameValue isKindOfClass:NSValue.class]) {
+        self.hasKeyboardEndFrame = YES;
+        self.keyboardEndFrame = frameValue.CGRectValue;
+    } else {
+        self.hasKeyboardEndFrame = NO;
+        self.keyboardEndFrame = CGRectZero;
+    }
+    self.keyboardVisibleFallback = YES;
+}
+
+- (void)raft_keyboardWillOrDidHide:(__unused NSNotification *)notification
+{
+    self.hasKeyboardEndFrame = NO;
+    self.keyboardEndFrame = CGRectZero;
+    self.keyboardVisibleFallback = NO;
+}
+
+- (void)raft_keyboardFrameDidChange:(NSNotification *)notification
+{
+    if (RaftKeyboardNotificationIsForeignApp(notification)) {
+        self.hasKeyboardEndFrame = NO;
+        self.keyboardEndFrame = CGRectZero;
+        self.keyboardVisibleFallback = NO;
+        return;
+    }
+    NSValue *frameValue = notification.userInfo[UIKeyboardFrameEndUserInfoKey];
+    if ([frameValue isKindOfClass:NSValue.class]) {
+        self.hasKeyboardEndFrame = YES;
+        self.keyboardEndFrame = frameValue.CGRectValue;
+    }
+}
+
+- (BOOL)raft_isKeyboardVisibleInView:(UIView *)referenceView
+{
+    if (self.hasKeyboardEndFrame) {
+        return RaftKeyboardEndFrameOverlapsViewWindow(
+            self.keyboardEndFrame,
+            referenceView,
+            self.keyboardVisibleFallback
+        );
+    }
+    return self.keyboardVisibleFallback;
+}
+
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch
 {
     // Text inputs keep selection/focus gestures. Child horizontal scroll views are
@@ -94,7 +260,8 @@ static BOOL RaftInteractivePopHorizontalScrollCanConsumeDirection(
     // to either accept the back direction or yield to consumable scrolling.
     if (gestureRecognizer.numberOfTouches > 0) return YES;
     self.touchView = touch.view;
-    if (RaftInteractivePopTextInputConflict(touch.view, gestureRecognizer.view)) {
+    BOOL keyboardVisible = [self raft_isKeyboardVisibleInView:gestureRecognizer.view];
+    if (RaftInteractivePopTextInputConflict(touch.view, gestureRecognizer.view, keyboardVisible)) {
         self.touchBeganInEdgeZone = NO;
         return NO;
     }
