@@ -3,6 +3,7 @@
 package build.raft.app
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasAnyAncestor
@@ -83,9 +84,17 @@ class MembersAgentDmPolicyUiTest {
 
     private val timeContext = RaftTimeContext(localOffsetMinutes = 0, todayEpochDay = 20_000L, nowEpochMillis = 1_728_000_000_000L)
 
+    /** The page host provides the live time context; a bare composition gets a fixed one. */
+    @androidx.compose.runtime.Composable
+    private fun Host(content: @androidx.compose.runtime.Composable () -> Unit) {
+        RaftTheme(appearance = RaftAppearance.Light) {
+            CompositionLocalProvider(LocalRaftTimeContextProvider provides RaftTimeContextProvider(timeContext), content = content)
+        }
+    }
+
     private fun ComposeUiTest.showChatTab(api: FakeApi, enabled: Boolean) {
         setContent {
-            RaftTheme(appearance = RaftAppearance.Light) {
+            Host {
                 MembersAgentChatTab(
                     detail = noChannelsNoDms,
                     currentServerId = "server-1",
@@ -137,7 +146,7 @@ class MembersAgentDmPolicyUiTest {
         val forbidden = FakeApi(HomeNetworkResponse(code = 403, bodyText = null, errorBodyText = """{"code":"insufficient_role","error":"x"}"""))
         val notFound = FakeApi(HomeNetworkResponse(code = 404, bodyText = null, errorBodyText = """{"error":"Agent not found"}"""))
         setContent {
-            RaftTheme(appearance = RaftAppearance.Light) {
+            Host {
                 Column {
                     for (api in listOf(forbidden, notFound)) {
                         MembersAgentChatTab(
