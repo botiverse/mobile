@@ -10421,6 +10421,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 var syncNewerCount = 0
                 var syncRereadCount = 0
                 val inserted = mutableListOf<String>()
+                // #raft-architecture:#81: the upserts' rows as served (before holds and keeps), for the clears they make.
+                val answered = mutableListOf<InboxItem>()
                 val readStateLookup = if (!inPlaceDriftCheck.hasPendingWork) null else acceptedReadStateLookupLocked(current)
                 fun listedIndex(id: String) = items.indexOfFirst { it.isActivityPositionRow() && it.activityRowScopeId() == id }
                 for (change in changes) {
@@ -10433,6 +10435,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 continue
                             }
                             settled += change.id
+                            answered += parsed
                             current.ownerUserId?.let { ownerUserId ->
                                 onIngestActivityPreviews?.invoke(serverId, ownerUserId, listOf(parsed))
                             }
@@ -10584,21 +10587,24 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         } else {
                             0
                         }
-                    reduceState(
-                        SharedActivityIntent.Refresh,
-                        current.copy(
-                            snapshot =
-                                snapshot.copy(
-                                    items = ordered,
-                                    totalCount = maxOf(0, totalCount, loadedConversationCount),
-                                    totalUnreadCount = maxOf(0, snapshot.totalUnreadCount + delta, loadedConversationUnread)
-                                ),
-                            retainedReadRowKeys = current.retainedReadRowKeys - removedKeys,
-                            pendingDeferredHide = current.pendingDeferredHide?.takeUnless { it.itemKey in removedKeys }
-                        ),
-                        summarySource = "activity_sync_inbox_rows",
-                        unreadFlipSource = ActivityUnreadFlipSource.BackgroundReread,
-                    )
+                    // An upsert's row carries `answered_*` on the clear it makes (web `withInboxAnsweredRows`); a delete has no row.
+                    withAnsweredRowsForFlips(answered, backend = ActivitySyncInboxRowsAnsweredBackend) {
+                        reduceState(
+                            SharedActivityIntent.Refresh,
+                            current.copy(
+                                snapshot =
+                                    snapshot.copy(
+                                        items = ordered,
+                                        totalCount = maxOf(0, totalCount, loadedConversationCount),
+                                        totalUnreadCount = maxOf(0, snapshot.totalUnreadCount + delta, loadedConversationUnread)
+                                    ),
+                                retainedReadRowKeys = current.retainedReadRowKeys - removedKeys,
+                                pendingDeferredHide = current.pendingDeferredHide?.takeUnless { it.itemKey in removedKeys }
+                            ),
+                            summarySource = "activity_sync_inbox_rows",
+                            unreadFlipSource = ActivityUnreadFlipSource.BackgroundReread,
+                        )
+                    }
                 }
                 inserted.forEach(::replayAbsentLiveLocked)
                 // A row this list cannot apply by the rule, or an off-page change while more pages
