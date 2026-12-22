@@ -828,7 +828,8 @@ private fun <T> HomeNetworkResponse.toInboxLikeDataError(serverMessage: String?,
                     retryable = true,
                     serverMessage = serverMessage,
                     serverCode = RateLimitedErrorCode,
-                    retryAfterSeconds = raftRetryAfterSecondsIfOverloadedOrRateLimited()
+                    retryAfterSeconds = raftRetryAfterSecondsIfOverloadedOrRateLimited(),
+                    httpStatus = code
                 )
             )
         in 500..599 ->
@@ -838,13 +839,37 @@ private fun <T> HomeNetworkResponse.toInboxLikeDataError(serverMessage: String?,
                     retryable = true,
                     serverMessage = serverMessage,
                     serverCode = RwOverloadedErrorCode.takeIf { isRwOverloaded() } ?: RwUnconfiguredErrorCode.takeIf { isRwUnconfigured() },
-                    retryAfterSeconds = raftRetryAfterSecondsIfRwOverloaded()
+                    retryAfterSeconds = raftRetryAfterSecondsIfRwOverloaded(),
+                    httpStatus = code
                 )
             )
         // No answer (`0`: no network, a timeout) or a 408 is worth retrying; any other 4xx is not
         // (#raft-architecture:#81: the Activity list re-reads only a retryable failure).
         else ->
-            DataResult.Error(ScreenError(code = publicCode ?: "http_$code", retryable = code == 0 || code == 408, serverMessage = serverMessage))
+            DataResult.Error(
+                ScreenError(
+                    code = publicCode ?: "http_$code",
+                    retryable = code == 0 || code == 408,
+                    serverMessage = serverMessage,
+                    serverFields = if (code == 0) mapOf(InboxTransportFailureField to transportFailureKind()) else emptyMap(),
+                    httpStatus = code.takeIf { it > 0 }
+                )
+            )
+    }
+
+/**
+ * [ScreenError.serverFields] key of an inbox-like read that got no answer (`code = 0`): `timeout` when
+ * the request timed out, else `network` (#raft-architecture:#81 diagnostics). Never user-facing.
+ */
+@RaftCoreInternalApi const val InboxTransportFailureField: String = "transport"
+
+private fun HomeNetworkResponse.transportFailureKind(): String =
+    if ("kind=timeout" in transportDiagnostics?.lowercase().orEmpty() ||
+        errorBodyText?.lowercase().orEmpty().let { it.startsWith("network_timeout") || "\"network_timeout\"" in it }
+    ) {
+        "timeout"
+    } else {
+        "network"
     }
 
 @Serializable
