@@ -760,6 +760,13 @@
     <string name="thread_error_reason_cancelled">Запрос отменён. Попробуйте ещё раз.</string>
     <string name="thread_error_reason_generic">Что-то пошло не так. Попробуйте ещё раз.</string>
     <string name="thread_send_failure_not_sent">Не отправлено</string>
+    <string name="thread_send_failure_reason_offline">Нет подключения</string>
+    <string name="thread_send_failure_reason_connection_lost">Соединение прервано</string>
+    <string name="thread_send_failure_reason_timed_out">Время ожидания истекло</string>
+    <string name="thread_send_failure_reason_server_unreachable">Сервер недоступен</string>
+    <string name="thread_send_failure_reason_secure_connection">Ошибка защищённого соединения</string>
+    <string name="thread_send_failure_reason_cancelled">Отменено</string>
+    <string name="thread_send_failure_reason_network">Ошибка сети</string>
     <string name="thread_send_failure_delete">Удалить</string>
     <string name="thread_send_failure_summary">Не удалось отправить: %1$s</string>
     <string name="thread_send_failure_retry">Повторить</string>

@@ -760,6 +760,13 @@
     <string name="thread_error_reason_cancelled">请求已取消，请重试。</string>
     <string name="thread_error_reason_generic">出现问题，请重试。</string>
     <string name="thread_send_failure_not_sent">未发送</string>
+    <string name="thread_send_failure_reason_offline">无网络连接</string>
+    <string name="thread_send_failure_reason_connection_lost">连接已断开</string>
+    <string name="thread_send_failure_reason_timed_out">请求超时</string>
+    <string name="thread_send_failure_reason_server_unreachable">无法连接服务器</string>
+    <string name="thread_send_failure_reason_secure_connection">安全连接失败</string>
+    <string name="thread_send_failure_reason_cancelled">已取消</string>
+    <string name="thread_send_failure_reason_network">网络错误</string>
     <string name="thread_send_failure_delete">删除</string>
     <string name="thread_send_failure_summary">发送失败：%1$s</string>
     <string name="thread_send_failure_retry">重试</string>

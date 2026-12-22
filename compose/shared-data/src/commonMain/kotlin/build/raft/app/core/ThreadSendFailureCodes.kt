@@ -154,3 +154,100 @@ private fun JsonObject.threadFailureStringField(vararg names: String): String? =
             ?.trim()
             ?.takeIf { it.isNotBlank() }
     }
+
+/**
+ * Why a send never reached the server, in the few kinds the "Not sent" line names
+ * (#proj-mobile:#733). The stored failure keeps the transport's own text for Details; the line
+ * shows one short localized word for the kind instead of that text.
+ */
+@RaftCoreInternalApi enum class ThreadSendTransportFailure {
+    Offline,
+    ConnectionLost,
+    TimedOut,
+    ServerUnreachable,
+    SecureConnectionFailed,
+    Cancelled,
+    Network,
+}
+
+/**
+ * The transport kind of a failed send from what was stored for it: the send's own codes
+ * (`thread_send_timeout`, `thread_send_network`, `thread_send_cancelled`), a code-0 response
+ * (`http_0`, its body `network_<kind>: <engine text>`), or the engine's text itself: an iOS
+ * `NSURLErrorDomain` code, or the Android/JVM `java.net` / `javax.net.ssl` exception it names.
+ * Null when the failure is not a transport one: a server refusal (any other code) keeps its own sentence.
+ */
+@RaftCoreInternalApi fun threadSendTransportFailure(errorCode: String?, errorMessage: String?): ThreadSendTransportFailure? {
+    val code = errorCode?.trim()?.lowercase().orEmpty()
+    // A response the server gave (an HTTP status or its own code) keeps its own sentence.
+    if (code.isNotEmpty() && code != "http_0" && !code.startsWith("thread_send_")) return null
+    val text = errorMessage?.trim()?.lowercase().orEmpty()
+    ThreadSendNsUrlErrorCode.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { nsCode ->
+        return threadSendNsUrlTransportFailure(-nsCode)
+    }
+    ThreadSendTransportTokenPrefix.find(text)?.groupValues?.getOrNull(1)?.let { token ->
+        threadSendTransportTokenFailure(token, text)?.let { return it }
+    }
+    threadSendJvmTransportFailure(text)?.let { return it }
+    return when (code) {
+        "thread_send_timeout" -> ThreadSendTransportFailure.TimedOut
+        "thread_send_cancelled" -> ThreadSendTransportFailure.Cancelled
+        "thread_send_network", "http_0" -> ThreadSendTransportFailure.Network
+        "thread_send_exception" ->
+            if (ThreadSendJvmIoExceptionName.containsMatchIn(text) || "exception in http request" in text) {
+                ThreadSendTransportFailure.Network
+            } else {
+                null
+            }
+        else -> null
+    }
+}
+
+/** `Domain=NSURLErrorDomain Code=-1009` (Ktor Darwin's text) or `NSURLErrorDomain:-1009` (our token). */
+private val ThreadSendNsUrlErrorCode = Regex("""nsurlerrordomain(?:\s+code=|[ _]code=|:)\s*-([0-9]{1,5})(?![0-9])""")
+
+/** [build.raft.app.network.RaftTransportFailureKind.errorToken] at the start of a code-0 body. */
+private val ThreadSendTransportTokenPrefix =
+    Regex("""^(network_timeout|network_dns|network_connect|network_tls|network_cancelled|network_error)\b""")
+
+private val ThreadSendJvmIoExceptionName = Regex("""\b(?:[a-z0-9_]+\.)*[a-z0-9_]*ioexception\b""")
+
+private fun threadSendNsUrlTransportFailure(code: Int): ThreadSendTransportFailure =
+    when (code) {
+        -1009, -1018, -1020 -> ThreadSendTransportFailure.Offline // NotConnectedToInternet, RoamingOff, DataNotAllowed
+        -1005 -> ThreadSendTransportFailure.ConnectionLost // NetworkConnectionLost
+        -1001 -> ThreadSendTransportFailure.TimedOut // TimedOut
+        -1003, -1004, -1006 -> ThreadSendTransportFailure.ServerUnreachable // CannotFindHost, CannotConnectToHost, DNSLookupFailed
+        -1200, -1201, -1202, -1203, -1204, -1205, -1206, -2000 ->
+            ThreadSendTransportFailure.SecureConnectionFailed // secure connection / certificate errors
+        -999 -> ThreadSendTransportFailure.Cancelled // Cancelled
+        else -> ThreadSendTransportFailure.Network
+    }
+
+private fun threadSendTransportTokenFailure(token: String, text: String): ThreadSendTransportFailure? =
+    when (token) {
+        "network_timeout" -> ThreadSendTransportFailure.TimedOut
+        "network_dns" -> threadSendJvmTransportFailure(text) ?: ThreadSendTransportFailure.ServerUnreachable
+        "network_connect" -> threadSendJvmTransportFailure(text) ?: ThreadSendTransportFailure.ServerUnreachable
+        "network_tls" -> ThreadSendTransportFailure.SecureConnectionFailed
+        "network_cancelled" -> ThreadSendTransportFailure.Cancelled
+        else -> threadSendJvmTransportFailure(text) ?: ThreadSendTransportFailure.Network
+    }
+
+/** The `java.net` / OkHttp / `javax.net.ssl` failure the text names, as Android and desktop report it. */
+private fun threadSendJvmTransportFailure(text: String): ThreadSendTransportFailure? =
+    when {
+        text.isEmpty() -> null
+        "network is unreachable" in text || "enetunreach" in text -> ThreadSendTransportFailure.Offline
+        "sockettimeoutexception" in text || "connecttimeoutexception" in text ||
+            "httprequesttimeoutexception" in text -> ThreadSendTransportFailure.TimedOut
+        "unknownhostexception" in text || "unable to resolve host" in text ||
+            "connectexception" in text || "noroutetohostexception" in text ||
+            "failed to connect to" in text || "econnrefused" in text -> ThreadSendTransportFailure.ServerUnreachable
+        "sslhandshakeexception" in text || "sslpeerunverifiedexception" in text ||
+            "sslprotocolexception" in text || "sslexception" in text -> ThreadSendTransportFailure.SecureConnectionFailed
+        "streamresetexception" in text || "connectionshutdownexception" in text ||
+            "eofexception" in text || "econnreset" in text || "connection reset" in text ||
+            "broken pipe" in text || "unexpected end of stream" in text -> ThreadSendTransportFailure.ConnectionLost
+        else -> null
+    }

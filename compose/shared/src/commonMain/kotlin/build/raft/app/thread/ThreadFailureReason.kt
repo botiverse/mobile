@@ -6,7 +6,10 @@ import androidx.compose.runtime.remember
 import build.raft.app.get
 import build.raft.app.localized
 import build.raft.app.members.localized
+import build.raft.app.ThreadSendTransportFailure
+import build.raft.app.data.usableServerRefusalMessage
 import build.raft.app.redactThreadFailureReason
+import build.raft.app.threadSendTransportFailure
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 
@@ -74,6 +77,45 @@ internal fun threadSendFailureSummary(
     errorCode: String?,
     labels: ThreadUserFacingErrorLabels
 ): String = labels.forErrorCode(errorCode) ?: labels.generic()
+
+/**
+ * The reason after "Not sent" under a failed send (#proj-mobile:#733), one line:
+ * - a transport failure (offline, timed out, DNS, TLS, cancelled; iOS NSURLErrorDomain or the
+ *   Android/JVM exception) is one short localized word from [transportLabel], never the engine's
+ *   text (an iOS NSURLError dump with its URL);
+ * - a server refusal keeps the server's own sentence (web `FailedSendStatus`), unless it is a stack
+ *   trace or HTML page;
+ * - anything else is the localized label for its code.
+ * The stored message stays as it is for Details.
+ */
+internal fun threadNotSentReason(
+    errorCode: String?,
+    errorMessage: String?,
+    labels: ThreadUserFacingErrorLabels,
+    transportLabel: (ThreadSendTransportFailure) -> String,
+): String? {
+    threadSendTransportFailure(errorCode, errorMessage)?.let { return transportLabel(it) }
+    val code = errorCode?.trim()?.lowercase().orEmpty()
+    val localFailure = code.startsWith("thread_send_") || code == "http_0"
+    if (!localFailure) {
+        usableServerRefusalMessage(errorMessage)
+            ?.replace(Regex("\\s+"), " ")
+            ?.let(::redactThreadFailureReason)
+            ?.let { return it }
+    }
+    return labels.forErrorCode(errorCode)
+}
+
+internal fun ThreadSendTransportFailure.stringDesc(): StringDesc =
+    when (this) {
+        ThreadSendTransportFailure.Offline -> Res.string.thread_send_failure_reason_offline.desc()
+        ThreadSendTransportFailure.ConnectionLost -> Res.string.thread_send_failure_reason_connection_lost.desc()
+        ThreadSendTransportFailure.TimedOut -> Res.string.thread_send_failure_reason_timed_out.desc()
+        ThreadSendTransportFailure.ServerUnreachable -> Res.string.thread_send_failure_reason_server_unreachable.desc()
+        ThreadSendTransportFailure.SecureConnectionFailed -> Res.string.thread_send_failure_reason_secure_connection.desc()
+        ThreadSendTransportFailure.Cancelled -> Res.string.thread_send_failure_reason_cancelled.desc()
+        ThreadSendTransportFailure.Network -> Res.string.thread_send_failure_reason_network.desc()
+    }
 
 internal fun threadFailureReasonLabel(errorCode: String?): String? =
     errorCode

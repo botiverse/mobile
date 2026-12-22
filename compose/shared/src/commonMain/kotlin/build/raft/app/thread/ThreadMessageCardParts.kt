@@ -149,7 +149,6 @@ import build.raft.app.SharedThreadComposerDraftRecord
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import build.raft.app.components.RaftDesignSystemTheme
-import build.raft.app.redactThreadFailureReason
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
@@ -244,11 +243,12 @@ internal fun ThreadMessageLocalSendStatus(
     val userFacingLabels = threadUserFacingErrorLabels()
     val reason =
         remember(message.pendingSendErrorMessage, message.pendingSendErrorCode, userFacingLabels) {
-            message.pendingSendErrorMessage
-                ?.trim()
-                ?.takeIf { it.isNotBlank() }
-                ?.let(::redactThreadFailureReason)
-                ?: userFacingLabels.forErrorCode(message.pendingSendErrorCode)
+            threadNotSentReason(
+                errorCode = message.pendingSendErrorCode,
+                errorMessage = message.pendingSendErrorMessage,
+                labels = userFacingLabels,
+                transportLabel = { failure -> failure.stringDesc().resolve() },
+            )
         }
     val showRetry = retryEnabled && !threadSendFailureNeedsAttachmentReupload(message.pendingSendErrorCode)
     val retryTint = LocalThreadMessageGeometryTints.current?.retryTint
@@ -276,6 +276,8 @@ internal fun ThreadMessageLocalSendStatus(
                         text = reason,
                         style = typography.monoMeta,
                         color = colors.dangerStrong,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 }
