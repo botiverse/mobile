@@ -542,6 +542,20 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private val jointRemoteReadSink: (serverId: String, event: ActivityJointRemoteRead) -> Unit = { _, _ -> },
     /**
+     * #raft-architecture:#81: where each `activity:list_recovery` goes ([RaftClientTraceEvents.emitListRecovery] in
+     * the app), one `armed` and one `result` per sampled round. Called under the realtime owner lock: it must only queue.
+     */
+    private val listRecoverySink: (serverId: String, event: ActivityListRecovery) -> Unit = { _, _ -> },
+    /**
+     * #raft-architecture:#81: the rate a list-recovery round is sampled at, read once when the round starts (the app
+     * passes `trace_sample.`[ActivityListRecoveryTraceName], falling back to every round).
+     */
+    private val listRecoverySampleRate: (serverId: String) -> Double = { 1.0 },
+    /** The draw [traceSampled] compares with [listRecoverySampleRate]; injectable for tests. */
+    private val listRecoverySampleDraw: () -> Double = { kotlin.random.Random.nextDouble() },
+    /** Mints a list-recovery round's id; injectable for tests. */
+    private val listRecoveryRoundId: () -> String = ::randomActivityClientRequestId,
+    /**
      * Where the 5 s `local_read` ack window's timer runs ([ActivityLocalReadAckHold]), added to
      * [scope]; injectable for tests. The window is measured with `delay` and `ack_delay_ms` with
      * [nowMillis].
@@ -669,6 +683,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private var failureRetryResult: String = "none"
     @Volatile
     private var failureRetryAttempts = 0
+    /** #raft-architecture:#81: the list-recovery round in progress ([ActivityListRecovery]); null when none. */
+    @Volatile
+    private var listRecoveryRound: ActivityListRecoveryRound? = null
     /** Between [SharedActivityIntent.SurfaceHidden] and the next load the surface asks for. */
     // Written from the UI thread (dispatch), read by the reconcile loop under realtimeOwnerLock.
     @Volatile
@@ -1704,6 +1721,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             failureRetryArmed = false
             failureRetryResult = "none"
             failureRetryAttempts = 0
+            listRecoveryRound = null
             staleRecovery.reset()
             channelAccessChecks.values.forEach(Job::cancel)
             channelAccessChecks.clear()
@@ -2285,6 +2303,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 clearRealtimeHighWaterLocked()
                 resetRealtimeCatchUpLocked()
                 resetInPlaceReconcileLocked()
+                // #raft-architecture:#81: a list-recovery round belongs to the server it started on.
+                listRecoveryRound = null
                 silentPullGateOwnerToken += 1L
                 silentPullJob?.cancel()
                 silentPullJob = null
@@ -7776,6 +7796,77 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             else -> {
                 if (retryAnswer) failureRetryResult = if (nextState.stale) "failed" else "succeeded"
                 failureRetryArmed = false
+            }
+        }
+        noteListRecoveryRound(nextState, result, retried = retried, retryAnswer = retryAnswer)
+    }
+
+    /**
+     * #raft-architecture:#81 ([ActivityListRecovery]): a failed reset read that arms the re-read starts a round (one
+     * `armed`, sampled once here); the first answer that disarms it ends the round (one `result`). Further failures
+     * on the backoff only count `retry_attempts`. A round of another owner is dropped unreported.
+     */
+    private fun noteListRecoveryRound(
+        nextState: SharedActivityState,
+        result: DataResult<InboxSnapshot>,
+        retried: Boolean,
+        retryAnswer: Boolean,
+    ) {
+        val serverId = nextState.ownerServerId
+        var round = listRecoveryRound?.takeIf { it.serverId == serverId && it.userId == nextState.ownerUserId }
+        if (round != null && retryAnswer) round = round.copy(retryAttempts = round.retryAttempts + 1)
+        val now = nowMillis()
+        when {
+            retried && round == null -> {
+                if (serverId == null) {
+                    listRecoveryRound = null
+                    return
+                }
+                val rate = runCatching { listRecoverySampleRate(serverId) }.getOrDefault(0.0).takeIf { it.isFinite() } ?: 0.0
+                val started =
+                    ActivityListRecoveryRound(
+                        id = listRecoveryRoundId(),
+                        serverId = serverId,
+                        userId = nextState.ownerUserId,
+                        sampled = traceSampled(rate, listRecoverySampleDraw),
+                        sampleRate = rate.coerceIn(0.0, 1.0),
+                        failedClass = result.listReadFailureClass(),
+                        startedAtMillis = now,
+                    )
+                listRecoveryRound = started
+                if (started.sampled) {
+                    listRecoverySink(
+                        serverId,
+                        ActivityListRecovery(
+                            roundId = started.id,
+                            phase = ActivityListRecoveryPhase.Armed,
+                            failedClass = started.failedClass,
+                            sampleRate = started.sampleRate,
+                            timestampMillis = nowEpochMillis(),
+                        ),
+                    )
+                }
+            }
+            retried -> listRecoveryRound = round
+            round == null -> listRecoveryRound = null
+            else -> {
+                listRecoveryRound = null
+                val succeeded = !nextState.stale && (result is DataResult.Content || result is DataResult.Empty)
+                if (!round.sampled) return
+                listRecoverySink(
+                    round.serverId,
+                    ActivityListRecovery(
+                        roundId = round.id,
+                        phase = ActivityListRecoveryPhase.Result,
+                        failedClass = round.failedClass,
+                        sampleRate = round.sampleRate,
+                        timestampMillis = nowEpochMillis(),
+                        result = if (succeeded) ActivityListRecoveryResult.Succeeded else ActivityListRecoveryResult.Failed,
+                        endedBy = if (retryAnswer) ActivityListRecoveryEndedBy.Recovery else ActivityListRecoveryEndedBy.Other,
+                        retryAttempts = round.retryAttempts,
+                        recoveredAfterMillis = if (succeeded) now - round.startedAtMillis else null,
+                    ),
+                )
             }
         }
     }

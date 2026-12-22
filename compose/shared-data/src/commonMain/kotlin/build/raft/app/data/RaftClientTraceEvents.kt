@@ -1307,6 +1307,11 @@ object RaftClientTraceEvents {
         sender.emit(serverId, RaftStateTransitionTraceName, event.stateTransitionTraceAttrs())
     }
 
+    /** #raft-architecture:#81: one round of the Activity list's re-read after a failed reset read (`activity:list_recovery`). */
+    @RaftCoreInternalApi fun emitListRecovery(serverId: String, event: ActivityListRecovery) {
+        sender.emit(serverId, RaftStateTransitionTraceName, event.stateTransitionTraceAttrs())
+    }
+
     /** #proj-mobile:#163: foreground return -> sync pull + Activity updated latency (`activity:foreground_sync_updated`). */
     @RaftCoreInternalApi fun emitForegroundSyncUpdated(serverId: String, telemetry: ActivityForegroundSyncUpdated) {
         sender.emit(serverId, RaftStateTransitionTraceName, telemetry.stateTransitionTraceAttrs())
