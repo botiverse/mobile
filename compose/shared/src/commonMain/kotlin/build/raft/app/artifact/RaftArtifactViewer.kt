@@ -1,6 +1,7 @@
 package build.raft.app
 
 import androidx.compose.ui.unit.Dp
+import build.raft.app.compat.pager.raftPlatformName
 import build.raft.app.data.ArtifactKind
 import build.raft.app.data.ArtifactLinkTarget
 import build.raft.app.data.artifactCanonicalId
@@ -1777,16 +1778,28 @@ internal fun raftArtifactViewerIsHostCloseOnArtifact(
         raftArtifactViewerNavigation(raftArtifactViewerStripCloseFragment(url), webOrigin, artifactId, appHosts) is RaftArtifactViewerNavigation.Stay
 
 /**
+ * Whether full-screen Artifact viewers opened without a conversation (Artifacts list, Activity,
+ * deep links) switch in place on client-side Artifact links.
+ *
+ * Disabled on iOS for 1.44.0 (#wg-mobile-sync:#586, follow-up #wg-mobile-sync:#593): tapping inside
+ * `WKWebView` leaves `WKContentView` as first responder, which `RaftInteractivePopTextInputConflict`
+ * rejects before the edge back-swipe runs. Returning `false` on iOS falls back to opening the
+ * target Artifact in a new viewer page (matching 1.43.0) so edge swipe back stays responsive.
+ */
+internal fun raftArtifactViewerAllowsConversationlessInPlaceSwitch(
+    platformName: String = raftPlatformName(),
+): Boolean = !platformName.equals("iOS", ignoreCase = true)
+
+/**
  * The Artifact the page moved to in place, which the viewer then shows (its title, Open in Browser,
  * the kept document), or null when [navigation] is handled through the host leave path instead.
  *
- * - Full-screen viewers ([inColumn] == false): any in-page client-side move to `/artifacts/<id>` —
- *   whether from a conversation's title menu (`hostConversation`, botiverse/slock #15103) or from a
- *   Feed Artifact row opened via the Artifacts list, Activity, or a deep link (`useOpenArtifactPath`,
- *   botiverse/slock #19730) — switches in place without waiting for `hostLoaded=1` so system Back
- *   (Android back key/gesture and iOS edge swipe via [RaftArtifactViewerSystemBack.canGoBackInPage])
- *   returns to the previous Artifact before closing, while the top-left Back (`#host=close`) still
- *   closes the viewer in one step (#wg-mobile-sync:#586).
+ * - Full-screen viewers ([inColumn] == false): conversation-backed viewers (`hostConversation`,
+ *   botiverse/slock #15103) always switch in place; conversationless full-screen viewers (Feed
+ *   Artifact rows opened from the Artifacts list, Activity, or a deep link, botiverse/slock #19730)
+ *   switch in place only when [allowConversationlessInPlace] is true (Android / Desktop in 1.44.0;
+ *   disabled on iOS until #wg-mobile-sync:#593 fixes the WKContentView back-swipe conflict), while
+ *   the top-left Back (`#host=close`) still closes the viewer in one step (#wg-mobile-sync:#586).
  * - Wide split columns ([inColumn] == true): only conversation-backed columns ([conversationId]
  *   present) switch in place. Conversationless split columns (wide Artifacts Home and Activity)
  *   route through the host column (`openRaftArtifactViewerPage`) so the left list selection, desktop
@@ -1796,9 +1809,10 @@ internal fun raftArtifactViewerSwitchesInPlace(
     navigation: RaftArtifactViewerNavigation,
     conversationId: String?,
     inColumn: Boolean = false,
+    allowConversationlessInPlace: Boolean = raftArtifactViewerAllowsConversationlessInPlaceSwitch(),
 ): ArtifactLinkTarget? =
     (navigation as? RaftArtifactViewerNavigation.OpenArtifact)?.target?.takeIf {
-        !inColumn || raftArtifactViewerHostConversationOrNull(conversationId) != null
+        (!inColumn && allowConversationlessInPlace) || raftArtifactViewerHostConversationOrNull(conversationId) != null
     }
 
 /** What the viewer does when its page's address leaves the Artifact. */
