@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import build.raft.app.data.AgentBlockedState
 import build.raft.app.data.AppLocale
 import build.raft.app.data.englishStatusLabel
@@ -125,6 +126,7 @@ class ComputerRevocationAndVersionFloorUiTest {
         isComputer: Boolean = false,
         agentCount: Int = 2,
         canManage: Boolean = true,
+        platform: String = "linux x64",
     ) = SettingsComputerDetailSnapshot(
         computer =
             SettingsComputerSnapshot(
@@ -134,7 +136,7 @@ class ComputerRevocationAndVersionFloorUiTest {
                 computerVersion = if (isComputer) "1.0.53" else null,
                 isComputer = isComputer,
                 online = false,
-                platform = "linux x64",
+                platform = platform,
                 revocation = revocation,
                 agentCount = agentCount,
             ),
@@ -155,17 +157,53 @@ class ComputerRevocationAndVersionFloorUiTest {
         onNodeWithTag(RaftComputerRevocationTestTags.Banner, useUnmergedTree = true).assertExists()
         onNodeWithText("Removed from server on Nov 20, 2026", substring = true).assertIsDisplayed()
         onNodeWithText(
-            "Jonathan left the server, so this Computer was removed from it. 2 agents on it are offline.",
+            "Jonathan left the server, so this Computer was removed from it. 2 agents on it are offline, but not deleted.",
             substring = true,
         ).assertIsDisplayed()
         onNodeWithText("Bring it back").assertIsDisplayed()
-        onNodeWithText(
-            "Reattach it: on that machine, run this command and approve the sign-in with an owner or admin account. It comes back as the same Computer with its agents, and the person who approves is shown as the one who attached it.",
-            substring = true,
-        ).assertIsDisplayed()
+        // Three numbered steps in order: open a terminal on it, paste the command, approve.
+        val steps =
+            listOf(
+                RaftComputerRevocationTestTags.StepTerminal,
+                RaftComputerRevocationTestTags.StepRun,
+                RaftComputerRevocationTestTags.StepApprove,
+            ).map { tag -> onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top }
+        assertEquals(steps.sorted(), steps)
+        onNodeWithText("On Build Box, open a terminal.").assertIsDisplayed()
+        onNodeWithText("Copy this command, paste it into that window, and press Enter.").assertIsDisplayed()
         onNodeWithText("raft-computer setup /acme --machine m1", substring = true).assertIsDisplayed()
-        onNodeWithText("Or move its agents to another computer, from each agent's page.", substring = true).assertIsDisplayed()
+        onNodeWithText(
+            "Approve in the browser page that opens, with an owner or admin account. If no page opens, open the link shown in that window. If it asks for a code, enter the one shown there too.",
+        ).assertIsDisplayed()
+        onNodeWithText(
+            "It then comes back as the same computer, with its agents. The person who approves is shown as the one who attached it.",
+        ).assertIsDisplayed()
+        onNodeWithText(
+            "Don't have that computer anymore? Move its agents to another one, from each agent's page. Files on the old computer don't move with them.",
+        ).assertIsDisplayed()
+        // The install command stays behind its link until asked for.
+        onNodeWithTag(RaftComputerRevocationTestTags.InstallCommand, useUnmergedTree = true).assertDoesNotExist()
+        onNodeWithText("It says raft-computer can't be found?").assertIsDisplayed().performClick()
+        waitForIdle()
+        onNodeWithText("Install it with this command. Then open a new window and run the command above again.").assertIsDisplayed()
+        onNodeWithTag(RaftComputerRevocationTestTags.InstallCommand, useUnmergedTree = true).assertExists()
+        onNodeWithText("curl -fsSL https://cdn.raft.build/computer/install.sh | sh", substring = true).assertIsDisplayed()
         assertEquals(0, count("Migrate to computer", substring = true))
+    }
+
+    @Test
+    fun revokedMacComputerSaysHowToOpenTerminal() = runRobolectricComposeUiTest {
+        showDetail(revokedDetail(platform = "darwin arm64"))
+        onNodeWithText("On Build Box, open Terminal: press ⌘ + Space, type Terminal, and press Return.").assertIsDisplayed()
+    }
+
+    @Test
+    fun revokedWindowsComputerSaysHowToOpenPowerShellAndOffersTheWindowsInstaller() = runRobolectricComposeUiTest {
+        showDetail(revokedDetail(platform = "win32 x64"))
+        onNodeWithText("On Build Box, open PowerShell: open the Start menu, type PowerShell, and press Enter.").assertIsDisplayed()
+        onNodeWithText("It says raft-computer can't be found?").performClick()
+        waitForIdle()
+        onNodeWithText("irm https://cdn.raft.build/computer/install.ps1 | iex", substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -195,7 +233,7 @@ class ComputerRevocationAndVersionFloorUiTest {
                 leftRevocation.copy(via = SettingsComputerRevokedVia.SessionRevoked) to
                     "The sign-in that attached this Computer was signed out (for example, by a password change or its revoke link), so it was removed from the server.",
                 leftRevocation.copy(via = SettingsComputerRevokedVia.ApproverSessionRevoked) to
-                    "The sign-in that approved this Computer was signed out for security, so it was removed from the server.",
+                    "The sign-in that approved this Computer was signed out for security (for example, by a password reset), so it was removed from the server.",
                 leftRevocation.copy(via = SettingsComputerRevokedVia.SetupReset) to
                     "This Computer was removed from the server when the server's setup was reset.",
                 leftRevocation.copy(via = null) to
@@ -209,8 +247,10 @@ class ComputerRevocationAndVersionFloorUiTest {
                             cases.forEach { (revocation, _) ->
                                 RaftComputerRevokedNotice(
                                     revocation = revocation,
+                                    computerName = "Build Box",
+                                    platform = "linux x64",
                                     agentCount = if (revocation.via == SettingsComputerRevokedVia.SetupReset) 1 else 0,
-                                    setupCommand = null,
+                                    commands = null,
                                     onCopy = {},
                                     timeContext = fixedTimeContext,
                                 )
@@ -224,7 +264,7 @@ class ComputerRevocationAndVersionFloorUiTest {
         cases.forEach { (revocation, expected) ->
             val fullExpected =
                 if (revocation.via == SettingsComputerRevokedVia.SetupReset) {
-                    "$expected 1 agent on it is offline."
+                    "$expected 1 agent on it is offline, but not deleted."
                 } else {
                     expected
                 }

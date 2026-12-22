@@ -337,8 +337,9 @@ internal fun MembersAgentComputerOfflineCard(
     }
 }
 
+/** One numbered recovery step ("1." then its content); also the revoked Computer notice's steps. */
 @Composable
-private fun MembersAgentComputerOfflineStepRow(
+internal fun MembersAgentComputerOfflineStepRow(
     number: Int,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
