@@ -37,6 +37,7 @@ import build.raft.app.model.MessageType
 import build.raft.app.model.providerLabel
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.model.Presence
+import build.raft.app.model.ServerId
 import build.raft.app.model.TaskId
 import build.raft.app.model.ThreadId
 import build.raft.app.parseConversationKindOrNull
@@ -220,6 +221,7 @@ private fun CanonicalConversationContextWire.toAppConversationContext(): Message
         parentChannelId = parentChannelId?.takeIf { it.isNotBlank() }?.let(::ChannelId),
         parentChannelKind = parseConversationKindOrNull(parentChannelType),
         taskId = taskId?.trim()?.takeIf { it.isNotBlank() && channelKind == ConversationKind.Task }?.let(::TaskId),
+        serverId = serverId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId),
     )
     return context.takeIf {
         it.channelKind != null ||

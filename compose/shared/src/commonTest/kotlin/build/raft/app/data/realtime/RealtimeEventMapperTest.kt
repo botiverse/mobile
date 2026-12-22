@@ -480,6 +480,17 @@ class RealtimeEventMapperTest {
     }
 
     @Test
+    fun directMessageNewKeepsItsServerIdAndOlderPayloadsHaveNone() {
+        // slock#19646: `dm:new` names the DM's server; an older server sends `{ channelId }` only.
+        val named =
+            RealtimeEventMapper().map(RealtimeSocketEvents.DirectMessageNew, """{"channelId":"dm-1","serverId":"server-b"}""")
+        assertEquals("server-b", assertIs<DirectMessageCreated>(named).serverId?.value)
+
+        val unnamed = RealtimeEventMapper().map(RealtimeSocketEvents.DirectMessageNew, """{"channelId":"dm-1"}""")
+        assertNull(assertIs<DirectMessageCreated>(unnamed).serverId)
+    }
+
+    @Test
     fun threadUpdatedAcceptsChannelIdFallbackAndUnreadMetadata() {
         val event =
             RealtimeEventMapper().map(
@@ -1216,6 +1227,37 @@ class RealtimeEventMapperTest {
         assertEquals("parent-message-1", context?.parentMessageId?.value)
         assertEquals("dm-channel-1", context?.parentChannelId?.value)
         assertEquals(ConversationKind.DirectMessage, context?.parentChannelKind)
+        // An older server's context names no server.
+        assertNull(context?.serverId)
+    }
+
+    @Test
+    fun messageNewKeepsTheServerIdOfAPrivateThreadsContext() {
+        // slock#19646: a reply under a private channel or a DM names its server in `conversationContext`.
+        val event =
+            RealtimeEventMapper().map(
+                RealtimeSocketEvents.MessageNew,
+                """
+                {
+                  "id": "message-1",
+                  "channelId": "thread-channel-1",
+                  "senderType": "user",
+                  "messageType": "chat",
+                  "senderId": "u1",
+                  "senderName": "Artin",
+                  "content": "reply in private thread",
+                  "conversationContext": {
+                    "channelType": "thread",
+                    "parentMessageId": "parent-message-1",
+                    "parentChannelId": "private-channel-1",
+                    "parentChannelType": "private",
+                    "serverId": "server-b"
+                  }
+                }
+                """.trimIndent()
+            )
+
+        assertEquals("server-b", assertIs<MessageNew>(event).message.conversationContext?.serverId?.value)
     }
 
     @Test
