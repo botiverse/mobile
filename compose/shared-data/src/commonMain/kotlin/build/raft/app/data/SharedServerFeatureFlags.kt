@@ -637,6 +637,15 @@ const val VIDEO_SEND_COMPRESSION_FEATURE_FLAG_KEY: String = "video_send_compress
  */
 const val REMINDER_RUNS_FEATURE_FLAG_KEY: String = "reminder_runs_v0"
 
+/**
+ * Agent-to-agent DM settings (`#wg-mobile-sync:#588`, `#raft-architecture:#102`, botiverse/slock
+ * `#19713`/`#19724`/`#19731`, `AGENT_DM_POLICY_FEATURE_FLAG_KEY`): per server, default OFF
+ * (unresolved or missing evaluates false; non-last-known). When OFF, the agent Channels & DMs page
+ * renders unchanged and makes zero `/api/agents/:id/dm-policy` requests. Settings › Administration
+ * is the web page in a WebView, so its "DMs between agents" section follows the web's own flag read.
+ */
+const val AGENT_DM_POLICY_FEATURE_FLAG_KEY: String = "agent_dm_policy_v0"
+
 val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY,
     MOBILE_THREAD_PAGE_SIZE_FEATURE_FLAG_KEY,
@@ -741,6 +750,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     VIDEO_SEND_COMPRESSION_FEATURE_FLAG_KEY,
     // Reminder run history on the agent profile (#wg-mobile-sync:#566, slock #19463/#19465, default OFF).
     REMINDER_RUNS_FEATURE_FLAG_KEY,
+    // Agent-to-agent DM settings on the agent Channels & DMs page (#wg-mobile-sync:#588, slock #19713/#19731, default OFF).
+    AGENT_DM_POLICY_FEATURE_FLAG_KEY,
 )
 
 /**
@@ -1553,6 +1564,13 @@ class SharedServerFeatureFlags(
      */
     fun isReminderRunsEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, REMINDER_RUNS_FEATURE_FLAG_KEY)
+
+    /**
+     * Agent-to-agent DM settings (`#wg-mobile-sync:#588`, botiverse/slock `agent_dm_policy_v0`,
+     * `#19713`/`#19731`): per server, default OFF (unresolved or missing evaluates false).
+     */
+    fun isAgentDmPolicyEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, AGENT_DM_POLICY_FEATURE_FLAG_KEY)
 
     /**
      * Composer streaming voice dictation gate (`#wg-mobile-sync:#334`, botiverse/slock

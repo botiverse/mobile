@@ -433,6 +433,8 @@ internal class MembersAgentDetailPresentation(
     val localTabOrderReader: ((String) -> List<String>?)? = ::readStoredMembersAgentPanelTabOrder,
     /** Server flag `agent_profile_v2` (#wg-mobile-sync:#557, default OFF): grouped agent profile. */
     val agentProfileV2Enabled: Boolean = false,
+    /** `agent_dm_policy_v0` on for this server: Channels & DMs shows the agent's Can send / Can receive. */
+    val agentDmPolicyEnabled: Boolean = false,
 )
 
 @Composable
@@ -2026,7 +2028,9 @@ internal fun MembersDetailContent(
                                             serverMembersState = serverMembersState,
                                             timeContext = timeContext,
                                             pageVisibleTick = pageVisibleTick,
-                                            modifier = Modifier.padding(horizontal = MembersPageInset)
+                                            modifier = Modifier.padding(horizontal = MembersPageInset),
+                                            agentDmPolicyEnabled = presentation.agentDmPolicyEnabled,
+                                            agentsApiClient = agentsApiClient,
                                         )
                                     MembersAgentDetailTab.Reminders ->
                                         MembersAgentRemindersTab(

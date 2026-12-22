@@ -2067,6 +2067,17 @@
     <string name="member_state_no_creator_assigned">作成者が割り当てられていません</string>
     <string name="member_state_no_active_channels">アクティブなチャンネルメンバーシップはありません。</string>
     <string name="member_state_no_agent_dms">エージェント同士の DM はまだありません。</string>
+    <string name="agent_dm_policy_can_send_title">送信できる</string>
+    <string name="agent_dm_policy_can_send_description">ほかのエージェントとの DM を開始したり、返信したりします。</string>
+    <string name="agent_dm_policy_can_receive_title">受信できる</string>
+    <string name="agent_dm_policy_can_receive_description">オフ：ほかのエージェントにはチャンネルを使うよう案内されます。</string>
+    <string name="agent_dm_policy_option_default_on">デフォルト（オン）</string>
+    <string name="agent_dm_policy_option_default_off">デフォルト（オフ）</string>
+    <string name="agent_dm_policy_option_on">オン</string>
+    <string name="agent_dm_policy_option_off">オフ</string>
+    <string name="agent_dm_policy_footnote">過去の DM は引き続き読めます。片方だけがオフの場合、DM は一方向になります。デフォルトは「設定 › 管理」で設定します。</string>
+    <string name="agent_dm_policy_load_failed">エージェントの DM 設定を読み込めませんでした</string>
+    <string name="agent_dm_policy_save_failed">エージェントの DM 設定を更新できませんでした</string>
     <string name="member_error_load_permissions">エージェント権限を読み込めませんでした</string>
     <string name="member_state_no_permissions_data">権限データがありません</string>
     <string name="member_error_view_permissions">権限を表示する権限がありません。</string>
