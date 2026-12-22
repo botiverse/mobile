@@ -3773,7 +3773,7 @@ internal const val CLAUDE_V3_EDIT_JSON: String = """{
 }
 """
 
-/** fixtures/claude.option-source.reasoning-effort.v3.json, sha256 4314f6cf06f42750f1d26f46166d693428700022eeb2863a2331256ad3c42668 */
+/** fixtures/claude.option-source.reasoning-effort.v3.json, sha256 a4199c8a95189f6414e36cad456c0797174faab8ab9843a7f4623d47fa7e561f */
 internal const val CLAUDE_V3_REASONING_EFFORT_SOURCE_JSON: String = """{
   "protocolVersion": 1,
   "runtimeId": "claude",
@@ -3881,6 +3881,32 @@ internal const val CLAUDE_V3_REASONING_EFFORT_SOURCE_JSON: String = """{
       {
         "value": "xhigh",
         "label": "Extra high"
+      }
+    ],
+    "claude-opus-5-6": [
+      {
+        "value": "",
+        "label": "Default"
+      },
+      {
+        "value": "low",
+        "label": "Low"
+      },
+      {
+        "value": "medium",
+        "label": "Medium"
+      },
+      {
+        "value": "high",
+        "label": "High"
+      },
+      {
+        "value": "xhigh",
+        "label": "Extra high"
+      },
+      {
+        "value": "max",
+        "label": "Max"
       }
     ],
     "claude-opus-5-5": [
@@ -4091,6 +4117,32 @@ internal const val CLAUDE_V3_REASONING_EFFORT_SOURCE_JSON: String = """{
         "label": "Max"
       }
     ],
+    "claude-sonnet-5-6": [
+      {
+        "value": "",
+        "label": "Default"
+      },
+      {
+        "value": "low",
+        "label": "Low"
+      },
+      {
+        "value": "medium",
+        "label": "Medium"
+      },
+      {
+        "value": "high",
+        "label": "High"
+      },
+      {
+        "value": "xhigh",
+        "label": "Extra high"
+      },
+      {
+        "value": "max",
+        "label": "Max"
+      }
+    ],
     "claude-sonnet-5-5": [
       {
         "value": "",
@@ -4223,6 +4275,7 @@ internal const val CLAUDE_V3_REASONING_EFFORT_SOURCE_JSON: String = """{
     "fable": "",
     "sonnet": "",
     "haiku": "",
+    "claude-opus-5-6": "",
     "claude-opus-5-5": "",
     "claude-opus-5": "",
     "claude-opus-4-8": "",
@@ -4231,6 +4284,7 @@ internal const val CLAUDE_V3_REASONING_EFFORT_SOURCE_JSON: String = """{
     "claude-fable-5-2": "",
     "claude-fable-5-1": "",
     "claude-fable-5": "",
+    "claude-sonnet-5-6": "",
     "claude-sonnet-5-5": "",
     "claude-sonnet-5": "",
     "claude-sonnet-4-6": "",

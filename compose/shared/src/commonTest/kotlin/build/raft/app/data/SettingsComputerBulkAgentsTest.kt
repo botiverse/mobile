@@ -299,4 +299,31 @@ class SettingsComputerBulkAgentsTest {
             plan.rows,
         )
     }
+
+    // Shared `runtimeModelSupportsFastMode` (slock #19747): Opus 5.6 and Sonnet 5.6 have no fast mode.
+    @Test
+    fun claudeFiveSixModelsDoNotOfferFastMode() {
+        assertFalse(raftRuntimeModelSupportsFastMode("claude", "claude-opus-5-6"))
+        assertFalse(raftRuntimeModelSupportsFastMode("claude", "claude-sonnet-5-6"))
+        assertFalse(raftRuntimeModelSupportsFastMode("claude", "claude-sonnet-5-6[1m]"))
+        assertFalse(raftRuntimeModelSupportsFastMode("claude", "claude-opus-4-8"))
+        assertTrue(raftRuntimeModelSupportsFastMode("claude", "claude-opus-5-5"))
+        assertTrue(raftRuntimeModelSupportsFastMode("claude", "claude-sonnet-5-5"))
+        assertTrue(raftRuntimeModelSupportsFastMode("claude", "opus"))
+    }
+
+    @Test
+    fun bundledClaudeListPutsFiveSixAboveFiveFiveAndKeepsTheDefault() {
+        val claude = build.raft.app.model.RUNTIME_MODELS.getValue("claude")
+        val ids = claude.map { it.id }
+        assertEquals(ids.indexOf("claude-opus-5-5") - 1, ids.indexOf("claude-opus-5-6"))
+        assertEquals(ids.indexOf("claude-sonnet-5-5") - 1, ids.indexOf("claude-sonnet-5-6"))
+        assertEquals("Claude Opus 5.6", claude.first { it.id == "claude-opus-5-6" }.label)
+        assertEquals("Claude Sonnet 5.6", claude.first { it.id == "claude-sonnet-5-6" }.label)
+        assertEquals(
+            listOf("low", "medium", "high", "xhigh", "max"),
+            claude.first { it.id == "claude-opus-5-6" }.supportedReasoningEfforts,
+        )
+        assertEquals("opus", ids.first())
+    }
 }
