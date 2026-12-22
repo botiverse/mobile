@@ -31,7 +31,8 @@ class SharedActivityStoreNotFreshSyncRowsTest {
         InboxRepository by FakeInboxRepository(listOf(snapshot(emptyList()))) {
         val reasons = mutableListOf<InboxFetchReason?>()
         val rowReads = mutableListOf<List<String>>()
-        var later: DataResult<InboxSnapshot> = DataResult.Error(ScreenError(code = "network"))
+        // The real inbox read's 503 (no `rw_overloaded`): a transient failure the list reads again.
+        var later: DataResult<InboxSnapshot> = DataResult.Error(ScreenError(code = "server_unavailable", httpStatus = 503))
         var rowAnswer: DataResult<InboxSnapshot> = DataResult.Empty(EmptyReason.NoInboxItems)
 
         override suspend fun loadInitial(serverId: ServerId, filter: InboxFilter, limit: Int): DataResult<InboxSnapshot> {
@@ -74,6 +75,8 @@ class SharedActivityStoreNotFreshSyncRowsTest {
                 inboxInPlaceEnabled = { true },
                 inboxRowPositionEnabled = { true },
                 inPlaceCheckSink = { _, check -> checks += check },
+                // The failed read's recovery read is armed, not yet due while the list is checked.
+                staleRecoveryDelayMillis = { _, _ -> RecoveryDelayMillis },
             )
         store.dispatch(SharedActivityIntent.LoadInitial)
         runCurrent()
@@ -129,6 +132,11 @@ class SharedActivityStoreNotFreshSyncRowsTest {
         val check = f.checks.single { it.entityId == "channel:ch-1" && it.result == "unread" }
         assertTrue(";unread=4/9;" in check.outcomeDetail, check.outcomeDetail)
         assertTrue(";list_fresh=0;not_fresh=failed" in check.outcomeDetail, check.outcomeDetail)
+        // Tenny bd6923e8: when the failed read was, what it was, and what its retry has come to.
+        assertTrue(
+            Regex(";not_fresh=failed;failed_ago_ms=\\d+;failed_class=http_5xx;retry=scheduled;retry_attempts=0").containsMatchIn(check.outcomeDetail),
+            check.outcomeDetail
+        )
         assertEquals(9, f.row().unreadCount, "the show's read puts the row right")
     }
 
@@ -154,5 +162,9 @@ class SharedActivityStoreNotFreshSyncRowsTest {
 
         assertEquals(emptyList<List<String>>(), f.inbox.rowReads, "past one read: no row read while hidden")
         assertEquals(3, f.row().unreadCount)
+    }
+
+    private companion object {
+        const val RecoveryDelayMillis = 60_000L
     }
 }

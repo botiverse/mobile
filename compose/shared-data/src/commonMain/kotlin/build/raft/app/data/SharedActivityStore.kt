@@ -648,6 +648,27 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             diagnosticsLogger = { diagnosticsLogger(it) },
             delayMillis = staleRecoveryDelayMillis
         )
+    /**
+     * #raft-architecture:#81: [staleRecovery] is armed by a transient failure of the shown list's
+     * reset read, not by a stale answer (the list is not marked stale).
+     */
+    @Volatile
+    private var transientFailureRecovery = false
+    /** #raft-architecture:#81 `;not_fresh=failed` facts: see [recordListReadFailure]. */
+    @Volatile
+    private var listReadFailedAtMillis: Long? = null
+    @Volatile
+    private var listReadFailureClass: String = "other"
+    /** A recovery read [staleRecovery] started; its answer is the next one settled. */
+    @Volatile
+    private var recoveryReadPending = false
+    /** [staleRecovery] is armed for a failed reset read (stale or transient). */
+    @Volatile
+    private var failureRetryArmed = false
+    @Volatile
+    private var failureRetryResult: String = "none"
+    @Volatile
+    private var failureRetryAttempts = 0
     /** Between [SharedActivityIntent.SurfaceHidden] and the next load the surface asks for. */
     // Written from the UI thread (dispatch), read by the reconcile loop under realtimeOwnerLock.
     @Volatile
@@ -1677,6 +1698,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             realtimeReconcileOwedOnForeground = false
             resumeFoldLoads = null
             resumeNotBeforeMillis = null
+            transientFailureRecovery = false
+            listReadFailedAtMillis = null
+            recoveryReadPending = false
+            failureRetryArmed = false
+            failureRetryResult = "none"
+            failureRetryAttempts = 0
             staleRecovery.reset()
             channelAccessChecks.values.forEach(Job::cancel)
             channelAccessChecks.clear()
@@ -4624,7 +4651,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // remembered page, or it came from the cache) builds on rows that may already be behind.
         val current = _state.value
         val fresh = current.ownerServerId != null && freshListOwner == (current.ownerServerId to current.ownerUserId)
-        val listFresh = if (fresh) "" else ";list_fresh=0;not_fresh=$notFreshReason"
+        val failedAt = listReadFailedAtMillis
+        val failure =
+            if (notFreshReason != "failed" || failedAt == null) {
+                ""
+            } else {
+                ";failed_ago_ms=${nowMillis() - failedAt};failed_class=$listReadFailureClass" +
+                    ";retry=$failureRetryResult;retry_attempts=$failureRetryAttempts"
+            }
+        val listFresh = if (fresh) "" else ";list_fresh=0;not_fresh=$notFreshReason$failure"
         return ";own=${if (own) 1 else 0};sender_type=${message.author.kind.activitySenderType()};message_type=$messageType$following$arrival$listFresh" +
             activityLiveMessageRuleDetail(message, provenance, verdict)
     }
@@ -7657,31 +7692,121 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
 
     /**
      * Task #164: while the shown Activity is stale, one background recovery read is armed (backoff,
-     * see [RaftStaleReadRecovery]); a fresh canonical answer (Content or Empty) disarms it. Other
-     * failures change nothing: they are not the read warehouse.
+     * see [RaftStaleReadRecovery]); a fresh canonical answer (Content or Empty) disarms it.
+     * #raft-architecture:#81: a transient failure of the All list's reset read while it shows rows
+     * (no network, a timeout, a 5xx that is not the read warehouse's) arms the same read, without a
+     * Retry-After. Other failures (401/403/404, a non-retryable 4xx) arm nothing and end a
+     * transient-failure recovery.
      */
     private fun settleStaleRecovery(nextState: SharedActivityState, result: DataResult<InboxSnapshot>) {
+        recordListReadFailure(nextState, result)
         when {
             nextState.stale -> {
+                transientFailureRecovery = false
                 val retryAfterMillis =
                     (result as? DataResult.Content)?.data?.staleRetryAfterMillis
                         ?: (result as? DataResult.Error)?.error?.staleRetryAfterMillis
                 staleRecovery.schedule(retryAfterMillis) { recoverStaleActivity() }
             }
-            result is DataResult.Content || result is DataResult.Empty -> staleRecovery.reset()
+            result is DataResult.Content || result is DataResult.Empty -> {
+                transientFailureRecovery = false
+                staleRecovery.reset()
+            }
+            result is DataResult.Error && result.error.isTransientListReadFailure() &&
+                nextState.selectedFilter == InboxFilter.All && nextState.snapshot != null -> {
+                transientFailureRecovery = true
+                diagnosticsLogger("store_load domain=activity phase=transient_recovery_armed reason=${result.error.code}")
+                staleRecovery.schedule(null) { recoverStaleActivity() }
+            }
+            transientFailureRecovery -> {
+                transientFailureRecovery = false
+                staleRecovery.reset()
+            }
         }
     }
+
+    /**
+     * #raft-architecture:#81: a failed list read worth reading again on its own: no answer (no
+     * network, a timeout: `http_0`) or a 5xx other than the read warehouse's (`rw_overloaded` and 429
+     * mark the list stale instead; `rw_unconfigured` does not catch up). The inbox reads answer
+     * 401/403 as NoPermission and other 4xx but 408 as non-retryable; a body it could not parse is
+     * not transient either.
+     */
+    private fun ScreenError.isTransientListReadFailure(): Boolean =
+        retryable && !isRwOverloadedOrRateLimited && !isRwUnconfigured && !isLifecycleRetired() &&
+            code != "network_parse_failed"
+
+    /**
+     * #raft-architecture:#81: the facts `;not_fresh=failed` carries (Tenny bd6923e8): when the All list's
+     * last reset read failed, its class, and what its recovery read ([staleRecovery]) has come to:
+     * `none` (not retried), `scheduled` (armed, no answer yet), `failed` / `succeeded` (the last
+     * recovery read's answer), with the recovery reads answered so far.
+     */
+    private fun recordListReadFailure(nextState: SharedActivityState, result: DataResult<InboxSnapshot>) {
+        val retryAnswer = recoveryReadPending && failureRetryArmed
+        recoveryReadPending = false
+        if (retryAnswer) failureRetryAttempts += 1
+        val failed = result is DataResult.Error || result is DataResult.NoPermission
+        if (failed && nextState.selectedFilter == InboxFilter.All) {
+            listReadFailedAtMillis = nowMillis()
+            listReadFailureClass = result.listReadFailureClass()
+        }
+        val retried =
+            result is DataResult.Error &&
+                (nextState.stale || (result.error.isTransientListReadFailure() && nextState.selectedFilter == InboxFilter.All && nextState.snapshot != null))
+        when {
+            retried -> {
+                if (!failureRetryArmed) {
+                    failureRetryAttempts = 0
+                    failureRetryResult = "scheduled"
+                } else if (retryAnswer) {
+                    failureRetryResult = "failed"
+                }
+                failureRetryArmed = true
+            }
+            failed -> {
+                if (retryAnswer) {
+                    failureRetryResult = "failed"
+                } else {
+                    failureRetryResult = "none"
+                    failureRetryAttempts = 0
+                }
+                failureRetryArmed = false
+            }
+            else -> {
+                if (retryAnswer) failureRetryResult = if (nextState.stale) "failed" else "succeeded"
+                failureRetryArmed = false
+            }
+        }
+    }
+
+    /** `failed_class=` of `;not_fresh=failed`: a short fixed set. */
+    private fun DataResult<InboxSnapshot>.listReadFailureClass(): String =
+        when (this) {
+            is DataResult.NoPermission -> "forbidden"
+            is DataResult.Error ->
+                when {
+                    error.isRwOverloaded -> "rw_overloaded"
+                    error.isRateLimited -> "rate_limited"
+                    error.serverFields[InboxTransportFailureField] == "timeout" -> "timeout"
+                    error.serverFields[InboxTransportFailureField] != null -> "network"
+                    error.httpStatus in 500..599 -> "http_5xx"
+                    else -> "other"
+                }
+            else -> "other"
+        }
 
     /** Returns whether a load runs whose answer settles recovery. */
     private fun recoverStaleActivity(): Boolean {
         val current = _state.value
-        if (!current.stale) return false
+        if (!current.stale && !transientFailureRecovery) return false
         if (activitySurfaceHidden) {
             // Entering Activity always refreshes; that read settles recovery.
             diagnosticsLogger("store_load domain=activity phase=stale_recovery_skip reason=surface_hidden")
             return false
         }
         // Single-flight: a background load joins nothing while another load runs (that one settles).
+        recoveryReadPending = true
         load(
             refresh = true,
             pullRefresh = false,
