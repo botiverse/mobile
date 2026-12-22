@@ -392,6 +392,14 @@ change-logs/X.Y.Z/play/{zh-CN,en,ja}.md
   `change-logs/X.Y.Z/play/{zh-CN,en,ja}.md`, used as the `--note` at
   `play-promote` (owner decision 2026-11-10).
 - No PR numbers, implementation detail, CI history or unshipped work.
+- **Never "matches the web" (artin, 2026-12-22).** Don't write "与网页端一致",
+  "closer to the web app", "ウェブ版に統一" or similar. Users don't compare the
+  app with the web. Say what got better, e.g. "界面优化 / UI improvements /
+  UI の改善", or name the change itself.
+- **Leave out notices users rarely meet (artin, 2026-12-22).** A warning or
+  notice that only shows in an edge case, such as the Computer slowdown notice
+  for an old Raft Computer version, isn't worth a bullet unless it changes what
+  most people see.
 
 The workflows fail closed on an incomplete reviewed set.
 
