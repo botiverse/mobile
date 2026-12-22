@@ -407,8 +407,10 @@ internal fun RaftComputerConnectionSection(context: RaftComputerControlsContext)
             if (revocation != null) {
                 RaftComputerRevokedNotice(
                     revocation = revocation,
+                    computerName = computer.name.trim().ifBlank { computer.id },
+                    platform = computer.platform,
                     agentCount = context.assignedAgentCount,
-                    setupCommand = context.commands?.setup,
+                    commands = context.commands,
                     onCopy = context.onCopy,
                 )
             }
