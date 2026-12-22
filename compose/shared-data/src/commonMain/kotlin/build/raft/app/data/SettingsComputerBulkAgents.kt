@@ -123,8 +123,12 @@ fun planRaftBulkModelChange(agents: List<RaftBulkPlanAgent>, target: RaftBulkMod
 fun classifyRaftBulkUnfinished(fresh: RaftBulkModelTarget?, target: RaftBulkModelTarget): RaftBulkUnfinishedPhase =
     if (fresh == target) RaftBulkUnfinishedPhase.RestartPending else RaftBulkUnfinishedPhase.SaveFailed
 
-/** Shared `RUNTIME_FAST_MODE_UNSUPPORTED_MODELS`. */
-private val RAFT_FAST_MODE_UNSUPPORTED_MODELS = mapOf("claude" to setOf("claude-opus-4-8"))
+/**
+ * Shared `RUNTIME_FAST_MODE_UNSUPPORTED_MODELS`. Opus 5.6 and Sonnet 5.6 have no fast mode on
+ * Anthropic's own API (slock #19747); Opus 5.5 keeps it.
+ */
+private val RAFT_FAST_MODE_UNSUPPORTED_MODELS =
+    mapOf("claude" to setOf("claude-opus-4-8", "claude-opus-5-6", "claude-sonnet-5-6"))
 
 /** Shared `runtimeModelSupportsFastMode`: a trailing variant tag (`[1m]`) names the same model. */
 @RaftCoreInternalApi fun raftRuntimeModelSupportsFastMode(runtime: String, modelId: String): Boolean {

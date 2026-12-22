@@ -2616,7 +2616,7 @@ internal const val CLAUDE_V2_PROVIDER_SOURCE_JSON: String = """{
 }
 """
 
-/** fixtures/claude.option-source.fallback.json, sha256 f19f9642ccca8d7bbcdf8abcba30e01c6ad9e03064450a8e3b88901753018517 */
+/** fixtures/claude.option-source.fallback.json, sha256 6dbf7e15571ae804fe864d72bf2bb0bb3d824735129b010d153a45e98c08e114 */
 internal const val CLAUDE_V2_FALLBACK_SOURCE_JSON: String = """{
   "protocolVersion": 1,
   "runtimeId": "claude",
@@ -2666,6 +2666,17 @@ internal const val CLAUDE_V2_FALLBACK_SOURCE_JSON: String = """{
         "medium",
         "high",
         "xhigh"
+      ]
+    },
+    {
+      "value": "claude-opus-5-6",
+      "label": "Claude Opus 5.6",
+      "supportedReasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ]
     },
     {
@@ -2748,6 +2759,17 @@ internal const val CLAUDE_V2_FALLBACK_SOURCE_JSON: String = """{
     {
       "value": "claude-fable-5",
       "label": "Claude Fable 5",
+      "supportedReasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "value": "claude-sonnet-5-6",
+      "label": "Claude Sonnet 5.6",
       "supportedReasoningEfforts": [
         "low",
         "medium",
