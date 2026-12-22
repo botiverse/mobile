@@ -116,7 +116,7 @@ internal data class BackgroundCpuSummary(
     val samples: Int,
     /**
      * Samples taken while the process importance was cached (>= 400), the watch's included: only the
-     * dense phase stops at [RaftBackgroundCpuSampler.MaxCachedSamples], so after a time cap this can
+     * dense phase stops at [RaftBackgroundCpuSampler.MaxCachedSamples], so in the watch this can
      * pass 90.
      */
     val cachedSamples: Int,
@@ -132,7 +132,7 @@ internal data class BackgroundCpuSummary(
     val topWindow: List<ThreadCpuShare>,
     /**
      * "sampling", "foreground", "time_cap" or "cached_cap"; "watch" for a sample of the low-rate watch
-     * that follows "time_cap" (one every [RaftBackgroundCpuSampler.WatchIntervalMillis]).
+     * that follows "time_cap" or "cached_cap" (one every [RaftBackgroundCpuSampler.WatchIntervalMillis]).
      */
     val state: String,
     /**
@@ -141,7 +141,7 @@ internal data class BackgroundCpuSummary(
      * (a summary written before this field).
      */
     val maxTickLatenessMs: Long = -1L,
-    /** Uptime since the episode began when the dense sampling stopped at the time cap; -1 when it has not (or unknown). */
+    /** Uptime since the episode began when the dense sampling stopped at the time or cached cap; -1 when it has not (or unknown). */
     val capUptimeMs: Long = -1L,
 ) {
     /**
@@ -307,7 +307,7 @@ internal interface BackgroundCpuHost {
 /**
  * The background episodes of one process: a dense phase (a sample every
  * [RaftBackgroundCpuSampler.IntervalMillis]) that ends at [RaftBackgroundCpuSampler.MaxEpisodeMillis]
- * or [RaftBackgroundCpuSampler.MaxCachedSamples], then, after the time cap only, a low-rate watch
+ * or [RaftBackgroundCpuSampler.MaxCachedSamples], then, after either cap, a low-rate watch
  * (a sample every [RaftBackgroundCpuSampler.WatchIntervalMillis]) until the app comes to the
  * foreground or the process dies. Cached excessive-CPU kills came hours into the background (one
  * after 7.7 h), long after the dense phase stopped. The watch persists the summary only and logs a
@@ -339,7 +339,7 @@ internal class BackgroundCpuEpisodes(
         var top: List<ThreadCpuShare> = emptyList(),
         var summary: BackgroundCpuSummary? = null,
         var maxLatenessMs: Long = 0L,
-        /** Uptime since [startedAtUptime] when the dense phase hit the time cap; -1 while dense. */
+        /** Uptime since [startedAtUptime] when the dense phase hit the time or cached cap; -1 while dense. */
         var capUptimeMs: Long = -1L,
     ) {
         val watching: Boolean get() = capUptimeMs >= 0L
@@ -372,7 +372,7 @@ internal class BackgroundCpuEpisodes(
         // An episode that never sampled has nothing to say (a short trip away from the app).
         val summary = current.summary ?: return
         host.persist(summary.copy(state = reason))
-        // The watch logs nothing routine; its stop line was the time cap's.
+        // The watch logs nothing routine; its stop line was the cap's.
         if (!current.watching) logStop(reason, current, summary)
     }
 
@@ -393,8 +393,8 @@ internal class BackgroundCpuEpisodes(
         if (episode !== current) return
         when {
             current.watching -> schedule(current, RaftBackgroundCpuSampler.WatchIntervalMillis)
-            host.uptimeMillis() - current.startedAtUptime >= RaftBackgroundCpuSampler.MaxEpisodeMillis -> startWatch(current)
-            current.cachedSamples >= RaftBackgroundCpuSampler.MaxCachedSamples -> stop("cached_cap")
+            host.uptimeMillis() - current.startedAtUptime >= RaftBackgroundCpuSampler.MaxEpisodeMillis -> startWatch(current, "time_cap")
+            current.cachedSamples >= RaftBackgroundCpuSampler.MaxCachedSamples -> startWatch(current, "cached_cap")
             else -> schedule(current, RaftBackgroundCpuSampler.IntervalMillis)
         }
     }
@@ -404,14 +404,14 @@ internal class BackgroundCpuEpisodes(
         host.scheduleTick(delayMillis)
     }
 
-    /** The dense phase hit the time cap: say so once (the stop line it always had), then keep a low-rate watch. */
-    private fun startWatch(current: Episode) {
+    /** The dense phase hit a cap ([reason]): say so once (the stop line it always had), then keep a low-rate watch. */
+    private fun startWatch(current: Episode, reason: String) {
         current.capUptimeMs = host.uptimeMillis() - current.startedAtUptime
         current.summary?.let { summary ->
-            val capped = summary.copy(state = "time_cap", capUptimeMs = current.capUptimeMs)
+            val capped = summary.copy(state = reason, capUptimeMs = current.capUptimeMs)
             current.summary = capped
             host.persist(capped)
-            logStop("time_cap", current, capped)
+            logStop(reason, current, capped)
         }
         schedule(current, RaftBackgroundCpuSampler.WatchIntervalMillis)
     }
@@ -489,9 +489,9 @@ internal class BackgroundCpuEpisodes(
  *
  * Cheap on purpose: it runs on the memory telemetry thread with `Handler.postDelayed` (uptime: it
  * never wakes the device, takes no wakelock, and does not run while the process is frozen), reads
- * at most [MaxThreads] small proc files per sample, stops as soon as an activity starts or after
- * [MaxCachedSamples] samples taken while cached, and drops to one sample every
- * [WatchIntervalMillis] after [MaxEpisodeMillis] in the background ([BackgroundCpuEpisodes]).
+ * at most [MaxThreads] small proc files per sample, stops as soon as an activity starts, and drops
+ * to one sample every [WatchIntervalMillis] after [MaxEpisodeMillis] in the background or
+ * [MaxCachedSamples] samples taken while cached ([BackgroundCpuEpisodes]).
  * A line is logged for the first [VerboseCachedSamples] samples while cached, every [QuietLogEvery]th
  * sample otherwise (none in the watch), and whenever the window used at least [LoudWindowPercent]
  * percent CPU (the system's cached limit).
