@@ -894,6 +894,7 @@ class KmpVisualScreenshotCaptureTest {
                     ).toString()
                 )
                 .putExtra(RaftCmpActivity.KEY_SUPPRESS_SOFT_KEYBOARD, true)
+        ensurePinnedSystemBars()
         val scenario = ActivityScenario.launch<RaftCmpActivity>(intent)
         finishLeakedPredecessorActivities()
         var before: Bitmap? = null
@@ -3198,6 +3199,7 @@ class KmpVisualScreenshotCaptureTest {
                 .putExtra("pageName", RaftCmpActivity.PAGE_HOME)
                 .putExtra("pageData", withVisualCaptureParams(pageData).toString())
                 .putExtra(RaftCmpActivity.KEY_SUPPRESS_SOFT_KEYBOARD, true)
+        ensurePinnedSystemBars()
         val scenario = ActivityScenario.launch<RaftCmpActivity>(intent)
         finishLeakedPredecessorActivities()
         try {
@@ -3293,6 +3295,7 @@ class KmpVisualScreenshotCaptureTest {
                 .putExtra("pageName", pageName)
                 .putExtra(RaftCmpActivity.KEY_SUPPRESS_SOFT_KEYBOARD, suppressSoftKeyboard)
                 .putExtra("pageData", withVisualCaptureParams(pageData).toString())
+        ensurePinnedSystemBars()
         val scenario = ActivityScenario.launch<RaftCmpActivity>(intent)
         finishLeakedPredecessorActivities()
         try {
@@ -4556,6 +4559,89 @@ class KmpVisualScreenshotCaptureTest {
         runShellCommand("wm size ${base.first}x${base.second}")
         Thread.sleep(FULL_LENGTH_RESIZE_SETTLE_MS)
         Log.i(VISUAL_LOG_TAG, "$caseId full-length display restored to ${base.first}x${base.second}")
+    }
+
+    /**
+     * [usableDisplayPx] as the run's first case saw it. In the app's preferences, not memory: a
+     * targeted round runs each case in its own process, and the run script clears the app's data
+     * once, before the first one.
+     */
+    private var pinnedUsableDisplay: Pair<Int, Int>?
+        get() {
+            val prefs = visualDisplayPreferences()
+            val width = prefs.getInt("width", 0)
+            val height = prefs.getInt("height", 0)
+            return if (width > 0 && height > 0) width to height else null
+        }
+        set(value) {
+            val (width, height) = requireNotNull(value)
+            visualDisplayPreferences().edit().putInt("width", width).putInt("height", height).commit()
+        }
+
+    private fun visualDisplayPreferences() =
+        InstrumentationRegistry.getInstrumentation().targetContext
+            .getSharedPreferences("visual_pinned_display", Context.MODE_PRIVATE)
+
+    /** The display the system leaves to apps (px): its size less the status and navigation bars. */
+    private fun usableDisplayPx(): Pair<Int, Int> {
+        val metrics = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics
+        return metrics.widthPixels to metrics.heightPixels
+    }
+
+    /**
+     * Before a case launches, make sure the bars are the pinned display's own. A case that widens
+     * the display to a tablet makes the launcher add its 60dp taskbar; after the restore the
+     * launcher can keep it on the phone-sized display (usable 1170x2234, not 1170x2342) until a
+     * later display change. The next case then gets a 60dp bottom safe area: a full-length case
+     * measures its overflow with it, loses it on the resize, and is captured with a blank gap
+     * (#wg-mobile-sync:#592). Waiting does not clear it, so nudge the display size, then restart
+     * the launcher that owns the taskbar.
+     */
+    private fun ensurePinnedSystemBars() {
+        val current = usableDisplayPx()
+        val pinned = pinnedUsableDisplay
+        // Every run starts on the freshly pinned display; a taller usable area has fewer bars.
+        if (pinned == null || (current.first == pinned.first && current.second > pinned.second)) {
+            pinnedUsableDisplay = current
+            return
+        }
+        if (awaitUsableDisplay(pinned, SYSTEM_BARS_SETTLE_MS)) return
+        val size = pinnedDisplaySize() ?: throw AssertionError("stale system bars: no pinned wm size to restore")
+        for (attempt in 1..SYSTEM_BARS_RESET_ATTEMPTS) {
+            val stale = usableDisplayPx()
+            if (attempt > 1) runShellCommand("am force-stop $LAUNCHER_PACKAGE")
+            runShellCommand("wm size ${size.first}x${size.second + SYSTEM_BARS_NUDGE_PX}")
+            Thread.sleep(FULL_LENGTH_RESIZE_SETTLE_MS)
+            runShellCommand("wm size ${size.first}x${size.second}")
+            val cleared = awaitUsableDisplay(pinned, SYSTEM_BARS_RESET_TIMEOUT_MS)
+            Log.i(
+                VISUAL_LOG_TAG,
+                "stale system bars: usable=${stale.first}x${stale.second} pinned=${pinned.first}x${pinned.second} " +
+                    "attempt=$attempt cleared=$cleared"
+            )
+            if (cleared) return
+        }
+        val left = usableDisplayPx()
+        throw AssertionError(
+            "stale system bars: usable display is ${left.first}x${left.second}, expected ${pinned.first}x${pinned.second}"
+        )
+    }
+
+    private fun awaitUsableDisplay(expected: Pair<Int, Int>, timeoutMs: Long): Boolean {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (usableDisplayPx() != expected) {
+            if (SystemClock.uptimeMillis() >= deadline) return false
+            Thread.sleep(FULL_HEIGHT_POLL_MS)
+        }
+        return true
+    }
+
+    /** The run script's `wm size` override in px. */
+    private fun pinnedDisplaySize(): Pair<Int, Int>? {
+        val fd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("wm size")
+        val output = ParcelFileDescriptor.AutoCloseInputStream(fd).use { it.readBytes().decodeToString() }
+        val match = Regex("Override size: (\\d+)x(\\d+)").find(output) ?: return null
+        return match.groupValues[1].toInt() to match.groupValues[2].toInt()
     }
 
     /**
@@ -5982,6 +6068,13 @@ class KmpVisualScreenshotCaptureTest {
         private const val FULL_LENGTH_SCROLL_SETTLE_MS = 350L
         private const val FULL_LENGTH_RESIZE_TIMEOUT_MS = 8_000L
         private const val FULL_LENGTH_RESIZE_SETTLE_MS = 800L
+
+        // Stale tablet taskbar check (ensurePinnedSystemBars).
+        private const val LAUNCHER_PACKAGE = "com.google.android.apps.nexuslauncher"
+        private const val SYSTEM_BARS_NUDGE_PX = 3
+        private const val SYSTEM_BARS_RESET_ATTEMPTS = 3
+        private const val SYSTEM_BARS_SETTLE_MS = 500L
+        private const val SYSTEM_BARS_RESET_TIMEOUT_MS = 3_000L
 
         // Logcat tag for per-case timing (CASE_START/CASE_END) and idle-wait
         // warnings — grep this out of the uploaded logcat artifact (task #362).
