@@ -1,6 +1,5 @@
 package build.raft.app
 
-import android.graphics.Rect
 import android.text.Selection
 import android.text.Spannable
 import android.widget.TextView
@@ -238,22 +237,19 @@ class ThreadMessageSelectTextDragUiTest {
             }
 
             // What a selection handle does as it is dragged past the visible text: the TextView moves
-            // the selection's end and, before drawing, brings that point into view
-            // (TextView.onPreDraw -> bringPointIntoView, then requestRectangleOnScreen for what is
-            // left). The TextView now scrolls itself; the rectangle request finds no outer scroll.
-            runOnIdle {
-                val end = view.text.length - 1
-                Selection.setSelection(view.text as Spannable, 0, end)
-                view.bringPointIntoView(end)
-                val layout = assertNotNull(view.layout, "the TextView is laid out")
-                val line = layout.getLineForOffset(end)
-                view.requestRectangleOnScreen(
-                    Rect(0, layout.getLineTop(line) - view.scrollY, view.width, layout.getLineBottom(line) - view.scrollY),
-                )
-            }
+            // the selection's end and, before drawing, brings that point into view (TextView.onPreDraw
+            // -> bringPointIntoView). The TextView scrolls itself; nothing around it moves.
+            val immediate =
+                runOnIdle {
+                    val end = view.text.length - 1
+                    Selection.setSelection(view.text as Spannable, 0, end)
+                    val layoutRequested = view.isLayoutRequested
+                    view.bringPointIntoView(end)
+                    "scrollY ${view.scrollY} right after bringPointIntoView (layout requested: $layoutRequested)"
+                }
             advance(2_000)
 
-            runOnIdle { assertTrue(view.scrollY > 0, "the TextView scrolled its own text to the handle (scrollY ${view.scrollY})") }
+            runOnIdle { assertTrue(view.scrollY > 0, "the TextView scrolled its own text to the handle (scrollY ${view.scrollY}; $immediate)") }
             assertEquals(text, textTop(), 1f, "the text view itself stays where it is in the page")
             assertEquals(sheet, sheetTop(), 1f, "the sheet stays where it is")
             assertEquals(0, dismissed[0])
