@@ -6221,6 +6221,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             if (perReceiverStateVersionStore.clearReadStateCheckpoint(serverId, memberId, ChannelId(scopeId))) {
                 diagnosticsLogger("activity_read_state_absent scopeId=$scopeId result=checkpoint_cleared")
             }
+            rowPositions.forgetReadAck(scopeId)
             foldLedgerRead(scopeId)
         }
     }
@@ -9796,9 +9797,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         isTimeOnlyAction = false,
                     )
                     if (serverId != null && serverId.value == _state.value.ownerServerId) {
-                        val ackSeq = (result as? DataResult.Content)?.data?.maxReadSeq
+                        val answer = (result as? DataResult.Content)?.data
+                        val ackSeq = answer?.maxReadSeq
                         // The read ack: an answer the server computed before it does not bring the unread back.
-                        rowPositions.noteRead(targetChannelId.value, ackSeq?.toString())
+                        rowPositions.noteReadAck(targetChannelId.value, ackSeq, answer?.readStateVersion)
                         localReadAckHold.noteAck(targetChannelId.value, ackSeq)
                     }
                 }
@@ -10098,7 +10100,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // Web `markRead` -> `noteLocalReadAck(channelId, maxReadSeq)` (slock #15197), off the realtime lock.
         if (owned) {
             // The read ack: an answer the server computed before it does not bring the unread back.
-            rowPositions.noteRead(request.channelId.value, maxReadSeq?.toString())
+            rowPositions.noteReadAck(request.channelId.value, maxReadSeq, readStateVersion)
             localReadAckHold.noteAck(request.channelId.value, maxReadSeq)
             if (loweredUnreadForBadge > 0) {
                 recordVersionedBadgeLocalLowering(

@@ -365,6 +365,11 @@ private const val ActivityKeptUnknown = "unknown"
          * answer that has it (its marker at or past it) is taken: that message is after the read.
          */
         val liveCountedSeq: String? = null,
+        /**
+         * A [readCursor] hold: the `latestActivitySeq` the row showed when read. [marker]'s seq is the read-state
+         * frontier, which also moves for a quiet line the row does not show ([servedWithinRead]).
+         */
+        val shownSeq: String? = null,
         /** A [readCursor] hold: this device's write answered ([confirmRead]), with or without [ackSeq]. */
         val acked: Boolean = false,
         /**
@@ -429,6 +434,7 @@ private const val ActivityKeptUnknown = "unknown"
                     keepsMention = keepsMention,
                     readCursor = readCursor && !marker.joint,
                     ackSeq = ackSeq?.takeIf(::isCanonicalActivitySeq),
+                    shownSeq = item.latestActivitySeq?.takeIf { readCursor && !marker.joint && isCanonicalActivitySeq(it) },
                 )
             generation
         }
@@ -611,7 +617,8 @@ private const val ActivityKeptUnknown = "unknown"
                 when {
                     entry.marker.joint && entry.marker.anchor != null -> jointReadHoldEnds(item, entry.marker)
                     entry.readCursor ->
-                        item.activityOverlayMarker().isPastReadAck(entry.marker, entry.ackSeq, entry.liveCountedSeq, entry.acked)
+                        item.activityOverlayMarker().isPastReadAck(entry.marker, entry.ackSeq, entry.liveCountedSeq, entry.acked) &&
+                            !servedWithinRead(entry, item)
                     else -> item.activityOverlayMarker().isNewerThan(entry.marker)
                 }
             if (expired || released) {
@@ -623,6 +630,20 @@ private const val ActivityKeptUnknown = "unknown"
                 true
             }
         }
+
+    /**
+     * #raft-architecture:#81: [item] is served at no newer message than the row showed when it was read here, and its
+     * read marker (none served, or an older one) does not have that read: everything it counts was read, whatever its
+     * read-state frontier says. A newer latest seq, or a read marker at or past the read, is the server's word.
+     */
+    private fun servedWithinRead(entry: Entry, item: InboxItem): Boolean {
+        val shown = entry.shownSeq ?: return false
+        val through = entry.readCapSeq?.takeIf { compareActivitySeq(it, shown) < 0 } ?: shown
+        val served = item.latestActivitySeq?.takeIf(::isCanonicalActivitySeq) ?: return false
+        if (compareActivitySeq(served, through) > 0) return false
+        val servedRead = item.readStateMaxReadSeq?.takeIf(::isCanonicalActivitySeq) ?: return true
+        return compareActivitySeq(servedRead, through) < 0
+    }
 
     /**
      * Evaluates a Done overlay hold against a freshly served row (#proj-o11y:#53, mirrors web

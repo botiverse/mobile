@@ -79,6 +79,26 @@ class ActivityRowReadSeqTest {
     }
 
     @Test
+    fun aLedgerStateOlderThanThisDevicesReadAckIsNotAMarkAsUnread() {
+        // #raft-architecture:#81: the ack (10, version 3) is not in the checkpoint; an earlier read's state (9, version 2) is.
+        val ledger = ActivityRowPositionLedger()
+        ledger.noteReadAck("channel-1", 10L, readStateVersion = 3L)
+        ledger.foldLedgerRead("channel-1", ledgerRead(9L, 2L), markedUnread = false)
+        assertEquals("10" to null, ledger.readSeqForTest("channel-1") to ledger.readSeqCeilingForTest("channel-1"))
+        ledger.foldLedgerRead("channel-1", ledgerRead(10L, 3L), markedUnread = false)
+        assertEquals("10" to null, ledger.readSeqForTest("channel-1") to ledger.readSeqCeilingForTest("channel-1"))
+        // Newer than the ack: a cursor moved back is a Mark as Unread, as before.
+        ledger.foldLedgerRead("channel-1", ledgerRead(9L, 4L), markedUnread = false)
+        assertEquals(null to "10", ledger.readSeqForTest("channel-1") to ledger.readSeqCeilingForTest("channel-1"))
+
+        // The server's read state gone: its versions begin again, so a new v1 is folded.
+        ledger.noteReadAck("channel-2", 4L, readStateVersion = 9L)
+        ledger.forgetReadAck("channel-2")
+        ledger.foldLedgerRead("channel-2", ledgerRead(6L, 1L), markedUnread = false)
+        assertEquals("6", ledger.readSeqForTest("channel-2"))
+    }
+
+    @Test
     fun aMarkedLedgerStateIsAMarkAsUnreadWithNoRead() {
         val ledger = ActivityRowPositionLedger()
         ledger.foldLedgerRead("channel-1", ledgerRead(10L, 2L), markedUnread = false)
