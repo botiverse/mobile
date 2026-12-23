@@ -133,6 +133,8 @@ class ConversationServerWritesTest {
             SharedRaftNetworkClient(sessionStore = store, baseUrlProvider = { ENVIRONMENT }, executor = executor)
 
         suspend fun select(serverId: String) {
+            // As in the app: the window has read its session before the person can switch servers.
+            assertNotNull(shellStore.readSession())
             shellStore.updateSelectedServer(serverId, serverId)
         }
 
@@ -238,7 +240,7 @@ class ConversationServerWritesTest {
         val CHANNEL = ChannelId("channel-1")
         val PageWrites =
             setOf(
-                "POST messages",
+                "POST v2/messages",
                 "POST messages/message-1/reactions",
                 "POST channels/channel-1/read",
                 "POST channels/channel-1/unread",
