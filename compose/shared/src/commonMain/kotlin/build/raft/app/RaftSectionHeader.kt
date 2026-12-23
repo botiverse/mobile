@@ -77,6 +77,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -187,6 +188,17 @@ internal fun RaftSidePaneCloseButton(onBeforeClose: (() -> Unit)? = null) {
         label = stringResource(Res.string.common_close),
     )
 }
+
+/**
+ * A head's subtitle that is not known yet: its line stays, so the head does not move when the text
+ * arrives, but shows and says nothing. A zero width space, not a plain one: every head (and the
+ * iOS host's bar) drops a blank subtitle together with its line.
+ */
+internal const val RaftHeaderBlankSubtitle = "\u200B"
+
+/** Hides [RaftHeaderBlankSubtitle] from screen readers; any other [subtitle] reads as its text. */
+internal fun Modifier.raftHeaderSubtitleSemantics(subtitle: String): Modifier =
+    if (subtitle == RaftHeaderBlankSubtitle) clearAndSetSemantics {} else this
 
 @Composable
 internal fun RaftTopPageHeader(
@@ -432,7 +444,7 @@ internal fun RaftTopPageHeader(
                         } else {
                             Text(
                                 text = shownSubtitle!!,
-                                modifier = Modifier.raftSlot("panel-meta").weight(1f).alignByBaseline(),
+                                modifier = Modifier.raftSlot("panel-meta").raftHeaderSubtitleSemantics(shownSubtitle).weight(1f).alignByBaseline(),
                                 // raft-ui PanelMeta: font-sans text-caption (12/16 500).
                                 style = inlineSubtitleStyle,
                                 color = subtitleColor,
@@ -448,7 +460,7 @@ internal fun RaftTopPageHeader(
                             shownSubtitle != null -> ({
                                 Text(
                                     text = shownSubtitle,
-                                    modifier = Modifier.raftSlot("panel-meta"),
+                                    modifier = Modifier.raftSlot("panel-meta").raftHeaderSubtitleSemantics(shownSubtitle),
                                     // raft-ui PanelMeta: font-sans text-caption (12/16 500).
                                     style = RaftType.Caption,
                                     color = subtitleColor,
@@ -692,7 +704,7 @@ internal fun RaftPanelBackHeader(
                             } else {
                                 Text(
                                     text = shownSubtitle!!,
-                                    modifier = Modifier.raftSlot("panel-meta").weight(1f).alignByBaseline(),
+                                    modifier = Modifier.raftSlot("panel-meta").raftHeaderSubtitleSemantics(shownSubtitle).weight(1f).alignByBaseline(),
                                     style = RaftType.Caption,
                                     color = RaftColor.ForegroundHint,
                                     maxLines = 1,
@@ -707,7 +719,7 @@ internal fun RaftPanelBackHeader(
                                 shownSubtitle != null -> ({
                                     Text(
                                         text = shownSubtitle,
-                                        modifier = Modifier.raftSlot("panel-meta"),
+                                        modifier = Modifier.raftSlot("panel-meta").raftHeaderSubtitleSemantics(shownSubtitle),
                                         style = RaftType.Caption,
                                         color = RaftColor.ForegroundHint,
                                         maxLines = 1,
