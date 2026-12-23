@@ -465,8 +465,8 @@ fun groupAgentActivityQuietFailures(turns: List<AgentActivityTurn>): List<AgentA
  */
 fun parseSharedAgentActivityTurnPage(
     bodyText: String,
-    diagnostics: (String) -> Unit = {},
     droppedValueDiagnostics: (String) -> Unit = strictProjectionDiagnosticsLogger,
+    diagnostics: (String) -> Unit = {},
 ): AgentActivityTurnPage? {
     val root = runCatching { activityOverviewJson.parseToJsonElement(bodyText) }.getOrNull() as? JsonObject
         ?: return null
