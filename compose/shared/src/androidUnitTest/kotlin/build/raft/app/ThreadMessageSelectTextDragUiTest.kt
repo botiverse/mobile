@@ -263,6 +263,8 @@ class ThreadMessageSelectTextDragUiTest {
                     )
                     view.layout(view.left, view.top, view.right, view.bottom)
                 }
+                // What TextView.onPreDraw then does with the selection's end.
+                view.bringPointIntoView(view.selectionEnd)
             }
             advance(2_000)
 
