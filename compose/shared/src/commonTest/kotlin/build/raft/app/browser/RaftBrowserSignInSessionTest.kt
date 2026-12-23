@@ -1,15 +1,24 @@
 package build.raft.app
 
+import build.raft.app.data.AppWebStepUpCompleteResult
+import build.raft.app.data.AppWebStepUpPendingStore
+import build.raft.app.data.AppWebStepUpPkce
+import build.raft.app.data.AppWebStepUpStartBody
+import build.raft.app.data.AppWebStepUpStartResult
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
 import build.raft.app.data.HomeNetworkResponse
+import build.raft.app.data.InMemoryRaftKeyValueStore
+import build.raft.app.data.RaftAppWebStepUpBrowserResult
 import build.raft.app.data.RaftNetworkClient
 import build.raft.app.data.ScreenError
+import build.raft.app.data.SecondFactorPasskeyOptionsResult
 import build.raft.app.data.SecondFactorStepUpChallenge
 import build.raft.app.data.SecondFactorStepUpCoordinator
 import build.raft.app.data.SecondFactorStepUpIntent
 import build.raft.app.data.SecondFactorStepUpMethod
 import build.raft.app.data.SecondFactorStepUpResult
+import build.raft.app.data.SecondFactorWebStepUp
 import build.raft.app.model.ServerId
 import build.raft.app.resources.*
 import kotlinx.coroutines.CancellationException
@@ -344,6 +353,93 @@ class RaftBrowserSignInSessionTest {
         assertNull(h.session.uiState.value.sheet)
         assertEquals(
             listOf("https://stamp.build/auth/callback?next=1&code=after-2fa&state=secret-state-xyz"),
+            h.loadedUrls,
+        )
+    }
+
+    @Test
+    fun interactiveApproveWithOlderPasskeyUsesServerActionForBrowserStepUp() = runTest {
+        val starts = mutableListOf<AppWebStepUpStartBody>()
+        val pendingStore = InMemoryRaftKeyValueStore()
+        val stepUp =
+            SecondFactorStepUpCoordinator(
+                stepUp = { error("browser step-up verifies this sign-in") },
+                passkeyOptions = {
+                    SecondFactorPasskeyOptionsResult.Refused(SecondFactorStepUpResult.PasskeyRpUnavailable("current", listOf("legacy")))
+                },
+                nativePasskeys = true,
+                passkeyRpGroup = "current",
+                webStepUp =
+                    SecondFactorWebStepUp(
+                        start = { body ->
+                            starts += body
+                            AppWebStepUpStartResult.Started("r-sign-in", "https://app.raft.build/login/app/verify?request=r-sign-in", "2026-12-23T16:15:00Z")
+                        },
+                        complete = { AppWebStepUpCompleteResult.Verified },
+                        returnUri = "raft://login/callback",
+                        pending = AppWebStepUpPendingStore({ pendingStore }, now = { 1_000L }),
+                        pkce = { AppWebStepUpPkce("v".repeat(43), "c".repeat(43)) },
+                        generation = { "gen-sign-in" },
+                        log = {},
+                    ),
+            )
+        var approveCalls = 0
+        val h =
+            Harness(
+                scope = this,
+                account = defaultAccount(),
+                stepUp = stepUp,
+                fetchHandler = { RaftAuthorizeResponse(302, setupLocation) },
+                lookupHandler = { _, serverId, _ ->
+                    if (serverId == "srv-1") RaftBrowserSignInLookupResult.Found(readyClient(serverId = "srv-1"))
+                    else RaftBrowserSignInLookupResult.NotAvailable
+                },
+                approveHandler = {
+                    approveCalls += 1
+                    if (approveCalls == 1) {
+                        DataResult.Error(
+                            ScreenError(
+                                code = "second_factor_step_up_required",
+                                retryable = false,
+                                secondFactorStepUp =
+                                    SecondFactorStepUpChallenge(
+                                        methods = listOf(SecondFactorStepUpMethod.Passkey.wireName),
+                                        serverMessage = "Verify",
+                                        action = "approval",
+                                    ),
+                            ),
+                        )
+                    } else {
+                        DataResult.Content(RaftBrowserSignInApproveOutcome.Approved(code = "after-web-passkey", returnUrl = appReturnUrl))
+                    }
+                },
+            )
+
+        h.session.onMainFrameNavigation(pageAsk())
+        runCurrent()
+        h.session.approveCurrent()
+        runCurrent()
+
+        stepUp.accept(SecondFactorStepUpIntent.Submit)
+        val browserReady = assertNotNull(stepUp.state.value)
+        assertTrue(browserReady.continuesInBrowser)
+
+        stepUp.accept(SecondFactorStepUpIntent.ContinueInBrowser)
+        assertEquals(listOf("approval"), starts.map { it.action })
+        val session = assertNotNull(stepUp.state.value?.webStepUpSession)
+        stepUp.accept(
+            SecondFactorStepUpIntent.WebStepUpBrowserFinished(
+                session.id,
+                RaftAppWebStepUpBrowserResult.Callback("raft://login/callback?requestId=r-sign-in&code=k-sign-in"),
+            )
+        )
+        runCurrent()
+
+        assertEquals(2, approveCalls)
+        assertNull(stepUp.state.value)
+        assertNull(h.session.uiState.value.sheet)
+        assertEquals(
+            listOf("https://stamp.build/auth/callback?next=1&code=after-web-passkey&state=secret-state-xyz"),
             h.loadedUrls,
         )
     }

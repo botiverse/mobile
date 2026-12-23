@@ -150,11 +150,11 @@ internal fun ActionCardSpecTree.hasButton(predicate: (ActionCardSpecAction) -> B
     elements.values.any { node -> node is ActionCardSpecButton && predicate(node.action) }
 
 /**
- * The `StepUpAction` key (slock `stepUpGate.ts` `STEP_UP_ACTIONS`) each card kind's execute steps
- * up with: the `step_up` rows of slock `services/actionCardSecondFactor.ts`
- * `ACTION_CARD_SECOND_FACTOR` (staging 4a166d59), keyed by action type. Kinds there that are
- * `approver` or `none` have no key and are not listed. "Verify it's you" offers Continue in
- * browser only with a key (the web step-up's start refuses one without: 400 `invalid_action`).
+ * Fallback `StepUpAction` key (slock `stepUpGate.ts` `STEP_UP_ACTIONS`) for each `step_up` card
+ * kind of slock `services/actionCardSecondFactor.ts` `ACTION_CARD_SECOND_FACTOR`, used when an
+ * older server's 403 omits `action`. Since slock#19823, newer servers send `action` (including
+ * `"approval"` for `approver` kinds) in the 403 itself; `approver` kinds stay absent here so older
+ * servers (which refuse `"approval"` with 400 `invalid_action`) do not offer Continue in browser.
  */
 internal val ActionCardExecuteStepUpActions: Map<String, String> =
     mapOf(
@@ -1209,7 +1209,7 @@ internal class ThreadActionCardSpecStore(
         val outcome =
             when (val action = card.executeStepUpAction()) {
                 null -> coordinator.run { execute(messageId, card, form) }
-                // Named, so "Verify it's you" can offer Continue in browser (its start needs the key).
+                // Fallback for older servers whose 403 omits `action`; newer servers supply `action` in the 403.
                 else -> coordinator.run(webTarget = null, action = action) { execute(messageId, card, form) }
             }
         return when (outcome) {

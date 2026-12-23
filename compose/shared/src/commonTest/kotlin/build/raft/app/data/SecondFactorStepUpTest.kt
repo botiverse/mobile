@@ -51,6 +51,67 @@ class SecondFactorStepUpTest {
     }
 
     @Test
+    fun parsesTheStepUpActionWhenPresentAndIgnoresMalformedValues() {
+        val approval =
+            assertNotNull(
+                parseSharedSecondFactorStepUpRequired(
+                    403,
+                    """{"error":"Confirm it's you.","code":"second_factor_step_up_required","action":"approval","methods":["passkey"]}""",
+                )
+            )
+        assertEquals("approval", approval.action)
+
+        val passwordChange =
+            assertNotNull(
+                parseSharedSecondFactorStepUpRequired(
+                    403,
+                    """{"error":"Confirm it's you.","code":"second_factor_step_up_required","action":"password_change","methods":["totp","passkey"]}""",
+                )
+            )
+        assertEquals("password_change", passwordChange.action)
+
+        val maxLengthKey = "a" + "_".repeat(63)
+        assertEquals(
+            maxLengthKey,
+            assertNotNull(
+                parseSharedSecondFactorStepUpRequired(
+                    403,
+                    """{"error":"Confirm it's you.","code":"second_factor_step_up_required","action":"$maxLengthKey","methods":["passkey"]}""",
+                )
+            ).action,
+        )
+
+        // Older servers omit `action`.
+        assertNull(assertNotNull(parseSharedSecondFactorStepUpRequired(403, passwordRefusal)).action)
+
+        // Malformed or non-string `action` values are ignored without dropping the 403 challenge.
+        val badValues =
+            listOf(
+                """""""",
+                """"Approval"""",
+                """"../approval"""",
+                """"${"a" + "_".repeat(64)}"""",
+                "123",
+                "{}",
+                """["approval"]""",
+                "true",
+                "null",
+            )
+        badValues.forEach { rawAction ->
+            val parsed =
+                assertNotNull(
+                    parseSharedSecondFactorStepUpRequired(
+                        403,
+                        """{"error":"Confirm it's you.","code":"second_factor_step_up_required","action":$rawAction,"methods":["totp","passkey"]}""",
+                    ),
+                    "challenge must still parse for action=$rawAction",
+                )
+            assertNull(parsed.action, "malformed action=$rawAction must be ignored")
+            assertEquals(listOf("totp", "passkey"), parsed.methods)
+        }
+    }
+
+    @Test
     fun parsesEveryStepUpAnswer() {
         val lockedUntil = "2026-10-31T23:40:00.000Z"
         val cases =

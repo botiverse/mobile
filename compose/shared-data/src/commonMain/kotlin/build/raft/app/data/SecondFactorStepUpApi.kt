@@ -6,6 +6,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlin.time.Instant
 
 private val secondFactorStepUpJson = Json {
@@ -24,8 +27,10 @@ private val secondFactorStepUpJson = Json {
  * in the last 10 minutes. Otherwise the route answers (routes/secondFactor.ts
  * `refuseWithoutRecentSecondFactor`, pinned by routes/secondFactorStepUp.api.test.ts):
  *
- *     403 { error, code: "second_factor_step_up_required", methods: ("totp" | "passkey" | "backup_code")[] }
+ *     403 { error, code: "second_factor_step_up_required", action?: string, methods: ("totp" | "passkey" | "backup_code")[] }
  *
+ * (`action` was added in slock#19823: a `StepUpAction` key or `"approval"` for approver-gated
+ * routes; older servers omit it.)
  * and nothing is applied. `POST /api/auth/second-factor/step-up` with `{ code }` or
  * `{ backupCode }` (or `{ webauthn }`, a passkey: SecondFactorPasskeyStepUpApi.kt) answers
  * `{ verified: true, backupCodesRemaining? }` (the count only after a backup code); then the
@@ -57,10 +62,22 @@ enum class SecondFactorStepUpMethod(val wireName: String) {
 /** The methods answered with a typed code, in the dialog's order. */
 @RaftCoreInternalApi val SECOND_FACTOR_STEP_UP_CODE_METHODS = listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode)
 
-/** A 403 `second_factor_step_up_required`: the [methods] the server listed, as sent. */
+/** Server `StepUpAction` / `"approval"` wire key format (web `secondFactorApi.ts` `ACTION_KEY_RE`). */
+private val SECOND_FACTOR_STEP_UP_ACTION_KEY_PATTERN = Regex("^[a-z][a-z_]{0,63}$")
+
+/** Whether [value] matches the server's step-up `action` wire key format (`^[a-z][a-z_]{0,63}$`). */
+@RaftCoreInternalApi fun isValidSecondFactorStepUpActionKey(value: String): Boolean =
+    SECOND_FACTOR_STEP_UP_ACTION_KEY_PATTERN.matches(value)
+
+/**
+ * A 403 `second_factor_step_up_required`: the [methods] the server listed, as sent, and the
+ * [action] key the server named for this refusal (`StepUpAction` or `"approval"` since
+ * slock#19823; null on older servers or malformed values).
+ */
 data class SecondFactorStepUpChallenge(
     val methods: List<String>,
     val serverMessage: String? = null,
+    val action: String? = null,
 ) {
     /** The typed-code methods listed, authenticator code first; empty when only a passkey is listed. */
     val usableMethods: List<SecondFactorStepUpMethod>
@@ -123,6 +140,8 @@ sealed interface SecondFactorStepUpResult {
     val rp: String? = null,
     /** `passkey_rp_unavailable`: the groups the person does have a passkey in. */
     val availableRps: List<String>? = null,
+    /** On `second_factor_step_up_required`: the action key to start browser step-up with (slock#19823). */
+    val action: JsonElement? = null,
 )
 
 @Serializable
@@ -143,6 +162,12 @@ private fun parseSecondFactorRefusal(bodyText: String?): SecondFactorRefusalDto?
     return runCatching { secondFactorStepUpJson.decodeFromString(SecondFactorRefusalDto.serializer(), body) }.getOrNull()
 }
 
+private fun parseSecondFactorStepUpAction(raw: JsonElement?): String? =
+    (raw as? JsonPrimitive)
+        ?.takeIf { it.isString }
+        ?.contentOrNull
+        ?.takeIf(::isValidSecondFactorStepUpActionKey)
+
 /** The challenge of a 403 `second_factor_step_up_required`; null for any other response. */
 fun parseSharedSecondFactorStepUpRequired(statusCode: Int, bodyText: String?): SecondFactorStepUpChallenge? {
     if (statusCode != 403) return null
@@ -151,6 +176,7 @@ fun parseSharedSecondFactorStepUpRequired(statusCode: Int, bodyText: String?): S
     return SecondFactorStepUpChallenge(
         methods = refusal.methods.orEmpty(),
         serverMessage = refusal.error?.takeIf { it.isNotBlank() },
+        action = parseSecondFactorStepUpAction(refusal.action),
     )
 }
 

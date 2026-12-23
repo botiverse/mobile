@@ -814,9 +814,10 @@ internal class ThreadActionCardCommands(
 }
 
 /**
- * The server's `StepUpAction` key of an action card kind gated by step-up (slock
- * `actionCardSecondFactor.ts`), for Continue in browser; null for any other kind (the dialog then
- * keeps Open on the web).
+ * Fallback `StepUpAction` key of an action card kind gated by step-up (slock
+ * `actionCardSecondFactor.ts`) for Continue in browser when an older server's 403 omits `action`.
+ * Since slock#19823, newer servers send `action` (including `"approval"` for approver cards) in
+ * the 403 itself.
  */
 internal fun threadActionCardStepUpAction(type: String): String? =
     when (type.trim().lowercase()) {

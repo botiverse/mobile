@@ -4,16 +4,25 @@ import build.raft.app.SharedThreadStoreMembersAndActionCardsTest.RecordingAction
 import build.raft.app.SharedThreadStoreTest.Companion.basePayload
 import build.raft.app.SharedThreadStoreTest.Companion.sampleSession
 import build.raft.app.SharedThreadStoreTest.FakeThreadApi
+import build.raft.app.data.AppWebStepUpCompleteResult
+import build.raft.app.data.AppWebStepUpPendingStore
+import build.raft.app.data.AppWebStepUpPkce
+import build.raft.app.data.AppWebStepUpStartBody
+import build.raft.app.data.AppWebStepUpStartResult
 import build.raft.app.data.DataResult
 import build.raft.app.data.HomeNetworkResponse
 import build.raft.app.data.InMemoryRaftAuthSessionStore
+import build.raft.app.data.InMemoryRaftKeyValueStore
+import build.raft.app.data.RaftAppWebStepUpBrowserResult
 import build.raft.app.data.RaftIntegrationsActionsPushApiClient
+import build.raft.app.data.SecondFactorPasskeyOptionsResult
 import build.raft.app.data.SecondFactorStepUpAnswer
 import build.raft.app.data.SecondFactorStepUpCoordinator
 import build.raft.app.data.SecondFactorStepUpIntent
 import build.raft.app.data.SecondFactorStepUpMethod
 import build.raft.app.data.SecondFactorStepUpOutcome
 import build.raft.app.data.SecondFactorStepUpResult
+import build.raft.app.data.SecondFactorWebStepUp
 import build.raft.app.data.ThreadActionCard
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
@@ -24,6 +33,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * An Approve Login card (`integration:approve_agent_login`) refused for a fresh second step:
@@ -104,5 +114,71 @@ class ThreadActionCardStepUpTest {
         assertIs<DataResult.Error>(outcome.result)
         assertEquals(listOf(execute, execute), harness.actionCardsApi.calls)
         assertNull(harness.stepUp.state.value)
+    }
+
+    @Test
+    fun approverCardWithServerActionRunsBrowserStepUpAndRetriesOnce() = runTest {
+        val approvalRefusal =
+            HomeNetworkResponse(
+                code = 403,
+                bodyText = null,
+                errorBodyText =
+                    """{"error":"Confirm it's you with your second step before approving this app's access.","code":"second_factor_step_up_required","action":"approval","methods":["passkey"]}""",
+            )
+        val starts = mutableListOf<AppWebStepUpStartBody>()
+        val pendingStore = InMemoryRaftKeyValueStore()
+        val actionCardsApi = RecordingActionCardsApi(firstExecuteResponses = listOf(approvalRefusal))
+        val stepUp =
+            SecondFactorStepUpCoordinator(
+                stepUp = { error("browser step-up verifies this sign-in") },
+                passkeyOptions = {
+                    SecondFactorPasskeyOptionsResult.Refused(SecondFactorStepUpResult.PasskeyRpUnavailable("current", listOf("legacy")))
+                },
+                nativePasskeys = true,
+                passkeyRpGroup = "current",
+                webStepUp =
+                    SecondFactorWebStepUp(
+                        start = { body ->
+                            starts += body
+                            AppWebStepUpStartResult.Started("r-card", "https://app.raft.build/login/app/verify?request=r-card", "2026-12-23T16:15:00Z")
+                        },
+                        complete = { AppWebStepUpCompleteResult.Verified },
+                        returnUri = "raft://login/callback",
+                        pending = AppWebStepUpPendingStore({ pendingStore }, now = { 1_000L }),
+                        pkce = { AppWebStepUpPkce("v".repeat(43), "c".repeat(43)) },
+                        generation = { "gen-card" },
+                        log = {},
+                    ),
+            )
+        val dataSource =
+            testSharedThreadDataSource(
+                storeScope = backgroundScope,
+                networkApi = FakeThreadApi(),
+                sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
+                actionCardsApiClient = RaftIntegrationsActionsPushApiClient(actionCardsApi),
+            )
+
+        val commit = async { dataSource.commitThreadActionCard(basePayload(), "m-card", card, stepUp) }
+        runCurrent()
+        stepUp.accept(SecondFactorStepUpIntent.Submit)
+        val browserReady = assertNotNull(stepUp.state.value)
+        assertTrue(browserReady.continuesInBrowser)
+
+        stepUp.accept(SecondFactorStepUpIntent.ContinueInBrowser)
+        assertEquals(listOf("approval"), starts.map { it.action })
+        val session = assertNotNull(stepUp.state.value?.webStepUpSession)
+        stepUp.accept(
+            SecondFactorStepUpIntent.WebStepUpBrowserFinished(
+                session.id,
+                RaftAppWebStepUpBrowserResult.Callback("raft://login/callback?requestId=r-card&code=k-card"),
+            )
+        )
+        runCurrent()
+
+        val outcome = assertIs<SecondFactorStepUpOutcome.Completed<ThreadActionCard>>(commit.await())
+        assertEquals("executed", assertIs<DataResult.Content<ThreadActionCard>>(outcome.result).data.state)
+        assertEquals(listOf(execute, execute), actionCardsApi.calls)
+        assertNull(stepUp.state.value)
     }
 }

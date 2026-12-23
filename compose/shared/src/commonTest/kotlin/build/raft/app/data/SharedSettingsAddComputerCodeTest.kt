@@ -264,6 +264,32 @@ class SharedSettingsAddComputerCodeTest {
         assertEquals(AddComputerCodeState(), store.code, "the new sheet's field is untouched")
     }
 
+    @Test
+    fun approveAndPairingRefusalsCarryServerApprovalActionWithNoOlderServerFallback() = runTest {
+        val approvalRefusal =
+            """{"error":"Confirm it's you with your second step before approving this sign-in.","code":"second_factor_step_up_required","action":"approval","methods":["passkey"]}"""
+        val network =
+            ScriptedAgentControlsNetworkClient().apply {
+                respond("POST", approvePath, 403, approvalRefusal)
+                respond("POST", COMPUTER_PAIRING_APPROVE_PATH, 403, approvalRefusal)
+            }
+        val request = assertNotNull(parseSharedDeviceLoginRequest(deviceCodeDescribeBody(grant = DEVICE_CODE_ATTACH_GRANT)))
+
+        val deviceChallenge =
+            assertNotNull(DeviceLoginApprovalRepository(network).approve(request, "server-1").secondFactorStepUpChallengeOrNull())
+        assertEquals("approval", deviceChallenge.action)
+
+        val pairingChallenge =
+            assertNotNull(
+                ComputerPairingRepository(network).resolve("pairing-1", approve = true, approvalTicket = request.approvalTicket)
+                    .secondFactorStepUpChallengeOrNull()
+            )
+        assertEquals("approval", pairingChallenge.action)
+
+        // Older servers omit `action` and refuse `"approval"` with 400 `invalid_action`, so keep no hard-coded fallback.
+        assertNull(settingsSecondFactorStepUpAction(COMPUTER_ACTION_APPROVE_DEVICE_CODE))
+    }
+
     private fun scripted(script: ScriptedAgentControlsNetworkClient.() -> Unit): ScriptedAgentControlsNetworkClient =
         ScriptedAgentControlsNetworkClient().apply {
             respond("GET", "servers/server-1/machines", 200, """{"machines":[]}""")
