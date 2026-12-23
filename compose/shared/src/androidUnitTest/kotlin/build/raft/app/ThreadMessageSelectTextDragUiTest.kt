@@ -3,6 +3,7 @@ package build.raft.app
 import android.os.Looper
 import android.text.Selection
 import android.text.Spannable
+import android.view.View
 import android.widget.TextView
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.ComposeUiTest
@@ -251,9 +252,18 @@ class ThreadMessageSelectTextDragUiTest {
                     "scrollY ${view.scrollY} right after bringPointIntoView (layout requested: $layoutRequested)"
                 }
             // A pending layout defers bringPointIntoView to the TextView's next layout pass (mDeferScroll),
-            // which the window's view traversal runs: on a device every frame, under Robolectric's paused
-            // looper only once its clock moves.
+            // which the window's view traversal runs on a device's next frame. Robolectric's dialog window
+            // here leaves the request pending, so the test runs that pass itself, at the view's own size.
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+            runOnIdle {
+                if (view.isLayoutRequested) {
+                    view.measure(
+                        View.MeasureSpec.makeMeasureSpec(view.width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(view.height, View.MeasureSpec.EXACTLY),
+                    )
+                    view.layout(view.left, view.top, view.right, view.bottom)
+                }
+            }
             advance(2_000)
 
             runOnIdle { assertTrue(view.scrollY > 0, "the TextView scrolled its own text to the handle (scrollY ${view.scrollY}; $immediate)") }
