@@ -129,6 +129,7 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     UIViewController *_contentController;
     void (^_sendEvent)(NSString *event, NSDictionary *data);
     BOOL _raftAdaptivePanePublishingActive;
+    BOOL _raftVerticalBarNavigationChangePending;
     BOOL _raftHasHostAppeared;
     BOOL _raftToastPageAppearing;
     RaftStatusBarScrollToTopTrapView *_raftStatusBarScrollToTopTrap;
@@ -471,9 +472,31 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     }
 }
 
+- (void)raftScheduleVerticalBarNavigationChange {
+    if (_raftVerticalBarNavigationChangePending) {
+        return;
+    }
+    _raftVerticalBarNavigationChangePending = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        RaftPageViewController *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        strongSelf->_raftVerticalBarNavigationChangePending = NO;
+        if (strongSelf.navigationController == nil && strongSelf.viewIfLoaded.window == nil) {
+            return;
+        }
+        [strongSelf raftNotifyVerticalBarNavigationChange];
+    });
+}
+
 - (void)raftVerticalBarEdgeTraitsDidChange {
     [self raftPublishAdaptivePaneForCurrentBounds:@"verticalBarEdge"];
-    [self raftNotifyVerticalBarNavigationChange];
+    // Defer notification & side-action bar updates to the next main-queue turn so UIKit finishes
+    // its trait-propagation traversal before any ancestor childViewControllers/subviews change
+    // (Hands 14eb07bb: NSGenericException collection mutated while enumerated).
+    [self raftScheduleVerticalBarNavigationChange];
 }
 
 - (void)viewDidLayoutSubviews {
