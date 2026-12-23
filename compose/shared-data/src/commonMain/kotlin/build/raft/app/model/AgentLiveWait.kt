@@ -22,8 +22,6 @@ data class AgentLiveWait(
     val subagentsReported: Boolean,
     /** The runtime's own background work, during and after a turn. Raft Workers are not in it. */
     val background: AgentLiveWaitBackground? = null,
-    /** The turn is over and the agent waits for [background] (activity detail kind `subagent_activity`). */
-    val turnEnded: Boolean = false,
     val serverNowMs: Long,
     val receivedAtMonotonicMs: Long,
 )

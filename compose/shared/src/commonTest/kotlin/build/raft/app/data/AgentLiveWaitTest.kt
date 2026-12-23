@@ -134,7 +134,6 @@ class AgentLiveWaitTest {
         val afterTurn = assertNotNull(frame(pushed, activity = "online", detailKind = "subagent_activity").liveWait)
         assertNull(afterTurn.phase)
         assertEquals(1, afterTurn.background?.subagents?.count)
-        assertTrue(afterTurn.turnEnded)
 
         assertNull(frame(pushed.replace(",$background", ""), activity = "online", detailKind = "idle").liveWait)
         assertNull(frame(pushed, activity = "offline", detailKind = "stopped").liveWait)

@@ -128,7 +128,6 @@ internal fun liveWaitView(
         background = background,
         backgroundMinutes = 0,
         subagentsReported = true,
-        turnEnded = false,
     )
 
 internal fun workingIndicator(detail: String? = null, detailKind: String? = null) =

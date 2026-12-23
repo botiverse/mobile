@@ -80,9 +80,6 @@ private const val LiveWaitMaxCount = 1_000_000
 /** Server `PLAIN_CALL_ID_RE`: an opaque id only, so no command text or path can come in through it. */
 private val LiveWaitPlainCallId = Regex("[A-Za-z0-9_.:-]{1,128}")
 
-/** Shared detail kind of an agent whose turn is over while its background work still runs. */
-private const val AgentActivityDetailKindSubagentActivity = "subagent_activity"
-
 /** Shared detail kinds on which the server drops the whole snapshot, whatever the activity. */
 private val LiveWaitEndingDetailKinds = setOf("stopped", "machine_disconnected")
 
@@ -123,11 +120,8 @@ private val LiveWaitEndingDetailKinds = setOf("stopped", "machine_disconnected")
             reportProjectionRowDropped(LiveWaitSource, "invalid_value", diagnostics = diagnostics)
             return null
         }
-    if (status.isLiveWork()) {
-        return parsed.copy(turnEnded = parsed.phase == null && kind == AgentActivityDetailKindSubagentActivity)
-    }
-    return parsed.takeIf { it.background != null }
-        ?.copy(phase = null, turnEnded = kind == AgentActivityDetailKindSubagentActivity)
+    if (status.isLiveWork()) return parsed
+    return parsed.takeIf { it.background != null }?.copy(phase = null)
 }
 
 private fun AgentLiveWaitWireDto.toDomain(receivedAtMonotonicMs: Long, diagnostics: (String) -> Unit): AgentLiveWait {
