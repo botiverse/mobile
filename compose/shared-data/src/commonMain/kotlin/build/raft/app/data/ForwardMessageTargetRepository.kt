@@ -811,9 +811,9 @@ class RealForwardMessageTargetRepository(
                 val result =
                     when (target.kind) {
                         ForwardMessageTargetKind.AgentDirectMessageCandidate ->
-                            channelRepository.openAgentDirectMessage(memberId)
+                            channelRepository.openAgentDirectMessage(target.serverId, memberId)
                         ForwardMessageTargetKind.HumanDirectMessageCandidate ->
-                            channelRepository.openUserDirectMessage(memberId)
+                            channelRepository.openUserDirectMessage(target.serverId, memberId)
                         else ->
                             DataResult.Error(ScreenError(code = "forward_target_cannot_create_dm", retryable = false))
                     }

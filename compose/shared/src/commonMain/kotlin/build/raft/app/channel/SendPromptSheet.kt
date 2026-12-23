@@ -181,7 +181,7 @@ internal fun AppShellSendPromptHost(
     serverMembersStore: SharedServerMembersStore,
     channelRepository: ChannelRepository,
     conversationRepository: ConversationRepository,
-    onOpenDirectMessage: (ThreadLaunchConversationIdentity) -> Unit,
+    onOpenDirectMessage: (ThreadLaunchConversationIdentity, String) -> Unit,
     onLog: (String) -> Unit = {},
 ) {
     val request = hostState.activeRequest ?: return
@@ -279,7 +279,7 @@ internal fun AppShellSendPromptHost(
                         peerKind = MemberKind.Agent,
                         peerId = agent.id,
                         homeSnapshot = homeSnapshot,
-                    ) ?: channelRepository.openAgentDirectMessage(agent.id)
+                    ) ?: channelRepository.openAgentDirectMessage(ServerId(request.serverId), agent.id)
                 val dm = (openResult as? DataResult.Content)?.data?.conversation ?: return@SendPromptDialog false
                 if (currentUserId != null) {
                     homeStore.supplementOpenedDirectMessage(
@@ -297,7 +297,7 @@ internal fun AppShellSendPromptHost(
                     )
                 if (sendResult !is DataResult.Content) return@SendPromptDialog false
                 hostState.dismiss()
-                onOpenDirectMessage(dm.toThreadLaunchConversationIdentity())
+                onOpenDirectMessage(dm.toThreadLaunchConversationIdentity(), request.serverId)
                 true
             },
             onOpened = { defaultKind ->

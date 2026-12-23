@@ -35,6 +35,7 @@ import build.raft.app.model.AgentStatus
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.RaftTimeContext
+import build.raft.app.model.ServerId
 import build.raft.app.openMemberDirectMessage
 import build.raft.app.raftDisplayUppercase
 import build.raft.app.rememberRaftAgentStatusIndicatorState
@@ -400,7 +401,7 @@ internal fun rememberMembersRowActions(
     currentUserId: String?,
     currentServerId: String?,
     onEditAgent: (MemberProfile) -> Unit,
-    openInShell: ((ThreadLaunchConversationIdentity) -> Boolean)? = null,
+    openInShell: ((ThreadLaunchConversationIdentity, String?) -> Boolean)? = null,
     timeContext: RaftTimeContext? = null,
 ): MembersRowActions {
     val scope = rememberCoroutineScope()
@@ -440,8 +441,15 @@ internal fun rememberMembersRowActions(
             currentServerId = currentServerId,
             openDirectMessage = { member ->
                 bridge.log("members_row_message memberId=${member.id.value}")
+                val targetServerId = currentServerId?.trim()?.takeIf { it.isNotBlank() }
                 scope.launch {
-                    openMemberDirectMessage(member, authStore, channelRepository, sharedHomeStore)
+                    openMemberDirectMessage(
+                        member = member,
+                        authStore = authStore,
+                        channelRepository = channelRepository,
+                        sharedHomeStore = sharedHomeStore,
+                        serverId = targetServerId?.let(::ServerId),
+                    )
                         ?.openMembersDirectMessageResult(
                             pager = pager,
                             storeScope = storeScope,
@@ -453,6 +461,7 @@ internal fun rememberMembersRowActions(
                             permissionMessage = latestPermission,
                             onUnavailableAction = { bridge.toast(it) },
                             onErrorAction = { message, traceId -> bridge.errorToast(message, traceId) },
+                            conversationServerId = targetServerId ?: storeScope.initialServerId,
                         )
                 }
             },

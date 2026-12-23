@@ -52,6 +52,7 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.ServerId
 import build.raft.app.shell.openRaftPage
+import build.raft.app.shell.withRaftConversationServer
 import build.raft.app.raftArgbHex
 import build.raft.app.raftChannelRecordKindGlyph
 import build.raft.app.raftLocalizedMediumDateTime
@@ -131,9 +132,9 @@ internal fun rememberSettingsServerArchive(
     networkClient: RaftNetworkClient?,
     serverId: String?,
     role: String?,
-    onOpenChannel: (ArchivedChannel) -> Unit = {},
-    onOpenAgent: (String) -> Unit = {},
-    onOpenAgentWorkspace: (String) -> Unit = {},
+    onOpenChannel: (ArchivedChannel, String?) -> Unit = { _, _ -> },
+    onOpenAgent: (String, String?) -> Unit = { _, _ -> },
+    onOpenAgentWorkspace: (String, String?) -> Unit = { _, _ -> },
 ): SettingsServerArchiveUi? {
     if (networkClient == null) return null
     val scope = rememberCoroutineScope()
@@ -145,9 +146,9 @@ internal fun rememberSettingsServerArchive(
         state = state,
         canArchiveChannels = canArchive,
         dispatch = store::dispatch,
-        onOpenChannel = onOpenChannel,
-        onOpenAgent = onOpenAgent,
-        onOpenAgentWorkspace = onOpenAgentWorkspace,
+        onOpenChannel = { channel -> onOpenChannel(channel, state.serverId) },
+        onOpenAgent = { agentId -> onOpenAgent(agentId, state.serverId) },
+        onOpenAgentWorkspace = { agentId -> onOpenAgentWorkspace(agentId, state.serverId) },
     )
 }
 
@@ -155,7 +156,12 @@ internal fun rememberSettingsServerArchive(
  * Opens an archived channel (read-only) over Settings, web `nav.toChannel(channelId)`: the same
  * launch as the archived-name banner's Open Channel (`ArchivedNameCollision.toThreadLaunchConversationIdentity`).
  */
-internal fun Pager.openSettingsArchivedChannel(channel: ArchivedChannel, storeScope: RaftShellStoreScope, onWarn: (String) -> Unit) {
+internal fun Pager.openSettingsArchivedChannel(
+    channel: ArchivedChannel,
+    storeScope: RaftShellStoreScope,
+    onWarn: (String) -> Unit,
+    serverId: String? = storeScope.initialServerId,
+) {
     val conversation =
         buildThreadLaunchConversationIdentity(
             kind = if (channel.type == "joint") ConversationKind.Joint else ConversationKind.Channel,
@@ -167,7 +173,11 @@ internal fun Pager.openSettingsArchivedChannel(channel: ArchivedChannel, storeSc
         onWarn("settings_archived_channel_open_rejected reason=identity_unresolved")
         return
     }
-    openRaftPage(THREAD_PAGE, threadLaunchPageData(launch), storeScopeOverride = storeScope)
+    openRaftPage(
+        THREAD_PAGE,
+        threadLaunchPageData(launch).withRaftConversationServer(serverId),
+        storeScopeOverride = storeScope,
+    )
 }
 
 /**
@@ -186,8 +196,9 @@ internal fun Pager.openSettingsArchivedAgent(
             instanceId = "settings-archived-agent",
             initialAgentTab = if (workspace) MembersAgentDetailTab.Workspace.serverOrderKey else null,
         )
-    val identity = MemberDetailIdentity(MemberId(agentId), MemberKind.Agent, serverId?.takeIf { it.isNotBlank() }?.let(::ServerId))
-    val pageData = payload.toMemberDetailPageData(identity)
+    val cleanServerId = serverId?.trim()?.takeIf { it.isNotBlank() }
+    val identity = MemberDetailIdentity(MemberId(agentId), MemberKind.Agent, cleanServerId?.let(::ServerId))
+    val pageData = payload.toMemberDetailPageData(identity)?.withRaftConversationServer(cleanServerId)
     if (pageData == null) {
         onWarn("settings_archived_agent_open_skip reason=invalid_agent")
         return

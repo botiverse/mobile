@@ -31,6 +31,7 @@ import build.raft.app.model.ServerId
 import build.raft.app.model.TaskId
 import build.raft.app.settings.buildStandaloneConversationThreadLaunchPayload
 import build.raft.app.shell.openRaftPage
+import build.raft.app.shell.withRaftConversationServer
 import build.raft.app.taskConversationLaunchIdentity
 import build.raft.app.thread.THREAD_PAGE
 import build.raft.app.thread.toThreadPageData
@@ -111,6 +112,26 @@ internal suspend fun openMemberDetailReminderRunTask(
     bridge: BridgeModule,
     timeContext: RaftTimeContext,
     openFailedToast: String,
+) = openMemberDetailReminderRunTask(
+    task = task,
+    serverId = serverId,
+    tasksDataSource = provider.tasksDataSource,
+    storeScope = provider.storeScope,
+    pager = pager,
+    bridge = bridge,
+    timeContext = timeContext,
+    openFailedToast = openFailedToast,
+)
+
+internal suspend fun openMemberDetailReminderRunTask(
+    task: AgentReminderRunTask,
+    serverId: ServerId,
+    tasksDataSource: build.raft.app.data.SharedTasksDataSource?,
+    storeScope: build.raft.app.data.RaftShellStoreScope,
+    pager: Pager,
+    bridge: BridgeModule,
+    timeContext: RaftTimeContext,
+    openFailedToast: String,
 ) {
     val directConversationId =
         task.conversationChannelId
@@ -121,7 +142,6 @@ internal suspend fun openMemberDetailReminderRunTask(
         if (directConversationId != null) {
             directConversationId
         } else {
-            val tasksDataSource = provider.tasksDataSource
             if (tasksDataSource == null) {
                 bridge.toast(openFailedToast)
                 return
@@ -158,8 +178,8 @@ internal suspend fun openMemberDetailReminderRunTask(
     }
     pager.openRaftPage(
         pageName = THREAD_PAGE,
-        pageData = launchPayload.toThreadPageData(),
-        storeScopeOverride = provider.storeScope,
+        pageData = launchPayload.toThreadPageData().withRaftConversationServer(serverId.value),
+        storeScopeOverride = storeScope,
         onMissingScope = { bridge.toast(openFailedToast) },
     )
 }

@@ -1485,7 +1485,8 @@ private fun ThreadPageScreen(
                     }
                 pager.openRaftPage(
                     pageName = MEMBER_DETAIL_PAGE,
-                    pageData = pageData,
+                    pageData = pageData.withRaftConversationServer(storeScope.conversationServerId ?: storeScope.initialServerId),
+                    storeScopeOverride = storeScope,
                     onMissingScope = {
                         bridge.toast(unableToOpenProfileLabel)
                         bridge.logWarn(

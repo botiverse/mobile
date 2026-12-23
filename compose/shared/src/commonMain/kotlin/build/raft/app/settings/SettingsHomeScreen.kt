@@ -391,7 +391,7 @@ internal fun SharedHomeScreen(
      * Channel offers External to ([externalChannelCreateAccess]: owners and admins).
      */
     onCreateJointChannel: (() -> Unit)? = null,
-    onOpenConversation: (ThreadLaunchConversationIdentity) -> Unit,
+    onOpenConversation: (ThreadLaunchConversationIdentity, String?) -> Unit,
     serverMembersStore: SharedServerMembersStore? = null,
     channelRepository: ChannelRepository? = null,
     jointInviteStore: build.raft.app.data.SharedJointInviteStore? = null,
@@ -1199,22 +1199,23 @@ internal fun SharedHomeScreen(
                             if (mergedDm.id in hiddenIds) {
                                 onIntent(SharedHomeIntent.ReopenClosedConversation(mergedDm.id))
                             }
-                            onOpenConversation(immediateLoungeIdentity)
+                            onOpenConversation(immediateLoungeIdentity, snapshot.server.id.value)
                             onIntent(SharedHomeIntent.SelectConversation(mergedLoungeId))
                         } else {
                             val agentId = mergedAgentId
                             if (agentId != null && homeLoungeOpener != null) {
-                                homeLoungeOpener.open(snapshot.server.id.value, agentId, mergedDm.name) { opened ->
+                                val loungeServerId = snapshot.server.id.value
+                                homeLoungeOpener.open(loungeServerId, agentId, mergedDm.name) { opened ->
                                     if (mergedDm.id in hiddenIds) {
                                         onIntent(SharedHomeIntent.ReopenClosedConversation(mergedDm.id))
                                     }
-                                    onOpenConversation(opened.conversationIdentity())
+                                    onOpenConversation(opened.conversationIdentity(), loungeServerId)
                                     onIntent(SharedHomeIntent.SelectConversation(opened.channel.threadId.value))
                                 }
                             } else {
                                 val fallbackConversation = conversationsByThreadId[threadId]
                                 if (fallbackConversation != null) {
-                                    onOpenConversation(fallbackConversation.toThreadLaunchConversationIdentity())
+                                    onOpenConversation(fallbackConversation.toThreadLaunchConversationIdentity(), snapshot.server.id.value)
                                     onIntent(SharedHomeIntent.SelectConversation(threadId))
                                 } else {
                                     bridge.toast(conversationUnavailableMessage)
@@ -1231,7 +1232,7 @@ internal fun SharedHomeScreen(
                                 null
                             }
                         if (loungeIdentity != null) {
-                            onOpenConversation(loungeIdentity)
+                            onOpenConversation(loungeIdentity, snapshot.server.id.value)
                             onIntent(SharedHomeIntent.SelectConversation(threadId))
                         } else if (conversation == null) {
                             bridge.toast(conversationUnavailableMessage)
@@ -1239,7 +1240,7 @@ internal fun SharedHomeScreen(
                             if (mergedDm != null && mergedDm.id in hiddenIds) {
                                 onIntent(SharedHomeIntent.ReopenClosedConversation(mergedDm.id))
                             }
-                            onOpenConversation(conversation.toThreadLaunchConversationIdentity())
+                            onOpenConversation(conversation.toThreadLaunchConversationIdentity(), snapshot.server.id.value)
                             onIntent(SharedHomeIntent.SelectConversation(threadId))
                         }
                     }
@@ -1249,13 +1250,18 @@ internal fun SharedHomeScreen(
                     if (repository == null) {
                         bridge.toast(directMessageUnavailableMessage)
                     } else {
+                        val pinnedServerId = snapshot.server.id
                         pinnedMemberOpenScope.launch {
                             val result =
-                                repository.openPinnedMemberDirectMessage(identity, snapshot) ?: return@launch
+                                repository.openPinnedMemberDirectMessage(
+                                    identity = identity,
+                                    homeSnapshot = snapshot,
+                                    serverId = pinnedServerId,
+                                ) ?: return@launch
                             when (result) {
                                 is DataResult.Content -> {
                                     val conversation = result.data.conversation
-                                    onOpenConversation(conversation.toThreadLaunchConversationIdentity())
+                                    onOpenConversation(conversation.toThreadLaunchConversationIdentity(), pinnedServerId.value)
                                     onIntent(SharedHomeIntent.SelectConversation(conversation.threadId.value))
                                     onIntent(SharedHomeIntent.Refresh)
                                 }

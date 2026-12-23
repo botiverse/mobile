@@ -62,6 +62,7 @@ import build.raft.app.toSharedThreadComposerDraftProjection
 import build.raft.app.toThreadLaunchConversationIdentity
 import build.raft.app.traceId
 import build.raft.app.visitedThreadIds
+import build.raft.app.shell.raftConversationServerIdOrNull
 import build.raft.app.shell.withPosition
 import build.raft.app.shell.withRaftConversationServer
 import build.raft.app.shell.withRaftShellStoreScope
@@ -1526,6 +1527,7 @@ private fun RaftAppShellReadyContent(
                 updateServerOrder = { request -> homeSidebarOrderRepository.updateServerOrder(request) },
                 markChannelReadAll = { channelId -> homeReadReceiptRepository.markChannelReadAll(channelId) },
                 markChannelUnread = { channelId -> homeReadReceiptRepository.markChannelUnread(channelId) },
+                markChannelUnreadForServer = { serverId, channelId -> homeReadReceiptRepository.markChannelUnread(serverId, channelId) },
                 markConversationReadAll = { channelId -> homeReadReceiptRepository.markConversationReadAll(channelId) },
                 archiveChannel = { channelId -> homeRowChannelRepository().archiveChannel(channelId) },
                 leaveChannel = { channelId -> homeRowChannelRepository().leaveChannel(channelId) },
@@ -3086,7 +3088,9 @@ private fun RaftAppShellReadyContent(
         // never fall back to a standalone push or park a compact selection the user did not pick.
         adaptiveDefaultLanding: Boolean = false,
         clearToShellRoot: Boolean = false,
+        conversationServerId: String? = null,
     ) {
+        val explicitServerId = conversationServerId?.trim()?.takeIf(String::isNotBlank)
         val liveHomeStartAllowed = liveNav.liveAuthoritativeHomeStartAllowed()
         if (
             !appShellHomeConversationOpenAllowed(
@@ -3113,6 +3117,7 @@ private fun RaftAppShellReadyContent(
                     anchorMessageId = anchorMessageId,
                     originFallback = originFallback,
                     requestedAt = TimeSource.Monotonic.markNow(),
+                    conversationServerId = explicitServerId,
                 )
             return
         }
@@ -3144,6 +3149,7 @@ private fun RaftAppShellReadyContent(
         val liveTimeContext =
             currentHostThreadTimeContextProvider.value.dateContext?.withTimeFormat(liveTimeFormat)
                 ?: threadTimeContext
+        val effectiveServerId = explicitServerId ?: liveNav.liveReadyServerId()
         val launchPayload =
             buildStandaloneConversationThreadLaunchPayload(
                 conversation = conversation,
@@ -3154,7 +3160,7 @@ private fun RaftAppShellReadyContent(
                 anchorMessageId = anchorMessageId,
                 originFallback = originFallback
             ) ?: run {
-                homePushSelection.openConversation(conversation.threadId.value, liveNav.liveReadyServerId(), opensWithPush = false)
+                homePushSelection.openConversation(conversation.threadId.value, effectiveServerId, opensWithPush = false)
                 return
             }
         bridge.log(
@@ -3163,7 +3169,6 @@ private fun RaftAppShellReadyContent(
                 "parentChannelId=${launchPayload.parentChannelId.orEmpty()} parentMessageId=${launchPayload.parentMessageId.orEmpty()} " +
                 "anchorMessageId=${anchorMessageId.orEmpty()} originParentMessageId=${launchPayload.originParentMessageId.orEmpty()}"
         )
-        val effectiveServerId = liveNav.liveReadyServerId()
         val adaptiveIdentity = effectiveServerId?.let(launchPayload::toRaftAdaptiveDetailIdentity)
         // The wide layout opens the conversation beside Home (no push): its row highlights at once.
         if (openLaunchPayloadInAdaptiveDetail(launchPayload, adaptiveDefaultLanding, effectiveServerId) != null) {
@@ -3202,6 +3207,7 @@ private fun RaftAppShellReadyContent(
             launchPayload = launchPayload,
             storeScope = liveNav.liveNavigationStoreScope(effectiveServerId),
             clearToShellRoot = clearToShellRoot,
+            conversationServerId = effectiveServerId,
         )
     }
 
@@ -3215,6 +3221,7 @@ private fun RaftAppShellReadyContent(
             source = pending.source,
             anchorMessageId = pending.anchorMessageId,
             originFallback = pending.originFallback,
+            conversationServerId = pending.conversationServerId,
         )
     }
 
@@ -3223,6 +3230,7 @@ private fun RaftAppShellReadyContent(
         source: String,
         fallbackAnchorMessageId: String? = null,
         clearToShellRoot: Boolean = false,
+        conversationServerId: String? = null,
     ) {
         openHomeConversation(
             conversation = request.conversationIdentity,
@@ -3230,6 +3238,7 @@ private fun RaftAppShellReadyContent(
             anchorMessageId = request.anchorMessageId ?: fallbackAnchorMessageId,
             originFallback = request.originFallback,
             clearToShellRoot = clearToShellRoot,
+            conversationServerId = conversationServerId,
         )
     }
 
@@ -4162,6 +4171,7 @@ private fun RaftAppShellReadyContent(
         createChannelErrorTraceId = null
         createChannelCollision = null
         createChannelSlackBridge.reset()
+        val targetServerId = liveNav.liveReadyServerId()
         openHomeConversation(
             buildThreadLaunchConversationIdentity(
                 kind = ConversationKind.Channel,
@@ -4169,6 +4179,7 @@ private fun RaftAppShellReadyContent(
                 channelType = collision.archivedChannelType,
             ),
             "create_channel_archived_open",
+            conversationServerId = targetServerId,
         )
     }
 
@@ -4176,6 +4187,7 @@ private fun RaftAppShellReadyContent(
     fun unarchiveCreateChannelCollision() {
         val collision = createChannelCollision ?: return
         if (createChannelSubmitting || !collision.canUnarchive) return
+        val targetServerId = liveNav.liveReadyServerId()
         createChannelSubmitting = true
         createChannelError = null
         createChannelErrorTraceId = null
@@ -4187,7 +4199,11 @@ private fun RaftAppShellReadyContent(
                         createChannelCollision = null
                         createChannelSlackBridge.reset()
                         homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.Refresh))
-                        openHomeConversation(result.data.toThreadLaunchConversationIdentity(), "create_channel_archived_unarchive")
+                        openHomeConversation(
+                            result.data.toThreadLaunchConversationIdentity(),
+                            "create_channel_archived_unarchive",
+                            conversationServerId = targetServerId,
+                        )
                     }
                     is DataResult.Error -> {
                         createChannelError = result.error.serverMessage ?: channelUnarchiveFailedMessage
@@ -7108,7 +7124,13 @@ private fun RaftAppShellReadyContent(
                             // A conversation opened in the column (the profile's Message) becomes the main detail and
                             // the column closes, as the web's closeProfile + navigate.
                             openDetail = { pageData ->
-                                val opened = threadLaunchPayloadOrNull(pageData)?.let(::openLaunchPayloadInAdaptiveDetail)
+                                val opened =
+                                    threadLaunchPayloadOrNull(pageData)?.let { launch ->
+                                        openLaunchPayloadInAdaptiveDetail(
+                                            launchPayload = launch,
+                                            serverIdOverride = pageData.raftConversationServerIdOrNull(),
+                                        )
+                                    }
                                 if (opened != null) {
                                     sideColumns.profile = sideColumns.profile.cleared()
                                     homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(opened.identity.threadId))
@@ -8017,8 +8039,12 @@ private fun RaftAppShellReadyContent(
                                 },
                                 // Web SidebarDialogs: Create Channel with External chosen (the Free limit gate inside it).
                                 onCreateJointChannel = { openExternalCreateChannelGated() },
-                                onOpenConversation = { conversationIdentity ->
-                                    openHomeConversation(conversationIdentity, "home")
+                                onOpenConversation = { conversationIdentity, conversationServerId ->
+                                    openHomeConversation(
+                                        conversation = conversationIdentity,
+                                        source = "home",
+                                        conversationServerId = conversationServerId,
+                                    )
                                 },
                                 serverMembersStore = appShellServerMembersStore,
                                 channelRepository = channelRepository,
@@ -8262,10 +8288,18 @@ private fun RaftAppShellReadyContent(
                             // Web: the profile's DM button goes to the DM in Chat, beside the rail.
                             openDirectMessageInShell =
                                 if (navRailActive) {
-                                    { conversation ->
-                                        onAppShellTabSelected("home")
-                                        openHomeConversation(conversation, "members_direct_message")
-                                        true
+                                    { conversation, serverId ->
+                                        if (!appShellDirectMessageOpenInShellAllowed(serverId, liveNav.liveReadyServerId())) {
+                                            false
+                                        } else {
+                                            onAppShellTabSelected("home")
+                                            openHomeConversation(
+                                                conversation = conversation,
+                                                source = "members_direct_message",
+                                                conversationServerId = serverId,
+                                            )
+                                            true
+                                        }
                                     }
                                 } else {
                                     null
@@ -8956,10 +8990,11 @@ private fun RaftAppShellReadyContent(
                     serverMembersStore = appShellServerMembersStore,
                     channelRepository = channelRepository,
                     conversationRepository = conversationRepository,
-                    onOpenDirectMessage = { conversation ->
+                    onOpenDirectMessage = { conversation, serverId ->
                         openHomeMessageRequest(
                             request = HomeMessageOpenRequest(conversation, anchorMessageId = null),
                             source = "send_prompt",
+                            conversationServerId = serverId,
                         )
                     },
                     onLog = bridge::log,
@@ -9500,7 +9535,7 @@ private fun AppShellCachedHomePreviewContent(
             onOpenUrl = {},
             onOpenServerSelection = {},
             onCreateChannel = {},
-            onOpenConversation = {},
+            onOpenConversation = { _, _ -> },
             topSafeAreaOverride = shellScope.topSafeArea,
             bottomContentPadding = shellScope.contentBottomInset(includeBottomTabBar = false)
         )

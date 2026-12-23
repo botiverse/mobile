@@ -9950,8 +9950,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         )
         scope.launch {
             withOverlaySettlement(readOverlay, overlayOwner, readGenerations) {
-                val serverId = currentServerId()
-                val result = readReceiptRepository.markChannelReadAll(targetChannelId)
+                val targetServerId =
+                    retainedSnapshot.server.id.value.trim().takeIf { it.isNotBlank() }
+                        ?: retainedState.ownerServerId?.trim()?.takeIf { it.isNotBlank() }
+                val serverId = targetServerId?.let(::ServerId) ?: currentServerId()
+                val result =
+                    if (targetServerId != null) {
+                        readReceiptRepository.markChannelReadAll(ServerId(targetServerId), targetChannelId)
+                    } else {
+                        readReceiptRepository.markChannelReadAll(targetChannelId)
+                    }
                 if (result !is DataResult.Content && result !is DataResult.Empty) {
                     readOverlay.forgetAll(overlayOwner, readGenerations)
                     onUnreadCountsChanged()
@@ -10364,10 +10372,18 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             )
         )
         scope.launch {
+            val targetServerId =
+                snapshot.server.id.value.trim().takeIf { it.isNotBlank() }
+                    ?: previous.ownerServerId?.trim()?.takeIf { it.isNotBlank() }
             val readOwner =
-                readReceiptOwnerFactory?.invoke(previous.ownerServerId.orEmpty(), currentUserId().orEmpty())
+                readReceiptOwnerFactory?.invoke(targetServerId.orEmpty(), currentUserId().orEmpty())
             if (readOwner != null) readReceiptCoordinator?.settleReadsBeforeUnread(readOwner, targetChannelId)
-            val result = readReceiptRepository.markChannelUnread(targetChannelId)
+            val result =
+                if (targetServerId != null) {
+                    readReceiptRepository.markChannelUnread(ServerId(targetServerId), targetChannelId)
+                } else {
+                    readReceiptRepository.markChannelUnread(targetChannelId)
+                }
             if (result is DataResult.Content) {
                 // Again once answered: the mark waits for earlier reads to settle, and an ack landing then
                 // (above the ceiling set when the mark started) raised the read seq. Clearing it here
@@ -10385,7 +10401,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 if (markOutcome != MarkUnreadOutcome.NothingToMark) {
                     val isDotOnly = markOutcome == MarkUnreadOutcome.Marked
                     publishLocalViewerStateWrite(
-                        serverId = previous.ownerServerId,
+                        serverId = targetServerId,
                         userId = currentUserId() ?: previous.ownerUserId,
                     ) { writeOwner ->
                         SyncCoreViewerStateWrite.MarkedUnread(
@@ -10401,7 +10417,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
             val owner =
                 readReceiptOwnerFactory
-                    ?.invoke(previous.ownerServerId.orEmpty(), currentUserId().orEmpty())
+                    ?.invoke(targetServerId.orEmpty(), currentUserId().orEmpty())
                     ?.toReadStateV1ProductionOwner()
             val disposition =
                 if (result is DataResult.Content && owner != null) {

@@ -74,6 +74,7 @@ internal class AppShellPushSelectionHold(
             selectAfterPush(conversationId, serverId, select)
         } else {
             flush()
+            if (isStaleServer(serverId)) return
             select()
         }
     }
@@ -86,6 +87,7 @@ internal class AppShellPushSelectionHold(
     fun selectAfterPush(conversationId: String? = null, serverId: String? = null, select: () -> Unit) {
         val await = awaitPushSettled
         if (await == null) {
+            if (isStaleServer(serverId)) return
             select()
             return
         }
@@ -143,16 +145,22 @@ internal class AppShellPushSelectionHold(
         return count
     }
 
+    private fun isStaleServer(openServerId: String?): Boolean {
+        val cleanOpenServerId = openServerId?.trim()?.takeIf { it.isNotBlank() } ?: return false
+        val liveServerId = currentServerId()?.trim()?.takeIf { it.isNotBlank() } ?: return false
+        if (cleanOpenServerId != liveServerId) {
+            log("app_shell_push_selection_cancel reason=server_changed from=$cleanOpenServerId to=$liveServerId")
+            return true
+        }
+        return false
+    }
+
     private fun runHeld() {
         if (held.isEmpty()) return
         val actions = held.toList()
         val openServerId = heldServerId
         drop()
-        val liveServerId = currentServerId()?.takeIf { it.isNotBlank() }
-        if (openServerId != null && liveServerId != null && openServerId != liveServerId) {
-            log("app_shell_push_selection_cancel reason=server_changed from=$openServerId to=$liveServerId")
-            return
-        }
+        if (isStaleServer(openServerId)) return
         actions.forEach { it() }
     }
 }

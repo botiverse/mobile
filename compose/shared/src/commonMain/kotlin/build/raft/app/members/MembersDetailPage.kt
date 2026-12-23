@@ -15,12 +15,14 @@ import build.raft.app.settings.openSettingsFeedbackPage
 import build.raft.app.settings.openSettingsMarketplacePage
 import build.raft.app.settings.settingsBillingOffersUpgrade
 import build.raft.app.shell.LocalRaftLinkNavigator
+import build.raft.app.shell.RAFT_CONVERSATION_SERVER_ID
 import build.raft.app.shell.RaftLinkNavigator
 import build.raft.app.shell.RaftLinkOpenDecision
 import build.raft.app.shell.RaftLinkOpenIntent
 import build.raft.app.shell.openRaftPage
 import build.raft.app.shell.raftShellStoreScope
 import build.raft.app.shell.rememberRaftLinkNavigator
+import build.raft.app.shell.withRaftConversationServer
 import build.raft.app.thread.RaftThreadWebLinkTarget
 import build.raft.app.thread.THREAD_PAGE
 import build.raft.app.thread.dispatch
@@ -237,6 +239,12 @@ private fun membersAgentActivityOverviewBindingOrNull(
     )
 }
 
+internal fun JSONObject.memberDetailStoreScope(fallbackShellInstanceId: String): RaftShellStoreScope {
+    val windowScope = raftShellStoreScope(fallbackShellInstanceId)
+    val pinnedServerId = optString(RAFT_CONVERSATION_SERVER_ID).trim().takeIf { it.isNotBlank() }
+    return if (pinnedServerId != null) windowScope.forConversationServer(pinnedServerId) else windowScope
+}
+
 @Composable
 private fun rememberMemberDetailRouteProvider(
     pager: Pager,
@@ -246,7 +254,7 @@ private fun rememberMemberDetailRouteProvider(
     val cacheScope = rememberCoroutineScope()
     val sharedStores = remember { build.raft.app.data.RaftSharedStoreRegistry.get(bridge) }
     val storeScope = storeScopeOverride ?: remember(pager.pageData.params.toString(), pager.pagerId) {
-        pager.pageData.params.raftShellStoreScope(RaftShellStoreScope.Legacy.shellInstanceId)
+        pager.pageData.params.memberDetailStoreScope(RaftShellStoreScope.Legacy.shellInstanceId)
     }
     val authStore = remember(sharedStores, storeScope) { sharedStores.authStore(storeScope) }
     val networkClient = remember(sharedStores, storeScope) { sharedStores.networkClient(storeScope) }
@@ -487,7 +495,7 @@ internal fun MemberDetailPageContent(
      * Embedded in the wide shell: opens a member's DM in the shell's content area (Chat with the DM
      * selected) instead of a page over the shell; false falls back to the page.
      */
-    openDirectMessageInShell: ((ThreadLaunchConversationIdentity) -> Boolean)? = null,
+    openDirectMessageInShell: ((ThreadLaunchConversationIdentity, String?) -> Boolean)? = null,
 ) {
     val pager = LocalActivity.current.getPager() as Pager
     val bridge = Utils.bridgeModule(pager.pagerId)
@@ -594,16 +602,18 @@ internal fun MemberDetailPageContent(
                 scope = routeScope,
             )
         }
-    val activeServerId by provider.selectedServerStore.currentServerId.collectAsState()
+    val selectedServerId by provider.selectedServerStore.currentServerId.collectAsState()
+    val activeServerId = provider.storeScope.conversationServerId ?: selectedServerId
+    val initialActiveServerId = provider.storeScope.conversationServerId ?: provider.selectedServerStore.currentServerId.value
     var routeState by remember(memberIdentity) {
         mutableStateOf(
             memberDetailInitialRouteState(
                 identity = memberIdentity,
-                activeServerId = provider.selectedServerStore.currentServerId.value,
+                activeServerId = initialActiveServerId,
                 agentDetailState = provider.agentDetailStore.state.value,
                 serverMembersState = provider.serverMembersStore.state.value,
                 currentUserId = provider.accountBinding()?.second
-            ) ?: provider.seedCachedAgentDetailRoute(memberIdentity, provider.selectedServerStore.currentServerId.value)
+            ) ?: provider.seedCachedAgentDetailRoute(memberIdentity, initialActiveServerId)
                 ?: MemberDetailRouteState.Loading
         )
     }
@@ -1204,7 +1214,7 @@ internal fun MemberDetailPageContent(
             is MemberDetailRouteState.Agent -> {
                 val member = selectedAgentDetail?.toStaticMembersProfile(current.server)
                 val loungeEnabled =
-                    rememberAgentLoungeEnabled(provider.serverFeatureFlags, current.server.id.value, current.server.role)
+                    rememberAgentLoungeEnabled(provider.serverFeatureFlags, current.viewerServer.id.value, current.viewerServer.role)
                 if (member == null) {
                     // The store has no detail for this agent until this page's load lands: keep the
                     // page's header and Back around the spinner.
@@ -1478,7 +1488,7 @@ internal fun MemberDetailPageContent(
                             provider = provider,
                             pager = pager,
                             bridge = bridge,
-                            serverId = current.server.id,
+                            serverId = current.viewerServer.id,
                             agentId = member.id,
                             agentName =
                                 selectedAgentDetail.summary?.displayName?.takeIf { it.isNotBlank() }
@@ -1790,26 +1800,17 @@ internal fun MemberDetailPageContent(
                             onOpenLounge =
                                 if (loungeEnabled) {
                                     {
-                                        loungeOpener.open(current.server.id.value, member.id.value, member.displayName) { opened ->
-                                            val identity = opened.conversationIdentity()
-                                            if (openDirectMessageInShell?.invoke(identity) != true) {
-                                                val launchPayload =
-                                                    buildStandaloneConversationThreadLaunchPayload(
-                                                        conversation = identity,
-                                                        timeContext = timeContextProvider.current ?: timeContext,
-                                                        instanceIdOverride = "members-lounge-${member.id.value}-${identity.threadId.value}"
-                                                    )
-                                                if (launchPayload == null) {
-                                                    bridge.toast(loungeOpenFailed)
-                                                } else {
-                                                    pager.openRaftPage(
-                                                        pageName = THREAD_PAGE,
-                                                        pageData = launchPayload.toThreadPageData(),
-                                                        storeScopeOverride = provider.storeScope,
-                                                        onMissingScope = { bridge.toast(loungeOpenFailed) }
-                                                    )
-                                                }
-                                            }
+                                        val loungeServerId = current.viewerServer.id.value
+                                        loungeOpener.open(loungeServerId, member.id.value, member.displayName) { opened ->
+                                            pager.openMembersLoungeResult(
+                                                opened = opened,
+                                                memberId = member.id,
+                                                conversationServerId = loungeServerId,
+                                                storeScope = provider.storeScope,
+                                                openInShell = openDirectMessageInShell,
+                                                timeContext = timeContextProvider.current ?: timeContext,
+                                                onOpenFailed = { bridge.toast(loungeOpenFailed) },
+                                            )
                                         }
                                     }
                                 } else {
@@ -1818,7 +1819,7 @@ internal fun MemberDetailPageContent(
                             loungeOpening = member.id.value in pendingLoungeOpens,
                             onOpenDirectMessage = {
                                 routeScope.launch {
-                                    provider.openDirectMessage(member)?.openMembersDirectMessageResult(
+                                    provider.openDirectMessage(member, serverId = current.viewerServer.id)?.openMembersDirectMessageResult(
                                         pager = pager,
                                         storeScope = provider.storeScope,
                                         openInShell = openDirectMessageInShell,
@@ -1828,7 +1829,8 @@ internal fun MemberDetailPageContent(
                                         errorMessage = directMessageOpenErrorMessage,
                                         permissionMessage = directMessagePermissionError,
                                         onUnavailableAction = { bridge.toast(it) },
-                                        onErrorAction = { message, traceId -> bridge.errorToast(message, traceId) }
+                                        onErrorAction = { message, traceId -> bridge.errorToast(message, traceId) },
+                                        conversationServerId = current.viewerServer.id.value,
                                     )
                                 }
                             },
@@ -1844,7 +1846,7 @@ internal fun MemberDetailPageContent(
                             onOpenReminderMessage = { permalink ->
                                 pager.openMembersReminderMessage(
                                     permalink = permalink,
-                                    server = current.server,
+                                    server = current.viewerServer,
                                     conversationIdentityProvider = provider.conversationIdentityProvider,
                                     storeScope = provider.storeScope,
                                     timeContext = timeContextProvider.current ?: timeContext,
@@ -1859,7 +1861,7 @@ internal fun MemberDetailPageContent(
                                 pager.openMembersMessageTarget(
                                     target = RaftThreadWebLinkTarget(channelId = channelId, messageId = messageId),
                                     messageId = messageId,
-                                    server = current.server,
+                                    server = current.viewerServer,
                                     conversationIdentityProvider = provider.conversationIdentityProvider,
                                     storeScope = provider.storeScope,
                                     timeContext = timeContextProvider.current ?: timeContext,
@@ -1871,7 +1873,7 @@ internal fun MemberDetailPageContent(
                                 rememberMemberDetailWorkerTimelineMessageOpener(
                                     pager = pager,
                                     provider = provider,
-                                    server = current.server,
+                                    server = current.viewerServer,
                                     timeContextProvider = timeContextProvider,
                                     fallbackTimeContext = timeContext,
                                     scope = routeScope,
@@ -1887,7 +1889,7 @@ internal fun MemberDetailPageContent(
                                 } else {
                                     pager.openRaftPage(
                                         pageName = MEMBER_DETAIL_PAGE,
-                                        pageData = pageData,
+                                        pageData = pageData.withRaftConversationServer(provider.storeScope.conversationServerId),
                                         storeScopeOverride = provider.storeScope,
                                         onMissingScope = { bridge.toast(openProfileFailed) },
                                     )
@@ -2172,7 +2174,7 @@ internal fun MemberDetailPageContent(
                 MembersDetailContent(
                     member = current.member,
                     currentUserId = current.currentUserId,
-                    currentServerId = current.server.id.value,
+                    currentServerId = current.viewerServer.id.value,
                     agentDetailState = MembersAgentDetailLoadState.Idle,
                     canViewPrivateAgentSurfaces = { _, _ -> false },
                     canManageAgent = { _, _ -> false },
@@ -2182,7 +2184,7 @@ internal fun MemberDetailPageContent(
                         directMessageOpening = pendingDirectMessageOpens.isOpening(current.member.kind, current.member.id),
                         onOpenDirectMessage = {
                             routeScope.launch {
-                                provider.openDirectMessage(current.member)?.openMembersDirectMessageResult(
+                                provider.openDirectMessage(current.member, serverId = current.viewerServer.id)?.openMembersDirectMessageResult(
                                     pager = pager,
                                     storeScope = provider.storeScope,
                                     openInShell = openDirectMessageInShell,
@@ -2192,7 +2194,8 @@ internal fun MemberDetailPageContent(
                                     errorMessage = directMessageOpenErrorMessage,
                                     permissionMessage = directMessagePermissionError,
                                     onUnavailableAction = { bridge.toast(it) },
-                                    onErrorAction = { message, traceId -> bridge.errorToast(message, traceId) }
+                                    onErrorAction = { message, traceId -> bridge.errorToast(message, traceId) },
+                                    conversationServerId = current.viewerServer.id.value,
                                 )
                             }
                         },
@@ -2213,7 +2216,7 @@ internal fun MemberDetailPageContent(
                         onOpenReminderMessage = { permalink ->
                             pager.openMembersReminderMessage(
                                 permalink = permalink,
-                                server = current.server,
+                                server = current.viewerServer,
                                 conversationIdentityProvider = provider.conversationIdentityProvider,
                                 storeScope = provider.storeScope,
                                 timeContext = timeContextProvider.current ?: timeContext,
@@ -2236,7 +2239,7 @@ internal fun MemberDetailPageContent(
                             } else {
                                 pager.openRaftPage(
                                     pageName = MEMBER_DETAIL_PAGE,
-                                    pageData = pageData,
+                                    pageData = pageData.withRaftConversationServer(provider.storeScope.conversationServerId),
                                     storeScopeOverride = provider.storeScope,
                                     onMissingScope = { bridge.toast(openProfileFailed) }
                                 )
@@ -2417,7 +2420,7 @@ private fun Pager.openMembersReminderMessage(
 }
 
 /** Opens [messageId] in its conversation ([target] names the channel), resolved like a permalink. */
-private fun Pager.openMembersMessageTarget(
+internal fun Pager.openMembersMessageTarget(
     target: RaftThreadWebLinkTarget,
     messageId: String,
     server: ServerSummary,
@@ -2440,10 +2443,39 @@ private fun Pager.openMembersMessageTarget(
             }
     openRaftPage(
         pageName = THREAD_PAGE,
-        pageData = launchPayload.toThreadPageData(),
+        pageData = launchPayload.toThreadPageData().withRaftConversationServer(server.id.value),
         storeScopeOverride = storeScope,
         onMissingScope = { onUnavailableAction(unavailableMessage) }
     )
+}
+
+internal fun Pager.openMembersLoungeResult(
+    opened: build.raft.app.data.AgentLoungeOpenResult,
+    memberId: MemberId,
+    conversationServerId: String,
+    storeScope: RaftShellStoreScope,
+    openInShell: ((ThreadLaunchConversationIdentity, String?) -> Boolean)?,
+    timeContext: RaftTimeContext?,
+    onOpenFailed: () -> Unit,
+) {
+    val identity = opened.conversationIdentity()
+    if (openInShell?.invoke(identity, conversationServerId) == true) return
+    val launchPayload =
+        buildStandaloneConversationThreadLaunchPayload(
+            conversation = identity,
+            timeContext = timeContext,
+            instanceIdOverride = "members-lounge-${memberId.value}-${identity.threadId.value}"
+        )
+    if (launchPayload == null) {
+        onOpenFailed()
+    } else {
+        openRaftPage(
+            pageName = THREAD_PAGE,
+            pageData = launchPayload.toThreadPageData().withRaftConversationServer(conversationServerId),
+            storeScopeOverride = storeScope,
+            onMissingScope = onOpenFailed,
+        )
+    }
 }
 
 internal fun DataResult<OpenDirectMessageResult>.openMembersDirectMessageResult(
@@ -2452,7 +2484,7 @@ internal fun DataResult<OpenDirectMessageResult>.openMembersDirectMessageResult(
     // pager, whose page data carries no shell scope, so the open was rejected (missing_source_scope)
     // and showed "Unable to open direct message" (artin 11-01, Compose 版).
     storeScope: RaftShellStoreScope,
-    openInShell: ((ThreadLaunchConversationIdentity) -> Boolean)?,
+    openInShell: ((ThreadLaunchConversationIdentity, String?) -> Boolean)?,
     member: MemberProfile,
     timeContext: RaftTimeContext?,
     unavailableMessage: String,
@@ -2461,11 +2493,13 @@ internal fun DataResult<OpenDirectMessageResult>.openMembersDirectMessageResult(
     onUnavailableAction: (String) -> Unit,
     /** A server error or refusal: its message and the failed request's trace id, for an error toast. */
     onErrorAction: (message: String, traceId: String?) -> Unit = { message, _ -> onUnavailableAction(message) },
+    /** The server the member profile was opened from (never a joint host). */
+    conversationServerId: String? = storeScope.initialServerId,
 ) {
     when (this) {
         is DataResult.Content -> {
             val identity = membersDirectMessageConversationIdentity(member, data.conversation)
-            if (identity != null && openInShell?.invoke(identity) == true) return
+            if (identity != null && openInShell?.invoke(identity, conversationServerId) == true) return
             val launchPayload =
                 buildMembersDirectMessageThreadLaunchPayload(
                     member = member,
@@ -2477,7 +2511,7 @@ internal fun DataResult<OpenDirectMessageResult>.openMembersDirectMessageResult(
             } else {
                 pager.openRaftPage(
                     pageName = THREAD_PAGE,
-                    pageData = launchPayload.toThreadPageData(),
+                    pageData = launchPayload.toThreadPageData().withRaftConversationServer(conversationServerId),
                     storeScopeOverride = storeScope,
                     onMissingScope = { onUnavailableAction(unavailableMessage) }
                 )
@@ -2758,6 +2792,7 @@ private fun rememberMemberDetailWorkerTimelineMessageOpener(
                                 val result =
                                     api.resolveMessageTarget(
                                         messageId = messageId,
+                                        serverId = server.id,
                                         contextPageSink = provider.messageContextPageSink,
                                     )
                             ) {

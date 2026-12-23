@@ -52,7 +52,7 @@ internal fun rememberHomeJointInvites(
     content: SharedHomeContentState,
     active: Boolean,
     onIntent: (SharedHomeIntent) -> Unit,
-    onOpenConversation: (ThreadLaunchConversationIdentity) -> Unit,
+    onOpenConversation: (ThreadLaunchConversationIdentity, String?) -> Unit,
 ): HomeJointInvitesUi {
     val fallbackFlow = remember { MutableStateFlow(SharedJointInviteState()) }
     val state by (store?.state ?: fallbackFlow).collectAsState()
@@ -86,7 +86,8 @@ internal fun rememberHomeJointInvites(
                         kind = ConversationKind.Joint,
                         channelId = effect.channel.channelId,
                         channelType = "joint",
-                    )
+                    ),
+                    serverId,
                 )
             }
             is SharedJointInviteEffect.AcceptFailed -> {

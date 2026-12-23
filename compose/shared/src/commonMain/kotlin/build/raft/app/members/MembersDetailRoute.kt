@@ -88,13 +88,27 @@ internal sealed interface MemberDetailRouteState {
     data class Agent(
         val server: ServerSummary,
         val currentUserId: String?,
-        val accessMode: MemberDetailAccessMode = MemberDetailAccessMode.LocalFull
+        val accessMode: MemberDetailAccessMode = MemberDetailAccessMode.LocalFull,
+        /**
+         * The viewer's own server (the server the profile was opened from). Equals [server] for a
+         * local agent; for a remote agent opened from a joint channel, [server] is the remote
+         * agent's server while [viewerServer] stays the viewer's server so conversation opens never
+         * name the remote/host server.
+         */
+        val viewerServer: ServerSummary = server,
     ) : MemberDetailRouteState
     data class Human(
         val server: ServerSummary,
         val currentUserId: String?,
         val member: MemberProfile,
-        val accessMode: MemberDetailAccessMode = MemberDetailAccessMode.LocalFull
+        val accessMode: MemberDetailAccessMode = MemberDetailAccessMode.LocalFull,
+        /**
+         * The viewer's own server (the server the profile was opened from). Equals [server] when
+         * loaded through [MemberDetailRouteProvider.loadMember]; kept explicitly so a remote
+         * member opened from a joint channel never uses the remote/host server for opens or DM
+         * eligibility.
+         */
+        val viewerServer: ServerSummary = server,
     ) : MemberDetailRouteState
 }
 
@@ -255,13 +269,22 @@ internal fun memberDetailInitialRouteState(
         // first frame look Loaded before GET /agents/:id completed. Agent detail therefore always
         // starts cold; only the generation-fenced canonical response may enter Content.
         MemberKind.Agent -> null
-        MemberKind.Human ->
+        MemberKind.Human -> {
+            val accessMode = identity.memberDetailAccessMode(activeServer)
+            val viewerServer =
+                if (activeServer != null && sourceServerId != null && sourceServerId != activeServer) {
+                    serverMembersState.entriesByServerId[activeServer]?.server ?: return null
+                } else {
+                    server
+                }
             MemberDetailRouteState.Human(
-                server = server,
+                server = viewerServer,
                 currentUserId = currentUserId?.trim()?.takeIf { it.isNotBlank() },
                 member = member.copy(serverId = identity.sourceServerId ?: member.serverId),
-                accessMode = identity.memberDetailAccessMode(activeServer)
+                accessMode = accessMode,
+                viewerServer = viewerServer,
             )
+        }
         MemberKind.System -> null
         // External projections never open a member detail route.
         MemberKind.External -> null
@@ -299,6 +322,88 @@ internal fun seedRemoteAgentProfile(
     // profile so data from the active server cannot win the seed no-op guard.
     agentDetailStore.dispatch(SharedAgentDetailIntent.DeselectMember)
     agentDetailStore.dispatch(SharedAgentDetailIntent.SeedDetailFromMember(member))
+}
+
+internal suspend fun loadRemoteAgentProfileOnlyRoute(
+    selectedId: MemberId,
+    profileServerId: ServerId,
+    viewerServer: ServerSummary,
+    profileServer: ServerSummary,
+    seed: AgentDetailSnapshot?,
+    currentUserId: String?,
+    owner: SharedAgentDetailOwner?,
+    profileGeneration: Long,
+    isCurrentRequest: () -> Boolean,
+    serverMembersStore: build.raft.app.data.SharedServerMembersStore,
+    agentsApiClient: build.raft.app.data.RaftAgentsApiClient?,
+    agentDetailStore: SharedAgentDetailStore,
+    currentAgentDetailOwner: suspend (ServerId) -> SharedAgentDetailOwner?,
+): MemberDetailRouteState {
+    val viewerServerId = viewerServer.id
+    // Web AgentDetailPanel `isRemoteJointAgent` (agentStore `ensureAgentProfile`): the
+    // viewer's server answers `GET /agents/:id` for a peer agent of a joint channel the viewer
+    // shares (routes/agents.ts `canUserSeeAgentThroughJointChannel` -> `toJointAgentProfile`:
+    // description, status and activity, no runtime/control plane). The roster facts the joint
+    // channel holds (no description, no presence) are only the fallback when that read fails.
+    val rosterProfile =
+        serverMembersStore.memberProfile(profileServerId, selectedId.value)
+            ?: serverMembersStore.memberProfile(viewerServerId, selectedId.value)
+    val known =
+        membersRemoteAgentProfileSnapshot(
+            agentId = selectedId,
+            seed = seed,
+            rosterProfile = rosterProfile,
+            jointActor = serverMembersStore.jointActors?.current(viewerServerId, selectedId.value, MemberKind.Agent)
+        )
+    val fetched =
+        agentsApiClient?.publicAgentDetail(selectedId)
+            ?: DataResult.Error(ScreenError("agent_profile_unavailable", retryable = false))
+    val fetchedDetail =
+        (fetched as? DataResult.Content)?.data?.takeIf {
+            it.agentId == selectedId && it.summary?.id == selectedId.value
+        }
+    val detail =
+        fetchedDetail?.let { remote -> remote.withRemoteRosterFallback(known) }
+            ?: known
+            ?: return when (fetched) {
+                is DataResult.Content -> MemberDetailRouteState.Error("member_identity_mismatch")
+                is DataResult.Empty -> MemberDetailRouteState.Error("member_not_found")
+                is DataResult.Error -> MemberDetailRouteState.Error(fetched.error)
+                is DataResult.NoPermission -> MemberDetailRouteState.Error(fetched.blocker.code)
+            }
+    if (!isCurrentRequest() || owner == null || currentAgentDetailOwner(profileServerId) != owner) {
+        return MemberDetailRouteState.Error("member_request_stale")
+    }
+    agentDetailStore.dispatch(SharedAgentDetailIntent.DeselectMember)
+    agentDetailStore.dispatch(SharedAgentDetailIntent.SelectMember(selectedId, owner, profileGeneration))
+    agentDetailStore.dispatch(
+        SharedAgentDetailIntent.SetDetail(
+            agentId = selectedId,
+            detail = detail,
+            serverId = profileServerId,
+            owner = owner,
+            profileGeneration = profileGeneration
+        )
+    )
+    val serverName =
+        profileServer.name.takeIf { it.isNotBlank() && it != profileServerId.value }
+            ?: rosterProfile?.serverName?.takeIf { it.isNotBlank() }
+            ?: rosterProfile?.serverSlug?.takeIf { it.isNotBlank() }
+            ?: ""
+    if (fetchedDetail != null) {
+        // Agent detail hydration carries the canonical avatarUrl and description; seed it back
+        // so the scoped roster cache drops a stale pixel fallback in-session.
+        serverMembersStore.seedProfiles(
+            profileServerId,
+            listOf(detail.toStaticMembersProfile(profileServer.copy(id = profileServerId, name = serverName)))
+        )
+    }
+    return MemberDetailRouteState.Agent(
+        server = profileServer.copy(id = profileServerId, name = serverName),
+        currentUserId = currentUserId,
+        accessMode = MemberDetailAccessMode.RemoteProfileOnly,
+        viewerServer = viewerServer,
+    )
 }
 
 internal fun membersAgentDetailOwnerForSession(
@@ -697,7 +802,7 @@ internal class MemberDetailRouteProvider(
                         loadAgentProfileOnly(
                             selectedId = selectedId,
                             profileServerId = sourceServerId,
-                            viewerServerId = ServerId(serverId),
+                            viewerServer = server,
                             profileServer =
                                 session.servers
                                     .firstOrNull { it.id == sourceServerId.value }
@@ -724,78 +829,29 @@ internal class MemberDetailRouteProvider(
     private suspend fun loadAgentProfileOnly(
         selectedId: MemberId,
         profileServerId: ServerId,
-        viewerServerId: ServerId,
+        viewerServer: ServerSummary,
         profileServer: ServerSummary,
         seed: AgentDetailSnapshot?,
         currentUserId: String?,
         owner: SharedAgentDetailOwner?,
         profileGeneration: Long,
         isCurrentRequest: () -> Boolean
-    ): MemberDetailRouteState {
-        // Web AgentDetailPanel `isRemoteJointAgent` (agentStore `ensureAgentProfile`): the
-        // viewer's server answers `GET /agents/:id` for a peer agent of a joint channel the viewer
-        // shares (routes/agents.ts `canUserSeeAgentThroughJointChannel` -> `toJointAgentProfile`:
-        // description, status and activity, no runtime/control plane). The roster facts the joint
-        // channel holds (no description, no presence) are only the fallback when that read fails.
-        val rosterProfile =
-            serverMembersStore.memberProfile(profileServerId, selectedId.value)
-                ?: serverMembersStore.memberProfile(viewerServerId, selectedId.value)
-        val known =
-            membersRemoteAgentProfileSnapshot(
-                agentId = selectedId,
-                seed = seed,
-                rosterProfile = rosterProfile,
-                jointActor = serverMembersStore.jointActors?.current(viewerServerId, selectedId.value, MemberKind.Agent)
-            )
-        val fetched =
-            agentsApiClient?.publicAgentDetail(selectedId)
-                ?: DataResult.Error(ScreenError("agent_profile_unavailable", retryable = false))
-        val fetchedDetail =
-            (fetched as? DataResult.Content)?.data?.takeIf {
-                it.agentId == selectedId && it.summary?.id == selectedId.value
-            }
-        val detail =
-            fetchedDetail?.let { remote -> remote.withRemoteRosterFallback(known) }
-                ?: known
-                ?: return when (fetched) {
-                    is DataResult.Content -> MemberDetailRouteState.Error("member_identity_mismatch")
-                    is DataResult.Empty -> MemberDetailRouteState.Error("member_not_found")
-                    is DataResult.Error -> MemberDetailRouteState.Error(fetched.error)
-                    is DataResult.NoPermission -> MemberDetailRouteState.Error(fetched.blocker.code)
-                }
-        if (!isCurrentRequest() || owner == null || currentAgentDetailOwner(profileServerId) != owner) {
-            return MemberDetailRouteState.Error("member_request_stale")
-        }
-        agentDetailStore.dispatch(SharedAgentDetailIntent.DeselectMember)
-        agentDetailStore.dispatch(SharedAgentDetailIntent.SelectMember(selectedId, owner, profileGeneration))
-        agentDetailStore.dispatch(
-            SharedAgentDetailIntent.SetDetail(
-                agentId = selectedId,
-                detail = detail,
-                serverId = profileServerId,
-                owner = owner,
-                profileGeneration = profileGeneration
-            )
-        )
-        val serverName =
-            profileServer.name.takeIf { it.isNotBlank() && it != profileServerId.value }
-                ?: rosterProfile?.serverName?.takeIf { it.isNotBlank() }
-                ?: rosterProfile?.serverSlug?.takeIf { it.isNotBlank() }
-                ?: ""
-        if (fetchedDetail != null) {
-            // Agent detail hydration carries the canonical avatarUrl and description; seed it back
-            // so the scoped roster cache drops a stale pixel fallback in-session.
-            serverMembersStore.seedProfiles(
-                profileServerId,
-                listOf(detail.toStaticMembersProfile(profileServer.copy(id = profileServerId, name = serverName)))
-            )
-        }
-        return MemberDetailRouteState.Agent(
-            server = profileServer.copy(id = profileServerId, name = serverName),
+    ): MemberDetailRouteState =
+        loadRemoteAgentProfileOnlyRoute(
+            selectedId = selectedId,
+            profileServerId = profileServerId,
+            viewerServer = viewerServer,
+            profileServer = profileServer,
+            seed = seed,
             currentUserId = currentUserId,
-            accessMode = MemberDetailAccessMode.RemoteProfileOnly
+            owner = owner,
+            profileGeneration = profileGeneration,
+            isCurrentRequest = isCurrentRequest,
+            serverMembersStore = serverMembersStore,
+            agentsApiClient = agentsApiClient,
+            agentDetailStore = agentDetailStore,
+            currentAgentDetailOwner = { currentAgentDetailOwner(it) },
         )
-    }
 
     private suspend fun loadAgentMember(
         selectedId: MemberId,
@@ -1098,8 +1154,18 @@ internal class MemberDetailRouteProvider(
      * The DM to open, or null while an earlier tap is still opening it (that tap opens the page).
      * A DM Home already lists opens without waiting on the server.
      */
-    suspend fun openDirectMessage(member: MemberProfile): DataResult<OpenDirectMessageResult>? =
-        openMemberDirectMessage(member, authStore, channelRepository, sharedHomeStore, directMessageOpens)
+    suspend fun openDirectMessage(
+        member: MemberProfile,
+        serverId: ServerId? = null,
+    ): DataResult<OpenDirectMessageResult>? =
+        openMemberDirectMessage(
+            member = member,
+            authStore = authStore,
+            channelRepository = channelRepository,
+            sharedHomeStore = sharedHomeStore,
+            directMessageOpens = directMessageOpens,
+            serverId = serverId,
+        )
 
     suspend fun uploadAgentAvatar(
         serverId: ServerId,

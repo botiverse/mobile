@@ -351,9 +351,22 @@ internal fun SettingsNativeDetailScreen() {
         webBaseUrl = environment.webBaseUrl,
         onLogout = { pager.openLoginReplacingCurrentPage() },
         // Server's archived channels and agents (web `nav.toChannel` / `toAgent` / `toAgentWorkspace`).
-        onOpenArchivedChannel = { channel -> pager.openSettingsArchivedChannel(channel, environment.storeScope, bridge::logWarn) },
-        onOpenArchivedAgent = { agentId, workspace ->
-            pager.openSettingsArchivedAgent(agentId, session?.currentServerId, workspace, environment.storeScope, bridge::logWarn)
+        onOpenArchivedChannel = { channel, serverId ->
+            pager.openSettingsArchivedChannel(
+                channel = channel,
+                storeScope = environment.storeScope,
+                onWarn = bridge::logWarn,
+                serverId = serverId ?: session?.currentServerId ?: environment.storeScope.initialServerId,
+            )
+        },
+        onOpenArchivedAgent = { agentId, workspace, serverId ->
+            pager.openSettingsArchivedAgent(
+                agentId = agentId,
+                serverId = serverId ?: session?.currentServerId,
+                workspace = workspace,
+                storeScope = environment.storeScope,
+                onWarn = bridge::logWarn,
+            )
         },
         onOpenComputer = { machineId ->
             val identity = settingsComputerRouteIdentity(session?.currentServerId, machineId)
@@ -484,10 +497,10 @@ internal fun SettingsNativeDetailPageContent(
     networkClient: RaftNetworkClient? = null,
     onOpenBillingPage: () -> Unit = {},
     webBaseUrl: String = "",
-    /** Server's archived channel row: opens the (read-only) channel. */
-    onOpenArchivedChannel: (ArchivedChannel) -> Unit = {},
-    /** Server's archived agent row (workspace false) or its View workspace (true): opens the agent. */
-    onOpenArchivedAgent: (agentId: String, workspace: Boolean) -> Unit = { _, _ -> },
+    /** Server's archived channel row: opens the (read-only) channel in [serverId]. */
+    onOpenArchivedChannel: (ArchivedChannel, serverId: String?) -> Unit = { _, _ -> },
+    /** Server's archived agent row (workspace false) or its View workspace (true): opens the agent in [serverId]. */
+    onOpenArchivedAgent: (agentId: String, workspace: Boolean, serverId: String?) -> Unit = { _, _, _ -> },
     /** Leave server blocking Computer row's "Delete computer" link: opens the Computer page. */
     onOpenComputer: ((machineId: String) -> Unit)? = null,
     /** Viewer's personal assistant binding for Settings › Appearance (web `AssistantOtterSettingsSection`). */
@@ -847,9 +860,15 @@ internal fun SettingsNativeDetailPageContent(
                         networkClient,
                         currentServer?.id?.value,
                         currentServer?.role,
-                        onOpenChannel = onOpenArchivedChannel,
-                        onOpenAgent = { onOpenArchivedAgent(it, false) },
-                        onOpenAgentWorkspace = { onOpenArchivedAgent(it, true) },
+                        onOpenChannel = { channel, archivedServerId ->
+                            onOpenArchivedChannel(channel, archivedServerId ?: currentServer?.id?.value)
+                        },
+                        onOpenAgent = { agentId, archivedServerId ->
+                            onOpenArchivedAgent(agentId, false, archivedServerId ?: currentServer?.id?.value)
+                        },
+                        onOpenAgentWorkspace = { agentId, archivedServerId ->
+                            onOpenArchivedAgent(agentId, true, archivedServerId ?: currentServer?.id?.value)
+                        },
                     )
                 val orphanedJointChannels =
                     rememberSettingsOrphanedJointChannels(

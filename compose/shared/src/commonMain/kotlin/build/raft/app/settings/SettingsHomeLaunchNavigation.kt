@@ -567,7 +567,8 @@ internal fun Pager.openStandaloneHomeMessageRequest(
     timeContext: AppShellThreadTimeContext?,
     alignOwnMessagesRight: Boolean,
     compactConsecutiveMessages: Boolean,
-    storeScope: RaftShellStoreScope
+    storeScope: RaftShellStoreScope,
+    conversationServerId: String? = storeScope.initialServerId,
 ): Boolean =
     openStandaloneHomeConversation(
         bridge = bridge,
@@ -578,7 +579,8 @@ internal fun Pager.openStandaloneHomeMessageRequest(
         compactConsecutiveMessages = compactConsecutiveMessages,
         storeScope = storeScope,
         anchorMessageId = request.anchorMessageId,
-        originFallback = request.originFallback
+        originFallback = request.originFallback,
+        conversationServerId = conversationServerId,
     )
 
 private fun Pager.openStandaloneHomeConversation(
@@ -590,7 +592,8 @@ private fun Pager.openStandaloneHomeConversation(
     compactConsecutiveMessages: Boolean,
     storeScope: RaftShellStoreScope,
     anchorMessageId: String? = null,
-    originFallback: ThreadLaunchOriginFallback? = null
+    originFallback: ThreadLaunchOriginFallback? = null,
+    conversationServerId: String? = storeScope.initialServerId,
 ): Boolean {
     bridge.log(
         "home_open_conversation threadId=${conversation.threadId.value} " +
@@ -624,7 +627,11 @@ private fun Pager.openStandaloneHomeConversation(
             "parentChannelId=${launchPayload.parentChannelId.orEmpty()} parentMessageId=${launchPayload.parentMessageId.orEmpty()} " +
             "anchorMessageId=${anchorMessageId.orEmpty()} originParentMessageId=${launchPayload.originParentMessageId.orEmpty()}"
     )
-    openStandaloneThreadLaunchPayload(launchPayload, storeScope)
+    openStandaloneThreadLaunchPayload(
+        launchPayload = launchPayload,
+        storeScope = storeScope,
+        conversationServerId = conversationServerId,
+    )
     return true
 }
 
@@ -634,7 +641,8 @@ internal fun Pager.openHomeSearchEntity(
     timeContext: AppShellThreadTimeContext?,
     alignOwnMessagesRight: Boolean,
     compactConsecutiveMessages: Boolean,
-    storeScope: RaftShellStoreScope
+    storeScope: RaftShellStoreScope,
+    conversationServerId: String? = storeScope.initialServerId,
 ): Boolean {
     return when (val destination = entity.destinationOrNull()) {
         is HomeSearchEntityDestination.Conversation -> {
@@ -645,7 +653,8 @@ internal fun Pager.openHomeSearchEntity(
                 timeContext = timeContext,
                 alignOwnMessagesRight = alignOwnMessagesRight,
                 compactConsecutiveMessages = compactConsecutiveMessages,
-                    storeScope = storeScope
+                storeScope = storeScope,
+                conversationServerId = conversationServerId,
             )
         }
         is HomeSearchEntityDestination.Member -> {
@@ -674,6 +683,7 @@ internal fun Pager.openHomeSearchEntity(
                 alignOwnMessagesRight = alignOwnMessagesRight,
                 compactConsecutiveMessages = compactConsecutiveMessages,
                 storeScope = storeScope,
+                conversationServerId = conversationServerId,
             )
         }
         null -> false

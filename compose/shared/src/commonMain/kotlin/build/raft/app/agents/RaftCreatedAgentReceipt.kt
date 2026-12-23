@@ -123,13 +123,15 @@ internal suspend fun openMemberDirectMessage(
     channelRepository: ChannelRepository,
     sharedHomeStore: SharedHomeStore?,
     directMessageOpens: RaftDirectMessageOpens = RaftDirectMessageOpens.shared,
+    serverId: ServerId? = null,
 ): DataResult<OpenDirectMessageResult>? {
     val session = authStore.readSession()
     val authority =
         session?.let {
-            val serverId = session.currentServerId ?: return@let null
+            val resolvedServerId =
+                serverId?.value?.trim()?.takeIf { it.isNotBlank() } ?: session.currentServerId ?: return@let null
             OpenedDirectMessageAuthority(
-                serverId = ServerId(serverId),
+                serverId = ServerId(resolvedServerId),
                 accountId = MemberId(session.user.id)
             )
         }
@@ -297,13 +299,15 @@ internal fun DataResult<OpenDirectMessageResult>.openCreatedAgentDirectMessage(
     agent: MemberProfile,
     pager: Pager,
     storeScope: RaftShellStoreScope,
-    openInShell: ((ThreadLaunchConversationIdentity) -> Boolean)?,
+    openInShell: ((ThreadLaunchConversationIdentity, String?) -> Boolean)?,
     timeContext: RaftTimeContext?,
     copy: RaftCreatedAgentToastCopy,
     errorMessage: String,
     permissionMessage: String,
     toast: (String) -> Unit,
     errorToast: (message: String, traceId: String?) -> Unit,
+    conversationServerId: String? =
+        agent.serverId?.value?.trim()?.takeIf { it.isNotBlank() } ?: storeScope.initialServerId,
 ) = openMembersDirectMessageResult(
     pager = pager,
     storeScope = storeScope,
@@ -315,6 +319,7 @@ internal fun DataResult<OpenDirectMessageResult>.openCreatedAgentDirectMessage(
     permissionMessage = permissionMessage,
     onUnavailableAction = toast,
     onErrorAction = errorToast,
+    conversationServerId = conversationServerId,
 )
 
 /**
@@ -328,7 +333,7 @@ internal fun rememberRaftCreatedAgentReceipt(
     bridge: BridgeModule,
     storeScope: RaftShellStoreScope,
     openSetupGuide: (MemberProfile) -> Unit,
-    openInShell: ((ThreadLaunchConversationIdentity) -> Boolean)? = null,
+    openInShell: ((ThreadLaunchConversationIdentity, String?) -> Boolean)? = null,
     timeContext: RaftTimeContext? = null,
 ): RaftCreatedAgentReceipt {
     val toastHost = LocalRaftToastHostState.current
@@ -351,7 +356,15 @@ internal fun rememberRaftCreatedAgentReceipt(
         toastHost = toastHost,
         copy = copy,
         openSetupGuide = openSetupGuide,
-        openDirectMessage = { agent -> openMemberDirectMessage(agent, authStore, channelRepository, sharedHomeStore) },
+        openDirectMessage = { agent ->
+            openMemberDirectMessage(
+                member = agent,
+                authStore = authStore,
+                channelRepository = channelRepository,
+                sharedHomeStore = sharedHomeStore,
+                serverId = agent.serverId,
+            )
+        },
         showDirectMessage = { result, agent ->
             result.openCreatedAgentDirectMessage(
                 agent = agent,

@@ -353,19 +353,23 @@ private val agentControlsRequestJson = Json { explicitNulls = false }
      */
     suspend fun resolveMessageTarget(
         messageId: String,
+        serverId: ServerId? = null,
         priority: DataRequestPriority = DataRequestPriority.Foreground,
         contextPageSink: RaftMessageContextPageSink? = null,
     ): DataResult<AgentWorkerMessageTarget> {
         val cleanId = messageId.trim().takeIf { it.isNotEmpty() }
             ?: return DataResult.Empty(EmptyReason.NoMessages)
+        val cleanServerId = serverId?.value?.trim()?.takeIf { it.isNotEmpty() }
         return try {
-            val pendingContextPage = contextPageSink?.beginRequest(serverId = null)
+            val pendingContextPage = contextPageSink?.beginRequest(serverId = cleanServerId)
+            val resolvedServerId =
+                cleanServerId ?: pendingContextPage?.serverId?.trim()?.takeIf { it.isNotEmpty() }
             val response =
                 networkClient.request(
                     priority = priority,
                     path = "messages/context/${cleanId.percentEncode()}",
                     query = listOf("before" to "0", "after" to "0"),
-                    serverIdOverride = pendingContextPage?.serverId?.let(::ServerId),
+                    serverIdOverride = resolvedServerId?.let(::ServerId),
                 )
             if (response.code == 401) return authSessionRequiredResult()
             if (response.code == 403 || response.code == 404) {

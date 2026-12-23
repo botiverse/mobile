@@ -76,7 +76,7 @@ internal fun activityTestClock(scope: CoroutineScope): () -> Long {
 internal fun activityStore(
     scope: CoroutineScope,
     inboxRepository: InboxRepository = FakeInboxRepository(initialSnapshots = listOf(snapshot(emptyList()))),
-    readReceiptRepository: FakeReadReceiptRepository = FakeReadReceiptRepository(),
+    readReceiptRepository: ReadReceiptRepository = FakeReadReceiptRepository(),
     conversationRepository: ConversationRepository = FakeConversationRepository(),
     memberRepository: MemberRepository? = null,
     serverMembersStore: SharedServerMembersStore? = null,
