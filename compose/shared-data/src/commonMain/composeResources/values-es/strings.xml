@@ -4852,6 +4852,7 @@
     <string name="agent_status_tool_stuck_waiting_one">1 mensaje en espera</string>
     <string name="agent_status_tool_stuck_waiting_other">%1$d mensajes en espera</string>
     <string name="agent_status_tool_stuck_hint">Un comando que inició este agente lleva un rato sin producir salida. Los mensajes nuevos esperarán hasta que termine o se detenga este turno.</string>
+    <string name="agent_status_tool_stuck_old_computer">Para detener de forma fiable un comando atascado hace falta Raft Computer v%1$s o posterior; %2$s tiene v%3$s. Al actualizar se reinician sus agentes, lo que también termina este turno atascado.</string>
     <string name="agent_status_tool_running">Ejecutando %1$s desde hace %2$d min</string>
     <string name="agent_status_tool_running_hint">Este agente lleva un rato ejecutando esta herramienta. Raft no puede ver si sigue avanzando. Los mensajes nuevos esperarán hasta que termine o se detenga este turno.</string>
     <string name="agent_stop_turn_interrupted">Se detuvo el turno actual.</string>

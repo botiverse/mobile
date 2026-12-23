@@ -4852,6 +4852,7 @@
     <string name="agent_status_tool_stuck_waiting_one">메시지 1개 대기 중</string>
     <string name="agent_status_tool_stuck_waiting_other">메시지 %1$d개 대기 중</string>
     <string name="agent_status_tool_stuck_hint">이 에이전트가 실행한 명령이 한동안 아무것도 출력하지 않았어요. 새 메시지는 명령이 끝나거나 이번 턴을 중지할 때까지 기다려요.</string>
+    <string name="agent_status_tool_stuck_old_computer">멈춘 명령을 확실하게 중지하려면 Raft Computer v%1$s 이상이 필요해요. %2$s의 버전은 v%3$s예요. 업그레이드하면 그 위의 에이전트가 다시 시작되고, 멈춰 있는 이번 턴도 끝나요.</string>
     <string name="agent_status_tool_running">%1$s 실행 중 · %2$d분째</string>
     <string name="agent_status_tool_running_hint">이 에이전트가 이 도구를 한동안 실행하고 있어요. 진행되고 있는지는 Raft에서 볼 수 없어요. 새 메시지는 도구가 끝나거나 이번 턴을 중지할 때까지 기다려요.</string>
     <string name="agent_stop_turn_interrupted">현재 턴을 중지했어요.</string>
