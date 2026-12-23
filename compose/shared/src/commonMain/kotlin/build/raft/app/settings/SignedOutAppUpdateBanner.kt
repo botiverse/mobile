@@ -8,7 +8,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import build.raft.app.HomeAppUpdateBanner
 import build.raft.app.base.BridgeModule
 import build.raft.app.compat.pager.Pager
 import build.raft.app.data.BridgeSettingsPlatformCapabilities
@@ -23,6 +22,7 @@ import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.data.toSharedHomeAppUpdateNotification
 import build.raft.app.get
 import build.raft.app.settings.toHomeNotificationItem
+import build.raft.app.shell.RaftAppUpdateBanner
 import build.raft.app.toHomeNotificationItem
 
 /**
@@ -46,8 +46,8 @@ internal suspend fun loadSignedOutAppUpdateNotification(
     }
 
 /**
- * Home's update banner (same look, same "View"), under the auth top bar. A tap opens the same
- * update page as Home, which downloads and installs; a skip or an install there tells this banner
+ * The app shell's update line (same look, same "View"), under the auth top bar. A tap opens the same
+ * update page as there, which downloads and installs; a skip or an install there tells this banner
  * to check again.
  */
 @Composable
@@ -75,7 +75,7 @@ internal fun SignedOutAppUpdateBanner(pager: Pager, bridge: BridgeModule) {
         onDispose { appUpdateEvents.removeStatusListener(listener) }
     }
     val update = notification ?: return
-    HomeAppUpdateBanner(
+    RaftAppUpdateBanner(
         notification = update.toHomeNotificationItem(),
         onClick = {
             triggerAppShellUpdateOpenOrRestart(

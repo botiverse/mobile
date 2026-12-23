@@ -15,11 +15,10 @@ import build.raft.app.settings.raftAppTopBarUpdatePresentation
 import build.raft.app.settings.raftAppUpdateChangelogPreviewLines
 import build.raft.app.settings.raftAppUpdateStrongPromptDownloadSizeLabel
 import build.raft.app.settings.raftAppUpdateStrongPromptVersionSummary
+import build.raft.app.shell.raftAppUpdateBannerActionLabel
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 class RaftAppUpdatePromptsTest {
     @Test
@@ -200,12 +199,6 @@ class RaftAppUpdatePromptsTest {
     }
 
     @Test
-    fun homeSidebarBannerDeduplicatesOnlyWhenTopBarIsDrawn() {
-        assertFalse(shouldShowHomeSidebarAppUpdateBanner(underAppShellTopBar = true))
-        assertTrue(shouldShowHomeSidebarAppUpdateBanner(underAppShellTopBar = false))
-    }
-
-    @Test
     fun homeNotificationAndBannerCopyDistinguishReadyVsAvailableStages() {
         fun noticeFor(state: SharedSettingsUpdateTransactionState, storeChannel: String = "") =
             SharedSettingsUpdateCheckSnapshot(
@@ -242,10 +235,10 @@ class RaftAppUpdatePromptsTest {
             assertEquals("App update available", nonReady?.title, "state=$nonReadyState")
         }
 
-        // L1 HomeAppUpdateBanner trailing action uses Install / Restart to update for ready states, View otherwise.
+        // L1 RaftAppUpdateBanner trailing action uses Install / Restart to update for ready states, View otherwise.
         assertEquals(
             "Install",
-            homeAppUpdateBannerActionLabel(
+            raftAppUpdateBannerActionLabel(
                 RaftHomeNotificationItem(
                     id = APP_UPDATE_HOME_NOTIFICATION_ID,
                     title = "Update ready to install",
@@ -257,7 +250,7 @@ class RaftAppUpdatePromptsTest {
         )
         assertEquals(
             "Restart to update",
-            homeAppUpdateBannerActionLabel(
+            raftAppUpdateBannerActionLabel(
                 RaftHomeNotificationItem(
                     id = APP_UPDATE_HOME_NOTIFICATION_ID,
                     title = "Update ready to install",
@@ -269,7 +262,7 @@ class RaftAppUpdatePromptsTest {
         )
         assertEquals(
             "View",
-            homeAppUpdateBannerActionLabel(
+            raftAppUpdateBannerActionLabel(
                 RaftHomeNotificationItem(
                     id = APP_UPDATE_HOME_NOTIFICATION_ID,
                     title = "App update available",

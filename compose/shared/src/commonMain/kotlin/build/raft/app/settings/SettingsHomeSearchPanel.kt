@@ -880,7 +880,7 @@ internal fun SharedHomeSearchPanel(
                 )
                 // The tab head draws its own 1dp seam.
                 if (!tabHead) SharedHomeSearchDivider()
-                RaftAppShellBodyTopBanner()
+                RaftAppShellBodyTopBanner(topLevelPage = !showCloseButton)
                 searchFilters()
                 SharedHomeSearchDivider()
                 LazyColumn(

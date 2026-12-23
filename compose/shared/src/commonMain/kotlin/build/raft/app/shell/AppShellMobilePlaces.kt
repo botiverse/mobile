@@ -1078,6 +1078,7 @@ internal fun AppShellPromotedPhoneTabHost(
     if (page == null) return
     CompositionLocalProvider(
         LocalRaftPhoneTabRoot provides true,
+        LocalRaftAppShellTopLevelPage provides true,
         LocalRaftPhoneTabRootBottomInset provides bottomInset,
         LocalRaftPhoneTabRootWebViewBottomInset provides webViewBottomInset,
     ) {

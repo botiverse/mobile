@@ -217,7 +217,7 @@ class RaftHomeComponentsTest {
     }
 
     @Test
-    fun appUpdateNotificationMovesToDedicatedBanner() {
+    fun appUpdateNotificationStaysOutOfTheNotificationCenter() {
         val update =
             RaftHomeNotificationItem(
                 id = build.raft.app.data.APP_UPDATE_HOME_NOTIFICATION_ID,
@@ -226,9 +226,8 @@ class RaftHomeComponentsTest {
         val machine = RaftHomeNotificationItem(id = "machine-offline:1", title = "Offline")
         val notifications = listOf(machine, update)
 
-        // artin 2026-08-06 ruling (task #113): app update keeps its independent
-        // top banner and does not go through the notification center.
-        assertEquals(update, notifications.homeAppUpdateBannerNotification())
+        // artin 2026-08-06 ruling (task #113): an app update does not go through the notification
+        // center; the app shell shows it (RaftAppShellBodyNotices, #proj-mobile:#735).
         assertEquals(listOf(machine), notifications.nonAppUpdateHomeNotifications())
     }
 

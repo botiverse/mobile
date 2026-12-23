@@ -50,6 +50,7 @@ import build.raft.app.shell.RaftAppBottomTabBarHost
 import build.raft.app.shell.RaftAppRailOuterWidth
 import build.raft.app.shell.RaftAppRailPopoverGap
 import build.raft.app.shell.RaftAppShellBodyTopBanner
+import build.raft.app.shell.RaftAppUpdateBanner
 import build.raft.app.shell.RaftAppShellTopBarState
 import build.raft.app.shell.RaftNativeNavBarAction
 import build.raft.app.shell.RaftNativeNavBarHeadSpacer
@@ -1754,7 +1755,7 @@ internal fun HomeAppUpdateBannerVisualScreen() {
             onServerBadgeClick = {},
             onNotificationToggle = {}
         )
-        HomeAppUpdateBanner(
+        RaftAppUpdateBanner(
             notification =
                 RaftHomeNotificationItem(
                     id = APP_UPDATE_HOME_NOTIFICATION_ID,
@@ -2952,9 +2953,8 @@ private fun RaftStructuralHomeShellContent(
     }
     val pullRefreshing = contentRefreshing && standardPullToRefreshEnabled && pullRefreshActive
     // artin 2026-08-06 ruling (task #113): app update does NOT go through the
-    // notification center — it keeps its independent top banner. The Bell
+    // notification center — the app shell shows it (RaftAppShellBodyNotices). The Bell
     // trigger and center only see non-app-update notifications.
-    val appUpdateBanner = remember(notifications) { notifications.homeAppUpdateBannerNotification() }
     val visibleNotifications = remember(notifications) { notifications.nonAppUpdateHomeNotifications() }
     // Wide layout: the bell is in the top bar, so its open state is the shell's; Home still
     // closes it on focus loss, a tab switch and a server switch.
@@ -3111,24 +3111,12 @@ private fun RaftStructuralHomeShellContent(
                         listScope.launch { listState.animateScrollToTopExpressive() }
                     },
                 )
-                RaftAppShellBodyTopBanner()
+                RaftAppShellBodyTopBanner(topLevelPage = true)
                 // Task #164 (stdrc O2): under the head, above the list; the counts stay as they are.
                 // A read warehouse that is only behind shows no notice (artin): the counts keep the
                 // last good result and update silently on recovery.
                 if (unreadStale && unreadUnavailable) {
                     RaftReadWarehouseUnavailableNotice(stringResource(Res.string.home_unread_unavailable_notice))
-                }
-                // Wide layouts with a drawn top bar surface the L1 update entry in the top-right
-                // TopBarUpdateButton across all tabs; skip duplicating it in Home's sidebar.
-                val showHomeSidebarUpdateBanner =
-                    shouldShowHomeSidebarAppUpdateBanner(underAppShellTopBar = raftUnderAppShellTopBar())
-                if (showHomeSidebarUpdateBanner) {
-                    appUpdateBanner?.let { update ->
-                        HomeAppUpdateBanner(
-                            notification = update,
-                            onClick = { onNotificationView(update) }
-                        )
-                    }
                 }
                 BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     val targetHomeBeyondBoundsItemCount =
@@ -7368,71 +7356,9 @@ internal fun List<RaftHomeNotificationItem>.visibleHomeNotifications(): List<Raf
         notification.title.isNotBlank() || notification.body.isNotBlank()
     }
 
-internal fun List<RaftHomeNotificationItem>.homeAppUpdateBannerNotification(): RaftHomeNotificationItem? =
-    visibleHomeNotifications().firstOrNull { it.id == APP_UPDATE_HOME_NOTIFICATION_ID }
-
 internal fun List<RaftHomeNotificationItem>.nonAppUpdateHomeNotifications(): List<RaftHomeNotificationItem> =
     visibleHomeNotifications().filterNot { it.id == APP_UPDATE_HOME_NOTIFICATION_ID }
 
-internal const val HOME_APP_UPDATE_BANNER_TAG = "home_app_update_banner"
-
-/**
- * Wide layouts with a drawn top bar own the L1 app-update trigger in [RaftAppTopBarUpdateButton]
- * across all tabs; Home's sidebar only renders [HomeAppUpdateBanner] on narrow/phone layouts and
- * wide layouts without a top bar (e.g. Duo inner screen where `drawn == false`).
- */
-internal fun shouldShowHomeSidebarAppUpdateBanner(underAppShellTopBar: Boolean): Boolean =
-    !underAppShellTopBar
-
-internal fun homeAppUpdateBannerActionLabel(
-    notification: RaftHomeNotificationItem,
-    fallbackViewLabel: String,
-): String =
-    if (notification.primaryActionActive && notification.actionLabel.isNotBlank()) {
-        notification.actionLabel
-    } else {
-        fallbackViewLabel
-    }
-
-@Composable
-internal fun HomeAppUpdateBanner(
-    notification: RaftHomeNotificationItem,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .testTag(HOME_APP_UPDATE_BANNER_TAG)
-                .background(RaftColor.FillMuted)
-                .raftClickable(onClick = onClick, tier = RaftHoverTier.Subtle)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        RaftLucideIcon(
-            RaftLucideIconName.CircleArrowUp,
-            modifier = Modifier.size(16.dp),
-            color = RaftColor.TextBlackArgb
-        )
-        Text(
-            text = notification.title.ifBlank { notification.body },
-            modifier = Modifier.weight(1f),
-            style = RaftType.ButtonBold.copy(fontSize = 12.sp, lineHeight = 15.sp),
-            color = RaftColor.TextBlack,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = homeAppUpdateBannerActionLabel(notification, fallbackViewLabel = stringResource(Res.string.app_update_view)),
-            style = RaftType.Caption.withRaftFontWeight(FontWeight.Bold).copy(fontSize = 11.sp, lineHeight = 14.sp),
-            color = RaftColor.TextBlack,
-            maxLines = 1
-        )
-        RaftLucideIcon(RaftLucideIconName.ChevronRight, modifier = Modifier.size(16.dp), color = RaftColor.TextBlackArgb)
-    }
-    Box(modifier = Modifier.fillMaxWidth().height(RaftAppStroke.Thin).background(RaftColor.BorderSeam))
-}
 /**
  * The notification center (web NotificationCenter on raft-ui's NotificationCenterPopup, `size="md"`):
  * a 288dp (`h-72`) popover; a 52dp head with the title (`text-headline`) and the count (Space Mono

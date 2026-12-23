@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import build.raft.app.AuthenticatedProductPager
 import build.raft.app.AuthenticatedProductRoute
+import build.raft.app.shell.LocalRaftAppShellTopLevelPage
 import build.raft.app.shell.LocalRaftLinkNavigator
 import build.raft.app.NetworkRaftBrowserSignInApi
 import build.raft.app.shell.RAFT_SHELL_INSTANCE_ID
@@ -596,6 +597,7 @@ internal fun SettingsWebViewPageScaffold(
                 onBack = if (settingsWebViewHandlesBack(suppressRootBack, navigationState.canGoBack)) ::goBackOrClose else null,
                 trailingContent = trailingContent,
                 nativeActions = nativeActions,
+                topLevelPage = LocalRaftAppShellTopLevelPage.current,
             )
         }
         // One load line for the body: it stays composed while the placeholder gives way to the page.

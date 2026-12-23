@@ -1787,7 +1787,7 @@ internal fun SharedActivityPanelContent(
                     null
                 },
         )
-        RaftAppShellBodyTopBanner()
+        RaftAppShellBodyTopBanner(topLevelPage = mainTab)
         // Task #164 (stdrc O2): under the head, above the filters; the rows and counts stay.
         // While the read warehouse is only behind (`state.stale`) there is no notice (artin): the
         // rows keep the last good result and update silently once a fresh read lands.
