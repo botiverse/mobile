@@ -244,7 +244,6 @@ class RealReadReceiptRepository(
                     ?: throw IllegalStateException("Unread response does not match MarkConversationUnreadResponse")
             }
         )
-    }
 
     override suspend fun markInboxReadAll(serverId: ServerId): DataResult<ReadReceiptResult> =
         markInboxReadAll(serverId, clientRequestId = null)
