@@ -4651,14 +4651,9 @@ internal class RaftSharedStoreProvider private constructor(
             return null
         }
         val selectedServerStore = selectedServerStores.get(scope)
-        val serverId =
-            if (scope.conversationServerId != null) {
-                scope.conversationServerId
-            } else if (selectedServerStore != null) {
-                selectedServerStore.selectedServerId.value
-            } else {
-                scope.initialServerId
-            } ?: return null
+        val windowServerId =
+            if (selectedServerStore != null) selectedServerStore.selectedServerId.value else scope.initialServerId
+        val serverId = scope.conversationServerId ?: windowServerId ?: return null
         return AuthenticatedRouteOwner(
             environmentId = environmentId,
             accountId = authContext.accountId,
