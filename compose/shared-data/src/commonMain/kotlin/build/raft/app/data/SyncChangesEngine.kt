@@ -75,8 +75,8 @@ import kotlin.time.TimeSource
 /** The shortest wait a `retryAfterMs` may ask for (slock sends about 2 s). */
 @RaftCoreInternalApi const val SYNC_CHANGES_RETRY_AFTER_MIN_MILLIS: Long = 1_000L
 
-/** The longest wait a `retryAfterMs` may ask for. */
-@RaftCoreInternalApi const val SYNC_CHANGES_RETRY_AFTER_MAX_MILLIS: Long = 30_000L
+/** The longest wait a `retryAfterMs` may ask for (slock #19767/#19768: 60 s * 1.25 = 75 s). */
+@RaftCoreInternalApi const val SYNC_CHANGES_RETRY_AFTER_MAX_MILLIS: Long = 75_000L
 
 /** A server `retryAfterMs`, clamped to [SYNC_CHANGES_RETRY_AFTER_MIN_MILLIS]..[SYNC_CHANGES_RETRY_AFTER_MAX_MILLIS]. */
 @RaftCoreInternalApi fun syncRetryAfterMillis(serverMillis: Long): Long =

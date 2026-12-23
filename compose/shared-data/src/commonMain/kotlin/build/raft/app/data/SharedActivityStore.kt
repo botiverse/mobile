@@ -5084,7 +5084,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val priorRetries = rowRereadPending[scopeId]?.insertRetries
         requestRowRereadLocked(scopeId, trigger)
         rowRereadPending[scopeId]?.let { entry ->
-            rowRereadPending[scopeId] = entry.copy(insertRetries = maxOf(retries, priorRetries ?: 0))
+            // Asks merged into one read: the one that may still ask again wins (a no-retry ask must not end it; slock #19779).
+            rowRereadPending[scopeId] = entry.copy(insertRetries = minOf(retries, priorRetries ?: retries))
         }
     }
 
