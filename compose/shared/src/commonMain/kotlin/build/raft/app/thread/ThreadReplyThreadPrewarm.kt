@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.RaftTaskConversationChannelKind
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ReplyCacheProducerContext
 import build.raft.app.ReplyCacheProvenance
@@ -8,12 +9,14 @@ import build.raft.app.ReplyThreadResolveKey
 import build.raft.app.thread.SharedThreadDataSource.FocusedInitialContextOutcome
 import build.raft.app.threadPayloadOwnerScopeId
 import build.raft.app.traceId
+import build.raft.app.data.ActivityPrewarmRateLimitedCode
 import build.raft.app.data.ActivityReplyThreadPrewarmKey
 import build.raft.app.data.ActivityReplyThreadPrewarmMarker
 import build.raft.app.data.ConversationRepository
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
 import build.raft.app.data.EmptyReason
+import build.raft.app.data.RaftRateLimitNote
 import build.raft.app.data.RawMessagePage
 import build.raft.app.data.ScreenError
 import build.raft.app.data.SelectedServerStore
@@ -28,11 +31,14 @@ import build.raft.app.model.MessageId
 import build.raft.app.model.ThreadId
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
 import build.raft.app.network.sync.ThreadEnteredScopeSnapshotLoader
+import build.raft.app.settings.buildStandaloneConversationThreadLaunchPayload
 import build.raft.app.staleReplyCacheProvenanceResult
+import build.raft.app.taskConversationLaunchIdentity
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 
 /**
  * The reply-thread resolutions of [SharedThreadDataSource] (which thread stream a parent message
@@ -228,7 +234,7 @@ internal class ThreadReplyThreadPrewarm(
         marker: ActivityReplyThreadPrewarmMarker
     ): DataResult<Unit> {
         val key = marker.key
-        if (key.isConversation) return prewarmActivityConversation(key)
+        if (key.isConversation) return prewarmActivityConversation(marker)
         if (
             key.serverId.isBlank() ||
             key.parentChannelId.isBlank() ||
@@ -270,25 +276,29 @@ internal class ThreadReplyThreadPrewarm(
         val durableRevAtRequest =
             replyResolutionScope.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?.let { partition -> enteredScopeSnapshotLoader?.currentLocalRev(partition) }
+        val rateLimit = RaftRateLimitNote()
         val result =
             payloadCache.prewarm(
                 serverId = key.serverId,
                 threadId = key.threadChannelId,
-                ownerScopeId = payloadOwnerScopeId
+                ownerScopeId = payloadOwnerScopeId,
+                pooled = !marker.pressed,
             ) {
                 val fetched =
-                    fetchInitialReplyThreadPayloadFromRepository(
-                        session = session,
-                        basePayload = basePayload,
-                        requestPriority = DataRequestPriority.Background,
-                        replyResolutionScope = replyResolutionScope,
-                        onRawReplyPage =
-                            if (durableCommitGeneration == null) {
-                                null
-                            } else {
-                                { threadChannelId, page -> fetchedPage = threadChannelId to page }
-                            }
-                    )
+                    withContext(rateLimit) {
+                        fetchInitialReplyThreadPayloadFromRepository(
+                            session = session,
+                            basePayload = basePayload,
+                            requestPriority = marker.requestPriority(),
+                            replyResolutionScope = replyResolutionScope,
+                            onRawReplyPage =
+                                if (durableCommitGeneration == null) {
+                                    null
+                                } else {
+                                    { threadChannelId, page -> fetchedPage = threadChannelId to page }
+                                }
+                        )
+                    }
                 val payload =
                     when (fetched) {
                         is DataResult.Content -> fetched.data
@@ -321,28 +331,29 @@ internal class ThreadReplyThreadPrewarm(
                 )
             }
         }
-        return when (result) {
-            is DataResult.Content -> DataResult.Content(Unit)
-            is DataResult.Empty -> result
-            is DataResult.Error -> result
-            is DataResult.NoPermission -> result
-        }
+        return result.toPrewarmResult(rateLimit)
     }
 
     /**
-     * artin #111: warm a channel / DM row of the Activity viewport. Fetches, at Background priority, the
-     * exact focused `messages/context` (+ `channels/:id`) the Activity open of that row makes, into the
-     * same app-scope payload cache and single-flight prewarm slot the open reads
+     * artin #111: warm a channel / DM / task conversation row of the Activity viewport. Fetches, at
+     * Background priority (a pressed row's at the open's own, #proj-mobile:#743), the exact focused
+     * `messages/context` (+ `channels/:id`) the Activity open of that row makes, into the same app-scope
+     * payload cache and single-flight prewarm slot the open reads
      * ([SharedThreadPayloadStore.prewarm] / [SharedThreadPayloadStore.joinOrConsumePrewarmWithOutcome]).
      * Skips the request when the cache already holds this conversation's current content including the
      * anchor. The open still validates the warmed payload against its own route before using it.
      */
-    private suspend fun prewarmActivityConversation(key: ActivityReplyThreadPrewarmKey): DataResult<Unit> {
+    private suspend fun prewarmActivityConversation(marker: ActivityReplyThreadPrewarmMarker): DataResult<Unit> {
+        val key = marker.key
         fun identityMissing() =
             DataResult.Error(ScreenError(code = "thread_prewarm_identity_missing", retryable = false))
         val surfaceKind =
             key.conversationSurfaceKind
-                ?.takeIf { it == RaftThreadSurfaceKind.Channel || it == RaftThreadSurfaceKind.DirectMessage }
+                ?.takeIf {
+                    it == RaftThreadSurfaceKind.Channel ||
+                        it == RaftThreadSurfaceKind.DirectMessage ||
+                        it == RaftTaskConversationChannelKind
+                }
                 ?: return identityMissing()
         val anchorMessageId = key.anchorMessageId?.takeIf { it.isNotBlank() } ?: return identityMissing()
         if (key.serverId.isBlank() || key.threadChannelId.isBlank()) return identityMissing()
@@ -364,49 +375,45 @@ internal class ThreadReplyThreadPrewarm(
             )
             return DataResult.Content(Unit)
         }
-        val isDirectMessage = surfaceKind == RaftThreadSurfaceKind.DirectMessage
-        // Mirrors the route payload of a non-task channel / DM open (ThreadRoutePayload), so the warmed
-        // payload carries the same route-derived header flags as the open's own answer would.
         val basePayload =
-            RaftThreadScreenPayload(
-                status = "loading",
-                surfaceKind = surfaceKind,
-                channelKind = surfaceKind,
-                sourceThreadId = key.threadChannelId,
-                streamChannelId = key.threadChannelId,
-                memberScopedMentions = isDirectMessage,
-                focusedMessageId = anchorMessageId,
-                selectedTab = "chat",
-                navigationLabel = "Back",
-                showModeTabs = true,
-                showMembersAction = !isDirectMessage,
-                showSettingsAction = !isDirectMessage,
-                showTaskOpenActions = true,
-                showTaskStatusActions = true,
-            )
+            if (surfaceKind == RaftTaskConversationChannelKind) {
+                // The payload the row's open starts from (toTaskConversationOpenRequestOrNull).
+                buildStandaloneConversationThreadLaunchPayload(
+                    conversation = taskConversationLaunchIdentity(ChannelId(key.threadChannelId)),
+                    timeContext = null,
+                    anchorMessageId = anchorMessageId,
+                )?.toInitialPayloadOrNull(fallbackInstanceId = "activity-prewarm-${key.threadChannelId}")
+                    ?: return identityMissing()
+            } else {
+                conversationPrewarmBasePayload(key.threadChannelId, surfaceKind, anchorMessageId)
+            }
         diagnosticsLogger(
             "thread_conversation_prewarm_start threadId=${key.threadChannelId} surface=$surfaceKind " +
-                "anchor=$anchorMessageId priority=background"
+                "anchor=$anchorMessageId priority=${marker.requestPriority().name.lowercase()}"
         )
+        val rateLimit = RaftRateLimitNote()
         val result =
             payloadCache.prewarm(
                 serverId = key.serverId,
                 threadId = key.threadChannelId,
-                ownerScopeId = payloadOwnerScopeId
+                ownerScopeId = payloadOwnerScopeId,
+                pooled = !marker.pressed,
             ) {
                 if (!isCurrentReplyCacheProvenance(resolutionScope.provenance)) {
                     return@prewarm staleReplyCacheProvenanceResult()
                 }
                 when (
                     val outcome =
-                        fetchFocusedInitialThreadPayloadFromRepository(
-                            session = session,
-                            basePayload = basePayload,
-                            routeThreadId = ThreadId(key.threadChannelId),
-                            accessFallback = null,
-                            replyResolutionScope = resolutionScope,
-                            requestPriority = DataRequestPriority.Background,
-                        )
+                        withContext(rateLimit) {
+                            fetchFocusedInitialThreadPayloadFromRepository(
+                                session = session,
+                                basePayload = basePayload,
+                                routeThreadId = ThreadId(key.threadChannelId),
+                                accessFallback = null,
+                                replyResolutionScope = resolutionScope,
+                                requestPriority = marker.requestPriority(),
+                            )
+                        }
                 ) {
                     is FocusedInitialContextOutcome.Loaded -> outcome.result
                     // The context answered for another conversation (or not at all): nothing to warm.
@@ -420,12 +427,58 @@ internal class ThreadReplyThreadPrewarm(
         (result as? DataResult.Content)?.data?.let { payload ->
             seedThreadAuthorProfiles(session.currentServerId, payload, source = "conversation_prewarm")
         }
-        return when (result) {
+        return result.toPrewarmResult(rateLimit)
+    }
+
+    private fun ActivityReplyThreadPrewarmMarker.requestPriority(): DataRequestPriority =
+        if (pressed) DataRequestPriority.Foreground else DataRequestPriority.Background
+
+    /** A prewarm's outcome for the Activity store: one a 429 ended says so, so the store waits. */
+    private fun DataResult<RaftThreadScreenPayload>.toPrewarmResult(rateLimit: RaftRateLimitNote): DataResult<Unit> =
+        when (this) {
             is DataResult.Content -> DataResult.Content(Unit)
-            is DataResult.Empty -> result
-            is DataResult.Error -> result
-            is DataResult.NoPermission -> result
+            is DataResult.Empty -> this
+            is DataResult.NoPermission -> this
+            is DataResult.Error ->
+                if (rateLimit.limited) {
+                    DataResult.Error(
+                        ScreenError(
+                            code = ActivityPrewarmRateLimitedCode,
+                            retryable = true,
+                            retryAfterMillis = rateLimit.retryAfterMillis,
+                        )
+                    )
+                } else {
+                    this
+                }
         }
+
+    /**
+     * Mirrors the route payload of a non-task channel / DM open (ThreadRoutePayload), so the warmed
+     * payload carries the same route-derived header flags as the open's own answer would.
+     */
+    private fun conversationPrewarmBasePayload(
+        channelId: String,
+        surfaceKind: String,
+        anchorMessageId: String,
+    ): RaftThreadScreenPayload {
+        val isDirectMessage = surfaceKind == RaftThreadSurfaceKind.DirectMessage
+        return RaftThreadScreenPayload(
+            status = "loading",
+            surfaceKind = surfaceKind,
+            channelKind = surfaceKind,
+            sourceThreadId = channelId,
+            streamChannelId = channelId,
+            memberScopedMentions = isDirectMessage,
+            focusedMessageId = anchorMessageId,
+            selectedTab = "chat",
+            navigationLabel = "Back",
+            showModeTabs = true,
+            showMembersAction = !isDirectMessage,
+            showSettingsAction = !isDirectMessage,
+            showTaskOpenActions = true,
+            showTaskStatusActions = true,
+        )
     }
 
     internal suspend fun resolveReplyThreadStream(

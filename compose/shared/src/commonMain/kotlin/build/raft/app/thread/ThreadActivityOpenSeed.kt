@@ -171,8 +171,8 @@ internal fun activitySeedReplyPreviewIsTruncated(truncated: Boolean?): Boolean =
 
 /**
  * Whether this message's body is only an Activity preview cut, loading or failed to load: the card
- * shows it as plain text (no Markdown, links or mentions of the cut text) and offers no action that
- * would copy, quote, translate or reuse the cut text as the message.
+ * shows it as Markdown made safe to cut ([activityCutPreviewMarkdown]), with links and mentions that open
+ * nothing, and offers no action that would copy, quote, translate or reuse the cut text as the message.
  */
 internal fun RaftThreadMessageItem.hasActivityCutBody(): Boolean =
     activityPreviewTruncated || activityPreviewLoadFailed
@@ -198,7 +198,7 @@ internal fun RaftThreadScreenPayload.hasTruncatedActivityPreview(): Boolean =
 /**
  * A cut seed message whose full copy did not arrive (the main load failed, or the page is offline):
  * no loading indicator that would spin forever; the card says the full message couldn't load instead,
- * still without rendering the cut text as the message.
+ * and the cut text still offers nothing the message would.
  */
 internal fun RaftThreadMessageItem.withActivityPreviewSettled(): RaftThreadMessageItem =
     if (activityPreviewTruncated) copy(activityPreviewTruncated = false, activityPreviewLoadFailed = true) else this

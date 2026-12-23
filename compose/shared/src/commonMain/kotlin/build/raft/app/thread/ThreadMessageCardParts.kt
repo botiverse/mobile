@@ -421,11 +421,18 @@ internal fun ThreadMessageFullBodyLoadingIndicator(modifier: Modifier = Modifier
 }
 
 /**
- * Whether a message body renders as Markdown (links, mentions, tags, app link chips). A cut Activity
- * preview ([hasActivityCutBody]) never does: it is plain text under its loading or failed note.
+ * Whether a message body renders as its own Markdown, whose links, mentions, tags and app link chips
+ * open. A cut Activity preview ([hasActivityCutBody]) never does ([threadMessageRendersCutMarkdown]).
  */
 internal fun threadMessageRendersRichBody(message: RaftThreadMessageItem, richContentEnabled: Boolean): Boolean =
     richContentEnabled && !message.hasActivityCutBody()
+
+/**
+ * Whether a message body is a cut Activity preview shown formatted, with nothing in it to open
+ * (#proj-mobile:#743, [ThreadMessageCutPreviewBody]), over its loading or failed note.
+ */
+internal fun threadMessageRendersCutMarkdown(message: RaftThreadMessageItem, richContentEnabled: Boolean): Boolean =
+    richContentEnabled && message.hasActivityCutBody()
 
 /**
  * Ends a cut Activity preview whose full message failed to load

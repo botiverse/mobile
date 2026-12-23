@@ -922,6 +922,8 @@ internal class SharedThreadPayloadStore(
         serverId: String,
         threadId: String,
         ownerScopeId: String,
+        /** False for a pressed Activity row (#proj-mobile:#743): it waits for no other prewarm. */
+        pooled: Boolean = true,
         fetch: suspend () -> DataResult<RaftThreadScreenPayload>
     ): DataResult<RaftThreadScreenPayload> = coroutineScope {
         val key = sharedThreadOwnedPayloadCacheKey(ownerScopeId, serverId, threadId)
@@ -958,7 +960,7 @@ internal class SharedThreadPayloadStore(
                     ?.takeIf { prewarmInFlightGenerations[key] === generation }
                     ?: failedPrewarmTakeovers[key]
                         ?.takeIf { failedPrewarmTakeoverGenerations[key] === generation }
-                    ?: newPrewarmFlightLocked(key, generation, pooled = true, fetch = fetch).also { candidate ->
+                    ?: newPrewarmFlightLocked(key, generation, pooled = pooled, fetch = fetch).also { candidate ->
                         created = candidate
                     }
             }
@@ -972,7 +974,8 @@ internal class SharedThreadPayloadStore(
      * A new prewarm flight for [key] under [generation], registered as the in-flight prewarm (not started).
      * Caller holds [prewarmMutex]. [pooled] flights (Activity / unread-pill prewarms) share [prewarmPool]
      * and the start rate limit; the background prefetch (#proj-mobile:#604) is not pooled: its queue has
-     * its own concurrency and token bucket, so it never delays those prewarms.
+     * its own concurrency and token bucket, so it never delays those prewarms. Nor is a pressed Activity
+     * row's (#proj-mobile:#743), which goes ahead of them.
      */
     private fun newPrewarmFlightLocked(
         key: SharedThreadOwnedPayloadCacheKey,

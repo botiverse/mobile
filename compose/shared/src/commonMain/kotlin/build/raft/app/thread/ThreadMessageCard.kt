@@ -2243,8 +2243,8 @@ private fun ThreadMessageCardContent(
                                                     horizontalAlignment = contentAlignment,
                                                     verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs),
                                                 ) {
-                                                // A cut Activity preview is plain text: no Markdown,
-                                                // link chips or mentions made from the cut text.
+                                                // A cut Activity preview is formatted too, but nothing
+                                                // in it opens (the branch after this one).
                                                 if (threadMessageRendersRichBody(message, richContentEnabled)) {
                                                     val markdownRenderSignature =
                                                         remember(message.id, bodyForRender, message.externalMentionSpans) {
@@ -2363,6 +2363,17 @@ private fun ThreadMessageCardContent(
                                                           }
                                                         }
                                                     }
+                                                } else if (threadMessageRendersCutMarkdown(message, richContentEnabled)) {
+                                                    ThreadMessageCutPreviewBody(
+                                                        // A cut preview's quote reply reads without its `msg=` line too.
+                                                        preview = stripQuoteReplyRefsForPreview(bodyForRender),
+                                                        fillWidth = !alignOwnMessageRight,
+                                                        textStyle = messageBodyTextStyle,
+                                                        highlightedMentions = highlightedMentions,
+                                                        isTagValid = isMarkdownTagValid,
+                                                        resolveTagLabel = resolveMarkdownTagLabel,
+                                                        findQuery = if (searchMatch) LocalThreadFindHighlightQuery.current else null,
+                                                    )
                                                 } else {
                                                     val findQuery = if (searchMatch) LocalThreadFindHighlightQuery.current else null
                                                     Text(

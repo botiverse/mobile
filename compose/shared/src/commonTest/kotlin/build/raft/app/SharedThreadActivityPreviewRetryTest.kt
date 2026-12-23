@@ -28,6 +28,7 @@ import build.raft.app.thread.hasActivityCutBody
 import build.raft.app.thread.hasFailedActivityPreview
 import build.raft.app.thread.offlineStandInRecoveryAction
 import build.raft.app.thread.threadMessageMenuCapabilities
+import build.raft.app.thread.threadMessageRendersCutMarkdown
 import build.raft.app.thread.threadMessageRendersRichBody
 import build.raft.app.thread.toThreadReplyMetadata
 import build.raft.app.thread.toThreadTimelineSlice
@@ -383,6 +384,7 @@ class SharedThreadActivityPreviewRetryTest {
         val slice = failedPayload.toThreadTimelineSlice()
         for (cutMessage in listOf(truncated, failed, retrying)) {
             assertFalse(threadMessageRendersRichBody(cutMessage, richContentEnabled = true))
+            assertTrue(threadMessageRendersCutMarkdown(cutMessage, richContentEnabled = true))
             val caps =
                 threadMessageMenuCapabilities(
                     message = cutMessage,
@@ -393,6 +395,7 @@ class SharedThreadActivityPreviewRetryTest {
             assertFalse(caps.copyText, "cut preview must not unlock copyText")
         }
         assertTrue(threadMessageRendersRichBody(hydrated, richContentEnabled = true))
+        assertFalse(threadMessageRendersCutMarkdown(hydrated, richContentEnabled = true))
         val hydratedCaps =
             threadMessageMenuCapabilities(
                 message = hydrated,

@@ -39,7 +39,6 @@ import build.raft.app.data.ActivityDoneTraceEvent
 import build.raft.app.data.ActivityFilterChoice
 import build.raft.app.data.ActivityFilterPreferenceRepository
 import build.raft.app.data.ActivityReappearCause
-import build.raft.app.data.ActivityReplyThreadPrewarmKey
 import build.raft.app.data.ActivityReplyThreadPrewarmMarker
 import build.raft.app.data.ActivitySeqChange
 import build.raft.app.data.activityDoneTraceRowKind
@@ -2866,7 +2865,7 @@ internal fun SharedActivityList(
         }
         val activityItemsByKey = presentedItems.associateBy(InboxItem::key)
         snapshotFlow {
-            // In display order (top first), so the conversation cap keeps the topmost visible rows.
+            // In display order (top first), so the cap keeps the topmost visible rows.
             listState.layoutInfo.visibleItemsInfo
                 .mapNotNull { itemInfo ->
                     itemInfo.key as? String
@@ -2876,10 +2875,11 @@ internal fun SharedActivityList(
             .collect { visibleItemKeys ->
                 val serverId = snapshot.server.id.value
                 val visibleItems = visibleItemKeys.mapNotNull { key -> activityItemsByKey[key] }
-                val markers =
-                    visibleItems.mapNotNull { item -> item.toReplyThreadPrewarmMarker(serverId) }.toSet() +
-                        activityVisibleConversationPrewarmMarkers(visibleItems, serverId)
-                onIntent(SharedActivityIntent.PrewarmVisibleReplyThreads(markers))
+                onIntent(
+                    SharedActivityIntent.PrewarmVisibleReplyThreads(
+                        activityVisiblePrewarmMarkers(visibleItems, serverId).toSet()
+                    )
+                )
             }
     }
     DisposableEffect(listState) {
@@ -3073,6 +3073,13 @@ internal fun SharedActivityList(
         )
         currentItem.activityOpenReadIntent()?.let(onIntent)
         onOpenItem(currentItem)
+    }
+    // #proj-mobile:#743: a finger down on a resting row loads its message at once. One that only stops a
+    // fling opens nothing, so it asks for nothing.
+    fun prewarmPressedRow(renderedItemKey: String) {
+        if (listState.isScrollInProgress) return
+        val marker = committedRowItem(renderedItemKey)?.toActivityPrewarmMarker(snapshot.server.id.value) ?: return
+        onIntent(SharedActivityIntent.PrewarmPressedRow(marker))
     }
     fun openRowMenu(renderedItemKey: String, anchor: RaftPopoverAnchor) {
         if (pendingRowExits.isExiting(renderedItemKey)) return
@@ -3613,6 +3620,7 @@ internal fun SharedActivityList(
                                         },
                                     captureMenuAnchor = !listState.isScrollInProgress,
                                     onOpen = { openRow(item.key) },
+                                    onPressed = { prewarmPressedRow(item.key) },
                                     onOpenMenu = { anchor -> openRowMenu(item.key, anchor) },
                                     onSwipeDoneStart = { startSwipeDone(item.key) },
                                     onSwipeDone = { completePendingRowExit(item.key) },
@@ -3871,7 +3879,9 @@ internal fun activityReplyThreadPrewarmNextAfterClick(
     return listOfNotNull(
         items
         .drop(clickedIndex + 1)
-        .firstNotNullOfOrNull { item -> item.toReplyThreadPrewarmMarker(serverId) }
+        .firstNotNullOfOrNull { item ->
+            item.takeIf { it.unreadCount > 0 }?.toReplyThreadPrewarmMarker(serverId)
+        }
     )
 }
 
@@ -4070,72 +4080,6 @@ internal fun activityRowActionIcon(item: InboxItem, actionId: String): RaftLucid
         "mute-activity" -> RaftLucideIconName.BellOff
         else -> error("unknown Activity row action: $actionId")
     }
-
-/**
- * artin #111: at most this many channel / DM rows of the viewport are warmed at once (the topmost
- * ones). Each costs one `messages/context` and one `channels/:id` request at Background priority.
- */
-internal const val ActivityVisibleConversationPrewarmCap = 4
-
-/** The first [cap] visible channel / DM rows (in display order) as prewarm markers. */
-internal fun activityVisibleConversationPrewarmMarkers(
-    visibleItems: List<InboxItem>,
-    serverId: String,
-    cap: Int = ActivityVisibleConversationPrewarmCap,
-): List<ActivityReplyThreadPrewarmMarker> =
-    visibleItems
-        .asSequence()
-        .mapNotNull { item -> item.toConversationPrewarmMarker(serverId) }
-        .distinctBy { marker -> marker.key }
-        .take(cap.coerceAtLeast(0))
-        .toList()
-
-/**
- * artin #111: a channel / DM row's prewarm marker: the conversation's own channel id and the exact
- * message the row opens at ([resolveInboxAnchorMessageId]), so the warmed `messages/context` is the
- * request the open itself would make. Task conversations, threads and other kinds are not warmed here.
- */
-internal fun InboxItem.toConversationPrewarmMarker(serverId: String): ActivityReplyThreadPrewarmMarker? {
-    val surfaceKind =
-        when (kind) {
-            InboxItemKind.Channel -> RaftThreadSurfaceKind.Channel
-            InboxItemKind.DirectMessage -> RaftThreadSurfaceKind.DirectMessage
-            else -> return null
-        }
-    if (isTaskConversation) return null
-    val normalizedServerId = serverId.trim().takeIf { it.isNotBlank() } ?: return null
-    val normalizedChannelId = channelId.value.trim().takeIf { it.isNotBlank() } ?: return null
-    val anchor = resolveInboxAnchorMessageId()?.value?.trim()?.takeIf { it.isNotBlank() } ?: return null
-    return ActivityReplyThreadPrewarmMarker(
-        key =
-            ActivityReplyThreadPrewarmKey(
-                serverId = normalizedServerId,
-                parentChannelId = "",
-                parentMessageId = "",
-                threadChannelId = normalizedChannelId,
-                conversationSurfaceKind = surfaceKind,
-                anchorMessageId = anchor,
-            )
-    )
-}
-
-internal fun InboxItem.toReplyThreadPrewarmMarker(serverId: String): ActivityReplyThreadPrewarmMarker? {
-    if (kind != InboxItemKind.Thread || unreadCount <= 0) return null
-    val normalizedServerId = serverId.trim().takeIf { it.isNotBlank() } ?: return null
-    val normalizedParentChannelId = parentChannelId?.value?.trim()?.takeIf { it.isNotBlank() } ?: return null
-    val normalizedParentMessageId = parentMessageId?.value?.trim()?.takeIf { it.isNotBlank() } ?: return null
-    val normalizedThreadChannelId = threadChannelId?.value?.trim()?.takeIf { it.isNotBlank() } ?: return null
-    if (normalizedThreadChannelId == normalizedParentChannelId) return null
-    return ActivityReplyThreadPrewarmMarker(
-        key =
-            ActivityReplyThreadPrewarmKey(
-                serverId = normalizedServerId,
-                parentChannelId = normalizedParentChannelId,
-                parentMessageId = normalizedParentMessageId,
-                threadChannelId = normalizedThreadChannelId
-            )
-    )
-}
 
 /** RFC 077: the assistant named next to this row's sender; never on system or mention-action rows. */
 internal fun InboxItem.previewDelegatedBy(): MessageDelegatedBy? =

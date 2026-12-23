@@ -1402,6 +1402,8 @@ internal fun ActivityConversationListRow(
     onOpen: () -> Unit,
     onOpenMenu: (RaftPopoverAnchor) -> Unit,
     modifier: Modifier = Modifier,
+    /** The finger or mouse went down on the row, before a tap opens it (#proj-mobile:#743). */
+    onPressed: () -> Unit = {},
     /** The swipe's Done button (ActivitySwipeActionsBox); null: no Done button. */
     onSwipeDone: (() -> Unit)? = null,
     /** Called synchronously at swipe-Done commit time; returning false cancels the exit cleanly. */
@@ -1594,7 +1596,10 @@ internal fun ActivityConversationListRow(
                             narrowRow = activityTaskStatusPixelOnlyForRow(contentWidth)
                             measuredListWidth = rowWidth + layout.shapeInset * 2
                         }
-                        .activityRowGestures(openGestureKey, captureMenuAnchor, onOpen, onOpenMenu, onPressedChange = { pressed = it })
+                        .activityRowGestures(openGestureKey, captureMenuAnchor, onOpen, onOpenMenu, onPressedChange = { down ->
+                            pressed = down
+                            if (down) onPressed()
+                        })
                         // One focusable button per row for screen readers: title, preview and marks read
                         // together, and the accessibility click opens the row like a tap.
                         .semantics(mergeDescendants = true) {
