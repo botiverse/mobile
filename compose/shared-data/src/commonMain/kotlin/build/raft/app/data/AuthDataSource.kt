@@ -598,11 +598,18 @@ class SharedAuthDataSource(
                 is AuthApiResult.Success -> response.data
                 is AuthApiResult.Failure -> return response.toSharedAuthFailure()
             }
+        var mergedUser: StoredAuthUser? = null
         sessionStore.updateMetadata(expectedAccountId = current.user.id) { latest ->
-            latest.copy(user = updatedUser)
+            // POST /api/auth/me/complete-profile omits firstPasswordSetAt; preserve what /auth/me or password login told us (slock #19756).
+            val nextUser =
+                updatedUser.copy(
+                    firstPasswordSetAt = updatedUser.firstPasswordSetAt ?: latest.user.firstPasswordSetAt,
+                )
+            mergedUser = nextUser
+            latest.copy(user = nextUser)
         }
         val persisted = sessionStore.readSession()
-        if (persisted == null || persisted.user.id != current.user.id || persisted.user != updatedUser) {
+        if (persisted == null || persisted.user.id != current.user.id || persisted.user != mergedUser) {
             return SharedAuthResult.Unauthenticated
         }
         return SharedAuthResult.Success(persisted)

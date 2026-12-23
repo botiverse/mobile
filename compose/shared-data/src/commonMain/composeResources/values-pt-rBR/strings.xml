@@ -3037,6 +3037,8 @@
     <string name="home_second_factor_recovery_cancel">Cancelar redefinição</string>
     <string name="home_second_factor_recovery_cancelled">Redefinição cancelada. A verificação em duas etapas continua ativada, e enviamos um e-mail para você.</string>
     <string name="home_second_factor_recovery_cancel_failed">A redefinição não foi cancelada. Tente novamente.</string>
+    <string name="home_first_password_notice_title">Uma senha foi adicionada</string>
+    <string name="home_first_password_notice_body">A primeira senha da sua conta foi definida em %1$s. Todos os dispositivos foram desconectados, e seus computadores continuaram conectados. Fez isso porque outra pessoa pode ter entrado? Em Dispositivos conectados, desconecte o que os dispositivos desconectados aprovaram. Para desconectar também todos os computadores e a raft CLI, altere a senha. Não foi você? Saia e redefina a senha na página de login.</string>
     <string name="home_notification_usage_limit_title">%1$s esgotado</string>
     <string name="home_notification_usage_limit_body_one">%1$d agente em %2$s pode ficar pausado até que o uso volte a ficar disponível.</string>
     <string name="home_notification_usage_limit_body_many">%1$d agentes em %2$s podem ficar pausados até que o uso volte a ficar disponível.</string>

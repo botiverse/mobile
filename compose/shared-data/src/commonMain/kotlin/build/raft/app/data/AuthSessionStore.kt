@@ -567,7 +567,13 @@ data class StoredAuthUser(
      * `composerSendKey`, botiverse/slock #13051 `packages/shared/src/composerSendKey.ts`):
      * `"mod_enter"` = ⌘Enter / Ctrl+Enter sends, `null` or `"enter"` = Enter sends (default).
      */
-    val composerSendKey: String? = null
+    val composerSendKey: String? = null,
+    /**
+     * `GET /api/auth/me` and password `POST /api/auth/login` only (`botiverse/slock #19756`
+     * `services/firstPassword.ts`): ISO timestamp when the account's first password was recently
+     * set, or null when nothing should be shown. Omitted from profile/avatar updates.
+     */
+    val firstPasswordSetAt: String? = null
 ) {
     val requiresProfileSetup: Boolean
         get() = profileSetupCompletedAt.isNullOrBlank()

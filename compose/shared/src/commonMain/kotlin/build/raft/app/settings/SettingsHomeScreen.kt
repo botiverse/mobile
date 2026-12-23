@@ -57,6 +57,7 @@ import build.raft.app.openPinnedMemberDirectMessage
 import build.raft.app.members.rememberRaftMemberAppBotResolver
 import build.raft.app.members.rememberRaftMemberAvatarResolver
 import build.raft.app.rememberRaftScopedAgentStatusResolver
+import build.raft.app.rememberHomeFirstPasswordNotice
 import build.raft.app.rememberHomeJointInvites
 import build.raft.app.rememberHomeSeatJoinBlocks
 import build.raft.app.rememberHomeSecondFactorRecovery
@@ -93,6 +94,7 @@ import build.raft.app.RaftHomeServerDrawerSection
 import build.raft.app.RaftHomeShellLabels
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftStructuralHomeShell
+import build.raft.app.data.FIRST_PASSWORD_HOME_NOTIFICATION_ID
 import build.raft.app.SECOND_FACTOR_RECOVERY_HOME_NOTIFICATION_ID
 import build.raft.app.SharedThreadComposerDraftPersistSlice
 import build.raft.app.SharedThreadComposerDraftProjection
@@ -397,6 +399,10 @@ internal fun SharedHomeScreen(
     usageLimitAttentionStore: build.raft.app.data.SharedUsageLimitAttentionStore? = null,
     seatJoinBlocksStore: build.raft.app.data.SharedSeatJoinBlocksStore? = null,
     serverFeatureFlags: build.raft.app.data.SharedServerFeatureFlags? = null,
+    /** Live signed-in account user (from `SharedAuthGateState.Ready`), when available; falls back to cached Home session user. */
+    liveAccountUser: build.raft.app.data.StoredAuthUser? = null,
+    /** Opens Settings › Account › Signed-in devices (first-password notice's View, slock #19756). */
+    onOpenSignedInDevices: () -> Unit = {},
     onOpenBilling: () -> Unit = {},
     onAskSeatJoin: (
         server: build.raft.app.model.ServerSummary,
@@ -925,10 +931,17 @@ internal fun SharedHomeScreen(
                         "directMessageDraftIds=${directMessageDraftIds.joinToString(separator = ",")}"
                 )
             }
-            // Account security first (web useSystemNotifications), then joint invites (web "0a"),
-            // then server-backed usage-limit attention cards (web "0"), then seat-join blocks ("0b").
+            val effectiveAccountUser = liveAccountUser ?: current.session.user
+            val firstPasswordNotice =
+                rememberHomeFirstPasswordNotice(
+                    accountId = effectiveAccountUser.id,
+                    firstPasswordSetAt = effectiveAccountUser.firstPasswordSetAt,
+                )
+            // Account security first (web useSystemNotifications: two-step reset, then first password),
+            // then joint invites (web "0a"), then server-backed usage-limit attention cards (web "0"),
+            // then seat-join blocks ("0b").
             val notificationItems =
-                listOfNotNull(secondFactorRecovery.item) +
+                listOfNotNull(secondFactorRecovery.item, firstPasswordNotice.item) +
                     jointInvites.items +
                     usageLimitAttention.items +
                     seatJoinBlocks.items +
@@ -1095,6 +1108,8 @@ internal fun SharedHomeScreen(
                     when {
                         notification.id == SECOND_FACTOR_RECOVERY_HOME_NOTIFICATION_ID ->
                             secondFactorRecovery.cancel()
+                        notification.id == FIRST_PASSWORD_HOME_NOTIFICATION_ID ->
+                            onOpenSignedInDevices()
                         jointInviteId != null ->
                             jointInviteStore?.dispatch(build.raft.app.data.SharedJointInviteIntent.Accept(jointInviteId))
                         usageLimitIncidentId != null -> {
@@ -1131,8 +1146,10 @@ internal fun SharedHomeScreen(
                     val jointInviteId = notification.id.jointInviteIdFromHomeNotificationIdOrNull()
                     val usageLimitIncidentId = notification.id.usageLimitIdFromHomeNotificationIdOrNull()
                     val seatJoinBlockId = notification.id.seatJoinBlockIdFromHomeNotificationIdOrNull()
-                    if (notification.security) {
-                        // Not dismissible (no Dismiss is drawn): it goes only when the reset does.
+                    if (!notification.dismissible) {
+                        // Not dismissible (no Dismiss is drawn): e.g. a pending two-step reset goes only when the reset does.
+                    } else if (notification.id == FIRST_PASSWORD_HOME_NOTIFICATION_ID) {
+                        firstPasswordNotice.dismiss()
                     } else if (jointInviteId != null) {
                         jointInviteStore?.dispatch(build.raft.app.data.SharedJointInviteIntent.Dismiss(jointInviteId))
                     } else if (usageLimitIncidentId != null) {

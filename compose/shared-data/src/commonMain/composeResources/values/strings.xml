@@ -3041,6 +3041,8 @@
     <string name="home_second_factor_recovery_cancel">Cancel reset</string>
     <string name="home_second_factor_recovery_cancelled">Reset cancelled. Two-step verification stays on, and we emailed you.</string>
     <string name="home_second_factor_recovery_cancel_failed">The reset wasn't cancelled. Try again.</string>
+    <string name="home_first_password_notice_title">A password was added</string>
+    <string name="home_first_password_notice_body">Your account's first password was set on %1$s. Every device was signed out, and your Computers stayed connected. Did this because someone else may have been signed in? Disconnect what signed-out devices approved in Signed-in devices. To disconnect every Computer and the raft CLI too, change your password. Not you? Sign out and use Forgot password.</string>
     <string name="home_notification_usage_limit_title">%1$s used up</string>
     <string name="home_notification_usage_limit_body_one">%1$d agent on %2$s may pause until usage is available again.</string>
     <string name="home_notification_usage_limit_body_many">%1$d agents on %2$s may pause until usage is available again.</string>

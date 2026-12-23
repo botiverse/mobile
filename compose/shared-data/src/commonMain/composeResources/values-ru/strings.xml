@@ -3037,6 +3037,8 @@
     <string name="home_second_factor_recovery_cancel">Отменить сброс</string>
     <string name="home_second_factor_recovery_cancelled">Сброс отменён. Двухэтапная аутентификация остаётся включённой. Мы отправили вам письмо.</string>
     <string name="home_second_factor_recovery_cancel_failed">Не удалось отменить сброс. Попробуйте ещё раз.</string>
+    <string name="home_first_password_notice_title">Добавлен пароль</string>
+    <string name="home_first_password_notice_body">Первый пароль вашего аккаунта задан %1$s. На всех устройствах выполнен выход, компьютеры остались подключёнными. Сделали это, потому что в аккаунт мог войти кто-то ещё? В разделе «Устройства со входом» отключите одобренное с устройств, где выполнен выход. Чтобы отключить и все компьютеры, и raft CLI, смените пароль. Это были не вы? Выйдите и сбросьте пароль на странице входа.</string>
     <string name="home_notification_usage_limit_title">%1$s: исчерпано</string>
     <string name="home_notification_usage_limit_body_one">%1$d агент на компьютере %2$s может быть приостановлен, пока лимит не сбросится.</string>
     <string name="home_notification_usage_limit_body_many">%1$d агентов на компьютере %2$s могут быть приостановлены, пока лимит не сбросится.</string>

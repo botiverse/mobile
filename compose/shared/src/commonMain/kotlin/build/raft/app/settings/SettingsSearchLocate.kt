@@ -199,6 +199,13 @@ internal enum class SettingsSearchSeekStep {
     /** Scroll on by most of a screen, to compose the rows below. */
     Scroll,
 
+    /**
+     * An async section appeared after the forward pass already scrolled past index 0 (e.g. Account
+     * › Signed-in devices or Login & security loading above Usage/Session): jump back to the top so
+     * a fresh forward scan composes the newly inserted rows.
+     */
+    RestartFromTop,
+
     /** Stop: the person scrolled the page themselves, which replaces the intent. */
     Stop,
 }
@@ -213,10 +220,15 @@ internal fun settingsSearchSeekStep(
     userScrolling: Boolean,
     itemCount: Int,
     canScrollForward: Boolean,
+    itemsGrewSincePassStart: Boolean = false,
+    firstVisibleItemIndex: Int = 0,
 ): SettingsSearchSeekStep =
     when {
         userScrolling -> SettingsSearchSeekStep.Stop
-        anchorComposed || itemCount == 0 || !canScrollForward -> SettingsSearchSeekStep.Wait
+        anchorComposed || itemCount == 0 -> SettingsSearchSeekStep.Wait
+        !canScrollForward ->
+            if (itemsGrewSincePassStart && firstVisibleItemIndex > 0) SettingsSearchSeekStep.RestartFromTop
+            else SettingsSearchSeekStep.Wait
         else -> SettingsSearchSeekStep.Scroll
     }
 
@@ -245,22 +257,36 @@ private suspend fun seekSettingsSearchAnchor(locator: SettingsSearchLocator, sta
     if (locator.settled) return
     var scrolled = false
     var userStopped = false
+    var passStartItemCount: Int? = null
     withTimeoutOrNull(SettingsSearchSeekTimeoutMillis) {
         while (!locator.settled) {
             withFrameNanos {}
             val info = state.layoutInfo
+            val count = info.totalItemsCount
+            if (count > 0 && (passStartItemCount == null || state.firstVisibleItemIndex == 0)) {
+                passStartItemCount = count
+            }
+            val startCount = passStartItemCount
+            val itemsGrewSincePassStart = startCount != null && count > startCount
             when (
                 settingsSearchSeekStep(
                     anchorComposed = locator.anchorComposed,
                     userScrolling = state.isScrollInProgress,
-                    itemCount = info.totalItemsCount,
+                    itemCount = count,
                     canScrollForward = state.canScrollForward,
+                    itemsGrewSincePassStart = itemsGrewSincePassStart,
+                    firstVisibleItemIndex = state.firstVisibleItemIndex,
                 )
             ) {
                 SettingsSearchSeekStep.Wait -> Unit
                 SettingsSearchSeekStep.Stop -> {
                     userStopped = true
                     return@withTimeoutOrNull
+                }
+                SettingsSearchSeekStep.RestartFromTop -> {
+                    passStartItemCount = count
+                    state.scrollToItem(0)
+                    scrolled = true
                 }
                 SettingsSearchSeekStep.Scroll -> {
                     val viewport = info.viewportEndOffset - info.viewportStartOffset
