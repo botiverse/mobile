@@ -1,5 +1,6 @@
 package build.raft.app
 
+import android.os.Looper
 import android.text.Selection
 import android.text.Spannable
 import android.widget.TextView
@@ -39,7 +40,9 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
+import java.time.Duration
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
@@ -247,6 +250,10 @@ class ThreadMessageSelectTextDragUiTest {
                     view.bringPointIntoView(end)
                     "scrollY ${view.scrollY} right after bringPointIntoView (layout requested: $layoutRequested)"
                 }
+            // A pending layout defers bringPointIntoView to the TextView's next layout pass (mDeferScroll),
+            // which the window's view traversal runs: on a device every frame, under Robolectric's paused
+            // looper only once its clock moves.
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
             advance(2_000)
 
             runOnIdle { assertTrue(view.scrollY > 0, "the TextView scrolled its own text to the handle (scrollY ${view.scrollY}; $immediate)") }
