@@ -1280,7 +1280,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             is SharedActivityIntent.ApplyReadReceiptPrediction -> applyReadReceiptPrediction(intent.prediction)
             is SharedActivityIntent.ApplyReadReceiptFailure -> handleReadReceiptFailure(intent.request)
             is SharedActivityIntent.ApplyReadReceiptResult ->
-                handleReadReceiptResult(intent.request, intent.succeeded, intent.maxReadSeq, intent.readSeq)
+                handleReadReceiptResult(intent.request, intent.succeeded, intent.maxReadSeq, intent.readSeq, intent.readStateVersion)
             is SharedActivityIntent.PrewarmVisibleReplyThreads -> prewarmVisibleReplyThreads(intent.markers)
             is SharedActivityIntent.PrewarmActivityTail -> prewarmActivityTail(intent.orderedMarkers)
             SharedActivityIntent.DetachPrewarmViewport -> prewarmVisibleReplyThreads(emptySet())
@@ -6222,6 +6222,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             if (perReceiverStateVersionStore.clearReadStateCheckpoint(serverId, memberId, ChannelId(scopeId))) {
                 diagnosticsLogger("activity_read_state_absent scopeId=$scopeId result=checkpoint_cleared")
             }
+            rowPositions.forgetReadAck(scopeId)
             foldLedgerRead(scopeId)
         }
     }
@@ -9797,9 +9798,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         isTimeOnlyAction = false,
                     )
                     if (serverId != null && serverId.value == _state.value.ownerServerId) {
-                        val ackSeq = (result as? DataResult.Content)?.data?.maxReadSeq
+                        val answer = (result as? DataResult.Content)?.data
+                        val ackSeq = answer?.maxReadSeq
                         // The read ack: an answer the server computed before it does not bring the unread back.
-                        rowPositions.noteRead(targetChannelId.value, ackSeq?.toString())
+                        rowPositions.noteReadAck(targetChannelId.value, ackSeq, answer?.readStateVersion)
                         localReadAckHold.noteAck(targetChannelId.value, ackSeq)
                     }
                 }
@@ -10029,9 +10031,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         succeeded: Boolean,
         maxReadSeq: Long? = null,
         readSeq: Long? = null,
+        readStateVersion: Long? = null,
     ) {
         scope.raftRunOnStoreScope {
-            handleReadReceiptResultOnStore(request, succeeded, maxReadSeq, readSeq)
+            handleReadReceiptResultOnStore(request, succeeded, maxReadSeq, readSeq, readStateVersion)
         }
     }
 
@@ -10040,6 +10043,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         succeeded: Boolean,
         maxReadSeq: Long? = null,
         readSeq: Long? = null,
+        readStateVersion: Long? = null,
     ) {
         if (!succeeded) return
         settleArrivalRead(request, succeeded = true)
@@ -10097,7 +10101,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // Web `markRead` -> `noteLocalReadAck(channelId, maxReadSeq)` (slock #15197), off the realtime lock.
         if (owned) {
             // The read ack: an answer the server computed before it does not bring the unread back.
-            rowPositions.noteRead(request.channelId.value, maxReadSeq?.toString())
+            rowPositions.noteReadAck(request.channelId.value, maxReadSeq, readStateVersion)
             localReadAckHold.noteAck(request.channelId.value, maxReadSeq)
             if (loweredUnreadForBadge > 0) {
                 recordVersionedBadgeLocalLowering(
@@ -11973,6 +11977,8 @@ sealed interface SharedActivityIntent {
         val succeeded: Boolean,
         val maxReadSeq: Long? = null,
         val readSeq: Long? = null,
+        /** The ack's `readStateVersion`: an older read state that reaches the row after it is not a Mark as Unread. */
+        val readStateVersion: Long? = null,
     ) : SharedActivityIntent
     data class PrewarmVisibleReplyThreads(
         val markers: Set<ActivityReplyThreadPrewarmMarker>
