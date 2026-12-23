@@ -307,6 +307,10 @@ fun RaftDialog(
  *   it has no frame. Pass [actions] or [rowActions], never both: both throw.
  * - [onClose]: raft-ui DrawerClose, the ghost × named [closeLabel] at the end of the title
  *   row, pulled into the corner so it doesn't make the header taller (as [RaftDialogHeader]).
+ * - [contentScrolls] false: the body does not scroll, with the same padding, and is bounded by
+ *   the room the sheet has left: for a body whose own child scrolls itself (the Select Text
+ *   sheet's native text view, whose selection handles autoscroll it at its edges). Give that
+ *   child `Modifier.weight(1f, fill = false)` so it is as tall as its content up to that room.
  */
 @Composable
 fun RaftSheetSurface(
@@ -319,6 +323,7 @@ fun RaftSheetSurface(
     rowActions: (@Composable RowScope.() -> Unit)? = null,
     onTitleClick: (() -> Unit)? = null,
     titleModifier: Modifier = Modifier,
+    contentScrolls: Boolean = true,
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) = RaftSheetSurfaceImpl(
     title,
@@ -332,6 +337,7 @@ fun RaftSheetSurface(
     rowActions = rowActions,
     onTitleClick = onTitleClick,
     titleModifier = titleModifier,
+    contentScrolls = contentScrolls,
 )
 
 /**
@@ -360,6 +366,7 @@ internal fun RaftSheetSurfaceImpl(
     rowActions: (@Composable RowScope.() -> Unit)? = null,
     onTitleClick: (() -> Unit)? = null,
     titleModifier: Modifier = Modifier,
+    contentScrolls: Boolean = true,
 ) {
     require(actions == null || rowActions == null) { "RaftSheet takes actions or rowActions, not both" }
     val colors = RaftTheme.colors
@@ -423,6 +430,15 @@ internal fun RaftSheetSurfaceImpl(
             if (content != null) {
                 if (fillContent) {
                     Column(Modifier.fillMaxWidth().weight(1f), content = content)
+                } else if (!contentScrolls) {
+                    // A child that scrolls itself: bounded by the room left, no scroll around it.
+                    Column(
+                        Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+                        content = content,
+                    )
                 } else {
                     val bodyScroll = rememberScrollState()
                     Column(
@@ -471,7 +487,8 @@ internal fun RaftSheetSurfaceImpl(
  * the slide. Back, a tap on the scrim and, with [showClose], the header's × call
  * [onDismissRequest]; keep a button in the sheet too, never only the gesture. Swipe to dismiss and snap points are not ported.
  * A tap on the sheet's blank part (one no child takes) hides the keyboard and clears focus.
- * [actions] and [rowActions] are as on [RaftSheetSurface]: one or the other, never both (throws).
+ * [actions] and [rowActions] are as on [RaftSheetSurface]: one or the other, never both (throws);
+ * [contentScrolls] is as on [RaftSheetSurface].
  */
 @Composable
 fun RaftSheet(
@@ -485,6 +502,7 @@ fun RaftSheet(
     rowActions: (@Composable RowScope.() -> Unit)? = null,
     onTitleClick: (() -> Unit)? = null,
     titleModifier: Modifier = Modifier,
+    contentScrolls: Boolean = true,
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     RaftSheetWindow(onDismissRequest, modifier) { surfaceModifier ->
@@ -500,6 +518,7 @@ fun RaftSheet(
             rowActions = rowActions,
             onTitleClick = onTitleClick,
             titleModifier = titleModifier,
+            contentScrolls = contentScrolls,
         )
     }
 }

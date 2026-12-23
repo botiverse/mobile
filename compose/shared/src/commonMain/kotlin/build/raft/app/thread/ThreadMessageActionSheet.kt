@@ -100,8 +100,10 @@ import kotlinx.coroutines.launch
  *   (native TextView/UITextView handles with reactive selection buttons) and
  *   [ThreadMessageSheetMode.EmojiPicker] without stacking a second sheet. As on the web, a sub-page
  *   keeps the sheet at its full height (its only detent, so its Copy / Quote footer never slips
- *   under the window's edge), and going back returns to the detent the actions were at. System
- *   Back steps back from a sub-page (and out of the inline delete confirmation) before it closes.
+ *   under the window's edge), and going back returns to the detent the actions were at. The
+ *   Select Text page's text view scrolls itself in the room under its head (#proj-mobile:#731:
+ *   the handles autoscroll it at its edges), so there only the head and the grab handle drag the
+ *   sheet. System Back steps back from a sub-page (and out of the inline delete confirmation) before it closes.
  * - Action rows show their press on touch-down (no 100ms scroll delay). A tapped row ticks a light
  *   haptic and keeps its press until the sheet is gone; its action waits
  *   [ThreadMessageSheetTapConfirmMillis] (75ms), then runs and the sheet closes (web
@@ -819,7 +821,6 @@ internal fun ThreadMessageActionSheet(
                     DisposableEffect(Unit) { onDispose { selectTextHasSelection = false } }
                     val colors = RaftTheme.colors
                     val typography = RaftTheme.typography
-                    val scrollState = rememberScrollState()
                     val canQuote = insertQuoteIntoComposer != null || quoteIntoComposer != null
 
                     Column(
@@ -844,13 +845,15 @@ internal fun ThreadMessageActionSheet(
                             color = colors.foregroundMuted,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                         )
+                        // #proj-mobile:#731: no scroll here. The text view below scrolls itself in the
+                        // room left under the header row, so a selection handle dragged to its edge
+                        // autoscrolls the text (the platform's own) instead of an outer scroll taking
+                        // the drag and moving the page; the drawer still drags from its head.
                         Column(
                             modifier =
                                 Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
-                                    .raftDrawerNestedScroll()
-                                    .verticalScroll(scrollState)
                                     .padding(horizontal = 16.dp, vertical = 8.dp),
                         ) {
                             val formattedTime =
@@ -871,8 +874,14 @@ internal fun ThreadMessageActionSheet(
                                 RaftNativeSelectableText(
                                     text = shownText,
                                     style = messageBodyTextStyle.copy(color = colors.foreground),
-                                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("thread_message_selection_text"),
+                                    modifier =
+                                        Modifier
+                                            .weight(1f, fill = false)
+                                            .fillMaxWidth()
+                                            .padding(top = 8.dp)
+                                            .testTag("thread_message_selection_text"),
                                     selection = selection,
+                                    scrollsItself = true,
                                 )
                             }
                         }

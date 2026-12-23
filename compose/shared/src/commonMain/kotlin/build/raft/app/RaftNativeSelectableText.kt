@@ -16,12 +16,19 @@ import androidx.compose.ui.text.TextStyle
  * - Android: `AndroidView` of a `TextView` with `setTextIsSelectable(true)`; the [modifier]'s
  *   `testTag` is exposed as a resource id (`testTagsAsResourceId`) and the view also carries the
  *   native `R.id.thread_message_selection_text` id for UIAutomator.
- * - iOS: `UIKitView` of a non-editable, selectable, non-scrolling `UITextView` sized to its
+ * - iOS: `UIKitView` of a non-editable, selectable `UITextView` (scrolling only with [scrollsItself]) sized to its
  *   intrinsic height for the offered width.
  *
  * Height wraps the text (safe inside a `LazyColumn` item); width fills the incoming constraints.
  * [selection], when given, reads what the reader has selected in the platform view at the moment
  * it is asked (the Select Text sheet's Copy and Quote).
+ *
+ * [scrollsItself] (the Select Text sheets, #proj-mobile:#731): the view is as tall as its text up
+ * to the incoming max height, and a longer text scrolls inside the platform view itself (Android:
+ * the TextView's own touch scroll, fling and scrollbar; iOS: `UITextView.isScrollEnabled`), so a
+ * selection handle dragged to the view's edge autoscrolls the text the platform's own way. Put
+ * it in a parent that does not scroll and bounds its height (a weighted `Column` child), never in
+ * a `verticalScroll`: an outer scroll is what took the handle's edge drags and moved the page.
  */
 @Composable
 expect fun RaftNativeSelectableText(
@@ -29,6 +36,7 @@ expect fun RaftNativeSelectableText(
     style: TextStyle,
     modifier: Modifier = Modifier,
     selection: RaftNativeTextSelection? = null,
+    scrollsItself: Boolean = false,
 )
 
 /**

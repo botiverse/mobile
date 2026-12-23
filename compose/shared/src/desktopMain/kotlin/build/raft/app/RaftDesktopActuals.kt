@@ -3,9 +3,11 @@ package build.raft.app
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.SelectionState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +45,7 @@ actual fun RaftNativeSelectableText(
     style: TextStyle,
     modifier: Modifier,
     selection: RaftNativeTextSelection?,
+    scrollsItself: Boolean,
 ) {
     val selectionState = remember { SelectionState() }
     val selectedText = selectionState.selectedTexts.joinToString("\n") { it.text }
@@ -56,7 +59,9 @@ actual fun RaftNativeSelectableText(
             selection?.updateSelectedText("")
         }
     }
-    SelectionContainer(selectionState, modifier) { BasicText(text, style = style) }
+    // Desktop has no handles to drag; a long text scrolls in its own bounded box all the same.
+    val scrollModifier = if (scrollsItself) Modifier.verticalScroll(rememberScrollState()) else Modifier
+    SelectionContainer(selectionState, modifier.then(scrollModifier)) { BasicText(text, style = style) }
 }
 
 // TODO(desktop): no PDF renderer yet; the preview reports the file as unreadable.

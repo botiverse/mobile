@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        #proj-mobile:#731: the Select Text sheets' TextView, which scrolls its own text. The platform
+        TextView style plus a vertical scrollbar (View reads android:scrollbars in its constructor only).
+    -->
+    <style name="RaftNativeSelectableTextScrolling" parent="android:Widget.TextView">
+        <item name="android:scrollbars">vertical</item>
+        <item name="android:scrollbarStyle">insideOverlay</item>
+    </style>
+</resources>
