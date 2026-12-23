@@ -186,6 +186,61 @@ class AgentSentMessagePreviewReaderTest {
     }
 
     @Test
+    fun readerLeavesARateLimitedMessageAloneUntilItsWaitIsOverAndKeepsItsPreview() = runTest {
+        // Retry-After (ms) -> the wait: never under the 30 s re-read floor, a minute without one.
+        for ((retryAfterMillis, wait) in listOf(90_000L to 90_000L, 5_000L to AGENT_NOW_SENT_PREVIEW_REREAD_MS, null to 60_000L)) {
+            val start = testScheduler.currentTime
+            val loads = mutableListOf<MessageId>()
+            val limited = MessageId("m-limited")
+            val other = MessageId("m-other")
+            var limit = false
+            val reader =
+                AgentSentMessagePreviewReader(
+                    scope = backgroundScope,
+                    loadReply = { id ->
+                        loads += id
+                        if (limit && id == limited) {
+                            AgentActivityTurnReply.RateLimited(retryAfterMillis)
+                        } else {
+                            AgentActivityTurnReply.Loaded(content = "Read ${loads.count { it == id }}", createdAtEpochMillis = null)
+                        }
+                    },
+                    resolvePlace = { null },
+                    nowMillis = { 1_000_000L + testScheduler.currentTime - start },
+                )
+            val turns = listOf(turn("t1", sentMessageIds = listOf(limited)), turn("t2", sentMessageIds = listOf(other)))
+            fun limitedLoads() = loads.count { it == limited }
+
+            reader.follow(turns)
+            runCurrent()
+            limit = true
+            advanceTimeBy(AGENT_NOW_SENT_PREVIEW_REREAD_MS)
+            reader.follow(turns)
+            runCurrent()
+            assertEquals(2, limitedLoads())
+
+            // Reloads and an edit inside the wait show the edit and ask nothing.
+            limit = false
+            reader.follow(turns)
+            reader.onMessageChanged(limited, content = "Edited")
+            advanceTimeBy(wait - 1L)
+            reader.follow(turns)
+            runCurrent()
+            assertEquals(2, limitedLoads(), "inside the wait, Retry-After=$retryAfterMillis")
+            assertEquals("Edited", reader.previews.value[limited]?.plainText)
+            // The other message's re-read is not held back by it.
+            if (wait > AGENT_NOW_SENT_PREVIEW_REREAD_MS) assertTrue(loads.count { it == other } >= 3)
+
+            // The last reload's makeup timer reads it once the wait is over.
+            advanceTimeBy(1_001L)
+            runCurrent()
+            assertEquals(3, limitedLoads(), "after the wait, Retry-After=$retryAfterMillis")
+            assertEquals("Read 3", reader.previews.value[limited]?.plainText)
+            reader.clear()
+        }
+    }
+
+    @Test
     fun resolveSentMessagePlaceUnwrapsThreadsAndTasksAndHandlesFallbacks() = runTest {
         val local =
             mapOf(

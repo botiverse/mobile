@@ -673,7 +673,7 @@ class SharedAgentActivityOverviewStore(
                         AgentActivityTurnReply.Failed
                     }
                 if (requestGeneration != generation) return@launch
-                val replyState = if (reply == AgentActivityTurnReply.Failed) {
+                val replyState = if (reply == AgentActivityTurnReply.Failed || reply is AgentActivityTurnReply.RateLimited) {
                     logger("agent_activity_overview_reply_failed")
                     AgentActivityReplyState.Failed
                 } else {

@@ -1,9 +1,11 @@
 package build.raft.app.thread
 
 import build.raft.app.data.RaftQuotedPermalinkViewer
+import build.raft.app.data.messageContextRateLimitWaitMillis
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
@@ -21,7 +23,7 @@ internal val THREAD_QUOTED_PERMALINK_CACHE_TTL: Duration = 5.minutes
 /**
  * Short TTL for definitive 404/403 refusals (#proj-mobile:#386 P1-3) so scrolling back or
  * reopening a thread renders Unavailable immediately without flashing "Loading message…" or
- * hammering the server. Transient 5xx/network errors are never cached.
+ * hammering the server. A 429 is kept for its own wait; other transient errors are never cached.
  */
 internal val THREAD_QUOTED_PERMALINK_NEGATIVE_CACHE_TTL: Duration = 60.seconds
 
@@ -31,13 +33,23 @@ internal sealed interface ThreadQuotedPermalinkFetchOutcome {
     data class Older(val target: build.raft.app.data.MessageContextHiddenTarget) : ThreadQuotedPermalinkFetchOutcome
     /** Definitive refusal (404/403/missing target) eligible for short negative caching. */
     data object DefinitiveUnavailable : ThreadQuotedPermalinkFetchOutcome
-    /** Transient failure (5xx/429/network/401): never cached here. */
+    /** 429: not asked again for [wait] (#proj-mobile:#737). */
+    data class RateLimited(val wait: Duration) : ThreadQuotedPermalinkFetchOutcome
+    /** Transient failure (5xx/network/401): never cached here. */
     data object TransientFailure : ThreadQuotedPermalinkFetchOutcome
 }
 
+/** The outcome of a context read that failed with [httpCode] (null: none) and, on a 429, its `Retry-After`. */
+internal fun threadQuotedPermalinkFailureOutcome(httpCode: Int?, retryAfterMillis: Long?): ThreadQuotedPermalinkFetchOutcome =
+    when (httpCode) {
+        403, 404 -> ThreadQuotedPermalinkFetchOutcome.DefinitiveUnavailable
+        429 -> ThreadQuotedPermalinkFetchOutcome.RateLimited(messageContextRateLimitWaitMillis(retryAfterMillis).milliseconds)
+        else -> ThreadQuotedPermalinkFetchOutcome.TransientFailure
+    }
+
 /**
  * Process-memory LRU cache of resolved [ThreadQuotedPermalinkMessage]s (#proj-mobile:#383) and
- * short-TTL definitive 404/403 negative entries (#proj-mobile:#386):
+ * short-TTL negative entries for definitive 404/403 (#proj-mobile:#386) and 429 (#proj-mobile:#737):
  * - keyed by `(accountUserId, serverId, channelId, messageId)` so another account or server on the
  *   same device never sees a previous viewer's quoted messages;
  * - bounded at [maxEntries] entries with true LRU eviction (hits promote recency) and soft
@@ -45,7 +57,7 @@ internal sealed interface ThreadQuotedPermalinkFetchOutcome {
  * - cleared on sign-out, account switch, or environment switch ([clear]), and per lost server
  *   ([dropServer]), with a monotonic generation guard so in-flight fetches started before eviction
  *   cannot repopulate cleared state;
- * - never caches transient 5xx/network failures so retries still work.
+ * - never caches other transient (5xx/network) failures so retries still work.
  */
 internal class ThreadQuotedPermalinkCache(
     private val maxEntries: Int = THREAD_QUOTED_PERMALINK_CACHE_MAX_ENTRIES,
@@ -73,6 +85,7 @@ internal class ThreadQuotedPermalinkCache(
 
     private val lock = SynchronizedObject()
     private val entries = LinkedHashMap<Key, Entry>()
+    /** Each refused key's expiry. */
     private val negativeEntries = LinkedHashMap<Key, TimeMark>()
     private var generation: Long = 0L
 
@@ -99,13 +112,13 @@ internal class ThreadQuotedPermalinkCache(
                     return@synchronized ThreadQuotedPermalinkCacheLookup.Hit(existing.message)
                 }
             }
-            val negativeAt = negativeEntries[key]
-            if (negativeAt != null) {
-                if (negativeAt.elapsedNow() >= negativeTtl) {
+            val negativeUntil = negativeEntries[key]
+            if (negativeUntil != null) {
+                if (negativeUntil.hasPassedNow()) {
                     negativeEntries.remove(key)
                 } else {
                     negativeEntries.remove(key)
-                    negativeEntries[key] = negativeAt
+                    negativeEntries[key] = negativeUntil
                     return@synchronized ThreadQuotedPermalinkCacheLookup.KnownUnavailable
                 }
             }
@@ -165,12 +178,32 @@ internal class ThreadQuotedPermalinkCache(
         synchronized(lock) {
             if (expectedGeneration != null && generation != expectedGeneration) return
             entries.remove(key)
-            negativeEntries.remove(key)
-            negativeEntries[key] = timeSource.markNow()
-            while (negativeEntries.size > maxEntries) {
-                val oldestKey = negativeEntries.keys.firstOrNull() ?: break
-                negativeEntries.remove(oldestKey)
-            }
+            putNegativeLocked(key, negativeTtl)
+        }
+    }
+
+    /** Keeps a 429 for [wait], unless another read of the same message has stored it meanwhile. */
+    private fun putRateLimited(
+        accountUserId: String?,
+        serverId: String?,
+        channelId: String?,
+        messageId: String?,
+        wait: Duration,
+        expectedGeneration: Long,
+    ) {
+        val key = keyOf(accountUserId, serverId, channelId, messageId) ?: return
+        synchronized(lock) {
+            if (generation != expectedGeneration || key in entries) return
+            putNegativeLocked(key, wait)
+        }
+    }
+
+    private fun putNegativeLocked(key: Key, keptFor: Duration) {
+        negativeEntries.remove(key)
+        negativeEntries[key] = timeSource.markNow() + keptFor
+        while (negativeEntries.size > maxEntries) {
+            val oldestKey = negativeEntries.keys.firstOrNull() ?: break
+            negativeEntries.remove(oldestKey)
         }
     }
 
@@ -279,6 +312,18 @@ internal class ThreadQuotedPermalinkCache(
                         )
                     }
                 }
+                ThreadQuotedPermalinkLoadResult.Unavailable
+            }
+            is ThreadQuotedPermalinkFetchOutcome.RateLimited -> {
+                // Kept for the viewer who was limited, even if the session has moved on meanwhile.
+                putRateLimited(
+                    accountUserId = viewer?.userId,
+                    serverId = viewer?.serverId,
+                    channelId = channelId,
+                    messageId = messageId,
+                    wait = outcome.wait,
+                    expectedGeneration = startGeneration,
+                )
                 ThreadQuotedPermalinkLoadResult.Unavailable
             }
             ThreadQuotedPermalinkFetchOutcome.TransientFailure -> ThreadQuotedPermalinkLoadResult.Unavailable

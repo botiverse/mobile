@@ -272,7 +272,8 @@ private val threadApiJson = Json {
                 // (MessageContextHistoryLimitedApi.kt, RaftQuotedPermalinkHistoryLimitedMemo.kt).
                 errorBodyText = response.bodyText?.takeIf { it.isNotBlank() } ?: response.errorBodyText,
                 contractCode = "message_context_contract_mismatch",
-                traceId = response.traceId
+                traceId = response.traceId,
+                retryAfterMillis = if (response.code == 429) response.raftRetryAfterMillis() else null,
             )
         }
         val body =
@@ -921,7 +922,9 @@ private data class ThreadReadToSeqRequest(val seq: Long)
         val code: Int,
         val errorBodyText: String? = null,
         val contractCode: String? = null,
-        val traceId: String? = if (code > 0 && code !in 200..299 && code != 401) RaftFailedRequestTraceIds.recent() else null
+        val traceId: String? = if (code > 0 && code !in 200..299 && code != 401) RaftFailedRequestTraceIds.recent() else null,
+        /** A message context read's 429 `Retry-After`; null for any other failure. */
+        val retryAfterMillis: Long? = null,
     ) : ThreadApiResult<Nothing>
 }
 
