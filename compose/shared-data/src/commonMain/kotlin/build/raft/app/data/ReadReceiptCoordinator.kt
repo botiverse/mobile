@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.model.ChannelId
+import build.raft.app.model.ServerId
 import build.raft.app.network.sync.ReadStateV1ProductionOwner
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -283,7 +284,7 @@ class ReadReceiptCoordinator(
      */
     suspend fun markUnread(owner: ReadReceiptOwner, channelId: ChannelId): DataResult<ReadReceiptResult> {
         settleReadsBeforeUnread(owner, channelId)
-        val result = repository.markChannelUnread(channelId)
+        val result = repository.markChannelUnread(ServerId(owner.serverId), channelId)
         if (result is DataResult.Content) {
             forgetAcknowledged(owner, channelId)
             noteUnreadAnswer(owner, channelId, result.data)

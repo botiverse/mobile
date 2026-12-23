@@ -503,7 +503,6 @@ internal class SharedThreadDataSource(
         ThreadItemActions(
             api = api,
             conversationRepository = conversationRepository,
-            selectedServerStore = selectedServerStore,
             readReceiptCoordinator = readReceiptCoordinator,
             readReceiptOwnerFactory = readReceiptOwnerFactory,
             readSession = ::readSession,
@@ -2276,7 +2275,6 @@ internal class SharedThreadDataSource(
         val cleanConversationId = conversationChannelId.value.trim().takeIf { it.isNotEmpty() } ?: return null
         val serverId =
             serverIdOverride?.trim()?.takeIf { it.isNotEmpty() }
-                ?: selectedServerStore?.selectedServerId?.value?.trim()?.takeIf { it.isNotEmpty() }
                 ?: readerSession.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
                 ?: return null
         return SharedTaskConversationRefKey(
@@ -2351,7 +2349,7 @@ internal class SharedThreadDataSource(
                 return staleReplyCacheProvenanceResult()
             }
             val serverId =
-                selectedServerStore?.selectedServerId?.value
+                expectedProvenance?.serverId?.takeIf { it.isNotBlank() }
                     ?: session.currentServerId
                     ?: return DataResult.Error(ScreenError(code = "server_missing", retryable = false))
             val owner = ownerFactory(serverId, session.user.id)
@@ -2379,7 +2377,7 @@ internal class SharedThreadDataSource(
             val readSeq = response.readSeq
             if (readSeq != null && readSeq > 0L) {
                 val resolvedServerId =
-                    selectedServerStore?.selectedServerId?.value
+                    expectedProvenance?.serverId?.takeIf { it.isNotBlank() }
                         ?: readSession()?.currentServerId
                 if (resolvedServerId != null) {
                     RaftVersionedBadgeStore.recordObservedReadSeq(serverId = resolvedServerId, readSeq = readSeq)
@@ -2415,8 +2413,7 @@ internal class SharedThreadDataSource(
         if (channelId.isBlank()) return false
         if (!isCurrentReplyCacheProvenance(expectedProvenance)) return false
         val serverId =
-            selectedServerStore?.selectedServerId?.value?.takeIf { it.isNotBlank() }
-                ?: expectedProvenance.serverId.takeIf { it.isNotBlank() }
+            expectedProvenance.serverId.takeIf { it.isNotBlank() }
                 ?: return false
         val userId = expectedProvenance.principalId.takeIf { it.isNotBlank() } ?: return false
         coordinator.markReadToSeq(ownerFactory(serverId, userId), ChannelId(channelId), latestSeq ?: 0L)

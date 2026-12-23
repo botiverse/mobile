@@ -83,7 +83,8 @@ import build.raft.app.settings.threadTimeCapabilities
 import build.raft.app.shell.SharedForegroundBannerStore
 import build.raft.app.shell.openRaftPage
 import build.raft.app.shell.raftAdaptiveNavRailActive
-import build.raft.app.shell.raftShellStoreScope
+import build.raft.app.shell.raftConversationStoreScope
+import build.raft.app.shell.withRaftConversationServer
 import build.raft.app.shell.withRaftOpenAnimation
 import build.raft.app.thread.THREAD_PAGE
 import build.raft.app.thread.ThreadChannelJoinsInFlight
@@ -252,7 +253,7 @@ internal fun Pager.openTaskPendingPage(
                 discussionElsewhere = discussionElsewhere,
             ).let { data ->
                 if (clearToShellRoot) data.put(build.raft.app.shell.RAFT_CLEAR_TO_SHELL_ROOT, true) else data
-            },
+            }.withRaftConversationServer(resolvedServerId),
         storeScopeOverride = targetStoreScope,
     )
 }
@@ -512,7 +513,7 @@ private fun TaskPendingConversationRoute(pageVisible: Boolean) {
     val params = pager.pageData.params
     val storeScope =
         remember(params.toString(), pager.pagerId) {
-            params.raftShellStoreScope(RaftShellStoreScope.Legacy.shellInstanceId)
+            params.raftConversationStoreScope(RaftShellStoreScope.Legacy.shellInstanceId)
         }
     val route = remember(params.toString(), storeScope) { parseTaskPendingRouteParams(params, storeScope) }
     val sharedStores = remember(bridge) { RaftSharedStoreRegistry.get(bridge) }
@@ -792,7 +793,7 @@ private fun TaskPendingConversationRoute(pageVisible: Boolean) {
         )
         return pager.openRaftPage(
             pageName = THREAD_PAGE,
-            pageData = taskPendingReplaceConversationPageData(launchPayload),
+            pageData = taskPendingReplaceConversationPageData(launchPayload).withRaftConversationServer(serverId),
             storeScopeOverride = targetStoreScope,
         )
     }

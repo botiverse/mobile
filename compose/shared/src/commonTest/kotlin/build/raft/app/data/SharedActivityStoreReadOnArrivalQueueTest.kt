@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageNew
+import build.raft.app.model.ServerId
 import build.raft.app.model.ThreadUpdated
 import build.raft.app.network.sync.ReplyPreview
 import kotlinx.coroutines.CompletableDeferred
@@ -66,6 +67,9 @@ class SharedActivityStoreReadOnArrivalQueueTest {
             calls += "unread:${channelId.value}"
             return base.markChannelUnread(channelId)
         }
+
+        override suspend fun markChannelUnread(serverId: ServerId, channelId: ChannelId): DataResult<ReadReceiptResult> =
+            markChannelUnread(channelId)
     }
 
     private fun TestScope.fixture(

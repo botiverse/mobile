@@ -229,7 +229,7 @@ private fun buildThreadNativeNavBarPrefillFromPageData(
     val payloadText = params.optString("payload").trim().takeIf { it.isNotEmpty() } ?: return null
     val instanceId = params.optString("instanceId")
     val payload = parseThreadLaunchPayload(payloadText, instanceId) ?: return null
-    val storeScope = params.raftShellStoreScope(RaftShellStoreScope.Legacy.shellInstanceId)
+    val storeScope = params.raftConversationStoreScope(RaftShellStoreScope.Legacy.shellInstanceId)
     val sharedStores = RaftSharedStoreRegistry.currentOrNull()
     val routeOwner = params.authenticatedRouteOwnerOrNull()
     val liveOwner = sharedStores?.currentAuthenticatedRouteOwner(storeScope)

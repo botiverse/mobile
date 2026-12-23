@@ -77,9 +77,12 @@ private suspend fun RaftNetworkClient.markConversationReadAll(
 
 private suspend fun RaftNetworkClient.markChannelUnread(
     priority: DataRequestPriority,
-    channelId: ChannelId
+    channelId: ChannelId,
+    serverId: ServerId? = null,
 ): HomeNetworkResponse =
-    retryingReadMutationBusy { request(priority, "channels/${channelId.value}/unread", method = "POST") }
+    retryingReadMutationBusy {
+        request(priority, "channels/${channelId.value}/unread", method = "POST", serverIdOverride = serverId)
+    }
 
 private suspend fun RaftNetworkClient.markInboxReadAll(
     priority: DataRequestPriority,
@@ -221,17 +224,26 @@ class RealReadReceiptRepository(
 
     override suspend fun markChannelUnread(channelId: ChannelId): DataResult<ReadReceiptResult> {
         currentContext() ?: return authRequired()
-        return executeReadReceipt(
+        return sendChannelUnread(channelId, serverId = null)
+    }
+
+    override suspend fun markChannelUnread(serverId: ServerId, channelId: ChannelId): DataResult<ReadReceiptResult> {
+        serverContext(serverId) ?: return authRequired()
+        return sendChannelUnread(channelId, serverId)
+    }
+
+    private suspend fun sendChannelUnread(channelId: ChannelId, serverId: ServerId?): DataResult<ReadReceiptResult> =
+        executeReadReceipt(
             emptyReason = EmptyReason.NoMessages,
-            sentAsSelectedServer = true,
-            block = { networkClient.markChannelUnread(DataRequestPriority.Visible, channelId) },
+            sentAsServerId = serverId,
+            sentAsSelectedServer = serverId == null,
+            block = { networkClient.markChannelUnread(DataRequestPriority.Visible, channelId, serverId) },
             source = "read_channel_unread",
             mapper = { bodyText, _ ->
                 parseMarkConversationUnreadResult(bodyText, channelId)
                     ?: throw IllegalStateException("Unread response does not match MarkConversationUnreadResponse")
             }
         )
-    }
 
     override suspend fun markInboxReadAll(serverId: ServerId): DataResult<ReadReceiptResult> =
         markInboxReadAll(serverId, clientRequestId = null)

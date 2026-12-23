@@ -37,6 +37,7 @@ import build.raft.app.shell.raftShellStoreScopeOrNull
 import build.raft.app.shell.rememberRaftAppShellScope
 import build.raft.app.shell.rememberRaftLinkNavigator
 import build.raft.app.shell.rememberRaftWebPageOpener
+import build.raft.app.shell.withRaftConversationServer
 import build.raft.app.shell.withRaftShellStoreScope
 import build.raft.app.thread.THREAD_PAGE
 import build.raft.app.thread.activeRealtimeRoomIds
@@ -619,6 +620,7 @@ private fun HomeActivityRouterContent(
             } else {
                 threadLaunchPageData(detailPayload)
                     .withRaftShellStoreScope(environment.storeScope)
+                    .withRaftConversationServer(selection.identity.serverId)
                     .put(RAFT_ADAPTIVE_DETAIL_SHELL_ID, workspace.shellInstanceId)
                     .put(RAFT_ADAPTIVE_DETAIL_IDENTITY_KEY, selection.identity.key)
                     .put(RAFT_ADAPTIVE_DETAIL_GENERATION, selection.generation)

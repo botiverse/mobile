@@ -581,7 +581,7 @@ internal class RealChannelSettingsDataSource(
     override suspend fun disconnect(): DataResult<Unit> =
         runner.run { _, networkClient ->
             build.raft.app.data.RealJointChannelRepository(networkClient) { logger("joint $it") }
-                .disconnect(route.channelId)
+                .disconnect(route.channelId, route.serverId)
         }
 
     override suspend fun loadImBridge(): ImBridgeApiResult<ImBridgeChannelState> =

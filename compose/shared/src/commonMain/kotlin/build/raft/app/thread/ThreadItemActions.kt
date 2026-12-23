@@ -8,7 +8,6 @@ import build.raft.app.data.ReadReceiptCoordinator
 import build.raft.app.data.ReadReceiptOwner
 import build.raft.app.data.ReadReceiptResult
 import build.raft.app.data.ScreenError
-import build.raft.app.data.SelectedServerStore
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.ThreadActionResult
 import build.raft.app.data.ThreadApiResult
@@ -30,7 +29,6 @@ import kotlinx.coroutines.CancellationException
 internal class ThreadItemActions(
     private val api: RaftThreadApi,
     private val conversationRepository: ConversationRepository?,
-    private val selectedServerStore: SelectedServerStore?,
     private val readReceiptCoordinator: ReadReceiptCoordinator?,
     private val readReceiptOwnerFactory: ((String, String) -> ReadReceiptOwner)?,
     private val readSession: suspend () -> StoredAuthSession?,
@@ -204,8 +202,7 @@ internal class ThreadItemActions(
         }
         val session = readSession() ?: return authSessionRequiredResult()
         val serverId =
-            selectedServerStore?.selectedServerId?.value
-                ?: session.currentServerId
+            session.currentServerId
                 ?: return DataResult.Error(ScreenError(code = "server_missing", retryable = false, traceId = null))
         return coordinator.markUnread(ownerFactory(serverId, session.user.id), ChannelId(threadChannelId))
     }

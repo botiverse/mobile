@@ -84,6 +84,30 @@ internal fun JSONObject.raftShellStoreScope(fallbackShellInstanceId: String): Ra
         initialServerId = raftShellServerIdOrNull()
     )
 
+/**
+ * Page data: the server a conversation page was opened under, when the opener knows it
+ * (#proj-mobile:#746). [openRaftPage] refreshes [RAFT_SHELL_SERVER_ID] to the window's selected
+ * server, so a conversation of another server needs its own field. For a joint channel this is the
+ * server the person opened it from, never the host server the channel names.
+ */
+const val RAFT_CONVERSATION_SERVER_ID = "slockConversationServerId"
+
+internal fun JSONObject.withRaftConversationServer(serverId: String?): JSONObject {
+    val normalized = serverId?.trim()?.takeIf { it.isNotBlank() } ?: return this
+    return put(RAFT_CONVERSATION_SERVER_ID, normalized)
+}
+
+/**
+ * The scope of a conversation page. It keeps the server the page was opened under for the page's
+ * life: the opener's [RAFT_CONVERSATION_SERVER_ID], else the window's selected server at the open.
+ */
+internal fun JSONObject.raftConversationStoreScope(fallbackShellInstanceId: String): RaftShellStoreScope {
+    val windowScope = raftShellStoreScope(fallbackShellInstanceId)
+    return windowScope.forConversationServer(
+        optString(RAFT_CONVERSATION_SERVER_ID).trim().takeIf { it.isNotBlank() } ?: windowScope.initialServerId
+    )
+}
+
 internal fun JSONObject.raftShellStoreScopeOrNull(): RaftShellStoreScope? {
     val shellInstanceId = optString(RAFT_SHELL_INSTANCE_ID).trim().takeIf { it.isNotBlank() } ?: return null
     return RaftShellStoreScope.create(
