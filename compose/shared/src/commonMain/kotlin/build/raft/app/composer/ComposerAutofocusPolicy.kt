@@ -410,16 +410,17 @@ internal class RaftWindowPlatformInputGate(
                     // retention flips prevents false parking on modal dismiss. While the host
                     // window still shows the keyboard, the focus went to the keyboard's own window
                     // (language picker / keyboard switcher, #proj-mobile:#734): wait for the
-                    // keyboard to leave this window before parking, or for window focus to return.
-                    snapshotFlow { isWindowFocused() }
-                        .first { focused ->
+                    // keyboard to leave this window before parking, or for window focus to return
+                    // (the keyboard's visibility is observed; retention is read, never observed).
+                    snapshotFlow { isWindowFocused() to isHostImeVisible() }
+                        .first { (focused, imeVisible) ->
                             if (focused) {
                                 wasWindowFocused = true
                                 loggedImeHold = false
                                 false
                             } else if (!wasWindowFocused || retainsHostKeyboard()) {
                                 false
-                            } else if (isHostImeVisible()) {
+                            } else if (imeVisible) {
                                 if (!loggedImeHold) {
                                     loggedImeHold = true
                                     RaftImeDiagnostics.log("input_gate_window_focus_loss action=keep reason=ime_visible")
