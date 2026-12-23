@@ -310,6 +310,7 @@ private const val SearchDebounceMillis = 250L
                         searchedThrough = null,
                         errorCode = null,
                         errorOnLoadMore = false,
+                        nextPageRestartsSearch = false,
                         noPermissionCode = null,
                         resultQuery = null,
                     )
@@ -358,7 +359,7 @@ private const val SearchDebounceMillis = 250L
             }
             SharedHomeSearchSavedIntent.SubmitSearch -> runSearch(refresh = true)
             SharedHomeSearchSavedIntent.RefreshSearch -> runSearch(refresh = true, keepLoadedDepth = true)
-            SharedHomeSearchSavedIntent.LoadMoreSearch -> runSearch(refresh = false)
+            SharedHomeSearchSavedIntent.LoadMoreSearch -> loadMoreSearch()
             is SharedHomeSearchSavedIntent.PreselectSearchChannel -> {
                 _state.value =
                     _state.value.copy(search = _state.value.search.copy(selectedChannelId = intent.channelId))
@@ -1337,6 +1338,20 @@ private const val SearchDebounceMillis = 250L
             }
     }
 
+    /**
+     * The next page, or the same page again after a failure. When the server cannot go on with the
+     * list ([SharedHomeSearchPanelState.nextPageRestartsSearch]) the same search starts over from
+     * its first page (web `retrySearch` on "list_ended"); the rows stay until that page arrives.
+     */
+    private fun loadMoreSearch() {
+        val current = _state.value.search
+        if (!current.nextPageRestartsSearch) {
+            runSearch(refresh = false)
+        } else if (!current.loading && !current.refreshing) {
+            runSearch(refresh = true)
+        }
+    }
+
     private fun runSearch(
         refresh: Boolean,
         cancelDebounce: Boolean = true,
@@ -1431,9 +1446,10 @@ private const val SearchDebounceMillis = 250L
                             cursor = page.cursor
                         )
                     }
+                    val nextPage = if (refresh) null else previous.nextSearchPage()
                     val networkStartedAt = TimeSource.Monotonic.markNow()
                     val result =
-                        if (refresh) {
+                        if (nextPage == null) {
                             loadSearchSnapshotToDepth(
                                 depth =
                                     if (keepLoadedDepth && previous.resultQuery == previous.query.trim()) {
@@ -1445,7 +1461,7 @@ private const val SearchDebounceMillis = 250L
                                 fetchPage = fetchPage
                             )
                         } else {
-                            fetchPage(previous.nextSearchPage(), HomeSearchPageSize)
+                            fetchPage(nextPage, HomeSearchPageSize)
                         }
                     val networkMs = networkStartedAt.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
                     val latestOwner = SearchServerOwner.from(authStore.readSession())
@@ -1472,6 +1488,7 @@ private const val SearchDebounceMillis = 250L
                         applySearchResult(
                             result = result,
                             append = !refresh,
+                            byCursor = nextPage?.cursor != null && searchWalkCursorApplies(trimmedQuery),
                             resultQuery = trimmedQuery,
                             perfMeasurement = perfMeasurement,
                         )
@@ -1542,6 +1559,7 @@ private const val SearchDebounceMillis = 250L
                         searchedThrough = null,
                         errorCode = null,
                         errorOnLoadMore = false,
+                        nextPageRestartsSearch = false,
                         noPermissionCode = null,
                         resultQuery = null,
                     )
@@ -1904,6 +1922,8 @@ private const val SearchDebounceMillis = 250L
     private fun applySearchResult(
         result: DataResult<SearchSnapshot>,
         append: Boolean,
+        /** The page was asked for by the server's cursor, not by offset. */
+        byCursor: Boolean,
         resultQuery: String,
         perfMeasurement: GlobalSearchPerfMeasurement? = null,
     ) {
@@ -1938,6 +1958,7 @@ private const val SearchDebounceMillis = 250L
                         resultQuery = resultQuery,
                         errorCode = null,
                         errorOnLoadMore = false,
+                        nextPageRestartsSearch = false,
                         noPermissionCode = null
                     )
                 }
@@ -1960,6 +1981,7 @@ private const val SearchDebounceMillis = 250L
                         resultQuery = resultQuery,
                         errorCode = null,
                         errorOnLoadMore = false,
+                        nextPageRestartsSearch = false,
                         noPermissionCode = null
                     )
                 is DataResult.Error ->
@@ -1971,7 +1993,14 @@ private const val SearchDebounceMillis = 250L
                         querySearchPending = false,
                         errorCode = result.error.code,
                         errorSequence = current.errorSequence + 1L,
-                        errorOnLoadMore = append,
+                        errorOnLoadMore = append || current.keepsEndedList(),
+                        // A failed first page leaves the ended list on screen: it is still ended.
+                        nextPageRestartsSearch =
+                            if (append) {
+                                byCursor && isSearchListEndedByCursorPage(result.error.code)
+                            } else {
+                                current.nextPageRestartsSearch
+                            },
                         noPermissionCode = null
                     )
                 is DataResult.NoPermission ->
@@ -2029,7 +2058,7 @@ private const val SearchDebounceMillis = 250L
                         searched = true,
                         errorCode = code,
                         errorSequence = current.errorSequence + 1L,
-                        errorOnLoadMore = onLoadMore
+                        errorOnLoadMore = onLoadMore || current.keepsEndedList()
                     )
             )
     }
@@ -2579,6 +2608,11 @@ data class SharedHomeSearchPanelState(
     val errorCode: String? = null,
     val errorSequence: Long = 0L,
     val errorOnLoadMore: Boolean = false,
+    /**
+     * The server cannot go on with the list shown (web "list_ended"): [SharedHomeSearchSavedIntent.LoadMoreSearch]
+     * searches again from the first page, and the panel goes back to the top.
+     */
+    val nextPageRestartsSearch: Boolean = false,
     val noPermissionCode: String? = null,
     val resultQuery: String? = null,
     val personalizationLoaded: Boolean = false,
@@ -2586,6 +2620,12 @@ data class SharedHomeSearchPanelState(
     val frequentEntityRanks: Map<SearchPersonalizationEntityKey, SearchFrequentEntityRank> = emptyMap(),
     val lastSearchPerf: GlobalSearchPerfMeasurement? = null,
 )
+
+/**
+ * Rows of a list the server cannot go on with are still shown, so a first page that fails is said
+ * below them, where loading more starts the search over.
+ */
+private fun SharedHomeSearchPanelState.keepsEndedList(): Boolean = nextPageRestartsSearch && items.isNotEmpty()
 
 @RaftCoreInternalApi fun SharedHomeSearchPanelState.hasMessageSearchIntent(): Boolean =
     query.trim().isNotBlank() ||

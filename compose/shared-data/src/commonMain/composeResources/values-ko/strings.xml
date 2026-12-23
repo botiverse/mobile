@@ -3215,6 +3215,7 @@
     <string name="search_badge_guest">게스트</string>
     <string name="search_load_more">더 불러오기</string>
     <string name="search_load_more_failed">결과를 더 불러오지 못했어요.</string>
+    <string name="search_load_more_timed_out">다음 결과를 찾는 데 시간이 너무 오래 걸렸어요.</string>
     <string name="search_searching">검색 중…</string>
     <string name="search_history_limited">무료 요금제에서는 최근 %1$d일 동안의 메시지만 검색할 수 있어요.</string>
     <string name="search_incomplete_no_matches_yet">아직 일치하는 결과가 없어요</string>

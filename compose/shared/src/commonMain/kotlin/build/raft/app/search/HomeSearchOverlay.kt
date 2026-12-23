@@ -417,6 +417,7 @@ internal fun HomeSearchOverlayPanel(
     timeContext: AppShellThreadTimeContext?,
     listState: LazyListState,
     onIntent: (SharedHomeSearchSavedIntent) -> Unit,
+    onContinueSearching: () -> Unit,
     onOpenItem: (InboxItem) -> Unit,
     onOpenEntity: (SearchEntityResult) -> Unit,
     historyWindowDays: Int? = null,
@@ -585,7 +586,7 @@ internal fun HomeSearchOverlayPanel(
                 onOpenFullResults = { overlay.onOpenFullResults(state.query) },
                 modifier = Modifier.weight(1f),
                 loadingMore = state.loadingMore,
-                onContinueSearching = { onIntent(SharedHomeSearchSavedIntent.LoadMoreSearch) },
+                onContinueSearching = onContinueSearching,
                 onHistoryUpgrade =
                     onHistoryUpgrade?.let { upgrade ->
                         {

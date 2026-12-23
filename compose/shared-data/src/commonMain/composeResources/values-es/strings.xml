@@ -3215,6 +3215,7 @@
     <string name="search_badge_guest">Invitado</string>
     <string name="search_load_more">Cargar más</string>
     <string name="search_load_more_failed">No se pudieron cargar más resultados.</string>
+    <string name="search_load_more_timed_out">Se tardó demasiado en encontrar los siguientes resultados.</string>
     <string name="search_searching">Buscando…</string>
     <string name="search_history_limited">En el plan Free, la búsqueda solo incluye los mensajes de los últimos %1$d días.</string>
     <string name="search_incomplete_no_matches_yet">Aún no hay coincidencias</string>

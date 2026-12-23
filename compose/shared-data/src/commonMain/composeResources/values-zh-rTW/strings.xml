@@ -3215,6 +3215,7 @@
     <string name="search_badge_guest">訪客</string>
     <string name="search_load_more">載入更多</string>
     <string name="search_load_more_failed">無法載入更多結果。</string>
+    <string name="search_load_more_timed_out">尋找後續結果花費太久。</string>
     <string name="search_searching">搜尋中…</string>
     <string name="search_history_limited">免費版只能搜尋最近 %1$d 天的訊息。</string>
     <string name="search_incomplete_no_matches_yet">目前還沒有相符的結果</string>

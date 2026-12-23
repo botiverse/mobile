@@ -890,19 +890,33 @@ private fun HomeNetworkResponse.savedRouteErrorTextOrNull(): String? =
 @RaftCoreInternalApi const val SearchErrorCodeQueryTooBroad: String = "QUERY_TOO_BROAD"
 @RaftCoreInternalApi const val SearchErrorCodeRangeTimeout: String = "SEARCH_RANGE_TIMEOUT"
 @RaftCoreInternalApi const val SearchErrorCodeTimeout: String = "SEARCH_TIMEOUT"
+@RaftCoreInternalApi const val SearchErrorCodeUnavailable: String = "SEARCH_UNAVAILABLE"
+@RaftCoreInternalApi const val SearchErrorCodeCursorInvalid: String = "search_cursor_invalid"
+
+/**
+ * Web `classifyNextPageFailure` "list_ended" (slock#19844): the server cannot go on with this list,
+ * so asking for the same `cursor` page again fails again while a new search works. Only for a page
+ * asked for by cursor; an offset page is asked for again.
+ */
+internal fun isSearchListEndedByCursorPage(errorCode: String): Boolean =
+    errorCode == SearchErrorCodeUnavailable || errorCode == SearchErrorCodeCursorInvalid
 
 // Public /api/messages/search contract (botiverse/slock #19259, searchFailure.ts):
 // - HTTP 422 with code QUERY_TOO_BROAD -> QUERY_TOO_BROAD
 // - HTTP 422 with code SEARCH_TIMEOUT -> SEARCH_RANGE_TIMEOUT (scoped channel timeout; narrow date range)
 // - HTTP 503 with code SEARCH_TIMEOUT -> SEARCH_TIMEOUT (unscoped or older-server timeout)
+// - HTTP 503 with code SEARCH_UNAVAILABLE and HTTP 400 with code search_cursor_invalid keep their
+//   code (slock#19844, see isSearchListEndedByCursorPage)
 private fun HomeNetworkResponse.searchRouteErrorCodeOrNull(): String? {
-    if (code != 422 && code != 503) return null
+    if (code != 400 && code != 422 && code != 503) return null
     val serverCode = inboxLikeRouteErrorTextOrNull(SearchRouteErrorDto.serializer()) { it.code }
         ?: return null
     return when {
         code == 422 && serverCode == SearchErrorCodeQueryTooBroad -> SearchErrorCodeQueryTooBroad
         code == 422 && serverCode == SearchErrorCodeTimeout -> SearchErrorCodeRangeTimeout
         code == 503 && serverCode == SearchErrorCodeTimeout -> SearchErrorCodeTimeout
+        code == 503 && serverCode == SearchErrorCodeUnavailable -> SearchErrorCodeUnavailable
+        code == 400 && serverCode == SearchErrorCodeCursorInvalid -> SearchErrorCodeCursorInvalid
         else -> null
     }
 }

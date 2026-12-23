@@ -1,8 +1,10 @@
 package build.raft.app
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -17,6 +19,8 @@ import build.raft.app.data.HomeChannelRow
 import build.raft.app.data.HomeSnapshot
 import build.raft.app.data.InboxItem
 import build.raft.app.data.SharedHomeContentState
+import build.raft.app.data.SearchErrorCodeTimeout
+import build.raft.app.data.SearchErrorCodeUnavailable
 import build.raft.app.data.SearchSort
 import build.raft.app.data.SharedHomeSearchPanelState
 import build.raft.app.data.SharedHomeSearchSavedIntent
@@ -41,6 +45,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -98,6 +103,87 @@ class SearchParityScreenshotTest {
 
             assertEquals(1, intents.count { it == SharedHomeSearchSavedIntent.LoadMoreSearch }, "intents=$intents")
         }
+
+    // web SearchLoadMoreFooter (slock#19844): a search that starts over is read from the top.
+    @Test
+    fun retryAfterAFailedPageGoesBackToTheTopOnlyWhenTheSearchStartsOver() {
+        for (restarts in listOf(true, false)) {
+            val code = if (restarts) SearchErrorCodeUnavailable else "server_unavailable"
+            runFailedLoadMore(failedLoadMore(code).copy(nextPageRestartsSearch = restarts)) { listState, intents ->
+                onNodeWithText("Could not load more results.").assertExists()
+                onNodeWithText("Load more results").assertDoesNotExist()
+                onNodeWithText("Sort by newest").assertDoesNotExist()
+                assertTrue(listState.firstVisibleItemIndex > 0)
+
+                onNodeWithText("Retry").performClick()
+                waitForIdle()
+
+                assertEquals(1, intents.count { it == SharedHomeSearchSavedIntent.LoadMoreSearch }, "intents=$intents")
+                assertEquals(restarts, listState.firstVisibleItemIndex == 0, "restarts=$restarts")
+            }
+        }
+    }
+
+    // web SearchLoadMoreFooter (slock#19813).
+    @Test
+    fun aRankedPageThatTimedOutOffersNewestFirstFromTheTop() =
+        runFailedLoadMore(failedLoadMore(SearchErrorCodeTimeout)) { listState, intents ->
+            onNodeWithText("The next results took too long to find.").assertExists()
+            onNodeWithText("Retry").assertExists()
+
+            onNodeWithText("Sort by newest").performClick()
+            waitForIdle()
+
+            assertEquals(1, intents.count { it == SharedHomeSearchSavedIntent.SetSearchSort(SearchSort.Recent) }, "intents=$intents")
+            assertEquals(0, listState.firstVisibleItemIndex)
+        }
+
+    @Test
+    fun aFailedContinueSearchingShowsTheBannerInItsPlace() =
+        runFailedLoadMore(
+            failedLoadMore("server_unavailable").copy(searchIncomplete = true, searchedThrough = "2026-09-30T08:00:00.000Z"),
+        ) { _, _ ->
+            onNodeWithText("Could not load more results.").assertExists()
+            onNodeWithText("Continue searching").assertDoesNotExist()
+        }
+
+    private fun failedLoadMore(code: String) =
+        SharedHomeSearchPanelState(
+            serverId = "server-1",
+            query = "release",
+            searched = true,
+            items = (1..30).map { message("m$it", "release $it") },
+            hasMore = true,
+            nextCursor = "cursor-1",
+            errorCode = code,
+            errorSequence = 1L,
+            errorOnLoadMore = true,
+        )
+
+    /** The panel on [state], scrolled to its end. */
+    private fun runFailedLoadMore(
+        state: SharedHomeSearchPanelState,
+        block: ComposeUiTest.(LazyListState, List<SharedHomeSearchSavedIntent>) -> Unit,
+    ) = runRobolectricComposeUiTest {
+        val intents = mutableListOf<SharedHomeSearchSavedIntent>()
+        val listState = LazyListState(firstVisibleItemIndex = 29)
+        setContent {
+            Host {
+                SharedHomeSearchPanel(
+                    state = state,
+                    homeState = home(channels = 0, plan = null),
+                    onIntent = { intents += it },
+                    onOpenItem = {},
+                    onOpenEntity = {},
+                    bottomContentPadding = 0.dp,
+                    timeContext = TimeContext,
+                    listState = listState,
+                )
+            }
+        }
+        waitForIdle()
+        block(listState, intents)
+    }
 
     @Composable
     private fun Host(content: @Composable () -> Unit) {

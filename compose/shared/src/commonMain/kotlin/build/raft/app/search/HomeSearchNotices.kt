@@ -173,3 +173,35 @@ internal fun HomeSearchContinueFooter(
         )
     }
 }
+
+/**
+ * In place of Load more / Continue searching when the next page failed (web `SearchLoadMoreFooter`
+ * `loadMoreError`): what happened, Retry, and Sort by newest where that can help.
+ */
+@Composable
+internal fun HomeSearchLoadMoreFailedBanner(
+    failure: HomeSearchLoadMoreFailure,
+    onRetry: () -> Unit,
+    onSortByNewest: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    RaftBanner(
+        description = stringResource(if (failure.timedOut) Res.string.search_load_more_timed_out else Res.string.search_load_more_failed),
+        status = RaftBannerStatus.Warning,
+        modifier = modifier.raftSafeAreaHorizontalPadding().padding(horizontal = 20.dp, vertical = 16.dp),
+        action = {
+            RaftButton(
+                text = stringResource(Res.string.common_retry),
+                onClick = onRetry,
+                variant = RaftButtonVariant.Default,
+            )
+            if (failure.offersNewestFirst) {
+                RaftButton(
+                    text = stringResource(Res.string.search_error_sort_recent),
+                    onClick = onSortByNewest,
+                    variant = RaftButtonVariant.Default,
+                )
+            }
+        },
+    )
+}

@@ -3215,6 +3215,7 @@
     <string name="search_badge_guest">Гость</string>
     <string name="search_load_more">Загрузить ещё</string>
     <string name="search_load_more_failed">Не удалось загрузить остальные результаты.</string>
+    <string name="search_load_more_timed_out">Поиск следующих результатов занял слишком много времени.</string>
     <string name="search_searching">Поиск…</string>
     <string name="search_history_limited">На тарифе Free поиск охватывает только сообщения за последние %1$d дней.</string>
     <string name="search_incomplete_no_matches_yet">Пока совпадений нет</string>

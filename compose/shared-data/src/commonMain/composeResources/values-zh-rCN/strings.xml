@@ -3218,6 +3218,7 @@
     <string name="search_badge_guest">访客</string>
     <string name="search_load_more">加载更多</string>
     <string name="search_load_more_failed">无法加载更多结果。</string>
+    <string name="search_load_more_timed_out">查找后续结果用时过长。</string>
     <string name="search_searching">搜索中…</string>
     <string name="search_history_limited">免费版只搜索最近 %1$d 天的消息。</string>
     <string name="search_incomplete_no_matches_yet">暂时还没有找到</string>
