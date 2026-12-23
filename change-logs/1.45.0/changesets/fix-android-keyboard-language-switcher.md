@@ -2,7 +2,7 @@
 type: fixed
 area: composer
 platforms: [android]
-pull_request: 0
+pull_request: 7134
 rollout: full
 ---
 
