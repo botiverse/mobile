@@ -522,7 +522,7 @@ class SettingsAccountLoginSecurityStoreTest {
         store.dispatch(SharedAccountLoginSecurityIntent.DialogInputChanged("abcde-12345"))
         store.dispatch(SharedAccountLoginSecurityIntent.DialogSubmit)
         runCurrent()
-        assertEquals(listOf(null, SecondFactorStepUpAnswer.BackupCode("abcde-12345")), answers)
+        assertEquals(listOf<SecondFactorStepUpAnswer?>(null, SecondFactorStepUpAnswer.BackupCode("abcde-12345")), answers)
         assertNull(store.state.value.dialog)
     }
 
