@@ -68,6 +68,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import build.raft.app.LocalRaftAppShellNetworkOffline
+import build.raft.app.data.RaftAppUpdateCoordinator
+import build.raft.app.data.RaftAppUpdates
 import build.raft.app.LocalRaftInputFocusOwnerRegistry
 import build.raft.app.RaftAdaptivePaneLayout
 import build.raft.app.RaftAdaptivePaneState
@@ -182,6 +184,12 @@ internal fun RaftAppShellSurface(
     topNavigation: (@Composable () -> Unit)? = null,
     /** Optional signed-in notice banner (under [topNavigation] on wide layouts; via body top banner on compact). */
     topNoticeBanner: (@Composable () -> Unit)? = null,
+    /**
+     * Opens the available app update. Without [topNavigation] (whose bar has its own update button) the
+     * top-level pages show the update line in the body-top slot ([RaftAppShellBodyNotices]); null shows none.
+     */
+    onOpenAppUpdate: (() -> Unit)? = null,
+    appUpdateCoordinator: RaftAppUpdateCoordinator = RaftAppUpdates.coordinator,
     /** Drawn over the whole shell, top bar and rail included (the top bar's server panel). */
     shellOverlay: (@Composable () -> Unit)? = null,
     /** D1a: draws the bar's current-server tab (see [RaftBottomTabBar]). */
@@ -224,8 +232,17 @@ internal fun RaftAppShellSurface(
         }
     val wideComposerOnly = topNavigation != null && !topBarShown && composerOnlyRoom
     val effectiveModalHostState = modalHostState ?: ownedModalHostState
-    val bodyTopBanner: (@Composable () -> Unit)? =
-        if (topNavigation == null) topNoticeBanner else null
+    val bodyTopBanner: (@Composable (topLevelPage: Boolean) -> Unit)? =
+        if (topNavigation == null) {
+            rememberRaftAppShellBodyNoticeSlot(
+                networkStatus = networkStatus,
+                backgroundKillNotice = topNoticeBanner,
+                onOpenAppUpdate = onOpenAppUpdate,
+                coordinator = appUpdateCoordinator,
+            )
+        } else {
+            null
+        }
     RaftInputFocusDismissHost { focusDismissModifier ->
         val drawerOpenGesture = LocalRaftHomeDrawerOpenGesture.current
         val focusOwnerRegistry = LocalRaftInputFocusOwnerRegistry.current
@@ -724,11 +741,18 @@ internal enum class RaftAppShellNetworkStatus {
  * pattern consumes it after its own safe-area/header divider. Keeping the slot out
  * of [RaftAppShellSurface]'s root column prevents status bars from covering alerts
  * and avoids placing body state above navigation chrome.
+ *
+ * The slot is told whether the page is a top-level one: the app-update line shows only there
+ * ([RaftAppShellBodyNotices]).
  */
 internal val LocalRaftAppShellBodyTopBanner =
-    staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
+    staticCompositionLocalOf<(@Composable (topLevelPage: Boolean) -> Unit)?> { null }
 
+/** True for a page hosted as a shell destination of its own (a promoted phone tab, a rail page), not a pushed or detail page. */
+internal val LocalRaftAppShellTopLevelPage = staticCompositionLocalOf { false }
+
+/** [topLevelPage]: the page is a main tab's root, not a pushed, secondary or detail page. */
 @Composable
-internal fun RaftAppShellBodyTopBanner() {
-    LocalRaftAppShellBodyTopBanner.current?.invoke()
+internal fun RaftAppShellBodyTopBanner(topLevelPage: Boolean = false) {
+    LocalRaftAppShellBodyTopBanner.current?.invoke(topLevelPage)
 }

@@ -465,6 +465,8 @@ internal fun SettingsHomeContent(
                 contentSpacing = SettingsHomeHeaderGap,
                 titleStyle = RaftMainTabHeaderTitleStyle,
                 nativeOnTitleClick = onHeaderClick,
+                // A main tab's root even with Back (the phone opens it from the server panel).
+                topLevelPage = true,
             )
         }
         // The field below can scroll out of composition; Back must still clear the query.

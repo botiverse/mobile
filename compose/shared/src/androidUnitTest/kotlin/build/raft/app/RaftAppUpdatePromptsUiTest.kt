@@ -27,7 +27,6 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.compat.ui.RaftProvidePageActive
 import build.raft.app.components.RaftDesignSystemTheme
-import build.raft.app.data.APP_UPDATE_HOME_NOTIFICATION_ID
 import build.raft.app.data.AppLocale
 import build.raft.app.data.HomeNetworkResponse
 import build.raft.app.data.InMemoryRaftKeyValueStore
@@ -51,11 +50,13 @@ import build.raft.app.settings.RAFT_APP_UPDATE_STRONG_DIALOG_UPDATE_TAG
 import build.raft.app.settings.RaftAppUpdateStrongPromptDialog
 import build.raft.app.settings.toHomeNotificationItem
 import build.raft.app.shell.LocalRaftAppShellTopBar
+import build.raft.app.shell.RAFT_APP_UPDATE_BANNER_TAG
 import build.raft.app.shell.RAFT_TOP_BAR_UPDATE_BUTTON_TAG
 import build.raft.app.shell.RAFT_TOP_BAR_UPDATE_DOT_TAG
 import build.raft.app.shell.RaftAppShellTopBar
 import build.raft.app.shell.RaftAppShellTopBarState
 import build.raft.app.shell.RaftAppTopBarUpdateAction
+import build.raft.app.shell.RaftAppUpdateBanner
 import build.raft.app.toHomeNotificationItem
 import build.raft.designsystem.components.LocalRaftToastHostState
 import build.raft.designsystem.components.RaftPageCoverSignal
@@ -202,50 +203,7 @@ class RaftAppUpdatePromptsUiTest {
         }
 
     @Test
-    fun wideModeHomeSidebarDeduplicatesAppUpdateBannerWhenTopBarIsDrawn() =
-        runRobolectricComposeUiTest {
-            var topBarState by mutableStateOf<RaftAppShellTopBarState?>(RaftAppShellTopBarState().apply { drawn = true })
-            val updateNotification =
-                RaftHomeNotificationItem(
-                    id = APP_UPDATE_HOME_NOTIFICATION_ID,
-                    title = "App update available",
-                    body = "Current version 1.29.0. Latest version 1.30.0.",
-                )
-
-            setContent {
-                val pager = remember { testPager() }
-                CompositionLocalProvider(
-                    LocalActivity provides RaftPageActivity(pager),
-                    LocalRaftAppShellTopBar provides topBarState,
-                ) {
-                    RaftStructuralHomeShell(
-                        currentServerName = "Botiverse",
-                        currentServerId = "s1",
-                        servers = listOf(testServer()),
-                        notifications = listOf(updateNotification),
-                        serverSwitcherInTopBar = topBarState != null,
-                        showBottomBar = false,
-                        applyTopSafeArea = false,
-                    )
-                }
-            }
-
-            // Wide mode with drawn top bar: TopBarUpdateButton owns L1 entry, sidebar hides duplicate banner.
-            onNode(hasTestTag(HOME_APP_UPDATE_BANNER_TAG)).assertDoesNotExist()
-
-            // Wide layout without drawn top bar (e.g. Duo inner screen): sidebar keeps HomeAppUpdateBanner.
-            runOnIdle { topBarState = RaftAppShellTopBarState().apply { drawn = false } }
-            waitForIdle()
-            onNode(hasTestTag(HOME_APP_UPDATE_BANNER_TAG)).assertExists()
-
-            // Narrow/phone layout (no top bar): sidebar keeps HomeAppUpdateBanner.
-            runOnIdle { topBarState = null }
-            waitForIdle()
-            onNode(hasTestTag(HOME_APP_UPDATE_BANNER_TAG)).assertExists()
-        }
-
-    @Test
-    fun homeAppUpdateBannerSwitchesCopyBetweenAvailableReadyToInstallAndReadyToRestart() =
+    fun appUpdateBannerSwitchesCopyBetweenAvailableReadyToInstallAndReadyToRestart() =
         runRobolectricComposeUiTest {
             var snapshot by mutableStateOf(
                 SharedSettingsUpdateCheckSnapshot(
@@ -264,16 +222,16 @@ class RaftAppUpdatePromptsUiTest {
             setContent {
                 RaftDesignSystemTheme {
                     val notice = snapshot.toSharedHomeAppUpdateNotification()!!.toHomeNotificationItem()
-                    HomeAppUpdateBanner(notification = notice, onClick = { clicks += 1 })
+                    RaftAppUpdateBanner(notification = notice, onClick = { clicks += 1 })
                 }
             }
 
             // Idle: "App update available" + "View", zero size numbers.
-            onNode(hasTestTag(HOME_APP_UPDATE_BANNER_TAG)).assertExists()
+            onNode(hasTestTag(RAFT_APP_UPDATE_BANNER_TAG)).assertExists()
             onNode(hasText("App update available")).assertExists()
             onNode(hasText("View")).assertExists()
             onNode(hasText("29.0 KB", substring = true)).assertDoesNotExist()
-            onNode(hasTestTag(HOME_APP_UPDATE_BANNER_TAG)).performClick()
+            onNode(hasTestTag(RAFT_APP_UPDATE_BANNER_TAG)).performClick()
             waitForIdle()
             assertEquals(1, clicks)
 

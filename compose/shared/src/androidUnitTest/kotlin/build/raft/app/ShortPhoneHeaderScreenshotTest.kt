@@ -190,7 +190,7 @@ private val shortPhoneServers =
     )
 
 @Composable
-private fun SamplePhoneHome(topSafeArea: Dp) {
+internal fun SamplePhoneHome(topSafeArea: Dp, showBottomBar: Boolean = true) {
     RaftStructuralHomeShell(
         currentServerName = shortPhoneServers.first().name,
         currentServerId = shortPhoneServers.first().id,
@@ -210,7 +210,7 @@ private fun SamplePhoneHome(topSafeArea: Dp) {
         serverSwitcherInTopBar = false,
         applyTopSafeArea = false,
         topSafeAreaOverride = topSafeArea,
-        showBottomBar = true,
+        showBottomBar = showBottomBar,
         searchAndActivityOnShellNav = true,
         bottomContentPadding = 0.dp,
         outerPadding = 0.dp,
@@ -219,7 +219,7 @@ private fun SamplePhoneHome(topSafeArea: Dp) {
 }
 
 @Composable
-private fun SamplePhoneChannel(applyTopSafeArea: Boolean) {
+internal fun SamplePhoneChannel(applyTopSafeArea: Boolean) {
     val payload =
         RaftThreadScreenPayload(
             instanceId = "se-channel",

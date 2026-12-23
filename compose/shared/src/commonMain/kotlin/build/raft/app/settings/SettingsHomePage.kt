@@ -433,6 +433,8 @@ import build.raft.app.LocalRaftBridgeSyncAudience
 import build.raft.app.LocalRaftChannelKinds
 import build.raft.app.rememberRaftBridgeSyncAudienceState
 import build.raft.app.members.LocalRaftProfileDescriptionArtifacts
+import build.raft.app.shell.LocalRaftAppShellBodyTopBanner
+import build.raft.app.shell.LocalRaftAppShellTopLevelPage
 import build.raft.app.shell.LocalRaftSidePanePage
 import build.raft.app.shell.LocalRaftStackShellTabs
 import build.raft.app.LocalRaftTasksListShown
@@ -6409,6 +6411,14 @@ private fun RaftAppShellReadyContent(
                         )
                     },
                 ),
+            onOpenAppUpdate = {
+                triggerAppShellUpdateOpenOrRestart(
+                    snapshot = build.raft.app.data.RaftAppUpdates.coordinator.state.value.snapshot,
+                    scope = appShellCoroutineScope,
+                    settingsCapabilities = settingsCapabilities,
+                    onOpenUpdatePage = { pager.openAppUpdatePage(storeScope) },
+                )
+            },
             showBottomTabs = showAppShellBottomTabs,
             pageVisible = pageVisible,
             pageVisibleTick = pageVisibleTick,
@@ -7901,14 +7911,6 @@ private fun RaftAppShellReadyContent(
                                     homeShellStore.dispatch(SharedHomeShellIntent.DismissNotification(id))
                                 },
                                 onSilentRefresh = homeShellStore::requestSilentPull,
-                                onAppUpdateOpen = {
-                                    triggerAppShellUpdateOpenOrRestart(
-                                        snapshot = build.raft.app.data.RaftAppUpdates.coordinator.state.value.snapshot,
-                                        scope = appShellCoroutineScope,
-                                        settingsCapabilities = settingsCapabilities,
-                                        onOpenUpdatePage = { pager.openAppUpdatePage(storeScope) },
-                                    )
-                                },
                                 externalFocusLossDismissEpoch = homeFocusLossDismissEpoch,
                                 selectedConversationId =
                                     if (desktopModeOnLargeScreen) adaptiveWorkspaceSession.detailListSelectionId()
@@ -8429,6 +8431,8 @@ private fun RaftAppShellReadyContent(
                         )
                     }
                     val shellRuntimeUsageAccess = LocalMembersRuntimeAccountUsageAccess.current
+                    // Settings and Members can draw on a page pushed over the shell: hand its notice slot along.
+                    val shellBodyTopBanner = LocalRaftAppShellBodyTopBanner.current
                     val childTabRenderer: AppShellChildTabRenderer = { tab, active ->
                         val homeSummary = sharedHomeContentRenderSummary(homeState.content)
                         LaunchedEffect(tab, active, currentChildTab, readyServerId, homeSummary, homeState.homeRealtimeDirty) {
@@ -8443,6 +8447,7 @@ private fun RaftAppShellReadyContent(
                             // Each child tab runs in a RaftChildPage without serialized shell scope in pageData.
                             LocalRaftArtifactOpenStoreScope provides storeScope,
                             LocalMembersRuntimeAccountUsageAccess provides shellRuntimeUsageAccess,
+                            LocalRaftAppShellBodyTopBanner provides shellBodyTopBanner,
                         ) {
                             when (tab) {
                                 "home" -> homeTabContent(active)
@@ -8641,6 +8646,7 @@ private fun RaftAppShellReadyContent(
                             CompositionLocalProvider(
                                 LocalRaftSettingsWideDetail provides true,
                                 LocalRaftSettingsWideDetailClose provides { railInlineSecondaryDestination = null },
+                                LocalRaftAppShellTopLevelPage provides true,
                             ) {
                                 RaftChildPage(
                                     pageName = inlinePage.first,

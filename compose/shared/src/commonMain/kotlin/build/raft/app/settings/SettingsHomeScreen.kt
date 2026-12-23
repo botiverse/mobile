@@ -12,7 +12,6 @@ import build.raft.app.toThreadComposerDraftDiagnosticsSummary
 import build.raft.app.toThreadLaunchConversationIdentity
 import build.raft.app.traceId
 import build.raft.app.userFacingErrorCodeMessage
-import build.raft.app.data.isAppUpdateHomeNotificationId
 import build.raft.app.data.homeComputerVersionGateTargetOrNull
 import build.raft.app.data.isMachineHomeNotificationId
 import build.raft.app.data.raftMachineNoticeComputerIds
@@ -360,7 +359,6 @@ internal fun SharedHomeScreen(
     onIntent: (SharedHomeIntent) -> Unit,
     onSilentRefresh: () -> Unit = {},
     onNotificationDismiss: (String) -> Unit = { id -> onIntent(SharedHomeIntent.DismissNotification(id)) },
-    onAppUpdateOpen: (() -> Unit)? = null,
     externalFocusLossDismissEpoch: Int = 0,
     selectedConversationId: String? = null,
     onSelectedConversationCleared: () -> Unit = {},
@@ -1115,8 +1113,6 @@ internal fun SharedHomeScreen(
                                 }
                             }
                         }
-                        notification.id.isAppUpdateHomeNotificationId() && onAppUpdateOpen != null ->
-                            onAppUpdateOpen()
                         versionGateComputerId != null ->
                             onOpenComputer(versionGateComputerId)
                         // Web computer-attention View: one computer opens it, several open the list

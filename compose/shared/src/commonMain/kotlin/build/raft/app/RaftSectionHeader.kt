@@ -223,6 +223,8 @@ internal fun RaftTopPageHeader(
     trailingContent: (@Composable BoxScope.() -> Unit)? = null,
     onTitleClick: (() -> Unit)? = null,
     showBodyTopBanner: Boolean = true,
+    // The head of a main tab's root: the shell's app-update line shows under it (never on a pushed or detail page).
+    topLevelPage: Boolean = false,
     // raft-ui `PanelHeaderContent` from `md` up (`md:flex-row md:items-baseline md:gap-2`): the
     // [subtitle] sits after the title on its baseline instead of under it, and gives up its room
     // first (`md:shrink-1000`). The wide layout's column heads (raft-design desktop-density rule 2:
@@ -311,7 +313,7 @@ internal fun RaftTopPageHeader(
             }
         }
         if (showBodyTopBanner) {
-            RaftAppShellBodyTopBanner()
+            RaftAppShellBodyTopBanner(topLevelPage)
         }
         return
     }
@@ -505,7 +507,7 @@ internal fun RaftTopPageHeader(
             }
         }
         if (showBodyTopBanner) {
-            RaftAppShellBodyTopBanner()
+            RaftAppShellBodyTopBanner(topLevelPage)
         }
     }
 }
@@ -877,6 +879,7 @@ internal fun RaftMainTabPageHeader(
         leadingContent = leadingContent,
         nativeOnTitleClick = nativeOnTitleClick,
         inlineSubtitleStyle = inlineSubtitleStyle,
+        topLevelPage = true,
     )
 }
 

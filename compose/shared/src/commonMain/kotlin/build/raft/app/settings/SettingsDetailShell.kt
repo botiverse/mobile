@@ -30,6 +30,7 @@ import build.raft.app.RaftLucideIconName
 import build.raft.app.compat.ui.ProvideRaftImeViewportCoordinator
 import build.raft.app.compat.ui.RaftImeViewportCoordinator
 import build.raft.app.compat.ui.raftImeExtraBottomPadding
+import build.raft.app.shell.LocalRaftAppShellTopLevelPage
 import build.raft.app.shell.RaftNativeNavBarAction
 import build.raft.app.RaftTopPageHeader
 import build.raft.app.RaftType
@@ -86,6 +87,7 @@ internal fun SettingsDetailShell(
                     null
                 },
                 nativeActions = nativeActions,
+                topLevelPage = LocalRaftAppShellTopLevelPage.current,
             )
             Box(
                 modifier =
