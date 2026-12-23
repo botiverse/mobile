@@ -1,5 +1,6 @@
 package build.raft.app
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -41,6 +42,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -98,6 +100,49 @@ class SearchParityScreenshotTest {
 
             assertEquals(1, intents.count { it == SharedHomeSearchSavedIntent.LoadMoreSearch }, "intents=$intents")
         }
+
+    // web SearchLoadMoreFooter (slock#19844): a search that starts over is read from the top.
+    @Test
+    fun loadingMoreGoesBackToTheTopOnlyWhenTheSearchStartsOver() {
+        for (restarts in listOf(true, false)) {
+            runRobolectricComposeUiTest {
+                val intents = mutableListOf<SharedHomeSearchSavedIntent>()
+                val listState = LazyListState(firstVisibleItemIndex = 25)
+                setContent {
+                    Host {
+                        SharedHomeSearchPanel(
+                            state =
+                                SharedHomeSearchPanelState(
+                                    serverId = "server-1",
+                                    query = "release",
+                                    searched = true,
+                                    items = (1..30).map { message("m$it", "release $it") },
+                                    hasMore = true,
+                                    nextCursor = "cursor-1",
+                                    errorOnLoadMore = true,
+                                    nextPageRestartsSearch = restarts,
+                                ),
+                            homeState = home(channels = 0, plan = null),
+                            onIntent = { intents += it },
+                            onOpenItem = {},
+                            onOpenEntity = {},
+                            bottomContentPadding = 0.dp,
+                            timeContext = TimeContext,
+                            listState = listState,
+                        )
+                    }
+                }
+                waitForIdle()
+                assertTrue(listState.firstVisibleItemIndex > 0)
+
+                onNodeWithText("Load more results").performClick()
+                waitForIdle()
+
+                assertEquals(1, intents.count { it == SharedHomeSearchSavedIntent.LoadMoreSearch }, "intents=$intents")
+                assertEquals(restarts, listState.firstVisibleItemIndex == 0, "restarts=$restarts")
+            }
+        }
+    }
 
     @Composable
     private fun Host(content: @Composable () -> Unit) {

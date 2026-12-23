@@ -76,6 +76,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -165,6 +166,7 @@ import build.raft.app.RaftTopPageHeaderFrame
 import build.raft.app.SharedThreadComposerDraftProjection
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import build.raft.app.data.map
 import build.raft.app.fill
 import build.raft.app.get
@@ -487,7 +489,12 @@ internal fun SharedHomeSearchPanel(
     val historyWindowDays = remember(homeState) { homeState.homeSearchHistoryWindowDays() }
     // web `searchIncomplete` / `incompleteSearchNote`: the server stopped at its scan budget.
     val incompleteNote = if (state.searchIncomplete) homeSearchIncompleteNote(state.searchedThrough, timeContext) else null
-    val continueSearching = { onIntent(SharedHomeSearchSavedIntent.LoadMoreSearch) }
+    val listScope = rememberCoroutineScope()
+    val loadMoreResults: () -> Unit = {
+        onIntent(SharedHomeSearchSavedIntent.LoadMoreSearch)
+        // web SearchLoadMoreFooter: a search that starts over is read from the top.
+        if (state.nextPageRestartsSearch) listScope.launch { listState.scrollToItem(0) }
+    }
     // web: each group's Show all, collapsed again for each server and query.
     var expandedEntityGroups by remember(state.serverId, state.query.trim()) { mutableStateOf(emptySet<HomeSearchEntityGroupId>()) }
     val computerSearchEligible = state.query.trim().firstOrNull() !in setOf('#', '@') && state.query.trim().isNotBlank()
@@ -839,6 +846,7 @@ internal fun SharedHomeSearchPanel(
                     timeContext = timeContext,
                     listState = listState,
                     onIntent = onIntent,
+                    onContinueSearching = loadMoreResults,
                     onOpenItem = onOpenItem,
                     onOpenEntity = onOpenEntity,
                     historyWindowDays = historyWindowDays,
@@ -965,7 +973,7 @@ internal fun SharedHomeSearchPanel(
                             HomeSearchIncompleteEmptyState(
                                 note = incompleteNote,
                                 loadingMore = state.loadingMore,
-                                onContinueSearching = continueSearching,
+                                onContinueSearching = loadMoreResults,
                             )
                         } else if (
                             (state.empty || state.searched) &&
@@ -1270,7 +1278,7 @@ internal fun SharedHomeSearchPanel(
                             HomeSearchContinueFooter(
                                 note = incompleteNote,
                                 loadingMore = state.loadingMore,
-                                onContinueSearching = continueSearching,
+                                onContinueSearching = loadMoreResults,
                             )
                         }
                     } else if (state.hasMore && incompleteNote == null) {
@@ -1278,7 +1286,7 @@ internal fun SharedHomeSearchPanel(
                             SharedHomeLoadMoreRow(
                                 loading = state.loadingMore,
                                 label = stringResource(Res.string.search_action_load_more_results),
-                                onClick = { onIntent(SharedHomeSearchSavedIntent.LoadMoreSearch) }
+                                onClick = loadMoreResults
                             )
                         }
                     }
