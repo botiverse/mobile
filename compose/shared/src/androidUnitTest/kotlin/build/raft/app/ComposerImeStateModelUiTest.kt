@@ -507,6 +507,96 @@ class ComposerImeStateModelUiTest {
             assertEquals("hello! world", fieldState.text.toString())
         }
 
+    // #proj-mobile:#734 (Pixel 8, Android 17): the keyboard's own language picker / keyboard
+    // switcher is a separate window that takes window focus while the keyboard stays on Raft's
+    // window. Window-focus loss while the host window still shows the keyboard must keep the input
+    // session (no hide, no restart), or the picker closes right after it opens. Once the keyboard
+    // leaves this window while it is still unfocused (a real switch away), the session parks as
+    // before.
+    @Test
+    fun windowFocusLossWhileHostKeyboardShowsKeepsInputSessionUntilKeyboardLeaves() =
+        runRobolectricComposeUiTest {
+            val keyboard = RecordingKeyboard()
+            val fieldState = TextFieldState(initialText = "hi", initialSelection = TextRange(2))
+            var hostImeVisible by mutableStateOf(false)
+            var hostComposeView: View? = null
+
+            setContent {
+                val view = LocalView.current
+                SideEffect { hostComposeView = view }
+                CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboard) {
+                    RaftWindowFocusScope(hostImeVisible = { hostImeVisible }) {
+                        RaftInputFocusDismissHost { focusDismissModifier ->
+                            Column(focusDismissModifier.fillMaxSize()) {
+                                Box(Modifier.size(1.dp).focusable())
+                                CompositionLocalProvider(LocalRaftEditorIsConversationComposer provides true) {
+                                    TextField(
+                                        state = fieldState,
+                                        modifier = Modifier.testTag(COMPOSER).fillMaxWidth().height(48.dp),
+                                        autoFocus = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            waitForIdle()
+            val composeRoot = checkNotNull(hostComposeView)
+            val imm = composeRoot.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            var hideImeCount = 0
+            shadowOf(imm).setSoftInputVisibilityHandler { visible ->
+                if (!visible) hideImeCount++
+            }
+            runOnIdle { dispatchWindowFocus(composeRoot, true) }
+            waitForIdle()
+
+            onNodeWithTag(COMPOSER).performTouchInput { click() }
+            waitForIdle()
+            runOnIdle { hostImeVisible = true }
+            waitForIdle()
+            onNodeWithTag(COMPOSER).assertIsFocused()
+            assertTrue(composeRoot.onCheckIsTextEditor())
+            val connection = assertNotNull(composeRoot.onCreateInputConnection(EditorInfo()))
+            val hidesBeforePicker = hideImeCount
+            val keyboardHidesBeforePicker = keyboard.hidden
+
+            // Language picker opens: window focus goes, the keyboard stays on this window.
+            runOnIdle { dispatchWindowFocus(composeRoot, false) }
+            waitForIdle()
+            onNodeWithTag(COMPOSER).assertIsFocused()
+            assertTrue(
+                composeRoot.onCheckIsTextEditor(),
+                "window focus loss while the host keyboard shows must keep the platform input session",
+            )
+            assertEquals(hidesBeforePicker, hideImeCount, "the keyboard must not be hidden")
+            assertEquals(keyboardHidesBeforePicker, keyboard.hidden)
+
+            // Picker closes (language picked): window focus returns, typing goes on in the same session.
+            runOnIdle { dispatchWindowFocus(composeRoot, true) }
+            waitForIdle()
+            assertTrue(composeRoot.onCheckIsTextEditor())
+            runOnIdle { connection.commitText("!", 1) }
+            waitForIdle()
+            assertEquals("hi!", fieldState.text.toString())
+            assertEquals(hidesBeforePicker, hideImeCount)
+
+            // A real switch away: window focus goes, then the keyboard leaves this window while it
+            // is still unfocused -> the session parks before focus returns (#5773 behaviour kept).
+            runOnIdle { dispatchWindowFocus(composeRoot, false) }
+            waitForIdle()
+            assertTrue(composeRoot.onCheckIsTextEditor())
+            runOnIdle { hostImeVisible = false }
+            waitForIdle()
+            onNodeWithTag(COMPOSER).assertIsFocused()
+            assertFalse(composeRoot.onCheckIsTextEditor())
+            runOnIdle { dispatchWindowFocus(composeRoot, true) }
+            waitForIdle()
+            assertFalse(composeRoot.onCheckIsTextEditor(), "regain after a real switch away stays parked")
+            assertEquals("hi!", fieldState.text.toString())
+        }
+
     // Scenario 2c: Desktop host passes InterceptPlatformTextInput straight through untouched, and
     // child Dialog TextFields (their own AndroidComposeView) are never parked by host window loss.
     @Test

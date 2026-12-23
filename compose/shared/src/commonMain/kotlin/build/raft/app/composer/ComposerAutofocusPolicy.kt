@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.platform.PlatformTextInputSession
 import androidx.compose.ui.platform.SoftwareKeyboardController
+import build.raft.app.compat.ui.RaftImeDiagnostics
 import build.raft.app.data.SharedAdaptiveWorkspaceSession
 import build.raft.app.data.visibleSideThread
 import build.raft.app.thread.key
@@ -317,6 +318,14 @@ internal expect fun PlatformTextInputSession.belongsToRaftPlatformHostWindow(hos
  * window-focus regain keeps `onCheckIsTextEditor() == false`, and wakes/re-invokes the re-entrant
  * [PlatformTextInputMethodRequest] as soon as `SoftwareKeyboardController.show()` fires on an
  * explicit tap or programmatic keyboard-show intent.
+ *
+ * Window-focus loss alone never parks while the host window still shows the keyboard
+ * ([isHostImeVisible], #proj-mobile:#734): the keyboard's own windows (Gboard's language picker,
+ * the system keyboard switcher on a globe-key long-press) take window focus from Raft but keep
+ * Raft as the keyboard's target, and dropping the session there hides the keyboard, which closes
+ * the picker it just opened. A real switch away (floating window, notification shade, another
+ * app) takes the keyboard from this window too, and the session parks as soon as it goes, still
+ * before window focus comes back.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Stable
@@ -325,6 +334,7 @@ internal class RaftWindowPlatformInputGate(
     private val isWindowFocused: () -> Boolean,
     private val retainsHostKeyboard: () -> Boolean,
     private val scheduleBlurCleanup: ((() -> Unit) -> Unit)? = null,
+    private val isHostImeVisible: () -> Boolean = { false },
 ) : PlatformTextInputInterceptor {
     private var parkedWake: CompletableDeferred<(() -> Unit)?>? = null
     private var activeHostInterceptions: Int = 0
@@ -387,6 +397,7 @@ internal class RaftWindowPlatformInputGate(
                     onWoken = awaitWake()
                 }
                 var wasWindowFocused = isWindowFocused()
+                var loggedImeHold = false
                 coroutineScope {
                     val activeSession =
                         launch(start = CoroutineStart.UNDISPATCHED) {
@@ -396,16 +407,29 @@ internal class RaftWindowPlatformInputGate(
                     // Trigger strictly on an external true -> false window-focus edge while no
                     // keepsHostKeyboard modal is open: closing a keepsHostKeyboard modal releases its
                     // retention token while isWindowFocused is still false for a frame, so ignoring
-                    // retention flips prevents false parking on modal dismiss.
+                    // retention flips prevents false parking on modal dismiss. While the host
+                    // window still shows the keyboard, the focus went to the keyboard's own window
+                    // (language picker / keyboard switcher, #proj-mobile:#734): wait for the
+                    // keyboard to leave this window before parking, or for window focus to return.
                     snapshotFlow { isWindowFocused() }
                         .first { focused ->
                             if (focused) {
                                 wasWindowFocused = true
+                                loggedImeHold = false
+                                false
+                            } else if (!wasWindowFocused || retainsHostKeyboard()) {
+                                false
+                            } else if (isHostImeVisible()) {
+                                if (!loggedImeHold) {
+                                    loggedImeHold = true
+                                    RaftImeDiagnostics.log("input_gate_window_focus_loss action=keep reason=ime_visible")
+                                }
                                 false
                             } else {
-                                wasWindowFocused && !retainsHostKeyboard()
+                                true
                             }
                         }
+                    RaftImeDiagnostics.log("input_gate_window_focus_loss action=park heldForIme=$loggedImeHold")
                     parkedAfterExternalWindowLoss = true
                     activeSession.cancelAndJoin()
                 }
@@ -445,6 +469,7 @@ internal val LocalRaftWindowPlatformInputGate =
 internal fun RaftWindowPlatformInputGateScope(
     desktopHost: Boolean = raftPlatformHasFinePointer(),
     hostKeyboardRetention: RaftHostKeyboardRetentionState,
+    hostImeVisible: (() -> Boolean)? = null,
     content: @Composable () -> Unit,
 ) {
     if (desktopHost) {
@@ -457,6 +482,7 @@ internal fun RaftWindowPlatformInputGateScope(
     val gateScope = rememberCoroutineScope()
     val currentWindowInfo by rememberUpdatedState(windowInfo)
     val currentHostWindowToken by rememberUpdatedState(hostWindowToken)
+    val currentHostImeVisible by rememberUpdatedState(hostImeVisible)
     val gate =
         remember(hostKeyboardRetention, gateScope) {
             RaftWindowPlatformInputGate(
@@ -469,6 +495,7 @@ internal fun RaftWindowPlatformInputGateScope(
                         onCleanup()
                     }
                 },
+                isHostImeVisible = { currentHostImeVisible?.invoke() == true },
             )
         }
     val wrappedKeyboardController =
@@ -501,11 +528,16 @@ internal fun RaftWindowPlatformInputGateScope(
  * it. Hosts that also observe window-level key events before the Compose tree (Android
  * `RaftCmpActivity.dispatchKeyEvent`, desktop `Window.onPreviewKeyEvent`) may pass a pre-created
  * [coordinator] so those events advance the same `interactionEpoch`.
+ *
+ * [hostImeVisible] reads (snapshot state) whether the host window shows the keyboard right now;
+ * while it does, window-focus loss keeps the composer's input session (the keyboard's own language
+ * picker takes window focus, #proj-mobile:#734). Hosts that report nothing park on every loss.
  */
 @Composable
 fun RaftWindowFocusScope(
     modifier: Modifier = Modifier,
     coordinator: RaftFocusCoordinator? = null,
+    hostImeVisible: (() -> Boolean)? = null,
     content: @Composable () -> Unit,
 ) {
     val resolvedCoordinator = coordinator ?: remember { RaftFocusCoordinator() }
@@ -517,7 +549,10 @@ fun RaftWindowFocusScope(
         LocalComposerFocusHolders provides holders,
         LocalRaftHostKeyboardRetentionState provides hostKeyboardRetention,
     ) {
-        RaftWindowPlatformInputGateScope(hostKeyboardRetention = hostKeyboardRetention) {
+        RaftWindowPlatformInputGateScope(
+            hostKeyboardRetention = hostKeyboardRetention,
+            hostImeVisible = hostImeVisible,
+        ) {
             Box(modifier = modifier.raftObserveFocusInteractions(coordinator = resolvedCoordinator, forceInstall = true)) {
                 CompositionLocalProvider(
                     LocalRaftFocusInteractionObserverInstalled provides true,
