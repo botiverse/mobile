@@ -392,8 +392,8 @@ private fun AttachmentCommentItemRow(
     val colors = RaftTheme.colors
     val agent = comment.senderType == "agent"
     AttachmentCommentRow(
-        // web AttachmentCommentsPanel: AvatarSlot `type` by sender. A person's photo or built
-        // pixel avatar, an agent's face; with none (or a failed image) the robot / placeholder.
+        // web AttachmentCommentsPanel: AvatarSlot `type` by sender. A person's photo or an agent's
+        // face; with none (or a failed image) the robot / placeholder.
         avatar = { avatarModifier ->
             RaftAppAvatarSticker(
                 kind = if (agent) RaftAvatarKind.Agent else RaftAvatarKind.Human,

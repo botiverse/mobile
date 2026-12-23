@@ -1392,7 +1392,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     fun durableMemberAvatarWireValue(serverId: ServerId?, memberId: String?): String? {
         val refStore = avatarRefStore ?: return null
         val serverKey = serverId?.value?.normalizedServerMembersId() ?: return null
-        // A retired Gravatar value saved before slock #13674 (`gravatar:<hash>`) is no avatar: the placeholder.
+        // Retired Gravatar (`gravatar:<hash>`) and human pixel (`pixel-human:...`) values saved in older caches are no avatar.
         return refStore.avatarWireValue(serverKey, memberId, avatarRefOwnerKey(serverKey))?.appAvatarWireValueOrNull()
     }
 
@@ -2520,7 +2520,6 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         val incomingAvatarKind =
             when {
                 incoming.avatar is AvatarReference.Url -> "url"
-                incoming.avatar is AvatarReference.HumanPixel -> "human_pixel"
                 incoming.avatar != null -> "pixel"
                 else -> "none"
             }
@@ -3104,8 +3103,8 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     }
 
     /**
-     * Confirmed self avatar edit (`PUT /api/auth/me/avatar-recipe` or `POST /api/auth/me/avatar`):
-     * updates the signed-in person's avatar across loaded rosters, profile caches, and channel member slices.
+     * Confirmed self avatar upload (`POST /api/auth/me/avatar`): updates the signed-in person's
+     * avatar across loaded rosters, profile caches, and channel member slices.
      */
     @RaftCoreInternalApi suspend fun updateHumanAvatar(userId: MemberId, avatarUrl: String?): Boolean {
         val userKey = userId.value.normalizedServerMembersId() ?: return false
@@ -6338,7 +6337,7 @@ private fun MemberProfile.mergeAuthoritativeProfile(
     // migrating personal assistants from an earlier custom photo to `pixel:ottie` or switching an
     // agent from an uploaded photo to a pixel avatar on the web) and must replace a cached photo
     // URL. Fallback `pixel:robot` / legacy `random:` values are already filtered above, and a
-    // person's concrete photo / `pixel-human:` avatar is still never erased by a non-concrete value.
+    // person's concrete photo avatar is still never erased by a non-concrete value.
     val incomingExplicitAgentPixel =
         incoming.kind == MemberKind.Agent &&
             (incomingAvatar is AvatarReference.Pixel || incomingAvatar is AvatarReference.Random)

@@ -14,7 +14,7 @@ import build.raft.app.RaftCoreInternalApi
     "announcements", "appearance-settings", "app-link-previews", "app-login", "app-logins",
     "app-notifications", "app-origins", "approve", "apps", "appsumo", "archive", "archived", "artifacts", "assertion",
     "assignee", "assignment", "assignments", "assistant", "attachment-preview", "attachments",
-    "attempts", "auth", "authors", "authorize", "avatar", "avatar-recipe", "batch", "billing", "bind", "binding",
+    "attempts", "auth", "authors", "authorize", "avatar", "batch", "billing", "bind", "binding",
     "bootstrap-tokens", "bot", "calls", "cancel", "cancel-request", "changes", "channel", "channels", "check", "checkout",
     "claim", "client-config", "client-metadata", "clients", "close", "code", "comments", "complete", "complete-profile",
     "computer", "computer-pairings", "confirm", "confirm-hosted", "connect", "connection", "connection-authorization", "connections",

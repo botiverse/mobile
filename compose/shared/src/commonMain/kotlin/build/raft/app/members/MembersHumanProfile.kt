@@ -55,9 +55,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.layout
 import build.raft.designsystem.components.RaftAvatarSize
+import build.raft.designsystem.components.RaftAvatarTrigger
+import build.raft.designsystem.components.RaftHoverTier
+import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.components.rememberRaftInteractionSource
+import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftBadgeVariant
@@ -140,7 +148,6 @@ internal fun MembersHumanDetailSections(
     onUpdateDescription: (suspend (String?) -> DataResult<AccountDescriptionUpdateResult>)? = null,
     onApplyDescription: ((String?) -> Unit)? = null,
     onUploadOwnAvatar: (suspend () -> DataResult<build.raft.app.data.AccountSettingsSnapshot>)? = null,
-    onSaveOwnAvatarRecipe: (suspend (build.raft.app.RaftHumanPixelAvatarRecipe) -> DataResult<build.raft.app.data.AccountSettingsSnapshot>)? = null,
     onApplyOwnAvatar: ((String?) -> Unit)? = null,
     onRemoveMember: (() -> Unit)? = null,
     onPromoteGuest: (() -> Unit)? = null,
@@ -170,9 +177,10 @@ internal fun MembersHumanDetailSections(
             member = member,
             departure = departure,
             isSelf = isSelf,
+            currentUserId = currentUserId,
+            accessMode = accessMode,
             memberAvatarResolver = memberAvatarResolver,
             onUploadOwnAvatar = onUploadOwnAvatar,
-            onSaveOwnAvatarRecipe = onSaveOwnAvatarRecipe,
             onApplyOwnAvatar = onApplyOwnAvatar,
         )
         MembersHumanDescriptionSection(
@@ -331,14 +339,17 @@ private fun MembersHumanProfileSummary(
     member: MemberProfile,
     departure: MembersHumanDeparture?,
     isSelf: Boolean,
+    currentUserId: String?,
+    accessMode: MemberDetailAccessMode,
     memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
     onUploadOwnAvatar: (suspend () -> DataResult<build.raft.app.data.AccountSettingsSnapshot>)? = null,
-    onSaveOwnAvatarRecipe: (suspend (build.raft.app.RaftHumanPixelAvatarRecipe) -> DataResult<build.raft.app.data.AccountSettingsSnapshot>)? = null,
     onApplyOwnAvatar: ((String?) -> Unit)? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val scope = rememberCoroutineScope()
+    val sessionToken = remember(member.id.value) { Any() }
+    val currentSessionToken by rememberUpdatedState(sessionToken)
     var uploadingAvatar by remember(member.id.value) { mutableStateOf(false) }
     var avatarUploadError by remember(member.id.value) { mutableStateOf<String?>(null) }
     val errorStrings = localizedErrorPresentationStrings()
@@ -357,8 +368,66 @@ private fun MembersHumanProfileSummary(
                 apiBaseUrl = apiBaseUrl,
             )
         }
-    val canEditOwnAvatar = isSelf && departure == null && (onUploadOwnAvatar != null || onSaveOwnAvatarRecipe != null)
-    val avatarUploadFailedFallback = stringResource(Res.string.avatar_builder_save_failed)
+    val canEditOwnAvatar =
+        onUploadOwnAvatar != null && membersHumanCanEditOwnAvatar(member, currentUserId, accessMode)
+    val avatarUploadFailedFallback = stringResource(Res.string.settings_account_avatar_upload_failed)
+    val launchUpload: () -> Unit = {
+        val upload = onUploadOwnAvatar
+        if (upload != null && canEditOwnAvatar && !uploadingAvatar) {
+            val uploadSessionToken = sessionToken
+            uploadingAvatar = true
+            avatarUploadError = null
+            scope.launch {
+                try {
+                    val result = upload()
+                    if (currentSessionToken !== uploadSessionToken) return@launch
+                    when (result) {
+                        is DataResult.Content -> {
+                            currentOnApplyOwnAvatar?.invoke(result.data.profile.avatarUrl)
+                        }
+                        is DataResult.Empty -> Unit
+                        is DataResult.Error -> {
+                            avatarUploadError =
+                                result.error
+                                    .userFacingMessage(errorStrings)
+                                    .takeIf { it.isNotBlank() }
+                                    ?: avatarUploadFailedFallback
+                        }
+                        is DataResult.NoPermission -> {
+                            avatarUploadError = avatarUploadFailedFallback
+                        }
+                    }
+                } finally {
+                    if (currentSessionToken === uploadSessionToken) {
+                        uploadingAvatar = false
+                    }
+                }
+            }
+        }
+    }
+    val avatarContent: @Composable () -> Unit = {
+        androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+            MembersStickerAvatar(member, RaftAvatarSize.Xl, memberAvatarResolver)
+            if (uploadingAvatar) {
+                androidx.compose.foundation.layout.Box(
+                    modifier =
+                        Modifier
+                            .size(36.dp)
+                            .background(RaftTheme.colors.layerCard, RaftTheme.shapes.control)
+                            .border(
+                                build.raft.designsystem.tokens.RaftStroke.Hairline,
+                                RaftTheme.colors.lineHairline,
+                                RaftTheme.shapes.control,
+                            ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    build.raft.designsystem.components.RaftSpinner(
+                        size = build.raft.designsystem.components.RaftSpinnerSize.Md,
+                    )
+                }
+            }
+        }
+    }
     Column(
         modifier =
             Modifier
@@ -371,99 +440,46 @@ private fun MembersHumanProfileSummary(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            if (canEditOwnAvatar) {
-                build.raft.app.settings.HumanAvatarEditMenu(
-                    avatarUrl = effectiveAvatarUrl,
-                    busy = uploadingAvatar,
-                    enabled = true,
-                    onUpload =
-                        onUploadOwnAvatar?.let { upload ->
-                            {
-                                if (!uploadingAvatar) {
-                                    uploadingAvatar = true
-                                    avatarUploadError = null
-                                    scope.launch {
-                                        try {
-                                            when (val result = upload()) {
-                                                is DataResult.Content -> {
-                                                    currentOnApplyOwnAvatar?.invoke(result.data.profile.avatarUrl)
-                                                }
-                                                is DataResult.Empty -> Unit
-                                                is DataResult.Error -> {
-                                                    avatarUploadError =
-                                                        result.error
-                                                            .userFacingMessage(errorStrings)
-                                                            .takeIf { it.isNotBlank() }
-                                                            ?: avatarUploadFailedFallback
-                                                }
-                                                is DataResult.NoPermission -> {
-                                                    avatarUploadError = avatarUploadFailedFallback
-                                                }
-                                            }
-                                        } finally {
-                                            uploadingAvatar = false
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                    builderUi =
-                        onSaveOwnAvatarRecipe?.let { saveRecipe ->
-                            build.raft.app.settings.SettingsHumanAvatarBuilderUi(
-                                onSaveRecipe = { recipe ->
-                                    avatarUploadError = null
-                                    val result = saveRecipe(recipe)
-                                    if (result is DataResult.Content) {
-                                        currentOnApplyOwnAvatar?.invoke(result.data.profile.avatarUrl)
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                            )
-                        },
-                    anchorIdentity = "member-self-avatar-${member.id.value}",
-                    viewLightbox =
-                        if (viewableAvatarUrls.isNotEmpty()) {
-                            build.raft.app.settings.HumanAvatarViewLightboxSpec(
-                                memberId = member.id.value,
-                                displayName = member.displayName.ifBlank { member.handle },
-                                imageUrls = viewableAvatarUrls,
-                            )
-                        } else {
-                            null
-                        },
-                ) {
-                    androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
-                        MembersStickerAvatar(member, RaftAvatarSize.Xl, memberAvatarResolver)
+            when {
+                viewableAvatarUrls.isNotEmpty() && !uploadingAvatar -> {
+                    ProfileAvatarViewTrigger(
+                        memberId = member.id.value,
+                        displayName = member.displayName.ifBlank { member.handle },
+                        imageUrls = viewableAvatarUrls,
+                        onChangeAvatar = if (canEditOwnAvatar) launchUpload else null,
+                        avatar = avatarContent,
+                    )
+                }
+                canEditOwnAvatar -> {
+                    val uploadLabel =
                         if (uploadingAvatar) {
-                            androidx.compose.foundation.layout.Box(
-                                modifier =
-                                    Modifier
-                                        .size(36.dp)
-                                        .background(RaftTheme.colors.layerCard, RaftTheme.shapes.control)
-                                        .border(
-                                            build.raft.designsystem.tokens.RaftStroke.Hairline,
-                                            RaftTheme.colors.lineHairline,
-                                            RaftTheme.shapes.control,
-                                        ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                build.raft.designsystem.components.RaftSpinner(
-                                    size = build.raft.designsystem.components.RaftSpinnerSize.Md,
-                                )
-                            }
+                            stringResource(Res.string.settings_common_uploading_avatar)
+                        } else {
+                            stringResource(Res.string.member_action_choose_avatar)
                         }
+                    val triggerSource = rememberRaftInteractionSource()
+                    androidx.compose.foundation.layout.Box(
+                        modifier =
+                            Modifier
+                                .semantics {
+                                    contentDescription = uploadLabel
+                                }
+                                .raftClickable(
+                                    enabled = !uploadingAvatar,
+                                    role = Role.Button,
+                                    onClickLabel = uploadLabel,
+                                    shape = RoundedCornerShape(RaftRadius.Sticker),
+                                    tier = RaftHoverTier.None,
+                                    interactionSource = triggerSource,
+                                    clipToShape = false,
+                                    onClick = launchUpload,
+                                ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        RaftAvatarTrigger(triggerSource) { avatarContent() }
                     }
                 }
-            } else {
-                ProfileAvatarViewTrigger(
-                    memberId = member.id.value,
-                    displayName = member.displayName.ifBlank { member.handle },
-                    imageUrls = viewableAvatarUrls,
-                ) {
-                    MembersStickerAvatar(member, RaftAvatarSize.Xl, memberAvatarResolver)
-                }
+                else -> avatarContent()
             }
             Column(modifier = Modifier.weight(1f)) {
                 // raft-ui PanelTitle: the name reads the same in the head and the body.

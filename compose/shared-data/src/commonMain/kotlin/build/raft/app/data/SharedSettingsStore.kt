@@ -626,8 +626,6 @@ sealed interface SharedSettingsIntent {
     data object SendTestNotification : SharedSettingsIntent
     data class UpdateProfile(val request: AccountProfileUpdateRequest) : SharedSettingsIntent
     data object RequestAccountAvatarUpload : SharedSettingsIntent
-    /** Applies an already-saved account snapshot (e.g. after `PUT /api/auth/me/avatar-recipe`). */
-    data class ApplyAccountSnapshot(val snapshot: AccountSettingsSnapshot) : SharedSettingsIntent
     data class ChangeAccountPassword(val request: AccountPasswordChangeRequest) : SharedSettingsIntent
     data class ConnectAccountProvider(val request: AccountProviderLinkStartRequest) : SharedSettingsIntent
     /** Web Disconnect (after its confirm dialog): unlink the social sign-in [providerId]. */
@@ -1076,26 +1074,6 @@ class SharedSettingsDataSource(
             is DataResult.Error -> DataResult.Error(picked.error)
             is DataResult.NoPermission -> DataResult.NoPermission(picked.blocker)
         }
-    }
-
-    suspend fun saveAccountAvatarRecipe(request: AccountAvatarRecipeSaveRequest): DataResult<AccountSettingsSnapshot> {
-        val repository = settingsRepository ?: return DataResult.Empty(EmptyReason.NoSettingsAvailable)
-        val avatarRetirement = captureCurrentAccountAvatarRetirement()
-        val result =
-            withContext(Dispatchers.Default) {
-                repository.saveAccountAvatarRecipe(request)
-            }
-        if (
-            result is DataResult.Content &&
-            avatarRetirement != null &&
-            result.data.profile.userId.trim() == avatarRetirement.userId
-        ) {
-            retireCapturedAvatarSubject(
-                avatarRetirement.capture,
-                source = "account_avatar_recipe"
-            )
-        }
-        return result
     }
 
     suspend fun startAccountProviderLink(request: AccountProviderLinkStartRequest): DataResult<AccountProviderLinkStartResult> =
@@ -3035,14 +3013,6 @@ class SharedSettingsStore(
                 runAction(ACCOUNT_ACTION_AVATAR_UPLOAD) {
                     dataSource.uploadAccountAvatar().applyAccountActionResult(ACCOUNT_ACTION_AVATAR_UPLOAD)
                 }
-            }
-            is SharedSettingsIntent.ApplyAccountSnapshot -> {
-                _state.value =
-                    _state.value.copy(
-                        account = ScreenLoadState.Content(intent.snapshot),
-                        actionState =
-                            _state.value.actionState?.takeUnless { it.action == ACCOUNT_ACTION_AVATAR_UPLOAD },
-                    )
             }
             is SharedSettingsIntent.ChangeAccountPassword -> {
                 runAction(ACCOUNT_ACTION_PASSWORD_CHANGE) {
@@ -5715,7 +5685,6 @@ private val SharedSettingsIntent.loadsSettingsContent: Boolean
             SharedSettingsIntent.SendTestNotification,
             is SharedSettingsIntent.UpdateProfile,
             SharedSettingsIntent.RequestAccountAvatarUpload,
-            is SharedSettingsIntent.ApplyAccountSnapshot,
             is SharedSettingsIntent.ChangeAccountPassword,
             is SharedSettingsIntent.ConnectAccountProvider,
             is SharedSettingsIntent.DisconnectAccountProvider,

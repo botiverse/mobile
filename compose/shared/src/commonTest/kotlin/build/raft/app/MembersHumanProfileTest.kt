@@ -16,6 +16,7 @@ import build.raft.app.members.RaftMembersPayload
 import build.raft.app.members.memberDetailAppliesLoadedRoute
 import build.raft.app.members.memberDetailInitialRouteState
 import build.raft.app.members.membersHumanCanEditDescription
+import build.raft.app.members.membersHumanCanEditOwnAvatar
 import build.raft.app.members.membersHumanDeparture
 import build.raft.app.members.membersHumanIsSelf
 import build.raft.app.members.membersHumanRoleBadge
@@ -238,6 +239,19 @@ class MembersHumanProfileTest {
         assertFalse(membersHumanCanEditDescription(human.copy(membershipStatus = "active"), "user-2"))
         assertFalse(membersHumanCanEditDescription(human.copy(membershipStatus = "active"), null))
         assertFalse(membersHumanCanEditDescription(human.copy(kind = MemberKind.Agent, membershipStatus = "active"), "user-1"))
+    }
+
+    @Test
+    fun selfAvatarEditingRequiresLocalSignedInActiveHuman() {
+        val human = MemberProfile(id = MemberId("user-1"), displayName = "RC", handle = "stdrc", kind = MemberKind.Human)
+        assertTrue(membersHumanCanEditOwnAvatar(human.copy(membershipStatus = "active"), "user-1", MemberDetailAccessMode.LocalFull))
+        assertFalse(membersHumanCanEditOwnAvatar(human.copy(membershipStatus = "active"), "user-1", MemberDetailAccessMode.RemoteProfileOnly))
+        assertFalse(membersHumanCanEditOwnAvatar(human.copy(membershipStatus = null), "user-1", MemberDetailAccessMode.LocalFull))
+        assertFalse(membersHumanCanEditOwnAvatar(human.copy(membershipStatus = "left"), "user-1", MemberDetailAccessMode.LocalFull))
+        assertFalse(membersHumanCanEditOwnAvatar(human.copy(membershipStatus = "removed"), "user-1", MemberDetailAccessMode.LocalFull))
+        assertFalse(membersHumanCanEditOwnAvatar(human.copy(membershipStatus = "active"), "user-2", MemberDetailAccessMode.LocalFull))
+        assertFalse(membersHumanCanEditOwnAvatar(human.copy(membershipStatus = "active"), null, MemberDetailAccessMode.LocalFull))
+        assertFalse(membersHumanCanEditOwnAvatar(human.copy(kind = MemberKind.Agent, membershipStatus = "active"), "user-1", MemberDetailAccessMode.LocalFull))
     }
 
     @Test

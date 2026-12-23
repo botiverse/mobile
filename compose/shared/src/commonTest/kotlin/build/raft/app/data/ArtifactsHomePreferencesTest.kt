@@ -69,7 +69,7 @@ class ArtifactsHomePreferencesTest {
                 name = "dm-peer",
                 type = "dm",
                 peerDisplayName = "Remy",
-                peer = ArtifactsHomeActor("user", userUuid, "remy", "Remy", avatarUrl = "pixel-human:abc"),
+                peer = ArtifactsHomeActor("user", userUuid, "remy", "Remy", avatarUrl = "/api/avatars/users/0123456789abcdef.webp"),
                 count = 4,
                 updatedAt = "2026-11-20T08:00:00.000Z",
                 archived = false,
@@ -161,8 +161,17 @@ class ArtifactsHomePreferencesTest {
         assertEquals("user:$lowerUuid", mismatched.author)
         assertNull(mismatched.authorActor)
 
-        // Bad avatar URLs (protocol-relative, javascript:, data:) rejected; valid pixel-human: accepted.
-        for (badUrl in listOf("//evil.example/a.png", "javascript:alert(1)", "data:image/png;base64,xx", "   ")) {
+        // Bad avatar URLs (protocol-relative, javascript:, data:, retired pixel-human:) rejected; agent pixel: accepted.
+        for (
+            badUrl in listOf(
+                "//evil.example/a.png",
+                "javascript:alert(1)",
+                "data:image/png;base64,xx",
+                "   ",
+                "pixel-human:v1:yellow.2.short.ink.wink.cap.none",
+                "pixel-human:abc",
+            )
+        ) {
             val bad =
                 parseStoredArtifactsHomeFilters(
                     """
@@ -174,6 +183,16 @@ class ArtifactsHomePreferencesTest {
                 )
             assertNull(bad.authorActor, "avatarUrl '$badUrl' should be rejected")
         }
+        val agentPixel =
+            parseStoredArtifactsHomeFilters(
+                """
+                {
+                  "author": "agent:$lowerUuid",
+                  "authorActor": { "type": "agent", "id": "$lowerUuid", "name": "k", "displayName": "K", "avatarUrl": "pixel:cat" }
+                }
+                """.trimIndent(),
+            )
+        assertEquals("pixel:cat", agentPixel.authorActor?.avatarUrl)
 
         // Non-DM peer, float count, whitespace conversation id, invalid gone, non-agent onBehalfOf rejected.
         val nonDmPeer =

@@ -251,7 +251,7 @@ classify_relevant_path() {
     .gitmodules|.github/actions/*|.github/gradle-cache-epoch|.github/gradle-cache-quarantine)
       mark_all_platforms
       ;;
-    scripts/check_auth_session_writes.sh|scripts/check_canonical_message_v2_reaction_vector.sh|scripts/check_canonical_action_metadata_v7_vector.sh|scripts/check_sticker_pack_v1_vector.sh|scripts/check_server_activity_unread_fixture.sh|scripts/check_read_state_behavior_vector.sh|scripts/check_human_pixel_avatar_vector.sh|scripts/generate_human_pixel_avatars.mjs|scripts/check_notification_copy_vector.sh|scripts/prepare_*.sh|scripts/ci/*)
+    scripts/check_auth_session_writes.sh|scripts/check_canonical_message_v2_reaction_vector.sh|scripts/check_canonical_action_metadata_v7_vector.sh|scripts/check_sticker_pack_v1_vector.sh|scripts/check_server_activity_unread_fixture.sh|scripts/check_read_state_behavior_vector.sh|scripts/check_notification_copy_vector.sh|scripts/prepare_*.sh|scripts/ci/*)
       mark_all_platforms
       ;;
     third_party/kuikly-compose-markdown/*|third_party/markdown-parser/*)

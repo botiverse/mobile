@@ -231,7 +231,6 @@ internal class MembersHumanRoleInputs(
     val onUpdateHumanDescription: (suspend (String?) -> DataResult<AccountDescriptionUpdateResult>)? = null,
     val onApplyHumanDescription: ((String?) -> Unit)? = null,
     val onUploadOwnAvatar: (suspend () -> DataResult<build.raft.app.data.AccountSettingsSnapshot>)? = null,
-    val onSaveOwnAvatarRecipe: (suspend (build.raft.app.RaftHumanPixelAvatarRecipe) -> DataResult<build.raft.app.data.AccountSettingsSnapshot>)? = null,
     val onApplyOwnAvatar: ((String?) -> Unit)? = null,
 )
 
@@ -2175,7 +2174,6 @@ internal fun MembersDetailContent(
                             onUpdateDescription = humanRole.onUpdateHumanDescription,
                             onApplyDescription = humanRole.onApplyHumanDescription,
                             onUploadOwnAvatar = humanRole.onUploadOwnAvatar,
-                            onSaveOwnAvatarRecipe = humanRole.onSaveOwnAvatarRecipe,
                             onApplyOwnAvatar = humanRole.onApplyOwnAvatar,
                             onRemoveMember = onRemoveMember?.takeIf {
                                 member.membershipStatus != "removed"

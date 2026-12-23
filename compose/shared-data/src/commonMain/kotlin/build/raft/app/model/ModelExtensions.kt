@@ -2,8 +2,6 @@ package build.raft.app.model
 
 import build.raft.app.RaftCoreInternalApi
 
-import build.raft.app.isRaftHumanPixelAvatarUrl
-
 // ConversationSummary extensions
 private val ConversationTitleUuidRegex =
     Regex("^[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}$")
@@ -308,6 +306,9 @@ fun agentAvatarFallbackWireValue(id: String): String =
 /** The retired Gravatar wire value (`gravatar:<hash>`), still found in caches and snapshots. */
 private const val RetiredGravatarAvatarWirePrefix = "gravatar:"
 
+/** The retired human pixel avatar wire value (`pixel-human:...`, slock #19802), still possible in caches/wire. */
+private const val RetiredHumanPixelAvatarWirePrefix = "pixel-human:"
+
 /**
  * A Gravatar avatar the app no longer shows (slock #13674): a gravatar.com URL, or a cached /
  * snapshot `gravatar:<hash>` wire value. Either draws the placeholder, as no avatar does.
@@ -316,10 +317,18 @@ fun String.isLegacyGravatarAvatarUrl(): Boolean =
     contains("gravatar.com/avatar", ignoreCase = true) ||
         trim().startsWith(RetiredGravatarAvatarWirePrefix, ignoreCase = true)
 
+/**
+ * A retired human pixel avatar wire value (`pixel-human:...`, slock #19802): treated as an
+ * unrecognized avatar so stale caches or older servers fall back cleanly without shadowing a
+ * real avatar or attempting a network fetch.
+ */
+fun String.isRetiredHumanPixelAvatarUrl(): Boolean =
+    trim().startsWith(RetiredHumanPixelAvatarWirePrefix, ignoreCase = true)
+
 fun String.appAvatarWireValueOrNull(): String? =
     trim()
         .takeIf { it.isNotBlank() }
-        ?.takeUnless { it.isLegacyGravatarAvatarUrl() }
+        ?.takeUnless { it.isLegacyGravatarAvatarUrl() || it.isRetiredHumanPixelAvatarUrl() }
 
 private val RaftUploadedHumanAvatarPath =
     Regex("^/(?:api/)?avatars/users/[0-9a-f]+\\.webp$", RegexOption.IGNORE_CASE)
@@ -341,13 +350,12 @@ private val RaftUploadedHumanAvatarPath =
 }
 
 /**
- * What a person's avatar shows (web `humanAvatarSource`): their uploaded photo, else the pixel
- * avatar they built (`pixel-human:v1:...`); anything else (an old social-provider picture, a
- * value Raft doesn't draw) is none, the placeholder.
+ * What a person's avatar shows (web `humanAvatarSource`): their uploaded photo; anything else
+ * (an old social-provider picture, a retired `pixel-human:` value, or any value Raft doesn't
+ * draw) is none, the placeholder.
  */
 @RaftCoreInternalApi fun String.raftShownHumanAvatarWireValueOrNull(): String? =
     raftUploadedHumanAvatarWireValueOrNull()
-        ?: trim().takeIf(::isRaftHumanPixelAvatarUrl)
 
 private fun explicitAvatarWireValue(
     kind: MemberKind,

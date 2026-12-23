@@ -113,7 +113,7 @@ class RaftAuthMeSingleFlightTest {
         flight.execute("GET", "$BASE/auth/me", bearer("a"), send = read)
         assertEquals(2, reads, "PATCH auth/me (rail order, otter, send key) is read back fresh")
 
-        flight.execute("PUT", "$BASE/auth/me/avatar-recipe", bearer("a"), send = write)
+        flight.execute("POST", "$BASE/auth/me/complete-profile", bearer("a"), send = write)
         flight.execute("GET", "$BASE/auth/me", bearer("a"), send = read)
         assertEquals(3, reads)
 

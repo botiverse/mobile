@@ -1069,7 +1069,7 @@ private data class ThreadReadToSeqRequest(val seq: Long)
     val createdAt: String,
     val reactions: List<ThreadAttachmentCommentReaction>,
     val anchorLabel: String? = null,
-    /** The sender's stored avatar (`senderAvatarUrl`): a photo or a person's built pixel avatar. */
+    /** The sender's stored avatar (`senderAvatarUrl`). */
     val senderAvatarUrl: String? = null,
     /** The anchor the viewer can jump to; null for anchors it only labels (sections, lines, regions). */
     val anchor: ThreadAttachmentCommentAnchor? = null,

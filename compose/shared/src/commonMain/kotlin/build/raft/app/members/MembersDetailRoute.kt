@@ -540,42 +540,7 @@ internal class MemberDetailRouteProvider(
         return result
     }
 
-    /**
-     * Self profile built pixel avatar save (`PUT /api/auth/me/avatar-recipe`, behind
-     * `human_avatar_builder_v0`): retires any cached uploaded photo and updates member rosters.
-     */
-    suspend fun saveOwnHumanAvatarRecipe(
-        serverId: ServerId,
-        memberId: MemberId,
-        request: build.raft.app.data.AccountAvatarRecipeSaveRequest,
-    ): DataResult<build.raft.app.data.AccountSettingsSnapshot> {
-        val repository = accountSettingsRepository ?: return DataResult.Empty(EmptyReason.NoSettingsAvailable)
-        val targetId = memberId.value.trim()
-        val startEnv = apiEnvironmentStore.current().apiBaseUrl
-        val startUserId = authStore.readSession()?.user?.id?.trim()
-        if (startUserId.isNullOrBlank() || startUserId != targetId) {
-            return DataResult.Error(ScreenError("member_avatar_account_changed", retryable = false))
-        }
-        val capture =
-            avatarCacheRuntime.captureCurrentSubjectRetirement(
-                subject = RaftAvatarCacheSubject.Member(MemberKind.Human, startUserId),
-                serverId = serverId.value,
-            )
-        val result = repository.saveAccountAvatarRecipe(request.copy(serverId = serverId.value))
-        if (result is DataResult.Content) {
-            val endEnv = apiEnvironmentStore.current().apiBaseUrl
-            val endUserId = authStore.readSession()?.user?.id?.trim()
-            if (endEnv == startEnv && endUserId == startUserId) {
-                if (capture != null) {
-                    avatarCacheRuntime.retireSubject(capture, avatarNativeCache)
-                }
-                serverMembersStore.updateHumanAvatar(memberId, result.data.profile.avatarUrl)
-            }
-        }
-        return result
-    }
-
-    /** Self profile photo upload (`POST /api/auth/me/avatar`) from own profile avatar menu. */
+    /** Self profile photo upload (`POST /api/auth/me/avatar`) from own profile avatar. */
     suspend fun uploadOwnHumanAvatar(
         serverId: ServerId,
         memberId: MemberId,

@@ -7,7 +7,6 @@ import build.raft.app.RaftPixelAvatarRaster
 import build.raft.app.core.data.auth.androidMMKVLocalPreferenceKeyValueStore
 import build.raft.app.network.SharedBinaryDownloader
 import build.raft.app.raftApplyPersistedPixelAvatars
-import build.raft.app.raftHumanPixelAvatarArtRevision
 import build.raft.app.raftPixelAvatarActiveDataVersion
 import build.raft.app.raftPixelAvatarRaster
 import kotlinx.coroutines.CancellationException
@@ -29,8 +28,6 @@ internal suspend fun Context.cacheRaftWidgetAvatarPath(wireValue: String): Strin
         }
         normalized.startsWith("pixel:") || normalized.startsWith("random:") ->
             cachePixelAvatar(normalized, directory)
-        // A person's built pixel avatar (`pixel-human:v1:...`): drawn from the shared art.
-        normalized.startsWith(HumanPixelAvatarScheme) -> cachePixelAvatar(normalized, directory)
         else -> null
     }
 }
@@ -56,10 +53,8 @@ private fun Context.cachePixelAvatar(wireValue: String, directory: File): String
     runCatching {
         raftApplyPersistedPixelAvatars(androidMMKVLocalPreferenceKeyValueStore(this))
         val raster = raftPixelAvatarRaster(wireValue.toSharedPixelAvatarWireValue()) ?: return@runCatching null
-        // Key the render by the active table version (or, for a person's built avatar, the art
-        // revision) so a runtime table update or new art re-renders.
-        val version =
-            if (wireValue.startsWith(HumanPixelAvatarScheme)) "human-$raftHumanPixelAvatarArtRevision" else "v$raftPixelAvatarActiveDataVersion"
+        // Key the render by the active table version so a runtime table update re-renders.
+        val version = "v$raftPixelAvatarActiveDataVersion"
         val file = File(directory, "${wireValue.sha256()}-pixel-$version.png")
         if (file.isFile && file.length() > 0L) return@runCatching file.absolutePath
         val bitmap = renderRaftWidgetPixelAvatar(raster)
@@ -75,7 +70,6 @@ internal fun String.toSharedPixelAvatarWireValue(): String =
     if (startsWith(LegacyRandomPrefix)) "pixel:random:${removePrefix(LegacyRandomPrefix)}" else this
 
 private const val LegacyRandomPrefix = "random:"
-private const val HumanPixelAvatarScheme = "pixel-human:"
 
 /** Pixel raster for a resolved avatar; split out (no Bitmap) so unit tests can compare it. */
 internal fun RaftPixelAvatarRaster.widgetPixelArgb(size: Int = widgetPixelSize()): IntArray {
@@ -104,7 +98,7 @@ private fun renderRaftWidgetPixelAvatar(raster: RaftPixelAvatarRaster): Bitmap {
 
 private const val WidgetPixelAvatarSizePx = 48
 
-/** 48px for an agent's 8x8 face; a person's 112x112 built avatar keeps one pixel per cell. */
+/** 48px for an agent's 8x8 face; scales up if a raster has more cells. */
 internal fun RaftPixelAvatarRaster.widgetPixelSize(): Int = maxOf(WidgetPixelAvatarSizePx, cellArgb.size)
 
 private fun widgetPixelEdge(index: Int, extent: Int, cells: Int = PixelAvatarRasterCellCount): Int =
