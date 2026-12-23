@@ -120,9 +120,20 @@ import kotlinx.coroutines.launch
     val notice: LoginSecurityBanner? = null,
     val banner: LoginSecurityBanner? = null,
     val offerWebFallback: Boolean = false,
+    /** Can't verify? offers a backup code: the change takes one and the person has some. Never in [methods]. */
+    val backupCode: Boolean = false,
+    /** Can't verify? › Reset by email goes to this address (the person's own); null: not offered. */
+    val recoveryEmail: String? = null,
+    /** The answer, "Can't use any of these?"'s page, or its email sent. */
+    val view: SecondFactorStepUpView = SecondFactorStepUpView.Answer,
+    val recoveryFailure: SecondFactorRecoveryEmailResult? = null,
 ) {
     val otherMethods: List<SecondFactorStepUpMethod>
         get() = methods.filter { it != method }
+
+    /** "Can't use any of these?" has something to offer. */
+    val canRecover: Boolean
+        get() = backupCode || recoveryEmail != null
 
     val canSubmit: Boolean
         get() =
@@ -195,7 +206,7 @@ import kotlinx.coroutines.launch
         val confirm: LoginSecurityMethodConfirmState,
     ) : LoginSecurityDialog
 
-    /** Confirm turning off two-step verification (TOTP, passkey, or backup code). */
+    /** Confirm turning off two-step verification (TOTP or passkey; a backup code behind "Can't use any of these?"). */
     data class TurnOffTwoStep(
         val hasPasskeys: Boolean,
         val confirm: LoginSecurityMethodConfirmState,
@@ -283,8 +294,8 @@ import kotlinx.coroutines.launch
 @RaftCoreInternalApi sealed interface SharedAccountLoginSecurityIntent {
     /** The page shown, the app back in the foreground, Retry. */
     data object Refresh : SharedAccountLoginSecurityIntent
-    /** Password state from `AccountSettingsSnapshot`, needed for `reauth_required`. */
-    data class AccountKnown(val passwordConfigured: Boolean?) : SharedAccountLoginSecurityIntent
+    /** Password state (for `reauth_required`) and address (for Reset by email) from `AccountSettingsSnapshot`. */
+    data class AccountKnown(val passwordConfigured: Boolean?, val email: String? = null) : SharedAccountLoginSecurityIntent
 
     // Passkeys actions
     data object AddPasskey : SharedAccountLoginSecurityIntent
@@ -307,6 +318,12 @@ import kotlinx.coroutines.launch
     data class DialogInputChanged(val text: String) : SharedAccountLoginSecurityIntent
     data class DialogSwitchMethod(val method: SecondFactorStepUpMethod) : SharedAccountLoginSecurityIntent
     data object DialogSubmit : SharedAccountLoginSecurityIntent
+    /** "Can't use any of these?" */
+    data object DialogShowRecovery : SharedAccountLoginSecurityIntent
+    /** Back, from Can't verify?. */
+    data object DialogShowAnswer : SharedAccountLoginSecurityIntent
+    /** Can't verify? › Reset by email. */
+    data object DialogRequestTwoStepReset : SharedAccountLoginSecurityIntent
     data object DialogDismiss : SharedAccountLoginSecurityIntent
 
     // Platform ceremony callbacks
@@ -348,6 +365,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
     private var refreshJob: Job? = null
     private var actionJob: Job? = null
     private var passwordConfigured: Boolean? = null
+    private var email: String? = null
     private var ceremonySeq: Long = 0L
     private var passkeyFallbackRp: String? = null
 
@@ -356,6 +374,8 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
             SharedAccountLoginSecurityIntent.Refresh -> refresh(force = false)
             is SharedAccountLoginSecurityIntent.AccountKnown -> {
                 passwordConfigured = intent.passwordConfigured
+                email = intent.email?.takeIf { it.isNotBlank() }
+                updateConfirm { it.copy(recoveryEmail = email) }
             }
             SharedAccountLoginSecurityIntent.AddPasskey -> startAddPasskey()
             is SharedAccountLoginSecurityIntent.OpenRenamePasskey -> openRenamePasskey(intent.passkey)
@@ -372,6 +392,11 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
             is SharedAccountLoginSecurityIntent.DialogInputChanged -> onDialogInputChanged(intent.text)
             is SharedAccountLoginSecurityIntent.DialogSwitchMethod -> onDialogSwitchMethod(intent.method)
             SharedAccountLoginSecurityIntent.DialogSubmit -> onDialogSubmit()
+            SharedAccountLoginSecurityIntent.DialogShowRecovery ->
+                updateConfirm { if (it.submitting || !it.canRecover) it else it.copy(view = SecondFactorStepUpView.Lost, recoveryFailure = null) }
+            SharedAccountLoginSecurityIntent.DialogShowAnswer ->
+                updateConfirm { if (it.submitting) it else it.copy(view = SecondFactorStepUpView.Answer) }
+            SharedAccountLoginSecurityIntent.DialogRequestTwoStepReset -> requestTwoStepReset()
             SharedAccountLoginSecurityIntent.DialogDismiss -> onDialogDismiss()
             is SharedAccountLoginSecurityIntent.PasskeyRegistrationFinished -> onPasskeyRegistrationFinished(intent)
             is SharedAccountLoginSecurityIntent.PasskeyAssertionFinished -> onPasskeyAssertionFinished(intent)
@@ -797,7 +822,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
         val current = mutableState.value
         val security = current.security ?: return
         if (!security.twoStepEnabled || current.dialog != null) return
-        val methods = confirmMethodsForStatus(security, allowBackupCode = false)
+        val methods = confirmMethodsForStatus(security)
         update {
             it.copy(
                 dialog =
@@ -807,6 +832,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                                 methods = methods,
                                 method = methods.firstOrNull(),
                                 offerWebFallback = methods.isEmpty(),
+                                recoveryEmail = email,
                             )
                     )
             )
@@ -817,7 +843,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
         val current = mutableState.value
         val security = current.security ?: return
         if (!security.twoStepEnabled) return
-        val methods = confirmMethodsForStatus(security, allowBackupCode = true)
+        val methods = confirmMethodsForStatus(security)
         update {
             it.copy(
                 dialog =
@@ -828,6 +854,8 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                                 methods = methods,
                                 method = methods.firstOrNull(),
                                 offerWebFallback = methods.isEmpty(),
+                                backupCode = security.backupCodesRemaining > 0,
+                                recoveryEmail = email,
                             ),
                     )
             )
@@ -887,6 +915,32 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                 else -> state
             }
         }
+    }
+
+    /** Can't verify? › Reset by email: the link goes to the person's own address. */
+    private fun requestTwoStepReset() {
+        val dialog = mutableState.value.dialog
+        val confirm =
+            when (dialog) {
+                is LoginSecurityDialog.RegenerateBackupCodes -> dialog.confirm
+                is LoginSecurityDialog.TurnOffTwoStep -> dialog.confirm
+                is LoginSecurityDialog.InlineStepUp -> dialog.confirm
+                else -> return
+            }
+        val address = confirm.recoveryEmail ?: return
+        if (confirm.submitting || confirm.view != SecondFactorStepUpView.Lost) return
+        updateConfirm { it.copy(submitting = true, recoveryFailure = null) }
+        actionJob =
+            scope.launch {
+                val result = dataSource.requestTwoStepReset(address)
+                updateConfirm {
+                    if (result == SecondFactorRecoveryEmailResult.Sent) {
+                        it.copy(submitting = false, view = SecondFactorStepUpView.RecoverySent)
+                    } else {
+                        it.copy(submitting = false, recoveryFailure = result)
+                    }
+                }
+            }
     }
 
     private fun onDialogDismiss() {
@@ -1359,11 +1413,11 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
 
     // ── Helpers for updating confirm dialogs ──
 
-    private fun confirmMethodsForStatus(status: AccountLoginSecurity, allowBackupCode: Boolean): List<SecondFactorStepUpMethod> =
+    /** Regenerate's and Turn off's everyday methods; never a backup code (web `confirmMethodsOf`). */
+    private fun confirmMethodsForStatus(status: AccountLoginSecurity): List<SecondFactorStepUpMethod> =
         buildList {
             if (status.totpConfigured) add(SecondFactorStepUpMethod.Totp)
             if (status.passkeyCount > 0 && nativePasskeyAssertionAvailable) add(SecondFactorStepUpMethod.Passkey)
-            if (allowBackupCode) add(SecondFactorStepUpMethod.BackupCode)
         }
 
     private fun confirmStateFromWireMethods(wireMethods: List<String>): LoginSecurityMethodConfirmState {
@@ -1373,12 +1427,20 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                     add(SecondFactorStepUpMethod.Passkey)
                 }
                 if (SecondFactorStepUpMethod.Totp.wireName in wireMethods) add(SecondFactorStepUpMethod.Totp)
-                if (SecondFactorStepUpMethod.BackupCode.wireName in wireMethods) add(SecondFactorStepUpMethod.BackupCode)
             }
+        val backupCode = SecondFactorStepUpMethod.BackupCode.wireName in wireMethods
+        val method =
+            initialSecondFactorStepUpMethod(
+                methods = methods,
+                passkeyListed = SecondFactorStepUpMethod.Passkey.wireName in wireMethods,
+                backupCode = backupCode,
+            )
         return LoginSecurityMethodConfirmState(
             methods = methods,
-            method = methods.firstOrNull(),
-            offerWebFallback = methods.isEmpty(),
+            method = method,
+            offerWebFallback = method == null,
+            backupCode = backupCode,
+            recoveryEmail = email,
         )
     }
 
@@ -1480,8 +1542,18 @@ private fun LoginSecurityMethodConfirmState.withInput(raw: String): LoginSecurit
 }
 
 private fun LoginSecurityMethodConfirmState.switchTo(next: SecondFactorStepUpMethod): LoginSecurityMethodConfirmState {
-    if (submitting || next == method || next !in methods) return this
-    return copy(method = next, input = "", fieldError = null, notice = null, banner = null)
+    val offered = next in methods || (backupCode && next == SecondFactorStepUpMethod.BackupCode)
+    if (submitting || !offered || (next == method && view == SecondFactorStepUpView.Answer)) return this
+    // Can't verify?'s "Use a backup code" comes back to the answer too.
+    return copy(
+        method = next,
+        input = "",
+        fieldError = null,
+        notice = null,
+        banner = null,
+        offerWebFallback = false,
+        view = SecondFactorStepUpView.Answer,
+    )
 }
 
 private fun LoginSecurityMethodConfirmState.withoutPasskey(reason: LoginSecurityBanner): LoginSecurityMethodConfirmState {

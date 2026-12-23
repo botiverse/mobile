@@ -1125,6 +1125,12 @@ class SharedSettingsDataSource(
         settingsRepository?.secondFactorPasskeyAssertionOptions(rp)
             ?: SecondFactorPasskeyOptionsResult.Refused(SecondFactorStepUpResult.Failed(serverCode = "second_factor_step_up_unavailable"))
 
+    suspend fun requestSecondFactorReset(email: String): SecondFactorRecoveryEmailResult =
+        settingsRepository?.requestSecondFactorReset(email) ?: SecondFactorRecoveryEmailResult.Failed
+
+    /** The signed-in person's own address, where the step-up's reset email goes. */
+    suspend fun secondFactorRecoveryEmail(): String? = sessionStore.readSession()?.user?.email
+
     @RaftCoreInternalApi suspend fun appWebStepUpStart(body: AppWebStepUpStartBody): AppWebStepUpStartResult =
         settingsRepository?.appWebStepUpStart(body) ?: AppWebStepUpStartResult.Unavailable
 
@@ -2637,6 +2643,8 @@ class SharedSettingsStore(
         SecondFactorStepUpCoordinator(
             stepUp = { answer -> dataSource.stepUpSecondFactor(answer) },
             onStateChange = { dialog -> _state.value = _state.value.copy(secondFactorStepUp = dialog) },
+            requestTwoStepReset = { email -> dataSource.requestSecondFactorReset(email) },
+            recoveryEmail = { dataSource.secondFactorRecoveryEmail() },
             passkeyOptions = { rp -> dataSource.secondFactorPasskeyAssertionOptions(rp) },
             webUrl = { target -> dataSource.secondFactorStepUpWebUrl(target) },
             webStepUp =

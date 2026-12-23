@@ -89,7 +89,7 @@ class SecondFactorPasskeyStepUpCoordinatorTest {
 
         val dialog = assertNotNull(harness.coordinator.state.value)
         assertEquals(
-            listOf(SecondFactorStepUpMethod.Passkey, SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode),
+            listOf(SecondFactorStepUpMethod.Passkey, SecondFactorStepUpMethod.Totp),
             dialog.methods
         )
         assertEquals(SecondFactorStepUpMethod.Passkey, dialog.method)
@@ -149,7 +149,7 @@ class SecondFactorPasskeyStepUpCoordinatorTest {
             val ceremony = harness.usePasskey()
             harness.coordinator.accept(SecondFactorStepUpIntent.PasskeyAssertionFinished(ceremony.id, platform))
             val shown = assertNotNull(harness.coordinator.state.value)
-            assertEquals(listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode), shown.methods, "$platform")
+            assertEquals(listOf(SecondFactorStepUpMethod.Totp), shown.methods, "$platform")
             assertEquals(SecondFactorStepUpMethod.Totp, shown.method)
             assertEquals(banner, shown.banner)
 
@@ -274,7 +274,7 @@ class SecondFactorPasskeyStepUpCoordinatorTest {
         val desktop = Harness(optionsResult = { error("not asked") }, nativePasskeys = false)
         async { desktop.coordinator.run(ScriptedAction(refusal(withCodes))::invoke) }
         runCurrent()
-        assertEquals(listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode), desktop.coordinator.state.value?.methods)
+        assertEquals(listOf(SecondFactorStepUpMethod.Totp), desktop.coordinator.state.value?.methods)
         desktop.coordinator.accept(SecondFactorStepUpIntent.Cancel)
 
         val unwired = SecondFactorStepUpCoordinator(stepUp = { error("not answered") }, nativePasskeys = true)
@@ -323,7 +323,7 @@ class SecondFactorPasskeyStepUpCoordinatorTest {
         runCurrent()
         codesHarness.coordinator.accept(SecondFactorStepUpIntent.Submit)
         val codes = assertNotNull(codesHarness.coordinator.state.value)
-        assertEquals(listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode), codes.methods)
+        assertEquals(listOf(SecondFactorStepUpMethod.Totp), codes.methods)
         assertEquals(SecondFactorStepUpBanner.PasskeyUnsupported, codes.banner)
         // The coordinator's own page (no target named), but a code answers here: no Open on the web.
         assertEquals("https://staging.raft.build/s/acme/settings/account", codes.webUrl)

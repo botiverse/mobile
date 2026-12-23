@@ -89,7 +89,7 @@ class ThreadActionCardStepUpTest {
         runCurrent()
 
         val dialog = assertNotNull(harness.stepUp.state.value, "the refusal opens Verify it's you")
-        assertEquals(listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode), dialog.methods)
+        assertEquals(listOf(SecondFactorStepUpMethod.Totp), dialog.methods)
         assertEquals(listOf(execute), harness.actionCardsApi.calls)
 
         harness.stepUp.accept(SecondFactorStepUpIntent.InputChanged("123 456"))

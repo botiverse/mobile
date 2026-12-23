@@ -430,6 +430,8 @@ private fun rememberExternalAgentStepUp(agentsApiClient: RaftAgentsApiClient): S
             agentsApiClient.secondFactorStepUpRepository()?.let { repository ->
                 SecondFactorStepUpCoordinator(
                     stepUp = repository::stepUp,
+                    requestTwoStepReset = repository::requestTwoStepReset,
+                    recoveryEmail = repository::accountEmail,
                     passkeyOptions = repository::passkeyAssertionOptions,
                     webStepUp = repository.webStepUp(),
                     // slock stepUpGate.ts: an agent key.

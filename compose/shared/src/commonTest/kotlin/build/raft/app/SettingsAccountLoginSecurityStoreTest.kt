@@ -27,10 +27,12 @@ import build.raft.app.data.SecondFactorPasskeyRegistrationDto
 import build.raft.app.data.SecondFactorPasskeyRegistrationOptions
 import build.raft.app.data.SecondFactorPasskeyRequestOptionsDto
 import build.raft.app.data.SecondFactorRecovery
+import build.raft.app.data.SecondFactorRecoveryEmailResult
 import build.raft.app.data.SecondFactorRecoveryStatus
 import build.raft.app.data.SecondFactorStepUpAnswer
 import build.raft.app.data.SecondFactorStepUpMethod
 import build.raft.app.data.SecondFactorStepUpResult
+import build.raft.app.data.SecondFactorStepUpView
 import build.raft.app.data.SecondFactorTotpSetup
 import build.raft.app.data.SharedAccountLoginSecurityIntent
 import build.raft.app.data.SharedAccountLoginSecurityStore
@@ -166,6 +168,13 @@ class SettingsAccountLoginSecurityStoreTest {
         override suspend fun removePasskey(id: String, answer: SecondFactorStepUpAnswer?, signOutAll: Boolean) = removeHandler(id, answer, signOutAll)
         override suspend fun passkeyAssertionOptions(rp: String?) = assertionOptionsHandler(rp)
         override suspend fun cancelRecovery(): DataResult<Boolean> = cancelRecoveryResult
+
+        val resetEmails = mutableListOf<String>()
+        val resetResults = ArrayDeque<SecondFactorRecoveryEmailResult>()
+        override suspend fun requestTwoStepReset(email: String): SecondFactorRecoveryEmailResult {
+            resetEmails += email
+            return resetResults.removeFirst()
+        }
     }
 
     @Test
@@ -441,16 +450,80 @@ class SettingsAccountLoginSecurityStoreTest {
         assertEquals(listOf(SecondFactorStepUpMethod.Passkey), regen.confirm.methods)
         store.dispatch(SharedAccountLoginSecurityIntent.DialogDismiss)
 
-        // Turn off offers passkey + backup code; switching to backup code disables 2FA.
+        // Turn off asks for the passkey; a backup code, behind Can't use any of these?, disables 2FA too.
         store.dispatch(SharedAccountLoginSecurityIntent.OpenTurnOffTwoStep)
         val turnOff = assertIs<LoginSecurityDialog.TurnOffTwoStep>(store.state.value.dialog)
-        assertEquals(listOf(SecondFactorStepUpMethod.Passkey, SecondFactorStepUpMethod.BackupCode), turnOff.confirm.methods)
+        assertEquals(listOf(SecondFactorStepUpMethod.Passkey), turnOff.confirm.methods)
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogShowRecovery)
+        assertEquals(SecondFactorStepUpView.Lost, assertIs<LoginSecurityDialog.TurnOffTwoStep>(store.state.value.dialog).confirm.view)
         store.dispatch(SharedAccountLoginSecurityIntent.DialogSwitchMethod(SecondFactorStepUpMethod.BackupCode))
         store.dispatch(SharedAccountLoginSecurityIntent.DialogInputChanged("abcde-12345"))
         store.dispatch(SharedAccountLoginSecurityIntent.DialogSubmit)
         runCurrent()
         assertNull(store.state.value.dialog)
         assertEquals(LoginSecurityToast.TwoStepDisabled, store.state.value.toast)
+    }
+
+    @Test
+    fun regenerateHasTheRecoveryLinkButNeverTakesABackupCode() = runTest {
+        val dataSource = FakeLoginSecurityDataSource(DataResult.Content(statusOn))
+        dataSource.regenerateHandler = { error("no answer was given") }
+        dataSource.resetResults += listOf(SecondFactorRecoveryEmailResult.TooManyRequests, SecondFactorRecoveryEmailResult.Sent)
+        val store = SharedAccountLoginSecurityStore(dataSource, backgroundScope, nativePasskeyAssertionAvailable = true, nativePasskeyRegistrationAvailable = true)
+        store.dispatch(SharedAccountLoginSecurityIntent.AccountKnown(passwordConfigured = true, email = "me@raft.build"))
+        store.dispatch(SharedAccountLoginSecurityIntent.Refresh)
+        runCurrent()
+        fun confirm() = assertIs<LoginSecurityDialog.RegenerateBackupCodes>(store.state.value.dialog).confirm
+
+        store.dispatch(SharedAccountLoginSecurityIntent.OpenRegenerateBackupCodes)
+        assertEquals(listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.Passkey), confirm().methods)
+        assertTrue(confirm().canRecover)
+        assertFalse(confirm().backupCode)
+
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogShowRecovery)
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogSwitchMethod(SecondFactorStepUpMethod.BackupCode))
+        assertEquals(SecondFactorStepUpMethod.Totp, confirm().method)
+        assertEquals(SecondFactorStepUpView.Lost, confirm().view)
+
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogRequestTwoStepReset)
+        runCurrent()
+        assertEquals(SecondFactorRecoveryEmailResult.TooManyRequests, confirm().recoveryFailure)
+        assertEquals(SecondFactorStepUpView.Lost, confirm().view)
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogRequestTwoStepReset)
+        runCurrent()
+        assertEquals(SecondFactorStepUpView.RecoverySent, confirm().view)
+        assertEquals(listOf("me@raft.build", "me@raft.build"), dataSource.resetEmails)
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogDismiss)
+        assertNull(store.state.value.dialog)
+    }
+
+    @Test
+    fun anInlineStepUpWithOnlyBackupCodesAsksForOne() = runTest {
+        val dataSource = FakeLoginSecurityDataSource(DataResult.Content(statusOn), DataResult.Content(listOf(passkeyOne, passkeyTwo)))
+        val answers = mutableListOf<SecondFactorStepUpAnswer?>()
+        dataSource.removeHandler = { _, answer, _ ->
+            answers += answer
+            if (answer == null) {
+                SecondFactorManagementResult.Refused(SecondFactorManagementRefusal.StepUpRequired(listOf("backup_code")))
+            } else {
+                SecondFactorManagementResult.Success(Unit)
+            }
+        }
+        val store = SharedAccountLoginSecurityStore(dataSource, backgroundScope)
+        store.dispatch(SharedAccountLoginSecurityIntent.Refresh)
+        runCurrent()
+        store.dispatch(SharedAccountLoginSecurityIntent.OpenDeletePasskey(passkeyOne))
+        store.dispatch(SharedAccountLoginSecurityIntent.ConfirmDeletePasskey)
+        runCurrent()
+        val confirm = assertIs<LoginSecurityDialog.InlineStepUp>(store.state.value.dialog).confirm
+        assertEquals(emptyList<SecondFactorStepUpMethod>(), confirm.methods)
+        assertEquals(SecondFactorStepUpMethod.BackupCode, confirm.method)
+        assertFalse(confirm.offerWebFallback)
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogInputChanged("abcde-12345"))
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogSubmit)
+        runCurrent()
+        assertEquals(listOf<SecondFactorStepUpAnswer?>(null, SecondFactorStepUpAnswer.BackupCode("abcde-12345")), answers)
+        assertNull(store.state.value.dialog)
     }
 
     @Test

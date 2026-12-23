@@ -39,7 +39,6 @@ private const val MY_SESSIONS_PATH = "me/sessions"
 private const val DISCONNECT_PREVIEW_PATH = "me/sessions/disconnect-preview"
 private const val REAUTH_PASSWORD_PATH = "auth/second-factor/reauth/password"
 private const val FORGOT_PASSWORD_PATH = "auth/forgot-password"
-private const val SECOND_FACTOR_RECOVERY_REQUEST_PATH = "auth/second-factor/recovery"
 
 @RaftCoreInternalApi const val SIGNED_IN_DEVICES_REAUTH_REQUIRED_CODE = "reauth_required"
 @RaftCoreInternalApi const val SIGNED_IN_DEVICES_SESSION_NOT_FOUND_CODE = "session_not_found"
@@ -431,7 +430,7 @@ fun parseSharedRecoveryEmailResult(statusCode: Int): SecondFactorRecoveryEmailRe
     override suspend fun requestPasswordEmail(email: String): SecondFactorRecoveryEmailResult = email(FORGOT_PASSWORD_PATH, email)
 
     override suspend fun requestTwoStepReset(email: String): SecondFactorRecoveryEmailResult =
-        email(SECOND_FACTOR_RECOVERY_REQUEST_PATH, email)
+        stepUpRepository.requestTwoStepReset(email)
 
     private suspend fun email(path: String, email: String): SecondFactorRecoveryEmailResult =
         guarded({ SecondFactorRecoveryEmailResult.Failed }) {

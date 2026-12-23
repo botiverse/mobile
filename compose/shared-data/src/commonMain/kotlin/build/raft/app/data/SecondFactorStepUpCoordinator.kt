@@ -4,9 +4,11 @@ import build.raft.app.RaftCoreInternalApi
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /** Why the answer field is marked. */
 enum class SecondFactorStepUpFieldError { CodeInvalid, BackupCodeInvalid, BackupCodeUsed }
@@ -78,10 +80,10 @@ data class SecondFactorStepUpLostDevice(
 )
 
 /**
- * Signing out a lost device (web SecondFactorStepUpHost `recoveryEmail` for the `signOutDevice`
- * reason): the authenticator may have gone with it, so the dialog offers "Lost the device with your
- * authenticator?" for the person's own [email]. With [lostDevice] it offers the password email and
- * Sign it out now with your password; without, the two-step reset by email.
+ * Can't verify?'s emails, for the person's own [email]: resetting two-step verification (web
+ * `CantVerifyDialog`, slock#19827). With [lostDevice] (signing out a lost device: the authenticator
+ * may have gone with it) the link says "Lost the device with your authenticator?" and the page
+ * offers the password email and Sign it out now with your password first.
  */
 data class SecondFactorStepUpRecovery(
     val email: String,
@@ -91,7 +93,7 @@ data class SecondFactorStepUpRecovery(
 /** Which page of the dialog shows (web VerifyItsYouDialog `view`). */
 enum class SecondFactorStepUpView {
     Answer,
-    /** "Lost the device with your authenticator?" */
+    /** Can't verify?, from "Can't use any of these?" (or "Lost the device with your authenticator?"). */
     Lost,
     /** The two-step reset email went out. */
     RecoverySent,
@@ -104,11 +106,13 @@ enum class SecondFactorRecoveryEmailResult { Sent, TooManyRequests, Failed }
 
 /**
  * The open "Verify it's you" dialog (web VerifyItsYouDialog): one way to answer at a time, the
- * others as links. [method] is [SecondFactorStepUpMethod.Passkey] (first) where this platform can
+ * others as links. [methods] are the everyday ones, a passkey and the authenticator code; a backup
+ * code ([backupCode]: the server listed one) is only behind "Can't use any of these?" ([canRecover],
+ * web `usableMethodsOf`, slock#19827). [method] is [SecondFactorStepUpMethod.Passkey] (first) where this platform can
  * assert one natively; it is null when the server listed only a passkey and this platform can't
  * use it (desktop) or the passkey fell through (none on this device): the dialog then says to do
- * this on the web and has no field. [passkeyCeremony]: a passkey prompt the dialog is to run. [recovery]: signing out a lost device (see
- * [SecondFactorStepUpRecovery]); [passkeyListed]: the server listed a passkey (the lost page warns
+ * this on the web and has no field. [passkeyCeremony]: a passkey prompt the dialog is to run. [recovery]: the reset by email (see
+ * [SecondFactorStepUpRecovery]; null while the person's address isn't known); [passkeyListed]: the server listed a passkey (the lost page warns
  * that a passkey on the lost device still signs in).
  */
 data class SecondFactorStepUpDialogState(
@@ -119,6 +123,7 @@ data class SecondFactorStepUpDialogState(
     val fieldError: SecondFactorStepUpFieldError? = null,
     val banner: SecondFactorStepUpBanner? = null,
     val recovery: SecondFactorStepUpRecovery? = null,
+    val backupCode: Boolean = false,
     val passkeyListed: Boolean = false,
     val view: SecondFactorStepUpView = SecondFactorStepUpView.Answer,
     /** The last recovery email that failed, shown on the lost page. */
@@ -173,7 +178,25 @@ data class SecondFactorStepUpDialogState(
 
     val otherMethods: List<SecondFactorStepUpMethod>
         get() = methods.filter { it != method }
+
+    /** "Can't use any of these?" has something to offer: a backup code, or the reset by email. */
+    val canRecover: Boolean
+        get() = backupCode || recovery != null
+
+    internal fun accepts(method: SecondFactorStepUpMethod): Boolean =
+        method in methods || (backupCode && method == SecondFactorStepUpMethod.BackupCode)
 }
+
+/**
+ * The method a step-up opens on: the first everyday one. With none, a passkey that can't be used
+ * here is said so (null), but someone with nothing except backup codes is asked for one right away.
+ */
+@RaftCoreInternalApi fun initialSecondFactorStepUpMethod(
+    methods: List<SecondFactorStepUpMethod>,
+    passkeyListed: Boolean,
+    backupCode: Boolean,
+): SecondFactorStepUpMethod? =
+    methods.firstOrNull() ?: SecondFactorStepUpMethod.BackupCode.takeIf { backupCode && !passkeyListed }
 
 sealed interface SecondFactorStepUpIntent {
     data class InputChanged(val text: String) : SecondFactorStepUpIntent
@@ -183,7 +206,7 @@ sealed interface SecondFactorStepUpIntent {
     data object Cancel : SecondFactorStepUpIntent
     /** Sign In Again (after `session_family_required`): closes like Cancel; the host signs out. */
     data object SignInAgain : SecondFactorStepUpIntent
-    /** "Lost the device with your authenticator?" (only with a [SecondFactorStepUpDialogState.recovery]). */
+    /** "Can't use any of these?" / "Lost the device with your authenticator?" ([SecondFactorStepUpDialogState.canRecover]). */
     data object ShowLost : SecondFactorStepUpIntent
     /** Back, from the lost page. */
     data object ShowAnswer : SecondFactorStepUpIntent
@@ -256,8 +279,8 @@ private const val TOTP_CODE_LENGTH = 6
  * `raft.build` (`passkey_rp_unavailable`), which only a web page can use. Where this platform and
  * the server have the web step-up ([webStepUpOffered]), the dialog goes straight into Continue in
  * browser ([SecondFactorStepUpDialogState.continuesInBrowser], opening the browser immediately with
- * no warning banner) even when the account also has authenticator or backup codes — those codes
- * stay in [SecondFactorStepUpDialogState.methods] as secondary links to switch to if needed
+ * no warning banner) even when the account also has an authenticator code — it stays in
+ * [SecondFactorStepUpDialogState.methods] as a secondary link to switch to if needed
  * (#proj-mobile:#188). Without the web step-up: the passkey leaves the methods and a code, if there
  * is one, takes over saying why ([withoutPasskey]), or the web hand-off (Open on the web).
  */
@@ -285,8 +308,9 @@ private const val TOTP_CODE_LENGTH = 6
  * once share one dialog.
  *
  * The host store forwards the dialog's intents to [accept] and mirrors [state] into its own
- * state through [onStateChange]. [requestPasswordEmail] and [requestTwoStepReset] send the lost
- * page's emails (only [runSigningOut] opens that page).
+ * state through [onStateChange]. [requestPasswordEmail] (only with [runSigningOut]) and
+ * [requestTwoStepReset] send Can't verify?'s emails, to the person's own address: [recoveryEmail],
+ * looked up while the dialog is already open.
  *
  * A passkey (only with [passkeyOptions], where [nativePasskeys]): Use passkey fetches the server's
  * assertion options (asking for [passkeyRpGroup]; with none, and no passkey on this device in the
@@ -328,6 +352,8 @@ class SecondFactorStepUpCoordinator(
     private val webStepUp: SecondFactorWebStepUp? = null,
     /** Fallback `StepUpAction` key for older servers whose 403 omits `action` when [run] names none. */
     private val webStepUpAction: String? = null,
+    /** The signed-in person's own address, for Can't verify? › Reset by email; null: not offered. */
+    private val recoveryEmail: suspend () -> String? = { null },
 ) {
     /** The server answered the web step-up's start with 404: Open on the web from now on. */
     private var webStepUpUnavailable = false
@@ -408,7 +434,7 @@ class SecondFactorStepUpCoordinator(
             }
             is SecondFactorStepUpIntent.SwitchMethod -> update { current ->
                 val sameAnswer = intent.method == current.method && current.view == SecondFactorStepUpView.Answer
-                if (current.busy || current.webStepUpUnderWay || sameAnswer || intent.method !in current.methods) {
+                if (current.busy || current.webStepUpUnderWay || sameAnswer || !current.accepts(intent.method)) {
                     current
                 } else {
                     // The lost page's "Use a backup code" comes back to the answer page too.
@@ -426,7 +452,7 @@ class SecondFactorStepUpCoordinator(
             SecondFactorStepUpIntent.SignInAgain ->
                 if (_state.value?.submitting != true) settle(SecondFactorStepUpSettle.Cancelled)
             SecondFactorStepUpIntent.ShowLost -> update { current ->
-                if (current.submitting || current.webStepUpUnderWay || current.recovery == null) {
+                if (current.busy || current.webStepUpUnderWay || !current.canRecover) {
                     current
                 } else {
                     current.copy(view = SecondFactorStepUpView.Lost, recoveryFailure = null)
@@ -492,13 +518,17 @@ class SecondFactorStepUpCoordinator(
             publish(
                 SecondFactorStepUpDialogState(
                     methods = methods,
-                    method = methods.firstOrNull(),
+                    method = initialSecondFactorStepUpMethod(methods, challenge.passkeyListed, challenge.backupCodeListed),
                     recovery = recovery,
+                    backupCode = challenge.backupCodeListed,
                     passkeyListed = challenge.passkeyListed,
                     webUrl = actionWebUrl,
                 )
             )
-            deferred.await()
+            coroutineScope {
+                val lookup = launch { if (recovery == null) offerEmailReset(deferred) }
+                deferred.await().also { lookup.cancel() }
+            }
         } finally {
             // Also when the waiting action is cancelled (the page went away): no dialog left open.
             if (pending === deferred) {
@@ -510,6 +540,12 @@ class SecondFactorStepUpCoordinator(
                 endWebAttempt(AppWebStepUpOutcome.Abandoned)
             }
         }
+    }
+
+    /** Adds the reset by email to the open dialog, once the person's address is known. */
+    private suspend fun offerEmailReset(deferred: CompletableDeferred<SecondFactorStepUpSettle>) {
+        val email = runCatchingPreservingCancellation { recoveryEmail() }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
+        if (pending === deferred) update { it.copy(recovery = SecondFactorStepUpRecovery(email)) }
     }
 
     /** The refused action once more; a web step-up that verified this sign-in ends with its answer. */

@@ -1,5 +1,6 @@
 package build.raft.app.data
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -7,6 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * "Verify it's you" for a lost device's `lost_device` revoke (web VerifyItsYouDialog with
@@ -95,11 +97,49 @@ class SecondFactorStepUpLostDeviceTest {
     }
 
     @Test
-    fun theOrdinaryStepUpHasNoLostPage() = runTest {
-        val coordinator = SecondFactorStepUpCoordinator(stepUp = { error("not answered") })
+    fun anyStepUpOffersTheBackupCodeAndTheResetByEmail() = runTest {
+        val sent = mutableListOf<String>()
+        val address = CompletableDeferred<String?>()
+        val coordinator =
+            SecondFactorStepUpCoordinator(
+                stepUp = { error("not answered") },
+                requestTwoStepReset = { email -> sent += email; SecondFactorRecoveryEmailResult.Sent },
+                recoveryEmail = { address.await() },
+            )
         val outcome = async { coordinator.run { refusal } }
         runCurrent()
+        val opened = assertNotNull(coordinator.state.value, "the dialog doesn't wait for the address")
+        assertNull(opened.recovery)
+        assertTrue(opened.canRecover, "a backup code alone is a way out")
+
+        address.complete("me@raft.build")
+        runCurrent()
+        assertEquals(SecondFactorStepUpRecovery("me@raft.build"), coordinator.state.value?.recovery)
         coordinator.accept(SecondFactorStepUpIntent.ShowLost)
+        coordinator.accept(SecondFactorStepUpIntent.RequestTwoStepReset)
+        assertEquals(SecondFactorStepUpView.RecoverySent, coordinator.state.value?.view)
+        assertEquals(listOf("me@raft.build"), sent)
+        coordinator.accept(SecondFactorStepUpIntent.Cancel)
+        assertEquals(SecondFactorStepUpOutcome.Cancelled, outcome.await())
+    }
+
+    @Test
+    fun withNoBackupCodeAndNoAddressThereIsNoLostPage() = runTest {
+        val coordinator = SecondFactorStepUpCoordinator(stepUp = { error("not answered") })
+        val totpOnly: DataResult<String> =
+            DataResult.Error(
+                ScreenError(
+                    code = SECOND_FACTOR_STEP_UP_REQUIRED_CODE,
+                    retryable = false,
+                    secondFactorStepUp = SecondFactorStepUpChallenge(methods = listOf("totp")),
+                )
+            )
+        val outcome = async { coordinator.run { totpOnly } }
+        runCurrent()
+        assertEquals(false, coordinator.state.value?.canRecover)
+        coordinator.accept(SecondFactorStepUpIntent.ShowLost)
+        coordinator.accept(SecondFactorStepUpIntent.SwitchMethod(SecondFactorStepUpMethod.BackupCode))
+        assertEquals(SecondFactorStepUpMethod.Totp, coordinator.state.value?.method)
         assertEquals(SecondFactorStepUpView.Answer, coordinator.state.value?.view)
         coordinator.accept(SecondFactorStepUpIntent.SignOutInstead)
         assertNotNull(coordinator.state.value, "still open")

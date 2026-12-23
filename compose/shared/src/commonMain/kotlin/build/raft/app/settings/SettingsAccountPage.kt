@@ -380,8 +380,8 @@ private fun SettingsAccountScreen() {
     LaunchedEffect(signedInDevicesStore, accountPasswordConfigured, accountEmail) {
         signedInDevicesStore.dispatch(SharedSignedInDevicesIntent.AccountKnown(accountPasswordConfigured, accountEmail))
     }
-    LaunchedEffect(loginSecurityStore, accountPasswordConfigured) {
-        loginSecurityStore.dispatch(SharedAccountLoginSecurityIntent.AccountKnown(accountPasswordConfigured))
+    LaunchedEffect(loginSecurityStore, accountPasswordConfigured, accountEmail) {
+        loginSecurityStore.dispatch(SharedAccountLoginSecurityIntent.AccountKnown(accountPasswordConfigured, accountEmail))
     }
     // Re-read the password-change disconnect preview when a password change finishes without error.
     val passwordActionState = settingsState.actionState

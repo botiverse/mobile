@@ -46,6 +46,7 @@ private val secondFactorStepUpJson = Json {
 const val SECOND_FACTOR_STEP_UP_REQUIRED_CODE = "second_factor_step_up_required"
 
 private const val SECOND_FACTOR_STEP_UP_PATH = "auth/second-factor/step-up"
+private const val SECOND_FACTOR_RECOVERY_REQUEST_PATH = "auth/second-factor/recovery"
 
 /**
  * A way to answer a step-up in the app. [Passkey] only where the platform can assert one natively
@@ -79,9 +80,16 @@ data class SecondFactorStepUpChallenge(
     val serverMessage: String? = null,
     val action: String? = null,
 ) {
-    /** The typed-code methods listed, authenticator code first; empty when only a passkey is listed. */
+    /**
+     * The typed-code methods asked for day to day: the authenticator code, when listed. Never a
+     * backup code ([backupCodeListed]; web `secondFactorSignIn.ts` `usableMethodsOf`).
+     */
     val usableMethods: List<SecondFactorStepUpMethod>
-        get() = SECOND_FACTOR_STEP_UP_CODE_METHODS.filter { it.wireName in methods }
+        get() = listOf(SecondFactorStepUpMethod.Totp).filter { it.wireName in methods }
+
+    /** The person has backup codes: offered only behind "Can't use any of these?". */
+    val backupCodeListed: Boolean
+        get() = SecondFactorStepUpMethod.BackupCode.wireName in methods
 
     /** The server listed a passkey (the person has one and the server has a WebAuthn relying party). */
     val passkeyListed: Boolean
@@ -313,7 +321,41 @@ class SecondFactorStepUpRepository(private val networkClient: RaftNetworkClient)
         } catch (_: Throwable) {
             SecondFactorPasskeyOptionsResult.Refused(SecondFactorStepUpResult.Failed(serverCode = "network"))
         }
+
+    /** `POST /api/auth/second-factor/recovery` `{ email }`: "Can't verify?" › Reset by email. */
+    suspend fun requestTwoStepReset(email: String): SecondFactorRecoveryEmailResult =
+        try {
+            val response =
+                networkClient.request(
+                    priority = DataRequestPriority.Foreground,
+                    path = SECOND_FACTOR_RECOVERY_REQUEST_PATH,
+                    method = "POST",
+                    bodyText = secondFactorStepUpJson.encodeToString(SignedInDevicesEmailBody.serializer(), SignedInDevicesEmailBody(email.trim())),
+                )
+            parseSharedRecoveryEmailResult(response.code)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            SecondFactorRecoveryEmailResult.Failed
+        }
+
+    /** The signed-in person's address (`GET /api/auth/me`), for a host without the session at hand; null when unread. */
+    suspend fun accountEmail(): String? =
+        try {
+            val response = networkClient.request(DataRequestPriority.Foreground, "auth/me")
+            response.bodyText
+                ?.takeIf { response.isSuccessful && it.isNotBlank() }
+                ?.let { secondFactorStepUpJson.decodeFromString(SecondFactorStepUpAccountDto.serializer(), it).email }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        }
 }
+
+/** The part of `GET /api/auth/me` (server `toPublicUser`) the step-up's email reset needs. */
+@Serializable
+private data class SecondFactorStepUpAccountDto(val email: String? = null)
 
 /**
  * A host's mobile OAuth link start answered `second_factor_step_up_required` (Android

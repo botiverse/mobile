@@ -132,10 +132,12 @@ internal fun rememberInAppBrowserSignInHost(
         }
     val signInApi = remember(networkClient) { NetworkRaftBrowserSignInApi(networkClient) }
     val stepUp =
-        remember(networkClient) {
+        remember(networkClient, authStore) {
             val repository = SecondFactorStepUpRepository(networkClient)
             SecondFactorStepUpCoordinator(
                 stepUp = repository::stepUp,
+                requestTwoStepReset = repository::requestTwoStepReset,
+                recoveryEmail = { authStore.readSession()?.user?.email },
                 passkeyOptions = repository::passkeyAssertionOptions,
                 webStepUp = repository.webStepUp(),
             )

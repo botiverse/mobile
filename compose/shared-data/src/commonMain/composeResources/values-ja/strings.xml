@@ -212,6 +212,7 @@
     <string name="settings_step_up_backup_code_hint">各コードは 1 回だけ使えます。大文字とハイフンは省略できます。</string>
     <string name="settings_step_up_use_backup_code">バックアップコードを使う</string>
     <string name="settings_step_up_use_authenticator">認証アプリのコードを使う</string>
+    <string name="settings_step_up_cant_use_any">どれも使えませんか？</string>
     <string name="settings_step_up_verify">確認</string>
     <string name="settings_step_up_verifying">確認中…</string>
     <string name="settings_step_up_code_invalid">コードが正しくありません。スマートフォンの時刻が自動設定になっているか確認し、最新のコードを入力してください。</string>

@@ -14,6 +14,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 /**
@@ -39,7 +40,8 @@ class SecondFactorStepUpTest {
     fun parsesTheStepUpRefusalOnlyFromA403WithItsCode() {
         val challenge = assertNotNull(parseSharedSecondFactorStepUpRequired(403, passwordRefusal))
         assertEquals(listOf("totp", "backup_code"), challenge.methods)
-        assertEquals(listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode), challenge.usableMethods)
+        assertEquals(listOf(SecondFactorStepUpMethod.Totp), challenge.usableMethods, "a backup code is not an everyday method")
+        assertTrue(challenge.backupCodeListed)
         assertEquals("Confirm it's you with your second step before changing your password.", challenge.serverMessage)
 
         // Only a passkey: nothing the app can answer with.
@@ -177,7 +179,8 @@ class SecondFactorStepUpTest {
         runCurrent()
         val dialog = assertNotNull(coordinator.state.value, "dialog opens on the refusal")
         assertEquals(SecondFactorStepUpMethod.Totp, dialog.method)
-        assertEquals(listOf(SecondFactorStepUpMethod.BackupCode), dialog.otherMethods)
+        assertEquals(emptyList<SecondFactorStepUpMethod>(), dialog.otherMethods)
+        assertTrue(dialog.backupCode, "only behind Can't use any of these?")
         assertFalse(dialog.canSubmit)
 
         coordinator.accept(SecondFactorStepUpIntent.InputChanged("12 34 56 7"))
@@ -295,6 +298,39 @@ class SecondFactorStepUpTest {
 
         coordinator.accept(SecondFactorStepUpIntent.Cancel)
         assertEquals(SecondFactorStepUpOutcome.Cancelled, outcome.await())
+    }
+
+    @Test
+    fun onlyBackupCodesListedStillLetsThePersonIn() = runTest {
+        val answers = mutableListOf<SecondFactorStepUpAnswer>()
+        val coordinator = SecondFactorStepUpCoordinator(stepUp = { answers += it; SecondFactorStepUpResult.Verified() })
+        val action = ScriptedAction(refusal(passwordRefusal.replace("\"totp\",", "")), DataResult.Content("applied"))
+        val outcome = async { coordinator.run(action::invoke) }
+        runCurrent()
+
+        assertEquals(SecondFactorStepUpMethod.BackupCode, coordinator.state.value?.method, "asked for right away: there is nothing else")
+        coordinator.accept(SecondFactorStepUpIntent.InputChanged("abcd-efgh"))
+        coordinator.accept(SecondFactorStepUpIntent.Submit)
+        assertEquals(SecondFactorStepUpOutcome.Completed(DataResult.Content("applied")), outcome.await())
+        assertEquals(listOf<SecondFactorStepUpAnswer>(SecondFactorStepUpAnswer.BackupCode("abcd-efgh")), answers)
+    }
+
+    @Test
+    fun aPasskeyThatCantBeUsedHereLeavesTheBackupCodeBehindTheLink() = runTest {
+        val coordinator = SecondFactorStepUpCoordinator(stepUp = { SecondFactorStepUpResult.Verified() }, nativePasskeys = false)
+        val action = ScriptedAction(refusal(passkeyOnlyRefusal.replace("\"passkey\"", "\"passkey\",\"backup_code\"")), DataResult.Content("applied"))
+        val outcome = async { coordinator.run(action::invoke) }
+        runCurrent()
+
+        val dialog = assertNotNull(coordinator.state.value)
+        assertNull(dialog.method, "says to use the passkey on the web, never asks for a backup code by itself")
+        assertTrue(dialog.canRecover)
+        coordinator.accept(SecondFactorStepUpIntent.ShowLost)
+        coordinator.accept(SecondFactorStepUpIntent.SwitchMethod(SecondFactorStepUpMethod.BackupCode))
+        assertEquals(SecondFactorStepUpView.Answer, coordinator.state.value?.view)
+        coordinator.accept(SecondFactorStepUpIntent.InputChanged("abcd-efgh"))
+        coordinator.accept(SecondFactorStepUpIntent.Submit)
+        assertEquals(SecondFactorStepUpOutcome.Completed(DataResult.Content("applied")), outcome.await())
     }
 
     @Test

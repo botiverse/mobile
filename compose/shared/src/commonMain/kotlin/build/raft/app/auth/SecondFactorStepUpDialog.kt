@@ -25,7 +25,6 @@ import build.raft.app.data.SecondFactorStepUpIntent
 import build.raft.app.data.SecondFactorStepUpMethod
 import build.raft.app.data.SecondFactorRecoveryEmailResult
 import build.raft.app.data.SecondFactorStepUpLostDevice
-import build.raft.app.data.SecondFactorStepUpRecovery
 import build.raft.app.data.SecondFactorStepUpSignOutScope
 import build.raft.app.data.SecondFactorStepUpView
 import build.raft.app.data.RaftNativePasskeyAssertion
@@ -67,7 +66,8 @@ internal const val SECOND_FACTOR_STEP_UP_DIALOG_TAG = "second-factor-step-up-dia
  * "Verify it's you" (web VerifyItsYouDialog, slock packages/web/src/components/settings/): the
  * step-up of a refused sensitive action. A passkey (Use passkey, where the platform can assert
  * one: [passkeyAssertion] runs the coordinator's [SecondFactorStepUpDialogState.passkeyCeremony]),
- * an authenticator code or a backup code (the others as links under it); a wrong or used code
+ * or an authenticator code (the other as a link under it), then "Can't use any of these?" with a
+ * backup code and the reset by email ([SecondFactorStepUpRecoveryPage]); a wrong or used code
  * under the field, a refused passkey, a lock, Sign In Again or any other refusal in a banner,
  * with the server's trace ID. Only a passkey listed and none usable here: a banner saying to do
  * this on the web, Close, and Open on the web where the action's page is known
@@ -78,9 +78,8 @@ internal const val SECOND_FACTOR_STEP_UP_DIALOG_TAG = "second-factor-step-up-dia
  * to the coordinator). Only legacy passkeys and a code as well: the code stays, and "Verify with
  * your passkey in the browser" under its field starts the same web step-up
  * ([SecondFactorStepUpDialogState.webStepUpBesideCode], #158). A scrim tap does not close it;
- * Cancel, the close button and Back do (not while the answer is being checked). With a
- * [SecondFactorStepUpDialogState.recovery] (signing out a lost device) it also offers "Lost the
- * device with your authenticator?" ([SecondFactorStepUpRecoveryPage]).
+ * Cancel, the close button and Back do (not while the answer is being checked). Signing out a lost
+ * device, the recovery link says "Lost the device with your authenticator?".
  */
 @Composable
 internal fun SecondFactorStepUpDialog(
@@ -128,10 +127,9 @@ internal fun SecondFactorStepUpDialog(
     LaunchedEffect(waitingOnWeb, webStepUpCallbacks) {
         if (waitingOnWeb) webStepUpCallbacks.collect { uri -> currentOnIntent(SecondFactorStepUpIntent.WebStepUpCallback(uri)) }
     }
-    // Signing out a lost device: "Lost the device with your authenticator?" and its pages.
-    val recovery = state.recovery
-    if (recovery != null && state.view != SecondFactorStepUpView.Answer) {
-        SecondFactorStepUpRecoveryPage(state, recovery, onIntent)
+    // "Can't use any of these?" and its pages.
+    if (state.view != SecondFactorStepUpView.Answer) {
+        SecondFactorStepUpRecoveryPage(state, onIntent)
         return
     }
     val dismiss = { if (!state.submitting) onIntent(SecondFactorStepUpIntent.Cancel) }
@@ -263,14 +261,11 @@ internal fun SecondFactorStepUpDialog(
                 }
                 SecondFactorStepUpOtherMethodLinks(state, onIntent)
             }
-            if (recovery != null) {
-                RaftTextLink(
-                    text = stringResource(Res.string.settings_step_up_lost_authenticator),
+            if (state.canRecover) {
+                SecondFactorStepUpCantVerifyLink(
                     onClick = { onIntent(SecondFactorStepUpIntent.ShowLost) },
-                    modifier = Modifier.testTag(SECOND_FACTOR_STEP_UP_LOST_LINK_TAG),
-                    variant = RaftTextLinkVariant.Strong,
-                    style = RaftTheme.typography.callout,
-                    enabled = !state.submitting && !state.webStepUpUnderWay
+                    enabled = !state.busy && !state.webStepUpUnderWay,
+                    lostDevice = state.recovery?.lostDevice != null
                 )
             }
             // Beside a code, while the web step-up's page opens or is up; its code exchange then shows on Verify.
@@ -288,11 +283,28 @@ internal fun SecondFactorStepUpDialog(
 }
 
 internal const val SECOND_FACTOR_STEP_UP_LOST_LINK_TAG = "step-up-lost-authenticator"
+internal const val SECOND_FACTOR_STEP_UP_RECOVERY_EMAIL_TAG = "step-up-recovery-email"
 internal const val SECOND_FACTOR_STEP_UP_SUBMIT_TAG = "step-up-submit"
 internal const val SECOND_FACTOR_STEP_UP_OPEN_ON_WEB_TAG = "step-up-open-on-web"
 internal const val SECOND_FACTOR_STEP_UP_CONTINUE_IN_BROWSER_TAG = "step-up-continue-in-browser"
 internal const val SECOND_FACTOR_STEP_UP_PASSKEY_IN_BROWSER_TAG = "step-up-passkey-in-browser"
 internal const val SECOND_FACTOR_STEP_UP_BANNER_TAG = "step-up-banner"
+
+/** "Can't use any of these?" under every step-up's methods; for a [lostDevice], "Lost the device with your authenticator?". */
+@Composable
+internal fun SecondFactorStepUpCantVerifyLink(onClick: () -> Unit, enabled: Boolean, lostDevice: Boolean = false) {
+    RaftTextLink(
+        text =
+            stringResource(
+                if (lostDevice) Res.string.settings_step_up_lost_authenticator else Res.string.settings_step_up_cant_use_any
+            ),
+        onClick = onClick,
+        modifier = Modifier.testTag(SECOND_FACTOR_STEP_UP_LOST_LINK_TAG),
+        variant = RaftTextLinkVariant.Strong,
+        style = RaftTheme.typography.callout,
+        enabled = enabled
+    )
+}
 
 @Composable
 private fun SecondFactorStepUpOtherMethodLinks(
@@ -323,18 +335,23 @@ internal fun secondFactorStepUpMethodLinkTag(method: SecondFactorStepUpMethod): 
 internal const val SECOND_FACTOR_STEP_UP_SIGN_OUT_INSTEAD_TAG = "step-up-sign-out-instead"
 
 /**
- * Web VerifyItsYouDialog's other pages for a lost device: "Can't verify?" (a backup code first;
- * with a lost device, the password email, Sign it out now with your password, the passkey warning
- * and the two-step reset as a link; without, the two-step reset by email) and the emails' "Check
- * your email". Back returns to the answer; Done and the close button end it like Cancel.
+ * "Can't use any of these?" of every step-up (web CantVerifyDialog, and VerifyItsYouDialog's pages
+ * for a lost device): "Can't verify?" with a backup code first, where there is one
+ * ([SecondFactorStepUpDialogState.backupCode]), then the two-step reset by email, where the
+ * person's address is known ([SecondFactorStepUpDialogState.recovery]); with a lost device, the
+ * password email, Sign it out now with your password, the passkey warning and the two-step reset as
+ * a link instead; and the emails' "Check your email". Back returns to the answer; Done and the
+ * close button end it like Cancel.
  */
 @Composable
-private fun SecondFactorStepUpRecoveryPage(
+internal fun SecondFactorStepUpRecoveryPage(
     state: SecondFactorStepUpDialogState,
-    recovery: SecondFactorStepUpRecovery,
     onIntent: (SecondFactorStepUpIntent) -> Unit,
 ) {
     val dismiss = { if (!state.submitting) onIntent(SecondFactorStepUpIntent.Cancel) }
+    val recovery = state.recovery
+    val email = recovery?.email.orEmpty()
+    val lostDevice = recovery?.lostDevice
     when (state.view) {
         SecondFactorStepUpView.RecoverySent,
         SecondFactorStepUpView.PasswordEmailSent -> {
@@ -346,9 +363,9 @@ private fun SecondFactorStepUpRecoveryPage(
                 size = RaftDialogSize.Sm,
                 description =
                     if (twoStep) {
-                        stringResource(Res.string.settings_step_up_recovery_sent, recovery.email)
+                        stringResource(Res.string.settings_step_up_recovery_sent, email)
                     } else {
-                        stringResource(Res.string.settings_step_up_password_email_sent, recovery.email)
+                        stringResource(Res.string.settings_step_up_password_email_sent, email)
                     },
                 dismissOnClickOutside = false,
                 closeLabel = stringResource(Res.string.common_close),
@@ -368,17 +385,18 @@ private fun SecondFactorStepUpRecoveryPage(
                             status = RaftBannerStatus.Info,
                             size = RaftBannerSize.Sm
                         )
-                        RaftText(
-                            stringResource(Res.string.settings_step_up_recovery_signs_out_all),
-                            style = RaftTheme.typography.footnote,
-                            color = RaftTheme.colors.foregroundMuted
-                        )
+                        if (lostDevice != null) {
+                            RaftText(
+                                stringResource(Res.string.settings_step_up_recovery_signs_out_all),
+                                style = RaftTheme.typography.footnote,
+                                color = RaftTheme.colors.foregroundMuted
+                            )
+                        }
                     }
                 }
             }
         }
         else -> {
-            val lostDevice = recovery.lostDevice
             RaftDialog(
                 onDismissRequest = dismiss,
                 title = stringResource(Res.string.settings_step_up_recovery_title),
@@ -394,33 +412,36 @@ private fun SecondFactorStepUpRecoveryPage(
                         size = RaftButtonSize.Lg,
                         enabled = !state.submitting
                     )
-                    RaftButton(
-                        text =
-                            stringResource(
-                                when {
-                                    lostDevice == null -> Res.string.settings_step_up_recovery_reset_by_email
-                                    lostDevice.password -> Res.string.settings_step_up_reset_password_by_email
-                                    else -> Res.string.settings_step_up_set_password_by_email
-                                }
-                            ),
-                        onClick = {
-                            onIntent(
-                                if (lostDevice == null) {
-                                    SecondFactorStepUpIntent.RequestTwoStepReset
-                                } else {
-                                    SecondFactorStepUpIntent.RequestPasswordEmail
-                                }
-                            )
-                        },
-                        variant = RaftButtonVariant.Primary,
-                        size = RaftButtonSize.Lg,
-                        enabled = !state.submitting,
-                        loading = state.submitting
-                    )
+                    if (recovery != null) {
+                        RaftButton(
+                            text =
+                                stringResource(
+                                    when {
+                                        lostDevice == null -> Res.string.settings_step_up_recovery_reset_by_email
+                                        lostDevice.password -> Res.string.settings_step_up_reset_password_by_email
+                                        else -> Res.string.settings_step_up_set_password_by_email
+                                    }
+                                ),
+                            onClick = {
+                                onIntent(
+                                    if (lostDevice == null) {
+                                        SecondFactorStepUpIntent.RequestTwoStepReset
+                                    } else {
+                                        SecondFactorStepUpIntent.RequestPasswordEmail
+                                    }
+                                )
+                            },
+                            modifier = Modifier.testTag(SECOND_FACTOR_STEP_UP_RECOVERY_EMAIL_TAG),
+                            variant = RaftButtonVariant.Primary,
+                            size = RaftButtonSize.Lg,
+                            enabled = !state.submitting,
+                            loading = state.submitting
+                        )
+                    }
                 }
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (SecondFactorStepUpMethod.BackupCode in state.methods) {
+                    if (state.backupCode) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             RaftText(
                                 stringResource(Res.string.settings_step_up_recovery_backup_codes_first),
@@ -430,6 +451,7 @@ private fun SecondFactorStepUpRecoveryPage(
                             RaftTextLink(
                                 text = stringResource(Res.string.settings_step_up_use_backup_code),
                                 onClick = { onIntent(SecondFactorStepUpIntent.SwitchMethod(SecondFactorStepUpMethod.BackupCode)) },
+                                modifier = Modifier.testTag(secondFactorStepUpMethodLinkTag(SecondFactorStepUpMethod.BackupCode)),
                                 variant = RaftTextLinkVariant.Strong,
                                 style = RaftTheme.typography.callout,
                                 enabled = !state.submitting
@@ -438,7 +460,7 @@ private fun SecondFactorStepUpRecoveryPage(
                     }
                     if (lostDevice != null) {
                         SecondFactorStepUpLostDeviceBody(state, lostDevice, onIntent)
-                    } else {
+                    } else if (recovery != null) {
                         RaftText(
                             stringResource(Res.string.settings_step_up_recovery_email_description),
                             style = RaftTheme.typography.subhead,
