@@ -797,6 +797,26 @@ or helper scripts as a workaround for branch protection.
   widths use `compose/designsystem` tokens. raft-ui controls cast no shadow;
   only stickers keep the hard offset.
 
+## UI Copy: Let the Layout Explain
+
+Owner rule (artin, 2026-12-23, #triage msg=cad7a76e):
+
+> Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.
+
+- Do not add slogan-style text, taglines or marketing lines to the UI.
+- Do not make a screen read like a manual. No helper line under every row,
+  no subtitle that repeats the title, no paragraph explaining what a control
+  does when its label, icon, position or state already says it.
+- When something is unclear, fix the design first: grouping, order,
+  hierarchy, the right control, a clear label, an empty state that shows the
+  next action. Adding a sentence is the last resort, not the default.
+- Text that stays must earn its place: it tells the person something they
+  cannot see (a consequence, a limit, an error and what to do), in as few
+  words as possible.
+- Spend the time on UI/UX thinking, not on wording around an unclear layout.
+  When matching the web, follow its copy; do not add explanations the web
+  does not have.
+
 ## Platforms and removed stacks
 
 - The app targets Android, iOS and desktop with JetBrains Compose
