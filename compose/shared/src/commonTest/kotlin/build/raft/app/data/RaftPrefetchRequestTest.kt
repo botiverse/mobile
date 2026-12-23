@@ -116,6 +116,26 @@ class RaftPrefetchRequestTest {
     }
 
     @Test
+    fun aRateLimitedAnswerIsNotedForAnAutomaticLoad() = runTest {
+        // #proj-mobile:#743: an Activity prewarm learns of a 429 its own result no longer names.
+        val executor =
+            RecordingExecutor(
+                RaftHttpExecutorResponse(
+                    code = 429,
+                    bodyText = null,
+                    errorBodyText = """{"code":"rate_limited"}""",
+                    responseHeaders = mapOf("Retry-After" to listOf("12")),
+                )
+            )
+        val noted = mutableListOf<Long?>()
+        val note = RaftRateLimitNote { retryAfterMillis -> noted += retryAfterMillis }
+
+        withContext(note) { client(executor).request(DataRequestPriority.Background, "messages/context/message-1") }
+
+        assertEquals(listOf<Long?>(12_000L), noted)
+    }
+
+    @Test
     fun theWorstAnswerWins() {
         val request = RaftPrefetchRequestContext(RaftPrefetchTier.P1)
         request.noteAnswer(200, null)

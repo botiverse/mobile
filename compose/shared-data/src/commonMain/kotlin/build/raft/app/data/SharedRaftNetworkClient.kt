@@ -282,7 +282,9 @@ import kotlin.time.TimeSource
                     totalTimeoutMillis = totalTimeoutMillis,
                     perAttemptTimeoutMillis = perAttemptTimeoutMillis,
                     includeServerId = includeServerId,
-                )
+                ).also { response ->
+                    currentCoroutineContext()[RaftRateLimitNote]?.noteAnswer(response.code, response.raftRetryAfterMillis())
+                }
         if (prefetch.aborted) {
             // The queue dropped this prefetch (owner change, app backgrounded): work it started on another
             // scope ends here instead of sending the rest of its reads.

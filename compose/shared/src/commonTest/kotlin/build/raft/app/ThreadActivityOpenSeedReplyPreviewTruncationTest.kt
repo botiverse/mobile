@@ -12,6 +12,7 @@ import build.raft.app.thread.hasActivityCutBody
 import build.raft.app.thread.mergeRealtimeUpdate
 import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.thread.threadActivityOpenSeedMessages
+import build.raft.app.thread.threadMessageRendersCutMarkdown
 import build.raft.app.thread.threadMessageRendersRichBody
 import build.raft.app.thread.withActivityPreviewSettled
 import kotlin.test.Test
@@ -64,11 +65,13 @@ class ThreadActivityOpenSeedReplyPreviewTruncationTest {
     fun aTruncatedReplyNeverRendersAsABodyOrCopiesAndAFailedLoadSaysSo() {
         val seeded = seedFromJson(reply("r-1", 11, cut, truncated = "true"), latestPreview = "ok").single { it.id == "r-1" }
         assertTrue(seeded.hasActivityCutBody())
-        assertFalse(threadMessageRendersRichBody(seeded, richContentEnabled = true), "plain text, no Markdown/links/mentions")
+        assertFalse(threadMessageRendersRichBody(seeded, richContentEnabled = true), "its links and mentions open nothing")
+        assertTrue(threadMessageRendersCutMarkdown(seeded, richContentEnabled = true), "but it is formatted")
         assertTrue(threadMessageRendersRichBody(seeded.copy(activityPreviewTruncated = false), richContentEnabled = true))
 
         val failed = seeded.withActivityPreviewSettled()
         assertFalse(threadMessageRendersRichBody(failed, richContentEnabled = true))
+        assertTrue(threadMessageRendersCutMarkdown(failed, richContentEnabled = true))
         assertFalse(failed.activityPreviewTruncated, "no indicator that spins forever")
         assertTrue(failed.activityPreviewLoadFailed, "says the full message couldn't load")
         assertTrue(failed.hasActivityCutBody(), "still not rendered or copied as the message")

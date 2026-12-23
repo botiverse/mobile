@@ -1917,8 +1917,10 @@ private object RaftMarkdownTextProvider : TextProvider {
             appLinkContent.text.withRaftMarkdownSpanFonts(resolvedStyle).withRaftMarkdownLinkUnderlines()
         }
         val isRtl = resolvedStyle.textDirection == TextDirection.Rtl || LocalLayoutDirection.current == LayoutDirection.Rtl
+        val inert = LocalRaftMarkdownInert.current
         val resolvedText =
-            remember(styledText, bodyClick, isRtl) {
+            remember(styledText, bodyClick, isRtl, inert) {
+                if (inert) return@remember styledText.withoutRaftMarkdownLinks()
                 // A chip's painted padding taps as the chip, never as the body (task #wg-mobile:#9).
                 // Add chip gap links before bidi isolation so each chip + its flanking gaps stay in
                 // a single FSI..PDI isolate when laid out inside an RTL paragraph (botiverse/slock #15039).
@@ -2035,8 +2037,8 @@ private object RaftMarkdownTextProvider : TextProvider {
             }
         }
         val hoverModifier =
-            remember(inlineDecorations, bodySelection, decorationLayoutState, hoveredLinkState) {
-                if (inlineDecorations.underlines.isEmpty()) {
+            remember(inlineDecorations, bodySelection, decorationLayoutState, hoveredLinkState, inert) {
+                if (inert || inlineDecorations.underlines.isEmpty()) {
                     Modifier
                 } else {
                     Modifier.raftPointerHoverPosition { position ->
@@ -3908,7 +3910,8 @@ private fun RaftMarkdownCodeBlockWithCopy(
     blockKey: String? = null,
 ) {
     val language = raftMarkdownFenceLanguage(fenceInfo)
-    if (raftMarkdownIsMermaidFence(language)) {
+    // A cut preview's diagram is not whole: its source shows until the message replaces it.
+    if (raftMarkdownIsMermaidFence(language) && !LocalRaftMarkdownInert.current) {
         // Diagram labels follow the message body font (not the code font), in the multi-weight
         // family so the scene's bold labels pick the bundled Bold face.
         val paragraph = LocalMarkdownTypography.current.paragraph
@@ -4034,6 +4037,7 @@ private fun RaftMarkdownCodeBlockContent(
         }
     }
     val fitWidth = LocalRaftMarkdownFitWidth.current
+    val inert = LocalRaftMarkdownInert.current
     val wrap = fitWidth || RaftDisplayPreferenceRuntime.observeCodeBlockWrap()
     val density = LocalDensity.current
     val startPaddingPx = with(density) { RaftMarkdownCodeBlockInnerHorizontalPadding.roundToPx().toFloat() }
@@ -4110,6 +4114,8 @@ private fun RaftMarkdownCodeBlockContent(
                         }
                     },
                     floatingActions = {
+                        // The buttons' room stays reserved, so the code does not move when they come.
+                        if (inert) return@RaftMarkdownCodeSurface
                         // raft-ui 0.119 CodeBlock (`slock#18820` / `#18829` / `#18858`): actions float at the
                         // top right over the code surface on the opaque code surface (`layer-code`, 8dp
                         // lead before the first button, 6dp from the frame corner, 4dp apart) so scrolling
@@ -4217,7 +4223,7 @@ private fun RaftMarkdownCodeBlockContent(
     // Independent chat code-block fold (slock#19321, Appearance "Fold long messages"): null
     // everywhere outside chat message bodies (attachments, documents, quotes, forwards, Mermaid,
     // share capture).
-    val collapseHost = LocalRaftCodeBlockCollapseHost.current?.takeUnless { fitWidth }
+    val collapseHost = LocalRaftCodeBlockCollapseHost.current?.takeUnless { fitWidth || inert }
     if (collapseHost == null) {
         surfaceContent(RaftMarkdownCodeSurfaceVerticalInset, null)
         return

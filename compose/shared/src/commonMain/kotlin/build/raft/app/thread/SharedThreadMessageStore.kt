@@ -1,6 +1,7 @@
 package build.raft.app.thread
 
 import build.raft.app.ReplyThreadResolveKey
+import build.raft.app.data.RaftRateLimitNote
 import build.raft.app.data.map
 import build.raft.app.get
 import build.raft.app.messages
@@ -19,11 +20,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.EmptyCoroutineContext
 
 internal data class SharedThreadMessageKey(
     val scopeId: String,
@@ -184,6 +187,8 @@ internal class SharedThreadMessageStore(
             ?.takeIf { message -> message.matchesSharedThreadMessageStoreKey(channelId, messageId) }
             ?.let { message -> return SharedThreadMessageResolution.Loaded(message) }
         val key = SharedThreadMessageKey(scopeId, channelId, messageId)
+        // #proj-mobile:#743: a 429 of a load made ahead of a tap is noted from here too.
+        val rateLimitNote = currentCoroutineContext()[RaftRateLimitNote] ?: EmptyCoroutineContext
         val deferred =
             inFlightMutex.withLock {
                 getScoped(scopeId, channelId, messageId)
@@ -191,7 +196,7 @@ internal class SharedThreadMessageStore(
                     ?.let { message -> return SharedThreadMessageResolution.Loaded(message) }
                 // A completed producer stays in [inFlight] until its cleanup coroutine runs on
                 // [scope]; joining it then would hand a new request the old Missing/Error.
-                inFlight[key]?.takeUnless { producer -> producer.isCompleted } ?: scope.async {
+                inFlight[key]?.takeUnless { producer -> producer.isCompleted } ?: scope.async(rateLimitNote) {
                     val fetched = fetch()
                     synchronized(messageLock) {
                         val current =

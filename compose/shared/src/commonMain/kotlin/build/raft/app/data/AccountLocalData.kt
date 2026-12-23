@@ -88,6 +88,7 @@ internal class AccountLocalData(
         replyWindowCache?.clearMemory()
         threadRepliesSyncStore?.clearMemory()
         threadPayloadStore.clearAll()
+        threadPayloadStore.prewarmRateLimitPause.clear()
         build.raft.app.raftFilePreviewAttachmentUrlCache().clear()
         // slock #19331: drop the signed-out person's chunked-upload resume keys and temp compressed videos (other accounts stay).
         RaftProcessChunkedUploadResumeKeys.store.purgeForAccount(environmentId, accountId)

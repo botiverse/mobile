@@ -80,7 +80,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.CoroutineContext
@@ -93,10 +92,17 @@ private const val SharedActivityRefreshPageLimit = 100
 private const val SharedActivityReplyPrewarmConcurrency = 2
 private const val SharedActivityTailPrewarmDepthCap = 20
 /**
- * artin #111: a channel / DM row prewarm waits this long after it enters the viewport before it may
- * queue, so a fling through the list cancels it (the row scrolled away) before any request goes out.
+ * artin #111, #proj-mobile:#743: a visible row's prewarm waits this long after it enters the viewport
+ * before it may queue, so a fling through the list cancels it (the row scrolled away) before any
+ * request goes out. A pressed row does not wait.
  */
-private const val SharedActivityConversationPrewarmSettleMillis = 400L
+private const val SharedActivityPrewarmSettleMillis = 250L
+
+/**
+ * #proj-mobile:#743: pressed rows loading at once, beside the visible ones. Two, so a press right after
+ * another still loads ahead; a further one then waits for its open to ask.
+ */
+private const val SharedActivityPressedPrewarmConcurrency = 2
 
 private data class ActivityRealtimeHighWater(
     val marker: MessageId?,
@@ -380,8 +386,9 @@ data class ActivityReplyThreadPrewarmKey(
     val threadChannelId: String,
     /**
      * artin #111: set for a channel / DM row ([build.raft.app.RaftThreadSurfaceKind.Channel] or
-     * [build.raft.app.RaftThreadSurfaceKind.DirectMessage]); then [threadChannelId] is the conversation's
-     * own channel id, the parent pair is blank, and [anchorMessageId] is the message the row opens at.
+     * [build.raft.app.RaftThreadSurfaceKind.DirectMessage]) and a task conversation row
+     * ([RaftTaskConversationChannelKind]); then [threadChannelId] is the conversation's own channel id,
+     * the parent pair is blank, and [anchorMessageId] is the message the row opens at.
      * Null for a reply thread (the original marker).
      */
     val conversationSurfaceKind: String? = null,
@@ -395,7 +402,9 @@ data class ActivityReplyThreadPrewarmMarker(
     val key: ActivityReplyThreadPrewarmKey,
     // Owner-less content token: "did canonical content change since this marker was stamped".
     // The marker never selects a cached payload, so it carries no payload-cache owner.
-    val contentGeneration: SharedThreadContentGeneration? = null
+    val contentGeneration: SharedThreadContentGeneration? = null,
+    /** #proj-mobile:#743: the person's finger is on the row: loaded ahead of every visible-row prewarm. */
+    val pressed: Boolean = false,
 )
 
 private const val MAX_WARM_ACTIVITY_SERVERS: Int = 8
@@ -427,6 +436,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     // Shared with every visible thread page (owned by SharedThreadPayloadStore): while one is loading
     // its first content, reply prewarm does not START new loads.
     private var foregroundLoadGate: SharedForegroundLoadGate = SharedForegroundLoadGate(),
+    // #proj-mobile:#743: the wait after a 429 of any prewarm. The loads write it; shared like the gate above.
+    private var prewarmRateLimitPause: PrewarmRateLimitPause = PrewarmRateLimitPause(),
     private val tailPrewarmDepthCap: Int = SharedActivityTailPrewarmDepthCap,
     private var persistSlices: List<MviPersistSlice<SharedActivityState, SharedActivityIntent>> = emptyList(),
     /**
@@ -782,7 +793,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         mutableMapOf<ActivityReplyThreadPrewarmKey, SharedThreadContentGeneration>()
     private val replyPrewarmJobs = mutableMapOf<ActivityReplyThreadPrewarmKey, Job>()
     /** Prewarms past the semaphore and the foreground gate, i.e. actually loading. */
-    private var replyPrewarmFetchingCount = 0
+    private val replyPrewarmFetchingKeys = mutableListOf<ActivityReplyThreadPrewarmKey>()
+    /** Loads of pressed rows still running (guarded by [replyPrewarmOwnerLock]). */
+    private val pressedPrewarmJobs = mutableListOf<Job>()
     private var tailPrewarmLoopJob: Job? = null
     private var tailInFlightJob: Job? = null
     private var tailDrainBarrier: Job? = null
@@ -1118,6 +1131,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         replyThreadContentCached: (suspend (ActivityReplyThreadPrewarmMarker) -> Boolean)? = null,
         replyThreadFreshnessLedger: SharedThreadFreshnessLedger? = null,
         foregroundLoadGate: SharedForegroundLoadGate? = null,
+        prewarmRateLimitPause: PrewarmRateLimitPause? = null,
         persistSlices: List<MviPersistSlice<SharedActivityState, SharedActivityIntent>> = this.persistSlices,
         readReceiptCoordinator: ReadReceiptCoordinator? = this.readReceiptCoordinator,
         readReceiptOwnerFactory: ((String, String) -> ReadReceiptOwner)? = this.readReceiptOwnerFactory,
@@ -1149,6 +1163,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
         if (foregroundLoadGate != null) {
             this.foregroundLoadGate = foregroundLoadGate
+        }
+        if (prewarmRateLimitPause != null) {
+            this.prewarmRateLimitPause = prewarmRateLimitPause
         }
         this.persistSlices = persistSlices
         this.readReceiptCoordinator = readReceiptCoordinator
@@ -1285,6 +1302,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 handleReadReceiptResult(intent.request, intent.succeeded, intent.maxReadSeq, intent.readSeq, intent.readStateVersion)
             is SharedActivityIntent.PrewarmVisibleReplyThreads -> prewarmVisibleReplyThreads(intent.markers)
             is SharedActivityIntent.PrewarmActivityTail -> prewarmActivityTail(intent.orderedMarkers)
+            is SharedActivityIntent.PrewarmPressedRow -> prewarmPressedRow(intent.marker)
             SharedActivityIntent.DetachPrewarmViewport -> prewarmVisibleReplyThreads(emptySet())
             SharedActivityIntent.SurfaceHidden -> {
                 if (panelActive == null) panelActiveWake.value = false
@@ -1854,24 +1872,21 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             scope.launch(start = CoroutineStart.LAZY) {
                 val enqueuedAtMillis = foregroundLoadGate.nowMillis()
                 try {
-                    if (key.isConversation) delay(SharedActivityConversationPrewarmSettleMillis)
-                    val result =
-                        replyPrewarmSemaphore.withPermit {
+                    delay(SharedActivityPrewarmSettleMillis)
+                    val result: DataResult<Unit>? =
+                        withReplyPrewarmPermit(key.serverId) {
+                            // A conversation is judged with its anchor message, by the prewarm itself.
+                            if (!key.isConversation && replyThreadContentCached(marker)) return@withReplyPrewarmPermit null
                             awaitForegroundLoadIdle(key)
-                            if (foregroundOpenOwnsLoad(marker, enqueuedAtMillis)) return@withPermit null
-                            synchronized(replyPrewarmOwnerLock) { replyPrewarmFetchingCount += 1 }
-                            try {
-                                prewarmReplyThread(marker)
-                            } finally {
-                                synchronized(replyPrewarmOwnerLock) { replyPrewarmFetchingCount -= 1 }
-                            }
+                            if (foregroundOpenOwnsLoad(marker, enqueuedAtMillis)) return@withReplyPrewarmPermit null
+                            fetchReplyPrewarm(marker)
                         }
                     if (activeReplyPrewarmMarker(key)?.contentGeneration !== marker.contentGeneration) return@launch
                     when (result) {
                         null -> {
-                            // The user opened this thread while its prewarm was still queued and that
-                            // open left the thread's current content in the shared cache, so a second
-                            // identical request afterwards would be pure waste.
+                            // The shared cache already holds the thread's current content (an earlier
+                            // open or prewarm, or an open made while this one was queued), so a second
+                            // identical request would be pure waste.
                             val accepted =
                                 synchronized(replyPrewarmOwnerLock) {
                                     if (activeReplyPrewarmMarkerLocked(key)?.contentGeneration !== marker.contentGeneration) {
@@ -1883,7 +1898,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 }
                             if (!accepted) return@launch
                             diagnosticsLogger(
-                                "activity_reply_prewarm_result result=skipped reason=foreground_open_owns_load " +
+                                "activity_reply_prewarm_result result=skipped reason=content_cached " +
                                     "serverId=${key.serverId} parentChannelId=${key.parentChannelId} " +
                                     "parentMessageId=${key.parentMessageId} threadChannelId=${key.threadChannelId}"
                             )
@@ -1973,8 +1988,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         synchronized(replyPrewarmOwnerLock) {
                             if (replyPrewarmJobs[key] !== currentJob) return@synchronized null
                             replyPrewarmJobs.remove(key)
+                            // The row may be back on screen while this job, cancelled when it left, was still
+                            // ending (its load had been sent and goes on): it is asked for again, and finds
+                            // that load's answer in the slot.
                             visibleReplyPrewarmMarkers[key]
-                                ?.takeIf { latest -> latest.contentGeneration !== marker.contentGeneration }
+                                ?.takeIf { latest ->
+                                    latest.contentGeneration !== marker.contentGeneration || currentJob?.isCancelled == true
+                                }
                         }
                     retryMarker?.let(::launchReplyThreadPrewarm)
                 }
@@ -2001,6 +2021,92 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         )
         job.start()
         return job
+    }
+
+    /**
+     * Runs [load] on one of the [SharedActivityReplyPrewarmConcurrency] prewarm permits, never while a 429's
+     * wait runs (#proj-mobile:#743): what is queued then stays queued, holding no permit, until it is over.
+     */
+    private suspend fun <T> withReplyPrewarmPermit(serverId: String, load: suspend () -> T): T {
+        while (true) {
+            val wait = replyPrewarmPausedForMillis(serverId)
+            if (wait > 0L) {
+                delay(wait)
+                continue
+            }
+            replyPrewarmSemaphore.acquire()
+            try {
+                if (replyPrewarmPausedForMillis(serverId) <= 0L) return load()
+            } finally {
+                replyPrewarmSemaphore.release()
+            }
+        }
+    }
+
+    private fun replyPrewarmPausedForMillis(serverId: String): Long =
+        prewarmRateLimitPause.remainingMillis(
+            accountId = _state.value.ownerUserId?.trim().orEmpty(),
+            serverId = serverId,
+        )
+
+    /** Returns when the load is over, also for a row that left meanwhile: its permit covers the real request. */
+    private suspend fun fetchReplyPrewarm(marker: ActivityReplyThreadPrewarmMarker): DataResult<Unit> {
+        synchronized(replyPrewarmOwnerLock) { replyPrewarmFetchingKeys += marker.key }
+        return try {
+            prewarmReplyThread(marker)
+        } finally {
+            synchronized(replyPrewarmOwnerLock) { replyPrewarmFetchingKeys -= marker.key }
+        }
+    }
+
+    /**
+     * #proj-mobile:#743: the person pressed a row, so its open is likely a moment away: its message is
+     * loaded now, ahead of the visible rows (no settle, no permit, no foreground gate), into the slot
+     * the open joins. A load of the row already running is left to finish: the open joins that one, so
+     * no second request goes out. A 429's wait holds here too (the open itself still asks). A press leaves
+     * the load of the row pressed before it alone: that one still records what came of it. At most
+     * [SharedActivityPressedPrewarmConcurrency] run at once.
+     */
+    private fun prewarmPressedRow(pressed: ActivityReplyThreadPrewarmMarker) {
+        val marker = stampReplyThreadPrewarmMarker(pressed).copy(pressed = true)
+        val key = marker.key
+        if (replyPrewarmPausedForMillis(key.serverId) > 0L) return
+        val skip =
+            synchronized(replyPrewarmOwnerLock) {
+                pressedPrewarmJobs.removeAll(Job::isCompleted)
+                key in replyPrewarmFetchingKeys ||
+                    completedReplyPrewarmGenerations[key] === marker.contentGeneration ||
+                    pressedPrewarmJobs.size >= SharedActivityPressedPrewarmConcurrency
+            }
+        if (skip) return
+        // The row's own queued prewarm, if any, joins this load or finds its content when its turn comes.
+        val job =
+            scope.launch {
+                if (!key.isConversation && replyThreadContentCached(marker)) return@launch
+                val result =
+                    try {
+                        fetchReplyPrewarm(marker)
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (throwable: Throwable) {
+                        diagnosticsLogger(
+                            "activity_reply_prewarm_result result=exception pressed=true " +
+                                "errorType=${throwable::class.simpleName.orEmpty()} threadChannelId=${key.threadChannelId}"
+                        )
+                        return@launch
+                    }
+                if (result is DataResult.Content) {
+                    synchronized(replyPrewarmOwnerLock) {
+                        marker.contentGeneration?.let { completedReplyPrewarmGenerations[key] = it }
+                        failedReplyPrewarmGenerations.remove(key)
+                    }
+                }
+                diagnosticsLogger(
+                    "activity_reply_prewarm_result pressed=true result=${if (result is DataResult.Content) "success" else "failed"} " +
+                        "serverId=${key.serverId} threadChannelId=${key.threadChannelId}"
+                )
+            }
+        synchronized(replyPrewarmOwnerLock) { pressedPrewarmJobs += job }
     }
 
     /**
@@ -2048,7 +2154,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     /** Registered prewarms that have not started loading (waiting on the semaphore or the gate). */
     private fun queuedReplyPrewarmCount(): Int =
         synchronized(replyPrewarmOwnerLock) {
-            (replyPrewarmJobs.values.count { job -> !job.isCompleted } - replyPrewarmFetchingCount).coerceAtLeast(0)
+            (replyPrewarmJobs.values.count { job -> !job.isCompleted } - replyPrewarmFetchingKeys.size).coerceAtLeast(0)
         }
 
     // Lower-priority click-progressive "tail": after row N is consumed, warm the remaining
@@ -2073,9 +2179,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // would orphan it. On replan we therefore also cancel the still-alive tail job. A version
         // change keeps the same key in nextTail (so the key-based cancelReplyPrewarmJobsNotIn below
         // will NOT reap it), which is exactly the case that would otherwise leave A(v1) running
-        // while A(v2) is skipped as "already active". Cancelling this Activity-level waiter only
-        // unwinds the local await(); the shared app-scope canonical Deferred keeps running in the
-        // pool for any other observers joined to it.
+        // while A(v2) is skipped as "already active". Cancelling this Activity-level waiter drops a
+        // load that sent nothing yet; one already sent goes on, and the job ends with it.
         //
         // Persistent drain barrier: rapid consecutive replans (v1 -> v2 -> v3 ...) can arrive while
         // an earlier cancelled job is still unwinding AND the superseded loop is still parked before
@@ -2226,7 +2331,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         tailDrainBarrier = null
         val jobsToCancel =
             synchronized(replyPrewarmOwnerLock) {
-                val jobs = replyPrewarmJobs.values.toList()
+                val jobs = replyPrewarmJobs.values + pressedPrewarmJobs
+                pressedPrewarmJobs.clear()
                 replyPrewarmJobs.clear()
                 visibleReplyPrewarmMarkers = emptyMap()
                 tailReplyPrewarmMarkers = emptyMap()
@@ -12070,6 +12176,8 @@ sealed interface SharedActivityIntent {
     data class PrewarmActivityTail(
         val orderedMarkers: List<ActivityReplyThreadPrewarmMarker>
     ) : SharedActivityIntent
+    /** #proj-mobile:#743: a row is pressed (finger down), before its open. */
+    data class PrewarmPressedRow(val marker: ActivityReplyThreadPrewarmMarker) : SharedActivityIntent
     data object DetachPrewarmViewport : SharedActivityIntent
     /**
      * The Activity surface stopped being visible (another tab, a pushed page, the app went to the
@@ -12204,6 +12312,7 @@ private fun SharedActivityIntent.activitySummarySource(): String =
         is SharedActivityIntent.ApplyReadReceiptResult -> "read_result"
         is SharedActivityIntent.PrewarmVisibleReplyThreads -> "prewarm_visible"
         is SharedActivityIntent.PrewarmActivityTail -> "prewarm_tail"
+        is SharedActivityIntent.PrewarmPressedRow -> "prewarm_pressed"
         SharedActivityIntent.DetachPrewarmViewport -> "prewarm_detach"
         SharedActivityIntent.SurfaceHidden -> "surface_hidden"
         SharedActivityIntent.SurfaceCovered -> "surface_covered"
@@ -12259,6 +12368,7 @@ private fun SharedActivityIntent.defaultUnreadFlipSource(): ActivityUnreadFlipSo
         is SharedActivityIntent.ApplyReadReceiptResult,
         is SharedActivityIntent.PrewarmVisibleReplyThreads,
         is SharedActivityIntent.PrewarmActivityTail,
+        is SharedActivityIntent.PrewarmPressedRow,
         SharedActivityIntent.DetachPrewarmViewport,
         SharedActivityIntent.SurfaceHidden,
         SharedActivityIntent.SurfaceCovered,
@@ -12306,6 +12416,7 @@ private fun SharedActivityState.showsMessage(messageId: MessageId): Boolean =
         is SharedActivityIntent.ApplyReadReceiptResult,
         is SharedActivityIntent.PrewarmVisibleReplyThreads,
         is SharedActivityIntent.PrewarmActivityTail,
+        is SharedActivityIntent.PrewarmPressedRow,
         SharedActivityIntent.DetachPrewarmViewport,
         SharedActivityIntent.SurfaceHidden,
         SharedActivityIntent.SurfaceCovered,
@@ -12379,7 +12490,10 @@ private fun InboxItem.activityFreshnessThreadId(): String? =
 
 private fun InboxItem.matchesPrewarmMarkerKey(key: ActivityReplyThreadPrewarmKey): Boolean =
     if (key.isConversation) {
-        isChannelOrDmRow() && !isTaskConversation && channelId.value.trim() == key.threadChannelId
+        when {
+            isTaskConversation -> threadChannelId?.value?.trim() == key.threadChannelId
+            else -> isChannelOrDmRow() && channelId.value.trim() == key.threadChannelId
+        }
     } else {
         replyThreadPrewarmKey(key.serverId) == key
     }
