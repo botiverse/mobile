@@ -256,6 +256,43 @@ class SyncChangesInboxRowsTest {
         assertEquals(listOf("inbox_rows", "home", "activity:sync_changes"), targets.calls)
     }
 
+    @Test
+    fun `a pull counts the rows it received and the pages no Activity store could take`() = runTest {
+        // Page 1 is not applied, page 2 is applied with nothing settled, page 3 has no inbox_row.
+        var calls = 0
+        val targets =
+            InboxTargets {
+                calls += 1
+                if (calls == 1) RaftSyncInboxRowsOutcome.NotApplied else RaftSyncInboxRowsOutcome.Applied(emptySet())
+            }
+        val api =
+            ScriptedSyncChangesApi(
+                syncPage(
+                    syncChangesBody(
+                        "c1.2.1",
+                        hasMore = true,
+                        changes =
+                            listOf(
+                                syncInboxRowUpsert(2, "ch-1", syncInboxChannelRow("ch-1", "2")),
+                                syncInboxRowDelete(3, "ch-2", "3"),
+                            ),
+                    )
+                ),
+                syncPage(syncChangesBody("c1.4.1", hasMore = true, changes = listOf(syncInboxRowDelete(4, "ch-3", "4")))),
+                syncPage(syncChangesBody("c1.5.1", changes = listOf(syncStale(5, "ch-4", null)))),
+            )
+        val cursors = RaftSyncCursorStore(SyncTestPreferences())
+        cursors.write(syncTestScope, "c1.1.1")
+        val result =
+            RaftSyncChangesEngine(api = api, cursors = cursors, sink = RaftSyncChangesStoreRouter(targets))
+                .pull(syncTestScope, trigger = "foreground")
+        val synced = assertIs<RaftSyncPullResult.Synced>(result)
+        assertEquals(3, synced.pages)
+        assertEquals(3, synced.inboxRowsReceived)
+        assertEquals(0, synced.inboxRowsApplied)
+        assertEquals(1, synced.inboxRowsNotAppliedPages)
+    }
+
     // ---- retry after ----------------------------------------------------------------------------
 
     private fun synced(retryAfter: Long? = null, inboxReloadAfter: Long? = null) =

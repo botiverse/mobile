@@ -351,6 +351,10 @@ enum class ActivityAuditNotJudgedCause(val wireValue: String) {
     val backgroundedDuring: Boolean? = null,
     /** Why the failed page request never left the device (`gate_blocked`, `auth_refresh_failed`), else null. */
     val notSentReason: String? = null,
+    /** `inbox_row` changes a synced pull received, 0 when failed ([RaftSyncPullResult.Synced.inboxRowsReceived]). */
+    val inboxRowsReceived: Int = 0,
+    /** Synced pages whose `inbox_row` changes were not applied in place, 0 when failed. */
+    val inboxRowsNotAppliedPages: Int = 0,
 )
 
 private const val MAX_FOREGROUND_SYNC_TOKEN_LENGTH = 64
@@ -390,6 +394,8 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
         durationMillis = durationMillis.coerceAtLeast(0L),
         inboxRowsApplied = synced?.inboxRowsApplied ?: 0,
         syncedOk = synced != null,
+        inboxRowsReceived = synced?.inboxRowsReceived ?: 0,
+        inboxRowsNotAppliedPages = synced?.inboxRowsNotAppliedPages ?: 0,
         timestampMillis = timestampMillis,
         failureCode = failed?.code,
         cursorKept = failed?.cursorKept,
@@ -425,6 +431,10 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
             append(durationMillis)
             append(";inbox_rows_applied=")
             append(inboxRowsApplied)
+            append(";inbox_rows_received=")
+            append(inboxRowsReceived)
+            append(";inbox_rows_not_applied_pages=")
+            append(inboxRowsNotAppliedPages)
             append(";synced_ok=")
             append(if (syncedOk) 1 else 0)
             cleanFailureCode?.let { append(";failure_code=").append(it) }
@@ -458,6 +468,8 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
         }
         put("duration_ms", durationMillis.toString())
         put("inbox_rows_applied", inboxRowsApplied.toString())
+        put("inbox_rows_received", inboxRowsReceived.toString())
+        put("inbox_rows_not_applied_pages", inboxRowsNotAppliedPages.toString())
         put("synced_ok", if (syncedOk) "true" else "false")
         cleanFailureCode?.let { put("failure_code", it) }
         cursorKept?.let { put("cursor_kept", if (it) "true" else "false") }

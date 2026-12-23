@@ -309,10 +309,10 @@ import kotlin.time.TimeSource
     /** Applies one page's changes. */
     suspend fun apply(scope: RaftSyncScope, plan: RaftSyncApplyPlan)
 
-    /** Applies one page's changes and returns how many `inbox_row` changes were applied to Activity. */
-    suspend fun applyPage(scope: RaftSyncScope, plan: RaftSyncApplyPlan): Int {
+    /** Applies one page's changes and reports what Activity did with the page's `inbox_row` changes. */
+    suspend fun applyPage(scope: RaftSyncScope, plan: RaftSyncApplyPlan): RaftSyncPageApplyResult {
         apply(scope, plan)
-        return 0
+        return RaftSyncPageApplyResult()
     }
 
     /**
@@ -333,6 +333,14 @@ import kotlin.time.TimeSource
      */
     suspend fun retakeFailedReloads(scope: RaftSyncScope) {}
 }
+
+/** What [RaftSyncChangesSink.applyPage] did with one page's `inbox_row` changes. */
+@RaftCoreInternalApi data class RaftSyncPageApplyResult(
+    /** `inbox_row` changes applied to Activity. */
+    val inboxRowsApplied: Int = 0,
+    /** The page had `inbox_row` changes and they came back [RaftSyncInboxRowsOutcome.NotApplied]. */
+    val inboxRowsNotApplied: Boolean = false,
+)
 
 @RaftCoreInternalApi sealed interface RaftSyncPullResult {
     data class Synced(
@@ -360,6 +368,10 @@ import kotlin.time.TimeSource
         val ignoredEntities: Map<String, Int> = emptyMap(),
         /** Number of `inbox_row` changes applied to Activity over the pull's pages. */
         val inboxRowsApplied: Int = 0,
+        /** Number of `inbox_row` changes the server sent over the pull's applied pages (before any coalescing). */
+        val inboxRowsReceived: Int = 0,
+        /** Pages whose `inbox_row` changes came back [RaftSyncInboxRowsOutcome.NotApplied]. */
+        val inboxRowsNotAppliedPages: Int = 0,
         /** The last `savedReset` reason of the pull, for diagnostics. */
         val savedResetReason: String? = null,
     ) : RaftSyncPullResult {
@@ -988,6 +1000,8 @@ import kotlin.time.TimeSource
         var pages = 0
         var changes = 0
         var inboxRowsApplied = 0
+        var inboxRowsReceived = 0
+        var inboxRowsNotAppliedPages = 0
         var retryAfter: Long? = null
         var inboxReloadAfter: Long? = null
         var inboxResetReason: String? = null
@@ -1018,6 +1032,8 @@ import kotlin.time.TimeSource
                 inboxResetReason = inboxResetReason,
                 ignoredEntities = ignored.toMap(),
                 inboxRowsApplied = inboxRowsApplied,
+                inboxRowsReceived = inboxRowsReceived,
+                inboxRowsNotAppliedPages = inboxRowsNotAppliedPages,
                 savedResetReason = savedResetReason,
             )
         }
@@ -1127,7 +1143,12 @@ import kotlin.time.TimeSource
                 page.ignoredEntities.forEach { (entity, count) -> ignored[entity] = (ignored[entity] ?: 0) + count }
                 page.savedReset?.let { savedResetReason = it.reason }
                 val plan = page.changes.toSyncApplyPlan(savedReset = page.savedReset)
-                if (!plan.isEmpty) inboxRowsApplied += sink.applyPage(scope, plan)
+                inboxRowsReceived += page.changes.count { it is RaftSyncInboxRowChange }
+                if (!plan.isEmpty) {
+                    val applied = sink.applyPage(scope, plan)
+                    inboxRowsApplied += applied.inboxRowsApplied
+                    if (applied.inboxRowsNotApplied) inboxRowsNotAppliedPages += 1
+                }
                 // inboxReset: the changes above still apply (unlike `reset`); then the inbox snapshot, at
                 // once or, with `retryAfterMs`, after it (the caller schedules that one).
                 page.inboxReset?.let { inboxReset ->
