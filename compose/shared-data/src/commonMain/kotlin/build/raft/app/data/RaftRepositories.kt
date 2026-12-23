@@ -36,6 +36,8 @@ interface SettingsRepository {
     /** `POST /api/auth/second-factor/passkeys/assertion/options` (SecondFactorPasskeyStepUpApi.kt). */
     suspend fun secondFactorPasskeyAssertionOptions(rp: String?): SecondFactorPasskeyOptionsResult =
         SecondFactorPasskeyOptionsResult.Refused(SecondFactorStepUpResult.Failed(serverCode = "second_factor_step_up_unavailable"))
+    /** `POST /api/auth/second-factor/recovery`: the step-up's Reset by email. */
+    suspend fun requestSecondFactorReset(email: String): SecondFactorRecoveryEmailResult = SecondFactorRecoveryEmailResult.Failed
     /** `POST /api/auth/app-login/step-up/start` (AppWebStepUpApi.kt). */
     suspend fun appWebStepUpStart(body: AppWebStepUpStartBody): AppWebStepUpStartResult = AppWebStepUpStartResult.Unavailable
     /** `POST /api/auth/app-login/step-up/complete` (AppWebStepUpApi.kt). */

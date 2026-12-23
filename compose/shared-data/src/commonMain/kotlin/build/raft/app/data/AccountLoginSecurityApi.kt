@@ -146,6 +146,9 @@ private fun SecondFactorRecoveryViewDto.toStatusRecoveryDomain(): SecondFactorRe
     suspend fun passkeyAssertionOptions(rp: String? = null): SecondFactorPasskeyOptionsResult =
         SecondFactorPasskeyOptionsResult.Refused(SecondFactorStepUpResult.Failed(serverCode = "unsupported"))
 
+    /** "Can't verify?" › Reset by email, for the person's own address. */
+    suspend fun requestTwoStepReset(email: String): SecondFactorRecoveryEmailResult = SecondFactorRecoveryEmailResult.Failed
+
     suspend fun cancelRecovery(): DataResult<Boolean> =
         DataResult.Error(ScreenError(code = "unsupported", retryable = false, traceId = null))
 }
@@ -179,6 +182,9 @@ private fun SecondFactorRecoveryViewDto.toStatusRecoveryDomain(): SecondFactorRe
                 SecondFactorManagementRefusal.Failed(statusCode = 0, serverCode = "network_unavailable")
             )
         }
+
+    override suspend fun requestTwoStepReset(email: String): SecondFactorRecoveryEmailResult =
+        stepUpRepository.requestTwoStepReset(email)
 
     override suspend fun loginSecurity(): DataResult<AccountLoginSecurity?> =
         guardedData {

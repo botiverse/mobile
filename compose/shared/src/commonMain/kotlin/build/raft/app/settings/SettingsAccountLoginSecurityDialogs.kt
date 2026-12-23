@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.RaftColor
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
+import build.raft.app.SecondFactorStepUpCantVerifyLink
+import build.raft.app.SecondFactorStepUpRecoveryPage
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.LoginSecurityDialog
 import build.raft.app.data.LoginSecurityFieldError
@@ -46,13 +48,18 @@ import build.raft.app.data.LoginSecurityTotpScanMode
 import build.raft.app.data.LoginSecurityTurnOnChoice
 import build.raft.app.data.RaftNativePasskeyAssertion
 import build.raft.app.data.RaftNativePasskeyRegistration
+import build.raft.app.data.SecondFactorStepUpDialogState
+import build.raft.app.data.SecondFactorStepUpIntent
 import build.raft.app.data.SecondFactorStepUpMethod
+import build.raft.app.data.SecondFactorStepUpRecovery
+import build.raft.app.data.SecondFactorStepUpView
 import build.raft.app.data.SharedAccountLoginSecurityIntent
 import build.raft.app.data.rememberRaftNativePasskeyAssertion
 import build.raft.app.data.rememberRaftNativePasskeyRegistration
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.raftArgbHex
 import build.raft.app.resources.*
+import build.raft.app.secondFactorStepUpMethodLinkTag
 import build.raft.designsystem.components.LocalRaftToastHostState
 import build.raft.designsystem.components.RaftBanner
 import build.raft.designsystem.components.RaftBannerSize
@@ -200,6 +207,7 @@ internal fun SettingsAccountLoginSecurityOverlays(
                     ui.dispatch(SharedAccountLoginSecurityIntent.DialogDismiss)
                 },
                 onDismiss = { ui.dispatch(SharedAccountLoginSecurityIntent.DialogDismiss) },
+                dispatch = ui.dispatch,
             )
         is LoginSecurityDialog.TurnOffTwoStep ->
             MethodConfirmDialog(
@@ -221,6 +229,7 @@ internal fun SettingsAccountLoginSecurityOverlays(
                     ui.dispatch(SharedAccountLoginSecurityIntent.DialogDismiss)
                 },
                 onDismiss = { ui.dispatch(SharedAccountLoginSecurityIntent.DialogDismiss) },
+                dispatch = ui.dispatch,
             )
         is LoginSecurityDialog.RenamePasskey ->
             RenamePasskeyDialog(
@@ -276,6 +285,7 @@ internal fun SettingsAccountLoginSecurityOverlays(
                     ui.dispatch(SharedAccountLoginSecurityIntent.DialogDismiss)
                 },
                 onDismiss = { ui.dispatch(SharedAccountLoginSecurityIntent.DialogDismiss) },
+                dispatch = ui.dispatch,
             )
         }
     }
@@ -858,7 +868,12 @@ private fun MethodConfirmDialog(
     onSubmit: () -> Unit,
     onOpenWeb: () -> Unit,
     onDismiss: () -> Unit,
+    dispatch: (SharedAccountLoginSecurityIntent) -> Unit,
 ) {
+    if (confirm.view != SecondFactorStepUpView.Answer) {
+        MethodConfirmRecoveryPage(confirm, dispatch)
+        return
+    }
     val method = confirm.method
     RaftDialog(
         onDismissRequest = { if (!confirm.submitting) onDismiss() },
@@ -978,8 +993,15 @@ private fun MethodConfirmDialog(
                             }
                         ),
                     onClick = { onSwitchMethod(other) },
+                    modifier = Modifier.testTag(secondFactorStepUpMethodLinkTag(other)),
                     variant = RaftTextLinkVariant.Strong,
                     style = RaftTheme.typography.callout,
+                    enabled = !confirm.submitting,
+                )
+            }
+            if (confirm.canRecover) {
+                SecondFactorStepUpCantVerifyLink(
+                    onClick = { dispatch(SharedAccountLoginSecurityIntent.DialogShowRecovery) },
                     enabled = !confirm.submitting,
                 )
             }
@@ -993,6 +1015,35 @@ private fun MethodConfirmDialog(
             }
         }
     }
+}
+
+/** "Can't use any of these?" from a Login & security dialog: the step-up's own page. */
+@Composable
+private fun MethodConfirmRecoveryPage(
+    confirm: LoginSecurityMethodConfirmState,
+    dispatch: (SharedAccountLoginSecurityIntent) -> Unit,
+) {
+    SecondFactorStepUpRecoveryPage(
+        state =
+            SecondFactorStepUpDialogState(
+                methods = confirm.methods,
+                method = confirm.method,
+                submitting = confirm.submitting,
+                recovery = confirm.recoveryEmail?.let { SecondFactorStepUpRecovery(it) },
+                backupCode = confirm.backupCode,
+                view = confirm.view,
+                recoveryFailure = confirm.recoveryFailure,
+            ),
+        onIntent = { intent ->
+            when (intent) {
+                is SecondFactorStepUpIntent.SwitchMethod -> dispatch(SharedAccountLoginSecurityIntent.DialogSwitchMethod(intent.method))
+                SecondFactorStepUpIntent.ShowAnswer -> dispatch(SharedAccountLoginSecurityIntent.DialogShowAnswer)
+                SecondFactorStepUpIntent.RequestTwoStepReset -> dispatch(SharedAccountLoginSecurityIntent.DialogRequestTwoStepReset)
+                SecondFactorStepUpIntent.Cancel -> dispatch(SharedAccountLoginSecurityIntent.DialogDismiss)
+                else -> Unit
+            }
+        },
+    )
 }
 
 @Composable

@@ -212,6 +212,7 @@
     <string name="settings_step_up_backup_code_hint">Each code works once. Capitals and the hyphen are optional.</string>
     <string name="settings_step_up_use_backup_code">Use a backup code</string>
     <string name="settings_step_up_use_authenticator">Use authenticator code</string>
+    <string name="settings_step_up_cant_use_any">Can't use any of these?</string>
     <string name="settings_step_up_verify">Verify</string>
     <string name="settings_step_up_verifying">Verifying…</string>
     <string name="settings_step_up_code_invalid">That code didn't work. Check the time on your phone is set automatically, then try the newest code.</string>

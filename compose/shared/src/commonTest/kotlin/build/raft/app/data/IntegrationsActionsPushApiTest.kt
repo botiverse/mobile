@@ -213,7 +213,7 @@ class IntegrationsActionsPushApiTest {
         )) {
             val challenge = assertNotNull(result.secondFactorStepUpChallengeOrNull())
             assertEquals(listOf("totp", "passkey", "backup_code"), challenge.methods)
-            assertEquals(listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode), challenge.usableMethods)
+            assertEquals(listOf(SecondFactorStepUpMethod.Totp), challenge.usableMethods)
         }
         // Any other 403 is no step-up.
         val forbidden =

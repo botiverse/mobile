@@ -212,6 +212,7 @@
     <string name="settings_step_up_backup_code_hint">Каждый код можно использовать только один раз. Регистр букв и дефис не важны.</string>
     <string name="settings_step_up_use_backup_code">Использовать резервный код</string>
     <string name="settings_step_up_use_authenticator">Использовать код аутентификатора</string>
+    <string name="settings_step_up_cant_use_any">Ни один способ не подходит?</string>
     <string name="settings_step_up_verify">Подтвердить</string>
     <string name="settings_step_up_verifying">Проверка…</string>
     <string name="settings_step_up_code_invalid">Код не подошёл. Убедитесь, что на телефоне время настраивается автоматически, и введите самый свежий код.</string>

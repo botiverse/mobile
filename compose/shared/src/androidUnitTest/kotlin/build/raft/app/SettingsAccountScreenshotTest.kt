@@ -212,7 +212,8 @@ private val loginSecurityOn =
 
 private val stepUpCode =
     SecondFactorStepUpDialogState(
-        methods = listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode),
+        methods = listOf(SecondFactorStepUpMethod.Totp),
+        backupCode = true,
         method = SecondFactorStepUpMethod.Totp,
     )
 

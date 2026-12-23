@@ -376,6 +376,9 @@ class RealSettingsRepository(
     override suspend fun secondFactorPasskeyAssertionOptions(rp: String?): SecondFactorPasskeyOptionsResult =
         secondFactorStepUpRepository.passkeyAssertionOptions(rp)
 
+    override suspend fun requestSecondFactorReset(email: String): SecondFactorRecoveryEmailResult =
+        secondFactorStepUpRepository.requestTwoStepReset(email)
+
     override suspend fun appWebStepUpStart(body: AppWebStepUpStartBody): AppWebStepUpStartResult =
         secondFactorStepUpRepository.webStepUpStart(body)
 

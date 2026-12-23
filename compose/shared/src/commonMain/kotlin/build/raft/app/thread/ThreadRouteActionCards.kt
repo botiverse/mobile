@@ -16,6 +16,7 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.data.DataResult
 import build.raft.app.data.NetworkMarketplaceInstallRecordDataSource
 import build.raft.app.data.RaftAgentLounges
+import build.raft.app.data.RaftAuthSessionStore
 import build.raft.app.data.RaftManagedMcpConnectApiClient
 import build.raft.app.data.RaftManagedMcpConnectNetworkApi
 import build.raft.app.data.RaftNetworkClient
@@ -142,7 +143,7 @@ internal fun rememberThreadRouteActionCards(
     // card runs once more. One dialog for the typed commit, the install confirmation and spec cards.
     val actionCardStepUp =
         remember(sharedStores, storeScope, threadInstanceKey) {
-            threadActionCardStepUpCoordinator(sharedStores.networkClient(storeScope))
+            threadActionCardStepUpCoordinator(sharedStores.networkClient(storeScope), sharedStores.authStore(storeScope))
         }
     val actionCardStepUpStateHolder =
         if (actionCardEffectsActive) {
@@ -576,10 +577,15 @@ internal fun rememberThreadRouteActionCards(
  * The thread's action-card step-up (out of SharedThreadRouteContentContent, whose JVM method size
  * is ratcheted: scripts/ci/check_jvm_method_size.py).
  */
-private fun threadActionCardStepUpCoordinator(networkClient: RaftNetworkClient): SecondFactorStepUpCoordinator {
+private fun threadActionCardStepUpCoordinator(
+    networkClient: RaftNetworkClient,
+    authStore: RaftAuthSessionStore,
+): SecondFactorStepUpCoordinator {
     val repository = SecondFactorStepUpRepository(networkClient)
     return SecondFactorStepUpCoordinator(
         stepUp = repository::stepUp,
+        requestTwoStepReset = repository::requestTwoStepReset,
+        recoveryEmail = { authStore.readSession()?.user?.email },
         passkeyOptions = repository::passkeyAssertionOptions,
         webStepUp = repository.webStepUp(),
     )

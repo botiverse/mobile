@@ -212,6 +212,7 @@
     <string name="settings_step_up_backup_code_hint">Cada código funciona uma única vez. Maiúsculas e hífen são opcionais.</string>
     <string name="settings_step_up_use_backup_code">Usar código de backup</string>
     <string name="settings_step_up_use_authenticator">Usar código do autenticador</string>
+    <string name="settings_step_up_cant_use_any">Não consegue usar nenhuma destas opções?</string>
     <string name="settings_step_up_verify">Verificar</string>
     <string name="settings_step_up_verifying">Verificando…</string>
     <string name="settings_step_up_code_invalid">Esse código não funcionou. Confira se o horário do celular está no modo automático e tente o código mais recente.</string>

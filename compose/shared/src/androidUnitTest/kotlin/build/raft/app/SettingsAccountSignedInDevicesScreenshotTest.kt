@@ -184,7 +184,8 @@ private val choiceState =
 
 private val lostStepUp =
     SecondFactorStepUpDialogState(
-        methods = listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode),
+        methods = listOf(SecondFactorStepUpMethod.Totp),
+        backupCode = true,
         method = SecondFactorStepUpMethod.Totp,
         recovery = SecondFactorStepUpRecovery("artin@raft.build", SecondFactorStepUpLostDevice(SecondFactorStepUpSignOutScope.One, password = true)),
         passkeyListed = true,

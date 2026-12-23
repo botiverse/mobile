@@ -19,6 +19,8 @@ import build.raft.app.data.SecondFactorStepUpBanner
 import build.raft.app.data.SecondFactorStepUpDialogState
 import build.raft.app.data.SecondFactorStepUpIntent
 import build.raft.app.data.SecondFactorStepUpMethod
+import build.raft.app.data.SecondFactorStepUpRecovery
+import build.raft.app.data.SecondFactorStepUpView
 import build.raft.app.data.parseSharedSecondFactorPasskeyAssertionOptions
 import build.raft.app.data.RaftAppWebStepUpBrowser
 import build.raft.app.data.RaftAppWebStepUpBrowserResult
@@ -65,7 +67,8 @@ class SecondFactorStepUpPasskeyUiTest {
 
     private val passkeyFirst =
         SecondFactorStepUpDialogState(
-            methods = listOf(SecondFactorStepUpMethod.Passkey, SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode),
+            methods = listOf(SecondFactorStepUpMethod.Passkey, SecondFactorStepUpMethod.Totp),
+            backupCode = true,
             method = SecondFactorStepUpMethod.Passkey,
             passkeyListed = true,
         )
@@ -166,7 +169,8 @@ class SecondFactorStepUpPasskeyUiTest {
         val intents = mutableListOf<SecondFactorStepUpIntent>()
         val readyWithCodes =
             SecondFactorStepUpDialogState(
-                methods = listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode),
+                methods = listOf(SecondFactorStepUpMethod.Totp),
+                backupCode = true,
                 method = null,
                 passkeyListed = true,
                 webStepUp = SecondFactorWebStepUpPhase.Ready,
@@ -183,11 +187,36 @@ class SecondFactorStepUpPasskeyUiTest {
         waitForIdle()
         onNodeWithTag(SECOND_FACTOR_STEP_UP_CONTINUE_IN_BROWSER_TAG).assertExists()
         onNodeWithTag(secondFactorStepUpMethodLinkTag(SecondFactorStepUpMethod.Totp)).assertExists()
-        onNodeWithTag(secondFactorStepUpMethodLinkTag(SecondFactorStepUpMethod.BackupCode)).assertExists()
+        onAllNodesWithTag(secondFactorStepUpMethodLinkTag(SecondFactorStepUpMethod.BackupCode)).assertCountEquals(0)
+        onNodeWithText("Can't use any of these?").assertExists()
 
         onNodeWithTag(secondFactorStepUpMethodLinkTag(SecondFactorStepUpMethod.Totp)).performClick()
         waitForIdle()
         assertEquals(SecondFactorStepUpIntent.SwitchMethod(SecondFactorStepUpMethod.Totp), intents.last())
+    }
+
+    @Test
+    fun aBackupCodeAndTheResetAreOnlyBehindCantUseAnyOfThese() = runRobolectricComposeUiTest {
+        val intents = mutableListOf<SecondFactorStepUpIntent>()
+        val state = mutableStateOf(passkeyFirst.copy(recovery = SecondFactorStepUpRecovery("me@raft.build")))
+        show(state, intents)
+        onNodeWithTag(secondFactorStepUpMethodLinkTag(SecondFactorStepUpMethod.Totp)).assertExists()
+        onAllNodesWithTag(secondFactorStepUpMethodLinkTag(SecondFactorStepUpMethod.BackupCode)).assertCountEquals(0)
+        onNodeWithText("Can't use any of these?").performClick()
+        assertEquals<SecondFactorStepUpIntent>(SecondFactorStepUpIntent.ShowLost, intents.last())
+
+        runOnIdle { state.value = state.value.copy(view = SecondFactorStepUpView.Lost) }
+        waitForIdle()
+        onNodeWithTag(secondFactorStepUpMethodLinkTag(SecondFactorStepUpMethod.BackupCode)).performClick()
+        assertEquals<SecondFactorStepUpIntent>(SecondFactorStepUpIntent.SwitchMethod(SecondFactorStepUpMethod.BackupCode), intents.last())
+        onNodeWithTag(SECOND_FACTOR_STEP_UP_RECOVERY_EMAIL_TAG).performClick()
+        assertEquals<SecondFactorStepUpIntent>(SecondFactorStepUpIntent.RequestTwoStepReset, intents.last())
+
+        // The address isn't known: the backup code alone.
+        runOnIdle { state.value = state.value.copy(recovery = null) }
+        waitForIdle()
+        onNodeWithTag(secondFactorStepUpMethodLinkTag(SecondFactorStepUpMethod.BackupCode)).assertExists()
+        onAllNodesWithTag(SECOND_FACTOR_STEP_UP_RECOVERY_EMAIL_TAG).assertCountEquals(0)
     }
 
     private val passkeyOnlyHere = SecondFactorStepUpDialogState(methods = emptyList(), method = null, passkeyListed = true)

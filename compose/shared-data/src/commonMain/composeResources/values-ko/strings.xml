@@ -212,6 +212,7 @@
     <string name="settings_step_up_backup_code_hint">코드는 한 번씩만 쓸 수 있어요. 대소문자는 구분하지 않고, 하이픈은 생략해도 돼요.</string>
     <string name="settings_step_up_use_backup_code">백업 코드 사용</string>
     <string name="settings_step_up_use_authenticator">인증 앱 코드 사용</string>
+    <string name="settings_step_up_cant_use_any">이 방법을 모두 쓸 수 없나요?</string>
     <string name="settings_step_up_verify">인증</string>
     <string name="settings_step_up_verifying">인증 중…</string>
     <string name="settings_step_up_code_invalid">코드가 맞지 않아요. 휴대폰 시간이 자동으로 설정되어 있는지 확인한 다음, 가장 최근 코드를 입력해 보세요.</string>

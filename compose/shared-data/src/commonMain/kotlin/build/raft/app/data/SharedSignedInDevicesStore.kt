@@ -155,12 +155,15 @@ private sealed interface SignedInDevicesSendOutcome {
     private val mutableState = MutableStateFlow(SharedSignedInDevicesState())
     val state: StateFlow<SharedSignedInDevicesState> = mutableState.asStateFlow()
 
+    private var email: String? = null
+
     private val stepUp =
         SecondFactorStepUpCoordinator(
             stepUp = { answer -> dataSource.stepUp(answer) },
             onStateChange = { dialog -> update { it.copy(stepUp = dialog) } },
             requestPasswordEmail = { email -> dataSource.requestPasswordEmail(email) },
             requestTwoStepReset = { email -> dataSource.requestTwoStepReset(email) },
+            recoveryEmail = { email },
             passkeyOptions = { rp -> dataSource.passkeyAssertionOptions(rp) },
             webUrl = stepUpWebUrl,
             webTarget = { SecondFactorStepUpWebTarget.Account },
@@ -175,7 +178,6 @@ private sealed interface SignedInDevicesSendOutcome {
     private var previewGeneration: Long = 0
     private var pendingReauth: CompletableDeferred<Boolean>? = null
     private var passwordConfigured: Boolean? = null
-    private var email: String? = null
 
     fun dispatch(intent: SharedSignedInDevicesIntent) {
         when (intent) {
@@ -364,7 +366,7 @@ private sealed interface SignedInDevicesSendOutcome {
      * Web `send`: a `lost_device` revoke whose second step can't be passed offers, under Can't
      * verify?, the password email (a first password without one) and, with a password, `sign_out`
      * with it alone; not for the leftovers (nothing listed to sign out), which get the two-step
-     * reset only. No address known: no Can't verify? at all.
+     * reset only. No address known: Can't verify? has only a backup code, if any.
      */
     private fun recoveryFor(
         target: SignedInDevicesSignOutTarget,

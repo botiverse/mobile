@@ -24,12 +24,12 @@ class SecondFactorStepUpOlderPasskeyTest {
     @Test
     fun olderPasskeysAndAnAuthenticatorGoStraightToTheBrowserAndKeepOtherMethods() {
         val dialog =
-            passkeyFirst(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode)
+            passkeyFirst(SecondFactorStepUpMethod.Totp)
                 .withOnlyOlderPasskeys(webStepUpOffered = true)
 
         assertNull(dialog.method, "continues in browser directly instead of jumping to TOTP (#proj-mobile:#188)")
-        assertEquals(listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode), dialog.methods)
-        assertEquals(listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode), dialog.otherMethods)
+        assertEquals(listOf(SecondFactorStepUpMethod.Totp), dialog.methods)
+        assertEquals(listOf(SecondFactorStepUpMethod.Totp), dialog.otherMethods)
         assertNull(dialog.banner, "no PasskeyUnsupported warning banner when browser step-up handles it")
         assertTrue(dialog.continuesInBrowser, "Continue in browser opens immediately without a second tap")
         assertEquals(SecondFactorWebStepUpPhase.Ready, dialog.webStepUp)
@@ -50,11 +50,11 @@ class SecondFactorStepUpOlderPasskeyTest {
     @Test
     fun withoutWebStepUpOlderPasskeysStillFallBackToCodeWithBanner() {
         val dialog =
-            passkeyFirst(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode)
+            passkeyFirst(SecondFactorStepUpMethod.Totp)
                 .withOnlyOlderPasskeys(webStepUpOffered = false)
 
         assertEquals(SecondFactorStepUpMethod.Totp, dialog.method)
-        assertEquals(listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode), dialog.methods)
+        assertEquals(listOf(SecondFactorStepUpMethod.Totp), dialog.methods)
         assertEquals(SecondFactorStepUpBanner.PasskeyUnsupported, dialog.banner)
         assertNull(dialog.webStepUp)
         assertFalse(dialog.continuesInBrowser)

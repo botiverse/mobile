@@ -359,7 +359,7 @@ class AppWebStepUpCoordinatorTest {
         assertNull(browserReady.method)
         assertNull(browserReady.banner)
         assertTrue(browserReady.continuesInBrowser)
-        assertEquals(listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode), browserReady.otherMethods)
+        assertEquals(listOf(SecondFactorStepUpMethod.Totp), browserReady.otherMethods)
 
         // Browser opens straight away; switching methods is blocked while the browser session is up.
         val firstSession = harness.continueInBrowser()
@@ -371,7 +371,7 @@ class AppWebStepUpCoordinatorTest {
         val cancelled = assertNotNull(harness.coordinator.state.value)
         assertNull(cancelled.method)
         assertEquals(SecondFactorStepUpBanner.WebStepUpCancelled, cancelled.banner)
-        assertEquals(listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode), cancelled.otherMethods)
+        assertEquals(listOf(SecondFactorStepUpMethod.Totp), cancelled.otherMethods)
 
         // Switching to authenticator code clears the cancel banner and keeps the browser link beside the code.
         harness.coordinator.accept(SecondFactorStepUpIntent.SwitchMethod(SecondFactorStepUpMethod.Totp))
@@ -409,7 +409,7 @@ class AppWebStepUpCoordinatorTest {
         harness.coordinator.accept(SecondFactorStepUpIntent.ContinueInBrowser)
         val fallback = assertNotNull(harness.coordinator.state.value)
         assertEquals(SecondFactorStepUpMethod.Totp, fallback.method, "falls back to TOTP instead of stranding on Open on the web")
-        assertEquals(listOf(SecondFactorStepUpMethod.Totp, SecondFactorStepUpMethod.BackupCode), fallback.methods)
+        assertEquals(listOf(SecondFactorStepUpMethod.Totp), fallback.methods)
         assertEquals(SecondFactorStepUpBanner.PasskeyUnsupported, fallback.banner)
         assertNull(fallback.webStepUp)
         assertNull(fallback.webStepUpSession)

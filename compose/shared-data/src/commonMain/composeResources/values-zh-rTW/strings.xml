@@ -212,6 +212,7 @@
     <string name="settings_step_up_backup_code_hint">每組備用碼只能使用一次。不分大小寫，連字號也可省略。</string>
     <string name="settings_step_up_use_backup_code">使用備用碼</string>
     <string name="settings_step_up_use_authenticator">使用驗證器驗證碼</string>
+    <string name="settings_step_up_cant_use_any">以上方式都無法使用？</string>
     <string name="settings_step_up_verify">驗證</string>
     <string name="settings_step_up_verifying">驗證中…</string>
     <string name="settings_step_up_code_invalid">驗證碼不正確。請確認手機時間已設為自動，再試試最新的驗證碼。</string>
