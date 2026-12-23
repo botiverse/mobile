@@ -12,6 +12,7 @@ import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
 import build.raft.app.model.TaskId
 import build.raft.app.model.TaskStatus
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +46,7 @@ class ActivityDoneUpdatedSyncTest {
         private val lists: MutableList<InboxSnapshot>,
         private var servedRows: List<InboxItem> = emptyList(),
         private val rowAnswersQueue: ArrayDeque<List<InboxItem>> = ArrayDeque(),
+        private val rowReadGates: ArrayDeque<CompletableDeferred<Unit>?> = ArrayDeque(),
     ) : InboxRepository by FakeInboxRepository(lists) {
         val reads = mutableListOf<RecordedRead>()
         private var listCursor = 0
@@ -61,6 +63,10 @@ class ActivityDoneUpdatedSyncTest {
             answers.forEach(rowAnswersQueue::addLast)
         }
 
+        fun enqueueRowGates(vararg gates: CompletableDeferred<Unit>?) {
+            gates.forEach(rowReadGates::addLast)
+        }
+
         override suspend fun loadInitial(serverId: ServerId, filter: InboxFilter, limit: Int): DataResult<InboxSnapshot> {
             val context = currentCoroutineContext()[InboxFetchReasonContext]
             reads += RecordedRead(context?.reason, context?.trigger, rowIds = null)
@@ -71,6 +77,8 @@ class ActivityDoneUpdatedSyncTest {
         override suspend fun loadRows(serverId: ServerId, rowIds: List<String>): DataResult<InboxSnapshot> {
             val context = currentCoroutineContext()[InboxFetchReasonContext]
             reads += RecordedRead(context?.reason, context?.trigger, rowIds = rowIds)
+            val gate = if (rowReadGates.isNotEmpty()) rowReadGates.removeFirst() else null
+            gate?.await()
             val source = if (rowAnswersQueue.isNotEmpty()) rowAnswersQueue.removeFirst() else servedRows
             val wanted = rowIds.toSet()
             val matched = source.filter { item -> item.activityRowScopeId() in wanted }
@@ -613,6 +621,101 @@ class ActivityDoneUpdatedSyncTest {
         assertEquals(listOf("dm:dm-lag", "channel:ch-1"), f.store.state.value.items.map { it.key })
         assertEquals(2, f.store.state.value.totalCount)
         assertEquals(1, f.store.state.value.totalUnreadCount)
+    }
+
+    @Test
+    fun mergedRowInsertAskKeepsLowerRetryCountSoFreshAskStillRetries() = runTest {
+        val dm = dmRow("dm-merge", latestActivitySeq = "7", unreadCount = 1, lastMessageAt = "2026-11-11T10:00:00.000Z")
+        val ch = channelRow("ch-1", latestActivitySeq = "40", unreadCount = 0, lastMessageAt = "2026-11-11T09:00:00.000Z")
+        val f = fixture(snapshot(listOf(ch)), rowPosition = false)
+        // Three empty answers then the row: a single ask (ActivityRowInsertMaxRetries = 2) stops after read 3.
+        f.inbox.enqueueRowAnswers(emptyList(), emptyList(), emptyList(), listOf(dm))
+
+        // Read 1 (retries=0) -> empty, schedules read 2 (retries=1).
+        f.store.dispatch(doneEvent(rowKind = ActivityDoneRowKind.Dm, rowId = "dm-merge", done = false, position = null))
+        advanceTimeBy(ActivityRowRereadDelayMillis + 10L)
+        runCurrent()
+        assertEquals(1, f.inbox.rowReads.size)
+
+        // Read 2 (retries=1) -> empty, schedules read 3 (retries=2, no retries remaining).
+        advanceTimeBy(ActivityRowRereadDelayMillis + 10L)
+        runCurrent()
+        assertEquals(2, f.inbox.rowReads.size)
+
+        // While read 3 (retries=2) is pending, a fresh ask (retries=0) merges in: minOf(0, 2) = 0 wins (slock #19779).
+        f.store.dispatch(doneEvent(rowKind = ActivityDoneRowKind.Dm, rowId = "dm-merge", done = false, position = null))
+        advanceTimeBy(ActivityRowRereadDelayMillis + 10L)
+        runCurrent()
+        assertEquals(3, f.inbox.rowReads.size)
+        assertEquals(listOf("channel:ch-1"), f.store.state.value.items.map { it.key })
+
+        // Because the merged ask kept retries=0, read 3 schedules read 4 which inserts the row.
+        advanceTimeBy(ActivityRowRereadDelayMillis + 10L)
+        runCurrent()
+        assertEquals(4, f.inbox.rowReads.size)
+        assertEquals(listOf("dm:dm-merge", "channel:ch-1"), f.store.state.value.items.map { it.key })
+        assertEquals(2, f.store.state.value.totalCount)
+        assertEquals(1, f.store.state.value.totalUnreadCount)
+    }
+
+    @Test
+    fun retryMergeOntoPendingFreshAskKeepsPriorLowerRetryCount() = runTest {
+        // Symmetric merge direction: an exhausted retry (retries=2) merging onto a pending fresh ask
+        // (priorRetries=0) must keep 0 (`minOf(2, 0) = 0`), not blindly overwrite with incoming `retries`.
+        val dm = dmRow("dm-merge-rev", latestActivitySeq = "7", unreadCount = 1, lastMessageAt = "2026-11-11T10:00:00.000Z")
+        val ch = channelRow("ch-1", latestActivitySeq = "40", unreadCount = 0, lastMessageAt = "2026-11-11T09:00:00.000Z")
+        val f = fixture(snapshot(listOf(ch)), rowPosition = false)
+        val read2Gate = CompletableDeferred<Unit>()
+        f.inbox.enqueueRowAnswers(emptyList(), emptyList(), emptyList(), listOf(dm))
+        f.inbox.enqueueRowGates(null, read2Gate, null, null)
+
+        // Read 1 (retries=0) -> empty, schedules read 2 (retries=1).
+        f.store.dispatch(doneEvent(rowKind = ActivityDoneRowKind.Dm, rowId = "dm-merge-rev", done = false, position = null))
+        advanceTimeBy(ActivityRowRereadDelayMillis + 10L)
+        runCurrent()
+        assertEquals(1, f.inbox.rowReads.size)
+
+        // Start read 2 (retries=1), paused in flight.
+        advanceTimeBy(ActivityRowRereadDelayMillis + 10L)
+        runCurrent()
+        assertEquals(2, f.inbox.rowReads.size)
+
+        // While read 2 is in flight, a fresh ask arrives and queues pending insertRetries=0.
+        f.store.dispatch(doneEvent(rowKind = ActivityDoneRowKind.Dm, rowId = "dm-merge-rev", done = false, position = null))
+        runCurrent()
+
+        // Read 2 finishes empty and schedules retries=2 onto pending priorRetries=0 -> minOf(2, 0) = 0.
+        read2Gate.complete(Unit)
+        runCurrent()
+
+        // Read 3 runs with merged retries=0 -> empty, so it MUST still schedule read 4.
+        advanceTimeBy(ActivityRowRereadDelayMillis + 10L)
+        runCurrent()
+        assertEquals(3, f.inbox.rowReads.size)
+        assertEquals(listOf("channel:ch-1"), f.store.state.value.items.map { it.key })
+
+        // Read 4 runs and inserts the row.
+        advanceTimeBy(ActivityRowRereadDelayMillis + 10L)
+        runCurrent()
+        assertEquals(4, f.inbox.rowReads.size)
+        assertEquals(listOf("dm:dm-merge-rev", "channel:ch-1"), f.store.state.value.items.map { it.key })
+        assertEquals(2, f.store.state.value.totalCount)
+        assertEquals(1, f.store.state.value.totalUnreadCount)
+    }
+
+    @Test
+    fun undoneRowInsertStopsAfterMaxRetriesWhenNoFreshAskMerges() = runTest {
+        val ch = channelRow("ch-1", latestActivitySeq = "40", unreadCount = 0, lastMessageAt = "2026-11-11T09:00:00.000Z")
+        val f = fixture(snapshot(listOf(ch)), rowPosition = false)
+        f.inbox.enqueueRowAnswers(emptyList(), emptyList(), emptyList(), emptyList())
+
+        f.store.dispatch(doneEvent(rowKind = ActivityDoneRowKind.Dm, rowId = "dm-never", done = false, position = null))
+        repeat(5) {
+            advanceTimeBy(ActivityRowRereadDelayMillis + 10L)
+            runCurrent()
+        }
+        assertEquals(3, f.inbox.rowReads.size, "initial read + ActivityRowInsertMaxRetries (2) retries, then stops")
+        assertEquals(listOf("channel:ch-1"), f.store.state.value.items.map { it.key })
     }
 
     // --- 9: Undone on filtered list reads nothing ---

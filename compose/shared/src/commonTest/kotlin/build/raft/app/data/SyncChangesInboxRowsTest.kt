@@ -154,7 +154,7 @@ class SyncChangesInboxRowsTest {
 
     @Test
     fun `retryAfterMs asks the caller to wait clamped and delays an inboxReset that came with it`() = runTest {
-        for ((serverMillis, expected) in listOf(2_000L to 2_000L, 10L to 1_000L, 600_000L to 30_000L)) {
+        for ((serverMillis, expected) in listOf(2_000L to 2_000L, 10L to 1_000L, 45_000L to 45_000L, 75_000L to 75_000L, 600_000L to 75_000L)) {
             cursors.write(syncTestScope, "c1.1.1")
             val sink = RecordingSyncChangesSink()
             val api =
