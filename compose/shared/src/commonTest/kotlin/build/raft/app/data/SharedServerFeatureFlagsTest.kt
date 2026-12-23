@@ -195,6 +195,9 @@ class SharedServerFeatureFlagsTest {
         assertFalse(MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
         // #proj-mobile:#379: Android silent FCM reachability probe + dual-engine fallback (default off).
         assertEquals("mobile_fcm_probe_v0", MOBILE_FCM_PROBE_FEATURE_FLAG_KEY)
+        // botiverse/slock packages/shared/src/featureFlags.ts SERVER_DELETE_REFUND_FEATURE_FLAG_KEY (default off).
+        assertEquals("server_delete_refund", SERVER_DELETE_REFUND_FEATURE_FLAG_KEY)
+        assertFalse(SERVER_DELETE_REFUND_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
         assertFalse(MOBILE_FCM_PROBE_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
         for (
             key in listOf(
@@ -204,6 +207,7 @@ class SharedServerFeatureFlagsTest {
                 MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY,
                 MOBILE_FCM_PROBE_FEATURE_FLAG_KEY,
                 MESSAGE_EDIT_DELETE_V0_FEATURE_FLAG_KEY,
+                SERVER_DELETE_REFUND_FEATURE_FLAG_KEY,
             )
         ) {
             assertTrue(key in REGISTERED_SERVER_FEATURE_FLAG_KEYS, key)

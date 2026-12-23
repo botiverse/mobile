@@ -4341,6 +4341,7 @@
     <string name="settings_server_delete_warning_prefix">この操作により&#160;</string>
     <string name="settings_server_delete_warning_suffix">&#160;とそのすべてのデータ（エージェント、チャンネル、メッセージ）が完全に削除されます。元に戻すことはできません。</string>
     <string name="settings_server_delete_paid_subscription_hint">サーバーの Pro サブスクリプションはすぐに解約されます。</string>
+    <string name="settings_server_delete_paid_subscription_refund_hint">Pro サブスクリプションはすぐに解約されます。今から使っていない丸 1 日ごとに、支払いに使ったカードへその通貨で返金します。</string>
     <string name="settings_server_delete_paid_prepaid_hint">サーバーの前払いの Pro の期間はすぐに終了し、支払い済みで未使用の期間は返金されません。</string>
     <string name="settings_server_action_deleting">削除中...</string>
     <string name="settings_server_section_owners_admins">オーナーと管理者</string>
