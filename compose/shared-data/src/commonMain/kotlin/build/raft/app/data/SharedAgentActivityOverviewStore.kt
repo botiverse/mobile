@@ -525,6 +525,7 @@ class SharedAgentActivityOverviewStore(
                     it.copy(
                         turns = head.turns,
                         next = head.next,
+                        replies = it.replies + servedReplies(result.data.turns + listOfNotNull(result.data.current)),
                         // Only the newest page carries it: every latest reload replaces it.
                         running = result.data.current,
                         status = AgentActivityOverviewStatus.Loaded,
@@ -592,8 +593,10 @@ class SharedAgentActivityOverviewStore(
                     when (result) {
                         is DataResult.Content -> {
                             val known = state.turns.mapTo(HashSet()) { it.key }
+                            val earlier = result.data.turns.filter { it.key !in known }
                             state.copy(
-                                turns = state.turns + result.data.turns.filter { it.key !in known },
+                                turns = state.turns + earlier,
+                                replies = state.replies + servedReplies(earlier),
                                 next = result.data.next,
                                 loadingMore = false,
                             )
@@ -654,6 +657,13 @@ class SharedAgentActivityOverviewStore(
         }
     }
 
+    /**
+     * The sent messages [turns] bring with their words: no read by id for these. A turn that comes
+     * back without them keeps the replies already held (web `lastBrought`).
+     */
+    private fun servedReplies(turns: List<AgentActivityTurn>): Map<MessageId, AgentActivityReplyState> =
+        turns.flatMap { it.sentMessagePreviews }.associate { it.id to AgentActivityReplyState.Ready(it.toReply()) }
+
     private fun loadReply(messageId: MessageId) {
         if (_state.value.agentId == null) return
         val known = _state.value.replies[messageId]
@@ -679,7 +689,11 @@ class SharedAgentActivityOverviewStore(
                 } else {
                     AgentActivityReplyState.Ready(reply)
                 }
-                _state.update { it.copy(replies = it.replies + (messageId to replyState)) }
+                _state.update {
+                    // The turns brought this message meanwhile: theirs stands.
+                    if (it.replies[messageId] != AgentActivityReplyState.Loading) return@update it
+                    it.copy(replies = it.replies + (messageId to replyState))
+                }
                 settled = true
                 if (replyState is AgentActivityReplyState.Ready) persistSnapshotToCache()
             } finally {

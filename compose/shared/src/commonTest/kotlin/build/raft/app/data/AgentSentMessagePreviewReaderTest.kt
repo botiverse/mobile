@@ -23,6 +23,7 @@ class AgentSentMessagePreviewReaderTest {
         id: String,
         sentMessageIds: List<MessageId>? = null,
         lastReplyMessageId: MessageId? = null,
+        served: List<AgentActivitySentMessagePreview> = emptyList(),
     ): AgentActivityTurn =
         AgentActivityTurn(
             id = id,
@@ -37,6 +38,7 @@ class AgentSentMessagePreviewReaderTest {
             messagesSent = sentMessageIds?.size ?: if (lastReplyMessageId != null) 1 else 0,
             lastReplyMessageId = lastReplyMessageId,
             sentMessageIds = sentMessageIds,
+            sentMessagePreviews = served,
         )
 
     @Test
@@ -183,6 +185,84 @@ class AgentSentMessagePreviewReaderTest {
         assertNull(reader.previews.value[mImg])
 
         reader.clear()
+    }
+
+    @Test
+    fun readerTakesServedMessagesWithNoReadAndReadsOnlyTheOnesLeftOut() = runTest {
+        val loads = mutableListOf<MessageId>()
+        val reader =
+            AgentSentMessagePreviewReader(
+                scope = backgroundScope,
+                loadReply = { id ->
+                    loads += id
+                    AgentActivityTurnReply.Loaded(content = "Read by id", createdAtEpochMillis = null, channelId = "ch-1")
+                },
+                resolvePlace = { id -> id?.let { SentMessagePlace.Channel(it, "triage") } },
+                nowMillis = { testScheduler.currentTime },
+            )
+        val shown = MessageId("m-shown")
+        val older = MessageId("m-older")
+        val gone = MessageId("m-gone")
+        val leftOut = MessageId("m-left-out")
+        fun turns(words: String) = listOf(
+            turn("t1", listOf(shown), served = listOf(AgentActivitySentMessagePreview.Shown(shown, "ch-9", words, 5L))),
+            turn("t2", listOf(older), served = listOf(AgentActivitySentMessagePreview.Older(older))),
+            turn("t3", listOf(gone), served = listOf(AgentActivitySentMessagePreview.Unavailable(gone))),
+        )
+
+        reader.follow(turns("**First** words…"))
+        runCurrent()
+        assertEquals(mapOf(shown to SentMessagePreview("First words…", SentMessagePlace.Channel("ch-9", "triage"))), reader.previews.value)
+
+        // A fresh reload replaces the words at once, and time alone reads nothing.
+        reader.follow(turns("Newer words"))
+        advanceTimeBy(AGENT_NOW_SENT_PREVIEW_REREAD_MS * 2)
+        runCurrent()
+        assertEquals("Newer words", reader.previews.value[shown]?.plainText)
+        assertEquals(emptyList(), loads)
+
+        // An entry the server left out (or an older server) is read by id.
+        reader.follow(turns("Newer words") + turn("t4", listOf(leftOut)))
+        runCurrent()
+        assertEquals(listOf(leftOut), loads)
+        assertEquals("Read by id", reader.previews.value[leftOut]?.plainText)
+
+        // After a live edit the turns may still bring the old words: the message is read by id instead.
+        reader.onMessageChanged(shown, content = "Edited")
+        assertEquals("Edited", reader.previews.value[shown]?.plainText)
+        reader.follow(turns("Newer words"))
+        runCurrent()
+        assertEquals(listOf(leftOut, shown), loads)
+        assertEquals("Read by id", reader.previews.value[shown]?.plainText)
+
+        // A live delete stays gone whatever the turns bring.
+        reader.onMessageChanged(shown, content = null, retracted = true)
+        reader.follow(turns("Newer words"))
+        runCurrent()
+        assertNull(reader.previews.value[shown])
+        assertEquals(2, loads.size)
+        reader.clear()
+    }
+
+    @Test
+    fun placeLoaderAsksForAConversationOnceInThirtySecondsEvenWhenItFailed() = runTest {
+        var asked = 0
+        val loader =
+            AgentNowConversationPlaceLoader(
+                scope = backgroundScope,
+                fetchRemote = {
+                    asked += 1
+                    if (asked == 1) error("network down") else AgentNowConversationPlaceInfo(it, isDm = true, isSubConversation = false, name = null, parentChannelId = null)
+                },
+                nowMillis = { testScheduler.currentTime },
+            )
+        assertNull(loader.load("dm-1"))
+        assertNull(loader.load("dm-1"))
+        assertEquals(1, asked)
+        advanceTimeBy(AGENT_NOW_SENT_PREVIEW_REREAD_MS)
+        assertEquals("dm-1", loader.load("dm-1")?.id)
+        assertEquals("dm-1", loader.load("dm-1")?.id)
+        assertEquals(2, asked)
     }
 
     @Test

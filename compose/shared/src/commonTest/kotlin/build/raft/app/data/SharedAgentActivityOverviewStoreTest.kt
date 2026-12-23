@@ -240,6 +240,43 @@ class SharedAgentActivityOverviewStoreTest {
     }
 
     @Test
+    fun servedSentMessagesNeedNoReadAndAFreshReloadReplacesThem() = runTest {
+        val repository = FakeRepository()
+        val (shown, older, leftOut) = listOf(MessageId("shown"), MessageId("older"), MessageId("left-out"))
+        repository.replies[leftOut] = ArrayDeque(listOf(AgentActivityTurnReply.Loaded("read by id", 9L)))
+        fun served(words: String) = turn("t1", 300).copy(
+            sentMessageIds = listOf(leftOut, older, shown),
+            sentMessagePreviews = listOf(
+                AgentActivitySentMessagePreview.Older(older),
+                AgentActivitySentMessagePreview.Shown(shown, "c1", words, 5L),
+            ),
+        )
+        fun ready(words: String) = AgentActivityReplyState.Ready(AgentActivityTurnReply.Loaded(words, 5L, "c1"))
+        val store = openLoaded(repository, page(served("first")))
+        listOf(leftOut, older, shown).forEach { store.dispatch(AgentActivityOverviewIntent.LoadReply(it)) }
+        runCurrent()
+        assertEquals(listOf(leftOut), repository.replyCalls.map { it.second })
+        assertEquals(
+            mapOf(
+                older to AgentActivityReplyState.Ready(AgentActivityTurnReply.Unavailable),
+                shown to ready("first"),
+                leftOut to AgentActivityReplyState.Ready(AgentActivityTurnReply.Loaded("read by id", 9L)),
+            ),
+            store.state.value.replies,
+        )
+
+        // A reload brings newer words; one that brings none (its query failed) keeps them.
+        listOf(served("second"), served("second").copy(sentMessagePreviews = emptyList())).forEach { reloaded ->
+            store.dispatch(AgentActivityOverviewIntent.Refresh)
+            runCurrent()
+            repository.calls.last().result.complete(page(reloaded))
+            runCurrent()
+            assertEquals(ready("second"), store.state.value.replies[shown])
+        }
+        assertEquals(1, repository.replyCalls.size)
+    }
+
+    @Test
     fun aFailedReplyIsAskedAgainOnTheNextViewAndOnRefresh() = runTest {
         val repository = FakeRepository()
         val flaky = MessageId("flaky")

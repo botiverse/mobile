@@ -218,6 +218,34 @@ class AgentActivityOverviewParserTest {
         assertNull(page.current)
     }
 
+    /** agents.activitySummariesPreviews.api.test.ts at slock 3318798ac5: one entry per status, then ones this client cannot use. */
+    @Test
+    fun parsesSentMessagePreviewsAndReportsTheOnesItCannotUse() {
+        fun row(previews: String) =
+            base(1, 2, null).removeSuffix("}") + ""","sentMessageIds":["m1","m2","m3"],"sentMessageCount":3,"sentMessagePreviews":$previews}"""
+        val served = """[{"id":"m1","status":"older"},{"id":"m2","status":"unavailable"},
+            {"id":"m3","status":"shown","channelId":"c1","content":"**last** words…","sentAt":1781870404000}]"""
+        val unusable = """[{"id":"m1","status":"archived"},{"id":"m2","status":"shown","channelId":"c1"},7]"""
+        val running = row(served).replace("\"outcome\":\"completed\"", "\"running\":true")
+        val dropped = mutableListOf<String>()
+        val page = assertIsNotNull(
+            parseSharedAgentActivityTurnPage(
+                """{"summaries":[${row(served)},${row(unusable)},${row("{}")},${base(1, 2, null)}],"current":$running}""",
+                droppedValueDiagnostics = dropped::add,
+            )
+        )
+        val expected = listOf(
+            AgentActivitySentMessagePreview.Older(MessageId("m1")),
+            AgentActivitySentMessagePreview.Unavailable(MessageId("m2")),
+            AgentActivitySentMessagePreview.Shown(MessageId("m3"), "c1", "**last** words…", 1781870404000L),
+        )
+        assertEquals(listOf(expected, emptyList(), emptyList(), emptyList()), page.turns.map { it.sentMessagePreviews })
+        assertEquals(expected, page.current?.sentMessagePreviews)
+        assertEquals(4, dropped.size, dropped.toString())
+        assertTrue(dropped[0].startsWith("projection_value_unknown source=activity_sent_message_previews field=status value=archived"), dropped[0])
+        assertTrue(dropped.drop(1).all { it.startsWith("projection_value_rejected source=activity_sent_message_previews") }, dropped.toString())
+    }
+
     @Test
     fun unknownEnumsDegradeAndMalformedRowsAreDropped() {
         val newer = base(10, 20, null).replace("\"outcome\":\"completed\"", "\"outcome\":\"timed_out\"")

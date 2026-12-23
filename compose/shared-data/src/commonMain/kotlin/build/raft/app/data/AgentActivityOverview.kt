@@ -6,6 +6,9 @@ import build.raft.app.model.MemberId
 import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
 import build.raft.app.model.ThreadId
+import build.raft.app.reportProjectionRowDropped
+import build.raft.app.reportUnknownTypeDropped
+import build.raft.app.strictProjectionDiagnosticsLogger
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -23,7 +26,9 @@ import kotlinx.serialization.json.JsonObject
  *   `id` (agentActivityLogService `StoredTurnSummary`). The server replaces a trigger the viewer cannot
  *   see with `{ hidden: "private_channel" | "dm" }` (packages/server/src/services/activityTurnSummaryView.ts),
  *   so per-channel access is already filtered: the client renders what comes back.
- * - The last reply is read by id through `GET /messages/context/:messageId?before=0&after=0`, under
+ * - `sentMessagePreviews` (`ActivityTurnSentMessagePreview`, botiverse/slock 3318798ac5 #19784 / #19786)
+ *   brings a turn's newest 3 sent messages; a message it leaves out, or any on an older server,
+ *   is read by id through `GET /messages/context/:messageId?before=0&after=0`, under
  *   the message's own visibility rules.
  * - Newer servers (botiverse/slock 24873fd5be37) add, all optional and additive: `current` on the
  *   first page (the running turn, `running: true`, no outcome), per turn `sentMessageIds` /
@@ -122,6 +127,16 @@ private val activityOverviewJson = Json {
     val startedAt: Long,
 )
 
+/** `ActivityTurnSentMessagePreview`: `channelId`, `content` and `sentAt` come with status `shown` only. */
+@Serializable
+@RaftCoreInternalApi data class ActivityTurnSentMessagePreviewWire(
+    val id: String,
+    val status: String,
+    val channelId: String? = null,
+    val content: String? = null,
+    val sentAt: Long? = null,
+)
+
 @Serializable
 @RaftCoreInternalApi data class ActivityTurnSummaryWire(
     /** Row id from the server (absent from older servers). */
@@ -142,6 +157,8 @@ private val activityOverviewJson = Json {
     val sentMessageIds: List<String>? = null,
     val sentMessageCount: Int? = null,
     val hiddenSentCount: Int? = null,
+    /** The newest few sent messages with their words; decoded per element so one malformed entry never drops the turn. */
+    val sentMessagePreviews: JsonElement? = null,
     val appEvents: List<ActivityTurnAppEventWire>? = null,
     val appEventCount: Int? = null,
     /** The last text the runtime output in the turn, sent to no one; the server drops it for viewers it should not reach. */
@@ -284,6 +301,37 @@ data class AgentActivityRecentStep(
     val startedAtEpochMillis: Long,
 )
 
+/**
+ * One message a turn sent, as the viewer may read it now (`ActivityTurnSentMessagePreview`,
+ * botiverse/slock 3318798ac5 #19784 / #19786), so it needs no read by id.
+ */
+sealed interface AgentActivitySentMessagePreview {
+    val id: MessageId
+
+    data class Shown(
+        override val id: MessageId,
+        val channelId: String,
+        /** The sender's own words as Markdown, cut by the server at 400 characters (and then "…"). */
+        val content: String,
+        val sentAtEpochMillis: Long,
+    ) : AgentActivitySentMessagePreview
+
+    /** Behind the plan's history window. */
+    data class Older(override val id: MessageId) : AgentActivitySentMessagePreview
+
+    /** Deleted, hidden by the viewer or not theirs to read. */
+    data class Unavailable(override val id: MessageId) : AgentActivitySentMessagePreview
+}
+
+/** What a read of the message by id answers: both refusals are 4xx there, so both are unavailable. */
+internal fun AgentActivitySentMessagePreview.toReply(): AgentActivityTurnReply =
+    when (this) {
+        is AgentActivitySentMessagePreview.Shown ->
+            AgentActivityTurnReply.Loaded(content = content, createdAtEpochMillis = sentAtEpochMillis, channelId = channelId)
+        is AgentActivitySentMessagePreview.Older,
+        is AgentActivitySentMessagePreview.Unavailable -> AgentActivityTurnReply.Unavailable
+    }
+
 data class AgentActivityTurn(
     val id: String?,
     val startedAtEpochMillis: Long,
@@ -305,6 +353,8 @@ data class AgentActivityTurn(
     val sentMessageCount: Int? = null,
     /** Sent where the viewer cannot see: counted, never named. */
     val hiddenSentCount: Int = 0,
+    /** The newest few of [sentMessageIds], oldest first; a message with no entry (or an older server) is read by id. */
+    val sentMessagePreviews: List<AgentActivitySentMessagePreview> = emptyList(),
     /** App notifications delivered in the turn, oldest first (capped). */
     val appEvents: List<AgentActivityAppEvent> = emptyList(),
     val appEventCount: Int? = null,
@@ -415,6 +465,7 @@ fun groupAgentActivityQuietFailures(turns: List<AgentActivityTurn>): List<AgentA
  */
 fun parseSharedAgentActivityTurnPage(
     bodyText: String,
+    droppedValueDiagnostics: (String) -> Unit = strictProjectionDiagnosticsLogger,
     diagnostics: (String) -> Unit = {},
 ): AgentActivityTurnPage? {
     val root = runCatching { activityOverviewJson.parseToJsonElement(bodyText) }.getOrNull() as? JsonObject
@@ -424,14 +475,16 @@ fun parseSharedAgentActivityTurnPage(
         activityOverviewJson.decodeFromJsonElement(ActivityTurnSummaryPageWire.serializer(), root)
     }.getOrNull() ?: return null
     val turns = page.summaries.mapIndexedNotNull { index, element ->
-        decodeTurnSummary(element)?.takeIf { it.outcome != null }?.toDomain(running = false)
+        decodeTurnSummary(element)?.takeIf { it.outcome != null }?.toDomain(running = false, droppedValueDiagnostics = droppedValueDiagnostics)
             ?: run {
                 diagnostics("activity_summaries_row_dropped index=$index")
                 null
             }
     }
     val current = page.current?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.let { element ->
-        decodeTurnSummary(element)?.takeIf { it.running == true }?.toDomain(running = true, diagnostics = diagnostics)
+        decodeTurnSummary(element)
+            ?.takeIf { it.running == true }
+            ?.toDomain(running = true, diagnostics = diagnostics, droppedValueDiagnostics = droppedValueDiagnostics)
             ?: run {
                 diagnostics("activity_summaries_current_dropped")
                 null
@@ -474,8 +527,49 @@ private fun decodeRecentStep(element: JsonElement): AgentActivityRecentStep? {
     )
 }
 
+/** An entry this client cannot use is reported and left out: that message is read by id. */
+private fun parseSentMessagePreviews(
+    raw: JsonElement?,
+    diagnostics: (String) -> Unit,
+): List<AgentActivitySentMessagePreview> {
+    if (raw == null || raw is kotlinx.serialization.json.JsonNull) return emptyList()
+    val source = "activity_sent_message_previews"
+    val array = raw as? JsonArray ?: run {
+        reportProjectionRowDropped(source, "not_array", diagnostics = diagnostics)
+        return emptyList()
+    }
+    return array.mapIndexedNotNull { index, element ->
+        val wire = runCatching {
+            activityOverviewJson.decodeFromJsonElement(ActivityTurnSentMessagePreviewWire.serializer(), element)
+        }.getOrNull()?.takeIf { it.id.isNotBlank() }
+        if (wire == null) {
+            reportProjectionRowDropped(source, "decode_failed", index, diagnostics)
+            return@mapIndexedNotNull null
+        }
+        val id = MessageId(wire.id)
+        when (wire.status) {
+            "shown" -> {
+                val channelId = wire.channelId?.takeIf { it.isNotBlank() }
+                if (channelId == null || wire.content == null || wire.sentAt == null) {
+                    reportProjectionRowDropped(source, "shown_incomplete", index, diagnostics)
+                    null
+                } else {
+                    AgentActivitySentMessagePreview.Shown(id, channelId, wire.content, wire.sentAt)
+                }
+            }
+            "older" -> AgentActivitySentMessagePreview.Older(id)
+            "unavailable" -> AgentActivitySentMessagePreview.Unavailable(id)
+            else -> {
+                reportUnknownTypeDropped(source, "status", wire.status, fallback = "read_by_id", diagnostics = diagnostics)
+                null
+            }
+        }
+    }
+}
+
 private fun ActivityTurnSummaryWire.toDomain(
     running: Boolean,
+    droppedValueDiagnostics: (String) -> Unit,
     diagnostics: (String) -> Unit = {},
 ): AgentActivityTurn =
     AgentActivityTurn(
@@ -500,6 +594,7 @@ private fun ActivityTurnSummaryWire.toDomain(
         sentMessageIds = sentMessageIds?.filter { it.isNotBlank() }?.map(::MessageId),
         sentMessageCount = sentMessageCount,
         hiddenSentCount = (hiddenSentCount ?: 0).coerceAtLeast(0),
+        sentMessagePreviews = parseSentMessagePreviews(sentMessagePreviews, droppedValueDiagnostics),
         appEvents = appEvents.orEmpty().map {
             AgentActivityAppEvent(
                 id = it.id,

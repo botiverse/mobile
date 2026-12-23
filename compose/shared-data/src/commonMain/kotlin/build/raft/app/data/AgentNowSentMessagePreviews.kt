@@ -7,7 +7,9 @@ import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -226,11 +228,48 @@ private suspend fun lookupConversationWithFallback(
 }
 
 /**
+ * Asks for each conversation at most once in [rereadIntervalMillis], answered or failed, however
+ * often the turns reload (web `conversationLoader`): served previews resolve their place on every
+ * reload. Confined to [scope]'s dispatcher, like the reader.
+ */
+@RaftCoreInternalApi class AgentNowConversationPlaceLoader(
+    private val scope: CoroutineScope,
+    private val fetchRemote: suspend (String) -> AgentNowConversationPlaceInfo?,
+    private val nowMillis: () -> Long = ::defaultNowMillis,
+    private val rereadIntervalMillis: Long = AGENT_NOW_SENT_PREVIEW_REREAD_MS,
+) {
+    private class Load(val atMillis: Long, val answer: Deferred<AgentNowConversationPlaceInfo?>)
+
+    private val loads = mutableMapOf<String, Load>()
+
+    suspend fun load(id: String): AgentNowConversationPlaceInfo? {
+        val now = nowMillis()
+        loads[id]?.takeIf { now - it.atMillis < rereadIntervalMillis }?.let { return it.answer.await() }
+        // In [scope], not the caller: a superseded preview must not cancel a load others wait on.
+        val answer =
+            scope.async {
+                try {
+                    fetchRemote(id)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        loads[id] = Load(now, answer)
+        return answer.await()
+    }
+}
+
+/**
  * Reads and maintains plain-text previews for finished turns' last sent messages in the Agent
  * Profile Now Card (`PreviewReader` in `useSentMessagePreviews.ts`, `slock#19515` + `slock#19525`).
  *
  * Confinement: [follow], [onMessageChanged], and [clear] run on [scope]'s dispatcher.
- * - Reads each due `turn.lastSentMessageId` at most once every [rereadIntervalMillis] (30 s).
+ * - Takes a message at the words its turn brings ([AgentActivityTurn.sentMessagePreviews], `slock#19785`)
+ *   on every reload, with no read; one an event edited or deleted is read by id from then on, as
+ *   turns answered before the event may still bring the old words.
+ * - Reads each other due `turn.lastSentMessageId` at most once every [rereadIntervalMillis] (30 s).
  * - Schedules a single makeup timer when a reload arrives before the 30 s window expires so a
  *   reply deleted right before the agent goes idle still leaves its line.
  * - Fences overlapping reads per message id with a monotonic copy counter (`copies`).
@@ -261,6 +300,8 @@ private suspend fun lookupConversationWithFallback(
     private val rateLimitedUntil = mutableMapOf<MessageId, Long>()
     private val copies = mutableMapOf<MessageId, Long>()
     private val shown = mutableSetOf<MessageId>()
+    /** The ids an event edited or deleted, shown or not (web `changedIds`). */
+    private val changedIds = mutableSetOf<MessageId>()
     private val activeReads = mutableMapOf<MessageId, Job>()
     private var makeupJob: Job? = null
     private var latestTurns: List<AgentActivityTurn> = emptyList()
@@ -271,6 +312,7 @@ private suspend fun lookupConversationWithFallback(
         latestTurns = turns
         makeupJob?.cancel()
         makeupJob = null
+        takeServed(turns)
         readDue(turns)
     }
 
@@ -286,10 +328,11 @@ private suspend fun lookupConversationWithFallback(
         retracted: Boolean = false,
     ) {
         if (disposed) return
-        if (messageId !in readAt) return
         val plain = content?.let { markdownToUnformattedPreviewTextOrNull(it, metadata) }
         val gone = retracted || (content != null && plain == null)
         if (!gone && content == null) return
+        changedIds.add(messageId)
+        if (messageId !in readAt) return
         if (!gone && messageId !in shown) {
             // An edit landed while the first read was in flight, or a previously wordless message
             // gained words: re-read right away (superseding any earlier copy), or once a 429's wait is over.
@@ -327,8 +370,21 @@ private suspend fun lookupConversationWithFallback(
         rateLimitedUntil.clear()
         copies.clear()
         shown.clear()
+        changedIds.clear()
         latestTurns = emptyList()
         _previews.value = emptyMap()
+    }
+
+    /** What the turn brings for its last message, unless that changed since. */
+    private fun servedPreview(turn: AgentActivityTurn, id: MessageId): AgentActivitySentMessagePreview? =
+        if (id in changedIds) null else turn.sentMessagePreviews.firstOrNull { it.id == id }
+
+    private fun takeServed(turns: List<AgentActivityTurn>) {
+        for (turn in turns) {
+            val id = turn.lastSentMessageId ?: continue
+            val served = servedPreview(turn, id) ?: continue
+            launchCopy(id) { served.toReply() }
+        }
     }
 
     private fun readDue(turns: List<AgentActivityTurn>) {
@@ -339,7 +395,7 @@ private suspend fun lookupConversationWithFallback(
         val seenIds = mutableSetOf<MessageId>()
         for (turn in turns) {
             val id = turn.lastSentMessageId ?: continue
-            if (!seenIds.add(id)) continue
+            if (servedPreview(turn, id) != null || !seenIds.add(id)) continue
             val last = readAt[id]
             if (last == Long.MAX_VALUE) continue
             val dueIn =
@@ -374,15 +430,19 @@ private suspend fun lookupConversationWithFallback(
         rateLimitedUntil[id]?.let { until -> (until - now).coerceAtLeast(0L) } ?: 0L
 
     private fun launchRead(id: MessageId) {
-        val copy = nextCopy(id)
         rateLimitedUntil.remove(id)
+        launchCopy(id) { loadReply(id) }
+    }
+
+    private fun launchCopy(id: MessageId, load: suspend () -> AgentActivityTurnReply) {
+        val copy = nextCopy(id)
         readAt[id] = nowMillis()
         activeReads.remove(id)?.cancel()
         activeReads[id] =
             scope.launch {
                 val reply =
                     try {
-                        loadReply(id)
+                        load()
                     } catch (cancellation: CancellationException) {
                         throw cancellation
                     } catch (_: Throwable) {
