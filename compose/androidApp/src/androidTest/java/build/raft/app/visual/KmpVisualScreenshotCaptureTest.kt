@@ -894,9 +894,7 @@ class KmpVisualScreenshotCaptureTest {
                     ).toString()
                 )
                 .putExtra(RaftCmpActivity.KEY_SUPPRESS_SOFT_KEYBOARD, true)
-        ensurePinnedSystemBars()
-        val scenario = ActivityScenario.launch<RaftCmpActivity>(intent)
-        finishLeakedPredecessorActivities()
+        val scenario = launchFixture(caseId, intent)
         var before: Bitmap? = null
         var afterSwipe: Bitmap? = null
         var afterTap: Bitmap? = null
@@ -3156,6 +3154,58 @@ class KmpVisualScreenshotCaptureTest {
     }
 
     /**
+     * Launch a case's page and return once it is the RESUMED activity. An abandoned teardown of
+     * the case before (see [closeScenarioBounded]) can take the new page down with it: reopen it
+     * once, then fail. Without a page the capture used to fall back to a photo of the launcher
+     * and pass (#wg-mobile-sync:#594).
+     */
+    private fun launchFixture(caseId: String, intent: Intent): ActivityScenario<RaftCmpActivity> {
+        ensurePinnedSystemBars()
+        for (attempt in 1..FIXTURE_LAUNCH_ATTEMPTS) {
+            val launchId = "$caseId#${SystemClock.uptimeMillis()}"
+            currentLaunchId = launchId
+            val scenario = ActivityScenario.launch<RaftCmpActivity>(Intent(intent).putExtra(EXTRA_VISUAL_LAUNCH_ID, launchId))
+            finishLeakedPredecessorActivities(launchId)
+            if (awaitFixtureResumed()) return scenario
+            Log.w(VISUAL_LOG_TAG, "$caseId page is not on screen after launch attempt=$attempt")
+            closeScenarioBounded(scenario)
+        }
+        throw AssertionError("$caseId page is not on screen after $FIXTURE_LAUNCH_ATTEMPTS launches")
+    }
+
+    private fun Activity.visualLaunchId(): String? = intent?.getStringExtra(EXTRA_VISUAL_LAUNCH_ID)
+
+    private fun isFixtureResumed(): Boolean {
+        var resumed = false
+        runOnMainSyncBounded {
+            resumed =
+                ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(Stage.RESUMED)
+                    .any { it.visualLaunchId() == currentLaunchId }
+        }
+        return resumed
+    }
+
+    /** True once the page has stayed RESUMED for [FIXTURE_RESUMED_SETTLE_MS]: a teardown can still pull it down. */
+    private fun awaitFixtureResumed(): Boolean {
+        val deadline = SystemClock.uptimeMillis() + FIXTURE_RESUMED_TIMEOUT_MS
+        var since = 0L
+        while (SystemClock.uptimeMillis() < deadline) {
+            val now = SystemClock.uptimeMillis()
+            if (!isFixtureResumed()) since = 0L
+            else if (since == 0L) since = now
+            else if (now - since >= FIXTURE_RESUMED_SETTLE_MS) return true
+            Thread.sleep(FIXTURE_RESUMED_POLL_MS)
+        }
+        return false
+    }
+
+    /** A UiAutomation screenshot is of whatever the device shows: only the case's own page may pass. */
+    private fun requireFixtureResumed(caseId: String) {
+        if (!isFixtureResumed()) throw AssertionError("$caseId page is not on screen; refusing to capture another app")
+    }
+
+    /**
      * Finish predecessor fixture activities leaked by an abandoned teardown
      * (see [closeScenarioBounded]). Since #3043 gave RaftCmpActivity a
      * translucent window, a leaked predecessor is only PAUSED — never STOPPED —
@@ -3163,18 +3213,19 @@ class KmpVisualScreenshotCaptureTest {
      * keeps receiving frames, and its churn starves the new case's main thread.
      * On the loaded 10-16 nightly that turned the compact-last render gate RED:
      * the first poll took 29.7s and the reported-open modal had not painted a
-     * single pixel yet. Call right after ActivityScenario.launch — at that
-     * point launch has blocked until the new activity is RESUMED, so every
-     * non-RESUMED activity is a predecessor. finish() is idempotent for an
-     * activity already being destroyed by its own scenario.
+     * single pixel yet. Every activity but [launchId]'s is a predecessor. Go
+     * by the id, not the stage: nothing guarantees the new activity is still
+     * RESUMED here while an abandoned teardown runs. finish() is idempotent for
+     * an activity already being destroyed by its own scenario.
      */
-    private fun finishLeakedPredecessorActivities() {
+    private fun finishLeakedPredecessorActivities(launchId: String) {
         runOnMainSyncBounded {
             val monitor = ActivityLifecycleMonitorRegistry.getInstance()
             val leaked =
-                listOf(Stage.PAUSED, Stage.STARTED, Stage.STOPPED, Stage.CREATED, Stage.PRE_ON_CREATE)
+                listOf(Stage.RESUMED, Stage.PAUSED, Stage.STARTED, Stage.STOPPED, Stage.CREATED, Stage.PRE_ON_CREATE)
                     .flatMap { monitor.getActivitiesInStage(it) }
                     .distinct()
+                    .filter { it is RaftCmpActivity && it.visualLaunchId() != launchId }
             leaked.forEach { activity ->
                 Log.w(
                     VISUAL_LOG_TAG,
@@ -3199,9 +3250,7 @@ class KmpVisualScreenshotCaptureTest {
                 .putExtra("pageName", RaftCmpActivity.PAGE_HOME)
                 .putExtra("pageData", withVisualCaptureParams(pageData).toString())
                 .putExtra(RaftCmpActivity.KEY_SUPPRESS_SOFT_KEYBOARD, true)
-        ensurePinnedSystemBars()
-        val scenario = ActivityScenario.launch<RaftCmpActivity>(intent)
-        finishLeakedPredecessorActivities()
+        val scenario = launchFixture(caseId, intent)
         try {
             onActivityNoIdle { applyVisualFullscreen(it) }
             waitForIdleBounded()
@@ -3295,9 +3344,7 @@ class KmpVisualScreenshotCaptureTest {
                 .putExtra("pageName", pageName)
                 .putExtra(RaftCmpActivity.KEY_SUPPRESS_SOFT_KEYBOARD, suppressSoftKeyboard)
                 .putExtra("pageData", withVisualCaptureParams(pageData).toString())
-        ensurePinnedSystemBars()
-        val scenario = ActivityScenario.launch<RaftCmpActivity>(intent)
-        finishLeakedPredecessorActivities()
+        val scenario = launchFixture(caseId, intent)
         try {
             onActivityNoIdle { applyVisualFullscreen(it, hideKeyboard = suppressSoftKeyboard) }
             waitForIdleBounded()
@@ -4038,6 +4085,7 @@ class KmpVisualScreenshotCaptureTest {
             }
         }
         if (bitmap == null) {
+            requireFixtureResumed(caseId)
             // Last-resort system-surface grab: like the validated fallback, it
             // can capture the ANR dialog instead of content — fail loud rather
             // than let it false-pass validation (task #398/#399).
@@ -4074,6 +4122,7 @@ class KmpVisualScreenshotCaptureTest {
         }
 
     private fun captureUiAutomationFallbackBitmap(caseId: String, crop: VisualCrop): Bitmap? {
+        requireFixtureResumed(caseId)
         val anrProblem = anrDialogProblem()
         if (anrProblem != null) {
             Log.w(VISUAL_LOG_TAG, "$caseId UiAutomation fallback rejected: $anrProblem")
@@ -4420,6 +4469,9 @@ class KmpVisualScreenshotCaptureTest {
     }
 
     private var lastFullLength: FullLengthResult? = null
+
+    /** The [EXTRA_VISUAL_LAUNCH_ID] of the page under capture. */
+    private var currentLaunchId: String? = null
 
     private data class FullLengthResult(
         val baseHeightPx: Int,
@@ -6068,6 +6120,13 @@ class KmpVisualScreenshotCaptureTest {
         private const val FULL_LENGTH_SCROLL_SETTLE_MS = 350L
         private const val FULL_LENGTH_RESIZE_TIMEOUT_MS = 8_000L
         private const val FULL_LENGTH_RESIZE_SETTLE_MS = 800L
+
+        // Page launch check (launchFixture).
+        private const val EXTRA_VISUAL_LAUNCH_ID = "raftVisualLaunchId"
+        private const val FIXTURE_LAUNCH_ATTEMPTS = 2
+        private const val FIXTURE_RESUMED_TIMEOUT_MS = 5_000L
+        private const val FIXTURE_RESUMED_SETTLE_MS = 300L
+        private const val FIXTURE_RESUMED_POLL_MS = 100L
 
         // Stale tablet taskbar check (ensurePinnedSystemBars).
         private const val LAUNCHER_PACKAGE = "com.google.android.apps.nexuslauncher"
