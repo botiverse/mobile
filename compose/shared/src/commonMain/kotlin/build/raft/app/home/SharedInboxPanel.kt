@@ -1733,7 +1733,8 @@ internal fun SharedActivityPanelContent(
             scrollSelectedPageToTop()
         }
     }
-    val (headerTotalCount, headerTotalUnreadCount) = state.activityHeaderCounts()
+    val headerTotalCount = state.activityHeaderCounts().first
+    val headerTotalUnreadCount = rememberActivityHeaderUnreadCount(state, activityHeaderServerId)
     val headerSubtitleOverride =
         if (toAnswerUiState.showing) {
             toAnswerHeaderSubtitle(toAnswerUiState.count)
@@ -2054,6 +2055,18 @@ private fun SharedActivityBodyContent(
 }
 
 /**
+ * The header's unread count: null (nothing shown) until a list has been read or restored. A filter
+ * with no saved page empties the list until the server answers; the header keeps the last known
+ * count meanwhile (web ThreadsInbox `useSettledValue`), per server and account.
+ */
+@Composable
+internal fun rememberActivityHeaderUnreadCount(state: SharedActivityState, serverId: String?): Int? {
+    val lastKnown = remember(serverId, state.ownerUserId) { arrayOfNulls<Int>(1) }
+    state.activityHeaderUnreadCountOrNull()?.let { lastKnown[0] = it }
+    return lastKnown[0]
+}
+
+/**
  * Isolates [rememberRaftHeaderSyncStatusUi] (`ProcessRaftHostNetworkState`,
  * `ProcessRaftSocketDowntime`) from [SharedInboxPanel] so socket reconnect and network-online
  * transitions during foreground return only recompose the Activity header, never the filter bar
@@ -2065,7 +2078,7 @@ private fun SharedActivityHeaderWithSyncStatus(
     updating: Boolean,
     pullRefreshing: Boolean,
     totalCount: Int,
-    totalUnreadCount: Int,
+    totalUnreadCount: Int?,
     onClose: (() -> Unit)?,
     topSafeAreaPadding: Dp,
     onTitleClick: (() -> Unit)?,
@@ -2100,10 +2113,11 @@ private fun SharedActivityHeaderWithSyncStatus(
     )
 }
 
+/** The Activity head. A null [totalUnreadCount] is not known yet: the counts' line stays, empty. */
 @Composable
 internal fun SharedActivityHeader(
     @Suppress("UNUSED_PARAMETER") totalCount: Int = 0,
-    totalUnreadCount: Int,
+    totalUnreadCount: Int?,
     onClose: (() -> Unit)?,
     topSafeAreaPadding: Dp,
     refreshing: Boolean,
@@ -2117,7 +2131,8 @@ internal fun SharedActivityHeader(
     onSelectUnreadFilter: (() -> Unit)? = null,
     onSelectToAnswerFilter: (() -> Unit)? = null,
 ) {
-    val unreadSubtitle = activityHeaderUnreadSubtitle(totalUnreadCount)
+    val unreadSubtitle =
+        if (totalUnreadCount == null) RaftHeaderBlankSubtitle else activityHeaderUnreadSubtitle(totalUnreadCount)
     val interactiveCounts =
         subtitleOverride == null &&
             toAnswerEnabled &&
@@ -2126,6 +2141,7 @@ internal fun SharedActivityHeader(
     val subtitle =
         when {
             subtitleOverride != null -> subtitleOverride
+            totalUnreadCount == null -> unreadSubtitle
             toAnswerEnabled && toAnswerCount > 0 ->
                 "$unreadSubtitle · ${stringResource(Res.string.activity_header_to_answer_count, toAnswerCount)}"
             else -> unreadSubtitle
@@ -2139,13 +2155,22 @@ internal fun SharedActivityHeader(
     val subtitleContent: (@Composable () -> Unit)? =
         if (interactiveCounts) {
             {
-                ActivityHeaderFilterSubtitle(
-                    unreadText = unreadSubtitle,
-                    toAnswerCount = toAnswerCount,
-                    onSelectUnreadFilter = onSelectUnreadFilter,
-                    onSelectToAnswerFilter = onSelectToAnswerFilter,
-                    color = subtitleMetaColor,
-                )
+                if (totalUnreadCount == null) {
+                    Text(
+                        text = unreadSubtitle,
+                        modifier = Modifier.raftHeaderSubtitleSemantics(unreadSubtitle),
+                        style = RaftType.Caption,
+                        maxLines = 1,
+                    )
+                } else {
+                    ActivityHeaderFilterSubtitle(
+                        unreadText = unreadSubtitle,
+                        toAnswerCount = toAnswerCount,
+                        onSelectUnreadFilter = onSelectUnreadFilter,
+                        onSelectToAnswerFilter = onSelectToAnswerFilter,
+                        color = subtitleMetaColor,
+                    )
+                }
             }
         } else {
             null

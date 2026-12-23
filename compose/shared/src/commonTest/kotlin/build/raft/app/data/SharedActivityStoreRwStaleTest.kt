@@ -104,7 +104,18 @@ class SharedActivityStoreRwStaleTest {
         val state = reopened.state.value
         assertEquals(listOf("channel:general", "channel:random"), state.items.map(InboxItem::key))
         assertEquals(5, state.totalUnreadCount)
+        assertEquals(5, state.activityHeaderUnreadCountOrNull(), "the saved copy's count is shown")
         assertTrue(state.stale)
+    }
+
+    @Test
+    fun anEmptyListReadFromTheServerIsAKnownZero() = runTest {
+        val store = store(ScriptedInboxNetwork(this, listOf(fresh())))
+        assertNull(store.state.value.activityHeaderUnreadCountOrNull(), "not known before the first read")
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        assertEquals(0, store.state.value.activityHeaderUnreadCountOrNull())
     }
 
     /**
@@ -330,6 +341,7 @@ class SharedActivityStoreRwStaleTest {
         assertNull(state.snapshot, "no rows: the page shows its load-failed state with Retry, not 'No activity'")
         assertEquals("server_unavailable", state.errorCode)
         assertFalse(state.stale, "nothing is shown, so nothing is stale")
+        assertNull(state.activityHeaderUnreadCountOrNull(), "slock#19798: the header does not say '0 unread'")
     }
 
     @Test

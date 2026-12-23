@@ -11979,6 +11979,14 @@ data class SharedActivityState(
     }
 
     /**
+     * The header's unread count, or null while no list has been read from the server or restored
+     * from the saved copy: "0 unread" is not known to be true then (web `countsKnown`,
+     * botiverse/slock #19798).
+     */
+    fun activityHeaderUnreadCountOrNull(): Int? =
+        if (snapshot == null) null else activityHeaderCounts().second
+
+    /**
      * Conversation-only unread count for [selectedFilter] with [pendingDeferredHide] projected out.
      * Used by "Mark all read" (which clears conversations only, not workspace Artifact object rows).
      */
