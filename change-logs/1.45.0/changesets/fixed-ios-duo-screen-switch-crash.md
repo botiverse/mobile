@@ -2,7 +2,7 @@
 type: fixed
 area: navigation
 platforms: [ios]
-pull_request: TBD
+pull_request: 7146
 rollout: full
 ---
 
