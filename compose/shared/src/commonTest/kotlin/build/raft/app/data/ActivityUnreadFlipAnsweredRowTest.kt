@@ -13,6 +13,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -153,5 +154,55 @@ class ActivityUnreadFlipAnsweredRowTest {
             ),
             clear.answered,
         )
+    }
+
+    /**
+     * #raft-architecture:#81: a sync engine `inbox_row` upsert is a server answer too (the row as
+     * `?ids=` serves it): the clear it makes carries that row, backend [ActivitySyncInboxRowsAnsweredBackend],
+     * so a 0 the server sent is told from one this store made.
+     */
+    @Test
+    fun aSyncInboxRowUpsertsClearCarriesTheUpsertedRow() = runTest {
+        val unreadRow =
+            activityItem("ch-1", unreadCount = 2).copy(latestActivitySeq = "10", readStateLatestActivitySeq = "10")
+        val flips = mutableListOf<ActivityUnreadStateFlipped>()
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = FakeInboxRepository(initialSnapshots = listOf(snapshot(listOf(unreadRow)))),
+                realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
+                nowMillis = { testScheduler.currentTime },
+                inboxInPlaceEnabled = { true },
+                inboxRowPositionEnabled = { true },
+                unreadFlipSink = { _, event -> flips += event },
+            )
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        assertEquals(2, store.state.value.items.single().unreadCount)
+
+        val upsert = syncInboxRowUpsert(1, "ch-1", syncInboxChannelRow("ch-1", "12", unread = 0, maxReadSeq = "12"))
+        val changes =
+            parseSyncChangesPage(syncChangesBody("c1.1.1", changes = listOf(upsert)))!!.changes.filterIsInstance<RaftSyncInboxRowChange>()
+        assertIs<RaftSyncInboxRowsOutcome.Applied>(store.applySyncInboxRows("server-1", changes))
+        runCurrent()
+
+        assertEquals(0, store.state.value.items.single().unreadCount)
+        val clear = flips.single { it.direction == ActivityUnreadFlipDirection.ToRead }
+        assertEquals(ActivityUnreadFlipSource.BackgroundReread, clear.source)
+        assertEquals(unreadRow.key, clear.entityId)
+        assertEquals(
+            ActivityUnreadFlipAnsweredRow(
+                unreadCount = 0,
+                seq = "12",
+                lastMessageId = "m-12",
+                maxReadSeq = "12",
+                readStateVersion = 2L,
+                materializedReadSeq = null,
+                backend = "sync",
+            ),
+            clear.answered,
+        )
+        val detail = clear.rowFlipOutcomeDetail()
+        assertTrue(";answered_unread_count=0;" in detail && detail.endsWith(";answered_backend=sync"), detail)
     }
 }

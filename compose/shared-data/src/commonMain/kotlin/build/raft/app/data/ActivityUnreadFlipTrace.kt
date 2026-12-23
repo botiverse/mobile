@@ -84,6 +84,12 @@ import kotlinx.serialization.json.JsonPrimitive
     }
 }
 
+/**
+ * #raft-architecture:#81: `answered_backend` of a clear a sync engine `inbox_row` upsert made
+ * (`/sync/changes` serves no `X-Raft-Inbox-Backend`; web's row stream attaches no answered row).
+ */
+@RaftCoreInternalApi const val ActivitySyncInboxRowsAnsweredBackend = "sync"
+
 private fun String?.orDash(): String = this?.trim()?.takeIf { it.isNotEmpty() } ?: "-"
 
 /** Unread counts are clamped at this ceiling (web `UNREAD_COUNT_CAP = 100`). */
