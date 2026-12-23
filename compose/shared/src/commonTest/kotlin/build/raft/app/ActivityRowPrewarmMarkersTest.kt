@@ -3,9 +3,6 @@ package build.raft.app
 import build.raft.app.data.activityItem
 import build.raft.app.data.mentionActionItem
 import build.raft.app.data.threadItem
-import build.raft.app.home.ActivityVisiblePrewarmCap
-import build.raft.app.home.activityVisiblePrewarmMarkers
-import build.raft.app.home.toActivityPrewarmMarker
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull

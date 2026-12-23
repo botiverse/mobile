@@ -1,13 +1,10 @@
-package build.raft.app.home
+package build.raft.app
 
-import build.raft.app.RaftTaskConversationChannelKind
-import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.data.ActivityReplyThreadPrewarmKey
 import build.raft.app.data.ActivityReplyThreadPrewarmMarker
 import build.raft.app.data.InboxItem
 import build.raft.app.data.isTaskConversation
 import build.raft.app.model.InboxItemKind
-import build.raft.app.resolveInboxAnchorMessageId
 
 /**
  * #proj-mobile:#743: at most this many rows of the viewport are warmed (the topmost ones), so a tall
