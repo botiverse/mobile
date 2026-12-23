@@ -1,5 +1,5 @@
 PODS:
-  - Hands (0.3.0)
+  - Hands (0.3.1)
   - MMKV (2.5.0):
     - MMKVCore (~> 2.5.0)
   - MMKVCore (2.5.0)
@@ -13,7 +13,7 @@ PODS:
   - WebRTC-SDK (150.7871.09)
 
 DEPENDENCIES:
-  - Hands (from `https://github.com/oranix-io/hands.git`, tag `ios-v0.3.0`)
+  - Hands (from `https://github.com/oranix-io/hands.git`, tag `ios-v0.3.1`)
   - MMKV (from `https://github.com/Tencent/MMKV.git`, tag `v2.5.0`)
   - MMKVCore (from `https://github.com/Tencent/MMKV.git`, tag `v2.5.0`)
   - MobileVLCKit (from `MobileVLCKit.podspec`)
@@ -31,7 +31,7 @@ SPEC REPOS:
 EXTERNAL SOURCES:
   Hands:
     :git: https://github.com/oranix-io/hands.git
-    :tag: ios-v0.3.0
+    :tag: ios-v0.3.1
   MMKV:
     :git: https://github.com/Tencent/MMKV.git
     :tag: v2.5.0
@@ -46,7 +46,7 @@ EXTERNAL SOURCES:
 CHECKOUT OPTIONS:
   Hands:
     :git: https://github.com/oranix-io/hands.git
-    :tag: ios-v0.3.0
+    :tag: ios-v0.3.1
   MMKV:
     :git: https://github.com/Tencent/MMKV.git
     :tag: v2.5.0
@@ -55,7 +55,7 @@ CHECKOUT OPTIONS:
     :tag: v2.5.0
 
 SPEC CHECKSUMS:
-  Hands: 0e7a471bf03b7b2dadb82aad1cfb5978d27a239c
+  Hands: 98cd69078ab485cacdc5befc840e352d9ad014d0
   MMKV: 43e1e6e3fec47d0d705dbd13345b7bbeea6be1ac
   MMKVCore: c2d862c1fe3a4555f9207863988fc812c363f7be
   MobileVLCKit: c8344c549694ace7b657dcf3493cfe244ac4db06
@@ -64,6 +64,6 @@ SPEC CHECKSUMS:
   shared: c209f5e12424a76e5b96d7f2b744fe1ca11df64e
   WebRTC-SDK: 53fc94fff62e3d9f523081b49476647bf185119b
 
-PODFILE CHECKSUM: a7f5243a575bf3fb75b0d53af634f867fbe6492a
+PODFILE CHECKSUM: bb493aa0f8189f839244c52503afced25fa9bc9e
 
 COCOAPODS: 1.17.0

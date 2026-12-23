@@ -347,7 +347,7 @@ static NSDictionary *RaftIosOpenSourceLicensesResult(void) {
             };
         };
     NSArray<NSDictionary *> *items = @[
-        item(@"Hands", @"Hands", @"0.3.0", @"MIT License",
+        item(@"Hands", @"Hands", @"0.3.1", @"MIT License",
              @"https://github.com/oranix-io/hands/blob/main/LICENSE", @"https://github.com/oranix-io/hands"),
         item(@"MMKV", @"MMKV / MMKVCore", @"2.5.0", @"BSD 3-Clause License",
              @"https://github.com/Tencent/MMKV/blob/master/LICENSE.TXT", @"https://github.com/Tencent/MMKV"),
