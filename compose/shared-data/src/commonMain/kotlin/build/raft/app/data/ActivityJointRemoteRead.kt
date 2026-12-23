@@ -31,6 +31,8 @@ import kotlinx.serialization.json.putJsonObject
     val reason: ActivityJointRemoteReadDeferReason? = null,
     /** [ActivityJointRemoteReadOutcome.Applied] only: the row's unread once the answer was taken. */
     val unreadAfter: Int? = null,
+    /** [ActivityJointRemoteReadOutcome.Applied] only: the answer as served (#proj-mobile:#740). */
+    val answer: ActivityJointRemoteReadAnswer? = null,
     val timestampMillis: Long,
 ) {
     fun stateTransitionTraceAttrs(): JsonObject =
@@ -51,7 +53,31 @@ import kotlinx.serialization.json.putJsonObject
     fun outcomeDetail(): String =
         "source=${source.wireValue};read_seq=$readSeq;row_frontier=${rowFrontier ?: "-"};unread=$unreadBefore" +
             (reason?.let { ";reason=${it.wireValue}" } ?: "") +
-            (unreadAfter?.let { ";unread_after=$it" } ?: "")
+            (unreadAfter?.let { ";unread_after=$it" } ?: "") +
+            (answer?.detail() ?: "")
+}
+
+/**
+ * #proj-mobile:#740: what the re-read's answer served for the row, before any local hold or live keep, and how its
+ * read state stands against the read ([knownReadVersion]). [behind]: the answer is older than the read, so it did not
+ * decide; [rereads]: the row is read again for it. Ids, seqs and counts only.
+ */
+@RaftCoreInternalApi data class ActivityJointRemoteReadAnswer(
+    val servedUnread: Int,
+    val servedMessageId: String?,
+    val servedSeq: String?,
+    val servedReadVersion: Long?,
+    val servedReadSeq: String?,
+    val knownReadVersion: Long?,
+    val shownMessageId: String?,
+    val behind: Boolean,
+    val rereads: Boolean,
+) {
+    fun detail(): String =
+        ";served_unread=$servedUnread;served_msg=${servedMessageId ?: "-"};served_seq=${servedSeq ?: "-"}" +
+            ";served_read_version=${servedReadVersion ?: "-"};served_read_seq=${servedReadSeq ?: "-"}" +
+            ";read_version=${knownReadVersion ?: "-"};shown_msg=${shownMessageId ?: "-"}" +
+            ";behind=${if (behind) 1 else 0};reread=${if (rereads) 1 else 0}"
 }
 
 /** The `slock.state.transition` event [ActivityJointRemoteRead] is sent as. */

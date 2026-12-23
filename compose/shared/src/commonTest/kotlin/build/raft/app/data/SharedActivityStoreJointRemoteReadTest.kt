@@ -2,6 +2,7 @@ package build.raft.app.data
 
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
+import build.raft.app.model.MessageId
 import build.raft.app.model.PerReceiverReadStateChanged
 import build.raft.app.model.PerReceiverReadStateScope
 import build.raft.app.model.ServerId
@@ -13,6 +14,10 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * #raft-architecture:#81 (case 4, AndyLok): the same person read a Joint channel on iOS; Android got the read (a sync
@@ -23,15 +28,16 @@ import kotlin.test.assertEquals
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SharedActivityStoreJointRemoteReadTest {
-    /** The first list read answers [initial]; later list reads are counted and answer it again; row reads wait for [rowAnswer]. */
-    private class RecordingInbox(private val initial: InboxSnapshot) : InboxRepository by FakeInboxRepository(listOf(initial)) {
+    /** Each list read is counted and answers [list] ([initial] until a test sets it); row reads wait for [rowAnswer]. */
+    private class RecordingInbox(initial: InboxSnapshot) : InboxRepository by FakeInboxRepository(listOf(initial)) {
+        var list: InboxSnapshot = initial
         var listReads = 0
         val rowReads = mutableListOf<List<String>>()
         var rowAnswer: CompletableDeferred<DataResult<InboxSnapshot>>? = null
 
         override suspend fun loadInitial(serverId: ServerId, filter: InboxFilter, limit: Int): DataResult<InboxSnapshot> {
             listReads += 1
-            return DataResult.Content(initial)
+            return DataResult.Content(list)
         }
 
         override suspend fun loadRows(serverId: ServerId, rowIds: List<String>): DataResult<InboxSnapshot> {
@@ -133,5 +139,124 @@ class SharedActivityStoreJointRemoteReadTest {
         assertEquals(0, f.row().unreadCount)
         assertEquals(11L, f.traces.last { it.outcome == ActivityJointRemoteReadOutcome.Applied }.readSeq, "the newest read is reported")
         assertEquals(1, f.inbox.listReads)
+    }
+
+    /** [jointChannel] as an answer at read-state [version] serves it: unread 1 until the read is in it. */
+    private fun served(version: Long, unread: Int) =
+        jointChannel.copy(unreadCount = unread, readStateVersion = version, readStateMaxReadSeq = if (version >= 5L) "10" else "8")
+
+    private fun TestScope.rowAnswer(f: Fixture, row: InboxItem) {
+        advanceTimeBy(ActivityRowRereadDelayMillis + 1L)
+        runCurrent()
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(row))))
+        runCurrent()
+    }
+
+    private fun TestScope.listAnswer(f: Fixture, row: InboxItem) {
+        f.inbox.list = snapshot(listOf(row))
+        f.store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+    }
+
+    /** The read elsewhere (version 5), and the re-read's answer that has it. */
+    private fun TestScope.readElsewhere(rowPosition: Boolean = true): Fixture {
+        val f = loadedStore(rowPosition)
+        f.store.dispatch(remoteRead(maxReadSeq = 10L, version = 5L))
+        runCurrent()
+        rowAnswer(f, served(version = 5L, unread = 0))
+        assertEquals(0, f.row().unreadCount)
+        return f
+    }
+
+    @Test
+    fun anAnswerBehindTheRemoteReadIsReadAgainUntilOneHasIt() = runTest {
+        // #proj-mobile:#740: the read model did not have the read at the first re-read; its unread stayed until a list read.
+        for (rowPosition in listOf(true, false)) {
+            val label = "inbox_row_position_v1=$rowPosition"
+            val f = loadedStore(rowPosition)
+            f.store.dispatch(remoteRead(maxReadSeq = 10L, version = 5L))
+            runCurrent()
+            rowAnswer(f, served(version = 4L, unread = 1))
+            assertEquals(1, f.row().unreadCount, "the answer decides: $label")
+            val behind = assertNotNull(f.traces.last().answer, label)
+            assertTrue(behind.behind && behind.rereads, label)
+            assertEquals(1, behind.servedUnread, label)
+            assertEquals("last-joint-1", behind.servedMessageId, label)
+            assertEquals(4L to 5L, behind.servedReadVersion to behind.knownReadVersion, label)
+
+            rowAnswer(f, served(version = 5L, unread = 0))
+            assertEquals(0, f.row().unreadCount, "the answer with the read: $label")
+            assertEquals(0, f.store.state.value.snapshot!!.totalUnreadCount, label)
+            assertFalse(assertNotNull(f.traces.last().answer).behind, label)
+            advanceTimeBy(10_000L)
+            runCurrent()
+            assertEquals(2, f.inbox.rowReads.size, "settled: $label")
+            assertEquals(1, f.inbox.listReads, "no list re-read: $label")
+        }
+    }
+
+    @Test
+    fun answersThatStayBehindAreReadAgainTwiceOnly() = runTest {
+        val f = loadedStore(rowPosition = true)
+        f.store.dispatch(remoteRead(maxReadSeq = 10L, version = 5L))
+        runCurrent()
+        repeat(1 + ActivityJointBehindRereadsMax) { rowAnswer(f, served(version = 4L, unread = 1)) }
+        assertFalse(assertNotNull(f.traces.last().answer).rereads)
+        advanceTimeBy(10_000L)
+        runCurrent()
+        assertEquals(1 + ActivityJointBehindRereadsMax, f.inbox.rowReads.size)
+        assertEquals(1, f.row().unreadCount)
+    }
+
+    @Test
+    fun anOlderServedStateDoesNotBringTheUnreadBack() = runTest {
+        for (rowPosition in listOf(true, false)) {
+            val label = "inbox_row_position_v1=$rowPosition"
+            val f = readElsewhere(rowPosition)
+            listAnswer(f, served(version = 4L, unread = 1))
+            assertEquals(2, f.inbox.listReads, label)
+            assertEquals(0, f.row().unreadCount, "same message, before the read: $label")
+            assertEquals(0, f.store.state.value.snapshot!!.totalUnreadCount, label)
+            listAnswer(f, served(version = 4L, unread = 1).copy(lastMessageId = MessageId("m-9"), lastMessageAt = "2026-12-16T15:00:00.000Z"))
+            assertEquals(0, f.row().unreadCount, "an earlier message: $label")
+        }
+    }
+
+    @Test
+    fun aNewerMessageAfterTheRemoteReadIsUnreadAgain() = runTest {
+        val newer = MessageId("m-11")
+        for (version in listOf(4L, 5L)) {
+            val f = readElsewhere()
+            listAnswer(f, served(version, unread = 1).copy(lastMessageId = newer, lastMessageAt = "2026-12-16T15:40:00.000Z"))
+            assertEquals(1 to newer, f.row().let { it.unreadCount to it.lastMessageId }, "answer at read-state version $version")
+        }
+    }
+
+    @Test
+    fun markedUnreadElsewhereAfterTheReadShowsUnread() = runTest {
+        val f = readElsewhere()
+        listAnswer(f, served(version = 6L, unread = 1))
+        assertEquals(1, f.row().unreadCount)
+    }
+
+    @Test
+    fun theLedgerPlacesAnswersByReadStateVersionOnly() {
+        var now = 0L
+        val ledger = ActivityJointRemoteReadLedger(nowMillis = { now })
+        ledger.note("joint-1", readSeq = 10L, version = 5L, source = ActivityJointRemoteReadSource.Realtime)
+        assertNull(ledger.askAgain(jointChannel), "no version served: cannot tell")
+        assertNull(ledger.askAgain(served(version = 5L, unread = 1)), "the answer has the read")
+        assertFalse(ledger.olderThanSettled(served(version = 4L, unread = 1)), "no answer showed it read yet")
+
+        ledger.noteServed(served(version = 5L, unread = 0))
+        assertTrue(ledger.olderThanSettled(served(version = 4L, unread = 1)))
+        val unknownTime = served(version = 4L, unread = 1).copy(lastMessageId = MessageId("m-x"), lastMessageAt = null)
+        assertFalse(ledger.olderThanSettled(unknownTime), "a message it cannot place is shown")
+        now = ActivityLocalMutationHoldMillis + 1L
+        assertFalse(ledger.olderThanSettled(served(version = 4L, unread = 1)), "past the bound the answer is taken")
+
+        // The server's read state is gone: its versions begin again.
+        ledger.noteServed(jointChannel.copy(readStateAbsent = true))
+        assertNull(ledger.versionOf("joint-1"))
     }
 }
