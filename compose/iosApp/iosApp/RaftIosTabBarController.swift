@@ -125,6 +125,13 @@ final class RaftIosTabBarController: UIViewController {
     private var sharedPanelTabKey: String?
     private var lastPublishedVerticalBarTabCount = 0
     private var isSyncingVerticalBarHosting = false
+    private var pendingVerticalBarHostingSync = false
+    private var pendingVerticalBarHostingAnimated = false
+    private var verticalBarHostingSyncGeneration: UInt64 = 0
+    private var isDetachingFromParent = false
+    /// Test seam: when non-nil, overrides `RaftIosSideColumnIsActive(window)` so `iosAppTests` can
+    /// exercise iPhone Duo vertical-bar transitions on standard simulators.
+    @objc var raftSideColumnActiveOverride: NSNumber?
     private var tabBarVisible: Bool?
     private var reportedBand: RaftIosTabBarBand?
     private var tapGate = RaftIosTabTapGate()
@@ -159,6 +166,21 @@ final class RaftIosTabBarController: UIViewController {
         super.init(nibName: nil, bundle: nil)
     }
 
+    /// Test seam: builds a real `RaftIosTabBarController` with a dummy content controller and
+    /// isolated bridge so `iosAppTests` can verify vertical-bar re-hosting without Compose.
+    @objc(raftMakeForTestingWithContentController:)
+    static func makeForTesting(contentController: UIViewController) -> RaftIosTabBarController {
+        let hostId = "test-\(UUID().uuidString)"
+        let bridge = RaftNativeTabBarBridge()
+        RaftNativeTabBarRegistry.shared.register(hostId: hostId, bridge: bridge)
+        return RaftIosTabBarController(
+            content: contentController,
+            bridge: bridge,
+            hostId: hostId,
+            keepsEdgeTouches: { _ in false }
+        )
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
@@ -189,11 +211,17 @@ final class RaftIosTabBarController: UIViewController {
     override func willMove(toParent parent: UIViewController?) {
         super.willMove(toParent: parent)
         if parent == nil {
+            isDetachingFromParent = true
+            verticalBarHostingSyncGeneration &+= 1
+            pendingVerticalBarHostingSync = false
+            pendingVerticalBarHostingAnimated = false
             RaftIosNavigationHostViewController.detachOverlayChild(
                 systemTabBarController,
                 overlayView: overlayView
             )
             notifyVerticalBarTabCountIfNeeded()
+        } else {
+            isDetachingFromParent = false
         }
     }
 
@@ -294,11 +322,19 @@ final class RaftIosTabBarController: UIViewController {
         syncVerticalBarHosting(animated: false)
     }
 
+    private func isSideColumnActive(in window: UIWindow?) -> Bool {
+        if let override = raftSideColumnActiveOverride {
+            return override.boolValue
+        }
+        return RaftIosSideColumnIsActive(window)
+    }
+
     private func currentVerticalBarTabCount() -> Int {
-        guard tabBarVisible == true,
+        guard !isDetachingFromParent,
+              tabBarVisible == true,
               displayedTabCount > 0,
               let window = overlayView.window ?? viewIfLoaded?.window,
-              RaftIosSideColumnIsActive(window) else {
+              isSideColumnActive(in: window) else {
             return 0
         }
         return displayedTabCount
@@ -320,31 +356,64 @@ final class RaftIosTabBarController: UIViewController {
     /// enclosing `RaftIosNavigationHostViewController` above `UINavigationController.view`. Off
     /// Duo (or on Duo inner portrait where no vertical bar is active), `systemTabBarController`
     /// and `overlayView` stay inside `self` so normal iPhone push/pop transitions remain unchanged.
+    ///
+    /// Cross-parent reparenting (`removeFromParent` / `addChild` / `removeFromSuperview` /
+    /// `addSubview`) is coalesced onto the next main-queue turn so synchronous UIKit trait, layout,
+    /// and appearance traversals never mutate an ancestor container's children/subviews mid-pass
+    /// (Hands 14eb07bb).
     private func syncVerticalBarHosting(animated: Bool) {
-        guard isViewLoaded, !isSyncingVerticalBarHosting else { return }
-        isSyncingVerticalBarHosting = true
-        defer { isSyncingVerticalBarHosting = false }
+        performVerticalBarHostingSync(animated: animated, allowImmediateReparent: false)
+    }
+
+    private func scheduleVerticalBarHostingSync(animated: Bool) {
+        pendingVerticalBarHostingAnimated = pendingVerticalBarHostingAnimated || animated
+        guard !pendingVerticalBarHostingSync else { return }
+        pendingVerticalBarHostingSync = true
+        let generation = verticalBarHostingSyncGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  self.pendingVerticalBarHostingSync,
+                  self.verticalBarHostingSyncGeneration == generation else {
+                return
+            }
+            let deferredAnimated = self.pendingVerticalBarHostingAnimated
+            self.pendingVerticalBarHostingSync = false
+            self.pendingVerticalBarHostingAnimated = false
+            self.performVerticalBarHostingSync(animated: deferredAnimated, allowImmediateReparent: true)
+        }
+    }
+
+    private func performVerticalBarHostingSync(animated: Bool, allowImmediateReparent: Bool) {
+        guard isViewLoaded, !isDetachingFromParent, !isSyncingVerticalBarHosting else { return }
 
         let nav = navigationController
         let window = nav?.view.window ?? view.window
-        let sideColumnActive = RaftIosSideColumnIsActive(window)
+        let sideColumnActive = isSideColumnActive(in: window)
         let shellPage = parent
         let isRootOfNav = nav != nil && shellPage != nil && nav?.viewControllers.first === shellPage
         let isAtShellRoot = nav == nil || (shellPage != nil && nav?.topViewController === shellPage)
         let topPageName = (nav?.topViewController as? RaftPageViewController)?.raftPageName
         let host = nav?.parent as? RaftIosNavigationHostViewController
 
-        if sideColumnActive, isRootOfNav, let host, host.isViewLoaded {
+        let targetParent: UIViewController =
+            (sideColumnActive && isRootOfNav && host?.isViewLoaded == true) ? host! : self
+        let needsReparent =
+            systemTabBarController.parent !== targetParent ||
+            overlayView.superview !== targetParent.view
+
+        if needsReparent && !allowImmediateReparent {
+            scheduleVerticalBarHostingSync(animated: animated)
+            return
+        }
+
+        isSyncingVerticalBarHosting = true
+        defer { isSyncingVerticalBarHosting = false }
+
+        if needsReparent {
             RaftIosNavigationHostViewController.hostOverlayChild(
                 systemTabBarController,
                 overlayView: overlayView,
-                in: host
-            )
-        } else {
-            RaftIosNavigationHostViewController.hostOverlayChild(
-                systemTabBarController,
-                overlayView: overlayView,
-                in: self
+                in: targetParent
             )
         }
 
