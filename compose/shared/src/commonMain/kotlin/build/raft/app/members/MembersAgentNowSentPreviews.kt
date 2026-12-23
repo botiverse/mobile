@@ -10,6 +10,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import build.raft.app.data.AGENT_LOUNGE_SLUG_PREFIX
 import build.raft.app.data.AgentActivityOverviewRepository
 import build.raft.app.data.AgentActivityTurn
+import build.raft.app.data.AgentNowConversationPlaceLoader
 import build.raft.app.data.AgentSentMessagePreviewReader
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.RaftAgentLounges
@@ -107,7 +108,8 @@ internal fun membersSentMessagePlaceLabel(
 
 /**
  * Mounts an [AgentSentMessagePreviewReader] for the open Member Detail route (`slock#19515` +
- * `slock#19525`): reads each finished turn's last readable sent message at most every 30 s, tracks
+ * `slock#19525`): shows each finished turn's last readable sent message as the turn brings it, or
+ * reads it by id at most every 30 s, tracks
  * live `message:updated` / `message:hidden` realtime events, and filters local deletes immediately.
  */
 @Composable
@@ -125,6 +127,13 @@ internal fun rememberMembersAgentNowSentPreviewsBinding(
     val cleanServer = serverId?.trim()?.takeIf { it.isNotEmpty() }
     val reader =
         remember(cleanServer, repo, conversationIdentityProvider, networkClient, scope) {
+            val placeLoader =
+                AgentNowConversationPlaceLoader(
+                    scope = scope,
+                    fetchRemote = { id ->
+                        networkClient?.let { client -> fetchAgentNowConversationPlaceInfo(client, cleanServer, id) }
+                    },
+                )
             AgentSentMessagePreviewReader(
                 scope = scope,
                 loadReply = { id -> repo.loadReply(DataRequestPriority.Background, id) },
@@ -138,11 +147,7 @@ internal fun rememberMembersAgentNowSentPreviewsBinding(
                                     ?.toAgentNowConversationPlaceInfo()
                             }
                         },
-                        fetchRemote = { id ->
-                            networkClient?.let { client ->
-                                fetchAgentNowConversationPlaceInfo(client, cleanServer, id)
-                            }
-                        },
+                        fetchRemote = placeLoader::load,
                     )
                 },
             )
