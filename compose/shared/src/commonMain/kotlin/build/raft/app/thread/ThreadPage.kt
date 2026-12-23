@@ -1006,7 +1006,7 @@ private fun ThreadPageScreen(
                     channelId = channelId,
                     messageId = messageId,
                 ) { viewer ->
-                    var failureHttpCode: Int? = null
+                    var failure: ThreadApiResult.Failure? = null
                     // #proj-mobile:#274: a quote behind the Free plan's history window is answered from
                     // the memo, not asked again each time its row comes on screen.
                     val read =
@@ -1017,7 +1017,7 @@ private fun ThreadPageScreen(
                         ) {
                             client.messageContext(messageId, channelId).also { apiResult ->
                                 if (apiResult is ThreadApiResult.Failure) {
-                                    failureHttpCode = apiResult.code
+                                    failure = apiResult
                                 }
                             }
                         }
@@ -1041,11 +1041,7 @@ private fun ThreadPageScreen(
                         is RaftQuotedPermalinkContextRead.HistoryLimited ->
                             ThreadQuotedPermalinkFetchOutcome.Older(read.target)
                         RaftQuotedPermalinkContextRead.Unavailable ->
-                            if (failureHttpCode == 403 || failureHttpCode == 404) {
-                                ThreadQuotedPermalinkFetchOutcome.DefinitiveUnavailable
-                            } else {
-                                ThreadQuotedPermalinkFetchOutcome.TransientFailure
-                            }
+                            threadQuotedPermalinkFailureOutcome(failure?.code, failure?.retryAfterMillis)
                     }
                 }
             }

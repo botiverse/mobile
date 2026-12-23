@@ -8,6 +8,7 @@ import build.raft.app.thread.ThreadQuotedPermalinkFetchOutcome
 import build.raft.app.thread.ThreadQuotedPermalinkLoadResult
 import build.raft.app.thread.ThreadQuotedPermalinkMessage
 import build.raft.app.thread.ThreadQuotedPermalinkUiState
+import build.raft.app.thread.threadQuotedPermalinkFailureOutcome
 import build.raft.app.thread.toQuotedPermalinkUiState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -341,6 +342,49 @@ class ThreadQuotedPermalinkCacheTest {
             ThreadQuotedPermalinkCacheLookup.Miss,
             cache.peekLookup(viewerA2.userId, viewerA2.serverId, "chan-1", "msg-403-b"),
         )
+    }
+
+    @Test
+    fun rateLimitedQuoteIsNotAskedAgainUntilItsWaitIsOver() = runTest {
+        // Retry-After (ms) -> how long the quote is left alone: a minute without one, at most ten.
+        for ((retryAfterMillis, wait) in listOf(90_000L to 90.seconds, null to 60.seconds, 86_400_000L to 10.minutes)) {
+            val clock = TestTimeSource()
+            val cache = ThreadQuotedPermalinkCache(timeSource = clock)
+            var calls = 0
+            // What a row does each time it is composed: look up, and load on a miss.
+            suspend fun compose(httpCode: Int): ThreadQuotedPermalinkLoadResult =
+                cache.getOrFetchResult({ viewerA1 }, "chan-1", "msg-429") {
+                    calls += 1
+                    threadQuotedPermalinkFailureOutcome(httpCode, retryAfterMillis)
+                }
+
+            assertEquals(ThreadQuotedPermalinkLoadResult.Unavailable, compose(429))
+            clock += wait - 1.seconds
+            assertEquals(
+                ThreadQuotedPermalinkCacheLookup.KnownUnavailable,
+                cache.peekLookup(viewerA1.userId, viewerA1.serverId, "chan-1", "msg-429"),
+            )
+            compose(429)
+            assertEquals(1, calls, "inside the wait, Retry-After=$retryAfterMillis")
+
+            clock += 1.seconds
+            compose(503)
+            assertEquals(2, calls, "after the wait, Retry-After=$retryAfterMillis")
+            // Any other passing failure is still not remembered.
+            compose(503)
+            assertEquals(3, calls)
+        }
+    }
+
+    @Test
+    fun rateLimitedReadDoesNotDropAQuoteAnotherRowLoadedMeanwhile() = runTest {
+        val cache = ThreadQuotedPermalinkCache()
+        val loaded = quotedMessage("msg-1")
+        cache.getOrFetchResult({ viewerA1 }, "chan-1", "msg-1") {
+            cache.put(viewerA1.userId, viewerA1.serverId, "chan-1", "msg-1", loaded)
+            ThreadQuotedPermalinkFetchOutcome.RateLimited(60.seconds)
+        }
+        assertEquals(loaded, cache.peek(viewerA1.userId, viewerA1.serverId, "chan-1", "msg-1"))
     }
 
     @Test

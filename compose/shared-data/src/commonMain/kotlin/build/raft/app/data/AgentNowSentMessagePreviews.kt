@@ -236,6 +236,8 @@ private suspend fun lookupConversationWithFallback(
  * - Fences overlapping reads per message id with a monotonic copy counter (`copies`).
  * - Drops retracted/hidden/4xx-refused/wordless messages permanently (`Long.MAX_VALUE`), while
  *   retaining existing previews across transient read errors and retrying on the next reload.
+ * - After a 429 leaves that message alone for [messageContextRateLimitWaitMillis], keeping its preview
+ *   (#proj-mobile:#737; web still asks again with the next turns).
  * - Re-reads immediately if a live edit lands while the first read is in flight or turns a
  *   previously wordless message into one with visible words.
  */
@@ -255,6 +257,8 @@ private suspend fun lookupConversationWithFallback(
      * - [Long.MIN_VALUE] = updated by a live event; eligible for immediate re-read on the next turn reload.
      */
     private val readAt = mutableMapOf<MessageId, Long>()
+    /** When a message answered 429 may be read again; no reload or edit reads it sooner. */
+    private val rateLimitedUntil = mutableMapOf<MessageId, Long>()
     private val copies = mutableMapOf<MessageId, Long>()
     private val shown = mutableSetOf<MessageId>()
     private val activeReads = mutableMapOf<MessageId, Job>()
@@ -288,8 +292,13 @@ private suspend fun lookupConversationWithFallback(
         if (!gone && content == null) return
         if (!gone && messageId !in shown) {
             // An edit landed while the first read was in flight, or a previously wordless message
-            // gained words: re-read right away (superseding any earlier copy).
-            launchRead(messageId)
+            // gained words: re-read right away (superseding any earlier copy), or once a 429's wait is over.
+            if (rateLimitWaitMillis(messageId, nowMillis()) > 0L) {
+                readAt[messageId] = Long.MIN_VALUE
+                readDue(latestTurns)
+            } else {
+                launchRead(messageId)
+            }
             return
         }
         nextCopy(messageId)
@@ -315,6 +324,7 @@ private suspend fun lookupConversationWithFallback(
         activeReads.values.forEach { it.cancel() }
         activeReads.clear()
         readAt.clear()
+        rateLimitedUntil.clear()
         copies.clear()
         shown.clear()
         latestTurns = emptyList()
@@ -325,6 +335,7 @@ private suspend fun lookupConversationWithFallback(
         if (disposed) return
         val now = nowMillis()
         var maxWait = 0L
+        var maxRateLimitWait = 0L
         val seenIds = mutableSetOf<MessageId>()
         for (turn in turns) {
             val id = turn.lastSentMessageId ?: continue
@@ -336,17 +347,22 @@ private suspend fun lookupConversationWithFallback(
                     null, Long.MIN_VALUE -> 0L
                     else -> (last + rereadIntervalMillis) - now
                 }
-            if (dueIn <= 0L) {
+            val rateLimitWait = rateLimitWaitMillis(id, now)
+            if (rateLimitWait > 0L) {
+                maxRateLimitWait = maxOf(maxRateLimitWait, rateLimitWait, dueIn)
+            } else if (dueIn <= 0L) {
                 launchRead(id)
             } else if (dueIn > maxWait) {
                 maxWait = dueIn
             }
         }
-        if (maxWait > 0L) {
+        // A 429's wait may be minutes: it must not hold back the others' makeup read, whose own readDue schedules it.
+        val makeupWait = if (maxWait > 0L) maxWait else maxRateLimitWait
+        if (makeupWait > 0L) {
             makeupJob?.cancel()
             makeupJob =
                 scope.launch {
-                    delay(maxWait)
+                    delay(makeupWait)
                     if (!disposed) {
                         readDue(latestTurns)
                     }
@@ -354,8 +370,12 @@ private suspend fun lookupConversationWithFallback(
         }
     }
 
+    private fun rateLimitWaitMillis(id: MessageId, now: Long): Long =
+        rateLimitedUntil[id]?.let { until -> (until - now).coerceAtLeast(0L) } ?: 0L
+
     private fun launchRead(id: MessageId) {
         val copy = nextCopy(id)
+        rateLimitedUntil.remove(id)
         readAt[id] = nowMillis()
         activeReads.remove(id)?.cancel()
         activeReads[id] =
@@ -373,6 +393,12 @@ private suspend fun lookupConversationWithFallback(
                     AgentActivityTurnReply.Failed -> {
                         // Passing failure: keep any already-shown preview and retry on the next reload.
                         readAt.remove(id)
+                        return@launch
+                    }
+                    is AgentActivityTurnReply.RateLimited -> {
+                        // Keep any already-shown preview; the wait is never shorter than the re-read floor.
+                        rateLimitedUntil[id] =
+                            nowMillis() + maxOf(rereadIntervalMillis, messageContextRateLimitWaitMillis(reply.retryAfterMillis))
                         return@launch
                     }
                     AgentActivityTurnReply.Unavailable -> {

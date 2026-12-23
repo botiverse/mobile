@@ -238,7 +238,9 @@ class AgentActivityOverviewParserTest {
                 "agents/agent-3/activity-summaries" to HomeNetworkResponse(200, """{"rows":[]}"""),
                 "messages/context/hidden" to HomeNetworkResponse(403, null),
                 "messages/context/flaky" to HomeNetworkResponse(503, null),
-                "messages/context/offline" to HomeNetworkResponse(0, null)
+                "messages/context/offline" to HomeNetworkResponse(0, null),
+                "messages/context/limited" to
+                    HomeNetworkResponse(429, null, """{"code":"rate_limited"}""", responseHeaders = mapOf("Retry-After" to listOf("90"))),
             )
         )
         val repository = RealAgentActivityOverviewRepository(client)
@@ -253,6 +255,10 @@ class AgentActivityOverviewParserTest {
         // Passing failures are not "unavailable": the store asks again.
         assertEquals(AgentActivityTurnReply.Failed, repository.loadReply(DataRequestPriority.Visible, MessageId("flaky")))
         assertEquals(AgentActivityTurnReply.Failed, repository.loadReply(DataRequestPriority.Visible, MessageId("offline")))
+        assertEquals(
+            AgentActivityTurnReply.RateLimited(retryAfterMillis = 90_000L),
+            repository.loadReply(DataRequestPriority.Visible, MessageId("limited")),
+        )
     }
 
     @Test

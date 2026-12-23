@@ -1,7 +1,9 @@
 package build.raft.app.data
 
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 
 /**
@@ -73,5 +75,26 @@ class MessageContextHistoryLimitedApiTest {
         assertNull(parseMessageContextHiddenTarget("""{"data":$upstreamBody}"""))
         assertNull(parseMessageContextHiddenTarget(""))
         assertNull(parseMessageContextHiddenTarget("not json"))
+    }
+
+    /** #proj-mobile:#737: the quote card leaves a rate-limited message alone for the wait its 429 names. */
+    @Test
+    fun aRateLimitedContextReadCarriesItsRetryAfter() = runTest {
+        val header = mapOf("retry-after" to listOf("90"))
+        val api =
+            RaftThreadApiClient(
+                NetworkRaftThreadApi(
+                    RecordingActivityOverviewNetworkClient(
+                        mapOf(
+                            "messages/context/limited" to
+                                HomeNetworkResponse(429, null, """{"code":"rate_limited"}""", responseHeaders = header),
+                            "messages/context/down" to HomeNetworkResponse(503, null, responseHeaders = header),
+                        )
+                    )
+                )
+            )
+        val limited = assertIs<ThreadApiResult.Failure>(api.messageContext("limited", "chan-1"))
+        assertEquals(429 to 90_000L, limited.code to limited.retryAfterMillis)
+        assertEquals(null, assertIs<ThreadApiResult.Failure>(api.messageContext("down", "chan-1")).retryAfterMillis)
     }
 }

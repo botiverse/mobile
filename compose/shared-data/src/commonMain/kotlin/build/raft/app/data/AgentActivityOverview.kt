@@ -647,6 +647,9 @@ sealed interface AgentActivityTurnReply {
 
     /** The request failed for a passing reason (network, 5xx, empty body): worth asking again. */
     data object Failed : AgentActivityTurnReply
+
+    /** 429: a passing failure too, but an automatic reader waits [retryAfterMillis] (`Retry-After`, null when absent) first. */
+    data class RateLimited(val retryAfterMillis: Long?) : AgentActivityTurnReply
 }
 
 const val AGENT_ACTIVITY_OVERVIEW_PAGE_SIZE: Int = 30
@@ -770,7 +773,8 @@ class RealAgentActivityOverviewRepository(
             query = listOf("before" to "0", "after" to "0"),
             serverIdOverride = pendingContextPage?.serverId?.let(::ServerId),
         )
-        if (response.code in 400..499 && response.code != 408 && response.code != 429) {
+        if (response.code == 429) return AgentActivityTurnReply.RateLimited(response.raftRetryAfterMillis())
+        if (response.code in 400..499 && response.code != 408) {
             return AgentActivityTurnReply.Unavailable
         }
         val body = response.bodyText?.takeIf { response.isSuccessful && it.isNotBlank() }
