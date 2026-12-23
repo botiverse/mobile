@@ -47,6 +47,10 @@ class SyncCoreBackgroundPrefetchQueueTest {
 
         override suspend fun isFresh(target: SyncCorePrefetchTarget): Boolean = freshCheck(target)
 
+        var pausedUntilMillis = 0L
+
+        override suspend fun pausedForMillis(): Long = (pausedUntilMillis - clock()).coerceAtLeast(0L)
+
         override suspend fun fetch(target: SyncCorePrefetchTarget, submittedOwner: String): SyncCorePrefetchFetchOutcome {
             owners += submittedOwner
             val request = currentCoroutineContext()[RaftPrefetchRequestContext]
@@ -182,6 +186,21 @@ class SyncCoreBackgroundPrefetchQueueTest {
         runCurrent()
         assertEquals(listOf("a"), h.fetchedIds())
         assertEquals(3, h.queue.availableTokens)
+    }
+
+    @Test
+    fun targetsWaitWhileTheAccountIsHeldByA429OfAnotherEarlyLoad() = runTest {
+        // #proj-mobile:#743: an Activity prewarm used up the account's message context limit.
+        val h = Harness(this, backgroundScope)
+        h.fetcher.pausedUntilMillis = 30_000L
+        h.submit(reply("a"))
+        advanceTimeBy(29_999)
+        runCurrent()
+        assertEquals(emptyList(), h.fetchedIds())
+        assertEquals(4, h.queue.availableTokens)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf("a" to 30_000L), h.fetcher.fetched)
     }
 
     @Test

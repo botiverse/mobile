@@ -283,7 +283,7 @@ import kotlin.time.TimeSource
                     perAttemptTimeoutMillis = perAttemptTimeoutMillis,
                     includeServerId = includeServerId,
                 ).also { response ->
-                    currentCoroutineContext()[RaftRateLimitNote]?.noteAnswer(response.code, response.raftRetryAfterMillis())
+                    currentCoroutineContext()[RaftRateLimitNote]?.noteAnswer(path, response.code, response.raftRetryAfterMillis())
                 }
         if (prefetch.aborted) {
             // The queue dropped this prefetch (owner change, app backgrounded): work it started on another
@@ -340,7 +340,10 @@ import kotlin.time.TimeSource
             }
         // Only what the prefetch itself was answered feeds its backoff and pause: a read an open took over (or a
         // retry that went out for an open that joined it) is the open's, its 5xx / 429 included.
-        if (!sharedRead.answeredForOpen) prefetch.noteAnswer(response.code, response.raftRetryAfterMillis())
+        if (!sharedRead.answeredForOpen) {
+            prefetch.noteAnswer(response.code, response.raftRetryAfterMillis())
+            currentCoroutineContext()[RaftRateLimitNote]?.noteAnswer(path, response.code, response.raftRetryAfterMillis())
+        }
         return response
     }
 

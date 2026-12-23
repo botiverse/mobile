@@ -12,6 +12,7 @@ import build.raft.app.data.DataResult
 import build.raft.app.data.InMemoryRaftAuthSessionStore
 import build.raft.app.data.RaftPrefetchRequestContext
 import build.raft.app.data.RaftPrefetchTier
+import build.raft.app.data.RaftRateLimitNote
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.ReadReceiptCoordinator
 import build.raft.app.data.ReadReceiptOwner
@@ -102,6 +103,25 @@ class ThreadSyncCorePrefetchLoaderTest {
         assertEquals(emptyList(), networkApi.readSeqRequests)
         assertEquals(0, request.refusedWrites, "the prefetch did not even try a write")
         readScope.cancel()
+    }
+
+    @Test
+    fun onlyAMessageContext429OfAPrefetchHoldsTheAccountsEarlyLoads() = runTest {
+        // #proj-mobile:#743: the server may refuse prefetch traffic alone; the queue's own backoff covers that.
+        listOf("messages/channel/thread-m1" to false, "messages/context/m1" to true).forEach { (path, held) ->
+            val rig = prefetchRig()
+            val fetcher = rig.dataSource.syncCorePrefetchFetcher
+            rig.repository.onGetThread = { currentCoroutineContext()[RaftRateLimitNote]?.noteAnswer(path, 429, 30_000L) }
+            val owner = assertNotNull(rig.dataSource.syncCorePrefetchOwnerKey())
+            assertEquals(0L, fetcher.pausedForMillis())
+
+            withContext(RaftPrefetchRequestContext(RaftPrefetchTier.P1)) { fetcher.fetch(rig.target, owner) }
+
+            assertEquals(held, fetcher.pausedForMillis() > 0L, path)
+            rig.payloadStore.prewarmRateLimitPause.clear()
+            assertEquals(0L, fetcher.pausedForMillis())
+            rig.readScope.cancel()
+        }
     }
 
     @Test
