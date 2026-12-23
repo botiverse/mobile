@@ -4,21 +4,24 @@ import build.raft.app.data.ActivityReplyThreadPrewarmKey
 import build.raft.app.data.ActivityReplyThreadPrewarmMarker
 import build.raft.app.data.InboxItem
 import build.raft.app.data.isTaskConversation
+import build.raft.app.data.showsUnread
 import build.raft.app.model.InboxItemKind
 
 /**
- * #proj-mobile:#743: at most this many rows of the viewport are warmed (the topmost ones), so a tall
- * window does not queue a page of requests. The store loads two of them at a time.
+ * #proj-mobile:#743: at most this many rows of the viewport are warmed, so a tall window does not queue a
+ * page of requests. The store loads two of them at a time, in this order. A pressed row is not one of them:
+ * it goes ahead of them all.
  */
 internal const val ActivityVisiblePrewarmCap = 12
 
-/** The first [cap] visible rows (in display order) as prewarm markers. */
+/** The visible rows as prewarm markers, at most [cap]: the unread ones first, then the read ones, each top first. */
 internal fun activityVisiblePrewarmMarkers(
     visibleItems: List<InboxItem>,
     serverId: String,
     cap: Int = ActivityVisiblePrewarmCap,
 ): List<ActivityReplyThreadPrewarmMarker> =
     visibleItems
+        .sortedBy { item -> !item.showsUnread }
         .asSequence()
         .mapNotNull { item -> item.toActivityPrewarmMarker(serverId) }
         .distinctBy { marker -> marker.key }

@@ -99,10 +99,10 @@ private const val SharedActivityTailPrewarmDepthCap = 20
 private const val SharedActivityPrewarmSettleMillis = 250L
 
 /**
- * #proj-mobile:#743: a prewarm's answer when the server refused it with a 429. Its
- * [ScreenError.retryAfterMillis] is the `Retry-After`, null when the server named none.
+ * #proj-mobile:#743: pressed rows loading at once, beside the visible ones. Two, so a press right after
+ * another still loads ahead; a further one then waits for its open to ask.
  */
-@RaftCoreInternalApi const val ActivityPrewarmRateLimitedCode = "thread_prewarm_rate_limited"
+private const val SharedActivityPressedPrewarmConcurrency = 2
 
 private data class ActivityRealtimeHighWater(
     val marker: MessageId?,
@@ -436,6 +436,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     // Shared with every visible thread page (owned by SharedThreadPayloadStore): while one is loading
     // its first content, reply prewarm does not START new loads.
     private var foregroundLoadGate: SharedForegroundLoadGate = SharedForegroundLoadGate(),
+    // #proj-mobile:#743: the wait after a 429 of any prewarm. The loads write it; shared like the gate above.
+    private var prewarmRateLimitPause: PrewarmRateLimitPause = PrewarmRateLimitPause(),
     private val tailPrewarmDepthCap: Int = SharedActivityTailPrewarmDepthCap,
     private var persistSlices: List<MviPersistSlice<SharedActivityState, SharedActivityIntent>> = emptyList(),
     /**
@@ -792,9 +794,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private val replyPrewarmJobs = mutableMapOf<ActivityReplyThreadPrewarmKey, Job>()
     /** Prewarms past the semaphore and the foreground gate, i.e. actually loading. */
     private val replyPrewarmFetchingKeys = mutableListOf<ActivityReplyThreadPrewarmKey>()
-    private var pressedPrewarmJob: Job? = null
-    /** #proj-mobile:#743: no prewarm starts before this ([nowMillis]): the server answered one with a 429. */
-    private var replyPrewarmBlockedUntilMillis = Long.MIN_VALUE
+    /** Loads of pressed rows still running (guarded by [replyPrewarmOwnerLock]). */
+    private val pressedPrewarmJobs = mutableListOf<Job>()
     private var tailPrewarmLoopJob: Job? = null
     private var tailInFlightJob: Job? = null
     private var tailDrainBarrier: Job? = null
@@ -1130,6 +1131,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         replyThreadContentCached: (suspend (ActivityReplyThreadPrewarmMarker) -> Boolean)? = null,
         replyThreadFreshnessLedger: SharedThreadFreshnessLedger? = null,
         foregroundLoadGate: SharedForegroundLoadGate? = null,
+        prewarmRateLimitPause: PrewarmRateLimitPause? = null,
         persistSlices: List<MviPersistSlice<SharedActivityState, SharedActivityIntent>> = this.persistSlices,
         readReceiptCoordinator: ReadReceiptCoordinator? = this.readReceiptCoordinator,
         readReceiptOwnerFactory: ((String, String) -> ReadReceiptOwner)? = this.readReceiptOwnerFactory,
@@ -1161,6 +1163,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
         if (foregroundLoadGate != null) {
             this.foregroundLoadGate = foregroundLoadGate
+        }
+        if (prewarmRateLimitPause != null) {
+            this.prewarmRateLimitPause = prewarmRateLimitPause
         }
         this.persistSlices = persistSlices
         this.readReceiptCoordinator = readReceiptCoordinator
@@ -1869,7 +1874,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 try {
                     delay(SharedActivityPrewarmSettleMillis)
                     val result: DataResult<Unit>? =
-                        withReplyPrewarmPermit {
+                        withReplyPrewarmPermit(key.serverId) {
                             // A conversation is judged with its anchor message, by the prewarm itself.
                             if (!key.isConversation && replyThreadContentCached(marker)) return@withReplyPrewarmPermit null
                             awaitForegroundLoadIdle(key)
@@ -1983,8 +1988,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         synchronized(replyPrewarmOwnerLock) {
                             if (replyPrewarmJobs[key] !== currentJob) return@synchronized null
                             replyPrewarmJobs.remove(key)
+                            // The row may be back on screen while this job, cancelled when it left, was still
+                            // ending (its load had been sent and goes on): it is asked for again, and finds
+                            // that load's answer in the slot.
                             visibleReplyPrewarmMarkers[key]
-                                ?.takeIf { latest -> latest.contentGeneration !== marker.contentGeneration }
+                                ?.takeIf { latest ->
+                                    latest.contentGeneration !== marker.contentGeneration || currentJob?.isCancelled == true
+                                }
                         }
                     retryMarker?.let(::launchReplyThreadPrewarm)
                 }
@@ -2017,65 +2027,60 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * Runs [load] on one of the [SharedActivityReplyPrewarmConcurrency] prewarm permits, never while a 429's
      * wait runs (#proj-mobile:#743): what is queued then stays queued, holding no permit, until it is over.
      */
-    private suspend fun <T> withReplyPrewarmPermit(load: suspend () -> T): T {
+    private suspend fun <T> withReplyPrewarmPermit(serverId: String, load: suspend () -> T): T {
         while (true) {
-            val wait = replyPrewarmBlockedForMillis()
+            val wait = replyPrewarmPausedForMillis(serverId)
             if (wait > 0L) {
                 delay(wait)
                 continue
             }
             replyPrewarmSemaphore.acquire()
             try {
-                if (replyPrewarmBlockedForMillis() <= 0L) return load()
+                if (replyPrewarmPausedForMillis(serverId) <= 0L) return load()
             } finally {
                 replyPrewarmSemaphore.release()
             }
         }
     }
 
-    private fun replyPrewarmBlockedForMillis(): Long =
-        synchronized(replyPrewarmOwnerLock) {
-            val until = replyPrewarmBlockedUntilMillis
-            if (until == Long.MIN_VALUE) 0L else (until - nowMillis()).coerceAtLeast(0L)
-        }
+    private fun replyPrewarmPausedForMillis(serverId: String): Long =
+        prewarmRateLimitPause.remainingMillis(
+            accountId = _state.value.ownerUserId?.trim().orEmpty(),
+            serverId = serverId,
+        )
 
+    /** Returns when the load is over, also for a row that left meanwhile: its permit covers the real request. */
     private suspend fun fetchReplyPrewarm(marker: ActivityReplyThreadPrewarmMarker): DataResult<Unit> {
         synchronized(replyPrewarmOwnerLock) { replyPrewarmFetchingKeys += marker.key }
-        val result =
-            try {
-                prewarmReplyThread(marker)
-            } finally {
-                synchronized(replyPrewarmOwnerLock) { replyPrewarmFetchingKeys -= marker.key }
-            }
-        val error = (result as? DataResult.Error)?.error
-        if (error?.code == ActivityPrewarmRateLimitedCode) {
-            val wait = messageContextRateLimitWaitMillis(error.retryAfterMillis)
-            synchronized(replyPrewarmOwnerLock) {
-                replyPrewarmBlockedUntilMillis = maxOf(replyPrewarmBlockedUntilMillis, nowMillis() + wait)
-            }
-            diagnosticsLogger("activity_reply_prewarm_rate_limited waitMs=$wait serverId=${marker.key.serverId}")
+        return try {
+            prewarmReplyThread(marker)
+        } finally {
+            synchronized(replyPrewarmOwnerLock) { replyPrewarmFetchingKeys -= marker.key }
         }
-        return result
     }
 
     /**
      * #proj-mobile:#743: the person pressed a row, so its open is likely a moment away: its message is
      * loaded now, ahead of the visible rows (no settle, no permit, no foreground gate), into the slot
      * the open joins. A load of the row already running is left to finish: the open joins that one, so
-     * no second request goes out. A 429's wait holds here too (the open itself still asks).
+     * no second request goes out. A 429's wait holds here too (the open itself still asks). A press leaves
+     * the load of the row pressed before it alone: that one still records what came of it. At most
+     * [SharedActivityPressedPrewarmConcurrency] run at once.
      */
     private fun prewarmPressedRow(pressed: ActivityReplyThreadPrewarmMarker) {
         val marker = stampReplyThreadPrewarmMarker(pressed).copy(pressed = true)
         val key = marker.key
-        if (replyPrewarmBlockedForMillis() > 0L) return
-        val alreadyLoaded =
+        if (replyPrewarmPausedForMillis(key.serverId) > 0L) return
+        val skip =
             synchronized(replyPrewarmOwnerLock) {
-                key in replyPrewarmFetchingKeys || completedReplyPrewarmGenerations[key] === marker.contentGeneration
+                pressedPrewarmJobs.removeAll(Job::isCompleted)
+                key in replyPrewarmFetchingKeys ||
+                    completedReplyPrewarmGenerations[key] === marker.contentGeneration ||
+                    pressedPrewarmJobs.size >= SharedActivityPressedPrewarmConcurrency
             }
-        if (alreadyLoaded) return
+        if (skip) return
         // The row's own queued prewarm, if any, joins this load or finds its content when its turn comes.
-        pressedPrewarmJob?.cancel()
-        pressedPrewarmJob =
+        val job =
             scope.launch {
                 if (!key.isConversation && replyThreadContentCached(marker)) return@launch
                 val result =
@@ -2101,6 +2106,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         "serverId=${key.serverId} threadChannelId=${key.threadChannelId}"
                 )
             }
+        synchronized(replyPrewarmOwnerLock) { pressedPrewarmJobs += job }
     }
 
     /**
@@ -2173,9 +2179,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // would orphan it. On replan we therefore also cancel the still-alive tail job. A version
         // change keeps the same key in nextTail (so the key-based cancelReplyPrewarmJobsNotIn below
         // will NOT reap it), which is exactly the case that would otherwise leave A(v1) running
-        // while A(v2) is skipped as "already active". Cancelling this Activity-level waiter only
-        // unwinds the local await(); the shared app-scope canonical Deferred keeps running in the
-        // pool for any other observers joined to it.
+        // while A(v2) is skipped as "already active". Cancelling this Activity-level waiter drops a
+        // load that sent nothing yet; one already sent goes on, and the job ends with it.
         //
         // Persistent drain barrier: rapid consecutive replans (v1 -> v2 -> v3 ...) can arrive while
         // an earlier cancelled job is still unwinding AND the superseded loop is still parked before
@@ -2324,11 +2329,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         tailInFlightJob = null
         tailDrainBarrier?.cancel()
         tailDrainBarrier = null
-        pressedPrewarmJob?.cancel()
-        pressedPrewarmJob = null
         val jobsToCancel =
             synchronized(replyPrewarmOwnerLock) {
-                val jobs = replyPrewarmJobs.values.toList()
+                val jobs = replyPrewarmJobs.values + pressedPrewarmJobs
+                pressedPrewarmJobs.clear()
                 replyPrewarmJobs.clear()
                 visibleReplyPrewarmMarkers = emptyMap()
                 tailReplyPrewarmMarkers = emptyMap()

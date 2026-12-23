@@ -527,6 +527,10 @@ internal object SharedThreadStoreTestFakes {
         var ignoreThreadReplySummariesCancellation: Boolean = false
         var getReplyThreadStarted: CompletableDeferred<Unit>? = null
         var releaseGetReplyThread: CompletableDeferred<Unit>? = null
+        /** Runs in [getReplyThread] before it answers, in the caller's coroutine (as the network client would). */
+        var onGetReplyThread: (suspend () -> Unit)? = null
+        /** The same for [getMessageContext]. */
+        var onGetMessageContext: (suspend () -> Unit)? = null
         var createOrOpenStarted: CompletableDeferred<Unit>? = null
         var releaseCreateOrOpen: CompletableDeferred<Unit>? = null
         val messageContextStartedById: MutableMap<MessageId, CompletableDeferred<Unit>> = mutableMapOf()
@@ -599,6 +603,7 @@ internal object SharedThreadStoreTestFakes {
             getReplyThreadLimits += limit
             getReplyThreadStarted?.complete(Unit)
             releaseGetReplyThread?.await()
+            onGetReplyThread?.invoke()
             val resolvedThreadId = (createThreadResult as? DataResult.Content)?.data?.threadChannelId
             val resolvedResult = resolvedThreadId?.let { threadResultsById[ThreadId(it.value)] } ?: threadResult
             if (resolvedResult is DataResult.Empty &&
@@ -642,6 +647,7 @@ internal object SharedThreadStoreTestFakes {
             getMessageContextChannelIdRequests += channelId
             messageContextStartedById[messageId]?.complete(Unit)
             releaseMessageContextById[messageId]?.await()
+            onGetMessageContext?.invoke()
             if (messageContextDelayMillis > 0L) {
                 delay(messageContextDelayMillis)
             }

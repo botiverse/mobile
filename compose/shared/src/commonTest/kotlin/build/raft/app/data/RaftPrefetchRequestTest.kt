@@ -127,12 +127,12 @@ class RaftPrefetchRequestTest {
                     responseHeaders = mapOf("Retry-After" to listOf("12")),
                 )
             )
-        val note = RaftRateLimitNote()
+        val noted = mutableListOf<Long?>()
+        val note = RaftRateLimitNote { retryAfterMillis -> noted += retryAfterMillis }
 
         withContext(note) { client(executor).request(DataRequestPriority.Background, "messages/context/message-1") }
 
-        assertTrue(note.limited)
-        assertEquals(12_000L, note.retryAfterMillis)
+        assertEquals(listOf<Long?>(12_000L), noted)
     }
 
     @Test

@@ -1,6 +1,7 @@
 package build.raft.app.thread
 
 import build.raft.app.data.DataResult
+import build.raft.app.data.RaftRateLimitNote
 import build.raft.app.data.ScreenError
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -10,6 +11,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.TimeSource
 
 private const val SharedReplyThreadAccessFailureTtlMillis = 10_000L
@@ -113,6 +115,8 @@ internal class SharedReplyThreadAccessFlightStore<T>(
     ): DataResult<T> {
         var immediateFailure: DataResult.Error? = null
         var created: Deferred<DataResult<T>>? = null
+        // #proj-mobile:#743: a 429 of a load made ahead of a tap is noted from here too.
+        val rateLimitNote = currentCoroutineContext()[RaftRateLimitNote] ?: EmptyCoroutineContext
         val shared =
             mutex.withLock {
                 pruneFailuresLocked(nowMillis())
@@ -122,7 +126,7 @@ internal class SharedReplyThreadAccessFlightStore<T>(
                     return@withLock null
                 }
                 inFlight[key]
-                    ?: scope.async(start = CoroutineStart.LAZY) {
+                    ?: scope.async(rateLimitNote, start = CoroutineStart.LAZY) {
                         var terminal: DataResult<T>? = null
                         try {
                             fetch().also { result -> terminal = result }

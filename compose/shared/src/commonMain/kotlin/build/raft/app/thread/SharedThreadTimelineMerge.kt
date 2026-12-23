@@ -967,24 +967,33 @@ private fun build.raft.app.data.ChannelFileItem.filesSourceLabel(): String =
 /**
  * artin #111 (candidate-snapshot rule): a warmed channel / DM page is the answer to this route only when
  * it holds what the route asks for: the focused message for an anchored open, the newest messages
- * (nothing after the page) otherwise. A miss returns null, so the open fetches its own answer. Reply
- * threads keep their existing reuse unchanged.
+ * (nothing after the page) otherwise. A reply thread's page is its latest replies, so only a route that
+ * opens at a reply can miss it (#proj-mobile:#743: an older unread reply); its parent message is the page's
+ * header, not one of its replies. A miss returns null, so the open fetches its own answer.
+ *
+ * The page may have been loaded for another row of the same conversation: it is returned with this route's
+ * focus, as the open's own answer would be.
  */
 internal fun DataResult<RaftThreadScreenPayload>.takeUnlessWarmedConversationMisses(
     route: RaftThreadScreenPayload,
 ): DataResult<RaftThreadScreenPayload>? {
     val warmed = (this as? DataResult.Content)?.data ?: return this
-    if (warmed.surfaceKind == RaftThreadSurfaceKind.ReplyThread || route.surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
-        return this
-    }
+    val isReplyThread =
+        warmed.surfaceKind == RaftThreadSurfaceKind.ReplyThread || route.surfaceKind == RaftThreadSurfaceKind.ReplyThread
     val anchor = route.focusedMessageId?.takeIf { it.isNotBlank() && !it.isLocalPendingSendMessageId() }
     val answersRoute =
-        if (anchor != null) {
-            warmed.messages.any { message -> message.id == anchor }
-        } else {
-            !warmed.canLoadMoreAfter
+        when {
+            anchor == null -> isReplyThread || !warmed.canLoadMoreAfter
+            isReplyThread && (anchor == route.parentMessageId || anchor == route.originParentMessageId) -> true
+            else -> warmed.messages.any { message -> message.id == anchor }
         }
-    return this.takeIf { answersRoute }
+    if (!answersRoute) return null
+    return DataResult.Content(
+        warmed.copy(
+            focusedMessageId = route.focusedMessageId,
+            focusedMessageRequestNonce = route.focusedMessageRequestNonce,
+        )
+    )
 }
 
 internal fun RaftThreadScreenPayload.hasRenderableThreadContent(): Boolean =

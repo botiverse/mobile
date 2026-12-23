@@ -2865,7 +2865,7 @@ internal fun SharedActivityList(
         }
         val activityItemsByKey = presentedItems.associateBy(InboxItem::key)
         snapshotFlow {
-            // In display order (top first), so the cap keeps the topmost visible rows.
+            // In display order (top first), which [activityVisiblePrewarmMarkers] keeps within unread and read rows.
             listState.layoutInfo.visibleItemsInfo
                 .mapNotNull { itemInfo ->
                     itemInfo.key as? String

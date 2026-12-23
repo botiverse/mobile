@@ -9,7 +9,6 @@ import build.raft.app.ReplyThreadResolveKey
 import build.raft.app.thread.SharedThreadDataSource.FocusedInitialContextOutcome
 import build.raft.app.threadPayloadOwnerScopeId
 import build.raft.app.traceId
-import build.raft.app.data.ActivityPrewarmRateLimitedCode
 import build.raft.app.data.ActivityReplyThreadPrewarmKey
 import build.raft.app.data.ActivityReplyThreadPrewarmMarker
 import build.raft.app.data.ConversationRepository
@@ -39,6 +38,8 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+
+private const val PrewarmRateLimitedCode = "thread_prewarm_rate_limited"
 
 /**
  * The reply-thread resolutions of [SharedThreadDataSource] (which thread stream a parent message
@@ -276,7 +277,6 @@ internal class ThreadReplyThreadPrewarm(
         val durableRevAtRequest =
             replyResolutionScope.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?.let { partition -> enteredScopeSnapshotLoader?.currentLocalRev(partition) }
-        val rateLimit = RaftRateLimitNote()
         val result =
             payloadCache.prewarm(
                 serverId = key.serverId,
@@ -284,8 +284,9 @@ internal class ThreadReplyThreadPrewarm(
                 ownerScopeId = payloadOwnerScopeId,
                 pooled = !marker.pressed,
             ) {
+                rateLimitPausedResultOrNull(replyResolutionScope.provenance)?.let { return@prewarm it }
                 val fetched =
-                    withContext(rateLimit) {
+                    withContext(rateLimitNote(replyResolutionScope.provenance)) {
                         fetchInitialReplyThreadPayloadFromRepository(
                             session = session,
                             basePayload = basePayload,
@@ -331,7 +332,7 @@ internal class ThreadReplyThreadPrewarm(
                 )
             }
         }
-        return result.toPrewarmResult(rateLimit)
+        return result.toPrewarmResult()
     }
 
     /**
@@ -391,7 +392,6 @@ internal class ThreadReplyThreadPrewarm(
             "thread_conversation_prewarm_start threadId=${key.threadChannelId} surface=$surfaceKind " +
                 "anchor=$anchorMessageId priority=${marker.requestPriority().name.lowercase()}"
         )
-        val rateLimit = RaftRateLimitNote()
         val result =
             payloadCache.prewarm(
                 serverId = key.serverId,
@@ -402,9 +402,10 @@ internal class ThreadReplyThreadPrewarm(
                 if (!isCurrentReplyCacheProvenance(resolutionScope.provenance)) {
                     return@prewarm staleReplyCacheProvenanceResult()
                 }
+                rateLimitPausedResultOrNull(resolutionScope.provenance)?.let { return@prewarm it }
                 when (
                     val outcome =
-                        withContext(rateLimit) {
+                        withContext(rateLimitNote(resolutionScope.provenance)) {
                             fetchFocusedInitialThreadPayloadFromRepository(
                                 session = session,
                                 basePayload = basePayload,
@@ -427,30 +428,41 @@ internal class ThreadReplyThreadPrewarm(
         (result as? DataResult.Content)?.data?.let { payload ->
             seedThreadAuthorProfiles(session.currentServerId, payload, source = "conversation_prewarm")
         }
-        return result.toPrewarmResult(rateLimit)
+        return result.toPrewarmResult()
     }
 
     private fun ActivityReplyThreadPrewarmMarker.requestPriority(): DataRequestPriority =
         if (pressed) DataRequestPriority.Foreground else DataRequestPriority.Background
 
-    /** A prewarm's outcome for the Activity store: one a 429 ended says so, so the store waits. */
-    private fun DataResult<RaftThreadScreenPayload>.toPrewarmResult(rateLimit: RaftRateLimitNote): DataResult<Unit> =
+    /**
+     * Carried by the load itself, which outlives the row that asked for it: a 429 to any of its requests makes
+     * this account's later prewarms on this server wait ([SharedThreadPayloadStore.prewarmRateLimitPause]),
+     * also when the load still succeeds or nobody waits for it any more.
+     */
+    private fun rateLimitNote(provenance: ReplyCacheProvenance): RaftRateLimitNote =
+        RaftRateLimitNote { retryAfterMillis ->
+            val wait =
+                payloadCache.prewarmRateLimitPause.noteRateLimited(
+                    accountId = provenance.principalId,
+                    serverId = provenance.serverId,
+                    retryAfterMillis = retryAfterMillis,
+                )
+            diagnosticsLogger("thread_prewarm_rate_limited waitMs=$wait serverId=${provenance.serverId}")
+        }
+
+    /** The last look before a prewarm sends: a 429 may have come while it was queued. */
+    private fun rateLimitPausedResultOrNull(provenance: ReplyCacheProvenance): DataResult.Error? =
+        payloadCache.prewarmRateLimitPause
+            .remainingMillis(provenance.principalId, provenance.serverId)
+            .takeIf { it > 0L }
+            ?.let { wait -> DataResult.Error(ScreenError(code = PrewarmRateLimitedCode, retryable = true, retryAfterMillis = wait)) }
+
+    private fun DataResult<RaftThreadScreenPayload>.toPrewarmResult(): DataResult<Unit> =
         when (this) {
             is DataResult.Content -> DataResult.Content(Unit)
             is DataResult.Empty -> this
+            is DataResult.Error -> this
             is DataResult.NoPermission -> this
-            is DataResult.Error ->
-                if (rateLimit.limited) {
-                    DataResult.Error(
-                        ScreenError(
-                            code = ActivityPrewarmRateLimitedCode,
-                            retryable = true,
-                            retryAfterMillis = rateLimit.retryAfterMillis,
-                        )
-                    )
-                } else {
-                    this
-                }
         }
 
     /**

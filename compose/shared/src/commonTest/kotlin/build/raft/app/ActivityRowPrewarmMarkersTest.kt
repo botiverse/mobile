@@ -36,6 +36,17 @@ class ActivityRowPrewarmMarkersTest {
     }
 
     @Test
+    fun unreadRowsTakeTheirPlaceBeforeReadOnes() {
+        val read = List(ActivityVisiblePrewarmCap) { threadItem("read-$it") }
+        val unread = listOf(threadItem("unread-1", unreadCount = 1), activityItem("unread-2", unreadCount = 2))
+
+        val loaded = activityVisiblePrewarmMarkers(read + unread, "server-1").map { it.key.threadChannelId }
+
+        assertEquals(listOf("unread-1", "unread-2"), loaded.take(2))
+        assertEquals(read.take(ActivityVisiblePrewarmCap - 2).map { it.channelId.value }, loaded.drop(2))
+    }
+
+    @Test
     fun aTallListLoadsItsTopRowsOnly() {
         val rows = List(ActivityVisiblePrewarmCap + 5) { threadItem("thread-$it") }
 

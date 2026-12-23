@@ -32,15 +32,19 @@ import build.raft.app.thread.SharedThreadPayloadStore
 import build.raft.app.thread.key
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
 class SharedThreadStorePrewarmTest {
@@ -99,6 +103,84 @@ class SharedThreadStorePrewarmTest {
         assertEquals("fresh generation", consumed.data.messages.single().body)
         appScope.cancel()
     }
+
+    /** #proj-mobile:#743: one slot busy, so "queued" waits its turn; what each was sent for is listed. */
+    private suspend fun kotlinx.coroutines.test.TestScope.queuedPrewarm(
+        body: suspend (
+            store: SharedThreadPayloadStore,
+            load: suspend (String) -> DataResult<RaftThreadScreenPayload>,
+            release: CompletableDeferred<Unit>,
+            sent: List<String>,
+        ) -> Unit,
+    ) {
+        val store = SharedThreadPayloadStore(backgroundScope, maxConcurrentPrewarms = 1, prewarmStartIntervalMillis = 0L)
+        val release = CompletableDeferred<Unit>()
+        val sent = mutableListOf<String>()
+        val load: suspend (String) -> DataResult<RaftThreadScreenPayload> = { id ->
+            store.prewarm("server-1", id, TestThreadOwnerScopeId) {
+                sent += id
+                release.await()
+                DataResult.Content(RaftThreadScreenPayload(sourceThreadId = id))
+            }
+        }
+        body(store, load, release, sent)
+    }
+
+    @Test
+    fun aQueuedPrewarmNobodyWaitsForSendsNothing() = runTest {
+        queuedPrewarm { _, load, release, sent ->
+            backgroundScope.launch { load("busy") }
+            runCurrent()
+            val queued = backgroundScope.launch { load("queued") }
+            runCurrent()
+
+            queued.cancel()
+            runCurrent()
+            assertTrue(queued.isCompleted)
+            release.complete(Unit)
+            runCurrent()
+
+            assertEquals(listOf("busy"), sent)
+        }
+    }
+
+    @Test
+    fun aQueuedPrewarmStaysForItsOtherWaiter() = runTest {
+        queuedPrewarm { _, load, release, sent ->
+            backgroundScope.launch { load("busy") }
+            runCurrent()
+            val left = backgroundScope.launch { load("queued") }
+            val stays = async { load("queued") }
+            runCurrent()
+
+            left.cancel()
+            release.complete(Unit)
+
+            assertIs<DataResult.Content<RaftThreadScreenPayload>>(stays.await())
+            assertEquals(listOf("busy", "queued"), sent)
+        }
+    }
+
+    @Test
+    fun aSentPrewarmOutlivesItsRowAndAnOpenTakesIt() = runTest {
+        queuedPrewarm { store, load, release, sent ->
+            val row = backgroundScope.launch { load("row") }
+            runCurrent()
+            row.cancel()
+            runCurrent()
+            assertFalse(row.isCompleted, "the row's place is taken while its request runs")
+
+            val open = async { store.joinOrConsumePrewarm("server-1", "row", TestThreadOwnerScopeId) }
+            runCurrent()
+            release.complete(Unit)
+
+            assertIs<DataResult.Content<RaftThreadScreenPayload>>(open.await())
+            runCurrent()
+            assertTrue(row.isCompleted)
+            assertEquals(listOf("row"), sent)
+        }
+    }
+
     @Test
     fun ownerTransitionDropsLateReplyPrewarmWithoutWritingEitherOwnerCache() = runTest {
         val payloadStore = SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L)

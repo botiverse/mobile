@@ -1,16 +1,19 @@
 package build.raft.app
 
+import build.raft.app.SharedThreadStoreTest.Companion.basePayload
 import build.raft.app.SharedThreadStoreTest.Companion.conversationSummary
 import build.raft.app.SharedThreadStoreTest.Companion.message
 import build.raft.app.SharedThreadStoreTest.Companion.sampleSession
 import build.raft.app.SharedThreadStoreTest.Companion.threadSnapshot
 import build.raft.app.SharedThreadStoreTest.FakeThreadApi
 import build.raft.app.SharedThreadStoreTestFakes.FakeConversationRepository
+import build.raft.app.SharedThreadStoreTestFixtures.contentPayloadForRoute
 import build.raft.app.SharedThreadStoreTestFixtures.replyPayload
 import build.raft.app.data.ActivityReplyThreadPrewarmKey
 import build.raft.app.data.ActivityReplyThreadPrewarmMarker
 import build.raft.app.data.DataResult
 import build.raft.app.data.InMemoryRaftAuthSessionStore
+import build.raft.app.data.RaftRateLimitNote
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.SelectedServerStore
 import build.raft.app.data.ThreadReplyCacheIdentitySnapshot
@@ -22,15 +25,20 @@ import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.SharedThreadDataSource
 import build.raft.app.thread.SharedThreadMessageStore
 import build.raft.app.thread.SharedThreadPayloadStore
+import build.raft.app.thread.takeUnlessWarmedConversationMisses
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** #proj-mobile:#743: an Activity row's early load, its press and its open are one request, on one server. */
@@ -90,6 +98,87 @@ class SharedThreadStorePressedPrewarmTest {
         assertEquals(listOf("as server B shows it"), open(dataSource).bodies())
     }
 
+    @Test
+    fun a429OfOneRequestHoldsTheNextLoadsThoughTheLoadSucceeds() = runTest {
+        val dataSource = dataSource()
+        // The parent message is looked up beside the replies, on the message store's own scope.
+        repository.onGetMessageContext = ::answer429
+
+        assertIs<DataResult.Content<Unit>>(dataSource.prewarmReplyThread(marker))
+        assertTrue(pausedFor("u1", "server-1"))
+        assertEquals(1, requests)
+
+        assertIs<DataResult.Error>(dataSource.prewarmReplyThread(markerOf("m2")))
+        assertIs<DataResult.Error>(dataSource.prewarmReplyThread(markerOf("m3").copy(pressed = true)))
+        assertEquals(1, requests, "neither a visible nor a pressed row asks")
+        assertFalse(pausedFor("u1", "server-2"))
+        assertFalse(pausedFor("u2", "server-1"))
+    }
+
+    @Test
+    fun a429OfALoadWhoseRowLeftStillHoldsTheNextLoads() = runTest {
+        val dataSource = dataSource()
+        val release = CompletableDeferred<Unit>()
+        repository.releaseGetReplyThread = release
+        repository.onGetReplyThread = ::answer429
+        val row = backgroundScope.launch { dataSource.prewarmReplyThread(marker) }
+        runCurrent()
+        row.cancel()
+        runCurrent()
+        assertFalse(pausedFor("u1", "server-1"))
+
+        release.complete(Unit)
+        runCurrent()
+
+        assertTrue(pausedFor("u1", "server-1"))
+        payloadStore.prewarmRateLimitPause.clear()
+        assertFalse(pausedFor("u1", "server-1"), "gone with the account")
+    }
+
+    /** The latest replies do not hold the older one the row opens at: the open reads around that one itself. */
+    @Test
+    fun anOpenAtAnOlderReplyDoesNotTakeTheLatestPage() = runTest {
+        val dataSource = dataSource()
+        dataSource.prewarmReplyThread(marker)
+        val contextsBefore = repository.getMessageContextRequests.toList()
+
+        dataSource.fetchThreadPayload(
+            basePayload = replyPayload(parentMessageId = "m1", threadId = "thread-m1").copy(focusedMessageId = "reply-old"),
+            reusePrewarm = true,
+        )
+
+        assertEquals(listOf(MessageId("reply-old")), repository.getMessageContextRequests.drop(contextsBefore.size).take(1))
+    }
+
+    @Test
+    fun aPageLoadedForAnotherRowOpensAtThisRowsMessage() {
+        val channel = basePayload().copy(surfaceKind = RaftThreadSurfaceKind.Channel, channelKind = RaftThreadSurfaceKind.Channel)
+        val page = contentPayloadForRoute(base = channel, body = "both rows' page", id = "second", channelId = "channel-1")
+        val loadedForFirst: DataResult<RaftThreadScreenPayload> =
+            DataResult.Content(page.copy(focusedMessageId = "first", focusedMessageRequestNonce = 1))
+        val second = channel.copy(focusedMessageId = "second", focusedMessageRequestNonce = 2)
+
+        val taken = assertIs<DataResult.Content<RaftThreadScreenPayload>>(loadedForFirst.takeUnlessWarmedConversationMisses(second)).data
+
+        assertEquals("second", taken.focusedMessageId)
+        assertEquals(2, taken.focusedMessageRequestNonce)
+        assertNull(loadedForFirst.takeUnlessWarmedConversationMisses(channel.copy(focusedMessageId = "third")))
+    }
+
+    private suspend fun answer429() {
+        currentCoroutineContext()[RaftRateLimitNote]?.noteAnswer(429, 30_000L)
+    }
+
+    private fun pausedFor(accountId: String, serverId: String): Boolean =
+        payloadStore.prewarmRateLimitPause.remainingMillis(accountId, serverId) > 0L
+
+    private fun markerOf(parentMessageId: String) =
+        marker.copy(
+            key = marker.key.copy(parentMessageId = parentMessageId, threadChannelId = "thread-$parentMessageId")
+        )
+
+    private lateinit var payloadStore: SharedThreadPayloadStore
+
     private val marker =
         ActivityReplyThreadPrewarmMarker(
             key =
@@ -119,7 +208,8 @@ class SharedThreadStorePressedPrewarmTest {
             cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
             selectedServerStore = SelectedServerStore(RaftShellStoreScope.create("pressed-prewarm", "server-1")),
             conversationRepository = repository,
-            payloadStore = SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L),
+            payloadStore =
+                SharedThreadPayloadStore(backgroundScope, prewarmStartIntervalMillis = 0L).also { payloadStore = it },
             replyCacheIdentityAuthority = { identity },
         )
 
