@@ -830,6 +830,10 @@ interface ReadReceiptRepository {
     suspend fun markChannelReadToSeq(channelId: ChannelId, seq: Long): DataResult<ReadReceiptResult>
     suspend fun markChannelReadAll(channelId: ChannelId): DataResult<ReadReceiptResult>
     suspend fun markChannelUnread(channelId: ChannelId): DataResult<ReadReceiptResult>
+
+    /** [markChannelUnread] sent to [serverId], the server the conversation was opened under. */
+    suspend fun markChannelUnread(serverId: ServerId, channelId: ChannelId): DataResult<ReadReceiptResult> =
+        markChannelUnread(channelId)
     suspend fun markInboxReadAll(serverId: ServerId): DataResult<ReadReceiptResult>
     suspend fun markInboxReadAll(serverId: ServerId, clientRequestId: String?): DataResult<ReadReceiptResult> =
         markInboxReadAll(serverId)

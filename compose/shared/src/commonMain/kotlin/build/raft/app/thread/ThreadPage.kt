@@ -34,6 +34,7 @@ import build.raft.app.toRaftTimeCapabilities
 import build.raft.app.toThreadComposerSurface
 import build.raft.app.traceId
 import build.raft.app.updatedRaftAdaptiveDetailCloseRequest
+import build.raft.app.shell.withRaftConversationServer
 import build.raft.app.shell.withRaftOpenAnimation
 import build.raft.app.withRuntimePreferences
 import build.raft.app.withTaskV2
@@ -199,7 +200,7 @@ import build.raft.app.raftPlatformHasFinePointer
 import build.raft.app.raftPlatformSupportsPublicAttachmentDownloadReadback
 import build.raft.app.raftPlatformSupportsSaveImageToPhotos
 import build.raft.app.rememberRaftScopedAgentStatusResolver
-import build.raft.app.shell.raftShellStoreScope
+import build.raft.app.shell.raftConversationStoreScope
 import build.raft.app.shell.raftTopSafeAreaPadding
 import build.raft.app.raftViewerEditedImageFile
 import build.raft.app.raftViewerImageEditAttachmentId
@@ -782,7 +783,7 @@ private fun ThreadPageScreen(
         )
     }
     val storeScope = remember(params, pager.pagerId) {
-        params.raftShellStoreScope(RaftShellStoreScope.Legacy.shellInstanceId)
+        params.raftConversationStoreScope(RaftShellStoreScope.Legacy.shellInstanceId)
     }
     val sharedStores = remember { RaftSharedStoreRegistry.get(bridge) }
 
@@ -1072,7 +1073,7 @@ private fun ThreadPageScreen(
                     RealConversationRepository(
                         sessionStore = authStore,
                         networkClient = networkClient,
-                        routeServerIdProvider = { selectedServerStore.selectedServerId.value },
+                        routeServerIdProvider = { storeScope.conversationServerId ?: selectedServerStore.selectedServerId.value },
                         warningLogger = { message -> bridge.log("thread_conversation_repository $message") },
                         onThreadUnfollowed = { serverId, threadId ->
                             sharedStores.followedTaskUnreadStore.markConversationUnfollowed(serverId.value, threadId)
@@ -1227,7 +1228,10 @@ private fun ThreadPageScreen(
                 }
             } else pager.openRaftPage(
                 pageName = THREAD_PAGE,
-                pageData = launchPayload.toThreadPageData().withRaftOpenAnimation(animated),
+                pageData =
+                    launchPayload.toThreadPageData()
+                        .withRaftOpenAnimation(animated)
+                        .withRaftConversationServer(targetStoreScope.initialServerId),
                 storeScopeOverride = targetStoreScope,
                 onMissingScope = {
                     failThreadOpen(ThreadOpenFailure.MissingScope, nextPayload)

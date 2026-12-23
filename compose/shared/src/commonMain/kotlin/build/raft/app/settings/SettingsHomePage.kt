@@ -63,6 +63,7 @@ import build.raft.app.toThreadLaunchConversationIdentity
 import build.raft.app.traceId
 import build.raft.app.visitedThreadIds
 import build.raft.app.shell.withPosition
+import build.raft.app.shell.withRaftConversationServer
 import build.raft.app.shell.withRaftShellStoreScope
 import build.raft.app.withRuntimePreferences
 import build.raft.designsystem.components.rememberRaftMobileNavServerPopoverState
@@ -1424,6 +1425,19 @@ private fun RaftAppShellReadyContent(
                 warningLogger = raftLogger("SlockChannelRepository", "shared_channel_repository", RaftLogLevel.Warn)
             )
         }
+    // #proj-mobile:#746: a Home row belongs to the server Home shows, which can trail a server switch.
+    val homeRowChannelRepository: () -> RealChannelRepository = {
+        val rowScope =
+            storeScope.forConversationServer(
+                (sharedStores.sharedHomeStore(storeScope)?.state?.value?.content as? SharedHomeContentState.Content)
+                    ?.snapshot?.server?.id?.value
+            )
+        RealChannelRepository(
+            sessionStore = sharedStores.authStore(rowScope),
+            networkClient = sharedStores.networkClient(rowScope),
+            warningLogger = raftLogger("SlockChannelRepository", "shared_channel_repository", RaftLogLevel.Warn)
+        )
+    }
     val notificationStores =
         rememberAppShellNotificationStores(
             appShellNetworkClient = appShellNetworkClient,
@@ -1513,8 +1527,8 @@ private fun RaftAppShellReadyContent(
                 markChannelReadAll = { channelId -> homeReadReceiptRepository.markChannelReadAll(channelId) },
                 markChannelUnread = { channelId -> homeReadReceiptRepository.markChannelUnread(channelId) },
                 markConversationReadAll = { channelId -> homeReadReceiptRepository.markConversationReadAll(channelId) },
-                archiveChannel = { channelId -> channelRepository.archiveChannel(channelId) },
-                leaveChannel = { channelId -> channelRepository.leaveChannel(channelId) },
+                archiveChannel = { channelId -> homeRowChannelRepository().archiveChannel(channelId) },
+                leaveChannel = { channelId -> homeRowChannelRepository().leaveChannel(channelId) },
                 setChannelActivityMuted = { channelId, muted -> channelRepository.setChannelActivityMuted(channelId, muted) },
                 pinUpdateFailureWithTraceCallback = { message, traceId -> bridge.errorToast(message, traceId) },
             )
@@ -6984,6 +6998,7 @@ private fun RaftAppShellReadyContent(
                                 } else {
                                     threadLaunchPageData(detailPayload)
                                         .withRaftShellStoreScope(navigationStoreScope)
+                                        .withRaftConversationServer(selection.identity.serverId)
                                         .put(RAFT_ADAPTIVE_DETAIL_SHELL_ID, workspace.shellInstanceId)
                                         .put(RAFT_ADAPTIVE_DETAIL_IDENTITY_KEY, selection.identity.key)
                                         .put(RAFT_ADAPTIVE_DETAIL_GENERATION, selection.generation)
@@ -7012,6 +7027,7 @@ private fun RaftAppShellReadyContent(
                                     remember(sideThread, navigationStoreScope.shellInstanceId, navigationStoreScope.initialServerId) {
                                         threadLaunchPageData(sideThread.payload)
                                             .withRaftShellStoreScope(navigationStoreScope)
+                                            .withRaftConversationServer(sideThread.identity.serverId)
                                             .put(RAFT_ADAPTIVE_DETAIL_SHELL_ID, workspace.shellInstanceId)
                                             .put(RAFT_ADAPTIVE_DETAIL_IDENTITY_KEY, sideThread.identity.key)
                                             .put(RAFT_ADAPTIVE_DETAIL_GENERATION, sideThread.generation)

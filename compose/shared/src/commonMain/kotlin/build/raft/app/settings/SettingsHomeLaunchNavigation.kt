@@ -52,6 +52,7 @@ import build.raft.app.toRaftTimeCapabilities
 import build.raft.app.typedReplyParentConversationKindOrNull
 import build.raft.app.usesMemberScopedMentions
 import build.raft.app.shell.withRaftClearToShellRoot
+import build.raft.app.shell.withRaftConversationServer
 import build.raft.app.shell.withRaftOpenAnimation
 import androidx.compose.foundation.layout.offset
 import build.raft.app.ConversationOpenResolution
@@ -505,13 +506,16 @@ internal fun Pager.openStandaloneThreadLaunchPayload(
     animated: Boolean = true,
     /** True: clears stale pages above the live app shell root before showing this page. */
     clearToShellRoot: Boolean = false,
+    /** The server the conversation is opened from; the page keeps it for its requests and header. */
+    conversationServerId: String? = storeScope.initialServerId,
 ) {
     openRaftPage(
         pageName = THREAD_PAGE,
         pageData =
             threadLaunchPageData(launchPayload)
                 .withRaftOpenAnimation(animated)
-                .withRaftClearToShellRoot(clearToShellRoot),
+                .withRaftClearToShellRoot(clearToShellRoot)
+                .withRaftConversationServer(conversationServerId),
         storeScopeOverride = storeScope
     )
 }

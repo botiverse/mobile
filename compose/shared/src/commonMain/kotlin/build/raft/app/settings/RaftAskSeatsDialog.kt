@@ -350,7 +350,11 @@ internal fun RaftAskSeatsDialogHost(pager: Pager) {
                                         timeContext = null,
                                     )
                                 if (launchPayload != null) {
-                                    pager.openStandaloneThreadLaunchPayload(launchPayload, request.storeScope)
+                                    pager.openStandaloneThreadLaunchPayload(
+                                        launchPayload = launchPayload,
+                                        storeScope = request.storeScope,
+                                        conversationServerId = request.serverId,
+                                    )
                                 }
                             }
                         }

@@ -22,7 +22,14 @@ import kotlinx.serialization.json.Json
 
 @RaftCoreInternalApi class RaftShellStoreScope private constructor(
     val shellInstanceId: String,
-    val initialServerId: String?
+    val initialServerId: String?,
+    /**
+     * The server a conversation page was opened under (#proj-mobile:#746), null for every other
+     * page. The page's requests, session and identity use it instead of the window's selected
+     * server. Not part of equality: the window's stores are shared by all its pages.
+     */
+    val conversationServerId: String? = null,
+    private val windowInitialServerId: String? = initialServerId,
 ) {
     init {
         require(shellInstanceId.isNotBlank()) { "shellInstanceId must not be blank" }
@@ -40,6 +47,21 @@ import kotlinx.serialization.json.Json
             )
         }
     }
+
+    /** This window's scope for a conversation opened under [serverId]; the window's own when blank. */
+    fun forConversationServer(serverId: String?): RaftShellStoreScope {
+        val normalized = serverId?.trim()?.takeIf { it.isNotBlank() } ?: return windowScope()
+        return RaftShellStoreScope(
+            shellInstanceId = shellInstanceId,
+            initialServerId = normalized,
+            conversationServerId = normalized,
+            windowInitialServerId = windowInitialServerId,
+        )
+    }
+
+    /** The window's scope, without a conversation's server. */
+    fun windowScope(): RaftShellStoreScope =
+        if (conversationServerId == null) this else create(shellInstanceId, windowInitialServerId)
 
     override fun equals(other: Any?): Boolean =
         other is RaftShellStoreScope && shellInstanceId == other.shellInstanceId
@@ -1074,5 +1096,6 @@ import kotlinx.serialization.json.Json
     when (this) {
         is RaftAuthSessionTerminalSource -> this
         is RaftShellAuthSessionStore -> processTerminalSourceOrNull()
+        is ConversationServerAuthSessionStore -> processTerminalSourceOrNull()
         else -> null
     }

@@ -803,6 +803,7 @@ internal class RaftSharedStoreProvider private constructor(
         KeyValueSelectedServerSelectionEpochStore(sharedPreferenceStore)
     private val shellAuthStores = RaftShellScopedStoreCache<RaftShellAuthSessionStore>()
     private val shellNetworkClients = RaftShellScopedStoreCache<RaftNetworkClient>()
+    private val conversationServerBindings = RaftShellScopedStoreCache<ConversationServerBindings>()
     private val shellServerMembersStores = RaftShellScopedStoreCache<SharedServerMembersStore>()
     private val liveAgentActivityStores = RaftShellScopedStoreCache<SharedLiveAgentActivityStore>()
     private val shellRealtimeDomainEventOwners = RaftShellScopedStoreCache<SharedRealtimeDomainEventOwner>()
@@ -4444,14 +4445,14 @@ internal class RaftSharedStoreProvider private constructor(
      * store: the live selection when the shell has one, else the scope's bootstrap server.
      */
     internal fun currentSelectedServerIdOrNull(scope: RaftShellStoreScope): String? =
-        (selectedServerStores.get(scope)?.currentServerId?.value ?: scope.initialServerId)
+        (scope.conversationServerId ?: selectedServerStores.get(scope)?.currentServerId?.value ?: scope.initialServerId)
             ?.trim()
             ?.takeIf { it.isNotBlank() }
 
     fun selectedServerStore(scope: RaftShellStoreScope): SelectedServerStore =
         selectedServerStores.getOrPut(scope) {
             SelectedServerStore(
-                scope = scope,
+                scope = scope.windowScope(),
                 selectionEpochStore = selectedServerSelectionEpochStore,
                 environmentIdProvider = {
                     apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
@@ -4580,7 +4581,26 @@ internal class RaftSharedStoreProvider private constructor(
         }
     }
 
+    /**
+     * The session [scope] reads: a conversation page's names the server it was opened under
+     * ([RaftShellStoreScope.conversationServerId]), any other page's the window's selected server.
+     */
     fun authStore(scope: RaftShellStoreScope): RaftAuthSessionStore =
+        conversationServerBinding(scope)?.authStore ?: windowAuthStore(scope)
+
+    private fun conversationServerBinding(scope: RaftShellStoreScope): ConversationServerBinding? {
+        val serverId = scope.conversationServerId ?: return null
+        val windowScope = scope.windowScope()
+        return conversationServerBindings
+            .getOrPut(windowScope) {
+                ConversationServerBindings(shellAuthStore(windowScope), scopedNetworkClientFactory)
+            }.forServer(serverId)
+    }
+
+    /** The window's own session store. The window's shared stores use it, whichever page made them. */
+    private fun windowAuthStore(scope: RaftShellStoreScope): RaftAuthSessionStore = shellAuthStore(scope)
+
+    private fun shellAuthStore(scope: RaftShellStoreScope): RaftShellAuthSessionStore =
         shellAuthStores.getOrPut(scope) {
             RaftShellAuthSessionStore(
                 delegate = authStore,
@@ -4604,14 +4624,17 @@ internal class RaftSharedStoreProvider private constructor(
         if (replyCacheAuthContext.value == null && !realtimeAuthorityProvider.ensureCurrentAuthBinding()) {
             return null
         }
-        return ThreadReplyCacheIdentityAuthority(
-            sessionStore = authStore,
-            selectedServerStore = selectedServerStore(scope),
-            authContextProvider = { replyCacheAuthContext.value },
-            environmentIdProvider = {
-                apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
-            },
-        ).capture()
+        val window =
+            ThreadReplyCacheIdentityAuthority(
+                sessionStore = authStore,
+                selectedServerStore = selectedServerStore(scope),
+                authContextProvider = { replyCacheAuthContext.value },
+                environmentIdProvider = {
+                    apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
+                },
+            ).capture()
+        val conversation = conversationServerBinding(scope) ?: return window
+        return conversation.identity(window)
     }
 
     /**
@@ -4629,7 +4652,9 @@ internal class RaftSharedStoreProvider private constructor(
         }
         val selectedServerStore = selectedServerStores.get(scope)
         val serverId =
-            if (selectedServerStore != null) {
+            if (scope.conversationServerId != null) {
+                scope.conversationServerId
+            } else if (selectedServerStore != null) {
                 selectedServerStore.selectedServerId.value
             } else {
                 scope.initialServerId
@@ -4763,7 +4788,7 @@ internal class RaftSharedStoreProvider private constructor(
         combine(
             apiEnvironmentStore.state,
             replyCacheAuthContext,
-            selectedServerStore(scope).selectedServerId,
+            scope.conversationServerId?.let { flowOf(it) } ?: selectedServerStore(scope).selectedServerId,
         ) { environment, authContext, serverId ->
             val environmentId = environment.apiBaseUrl.normalizedEnvironmentId()
             if (
@@ -4817,12 +4842,16 @@ internal class RaftSharedStoreProvider private constructor(
             },
         )
 
+    /** The client [scope]'s requests go out with; its `X-Server-Id` follows [authStore]'s rule. */
     fun networkClient(scope: RaftShellStoreScope): RaftNetworkClient =
+        conversationServerBinding(scope)?.networkClient ?: windowNetworkClient(scope)
+
+    private fun windowNetworkClient(scope: RaftShellStoreScope): RaftNetworkClient =
         if (scope == RaftShellStoreScope.Legacy) {
             networkClient
         } else {
             shellNetworkClients.getOrPut(scope) {
-                scopedNetworkClientFactory(authStore(scope))
+                scopedNetworkClientFactory(windowAuthStore(scope))
             }
         }
 
@@ -4854,8 +4883,8 @@ internal class RaftSharedStoreProvider private constructor(
                 SharedServerMembersStore(
                     memberRepository =
                         RealMemberRepository(
-                            sessionStore = authStore(scope),
-                            networkClient = networkClient(scope),
+                            sessionStore = windowAuthStore(scope),
+                            networkClient = windowNetworkClient(scope),
                             logger = sharedInfoLogger("SlockServerMembers", "shell_server_members_repository")
                         ),
                     logger = sharedInfoLogger("SlockServerMembers"),
@@ -4872,12 +4901,12 @@ internal class RaftSharedStoreProvider private constructor(
                             .distinctUntilChanged()
                     },
                     presenceWrite = { serverId -> presenceWriteResolver(serverId.value) },
-                    processOwner = { serverId -> processServerMembersOwner(authStore(scope), serverId) },
+                    processOwner = { serverId -> processServerMembersOwner(windowAuthStore(scope), serverId) },
                     avatarRefStore = memberAvatarRefStore,
                     jointActorRefStore = jointActorRefStore,
                     durableStore = serverMembersDurableStore,
                     channelMembersOffline = channelMembersOffline,
-                    actorResolve = jointActorResolve(networkClient(scope)),
+                    actorResolve = jointActorResolve(windowNetworkClient(scope)),
                     actorResolveScope = RaftStoreThreading.newScope(),
                     incrementalSyncCoversRoster = { serverId -> syncChangesPullAllowed(serverId.value) }
                 ).also { store ->
@@ -4959,7 +4988,7 @@ internal class RaftSharedStoreProvider private constructor(
     internal fun authLoginGeneration(scope: RaftShellStoreScope): SharedAuthLoginGeneration =
         shellAuthLoginGenerations.getOrPut(scope) {
             SharedAuthLoginGeneration().also { generation ->
-                (authStore(scope) as? RaftAuthSessionEventSource)?.let { events ->
+                (windowAuthStore(scope) as? RaftAuthSessionEventSource)?.let { events ->
                     shellAuthLoginGenerationJobs.getOrPut(scope) {
                         threadSendScope.launch { events.authSessionEvents.collect(generation::onAuthSessionEvent) }
                     }
@@ -4983,7 +5012,7 @@ internal class RaftSharedStoreProvider private constructor(
 
     /** The computers cache owner for this shell's current session. */
     internal suspend fun computersOwner(scope: RaftShellStoreScope): SharedComputersOwner? =
-        authStore(scope).readSession()?.let { session ->
+        windowAuthStore(scope).readSession()?.let { session ->
             sharedComputersOwner(session, apiEnvironmentStore.current().apiBaseUrl, authLoginGeneration(scope).current())
         }
 
@@ -5020,7 +5049,7 @@ internal class RaftSharedStoreProvider private constructor(
     }
 
     private suspend fun computersOwnerBinding(scope: RaftShellStoreScope): RaftAccountBinding<SharedComputersOwner> =
-        authStore(scope).readAccountBinding { session ->
+        windowAuthStore(scope).readAccountBinding { session ->
             sharedComputersOwner(session, apiEnvironmentStore.current().apiBaseUrl, authLoginGeneration(scope).current())
         }
 
@@ -5048,7 +5077,7 @@ internal class RaftSharedStoreProvider private constructor(
     internal fun channelAnnouncementStore(scope: RaftShellStoreScope): SharedChannelAnnouncementStore =
         shellChannelAnnouncementStores.getOrPut(scope) {
             SharedChannelAnnouncementStore(
-                repository = ChannelAnnouncementRepository(NetworkRaftChannelAnnouncementApi(networkClient(scope))),
+                repository = ChannelAnnouncementRepository(NetworkRaftChannelAnnouncementApi(windowNetworkClient(scope))),
                 scope = threadSendScope,
                 logger = sharedInfoLogger("SlockChannelAnnouncement", "shared_channel_announcement"),
             ).also { store ->
@@ -5069,7 +5098,7 @@ internal class RaftSharedStoreProvider private constructor(
     internal fun channelConversionStore(scope: RaftShellStoreScope): SharedChannelConversionStore =
         shellChannelConversionStores.getOrPut(scope) {
             SharedChannelConversionStore(
-                repository = ChannelConversionRepository(NetworkRaftChannelConversionApi(networkClient(scope))),
+                repository = ChannelConversionRepository(NetworkRaftChannelConversionApi(windowNetworkClient(scope))),
                 scope = threadSendScope,
                 logger = sharedInfoLogger("RaftChannelConversion", "shared_channel_conversion"),
             )
@@ -5078,7 +5107,7 @@ internal class RaftSharedStoreProvider private constructor(
     internal fun runtimeAccountUsageStore(scope: RaftShellStoreScope): SharedRuntimeAccountUsageStore =
         shellRuntimeAccountUsageStores.getOrPut(scope) {
             SharedRuntimeAccountUsageStore(
-                client = RaftComputersApiClient(RaftComputersNetworkApi(networkClient(scope))),
+                client = RaftComputersApiClient(RaftComputersNetworkApi(windowNetworkClient(scope))),
                 currentIdentity = { computersOwner(scope) },
                 detachedScope = threadSendScope,
                 currentIdentitySync = { computersOwnerSync(scope) },
@@ -5088,7 +5117,7 @@ internal class RaftSharedStoreProvider private constructor(
     fun computersStore(scope: RaftShellStoreScope): SharedComputersStore =
         shellComputersStores.getOrPut(scope) {
             SharedComputersStore(
-                computersApiClient = RaftComputersApiClient(RaftComputersNetworkApi(networkClient(scope))),
+                computersApiClient = RaftComputersApiClient(RaftComputersNetworkApi(windowNetworkClient(scope))),
                 scope = threadSendScope,
                 logger = sharedInfoLogger("SlockComputers", "shell_computers"),
                 ownerProvider = { computersOwner(scope) },
@@ -5105,9 +5134,9 @@ internal class RaftSharedStoreProvider private constructor(
      */
     internal fun serverRuntimeCatalogRepository(scope: RaftShellStoreScope): SharedServerRuntimeCatalogRepository =
         shellServerRuntimeCatalogRepositories.getOrPut(scope) {
-            val shellAuthStore = authStore(scope)
+            val shellAuthStore = windowAuthStore(scope)
             SharedServerRuntimeCatalogRepository(
-                api = RaftServerRuntimeCatalogNetworkApi(networkClient(scope)),
+                api = RaftServerRuntimeCatalogNetworkApi(windowNetworkClient(scope)),
                 scope = threadSendScope,
                 cache = ServerRuntimeCatalogCache(sharedPreferenceStore),
                 scopeProvider = {
@@ -5141,7 +5170,7 @@ internal class RaftSharedStoreProvider private constructor(
     internal fun serverModelLabelCatalogRepository(scope: RaftShellStoreScope): SharedServerModelLabelCatalogRepository =
         shellServerModelLabelCatalogRepositories.getOrPut(scope) {
             SharedServerModelLabelCatalogRepository(
-                api = RaftServerModelLabelCatalogNetworkApi(networkClient(scope)),
+                api = RaftServerModelLabelCatalogNetworkApi(windowNetworkClient(scope)),
                 scope = threadSendScope,
                 logger = sharedInfoLogger("SlockModelLabelCatalog", "shared_server_model_label_catalog")
             )
@@ -5170,11 +5199,11 @@ internal class RaftSharedStoreProvider private constructor(
 
     fun createAgentFormStore(scope: RaftShellStoreScope): SharedCreateAgentFormStore =
         shellCreateAgentFormStores.getOrPut(scope) {
-            val shellAuthStore = authStore(scope)
+            val shellAuthStore = windowAuthStore(scope)
             val loginGeneration = authLoginGeneration(scope)
             val formLogger = sharedInfoLogger("SlockCreateAgentForm", "shared_create_agent_form_store")
             SharedCreateAgentFormStore(
-                computersApiClient = RaftComputersApiClient(RaftComputersNetworkApi(networkClient(scope))),
+                computersApiClient = RaftComputersApiClient(RaftComputersNetworkApi(windowNetworkClient(scope))),
                 scope = threadSendScope,
                 hostedRuntimeFlag = { serverId ->
                     serverFeatureFlags.isEnabled(serverId, ANTIPROTON_HOSTED_RUNTIME_FEATURE_FLAG_KEY)
@@ -5236,8 +5265,8 @@ internal class RaftSharedStoreProvider private constructor(
                 },
                 logger = formLogger,
                 runtimeFormV2Loader = RuntimeFormV2Loader(
-                    computers = RaftComputersNetworkApi(networkClient(scope)),
-                    agents = RaftAgentsNetworkApi(networkClient(scope)),
+                    computers = RaftComputersNetworkApi(windowNetworkClient(scope)),
+                    agents = RaftAgentsNetworkApi(windowNetworkClient(scope)),
                     logger = formLogger,
                     onLiveModelDetect = { sid -> serverModelLabelCatalogRepository(scope).refreshAfterLiveDetect(sid.value) }
                 ),
@@ -5390,7 +5419,7 @@ internal class RaftSharedStoreProvider private constructor(
     fun myAssistantStore(scope: RaftShellStoreScope): SharedMyAssistantStore =
         shellMyAssistantStores.getOrPut(scope) {
             SharedMyAssistantStore(
-                api = RaftMyAssistantNetworkApi(networkClient(scope)),
+                api = RaftMyAssistantNetworkApi(windowNetworkClient(scope)),
                 scope = threadSendScope,
                 logger = sharedInfoLogger("SlockMyAssistant"),
                 otterPrefs = assistantOtterPrefsStore,
@@ -5409,7 +5438,7 @@ internal class RaftSharedStoreProvider private constructor(
             SharedPeerReadReceiptStore(
                 scope = threadSendScope,
                 fetchHydrate = { owner, scopeId ->
-                    fetchPeerReadReceiptHydrate(networkClient(scope), ServerId(owner.serverId), scopeId)
+                    fetchPeerReadReceiptHydrate(windowNetworkClient(scope), ServerId(owner.serverId), scopeId)
                 },
                 logger = sharedInfoLogger("SlockPeerReadReceipts", "peer_read_receipts"),
             )
@@ -5439,7 +5468,7 @@ internal class RaftSharedStoreProvider private constructor(
             SharedConversationWorkerStateStore(
                 scope = threadSendScope,
                 fetchStates = { serverId, target ->
-                    fetchConversationWorkerState(networkClient(scope), serverId, target)
+                    fetchConversationWorkerState(windowNetworkClient(scope), serverId, target)
                 },
                 isEnabledForServer = { serverId ->
                     serverFeatureFlags.isWorkerV1Enabled(ServerId(serverId))
@@ -5463,16 +5492,16 @@ internal class RaftSharedStoreProvider private constructor(
             SharedConversationFailedTurnStore(
                 scope = threadSendScope,
                 fetchNotices = { serverId, target ->
-                    fetchConversationFailedTurns(networkClient(scope), serverId, target)
+                    fetchConversationFailedTurns(windowNetworkClient(scope), serverId, target)
                 },
                 fetchDetail = { serverId, agentId, turnId ->
-                    fetchAgentFailedTurnDetail(networkClient(scope), serverId, agentId, turnId)
+                    fetchAgentFailedTurnDetail(windowNetworkClient(scope), serverId, agentId, turnId)
                 },
                 dispatchRetry = { serverId, notice ->
-                    retryAgentFailedTurn(networkClient(scope), serverId, notice)
+                    retryAgentFailedTurn(windowNetworkClient(scope), serverId, notice)
                 },
                 dispatchDismiss = { serverId, notice ->
-                    dismissAgentFailedTurn(networkClient(scope), serverId, notice)
+                    dismissAgentFailedTurn(windowNetworkClient(scope), serverId, notice)
                 },
                 isEnabledForServer = { serverId ->
                     serverFeatureFlags.isFailedTurnNoticeEnabled(ServerId(serverId))
@@ -5510,7 +5539,7 @@ internal class RaftSharedStoreProvider private constructor(
     ): SharedAuthDataSource =
         createSharedAuthDataSourceForCurrentEnvironment(
             apiEnvironmentStore = apiEnvironmentStore,
-            authStore = authStore(scope),
+            authStore = windowAuthStore(scope),
             avatarCacheRuntime = avatarCacheRuntime,
             avatarCacheNativeCache = avatarCacheNativeCache,
             serviceNoticeStore = serviceNoticeStore,
@@ -5594,7 +5623,7 @@ internal class RaftSharedStoreProvider private constructor(
         }
         return homeStores.getOrPut(scope) {
             SharedHomeStore(
-                authStore = authStore(scope),
+                authStore = windowAuthStore(scope),
                 dataSource = dataSource,
                 scope =
                     homeStoreScopes.getOrPut(scope) {
@@ -5640,7 +5669,7 @@ internal class RaftSharedStoreProvider private constructor(
                 },
                 fetchChannelThreadSummaries = { serverId, parentChannelId, parentMessageIds ->
                     fetchChannelThreadFollowedStates(
-                        networkClient = networkClient(scope),
+                        networkClient = windowNetworkClient(scope),
                         serverId = serverId,
                         parentChannelId = parentChannelId,
                         parentMessageIds = parentMessageIds,
@@ -5762,7 +5791,7 @@ internal class RaftSharedStoreProvider private constructor(
         homeActivityStores.get(scope)
             ?.also { store ->
                 store.updateRuntimeIntegrations(
-                    authStore = authStore(scope),
+                    authStore = windowAuthStore(scope),
                     inboxRepository = inboxRepository,
                     readReceiptRepository = readReceiptRepository,
                     conversationRepository = conversationRepository,
@@ -5791,7 +5820,7 @@ internal class RaftSharedStoreProvider private constructor(
             }
         return homeActivityStores.getOrPut(scope) {
             SharedActivityStore(
-                authStore = authStore(scope),
+                authStore = windowAuthStore(scope),
                 inboxRepository = inboxRepository,
                 readReceiptRepository = readReceiptRepository,
                 conversationRepository = conversationRepository,
@@ -5820,7 +5849,7 @@ internal class RaftSharedStoreProvider private constructor(
                 onBadgeReleased = { serverId ->
                     activityUnreadSummaryStore.refresh(ServerId(serverId), reason = ActivityBadgeReleasedSummaryReason)
                 },
-                activityObjectsRepository = NetworkActivityObjectsRepository(networkClient(scope)),
+                activityObjectsRepository = NetworkActivityObjectsRepository(windowNetworkClient(scope)),
                 hiddenRealtimeBackgroundRefreshIntervalMillis = ActivityHiddenRealtimeBackgroundRefreshIntervalMillis,
                 syncReloads = syncReloadLedger,
                 inboxInPlaceEnabled = ::inboxInPlaceEnabled,
@@ -6161,6 +6190,7 @@ internal class RaftSharedStoreProvider private constructor(
         homeStoreScopes.remove(scope)?.cancel()
         homeActivityStoreScopes.remove(scope)?.cancel()
         shellNetworkClients.remove(scope)
+        conversationServerBindings.remove(scope)
         shellAuthStores.remove(scope)
         liveAgentActivityStores.remove(scope)
         shellServerMembersStores.remove(scope)?.let { store ->

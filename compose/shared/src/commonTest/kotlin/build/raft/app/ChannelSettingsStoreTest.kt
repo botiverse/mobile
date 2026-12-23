@@ -740,6 +740,7 @@ class ChannelSettingsStoreTest {
 
         assertIs<DataResult.Content<Unit>>(dataSource.disconnect())
         assertEquals(listOf("POST" to "channels/channel-1/disconnect"), network.methods.zip(network.paths))
+        assertEquals(listOf<ServerId?>(ServerId("server-1")), network.serverIds, "the server the settings were opened from")
     }
 
     private fun route(): ChannelSettingsRoute =
@@ -1290,6 +1291,7 @@ private class RecordingChannelSettingsNetworkClient : RaftNetworkClient {
     val paths = mutableListOf<String>()
     val methods = mutableListOf<String>()
     val bodies = mutableListOf<String?>()
+    val serverIds = mutableListOf<ServerId?>()
 
     override suspend fun request(
         priority: DataRequestPriority,
@@ -1302,6 +1304,7 @@ private class RecordingChannelSettingsNetworkClient : RaftNetworkClient {
         paths += path
         methods += method
         bodies += bodyText
+        serverIds += serverIdOverride
         val response =
             when {
                 path == "channels/channel-1" ->
