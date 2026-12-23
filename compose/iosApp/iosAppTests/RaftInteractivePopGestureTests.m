@@ -53,6 +53,19 @@
 - (BOOL)isFirstResponder { return self.testFirstResponder; }
 @end
 
+/// Lightweight container that satisfies [ancestor isKindOfClass:WKWebView.class] without
+/// instantiating a real WKWebView. Allocating WKWebView in iosAppTests spawns out-of-process
+/// WebContent and GPU BrowserEngineKit extensions on the 3-vCPU CI simulator (#proj-mobile:#513),
+/// starving the remote keyboard XPC daemon right before RaftIosComposerPasteTests runs.
+@interface RaftInteractivePopTestWebViewContainer : UIView
+@end
+
+@implementation RaftInteractivePopTestWebViewContainer
+- (BOOL)isKindOfClass:(Class)aClass {
+    return aClass == WKWebView.class || [super isKindOfClass:aClass];
+}
+@end
+
 @interface RaftInteractivePopGestureTests : XCTestCase
 @property (nonatomic, strong) UINavigationController *navigation;
 @property (nonatomic, strong) UIViewController *page;
@@ -209,7 +222,9 @@ static Class RaftInteractivePopSelectionOnlyTextInputViewClass(void) {
     // #wg-mobile-sync:#593: tapping any link or blank area in WKWebView leaves WKContentView as
     // first responder even with no input focused. Without keyboard, marked text, or a non-empty
     // selection, the back swipe (and page back-swipe taker for #586) must still work.
-    WKWebView *webView = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+    UIView *webView = [[RaftInteractivePopTestWebViewContainer alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+    XCTAssertTrue([webView isKindOfClass:WKWebView.class]);
+    XCTAssertFalse([webView isKindOfClass:UIScrollView.class]);
     [self.page.view addSubview:webView];
     RaftInteractivePopTestTextInputView *content =
         [[RaftInteractivePopTestTextInputView alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
@@ -248,7 +263,7 @@ static Class RaftInteractivePopSelectionOnlyTextInputViewClass(void) {
 }
 
 - (void)testWebViewWithNonEmptySelectionOrMarkedTextBlocksBackSwipe {
-    WKWebView *webView = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+    UIView *webView = [[RaftInteractivePopTestWebViewContainer alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
     [self.page.view addSubview:webView];
     RaftInteractivePopTestTextInputView *content =
         [[RaftInteractivePopTestTextInputView alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
@@ -298,12 +313,17 @@ static Class RaftInteractivePopSelectionOnlyTextInputViewClass(void) {
         window = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
 #pragma clang diagnostic pop
     }
-    window.rootViewController = self.navigation;
-    window.hidden = NO;
-    [self.navigation.view layoutIfNeeded];
+    // Keep the test window hidden and attach navigation.view directly instead of assigning
+    // rootViewController: UIKit provides real window/screen coordinate conversion without
+    // presenting over the host scene or starting view-controller appearance transitions.
+    window.hidden = YES;
+    UIView *navigationView = self.navigation.view;
+    navigationView.frame = window.bounds;
+    [window addSubview:navigationView];
+    [navigationView layoutIfNeeded];
     [self addTeardownBlock:^{
-        window.hidden = YES;
-        window.rootViewController = nil;
+        [navigationView removeFromSuperview];
+        window.windowScene = nil;
     }];
     return window;
 }
@@ -318,9 +338,10 @@ static Class RaftInteractivePopSelectionOnlyTextInputViewClass(void) {
 
 - (void)testWebViewWithKeyboardVisibleBlocksBackSwipeAndResumesOnHide {
     UIWindow *window = [self makeAttachedTestWindow];
+    XCTAssertEqual(self.pan.view.window, window);
     CGRect bounds = window.bounds;
 
-    WKWebView *webView = [[WKWebView alloc] initWithFrame:bounds];
+    UIView *webView = [[RaftInteractivePopTestWebViewContainer alloc] initWithFrame:bounds];
     [self.page.view addSubview:webView];
     RaftInteractivePopTestTextInputView *content =
         [[RaftInteractivePopTestTextInputView alloc] initWithFrame:bounds];
@@ -333,6 +354,16 @@ static Class RaftInteractivePopSelectionOnlyTextInputViewClass(void) {
                                                  inWindow:window];
     CGRect adjacentEdgeFrame = [self screenRectForWindowRect:CGRectMake(CGRectGetWidth(bounds), CGRectGetHeight(bounds) - 300, 300, 300)
                                                     inWindow:window];
+    [self addTeardownBlock:^{
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:UIKeyboardDidChangeFrameNotification
+                          object:nil
+                        userInfo:@{
+                            UIKeyboardFrameEndUserInfoKey: [NSValue valueWithCGRect:offScreenFrame],
+                            UIKeyboardIsLocalUserInfoKey: @YES,
+                        }];
+        [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardDidHideNotification object:nil];
+    }];
 
     // Software keyboard shown over the window -> blocks back swipe on the focused WKWebView.
     [NSNotificationCenter.defaultCenter
