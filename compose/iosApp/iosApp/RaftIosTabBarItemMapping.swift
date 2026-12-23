@@ -226,8 +226,9 @@ enum RaftIosVerticalBarTabPolicy {
 /// gives stack-level overlays a legal UIKit parent above the navigation stack without mutating the
 /// navigation controller's children.
 final class RaftIosNavigationHostViewController: UIViewController {
-    let hostedNavigationController: UINavigationController
+    @objc let hostedNavigationController: UINavigationController
 
+    @objc(initWithRootViewController:)
     init(rootViewController: UIViewController) {
         self.hostedNavigationController = UINavigationController(rootViewController: rootViewController)
         super.init(nibName: nil, bundle: nil)
