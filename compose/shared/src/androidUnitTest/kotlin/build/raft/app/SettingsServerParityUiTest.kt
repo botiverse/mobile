@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -445,5 +446,101 @@ class SettingsServerParityUiTest {
         runOnIdle { assertEquals(listOf("srv-free", "srv-grace"), loadedServers) }
         onNodeWithText("This will permanently delete", substring = true, useUnmergedTree = true).assertIsDisplayed()
         onAllNodesWithTag(SETTINGS_SERVER_DELETE_PAID_HINT_TAG, useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun deleteServerDialogSaysTheCardRefundOnlyWhileTheFlagIsOn() = runRobolectricComposeUiTest {
+        val loadedServers = mutableListOf<String>()
+        var refundEnabled by mutableStateOf(false)
+        setDeleteDialogContent(
+            serverId = { "srv-paid" },
+            refundEnabled = { refundEnabled },
+            summary = { SettingsBillingSubscriptionSnapshot(status = "active", source = "subscription", effectivePlan = "pro") },
+            loadedServers = loadedServers,
+        )
+        onNodeWithTag(SETTINGS_SERVER_DELETE_OPEN_TAG, useUnmergedTree = true).assertIsDisplayed().performClick()
+        waitForIdle()
+        onNodeWithText(CARD_CANCELED_HINT, useUnmergedTree = true).assertIsDisplayed()
+        onAllNodesWithText(CARD_REFUND_HINT, useUnmergedTree = true).assertCountEquals(0)
+
+        // The flag resolving while the dialog is open replaces the line, without reading billing again.
+        refundEnabled = true
+        waitForIdle()
+        onNodeWithText(CARD_REFUND_HINT, useUnmergedTree = true).assertIsDisplayed()
+        onAllNodesWithText(CARD_CANCELED_HINT, useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithTag(SETTINGS_SERVER_DELETE_PAID_HINT_TAG, useUnmergedTree = true).assertCountEquals(1)
+        runOnIdle { assertEquals(listOf("srv-paid"), loadedServers) }
+    }
+
+    @Test
+    fun deleteServerDialogRefundFlagLeavesFreeAndPrepaidServersUnchanged() = runRobolectricComposeUiTest {
+        var serverId by mutableStateOf("srv-free")
+        var summary = SettingsBillingSubscriptionSnapshot(status = null, source = "server", effectivePlan = "free")
+        setDeleteDialogContent(serverId = { serverId }, refundEnabled = { true }, summary = { summary })
+        onNodeWithTag(SETTINGS_SERVER_DELETE_OPEN_TAG, useUnmergedTree = true).assertIsDisplayed().performClick()
+        waitForIdle()
+        onNodeWithText("This will permanently delete", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        onAllNodesWithTag(SETTINGS_SERVER_DELETE_PAID_HINT_TAG, useUnmergedTree = true).assertCountEquals(0)
+
+        summary =
+            SettingsBillingSubscriptionSnapshot(
+                status = null,
+                source = "prepaid",
+                effectivePlan = "pro",
+                prepaid =
+                    SettingsBillingPrepaidSnapshot(
+                        endsAt = "2027-01-31T00:00:00.000Z",
+                        graceEndsAt = "2027-02-07T00:00:00.000Z",
+                        inGrace = false,
+                        seatQuantity = 2,
+                    ),
+            )
+        serverId = "srv-prepaid"
+        waitForIdle()
+        onNodeWithTag(SETTINGS_SERVER_DELETE_OPEN_TAG, useUnmergedTree = true).assertIsDisplayed().performClick()
+        waitForIdle()
+        onNodeWithText(
+            "The server's prepaid Pro time ends at once. Paid time you haven't used is not refunded.",
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        onAllNodesWithText(CARD_REFUND_HINT, useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    private fun ComposeUiTest.setDeleteDialogContent(
+        serverId: () -> String,
+        refundEnabled: () -> Boolean,
+        summary: () -> SettingsBillingSubscriptionSnapshot,
+        loadedServers: MutableList<String> = mutableListOf(),
+    ) {
+        setContent {
+            MigrationFixtureHost {
+                SharedSettingsServerContent(
+                    payload = emptyPayload(),
+                    profileName = "Acme",
+                    onProfileNameChange = {},
+                    serverSnapshot = serverSnapshot(canSave = true),
+                    serverRole = "owner",
+                    expectedServerSlug = "acme",
+                    showProfileCard = false,
+                    actionState = null,
+                    deleteBilling =
+                        SettingsServerDeleteBillingBinding(
+                            serverId = serverId(),
+                            refundEnabled = refundEnabled(),
+                            loadSummary = { id ->
+                                loadedServers += id
+                                summary()
+                            },
+                        ),
+                    onAction = { _, _ -> },
+                )
+            }
+        }
+    }
+
+    private companion object {
+        const val CARD_CANCELED_HINT = "The server's Pro subscription is canceled at once."
+        const val CARD_REFUND_HINT =
+            "The Pro subscription is canceled right away. We refund every full unused day from now to the card you paid with, in its currency."
     }
 }

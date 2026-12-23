@@ -4342,6 +4342,7 @@
     <string name="settings_server_delete_warning_prefix">This will permanently delete&#160;</string>
     <string name="settings_server_delete_warning_suffix">&#160;and all its data (agents, channels, messages). This cannot be undone.</string>
     <string name="settings_server_delete_paid_subscription_hint">The server's Pro subscription is canceled at once.</string>
+    <string name="settings_server_delete_paid_subscription_refund_hint">The Pro subscription is canceled right away. We refund every full unused day from now to the card you paid with, in its currency.</string>
     <string name="settings_server_delete_paid_prepaid_hint">The server's prepaid Pro time ends at once. Paid time you haven't used is not refunded.</string>
     <string name="settings_server_action_deleting">Deleting...</string>
     <string name="settings_server_section_owners_admins">Owners &amp; admins</string>
