@@ -3218,6 +3218,7 @@
     <string name="search_badge_guest">ゲスト</string>
     <string name="search_load_more">さらに読み込む</string>
     <string name="search_load_more_failed">追加の結果を読み込めませんでした。</string>
+    <string name="search_load_more_timed_out">続きの結果の検索に時間がかかりすぎました。</string>
     <string name="search_searching">検索中…</string>
     <string name="search_history_limited">無料プランでは、直近 %1$d 日分のメッセージのみ検索できます。</string>
     <string name="search_incomplete_no_matches_yet">まだ一致する結果はありません</string>

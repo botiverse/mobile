@@ -50,6 +50,7 @@ class SearchNextPageRestartTest {
         store.dispatch(SharedHomeSearchSavedIntent.LoadMoreSearch)
         store.awaitSearch { it.errorSequence == 2L }
         assertEquals(rows, store.state.value.search.items)
+        assertEquals(true, store.state.value.search.errorOnLoadMore, "said below the rows, with Retry")
 
         network.firstPageFails = false
         store.dispatch(SharedHomeSearchSavedIntent.LoadMoreSearch)

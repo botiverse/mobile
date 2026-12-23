@@ -7,6 +7,7 @@ import build.raft.app.resources.*
 import build.raft.app.settings.iconName
 import build.raft.app.settings.toHomeNotificationItem
 import build.raft.app.settings.toHomeSearchEntityResult
+import build.raft.app.loadMoreFailure
 import build.raft.app.sharedHomeSearchErrorAction
 import build.raft.app.shouldShowSearchRangeTimeoutToast
 import build.raft.app.shown
@@ -78,8 +79,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -105,6 +108,7 @@ import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
@@ -127,6 +131,7 @@ import build.raft.app.HomeSearchEntityGroupTags
 import build.raft.app.HomeSearchEntityShowAllToggle
 import build.raft.app.HomeSearchHistoryWindowBanner
 import build.raft.app.HomeSearchIncompleteEmptyState
+import build.raft.app.HomeSearchLoadMoreFailedBanner
 import build.raft.app.HomeSearchOverlayChrome
 import build.raft.app.HomeSearchOverlayPanel
 import build.raft.app.HomeSearchReturnHighlight
@@ -490,10 +495,29 @@ internal fun SharedHomeSearchPanel(
     // web `searchIncomplete` / `incompleteSearchNote`: the server stopped at its scan budget.
     val incompleteNote = if (state.searchIncomplete) homeSearchIncompleteNote(state.searchedThrough, timeContext) else null
     val listScope = rememberCoroutineScope()
+    val loadMoreFailure = state.loadMoreFailure()
+    var loadMorePressed by remember { mutableStateOf(false) }
     val loadMoreResults: () -> Unit = {
+        loadMorePressed = true
         onIntent(SharedHomeSearchSavedIntent.LoadMoreSearch)
         // web SearchLoadMoreFooter: a search that starts over is read from the top.
         if (state.nextPageRestartsSearch) listScope.launch { listState.scrollToItem(0) }
+    }
+    val sortByNewest: () -> Unit = {
+        onIntent(SharedHomeSearchSavedIntent.SetSearchSort(SearchSort.Recent))
+        listScope.launch { listState.scrollToItem(0) }
+    }
+    // web SearchLoadMoreFooter: the banner is taller than the button it replaces, so bring all of it
+    // into view, unless the reader scrolled away while the page was loading.
+    val bottomInsetPx = with(LocalDensity.current) { bottomContentPadding.toPx() }
+    LaunchedEffect(state.errorSequence) {
+        if (!loadMorePressed || !state.errorOnLoadMore) return@LaunchedEffect
+        loadMorePressed = false
+        withFrameNanos { }
+        val layout = listState.layoutInfo
+        val banner = layout.visibleItemsInfo.firstOrNull { it.key == SearchLoadMoreFailedKey } ?: return@LaunchedEffect
+        val hidden = banner.offset + banner.size - (layout.viewportEndOffset - bottomInsetPx)
+        if (hidden > 0f) listState.animateScrollBy(hidden)
     }
     // web: each group's Show all, collapsed again for each server and query.
     var expandedEntityGroups by remember(state.serverId, state.query.trim()) { mutableStateOf(emptySet<HomeSearchEntityGroupId>()) }
@@ -1271,7 +1295,17 @@ internal fun SharedHomeSearchPanel(
                     if (groupedResults.isNotEmpty()) {
                         item(key = "search-messages-end", contentType = "list_end") { RaftSearchListEnd() }
                     }
-                    if (incompleteNote != null && (projectedItems.isNotEmpty() || !entityGroups.isEmpty)) {
+                    val showsContinue = incompleteNote != null && (projectedItems.isNotEmpty() || !entityGroups.isEmpty)
+                    val showsLoadMore = state.hasMore && incompleteNote == null
+                    if (loadMoreFailure != null && (showsContinue || showsLoadMore)) {
+                        item(key = SearchLoadMoreFailedKey, contentType = "load_more_failed") {
+                            HomeSearchLoadMoreFailedBanner(
+                                failure = loadMoreFailure,
+                                onRetry = loadMoreResults,
+                                onSortByNewest = sortByNewest,
+                            )
+                        }
+                    } else if (incompleteNote != null && showsContinue) {
                         // web SearchLoadMoreFooter `searchIncomplete`: where the search got to, and
                         // Continue searching in place of Load more.
                         item(key = "search-continue", contentType = "continue_footer") {
@@ -1281,7 +1315,7 @@ internal fun SharedHomeSearchPanel(
                                 onContinueSearching = loadMoreResults,
                             )
                         }
-                    } else if (state.hasMore && incompleteNote == null) {
+                    } else if (showsLoadMore) {
                         item(key = "search-load-more", contentType = "load_more") {
                             SharedHomeLoadMoreRow(
                                 loading = state.loadingMore,
@@ -1301,6 +1335,7 @@ internal fun SharedHomeSearchPanel(
     }
 }
 
+private const val SearchLoadMoreFailedKey = "search-load-more-failed"
 private const val SharedHomeSearchPinMenuActionToggle = "toggle-pin"
 
 private data class SharedHomeSearchPinMenuState(

@@ -3219,6 +3219,7 @@
     <string name="search_badge_guest">Guest</string>
     <string name="search_load_more">Load more</string>
     <string name="search_load_more_failed">Could not load more results.</string>
+    <string name="search_load_more_timed_out">The next results took too long to find.</string>
     <string name="search_searching">Searching…</string>
     <string name="search_history_limited">On the Free plan, search covers only the last %1$d days of messages.</string>
     <string name="search_incomplete_no_matches_yet">No matches yet</string>

@@ -1993,7 +1993,7 @@ private const val SearchDebounceMillis = 250L
                         querySearchPending = false,
                         errorCode = result.error.code,
                         errorSequence = current.errorSequence + 1L,
-                        errorOnLoadMore = append,
+                        errorOnLoadMore = append || current.keepsEndedList(),
                         // A failed first page leaves the ended list on screen: it is still ended.
                         nextPageRestartsSearch =
                             if (append) {
@@ -2058,7 +2058,7 @@ private const val SearchDebounceMillis = 250L
                         searched = true,
                         errorCode = code,
                         errorSequence = current.errorSequence + 1L,
-                        errorOnLoadMore = onLoadMore
+                        errorOnLoadMore = onLoadMore || current.keepsEndedList()
                     )
             )
     }
@@ -2620,6 +2620,12 @@ data class SharedHomeSearchPanelState(
     val frequentEntityRanks: Map<SearchPersonalizationEntityKey, SearchFrequentEntityRank> = emptyMap(),
     val lastSearchPerf: GlobalSearchPerfMeasurement? = null,
 )
+
+/**
+ * Rows of a list the server cannot go on with are still shown, so a first page that fails is said
+ * below them, where loading more starts the search over.
+ */
+private fun SharedHomeSearchPanelState.keepsEndedList(): Boolean = nextPageRestartsSearch && items.isNotEmpty()
 
 @RaftCoreInternalApi fun SharedHomeSearchPanelState.hasMessageSearchIntent(): Boolean =
     query.trim().isNotBlank() ||

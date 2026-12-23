@@ -2,7 +2,9 @@ package build.raft.app
 
 import build.raft.app.data.SearchErrorCodeQueryTooBroad
 import build.raft.app.data.SearchErrorCodeRangeTimeout
+import build.raft.app.data.SearchErrorCodeTimeout
 import build.raft.app.data.SearchSort
+import build.raft.app.data.SharedHomeSearchPanelState
 import build.raft.app.data.SharedHomeSearchSavedIntent
 
 /** A broad relevance query cannot recover by retrying the same request. */
@@ -27,3 +29,19 @@ internal fun shouldShowSearchRangeTimeoutToast(
 ): Boolean =
     errorCode == SearchErrorCodeRangeTimeout &&
         (errorOnLoadMore || hasSearchRows || !inlineBannerSupported)
+
+/** What the banner below the message hits says about a next page that failed. */
+internal data class HomeSearchLoadMoreFailure(val timedOut: Boolean, val offersNewestFirst: Boolean)
+
+/**
+ * The failed next page (web `SearchLoadMoreFooter`, slock#19813), else null. A ranked page that
+ * timed out would time out again, so it also offers the same search newest first, unless the hits
+ * already are: that sort, a filter-only search, or `relevanceFallback`.
+ */
+internal fun SharedHomeSearchPanelState.loadMoreFailure(): HomeSearchLoadMoreFailure? {
+    val code = errorCode
+    if (!errorOnLoadMore || code == null || loadingMore) return null
+    val timedOut = code == SearchErrorCodeTimeout || code == SearchErrorCodeRangeTimeout
+    val newestFirst = sort == SearchSort.Recent || relevanceFallback || query.isBlank()
+    return HomeSearchLoadMoreFailure(timedOut = timedOut, offersNewestFirst = timedOut && !newestFirst)
+}
