@@ -162,6 +162,11 @@ internal fun SettingsNativeDetailScreen() {
         remember(sharedStores.serverFeatureFlags, aboutServerIds, featureFlagRevision) {
             sharedStores.serverFeatureFlags.earlyAccessPolicy(aboutServerIds)
         }
+    val currentServerId = session?.currentServerSummary()?.id
+    val serverDeleteRefundEnabled =
+        remember(sharedStores.serverFeatureFlags, currentServerId, featureFlagRevision) {
+            sharedStores.serverFeatureFlags.isServerDeleteRefundEnabled(currentServerId)
+        }
     var lastAppliedEarlyAccessPolicy by remember(route.page) { mutableStateOf<RaftEarlyAccessFlagPolicy?>(null) }
     LaunchedEffect(route.page, aboutServerIds, sharedStores.serverFeatureFlags) {
         if (route.page != SettingsNativeDetailPage.About) return@LaunchedEffect
@@ -361,6 +366,7 @@ internal fun SettingsNativeDetailScreen() {
         appearanceAssistantSource = appearanceAssistantSource,
         earlyAccessVisible = earlyAccessPolicy.visible,
         earlyAccessChannel = earlyAccessPolicy.channel,
+        serverDeleteRefundEnabled = serverDeleteRefundEnabled,
         onSyncHomeSessionServers = {
             sharedStores.sharedHomeStore(environment.storeScope)?.dispatch(SharedHomeIntent.SyncSessionServers)
         },
@@ -490,6 +496,8 @@ internal fun SettingsNativeDetailPageContent(
     earlyAccessVisible: Boolean = false,
     /** Server-driven Early access target channel (`variant` on early-access flags, fallback `beta`). */
     earlyAccessChannel: String = DEFAULT_MOBILE_EARLY_ACCESS_CHANNEL,
+    /** Current server's `server_delete_refund` flag: Delete Server's confirmation says the card refund. */
+    serverDeleteRefundEnabled: Boolean = false,
     /** Propagates updated server metadata (avatar/name) from stored auth session to Home switcher & titlebar. */
     onSyncHomeSessionServers: () -> Unit = {},
     /** RFC v9 §6.3 Guardrail 2b: wipes the signing-out account's SQLite partitions & MMKV outbox before logout. */
@@ -860,11 +868,12 @@ internal fun SettingsNativeDetailPageContent(
                         },
                     )
                 val deleteBilling =
-                    remember(networkClient, currentServer?.id?.value) {
+                    remember(networkClient, currentServer?.id?.value, serverDeleteRefundEnabled) {
                         val serverId = currentServer?.id?.value?.takeIf { it.isNotBlank() }
                         if (networkClient != null && serverId != null) {
                             SettingsServerDeleteBillingBinding(
                                 serverId = serverId,
+                                refundEnabled = serverDeleteRefundEnabled,
                                 loadSummary = { targetServerId ->
                                     loadServerBillingSubscriptionSummary(networkClient, targetServerId)
                                 },

@@ -729,6 +729,7 @@ private fun SettingsServerDangerZoneCard(
             deleteBusy = deleteBusy,
             deleteEnabled = deleteEnabled,
             paidLoss = settingsServerDeletePaidLoss(deleteBillingSummary),
+            refundEnabled = deleteBilling?.refundEnabled == true,
             errorMessage =
                 actionState
                     ?.takeIf { it.action == SERVER_ACTION_DELETE && !it.inProgress }
@@ -791,6 +792,8 @@ internal data class SettingsServerLeaveImpactBinding(
 /** What Delete Server's confirmation needs to check whether deleting ends a paid Pro plan (slock #19201). */
 internal data class SettingsServerDeleteBillingBinding(
     val serverId: String?,
+    /** Server flag `server_delete_refund`: the card's unused whole days are refunded (web `refundOn`). */
+    val refundEnabled: Boolean = false,
     val loadSummary: suspend (serverId: String) -> SettingsBillingSubscriptionSnapshot?,
 )
 
@@ -948,6 +951,8 @@ internal fun SettingsServerDeleteConfirmationDialog(
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     paidLoss: SettingsServerDeletePaidLoss? = null,
+    /** `server_delete_refund` is on for the server; only the card subscription line changes. */
+    refundEnabled: Boolean = false,
 ) {
     val resolvedName = serverName.ifBlank { stringResource(Res.string.settings_server_this_server) }
     val resolvedSlug = expectedServerSlug.ifBlank { "server-slug" }
@@ -1021,7 +1026,12 @@ internal fun SettingsServerDeleteConfirmationDialog(
                                     text =
                                         stringResource(
                                             when (loss) {
-                                                SettingsServerDeletePaidLoss.Subscription -> Res.string.settings_server_delete_paid_subscription_hint
+                                                SettingsServerDeletePaidLoss.Subscription ->
+                                                    if (refundEnabled) {
+                                                        Res.string.settings_server_delete_paid_subscription_refund_hint
+                                                    } else {
+                                                        Res.string.settings_server_delete_paid_subscription_hint
+                                                    }
                                                 SettingsServerDeletePaidLoss.Prepaid -> Res.string.settings_server_delete_paid_prepaid_hint
                                             }
                                         ),

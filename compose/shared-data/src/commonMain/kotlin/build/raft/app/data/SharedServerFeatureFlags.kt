@@ -597,6 +597,13 @@ object RaftEarlyAccessPolicyHost {
  */
 @RaftCoreInternalApi const val TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY: String = "task_handback_answers_v0"
 
+/**
+ * Refund of a deleted server's unused paid days to the card (botiverse/slock
+ * `SERVER_DELETE_REFUND_FEATURE_FLAG_KEY`, #proj-commercial:#45): per server, default OFF (unresolved
+ * or missing evaluates false). Only while ON does the delete confirmation promise the refund.
+ */
+@RaftCoreInternalApi const val SERVER_DELETE_REFUND_FEATURE_FLAG_KEY: String = "server_delete_refund"
+
 // long_message_auto_fold_v0 is no longer read (1.42, #proj-chat:#76 / raft-design#1713): wall-of-text
 // folding (600dp / 80%), chat code-block folding (360dp / 60%), and the bottom sticky Collapse bar
 // are now controlled by the per-device Appearance setting ("Fold long messages", default OFF).
@@ -752,6 +759,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     REMINDER_RUNS_FEATURE_FLAG_KEY,
     // Agent-to-agent DM settings on the agent Channels & DMs page (#wg-mobile-sync:#588, slock #19713/#19731, default OFF).
     AGENT_DM_POLICY_FEATURE_FLAG_KEY,
+    // Card refund line in the delete-server confirmation (#raft-feature-flag:#156, #proj-commercial:#45, default OFF).
+    SERVER_DELETE_REFUND_FEATURE_FLAG_KEY,
 )
 
 /**
@@ -1525,6 +1534,13 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isTaskHandbackAnswersEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY)
+
+    /**
+     * Delete-server card refund gate (botiverse/slock `SERVER_DELETE_REFUND_FEATURE_FLAG_KEY`,
+     * #proj-commercial:#45): per server, default OFF (unresolved or missing evaluates false).
+     */
+    @RaftCoreInternalApi fun isServerDeleteRefundEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, SERVER_DELETE_REFUND_FEATURE_FLAG_KEY)
 
     /**
      * Activity "To answer" filter gate (botiverse/slock `TO_ANSWER_LIST_FEATURE_FLAG_KEY`,

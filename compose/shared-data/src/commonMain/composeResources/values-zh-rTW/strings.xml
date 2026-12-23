@@ -4125,6 +4125,7 @@
     <string name="settings_server_delete_warning_prefix">這將永久刪除&#160;</string>
     <string name="settings_server_delete_warning_suffix">&#160;及其所有資料（Agent、頻道、訊息）。此操作無法復原。</string>
     <string name="settings_server_delete_paid_subscription_hint">伺服器的 Pro 訂閱會立即取消。</string>
+    <string name="settings_server_delete_paid_subscription_refund_hint">Pro 訂閱會立即取消。從現在起未使用的整天數，會以原幣別退回你付款的卡片。</string>
     <string name="settings_server_delete_paid_prepaid_hint">伺服器預付的 Pro 時長會立即作廢，已付費但未用完的時間不退款。</string>
     <string name="settings_server_action_deleting">刪除中…</string>
     <string name="settings_server_section_owners_admins">擁有者與管理員</string>
