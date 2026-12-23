@@ -18,3 +18,9 @@ They ship per weight in Android `res/font`, iOS `Fonts/` and the designsystem co
 
 The subset leaves out code points the brand faces have, emoji, and GB 2312 symbols (those stay
 with the system CJK fonts). Rebuild it with the script; do not edit the TTF by hand.
+
+## Quote glyph face
+
+| Face | Role | Source | License |
+|---|---|---|---|
+| Raft Quote Glyphs (`compose/designsystem/src/commonMain/composeResources/font/raft_quote_glyphs.ttf`) | All platforms: only U+0022 in system-message rows, applied as a span (web `Raft Quote Glyphs`, `unicode-range: U+0022`); Space Grotesk's straight quote reads as a closing quote (#proj-mobile:#732) | Hanken Grotesk Regular 3.013, U+0022-only subset taken from botiverse/slock's web font | `HankenGrotesk-OFL.txt` / OFL 1.1 |
