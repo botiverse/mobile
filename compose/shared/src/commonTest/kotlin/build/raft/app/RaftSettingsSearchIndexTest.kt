@@ -160,6 +160,41 @@ class RaftSettingsSearchIndexTest {
         // Still loading, or at the end with nothing more to compose: wait for content.
         assertEquals(SettingsSearchSeekStep.Wait, settingsSearchSeekStep(anchorComposed = false, userScrolling = false, itemCount = 0, canScrollForward = false))
         assertEquals(SettingsSearchSeekStep.Wait, settingsSearchSeekStep(anchorComposed = false, userScrolling = false, itemCount = 5, canScrollForward = false))
+        // Async section loaded above the viewport after scrolling past index 0: restart from top so the forward pass composes it.
+        assertEquals(
+            SettingsSearchSeekStep.RestartFromTop,
+            settingsSearchSeekStep(
+                anchorComposed = false,
+                userScrolling = false,
+                itemCount = 6,
+                canScrollForward = false,
+                itemsGrewSincePassStart = true,
+                firstVisibleItemIndex = 2,
+            ),
+        )
+        // At index 0 or once anchor is composed, do not restart from top.
+        assertEquals(
+            SettingsSearchSeekStep.Wait,
+            settingsSearchSeekStep(
+                anchorComposed = false,
+                userScrolling = false,
+                itemCount = 6,
+                canScrollForward = false,
+                itemsGrewSincePassStart = true,
+                firstVisibleItemIndex = 0,
+            ),
+        )
+        assertEquals(
+            SettingsSearchSeekStep.Wait,
+            settingsSearchSeekStep(
+                anchorComposed = true,
+                userScrolling = false,
+                itemCount = 6,
+                canScrollForward = false,
+                itemsGrewSincePassStart = true,
+                firstVisibleItemIndex = 2,
+            ),
+        )
         // A drag replaces the intent, even with the row still to find.
         assertEquals(SettingsSearchSeekStep.Stop, settingsSearchSeekStep(anchorComposed = false, userScrolling = true, itemCount = 5, canScrollForward = true))
     }

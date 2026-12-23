@@ -460,22 +460,36 @@ class RealSettingsRepository(
 
     override suspend fun changeAccountPassword(request: AccountPasswordChangeRequest): DataResult<AccountSettingsSnapshot> {
         val session = sessionStore.readSession() ?: return authRequired()
-        return executeSettings(
-            emptyReason = EmptyReason.NoSettingsAvailable,
-            block = {
-                networkClient.updateSettingsAccount(
-                    DataRequestPriority.Foreground,
-                    buildSharedAccountPasswordChangeBody(request)
-                )
-            },
-            errorTextDecoder = HomeNetworkResponse::settingsAccountRouteErrorTextOrNull,
-            mapper = { bodyText ->
-                parseSharedAccountSettingsSnapshot(
-                    bodyText = bodyText,
-                    fallbackRole = session.servers.firstOrNull { it.id == session.currentServerId }?.role
-                ) ?: throw IllegalStateException("Account settings response missing user")
+        val result =
+            executeSettings(
+                emptyReason = EmptyReason.NoSettingsAvailable,
+                block = {
+                    networkClient.updateSettingsAccount(
+                        DataRequestPriority.Foreground,
+                        buildSharedAccountPasswordChangeBody(request)
+                    )
+                },
+                errorTextDecoder = HomeNetworkResponse::settingsAccountRouteErrorTextOrNull,
+                mapper = { bodyText ->
+                    parseSharedAccountSettingsSnapshot(
+                        bodyText = bodyText,
+                        fallbackRole = session.servers.firstOrNull { it.id == session.currentServerId }?.role
+                    ) ?: throw IllegalStateException("Account settings response missing user")
+                }
+            ).withConnectedAccountProviders(session.user.email)
+        if (result is DataResult.Content) {
+            // Changing the password supersedes the first-password notice (slock #19756 services/firstPassword.ts).
+            var previousSetAt: String? = session.user.firstPasswordSetAt
+            runCatchingPreservingCancellation {
+                sessionStore.updateMetadata(expectedAccountId = session.user.id) { latest ->
+                    previousSetAt = latest.user.firstPasswordSetAt ?: previousSetAt
+                    if (latest.user.firstPasswordSetAt == null) latest
+                    else latest.copy(user = latest.user.copy(firstPasswordSetAt = null))
+                }
             }
-        ).withConnectedAccountProviders(session.user.email)
+            FirstPasswordNoticeDismissalRuntime.defaultStore().clearAfterPasswordChange(session.user.id, previousSetAt)
+        }
+        return result
     }
 
     override suspend fun uploadAccountAvatar(request: AccountAvatarUploadRequest): DataResult<AccountSettingsSnapshot> {

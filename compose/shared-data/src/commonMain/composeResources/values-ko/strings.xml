@@ -3037,6 +3037,8 @@
     <string name="home_second_factor_recovery_cancel">재설정 취소</string>
     <string name="home_second_factor_recovery_cancelled">재설정을 취소했어요. 2단계 인증은 계속 켜져 있고, 안내 이메일도 보내 드렸어요.</string>
     <string name="home_second_factor_recovery_cancel_failed">재설정을 취소하지 못했어요. 다시 시도해 주세요.</string>
+    <string name="home_first_password_notice_title">비밀번호가 추가됨</string>
+    <string name="home_first_password_notice_body">%1$s에 이 계정의 첫 비밀번호가 설정됐어요. 모든 기기에서 로그아웃됐고 컴퓨터는 계속 연결돼 있어요. 다른 사람이 로그인했을까 걱정돼서 설정했다면, ‘로그인된 기기’에서 로그아웃한 기기가 승인한 항목의 연결을 끊으세요. 모든 컴퓨터와 raft CLI의 연결도 끊으려면 비밀번호를 변경하세요. 본인이 아니라면 로그아웃한 뒤 ‘비밀번호를 잊으셨나요?’를 이용하세요.</string>
     <string name="home_notification_usage_limit_title">%1$s 모두 사용</string>
     <string name="home_notification_usage_limit_body_one">사용량 한도가 풀릴 때까지 %2$s의 에이전트 %1$d개가 일시 중지될 수 있어요.</string>
     <string name="home_notification_usage_limit_body_many">사용량 한도가 풀릴 때까지 %2$s의 에이전트 %1$d개가 일시 중지될 수 있어요.</string>

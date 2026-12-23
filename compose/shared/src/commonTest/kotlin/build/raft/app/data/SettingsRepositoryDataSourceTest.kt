@@ -63,6 +63,38 @@ class SettingsRepositoryDataSourceTest {
     }
 
     @Test
+    fun changeAccountPasswordClearsFirstPasswordSetAtFromSessionAndRuntime() = runBlocking {
+        val setAt = "2026-12-22T10:22:09.000Z"
+        val prefs =
+            object : SharedPreferenceStore {
+                private val values = mutableMapOf<String, String>()
+                override fun getString(key: String): String? = values[key]
+                override fun putString(key: String, value: String?) {
+                    if (value == null) values.remove(key) else values[key] = value
+                }
+            }
+        FirstPasswordNoticeDismissalRuntime.resetForTest(prefs)
+        try {
+            val base = sampleSession()
+            val store = sampleStore(base.copy(user = base.user.copy(firstPasswordSetAt = setAt)))
+            val network =
+                FakeSettingsNetworkClient(
+                    accountJson = """{"id":"user-1","email":"user@slock.ai","name":"user","displayName":"Slock User","emailVerified":true}"""
+                )
+            val repository = RealSettingsRepository(store, network)
+
+            assertFalse(FirstPasswordNoticeDismissalRuntime.defaultStore().isDismissed("user-1", setAt))
+            val result = repository.changeAccountPassword(AccountPasswordChangeRequest("old-pass-123", "new-pass-456"))
+
+            assertIs<DataResult.Content<AccountSettingsSnapshot>>(result)
+            assertNull(store.readSession()?.user?.firstPasswordSetAt)
+            assertTrue(FirstPasswordNoticeDismissalRuntime.defaultStore().isDismissed("user-1", setAt))
+        } finally {
+            FirstPasswordNoticeDismissalRuntime.resetForTest(null)
+        }
+    }
+
+    @Test
     fun accountMapsEnabledProvidersAndLinkedIdentities() = runBlocking {
         val repository =
             RealSettingsRepository(

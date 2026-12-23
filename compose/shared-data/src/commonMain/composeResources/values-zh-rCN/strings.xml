@@ -3040,6 +3040,8 @@
     <string name="home_second_factor_recovery_cancel">取消重置</string>
     <string name="home_second_factor_recovery_cancelled">已取消重置。两步验证保持开启，我们已发邮件通知你。</string>
     <string name="home_second_factor_recovery_cancel_failed">重置没有取消，请再试一次。</string>
+    <string name="home_first_password_notice_title">已添加密码</string>
+    <string name="home_first_password_notice_body">你的账户已于 %1$s 设置了第一个密码。所有设备都已退出登录，计算机保持连接。如果是因为担心有别人登录才这样做，请在「已登录的设备」中断开已退出设备批准的内容。要把所有计算机和 raft CLI 也断开，请更改密码。不是你本人？请退出登录，并使用「忘记密码」。</string>
     <string name="home_notification_usage_limit_title">%1$s 已用完</string>
     <string name="home_notification_usage_limit_body_one">%2$s 上的 %1$d 个 Agent 可能会暂停，直到额度恢复。</string>
     <string name="home_notification_usage_limit_body_many">%2$s 上的 %1$d 个 Agent 可能会暂停，直到额度恢复。</string>

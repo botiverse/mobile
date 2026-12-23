@@ -91,7 +91,10 @@ class RaftSettingsLinkTest {
         for ((url, anchor) in listOf(
             "$prod/settings/account#two-step" to "two-step",
             "$prod/s/hq/settings/account#two-step" to "two-step",
+            "$prod/settings/account#passkeys" to "passkeys",
             "$prod/s/hq/settings/account#passkeys" to "passkeys",
+            "$prod/settings/account#signed-in-devices" to "signed-in-devices",
+            "$prod/s/hq/settings/account#signed-in-devices" to "signed-in-devices",
         )) {
             val link = assertNotNull(parse(url), url)
             assertEquals(SettingsDestinationAccount, link.destinationKey, url)

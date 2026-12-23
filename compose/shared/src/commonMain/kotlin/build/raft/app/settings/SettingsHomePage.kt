@@ -8011,6 +8011,17 @@ private fun RaftAppShellReadyContent(
                                 usageLimitAttentionStore = usageLimitAttentionStore,
                                 seatJoinBlocksStore = notificationStores.seatJoinBlocksStore,
                                 serverFeatureFlags = sharedStores.serverFeatureFlags,
+                                liveAccountUser = readySession?.user,
+                                onOpenSignedInDevices = {
+                                    appShellTopBar.bellOpen.value = false
+                                    homeFocusLossDismissEpoch += 1
+                                    openSettingsFromLink(
+                                        link = build.raft.app.FirstPasswordSignedInDevicesSettingsLink,
+                                        target = build.raft.app.FirstPasswordSignedInDevicesSettingsTarget,
+                                        source = "first_password_notice",
+                                        anchorOverride = build.raft.app.SETTINGS_ACCOUNT_SIGNED_IN_DEVICES_ANCHOR,
+                                    )
+                                },
                                 onOpenBilling = { pager.openSettingsBillingPage(storeScope) },
                                 onAskSeatJoin = { server, block, usage, onSent ->
                                     openHomeSeatJoinAskDialog(

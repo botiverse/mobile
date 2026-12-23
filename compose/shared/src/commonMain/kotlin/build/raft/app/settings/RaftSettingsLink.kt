@@ -98,14 +98,14 @@ internal fun parseRaftSettingsLink(
 
 /**
  * The `#…` blocks of a web Settings tab the in-app page can show, by in-app row key. The in-app
- * Account page has the web's linkable ones (`#two-step`, `#passkeys`) as its Login & security rows
- * (anchored by the same ids); an Account link with any other block opens the web page. Tabs not
+ * Account page has the web's linkable ones (`#two-step`, `#passkeys`, `#signed-in-devices`)
+ * anchored by the same ids; an Account link with any other block opens the web page. Tabs not
  * listed take any block (the page opens at its top).
  */
 private val RaftSettingsInAppSections: Map<String, Set<String>> =
     mapOf(
         SettingsDestinationAccount to
-            SettingsAccountLoginSecuritySection.entries.mapTo(mutableSetOf()) { it.webAnchor },
+            (SettingsAccountLoginSecuritySection.entries.mapTo(mutableSetOf()) { it.webAnchor } + "signed-in-devices"),
     )
 
 private fun raftSettingsInAppPageHasSection(destinationKey: String?, section: String): Boolean =

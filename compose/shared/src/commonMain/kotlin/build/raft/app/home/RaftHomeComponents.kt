@@ -754,11 +754,17 @@ data class RaftHomeNotificationItem(
     val kind: RaftHomeNotificationKind = RaftHomeNotificationKind.Warning,
     val icon: RaftHomeNotificationIcon = RaftHomeNotificationIcon.Default,
     /**
-     * An account-security alert (web NotificationEntry `security`: a two-step verification reset):
-     * listed first, never dismissed, its body never cut, and while it is listed the bell wears the
-     * shield marker instead of the unread dot.
+     * An account-security alert (web NotificationEntry `security`: a two-step verification reset
+     * or a first password just set): listed first, its body never cut, and while it is listed the
+     * bell wears the shield marker instead of the unread dot.
      */
     val security: Boolean = false,
+    /**
+     * Whether the row offers Dismiss (web `dismissalKey != null`): true by default for ordinary
+     * notices; false for non-dismissible security alerts (two-step verification reset) unless set
+     * true (a first password notice, `slock #19756`, which is both `security = true` and dismissible).
+     */
+    val dismissible: Boolean = !security,
     /** False while the primary action runs (web `action.disabled`). */
     val actionEnabled: Boolean = true,
     /**
@@ -7524,8 +7530,7 @@ private fun HomeNotificationRow(
                     )
                 }
                 val showPrimary = notification.actionLabel.isNotBlank()
-                // A security alert has no Dismiss: it goes only when what it reports does.
-                val showDismiss = !notification.security
+                val showDismiss = notification.dismissible
                 if (showPrimary || showDismiss) {
                     FlowRow(
                         modifier = Modifier.padding(top = 8.dp),

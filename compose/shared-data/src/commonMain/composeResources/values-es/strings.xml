@@ -3037,6 +3037,8 @@
     <string name="home_second_factor_recovery_cancel">Cancelar restablecimiento</string>
     <string name="home_second_factor_recovery_cancelled">Restablecimiento cancelado. La verificación en dos pasos sigue activada y te enviamos un correo.</string>
     <string name="home_second_factor_recovery_cancel_failed">No se canceló el restablecimiento. Inténtalo de nuevo.</string>
+    <string name="home_first_password_notice_title">Se agregó una contraseña</string>
+    <string name="home_first_password_notice_body">La primera contraseña de tu cuenta se estableció el %1$s. Se cerró la sesión en todos los dispositivos y tus computadoras siguieron conectadas. ¿Lo hiciste porque otra persona pudo haber iniciado sesión? En Dispositivos con sesión iniciada, desconecta lo que aprobaron los dispositivos sin sesión. Para desconectar también todas las computadoras y raft CLI, cambia la contraseña. ¿No fuiste tú? Cierra sesión y restablece la contraseña desde la página de inicio de sesión.</string>
     <string name="home_notification_usage_limit_title">%1$s agotado</string>
     <string name="home_notification_usage_limit_body_one">%1$d agente en %2$s podría pausarse hasta que el uso vuelva a estar disponible.</string>
     <string name="home_notification_usage_limit_body_many">%1$d agentes en %2$s podrían pausarse hasta que el uso vuelva a estar disponible.</string>
