@@ -42,7 +42,7 @@ import kotlinx.serialization.json.JsonObject
  * - Newer servers (botiverse/slock 2fa3909e58 #19440) also attach optional `recentSteps` on
  *   `current` (`ActivityRunningTurnStep[]`, newest first, at most 3): the running turn's latest
  *   tool calls as the raw Activity log titles them (`id`, `title`, optional `detail`, `startedAt`).
- *   Older servers omit it.
+ *   Older servers omit it. A step carries `callId` when the runtime recorded one (32964a7e36 #19834).
  */
 
 private val activityOverviewJson = Json {
@@ -125,6 +125,8 @@ private val activityOverviewJson = Json {
     val title: String,
     val detail: String? = null,
     val startedAt: Long,
+    /** The runtime's call id (botiverse/slock #19834), to match `liveWait.phase.callId`; absent when not recorded. */
+    val callId: String? = null,
 )
 
 /** `ActivityTurnSentMessagePreview`: `channelId`, `content` and `sentAt` come with status `shown` only. */
@@ -299,6 +301,8 @@ data class AgentActivityRecentStep(
     val title: String,
     val detail: String? = null,
     val startedAtEpochMillis: Long,
+    /** The runtime's call id (slock #19834): the step whose id `AgentLiveWaitPhase.Tool.callId` names is the open one. */
+    val callId: String? = null,
 )
 
 /**
@@ -524,6 +528,7 @@ private fun decodeRecentStep(element: JsonElement): AgentActivityRecentStep? {
         title = title,
         detail = wire.detail?.takeIf { it.isNotBlank() },
         startedAtEpochMillis = wire.startedAt,
+        callId = wire.callId?.takeIf { it.isNotBlank() },
     )
 }
 

@@ -642,7 +642,8 @@ private data class ProcessPresenceCurrentProjectionStamp(
                         errorCode = if (event.statusLabel != null) event.errorCode else previous.errorCode,
                         // agent:seen is not an activity frame; only an activity frame without
                         // `toolStuck` means "not stuck".
-                        toolStuck = if (event.statusLabel != null) event.toolStuck else previous.toolStuck
+                        toolStuck = if (event.statusLabel != null) event.toolStuck else previous.toolStuck,
+                        liveWait = if (event.statusLabel != null) event.liveWait else previous.liveWait
                     )
                 } else {
                     event
@@ -1204,9 +1205,14 @@ private fun ProcessPresenceProjectionRequest.canSupersede(
         else -> false
     }
 
-/** A fact kept across a transport advance: the old epoch's seq is no floor for the new one. */
+/**
+ * A fact kept across a transport advance: the old epoch's seq is no floor for the new one. What the agent
+ * waited on is dropped: frames that ended it may have been missed while disconnected.
+ */
 private fun Map<String, MemberPresenceUpdated>.carriedOverTransport(): Map<String, MemberPresenceUpdated> =
-    mapValues { (_, fact) -> if (fact.serverSeq == null) fact else fact.copy(serverSeq = null) }
+    mapValues { (_, fact) ->
+        if (fact.serverSeq == null && fact.liveWait == null) fact else fact.copy(serverSeq = null, liveWait = null)
+    }
 
 private fun Map<ProcessServerMembersOwner, Set<String>>.withCarriedOver(
     owner: ProcessServerMembersOwner,
@@ -1353,5 +1359,6 @@ private fun <T> Map<ProcessServerMembersOwner, Map<String, T>>.withoutPresenceMe
             normalizeAgentAppliedReasoningEffort(previous.appliedReasoningEffort) &&
         errorCode == previous.errorCode &&
         toolStuck == previous.toolStuck &&
+        liveWait == previous.liveWait &&
         kind == previous.kind &&
         lastSeenAt == previous.lastSeenAt

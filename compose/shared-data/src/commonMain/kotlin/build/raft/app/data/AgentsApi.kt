@@ -6,6 +6,7 @@ import build.raft.app.reportUnknownTypeDropped
 import build.raft.app.model.isExternalAgent
 import build.raft.app.model.AgentCredentialHoldReason
 import build.raft.app.model.AgentDeliveryHold
+import build.raft.app.model.AgentLiveWait
 import build.raft.app.model.AgentToolStuck
 import build.raft.app.model.AgentSpawnFailure
 import build.raft.app.model.AgentWakeCrashLoop
@@ -982,6 +983,8 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
     val activityErrorCode: AgentRuntimeErrorCode? = null,
     /** The agent is stuck on one tool call (`toolStuck`, served with any activity); null when not. */
     val toolStuck: AgentToolStuck? = null,
+    /** What the agent waits on (`liveWait`, slock #19834); null when nothing or from an older server. */
+    val liveWait: AgentLiveWait? = null,
     /** Why the daemon holds the agent for an unusable sign-in, with [activityDetailKind] `idle`. */
     val credentialHold: AgentCredentialHoldReason? = null,
     /** The server refuses the agent's Raft credential and its Computer could not renew it (`raftCredentialHold`, idle only, slock #18895). */
@@ -1065,6 +1068,7 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
         lastRuntimeErrorSpawnFailureReason = lastRuntimeErrorSpawnFailureReason,
         activityErrorCode = activityErrorCode,
         toolStuck = toolStuck,
+        liveWait = liveWait,
         credentialHold = credentialHold,
         raftCredentialRefused = raftCredentialRefused,
         deliveryHold = deliveryHold,
@@ -1376,6 +1380,8 @@ private data class AgentWireDto(
     val activityErrorCode: String? = null,
     /** Shared `ToolStuckActivityDiagnostic`, served with any activity while the agent is stuck. */
     val toolStuck: ToolStuckDto? = null,
+    /** Shared `AgentLiveWaitSnapshot` (botiverse/slock #19834): parsed via [parseAgentLiveWait]. */
+    val liveWait: JsonElement? = null,
     /** Shared `CredentialHoldActivityDiagnostic`, sent with `activityDetailKind` `idle` (botiverse/slock #13276). */
     val credentialHold: CredentialHoldDto? = null,
     /** Shared `RaftCredentialHoldActivityDiagnostic`, sent with `activityDetailKind` `idle` (botiverse/slock #18895). */
@@ -1546,6 +1552,7 @@ private fun AgentWireDto.toSummary(): AgentSummary? {
         // Web activityTypedCarriers: the code rides only an error.
         activityErrorCode = AgentRuntimeErrorCode.fromWire(activityErrorCode).takeIf { resolvedActivity?.trim() == "error" },
         toolStuck = toolStuck.toAgentToolStuck(),
+        liveWait = parseAgentLiveWait(liveWait, activity = resolvedActivity, detailKind = activityDetailKind),
         credentialHold = credentialHold.toAgentCredentialHold(activityDetailKind),
         raftCredentialRefused = parseRaftCredentialRefused(raftCredentialHold, activityDetailKind),
         deliveryHold = parseAgentDeliveryHold(deliveryHold),

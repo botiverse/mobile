@@ -1585,6 +1585,11 @@ data class AgentDetailSummary(
     /** The agent is stuck on one tool call (`toolStuck`, served with any activity); null when not. */
     val toolStuck: build.raft.app.model.AgentToolStuck? = null,
     /**
+     * `liveWait` as this read answered it (botiverse/slock #19834). The presence registry takes it from
+     * here; read the current one from `SharedServerMembersStore.agentLiveWaitFlow`.
+     */
+    val liveWait: build.raft.app.model.AgentLiveWait? = null,
+    /**
      * Why the daemon holds the agent for an unusable sign-in another agent on the same credential saw
      * rejected, with [activityDetailKind] `idle` (web `activityState.credentialHold`, botiverse/slock #13276).
      */

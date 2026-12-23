@@ -10,6 +10,7 @@ import build.raft.app.model.AgentToolStuck
 import build.raft.app.model.AgentWakeCrashLoop
 import build.raft.app.model.MemberId
 import build.raft.app.model.RuntimeProviderConfig
+import build.raft.app.model.ServerId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -489,6 +490,44 @@ class AgentsApiTest {
             expectedScoped,
             parseSharedAgentProfile("""{"id":"agent-1","name":"held","runtime":"claude","model":"fable","status":"active","activity":"working","deliveryHold":$scopedWire}""")?.agentDeliveryHold,
         )
+    }
+
+    @Test
+    fun agentDetailLiveWaitReachesTheAgentsCurrentWait() = runPortableCoroutineTest {
+        // GET /agents/:id at botiverse/slock 32964a7e36 #19834 (routes/agents.ts); `liveWait` copied from
+        // agentOrchestrator.deterministic.test.ts "liveWait rewrites skewed daemon clock onto server clock".
+        val body =
+            """{"id":"agent-1","name":"Agent One","status":"active","activity":"working",""" +
+                """"activityDetail":"Running command…","activityDetailKind":"running_command",""" +
+                """"liveWait":{"subagentsReported":true,"serverNowMs":1700000000000,"phase":{"kind":"tool",""" +
+                """"toolName":"bash","toolDetailKind":"running_command","callId":"toolu_01ABC",""" +
+                """"startedAtMs":1699999910000,"openCount":1,"quietSinceMs":1699999940000},""" +
+                """"background":{"subagents":{"count":1,"oldestStartedAtMs":1699999880000}}}}"""
+        val summary =
+            assertIs<DataResult.Content<AgentSummary>>(
+                RaftAgentsApiClient(RecordingAgentsApi(agentBody = body)).agent(MemberId("agent-1"))
+            ).data.toAgentDetailSummary()
+        val store =
+            SharedServerMembersStore(
+                PresenceNoopMemberRepository,
+                liveWaitNowMillis = { summary.liveWait?.receivedAtMonotonicMs ?: error("liveWait not read") },
+            )
+        val request = store.beginAgentDetailPresenceProjection(ServerId("server-1"), MemberId("agent-1"))
+        store.applyAgentDetailSnapshot(
+            request,
+            AgentDetailSnapshot(
+                agentId = MemberId("agent-1"),
+                summary = summary,
+                directMessages = emptyList(),
+                reminders = emptyList(),
+                activity = emptyList(),
+            ),
+        )
+
+        val wait = store.currentAgentLiveWait(ServerId("server-1"), "agent-1")
+        assertEquals(1L, wait?.phaseMinutes)
+        assertEquals(1L, wait?.quietMinutes)
+        assertEquals(2L, wait?.backgroundMinutes)
     }
 
     @Test

@@ -353,6 +353,19 @@ class AgentActivityOverviewParserTest {
             current.recentSteps,
         )
 
+        // `callId` rides a step when the runtime recorded one (botiverse/slock 32964a7e36 #19834, the rows of
+        // packages/shared/src/activityTurnSummary.test.ts "runningTurnStepsFromRows carries callId").
+        val withCallId = """
+            {"v":1,"running":true,"startedAt":1000,"endedAt":3000,
+             "actions":[],"toolCalls":2,"problems":[],"problemCount":0,"messagesSent":0,
+             "recentSteps":[
+               {"id":"row-2:1","title":"Reading file","detail":"src/app.ts","startedAt":2000},
+               {"id":"row-2:0","callId":"toolu_abc123","title":"Running command","detail":"pnpm test","startedAt":2000}
+             ]}
+        """.trimIndent()
+        val callIdPage = assertIsNotNull(parseSharedAgentActivityTurnPage("""{"summaries":[],"current":$withCallId}"""))
+        assertEquals(listOf(null, "toolu_abc123"), assertIsNotNull(callIdPage.current).recentSteps.map { it.callId })
+
         // Older servers omit `recentSteps` on `current`; finished turns never carry `recentSteps`.
         val olderCurrent = """
             {"v":1,"running":true,"startedAt":$t,"endedAt":${t + 5_000},

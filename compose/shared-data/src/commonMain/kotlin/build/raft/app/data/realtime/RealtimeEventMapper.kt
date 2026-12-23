@@ -22,6 +22,8 @@ import build.raft.app.data.SettingsServerSidebarPinnedItem
 import build.raft.app.data.ServerPushMode
 import build.raft.app.data.PushPreviewMode
 import build.raft.app.data.AgentActivityDetailKindIdle
+import build.raft.app.data.agentLiveWaitNowMillis
+import build.raft.app.data.parseAgentLiveWait
 import build.raft.app.data.AgentActivityDetailKindRuntimeUnavailable
 import build.raft.app.data.AgentActivityDetailKindWakeCrashLoopBlocked
 import build.raft.app.data.AgentActivityStatusProjection
@@ -208,6 +210,8 @@ class RealtimeEventMapper(
     // real gateway. The gateway owns the face selection and the
     // ONE canonical decode per frame — the mapper only attaches the returned carry to the event.
     private val messageShadowObserver: MessageShadowObserver = MessageShadowObserver.NoOp,
+    /** Receipt clock of `agent:activity` `liveWait` (monotonic, never the wall clock). */
+    private val monotonicNowMillis: () -> Long = ::agentLiveWaitNowMillis,
 ) {
 
     /**
@@ -409,7 +413,7 @@ class RealtimeEventMapper(
             RealtimeSocketEvents.AgentSeen ->
                 decodeOrNull(AgentSeenDto.serializer(), element)?.toDomain()
             RealtimeSocketEvents.AgentActivity ->
-                decodeOrNull(AgentActivityDto.serializer(), element)?.toDomain()
+                decodeOrNull(AgentActivityDto.serializer(), element)?.toDomain(monotonicNowMillis, diagnosticsLogger)
             RealtimeSocketEvents.AgentActivityState ->
                 decodeOrNull(AgentActivityStateDto.serializer(), element)?.toDomain(diagnosticsLogger)
             RealtimeSocketEvents.AgentActivitySubscribed ->
@@ -1240,6 +1244,8 @@ private data class AgentActivityDto(
     val spawnFailure: SpawnFailureDto? = null,
     /** Shared `ToolStuckActivityDiagnostic`, on every frame while the agent is stuck on a tool call. */
     val toolStuck: ToolStuckDto? = null,
+    /** Shared `AgentLiveWaitSnapshot` (botiverse/slock #19834): parsed via [parseAgentLiveWait]. */
+    val liveWait: JsonElement? = null,
     /** Shared `CredentialHoldActivityDiagnostic`, sent with detailKind `idle` (botiverse/slock #13276). */
     val credentialHold: CredentialHoldDto? = null,
     /** Shared `RaftCredentialHoldActivityDiagnostic`, sent with detailKind `idle` (botiverse/slock #18895). */
@@ -2317,7 +2323,10 @@ private fun AgentSeenDto.toDomain(): MemberPresenceUpdated? {
     )
 }
 
-private fun AgentActivityDto.toDomain(): MemberPresenceUpdated? {
+private fun AgentActivityDto.toDomain(
+    monotonicNowMillis: () -> Long,
+    diagnostics: (String) -> Unit,
+): MemberPresenceUpdated? {
     val resolvedActivity = activityKind?.takeIf { it.isNotBlank() } ?: activity
     val projectedActivity = entries.latestAgentActivityProjection()
         ?: AgentStatus.fromAgentActivityWireValue(resolvedActivity)
@@ -2356,6 +2365,15 @@ private fun AgentActivityDto.toDomain(): MemberPresenceUpdated? {
                 // The server stamps the frame with its own clock in epoch ms.
                 frameServerMillis = (timestamp as? JsonPrimitive)?.contentOrNull?.toLongOrNull(),
                 receivedAtMs = kotlin.time.Clock.System.now().toEpochMilliseconds(),
+            ),
+        // The frame's own activity, not the one projected from its entries: the server cleared by it.
+        liveWait =
+            parseAgentLiveWait(
+                element = liveWait,
+                activity = resolvedActivity,
+                detailKind = detailKind,
+                monotonicNowMillis = monotonicNowMillis,
+                diagnostics = diagnostics,
             ),
         activityEntries = entries.toRealtimeAgentActivityEntries(
             agentId = agentId,
