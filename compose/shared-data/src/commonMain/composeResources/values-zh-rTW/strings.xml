@@ -4685,6 +4685,7 @@
     <string name="agent_now_wait_comma">%1$s、%2$s</string>
     <string name="agent_now_wait_and">%1$s、%2$s</string>
     <string name="agent_now_wait_alongside">同時在執行：%1$s</string>
+    <string name="agent_now_wait_after_turn">正在等待 %1$s</string>
     <string name="agent_now_sent_in_dm">私訊</string>
     <string name="member_activity_overview_sent_title_one">這一輪傳送了 1 則訊息</string>
     <string name="member_activity_overview_sent_title_other">這一輪傳送了 %1$d 則訊息</string>

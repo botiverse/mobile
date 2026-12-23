@@ -113,6 +113,22 @@ class AgentLiveWaitWordsTest {
         assertEquals("Также выполняется: 5 субагентов и 3 фоновые команды", alongside(AgentLiveWaitBackground(some(5), some(3))))
         assertEquals("Выполняется команда и ещё 5 вызовов инструментов · 2 мин", step(command.copy(openCount = 6), minutes = 2))
     }
+
+    @Test
+    fun anEndedTurnWaitsForItsBackgroundWorkOnlyWhenTheComputerSaysSo() {
+        val two = AgentLiveWaitBackground(subagents = AgentBackgroundTaskBucket(2, oldestStartedAtMs = 0))
+        // What an older Computer's status text says is not read.
+        val indicator = workingIndicator("Waiting for 2 background tasks", "subagent_activity")
+        fun words(minutes: Long, ended: Boolean) =
+            agentLiveWaitWords(liveWaitView(null, background = two, backgroundMinutes = minutes, turnEnded = ended), indicator, emptyList())
+        assertEquals("Waiting for 2 subagents", words(0, ended = true).afterTurn?.resolve())
+        assertEquals("Waiting for 2 subagents · 5 min", words(5, ended = true).afterTurn?.resolve())
+        assertNull(words(5, ended = true).alongside)
+        assertNull(words(5, ended = false).afterTurn)
+        assertEquals("Also running: 2 subagents", words(5, ended = false).alongside?.resolve())
+        language("zh-CN")
+        assertEquals("正在等待 2 个子 Agent", words(0, ended = true).afterTurn?.resolve())
+    }
 }
 
 internal fun liveWaitView(
@@ -120,14 +136,17 @@ internal fun liveWaitView(
     minutes: Long = 0,
     quiet: Long = 0,
     background: AgentLiveWaitBackground? = null,
+    backgroundMinutes: Long = 0,
+    turnEnded: Boolean = false,
 ) =
     AgentLiveWaitView(
         phase = phase,
         phaseMinutes = minutes,
         quietMinutes = quiet,
         background = background,
-        backgroundMinutes = 0,
+        backgroundMinutes = backgroundMinutes,
         subagentsReported = true,
+        turnEnded = turnEnded,
     )
 
 internal fun workingIndicator(detail: String? = null, detailKind: String? = null) =

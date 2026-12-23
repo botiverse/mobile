@@ -148,6 +148,21 @@ class AgentLiveWaitCardUiTest {
         }
 
     @Test
+    fun whatAnEndedTurnWaitsForIsTheHeadlineAndTheStepUntilTheTurnsAreReadAgain() =
+        runRobolectricComposeUiTest {
+            indicator = workingIndicator("Waiting for 1 background task", "subagent_activity")
+            wait.value = liveWaitView(null, background = oneCommand, backgroundMinutes = 3, turnEnded = true)
+            card()
+            assertEquals("Waiting for 1 background command · 3 min", line("agent-now-headline"))
+            assertNull(line("agent-now-step"))
+            assertNull(line("agent-now-background"))
+            // The turn just ended and is still listed as running.
+            running = turn("call-1")
+            assertEquals("Waiting for 1 background command · 3 min", line("agent-now-step"))
+            assertNull(line("agent-now-background"))
+        }
+
+    @Test
     fun aCallOpenedSinceTheTurnsWereReadBringsItsCommandOnce() =
         runRobolectricComposeUiTest {
             running = turn("call-0")

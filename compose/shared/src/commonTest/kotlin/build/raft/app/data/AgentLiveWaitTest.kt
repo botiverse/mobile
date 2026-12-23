@@ -130,6 +130,36 @@ class AgentLiveWaitTest {
     }
 
     @Test
+    fun theTurnsEndIsReadOnlyAsTrueWithBackgroundWorkAndNoPhase() {
+        fun wait(rest: String) =
+            assertNotNull(
+                frame("{\"subagentsReported\":true,\"serverNowMs\":$t0,$rest}", detailKind = "subagent_activity").liveWait,
+                rest,
+            )
+        val ended = wait("\"turnEnded\":true,$background")
+        assertTrue(ended.turnEnded)
+        assertEquals(true, ended.viewAt(0L)?.turnEnded)
+        val notEnded =
+            listOf(
+                // An older Computer.
+                background,
+                "\"turnEnded\":false,$background",
+                "\"turnEnded\":null,$background",
+                "\"turnEnded\":true",
+                "\"turnEnded\":true,\"phase\":{\"kind\":\"waiting_model\",\"sinceMs\":$t0},$background",
+                "\"turnEnded\":true,\"phase\":{\"kind\":\"future_kind\",\"sinceMs\":$t0},$background",
+            )
+        notEnded.forEach { assertEquals(false, wait(it).turnEnded, it) }
+        // A bad flag drops only itself.
+        listOf("\"yes\"", "\"true\"", "1").forEach {
+            val wait = wait("\"turnEnded\":$it,$background")
+            assertEquals(false, wait.turnEnded, it)
+            assertEquals(1, wait.background?.subagents?.count, it)
+        }
+        assertEquals(emptyList(), reported("projection_value_rejected"))
+    }
+
+    @Test
     fun outsideATurnOnlyBackgroundWorkIsLeftAndAStoppedAgentWaitsOnNothing() {
         val afterTurn = assertNotNull(frame(pushed, activity = "online", detailKind = "subagent_activity").liveWait)
         assertNull(afterTurn.phase)

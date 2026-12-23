@@ -39,14 +39,16 @@ internal fun MembersAgentLiveWaitSource?.observed(): AgentLiveWaitView? {
     return key(this) { flow.collectAsState(initial = remember { current() }).value }
 }
 
-/** Web `LiveWaitWords`, without its `afterTurn`: see [agentLiveWaitWords]. */
+/** Web `LiveWaitWords`. */
 internal data class AgentLiveWaitWords(
     /** The step it is on and, from its first whole minute on, for how long. */
     val step: StringDesc? = null,
     /** The command or input of that step, for whoever may read the turn's steps. */
     val stepDetail: String? = null,
-    /** Background work beside the step. */
+    /** Background work beside the running turn. */
     val alongside: StringDesc? = null,
+    /** Background work the ended turn still waits for and, from its first whole minute on, for how long. */
+    val afterTurn: StringDesc? = null,
 )
 
 /** Shared detail kind of a runtime that says itself how its retry goes ("Reconnecting 2/5"). */
@@ -63,9 +65,9 @@ private const val AgentActivityDetailKindRunningCommand = "running_command"
  * which the server gives to the agent's creator and the server's owners and admins only: the one
  * source of the command's text, by the call's id.
  *
- * The web also says "Waiting for 2 subagents" once the turn ended, which it reads from the status
- * text. The App does not until the daemon reports the turn's end (#proj-runtime:#179): background
- * work is always [AgentLiveWaitWords.alongside] here.
+ * Background work is [AgentLiveWaitWords.afterTurn] only when the Computer says the turn ended
+ * (#proj-runtime:#179), never by the status text. An older Computer does not say so, and its
+ * background work is always [AgentLiveWaitWords.alongside].
  */
 internal fun agentLiveWaitWords(
     wait: AgentLiveWaitView?,
@@ -100,10 +102,13 @@ internal fun agentLiveWaitWords(
                 (indicator?.runtimeRetryWords()?.desc() ?: Res.string.agent_now_wait_retrying.desc()).since(wait.phaseMinutes)
         }
     val callId = (phase as? AgentLiveWaitPhase.Tool)?.callId
+    val work = wait.background?.words()
     return AgentLiveWaitWords(
         step = step,
         stepDetail = callId?.let { id -> steps.firstOrNull { it.callId == id }?.detail },
-        alongside = wait.background?.words()?.let { Res.string.agent_now_wait_alongside.format(it) },
+        alongside = work?.takeUnless { wait.turnEnded }?.let { Res.string.agent_now_wait_alongside.format(it) },
+        afterTurn =
+            work?.takeIf { wait.turnEnded }?.let { Res.string.agent_now_wait_after_turn.format(it).since(wait.backgroundMinutes) },
     )
 }
 

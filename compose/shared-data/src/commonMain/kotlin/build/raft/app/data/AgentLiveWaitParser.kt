@@ -26,6 +26,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * - packages/server/src/services/liveWaitActivitySnapshot.ts (the limits below, and what makes a snapshot malformed);
  * - packages/server/src/services/agentOrchestrator.ts (the `agent:activity` push; when a phase or snapshot clears);
  * - packages/server/src/routes/agents.ts (`GET /agents`, `GET /agents/:id`).
+ * `turnEnded` is from botiverse/slock #19859 9b17bcc55343, same files.
  */
 
 /** Shared `AgentLiveWaitSnapshot` as the server sends it (`observedAtMs` exists on inbound frames only). */
@@ -35,6 +36,8 @@ private data class AgentLiveWaitWireDto(
     val phase: JsonElement? = null,
     val subagentsReported: Boolean,
     val background: AgentLiveWaitBackgroundWireDto? = null,
+    /** Only ever `true`. As on the server, any other value drops this flag and not the snapshot. */
+    val turnEnded: JsonElement? = null,
     val serverNowMs: Long,
 )
 
@@ -126,10 +129,14 @@ private val LiveWaitEndingDetailKinds = setOf("stopped", "machine_disconnected")
 
 private fun AgentLiveWaitWireDto.toDomain(receivedAtMonotonicMs: Long, diagnostics: (String) -> Unit): AgentLiveWait {
     require(serverNowMs >= 0L)
+    val sentPhase = phase?.takeIf { it !is JsonNull }
+    val work = background?.toDomain()
     return AgentLiveWait(
-        phase = phase?.takeIf { it !is JsonNull }?.toLiveWaitPhase(diagnostics),
+        phase = sentPhase?.toLiveWaitPhase(diagnostics),
         subagentsReported = subagentsReported,
-        background = background?.toDomain(),
+        background = work,
+        // The server's own rule: a phase, also one this app does not know, is a turn still running.
+        turnEnded = turnEnded == JsonPrimitive(true) && sentPhase == null && work != null,
         serverNowMs = serverNowMs,
         receivedAtMonotonicMs = receivedAtMonotonicMs,
     )

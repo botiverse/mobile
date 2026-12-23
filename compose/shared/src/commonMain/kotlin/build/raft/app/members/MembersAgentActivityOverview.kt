@@ -619,7 +619,8 @@ private fun MembersAgentActivityNow.statusHeadline(): String {
  * turns shown, newest first; [running]: the turn still running, if any.
  *
  * With a [liveWait] (botiverse/slock #19852) the step says what the agent waits on and for how long,
- * a stuck call its warning instead, and the background work has a line of its own.
+ * a stuck call its warning instead, and the background work has a line of its own. Once the turn
+ * ended, what it still waits for is the headline.
  */
 @Composable
 internal fun MembersAgentActivityNowCard(
@@ -659,7 +660,7 @@ internal fun MembersAgentActivityNowCard(
                         stringResource(Res.string.member_activity_log_status_idle),
                         membersAgentNowTurnTime(headline.lastEndedAtEpochMillis, timeContext),
                     )
-                MembersAgentNowHeadline.Status -> now.statusHeadline()
+                MembersAgentNowHeadline.Status -> words.afterTurn?.localized() ?: now.statusHeadline()
             },
             style = typography.subhead.copy(fontWeight = FontWeight.Bold),
             color = colors.foreground,
@@ -667,7 +668,7 @@ internal fun MembersAgentActivityNowCard(
         )
         // The step it is on: without a running turn the headline already says it (web).
         if (headline is MembersAgentNowHeadline.WorkingFor) {
-            val step = words.step
+            val step = words.step ?: words.afterTurn
             if (toolStuck != null) {
                 // Its Stop stays with the profile's status (web).
                 AgentToolStuckNotice(toolStuck = toolStuck, onStopTurn = null)

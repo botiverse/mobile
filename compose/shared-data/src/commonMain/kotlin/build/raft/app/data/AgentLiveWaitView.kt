@@ -40,6 +40,8 @@ data class AgentLiveWaitView(
     val backgroundMinutes: Long,
     /** False: this runtime cannot report sub-agents, so their absence is not 0. */
     val subagentsReported: Boolean,
+    /** The turn is over and only [background] is waited for. */
+    val turnEnded: Boolean = false,
 )
 
 /** This wait as of [monotonicNowMs] (same clock as `receivedAtMonotonicMs`); null once it is stale. */
@@ -53,6 +55,7 @@ data class AgentLiveWaitView(
         background = background,
         backgroundMinutes = minutesSince(background?.oldestStartedAtMs()),
         subagentsReported = subagentsReported,
+        turnEnded = turnEnded,
     )
 }
 
