@@ -511,6 +511,8 @@ class SharedActivityStoreWebAlignTest {
                 inboxRowsApplied = 3,
                 syncedOk = true,
                 timestampMillis = 1_700_000L,
+                inboxRowsReceived = 5,
+                inboxRowsNotAppliedPages = 1,
             )
         val attrs = telemetry.stateTransitionTraceAttrs()
         val key = attrs.getValue("key").jsonObject
@@ -519,11 +521,13 @@ class SharedActivityStoreWebAlignTest {
         assertEquals("applied", key.getValue("outcome").jsonPrimitive.content)
         assertEquals("server:server-1", key.getValue("entityId").jsonPrimitive.content)
         val meta = attrs.getValue("meta").jsonObject
-        assertEquals("duration_ms=142;inbox_rows_applied=3;synced_ok=1", meta.getValue("outcomeDetail").jsonPrimitive.content)
+        assertEquals("duration_ms=142;inbox_rows_applied=3;inbox_rows_received=5;inbox_rows_not_applied_pages=1;synced_ok=1", meta.getValue("outcomeDetail").jsonPrimitive.content)
         assertEquals(3L, meta.getValue("touched").jsonPrimitive.long)
         assertEquals(1_700_000L, meta.getValue("timestamp").jsonPrimitive.long)
         assertEquals("142", attrs.getValue("duration_ms").jsonPrimitive.content)
         assertEquals("3", attrs.getValue("inbox_rows_applied").jsonPrimitive.content)
+        assertEquals("5", attrs.getValue("inbox_rows_received").jsonPrimitive.content)
+        assertEquals("1", attrs.getValue("inbox_rows_not_applied_pages").jsonPrimitive.content)
         assertEquals("true", attrs.getValue("synced_ok").jsonPrimitive.content)
 
         // Failed pull sets outcome=failed and synced_ok=false.
@@ -581,6 +585,8 @@ class SharedActivityStoreWebAlignTest {
             ).pull(syncTestScope, trigger = "foreground")
         val synced = assertIs<RaftSyncPullResult.Synced>(result)
         assertEquals(3, synced.inboxRowsApplied)
+        assertEquals(3, synced.inboxRowsReceived)
+        assertEquals(0, synced.inboxRowsNotAppliedPages)
         assertEquals(2, synced.pages)
     }
 
@@ -605,7 +611,7 @@ class SharedActivityStoreWebAlignTest {
         assertEquals("true", failed.getValue("reused_connection").jsonPrimitive.content)
         assertEquals("false", failed.getValue("backgrounded_during").jsonPrimitive.content)
         assertEquals(
-            "duration_ms=40;inbox_rows_applied=0;synced_ok=0;failure_code=http_0;cursor_kept=1;mutex_wait_ms=0;snapshot_jitter_ms=0;" +
+            "duration_ms=40;inbox_rows_applied=0;inbox_rows_received=0;inbox_rows_not_applied_pages=0;synced_ok=0;failure_code=http_0;cursor_kept=1;mutex_wait_ms=0;snapshot_jitter_ms=0;" +
                 "pull_duration_ms=30;transport_kind=reset;reused_connection=1;backgrounded_during=0",
             failed.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
         )
@@ -675,6 +681,8 @@ class SharedActivityStoreWebAlignTest {
                         truncated = false,
                         inboxResetReason = "gap_detected",
                         inboxRowsApplied = 4,
+                        inboxRowsReceived = 5,
+                        inboxRowsNotAppliedPages = 1,
                     ),
                 timing =
                     RaftSyncPullTiming(
@@ -693,6 +701,8 @@ class SharedActivityStoreWebAlignTest {
         assertEquals("applied", syncedAttrs.getValue("key").jsonObject.getValue("outcome").jsonPrimitive.content)
         assertEquals("5220", syncedAttrs.getValue("duration_ms").jsonPrimitive.content)
         assertEquals("4", syncedAttrs.getValue("inbox_rows_applied").jsonPrimitive.content)
+        assertEquals("5", syncedAttrs.getValue("inbox_rows_received").jsonPrimitive.content)
+        assertEquals("1", syncedAttrs.getValue("inbox_rows_not_applied_pages").jsonPrimitive.content)
         assertEquals("true", syncedAttrs.getValue("synced_ok").jsonPrimitive.content)
         assertNull(syncedAttrs["failure_code"])
         assertNull(syncedAttrs["cursor_kept"])
@@ -705,7 +715,7 @@ class SharedActivityStoreWebAlignTest {
         assertEquals("gap_detected", syncedAttrs.getValue("inbox_reset_reason").jsonPrimitive.content)
         assertEquals("false", syncedAttrs.getValue("truncated").jsonPrimitive.content)
         assertEquals(
-            "duration_ms=5220;inbox_rows_applied=4;synced_ok=1;mutex_wait_ms=120;snapshot_jitter_ms=4500;pull_duration_ms=5100;pages=2;first_sync=1;reset_reason=too_old;inbox_reset_reason=gap_detected;truncated=0",
+            "duration_ms=5220;inbox_rows_applied=4;inbox_rows_received=5;inbox_rows_not_applied_pages=1;synced_ok=1;mutex_wait_ms=120;snapshot_jitter_ms=4500;pull_duration_ms=5100;pages=2;first_sync=1;reset_reason=too_old;inbox_reset_reason=gap_detected;truncated=0",
             syncedAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
         )
 
@@ -736,7 +746,7 @@ class SharedActivityStoreWebAlignTest {
         assertNull(failedAttrs["pages"])
         assertNull(failedAttrs["first_sync"])
         assertEquals(
-            "duration_ms=5040;inbox_rows_applied=0;synced_ok=0;failure_code=timeout;cursor_kept=1;mutex_wait_ms=35;snapshot_jitter_ms=0;pull_duration_ms=5002",
+            "duration_ms=5040;inbox_rows_applied=0;inbox_rows_received=0;inbox_rows_not_applied_pages=0;synced_ok=0;failure_code=timeout;cursor_kept=1;mutex_wait_ms=35;snapshot_jitter_ms=0;pull_duration_ms=5002",
             failedAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
         )
 
@@ -759,7 +769,7 @@ class SharedActivityStoreWebAlignTest {
         assertNull(sanitizedAttrs["reset_reason"])
         assertEquals("r".repeat(64), sanitizedAttrs.getValue("inbox_reset_reason").jsonPrimitive.content)
         assertEquals(
-            "duration_ms=200;inbox_rows_applied=0;synced_ok=0;failure_code=http_500_bad_1__text;cursor_kept=0;inbox_reset_reason=${"r".repeat(64)}",
+            "duration_ms=200;inbox_rows_applied=0;inbox_rows_received=0;inbox_rows_not_applied_pages=0;synced_ok=0;failure_code=http_500_bad_1__text;cursor_kept=0;inbox_reset_reason=${"r".repeat(64)}",
             sanitizedAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
         )
 
@@ -787,7 +797,7 @@ class SharedActivityStoreWebAlignTest {
         assertEquals("realtime", contendedAttrs.getValue("mutex_holder_trigger").jsonPrimitive.content)
         assertEquals("true", contendedAttrs.getValue("mutex_holder_bg").jsonPrimitive.content)
         assertEquals(
-            "duration_ms=2580;inbox_rows_applied=0;synced_ok=1;mutex_wait_ms=2400;mutex_holder_trigger=realtime;mutex_holder_bg=1;snapshot_jitter_ms=0;pull_duration_ms=180;pages=1;first_sync=0;truncated=0",
+            "duration_ms=2580;inbox_rows_applied=0;inbox_rows_received=0;inbox_rows_not_applied_pages=0;synced_ok=1;mutex_wait_ms=2400;mutex_holder_trigger=realtime;mutex_holder_bg=1;snapshot_jitter_ms=0;pull_duration_ms=180;pages=1;first_sync=0;truncated=0",
             contendedAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
         )
 
@@ -815,7 +825,7 @@ class SharedActivityStoreWebAlignTest {
         assertNull(uncontendedAttrs["mutex_holder_trigger"])
         assertNull(uncontendedAttrs["mutex_holder_bg"])
         assertEquals(
-            "duration_ms=120;inbox_rows_applied=0;synced_ok=1;mutex_wait_ms=0;snapshot_jitter_ms=0;pull_duration_ms=120;pages=1;first_sync=0;truncated=0",
+            "duration_ms=120;inbox_rows_applied=0;inbox_rows_received=0;inbox_rows_not_applied_pages=0;synced_ok=1;mutex_wait_ms=0;snapshot_jitter_ms=0;pull_duration_ms=120;pages=1;first_sync=0;truncated=0",
             uncontendedAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
         )
 
@@ -834,7 +844,7 @@ class SharedActivityStoreWebAlignTest {
         assertNull(directUncontendedAttrs["mutex_holder_trigger"])
         assertNull(directUncontendedAttrs["mutex_holder_bg"])
         assertEquals(
-            "duration_ms=120;inbox_rows_applied=0;synced_ok=1;mutex_wait_ms=0",
+            "duration_ms=120;inbox_rows_applied=0;inbox_rows_received=0;inbox_rows_not_applied_pages=0;synced_ok=1;mutex_wait_ms=0",
             directUncontendedAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
         )
 
@@ -860,7 +870,7 @@ class SharedActivityStoreWebAlignTest {
         assertEquals("reconnect", unknownBgAttrs.getValue("mutex_holder_trigger").jsonPrimitive.content)
         assertNull(unknownBgAttrs["mutex_holder_bg"])
         assertEquals(
-            "duration_ms=400;inbox_rows_applied=0;synced_ok=1;mutex_wait_ms=300;mutex_holder_trigger=reconnect;snapshot_jitter_ms=0;pull_duration_ms=100;pages=1;first_sync=0;truncated=0",
+            "duration_ms=400;inbox_rows_applied=0;inbox_rows_received=0;inbox_rows_not_applied_pages=0;synced_ok=1;mutex_wait_ms=300;mutex_holder_trigger=reconnect;snapshot_jitter_ms=0;pull_duration_ms=100;pages=1;first_sync=0;truncated=0",
             unknownBgAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
         )
 
@@ -879,7 +889,7 @@ class SharedActivityStoreWebAlignTest {
         assertEquals("freshness_bad_1", sanitizedHolderAttrs.getValue("mutex_holder_trigger").jsonPrimitive.content)
         assertEquals("false", sanitizedHolderAttrs.getValue("mutex_holder_bg").jsonPrimitive.content)
         assertEquals(
-            "duration_ms=300;inbox_rows_applied=0;synced_ok=1;mutex_wait_ms=250;mutex_holder_trigger=freshness_bad_1;mutex_holder_bg=0",
+            "duration_ms=300;inbox_rows_applied=0;inbox_rows_received=0;inbox_rows_not_applied_pages=0;synced_ok=1;mutex_wait_ms=250;mutex_holder_trigger=freshness_bad_1;mutex_holder_bg=0",
             sanitizedHolderAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
         )
 
@@ -899,7 +909,7 @@ class SharedActivityStoreWebAlignTest {
         assertEquals("failed", failedFirstSyncAttrs.getValue("key").jsonObject.getValue("outcome").jsonPrimitive.content)
         assertEquals("true", failedFirstSyncAttrs.getValue("first_sync").jsonPrimitive.content)
         assertEquals(
-            "duration_ms=5100;inbox_rows_applied=0;synced_ok=0;failure_code=snapshot_failed;cursor_kept=0;mutex_wait_ms=0;snapshot_jitter_ms=0;pull_duration_ms=5080;first_sync=1",
+            "duration_ms=5100;inbox_rows_applied=0;inbox_rows_received=0;inbox_rows_not_applied_pages=0;synced_ok=0;failure_code=snapshot_failed;cursor_kept=0;mutex_wait_ms=0;snapshot_jitter_ms=0;pull_duration_ms=5080;first_sync=1",
             failedFirstSyncAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
         )
 
@@ -917,7 +927,7 @@ class SharedActivityStoreWebAlignTest {
             ).stateTransitionTraceAttrs()
         assertEquals("false", failedIncrementalAttrs.getValue("first_sync").jsonPrimitive.content)
         assertEquals(
-            "duration_ms=5050;inbox_rows_applied=0;synced_ok=0;failure_code=timeout;cursor_kept=1;mutex_wait_ms=0;snapshot_jitter_ms=0;pull_duration_ms=5020;first_sync=0",
+            "duration_ms=5050;inbox_rows_applied=0;inbox_rows_received=0;inbox_rows_not_applied_pages=0;synced_ok=0;failure_code=timeout;cursor_kept=1;mutex_wait_ms=0;snapshot_jitter_ms=0;pull_duration_ms=5020;first_sync=0",
             failedIncrementalAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
         )
     }

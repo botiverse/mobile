@@ -393,14 +393,14 @@ import kotlinx.serialization.json.JsonPrimitive
         }
     }
 
-    override suspend fun applyPage(scope: RaftSyncScope, plan: RaftSyncApplyPlan): Int =
-        applyPlanAndCountInboxRows(scope, plan)
+    override suspend fun applyPage(scope: RaftSyncScope, plan: RaftSyncApplyPlan): RaftSyncPageApplyResult =
+        applyPlan(scope, plan)
 
     override suspend fun apply(scope: RaftSyncScope, plan: RaftSyncApplyPlan) {
-        applyPlanAndCountInboxRows(scope, plan)
+        applyPlan(scope, plan)
     }
 
-    private suspend fun applyPlanAndCountInboxRows(scope: RaftSyncScope, plan: RaftSyncApplyPlan): Int {
+    private suspend fun applyPlan(scope: RaftSyncScope, plan: RaftSyncApplyPlan): RaftSyncPageApplyResult {
         val serverId = scope.serverId
         val reason = "sync_changes"
         val resnapshot = LinkedHashSet(plan.snapshots)
@@ -479,6 +479,7 @@ import kotlinx.serialization.json.JsonPrimitive
         val inboxRows =
             if (plan.inboxRows.isEmpty()) RaftSyncInboxRowsOutcome.NotApplied else targets.applyInboxRows(serverId, plan.inboxRows)
         val settledRows = (inboxRows as? RaftSyncInboxRowsOutcome.Applied)?.settledIds.orEmpty()
+        val inboxRowsNotApplied = plan.inboxRows.isNotEmpty() && inboxRows == RaftSyncInboxRowsOutcome.NotApplied
 
         // Home: channel list, orders, the viewer's own conversation state.
         val conversations = applyConversationStates(serverId, plan, settledRows)
@@ -610,11 +611,11 @@ import kotlinx.serialization.json.JsonPrimitive
                 "tasks=${taskMutations.size}/${plan.taskChanges.size} taskResnapshot=${taskResnapshotChannels.size}" +
                 (if (taskMalformedCount > 0) " taskMalformed=$taskMalformedCount" else "") +
                 " inboxRows=${settledRows.size}/${plan.inboxRows.size}" +
-                (if (plan.inboxRows.isNotEmpty() && inboxRows == RaftSyncInboxRowsOutcome.NotApplied) " inboxRowsApplied=false" else "") +
+                (if (inboxRowsNotApplied) " inboxRowsApplied=false" else "") +
                 (if (plan.savedMessageChanges.isNotEmpty()) " savedMessages=${plan.savedMessageChanges.size}" else "") +
                 (effectiveSavedReset?.let { " savedReset=${it.reason}" } ?: "")
         )
-        return settledRows.size
+        return RaftSyncPageApplyResult(inboxRowsApplied = settledRows.size, inboxRowsNotApplied = inboxRowsNotApplied)
     }
 
     private class ConversationRefresh(val home: Boolean, val activity: Boolean, val remoteDone: Int)
