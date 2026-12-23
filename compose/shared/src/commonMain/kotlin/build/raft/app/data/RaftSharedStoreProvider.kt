@@ -3347,6 +3347,7 @@ internal class RaftSharedStoreProvider private constructor(
                                         succeeded = write.succeeded,
                                         maxReadSeq = write.maxReadSeq,
                                         readSeq = write.readSeq,
+                                        readStateVersion = write.readStateVersion,
                                     )
                                 )
                             readStateEvent != null ->
