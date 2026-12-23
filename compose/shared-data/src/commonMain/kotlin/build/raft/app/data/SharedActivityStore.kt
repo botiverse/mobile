@@ -9884,13 +9884,19 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             )
             // #raft-architecture:#67: a read clears a row's @ only up to where it goes. A read to a seq
             // below the row's latest message may leave the @ after it (a task's assignment receipt that
-            // came in after the page's read), and the server keeps that @: the row stays as it is
+            // came in after the page's read), and the server keeps that @.
+            // #raft-architecture:#81 (web clearReadForChannel): the count goes when the read covers every
+            // message it counts; a line after the read that the row does not count (that receipt, on a task
+            // conversation) keeps only its @. A count the read does not cover leaves the row as it is
             // until the server's own answer says otherwise.
             val matchingUnread =
                 snapshot.items.filter { item ->
                     item.showsUnread && item.readReceiptChannelId() == prediction.channelId &&
-                        coversRowMentionLocked(prediction, item) && coversRowUnreadLocked(prediction, item)
+                        coversRowUnreadLocked(prediction, item) &&
+                        (coversRowMentionLocked(prediction, item) || item.unreadCount > 0)
                 }
+            val unreadOnlyKeys =
+                matchingUnread.filterNot { item -> coversRowMentionLocked(prediction, item) }.mapTo(mutableSetOf(), InboxItem::key)
             // Web inboxStore clearReadForChannel (conversationReadInboxItem, slock #14805): the read
             // covers every mention up to it, also one the unread does not count (a task lifecycle
             // line), so a listed row with an @ and no unread loses the @ and its jump target too. A
@@ -9927,7 +9933,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             offPageReadPredictionRevisions = offPageReadPredictionRevisions - prediction.channelId
             // Pending until the coordinator reports this channel's write result
             // (handleReadReceiptResult); the hold starts at server confirmation.
-            val generations = rememberUnreadCleared(overlayOwner(current), matchingUnread)
+            val (unreadOnly, wholeRead) = matchingUnread.partition { item -> item.key in unreadOnlyKeys }
+            // A row whose @ stays: its hold reaches no further than the read, so the @ after it stays lit.
+            val generations =
+                rememberUnreadCleared(overlayOwner(current), wholeRead) +
+                    rememberUnreadCleared(
+                        overlayOwner(current),
+                        unreadOnly,
+                        readSeq = (prediction.target as? ReadReceiptTarget.ToSeq)?.seq,
+                        mentionKeptKeys = unreadOnlyKeys,
+                    )
             if (generations.isNotEmpty()) {
                 readPredictionHolds = readPredictionHolds + (prediction.channelId to (prediction.revision to generations))
             }
@@ -9943,6 +9958,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     when {
                         item.key in uncountedMentionKeys -> item.copy(hasMention = false, firstMentionMessageId = null)
                         item.key !in matchingKeys -> item
+                        item.key in unreadOnlyKeys -> item.copy(unreadCount = 0, firstUnreadMessageId = null, markedUnread = false)
                         current.keepsReadRow(item.key) ->
                             item.copy(unreadCount = 0, firstUnreadMessageId = null, hasMention = false, markedUnread = false)
                         else -> null
@@ -9958,7 +9974,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 if (current.selectedFilter.keepsReadActivityRows()) {
                                     snapshot.totalCount
                                 } else {
-                                    maxOf(0, snapshot.totalCount - matchingKeys.size)
+                                    maxOf(0, snapshot.totalCount - (matchingKeys.size - unreadOnlyKeys.size))
                                 },
                             totalUnreadCount = maxOf(0, snapshot.totalUnreadCount - removedUnreadCount)
                         ),
@@ -11276,11 +11292,26 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private fun coversRowUnreadLocked(prediction: ReadReceiptPrediction, item: InboxItem): Boolean {
         val readSeq = (prediction.target as? ReadReceiptTarget.ToSeq)?.seq ?: return true
         if (item.isJointActivityRow()) return true
-        val rowSeq =
-            listOfNotNull(item.latestActivitySeq?.takeIf(::isCanonicalActivitySeq), appliedThroughLocked(item))
-                .maxWithOrNull { a, b -> compareActivitySeq(a, b) }
-                ?: return true
+        val rowSeq = unreadThroughLocked(item) ?: return true
         return compareActivitySeq(readSeq.toString(), rowSeq) >= 0
+    }
+
+    /**
+     * #raft-architecture:#81: the newest message [item]'s unread can count: the position its last answer counted up
+     * to and each live message applied since that counted. A live line applied since that did not count (a task
+     * conversation's system line, such as the assignment receipt; a history-only message) holds none of the count,
+     * so a read below it still covers the count (web clearReadForChannel clears it). Without the row's position
+     * state (a joint row, `inbox_row_position_v1` off, a state the row no longer shows): the row as shown.
+     */
+    private fun unreadThroughLocked(item: InboxItem): String? {
+        val state = if (item.isActivityPositionRow() && rowPositions.keptStateValid(item)) rowPositions.stateOf(item) else null
+        val seqs =
+            if (state == null) {
+                listOfNotNull(item.latestActivitySeq, appliedThroughLocked(item))
+            } else {
+                listOfNotNull(state.position) + state.applied.filter { it.counts }.map { it.seq }
+            }
+        return seqs.filter(::isCanonicalActivitySeq).maxWithOrNull { a, b -> compareActivitySeq(a, b) }
     }
 
     /** [coversRowMentionLocked] for a read through [readSeq] (this device's or another's). */

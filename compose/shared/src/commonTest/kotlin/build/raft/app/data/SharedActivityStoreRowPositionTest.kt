@@ -1,6 +1,8 @@
 package build.raft.app.data
 
 import build.raft.app.data.realtime.PerReceiverStateVersionStore
+import build.raft.app.data.realtime.RealtimeEventMapper
+import build.raft.app.data.realtime.RealtimeSocketEvents
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberId
 import build.raft.app.model.MessageDelegatedBy
@@ -22,6 +24,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
@@ -1249,6 +1252,144 @@ class SharedActivityStoreRowPositionTest {
         runCurrent()
         assertEquals(listOf(other.key), f.store.state.value.items.map { it.key })
         assertEquals(emptyList(), f.inbox.rowReads)
+    }
+
+    // #raft-architecture:#81 (AndyLok, iOS 1.43.0, 2026-12-22 18:53-18:55Z): a task conversation row. A chat
+    // message counts; the assignment receipt (a system line that @-mentions the viewer) does not count but lights
+    // the @ and moves the row. The page then reads through the chat message: the count goes (the server counts only
+    // chat on a task conversation), the receipt's @ past the read stays (web clearReadForChannel). Before, the read
+    // left the row at 1 until the next sync row.
+
+    private val listedTaskRow =
+        threadItem("task-conv-1").copy(
+            taskConversation = InboxTaskConversation(taskId = TaskId("task-1"), taskTitle = "Ship it"),
+            latestActivityMessageId = MessageId("m-100"),
+            latestActivitySeq = "100",
+            readStateLatestActivitySeq = "100",
+            replyCount = 1,
+        )
+
+    /** `message:new` for the receipt as slock sends it (messageService broadcastSystemMessage, a task conversation). */
+    private fun assignmentReceipt(seq: Long): SharedActivityIntent.ApplyRealtimeEvent =
+        SharedActivityIntent.ApplyRealtimeEvent(
+            assertIs<MessageNew>(
+                RealtimeEventMapper().map(
+                    RealtimeSocketEvents.MessageNew,
+                    """
+                    {
+                      "id": "m-$seq",
+                      "channelId": "task-conv-1",
+                      "seq": $seq,
+                      "senderType": "user",
+                      "senderId": "system",
+                      "senderName": "system",
+                      "messageType": "system",
+                      "content": "@User One was assigned this task by @User Two",
+                      "createdAt": "2026-12-22T18:54:46.000Z",
+                      "systemSubtype": "task.assignment_receipt",
+                      "causalActorType": "user",
+                      "causalActorId": "user-2",
+                      "countsUnread": true,
+                      "quietForPeople": false,
+                      "mentions": [{ "type": "user", "id": "user-1", "name": "User One" }],
+                      "conversationContext": { "channelType": "task", "parentChannelId": "parent-channel", "parentChannelType": "channel", "taskId": "task-1" }
+                    }
+                    """.trimIndent(),
+                )
+            )
+        )
+
+    private fun localRead(channelId: String, seq: Long?) =
+        SharedActivityIntent.ApplyReadReceiptPrediction(
+            ReadReceiptPrediction(
+                ReadReceiptOwner("production", "user-1", "server-1"),
+                ChannelId(channelId),
+                1L,
+                seq?.let(ReadReceiptTarget::ToSeq) ?: ReadReceiptTarget.All,
+            )
+        )
+
+    @Test
+    fun aTaskAssignmentReceiptDoesNotCountAndAReadThroughTheChatClearsTheCountAndKeepsTheAt() = runTest {
+        val f = loadedStore(listOf(snapshot(listOf(listedTaskRow))))
+        f.store.dispatch(live("m-101", "task-conv-1", seq = 101L))
+        runCurrent()
+        assertEquals(1 to false, f.row(listedTaskRow.key).let { it.unreadCount to it.hasMention }, "a chat message counts")
+
+        f.store.dispatch(assignmentReceipt(seq = 102L))
+        runCurrent()
+        assertEquals(
+            listOf<Any?>(1, true, "102"),
+            f.row(listedTaskRow.key).let { listOf(it.unreadCount, it.hasMention, it.latestActivitySeq) },
+            "the receipt lights the @ and moves the row, and adds no unread",
+        )
+
+        // The page reads through the chat message (the receipt not yet read there).
+        f.store.dispatch(localRead("task-conv-1", 101L))
+        runCurrent()
+        assertEquals(
+            listOf<Any?>(0, true, MessageId("m-102")),
+            f.row(listedTaskRow.key).let { listOf(it.unreadCount, it.hasMention, it.firstMentionMessageId) },
+            "the read covers every counted message: the count goes, the receipt's @ past the read stays",
+        )
+        assertEquals(0, f.store.state.value.snapshot?.totalUnreadCount)
+
+        // A read through the receipt takes the @ too.
+        f.store.dispatch(localRead("task-conv-1", 102L).let { it.copy(prediction = it.prediction.copy(revision = 2L)) })
+        runCurrent()
+        assertEquals(0 to false, f.row(listedTaskRow.key).let { it.unreadCount to it.hasMention })
+    }
+
+    @Test
+    fun aCountedMessageAfterTheReadStillKeepsATaskRowsCount() = runTest {
+        // #raft-architecture:#81 (1.43.0 #7043): a read below a message that counts covers only part of the count,
+        // which cannot be split here: the row stays as it is until its read state re-reads it.
+        val f = loadedStore(listOf(snapshot(listOf(listedTaskRow))))
+        f.store.dispatch(live("m-101", "task-conv-1", seq = 101L))
+        f.store.dispatch(assignmentReceipt(seq = 102L))
+        f.store.dispatch(live("m-103", "task-conv-1", seq = 103L))
+        runCurrent()
+        assertEquals(2 to true, f.row(listedTaskRow.key).let { it.unreadCount to it.hasMention })
+
+        f.store.dispatch(localRead("task-conv-1", 101L))
+        runCurrent()
+        assertEquals(2 to true, f.row(listedTaskRow.key).let { it.unreadCount to it.hasMention }, "103 is after the read")
+    }
+
+    @Test
+    fun aPlainThreadsCountedSystemLineStillCountsAndKeepsTheRowPastAReadBelowIt() = runTest {
+        // A plain thread counts a system line the server counts (threadSystemMessageCounts): unchanged.
+        val threadRow =
+            threadItem("thread-1").copy(
+                latestActivityMessageId = MessageId("m-100"),
+                latestActivitySeq = "100",
+                readStateLatestActivitySeq = "100",
+                replyCount = 1,
+            )
+        val f = loadedStore(listOf(snapshot(listOf(threadRow))))
+        f.store.dispatch(live("m-101", "thread-1", seq = 101L))
+        f.store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                MessageNew(
+                    message("m-102", channelId = "thread-1", authorId = "system", body = "User Three joined", seq = 102L).copy(
+                        messageType = MessageType.System,
+                    ),
+                    systemProvenance =
+                        MessageSystemProvenance(
+                            systemSubtype = "channel.member_joined",
+                            causalActorType = "user",
+                            causalActorId = "user-3",
+                            countsUnread = true,
+                        ),
+                )
+            )
+        )
+        runCurrent()
+        assertEquals(2, f.row(threadRow.key).unreadCount, "the thread's system line counts")
+
+        f.store.dispatch(localRead("thread-1", 101L))
+        runCurrent()
+        assertEquals(2, f.row(threadRow.key).unreadCount, "a read below the counted system line leaves the row")
     }
 
     private fun readState(channelId: String, maxReadSeq: Long, version: Long = 2L) =
