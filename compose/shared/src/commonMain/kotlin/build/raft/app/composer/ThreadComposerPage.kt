@@ -3344,12 +3344,22 @@ private fun ThreadComposerContentLeafBody(
     }
     LaunchedEffect(state.instanceId, state.memberSuggestions) {
         val source = state.memberSuggestions
-        val entries = withContext(Dispatchers.Default) { source.toThreadComposerMemberSuggestionSearchEntries() }
+        val entries =
+            if (source.isEmpty()) {
+                emptyList()
+            } else {
+                withContext(Dispatchers.Default) { source.toThreadComposerMemberSuggestionSearchEntries() }
+            }
         indexedMemberSuggestions = ThreadComposerIndexedSuggestions(source = source, entries = entries)
     }
     LaunchedEffect(state.instanceId, state.channelSuggestions) {
         val source = state.channelSuggestions
-        val entries = withContext(Dispatchers.Default) { source.toThreadComposerChannelSuggestionSearchEntries() }
+        val entries =
+            if (source.isEmpty()) {
+                emptyList()
+            } else {
+                withContext(Dispatchers.Default) { source.toThreadComposerChannelSuggestionSearchEntries() }
+            }
         indexedChannelSuggestions = ThreadComposerIndexedSuggestions(source = source, entries = entries)
     }
     val synchronousMemberRanking =
