@@ -5810,6 +5810,7 @@ internal class RaftSharedStoreProvider private constructor(
                 replyThreadFreshnessLedger = threadPayloadStore.freshnessLedger,
                 foregroundLoadGate = threadPayloadStore.foregroundLoadGate,
                 prewarmRateLimitPause = threadPayloadStore.prewarmRateLimitPause,
+                apiEnvironmentId = { apiEnvironmentStore.current().apiBaseUrl },
                 onUnreadCountsChanged = onUnreadCountsChanged ?: {},
                 onThreadUnfollowProjection = { intent -> homeStores.get(scope)?.dispatch(intent) },
                 onThreadFollowProjection = {},

@@ -97,6 +97,12 @@ import kotlinx.serialization.json.JsonPrimitive
     suspend fun isFresh(target: SyncCorePrefetchTarget): Boolean
 
     /**
+     * How long the account loads nothing ahead of a tap on any server ([PrewarmRateLimitPause]); 0 when it may.
+     * Targets keep waiting until then, beside the queue's own backoff.
+     */
+    suspend fun pausedForMillis(): Long = 0L
+
+    /**
      * Fetches the target's latest page into the stores the open reads. Runs inside a [RaftPrefetchRequestContext].
      * [submittedOwner] is the owner the target was queued under: when the owner read at fetch time differs
      * (sign-out, account / server / auth generation change since), nothing is fetched.
@@ -566,6 +572,8 @@ import kotlinx.serialization.json.JsonPrimitive
             ).first()
             return 0L
         }
+        val accountPause = accountPauseMillis()
+        if (accountPause > 0L) return accountPause
         val reservation =
             synchronized(lock) {
                 val boundFetcher = fetcher ?: return@synchronized null
@@ -683,6 +691,17 @@ import kotlinx.serialization.json.JsonPrimitive
                 false
             }
         return if (fresh) "fresh" else null
+    }
+
+    private suspend fun accountPauseMillis(): Long {
+        val boundFetcher = synchronized(lock) { fetcher } ?: return 0L
+        return try {
+            boundFetcher.pausedForMillis()
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            0L
+        }
     }
 
     private fun refillLocked(now: Long) {

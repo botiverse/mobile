@@ -6,6 +6,7 @@ import build.raft.app.ReplyCacheProvenance
 import build.raft.app.data.DataResult
 import build.raft.app.data.EmptyReason
 import build.raft.app.data.RaftPrefetchRequestContext
+import build.raft.app.data.RaftRateLimitNote
 import build.raft.app.data.SelectedServerStore
 import build.raft.app.data.SyncCorePrefetchFetchOutcome
 import build.raft.app.data.SyncCorePrefetchFetcher
@@ -68,6 +69,34 @@ internal class ThreadSyncCorePrefetchLoader(
         return payloadCache.hasFreshReadyPrewarm(target.serverId, target.channelId, ownerScopeId)
     }
 
+    override suspend fun pausedForMillis(): Long {
+        val provenance = dataSource.captureReplyCacheProducerContext()?.provenance ?: return 0L
+        return payloadCache.prewarmRateLimitPause.remainingMillis(
+            accountId = provenance.principalId,
+            environmentId = provenance.environmentId,
+            serverId = null,
+        )
+    }
+
+    /**
+     * #proj-mobile:#743: a `messages/context` 429 of a prefetch holds the account's other early loads too, on
+     * every server. Any other 429 of a prefetch (the server may refuse prefetch traffic alone) stays with the
+     * queue's own backoff.
+     */
+    private fun rateLimitNote(provenance: ReplyCacheProvenance): RaftRateLimitNote =
+        RaftRateLimitNote { everyServer, retryAfterMillis ->
+            if (everyServer) {
+                val wait =
+                    payloadCache.prewarmRateLimitPause.noteRateLimited(
+                        accountId = provenance.principalId,
+                        environmentId = provenance.environmentId,
+                        serverId = null,
+                        retryAfterMillis = retryAfterMillis,
+                    )
+                diagnosticsLogger("sync_core_prefetch_rate_limited waitMs=$wait")
+            }
+        }
+
     override suspend fun fetch(target: SyncCorePrefetchTarget, submittedOwner: String): SyncCorePrefetchFetchOutcome {
         val context =
             dataSource.captureReplyCacheProducerContext()
@@ -112,7 +141,7 @@ internal class ThreadSyncCorePrefetchLoader(
                     if (prefetchRequestElement?.aborted == true) {
                         return@prefetchPrewarm DataResult.Error(ScreenError(code = SharedThreadPrefetchAbortedCode, retryable = true))
                     }
-                    withContext(prefetchRequest) {
+                    withContext(prefetchRequest + rateLimitNote(provenance)) {
                         dataSource.fetchThreadPayloadForContext(
                             basePayload = basePayload,
                             expectedContext = context,

@@ -16,3 +16,7 @@ import build.raft.app.RaftCoreInternalApi
 @RaftCoreInternalApi fun messageContextRateLimitWaitMillis(retryAfterMillis: Long?): Long =
     (retryAfterMillis ?: MESSAGE_CONTEXT_RATE_LIMIT_DEFAULT_WAIT_MILLIS)
         .coerceIn(MESSAGE_CONTEXT_RATE_LIMIT_MIN_WAIT_MILLIS, MESSAGE_CONTEXT_RATE_LIMIT_MAX_WAIT_MILLIS)
+
+/** True for `GET /messages/context/:id` ([path] without the API base), the read the server limits per person. */
+@RaftCoreInternalApi fun isMessageContextRequest(path: String): Boolean =
+    path.trim().trimStart('/').startsWith("messages/context/")

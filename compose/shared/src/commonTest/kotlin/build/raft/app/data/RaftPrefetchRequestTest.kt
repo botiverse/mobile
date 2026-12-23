@@ -127,12 +127,20 @@ class RaftPrefetchRequestTest {
                     responseHeaders = mapOf("Retry-After" to listOf("12")),
                 )
             )
-        val noted = mutableListOf<Long?>()
-        val note = RaftRateLimitNote { retryAfterMillis -> noted += retryAfterMillis }
+        val noted = mutableListOf<Pair<Boolean, Long?>>()
+        val note = RaftRateLimitNote { everyServer, retryAfterMillis -> noted += everyServer to retryAfterMillis }
+        val client = client(executor)
 
-        withContext(note) { client(executor).request(DataRequestPriority.Background, "messages/context/message-1") }
+        withContext(note) {
+            client.request(DataRequestPriority.Background, "messages/context/message-1")
+            client.request(DataRequestPriority.Background, "messages/channel/thread-1")
+            withContext(RaftPrefetchRequestContext(RaftPrefetchTier.P1)) {
+                client.request(DataRequestPriority.Background, "messages/context/message-2")
+            }
+        }
 
-        assertEquals(listOf<Long?>(12_000L), noted)
+        // Only the message context limit is counted across the account's servers.
+        assertEquals(listOf<Pair<Boolean, Long?>>(true to 12_000L, false to 12_000L, true to 12_000L), noted)
     }
 
     @Test

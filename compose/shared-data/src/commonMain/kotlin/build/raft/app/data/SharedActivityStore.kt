@@ -438,6 +438,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private var foregroundLoadGate: SharedForegroundLoadGate = SharedForegroundLoadGate(),
     // #proj-mobile:#743: the wait after a 429 of any prewarm. The loads write it; shared like the gate above.
     private var prewarmRateLimitPause: PrewarmRateLimitPause = PrewarmRateLimitPause(),
+    /** The API base the account is signed in to: [prewarmRateLimitPause] is kept per account and environment. */
+    private val apiEnvironmentId: () -> String = { "" },
     private val tailPrewarmDepthCap: Int = SharedActivityTailPrewarmDepthCap,
     private var persistSlices: List<MviPersistSlice<SharedActivityState, SharedActivityIntent>> = emptyList(),
     /**
@@ -2046,6 +2048,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private fun replyPrewarmPausedForMillis(serverId: String): Long =
         prewarmRateLimitPause.remainingMillis(
             accountId = _state.value.ownerUserId?.trim().orEmpty(),
+            environmentId = apiEnvironmentId(),
             serverId = serverId,
         )
 

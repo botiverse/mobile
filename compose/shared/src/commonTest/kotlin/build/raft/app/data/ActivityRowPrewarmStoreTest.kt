@@ -57,6 +57,7 @@ class ActivityRowPrewarmStoreTest {
             prewarmReplyThread = server::load,
             replyThreadContentCached = { it.key.threadChannelId in cached },
             prewarmRateLimitPause = pause,
+            apiEnvironmentId = { Production },
         )
 
     /** The account a store shows; the pause is kept per account. */
@@ -161,7 +162,7 @@ class ActivityRowPrewarmStoreTest {
         settle()
 
         // Noted as the answer arrives; the loads themselves still succeed.
-        pause.noteRateLimited(store.account(), "server-1", retryAfterMillis = 30_000L)
+        pause.noteRateLimited(store.account(), Production, "server-1", retryAfterMillis = 30_000L)
         server.answer("a")
         server.answer("b")
         runCurrent()
@@ -175,17 +176,43 @@ class ActivityRowPrewarmStoreTest {
     }
 
     @Test
-    fun a429OfAnotherAccountOrServerHoldsNothingBack() = runTest {
+    fun a429OfAnotherAccountEnvironmentOrServerHoldsNothingBack() = runTest {
         val server = Server()
         val pause = PrewarmRateLimitPause(activityTestClock(backgroundScope))
         val store = activityStoreOn(server, pause = pause)
-        pause.noteRateLimited("someone-else", "server-1", retryAfterMillis = 30_000L)
-        pause.noteRateLimited(store.account(), "server-2", retryAfterMillis = 30_000L)
+        pause.noteRateLimited("someone-else", Production, serverId = null, retryAfterMillis = 30_000L)
+        pause.noteRateLimited(store.account(), "https://staging.example.test", serverId = null, retryAfterMillis = 30_000L)
+        pause.noteRateLimited(store.account(), Production, "server-2", retryAfterMillis = 30_000L)
 
         show(store, "a")
         settle()
         press(store, "b")
 
+        assertEquals(listOf("a", "b"), server.askedThreads)
+    }
+
+    @Test
+    fun aMessageContext429HoldsEveryServerUntilTheLatestWaitIsOverOrTheAccountLeaves() = runTest {
+        val server = Server()
+        val pause = PrewarmRateLimitPause(activityTestClock(backgroundScope))
+        val store = activityStoreOn(server, pause = pause)
+        // Answered on another server; the environment is the same one with or without the trailing slash.
+        pause.noteRateLimited(store.account(), "$Production/", serverId = null, retryAfterMillis = 30_000L)
+        pause.noteRateLimited(store.account(), Production, serverId = null, retryAfterMillis = 5_000L)
+
+        show(store, "a")
+        advanceTimeBy(29_000)
+        runCurrent()
+        assertEquals(emptyList(), server.askedThreads)
+        advanceTimeBy(1_500)
+        runCurrent()
+        assertEquals(listOf("a"), server.askedThreads)
+
+        pause.noteRateLimited(store.account(), Production, serverId = null, retryAfterMillis = 30_000L)
+        press(store, "b")
+        assertEquals(listOf("a"), server.askedThreads)
+        pause.clear()
+        press(store, "b")
         assertEquals(listOf("a", "b"), server.askedThreads)
     }
 
@@ -266,5 +293,9 @@ class ActivityRowPrewarmStoreTest {
 
         assertEquals(listOf("a", "c"), slots.sent)
         assertTrue(slots.payloads.hasFreshReadyPrewarm("server-1", "a", "owner-1"))
+    }
+
+    private companion object {
+        const val Production = "https://prod.example.test"
     }
 }

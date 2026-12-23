@@ -436,24 +436,26 @@ internal class ThreadReplyThreadPrewarm(
 
     /**
      * Carried by the load itself, which outlives the row that asked for it: a 429 to any of its requests makes
-     * this account's later prewarms on this server wait ([SharedThreadPayloadStore.prewarmRateLimitPause]),
+     * this account's later prewarms wait ([SharedThreadPayloadStore.prewarmRateLimitPause]), on every server
+     * after a `messages/context` 429 and on this one after any other,
      * also when the load still succeeds or nobody waits for it any more.
      */
     private fun rateLimitNote(provenance: ReplyCacheProvenance): RaftRateLimitNote =
-        RaftRateLimitNote { retryAfterMillis ->
+        RaftRateLimitNote { everyServer, retryAfterMillis ->
             val wait =
                 payloadCache.prewarmRateLimitPause.noteRateLimited(
                     accountId = provenance.principalId,
-                    serverId = provenance.serverId,
+                    environmentId = provenance.environmentId,
+                    serverId = provenance.serverId.takeUnless { everyServer },
                     retryAfterMillis = retryAfterMillis,
                 )
-            diagnosticsLogger("thread_prewarm_rate_limited waitMs=$wait serverId=${provenance.serverId}")
+            diagnosticsLogger("thread_prewarm_rate_limited waitMs=$wait everyServer=$everyServer serverId=${provenance.serverId}")
         }
 
     /** The last look before a prewarm sends: a 429 may have come while it was queued. */
     private fun rateLimitPausedResultOrNull(provenance: ReplyCacheProvenance): DataResult.Error? =
         payloadCache.prewarmRateLimitPause
-            .remainingMillis(provenance.principalId, provenance.serverId)
+            .remainingMillis(provenance.principalId, provenance.environmentId, provenance.serverId)
             .takeIf { it > 0L }
             ?.let { wait -> DataResult.Error(ScreenError(code = PrewarmRateLimitedCode, retryable = true, retryAfterMillis = wait)) }
 
