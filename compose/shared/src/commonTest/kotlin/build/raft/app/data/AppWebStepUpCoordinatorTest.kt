@@ -446,4 +446,113 @@ class AppWebStepUpCoordinatorTest {
         assertEquals(SecondFactorStepUpOutcome.Cancelled, outcome.await())
         assertTrue(harness.starts.isEmpty())
     }
+
+    @Test
+    fun challengeActionEnablesBrowserStepUpForApprovalsWithoutFallback() = runTest {
+        val approvalRefusal =
+            """{"error":"Confirm it's you with your second step before approving this sign-in.","code":"second_factor_step_up_required","action":"approval","methods":["passkey"]}"""
+        val harness = Harness(ArrayDeque(listOf(started("r-approval"))), action = null)
+        val action = ScriptedAction(refusal(approvalRefusal), DataResult.Content("approved"))
+        val outcome = async { harness.coordinator.run(action::invoke) }
+        runCurrent()
+        harness.reachLegacyOnly()
+
+        val session = harness.continueInBrowser()
+        assertEquals(listOf("approval"), harness.starts.map { it.action })
+        harness.finish(session, RaftAppWebStepUpBrowserResult.Callback("$returnUri?requestId=r-approval&code=k-approval"))
+        runCurrent()
+
+        assertEquals(SecondFactorStepUpOutcome.Completed(DataResult.Content("approved")), outcome.await())
+        assertEquals(2, action.calls)
+    }
+
+    @Test
+    fun withoutChallengeActionOrFallbackNoBrowserStepUpIsOffered() = runTest {
+        val harness = Harness(ArrayDeque(), action = null)
+        val outcome = async { harness.coordinator.run(ScriptedAction(refusal(passkeyOnly))::invoke) }
+        runCurrent()
+        harness.coordinator.accept(SecondFactorStepUpIntent.Submit)
+
+        val dialog = assertNotNull(harness.coordinator.state.value)
+        assertFalse(dialog.continuesInBrowser, "older server omitting action keeps browser step-up off")
+        assertNull(dialog.webStepUp)
+        harness.coordinator.accept(SecondFactorStepUpIntent.ContinueInBrowser)
+        assertTrue(harness.starts.isEmpty())
+        harness.coordinator.accept(SecondFactorStepUpIntent.Cancel)
+        assertEquals(SecondFactorStepUpOutcome.Cancelled, outcome.await())
+    }
+
+    @Test
+    fun challengeActionOverridesFallbackAndOlderServersKeepFallback() = runTest {
+        val serverNamed =
+            """{"error":"Confirm it's you.","code":"second_factor_step_up_required","action":"machine_key_register","methods":["passkey"]}"""
+        val harness =
+            Harness(
+                startResults = ArrayDeque(listOf(started("r-server"), started("r-fallback"))),
+                completeResults = ArrayDeque(listOf(AppWebStepUpCompleteResult.Verified, AppWebStepUpCompleteResult.Verified)),
+                action = "computer_attach",
+            )
+
+        val first = async { harness.coordinator.run(ScriptedAction(refusal(serverNamed), DataResult.Content("ok"))::invoke) }
+        runCurrent()
+        harness.reachLegacyOnly()
+        val firstSession = harness.continueInBrowser()
+        harness.finish(firstSession, RaftAppWebStepUpBrowserResult.Callback("$returnUri?requestId=r-server&code=k-1"))
+        runCurrent()
+        assertEquals(SecondFactorStepUpOutcome.Completed(DataResult.Content("ok")), first.await())
+
+        val second = async { harness.coordinator.run(ScriptedAction(refusal(passkeyOnly), DataResult.Content("ok"))::invoke) }
+        runCurrent()
+        harness.reachLegacyOnly()
+        val secondSession = harness.continueInBrowser()
+        harness.finish(secondSession, RaftAppWebStepUpBrowserResult.Callback("$returnUri?requestId=r-fallback&code=k-2"))
+        runCurrent()
+        assertEquals(SecondFactorStepUpOutcome.Completed(DataResult.Content("ok")), second.await())
+
+        assertEquals(listOf("machine_key_register", "computer_attach"), harness.starts.map { it.action })
+    }
+
+    @Test
+    fun desktopOnlyInlineActionsNeverOfferBrowserStepUp() = runTest {
+        APP_WEB_STEP_UP_DESKTOP_ONLY_INLINE_ACTIONS.forEach { inlineAction ->
+            listOf(null, "password_change").forEach { fallback ->
+                val body =
+                    """{"error":"Confirm it's you.","code":"second_factor_step_up_required","action":"$inlineAction","methods":["passkey"]}"""
+                val harness = Harness(ArrayDeque(), action = fallback)
+                val outcome = async { harness.coordinator.run(ScriptedAction(refusal(body))::invoke) }
+                runCurrent()
+                harness.coordinator.accept(SecondFactorStepUpIntent.Submit)
+
+                val dialog = assertNotNull(harness.coordinator.state.value, "$inlineAction fallback=$fallback")
+                assertFalse(dialog.continuesInBrowser, "$inlineAction must stay Raft Desktop only")
+                assertNull(dialog.webStepUp, "$inlineAction must not offer web step-up on mobile")
+                harness.coordinator.accept(SecondFactorStepUpIntent.ContinueInBrowser)
+                assertTrue(harness.starts.isEmpty(), "$inlineAction must never call /step-up/start from mobile")
+                harness.coordinator.accept(SecondFactorStepUpIntent.Cancel)
+                assertEquals(SecondFactorStepUpOutcome.Cancelled, outcome.await())
+            }
+        }
+    }
+
+    @Test
+    fun openActionDoesNotLeakAcrossConsecutiveRefusals() = runTest {
+        val approvalRefusal =
+            """{"error":"Confirm it's you.","code":"second_factor_step_up_required","action":"approval","methods":["passkey"]}"""
+        val harness = Harness(ArrayDeque(listOf(started("r-1"))), action = null)
+
+        val first = async { harness.coordinator.run(ScriptedAction(refusal(approvalRefusal))::invoke) }
+        runCurrent()
+        harness.reachLegacyOnly()
+        harness.coordinator.accept(SecondFactorStepUpIntent.Cancel)
+        assertEquals(SecondFactorStepUpOutcome.Cancelled, first.await())
+
+        val second = async { harness.coordinator.run(ScriptedAction(refusal(passkeyOnly))::invoke) }
+        runCurrent()
+        harness.coordinator.accept(SecondFactorStepUpIntent.Submit)
+        val dialog = assertNotNull(harness.coordinator.state.value)
+        assertFalse(dialog.continuesInBrowser, "stale action from previous dialog must not leak")
+        assertNull(dialog.webStepUp)
+        harness.coordinator.accept(SecondFactorStepUpIntent.Cancel)
+        assertEquals(SecondFactorStepUpOutcome.Cancelled, second.await())
+    }
 }

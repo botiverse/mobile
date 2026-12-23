@@ -6073,8 +6073,11 @@ private fun StoredAuthSession?.canManageCurrentServer(): Boolean =
     }
 
 /**
- * The server's `StepUpAction` key (slock `stepUpGate.ts`) of a Settings action, for Continue in
- * browser (the web step-up's start takes it as `action`; slock docs/contracts/app-web-step-up.md).
+ * Fallback `StepUpAction` key (slock `stepUpGate.ts`) of a Settings action for Continue in browser
+ * when an older server's 403 omits `action` (slock docs/contracts/app-web-step-up.md). Approver
+ * routes such as [COMPUTER_ACTION_APPROVE_DEVICE_CODE] stay null here so older servers that refuse
+ * `"approval"` do not offer Continue in browser; newer servers (slock#19823) send `action: "approval"`
+ * in the 403 itself.
  */
 @RaftCoreInternalApi fun settingsSecondFactorStepUpAction(action: String): String? =
     when (action) {
@@ -6189,8 +6192,10 @@ private fun SharedSettingsState.hasContent(destination: SharedSettingsDestinatio
 @RaftCoreInternalApi const val COMPUTER_ACTION_ROTATE_KEY = "rotateComputerKey"
 @RaftCoreInternalApi const val COMPUTER_ACTION_REGISTER = "registerComputer"
 /**
- * Approving a terminal's device code from Add Computer. Not a `StepUpAction` (the server checks an
- * approver with approverSecondFactorCheck), so "Verify it's you" offers no Continue in browser.
+ * Approving a terminal's device code from Add Computer. Checked by the server with
+ * `approverSecondFactorCheck`: since slock#19823 the 403 carries `action: "approval"`, so "Verify
+ * it's you" offers Continue in browser on iOS against newer servers while keeping no client
+ * fallback for older servers (which reject `"approval"` with 400 `invalid_action`).
  */
 @RaftCoreInternalApi const val COMPUTER_ACTION_APPROVE_DEVICE_CODE = "approveComputerDeviceCode"
 @RaftCoreInternalApi const val COMPUTER_ACTION_SCAN_WORKSPACES = "scanComputerWorkspaces"

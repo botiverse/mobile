@@ -39,9 +39,23 @@ private val appWebStepUpJson = Json {
 }
 
 /**
- * Start's body. [action]: the refused action's `StepUpAction` key (slock `stepUpGate.ts`
- * `STEP_UP_ACTIONS`), shown on the page; required (400 `invalid_action` otherwise), so the dialog
- * offers Continue in browser only for an action it can name.
+ * Inline actions (slock `appStepUpRedeem.ts` `INLINE_STEP_UP_ACTIONS`): Raft Desktop only.
+ * The server refuses them on `POST /auth/app-login/step-up/start` from iOS (`400 invalid_action`),
+ * so mobile never offers Continue in browser for them.
+ */
+@RaftCoreInternalApi val APP_WEB_STEP_UP_DESKTOP_ONLY_INLINE_ACTIONS: Set<String> =
+    setOf(
+        "second_factor_disable",
+        "backup_codes_regenerate",
+        "passkey_remove",
+        "account_delete",
+    )
+
+/**
+ * Start's body. [action]: the refused action's key (`StepUpAction` from slock `stepUpGate.ts`
+ * `STEP_UP_ACTIONS`, or `"approval"` since slock#19823 for approver-gated routes), shown on the
+ * page; required (400 `invalid_action` otherwise), so the dialog offers Continue in browser only
+ * when an action key is known.
  */
 @Serializable
 data class AppWebStepUpStartBody(

@@ -203,7 +203,17 @@ class RaftBrowserSignInApiTest {
                     errorBodyText = """{"error":"Confirm it's you","code":"second_factor_step_up_required","methods":["totp","backup_code"]}""",
                 ),
             )
-        assertNotNull(stepUp.secondFactorStepUpChallengeOrNull())
+        assertNull(assertNotNull(stepUp.secondFactorStepUpChallengeOrNull()).action)
+
+        val stepUpWithAction =
+            parseRaftBrowserSignInApproveResponse(
+                HomeNetworkResponse(
+                    code = 403,
+                    bodyText = null,
+                    errorBodyText = """{"error":"Confirm it's you","code":"second_factor_step_up_required","action":"approval","methods":["passkey"]}""",
+                ),
+            )
+        assertEquals("approval", assertNotNull(stepUpWithAction.secondFactorStepUpChallengeOrNull()).action)
 
         assertEquals(
             RaftBrowserSignInApproveOutcome.AppNotAvailable(traceId),

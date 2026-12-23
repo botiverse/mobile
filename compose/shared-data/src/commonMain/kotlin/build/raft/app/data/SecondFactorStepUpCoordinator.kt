@@ -302,8 +302,10 @@ private const val TOTP_CODE_LENGTH = 6
  * Continue in browser (only with [webStepUp], iOS): when the passkey drops out because the person
  * has only legacy passkeys (`passkey_rp_unavailable`, [withOnlyOlderPasskeys]), the dialog offers
  * it instead of Open on the web when no other method is left, and under the code's field when
- * one is (#158). It starts a web step-up for this sign-in (the refused
- * action's `StepUpAction` key: [webStepUpAction], or the one [run] names), keeps the request and
+ * one is (#158). It starts a web step-up for this sign-in using the 403 refusal's `action` key
+ * (`StepUpAction` or `"approval"` since slock#19823), falling back to [run]'s `action` or
+ * [webStepUpAction] for older servers whose 403 omits `action` (Desktop-only inline actions are
+ * never sent from mobile). It keeps the request and
  * its PKCE verifier on disk, has the dialog open the page in a web session, takes the page's
  * callback for that request only, exchanges its code (this sign-in's bearer and the verifier) and
  * settles as verified: the action goes once more. A 404 from the start (flag off, no legacy
@@ -324,7 +326,7 @@ class SecondFactorStepUpCoordinator(
     /** The action's web page when [run] names none, read when the dialog opens. */
     private val webTarget: () -> SecondFactorStepUpWebTarget? = { null },
     private val webStepUp: SecondFactorWebStepUp? = null,
-    /** The refused action's `StepUpAction` key for the web step-up when [run] names none. */
+    /** Fallback `StepUpAction` key for older servers whose 403 omits `action` when [run] names none. */
     private val webStepUpAction: String? = null,
 ) {
     /** The server answered the web step-up's start with 404: Open on the web from now on. */
@@ -359,8 +361,8 @@ class SecondFactorStepUpCoordinator(
     suspend fun <T> run(request: suspend () -> DataResult<T>): SecondFactorStepUpOutcome<T> = run(webTarget(), webStepUpAction, request)
 
     /**
-     * [run] for an action done on the web at [webTarget] (Open on the web), whose `StepUpAction`
-     * key is [action] (Continue in browser).
+     * [run] for an action done on the web at [webTarget] (Open on the web), with [action] as the
+     * fallback `StepUpAction` key for Continue in browser when an older server's 403 omits `action`.
      */
     suspend fun <T> run(
         webTarget: SecondFactorStepUpWebTarget?,
@@ -480,27 +482,28 @@ class SecondFactorStepUpCoordinator(
         pending?.let { return it.await() }
         val deferred = CompletableDeferred<SecondFactorStepUpSettle>()
         pending = deferred
-        openAction = action
+        openAction = resolveWebStepUpAction(challenge.action, action)
         openWebGeneration = null
-        // A page that can't be named (no session) leaves the dialog without Open on the web.
-        val actionWebUrl = webTarget?.let { target -> runCatchingPreservingCancellation { webUrl?.invoke(target) }.getOrNull() }
-        val passkey = challenge.passkeyListed && nativePasskeys && passkeyOptions != null
-        val methods = listOfNotNull(SecondFactorStepUpMethod.Passkey.takeIf { passkey }) + challenge.usableMethods
-        publish(
-            SecondFactorStepUpDialogState(
-                methods = methods,
-                method = methods.firstOrNull(),
-                recovery = recovery,
-                passkeyListed = challenge.passkeyListed,
-                webUrl = actionWebUrl,
-            )
-        )
         return try {
+            // A page that can't be named (no session) leaves the dialog without Open on the web.
+            val actionWebUrl = webTarget?.let { target -> runCatchingPreservingCancellation { webUrl?.invoke(target) }.getOrNull() }
+            val passkey = challenge.passkeyListed && nativePasskeys && passkeyOptions != null
+            val methods = listOfNotNull(SecondFactorStepUpMethod.Passkey.takeIf { passkey }) + challenge.usableMethods
+            publish(
+                SecondFactorStepUpDialogState(
+                    methods = methods,
+                    method = methods.firstOrNull(),
+                    recovery = recovery,
+                    passkeyListed = challenge.passkeyListed,
+                    webUrl = actionWebUrl,
+                )
+            )
             deferred.await()
         } finally {
             // Also when the waiting action is cancelled (the page went away): no dialog left open.
             if (pending === deferred) {
                 pending = null
+                openAction = null
                 publish(null)
                 forgetWebRequest()
                 // A web step-up under way then never gets its answer.
@@ -658,6 +661,18 @@ class SecondFactorStepUpCoordinator(
             RaftNativePasskeyAssertionResult.Unsupported -> publish(shown.withoutPasskey(SecondFactorStepUpBanner.PasskeyUnsupported))
             is RaftNativePasskeyAssertionResult.Error -> publish(shown.copy(banner = SecondFactorStepUpBanner.PasskeyFailed))
         }
+    }
+
+    /**
+     * Picks the action key for Continue in browser: the 403 challenge's [challengeAction] first
+     * (slock#19823 names `StepUpAction` or `"approval"`), falling back to the caller's hard-coded
+     * [fallbackAction] for older servers whose 403 omits `action`. Desktop-only inline actions are
+     * never sent from mobile (the server refuses them with `400 invalid_action` for iOS).
+     */
+    private fun resolveWebStepUpAction(challengeAction: String?, fallbackAction: String?): String? {
+        val serverAction = challengeAction?.takeIf(::isValidSecondFactorStepUpActionKey)
+        val candidate = serverAction ?: fallbackAction?.takeIf(::isValidSecondFactorStepUpActionKey) ?: return null
+        return candidate.takeIf { it !in APP_WEB_STEP_UP_DESKTOP_ONLY_INLINE_ACTIONS }
     }
 
     /** Whether the open dialog can have the web step-up: the platform and server have one. */
@@ -924,6 +939,7 @@ class SecondFactorStepUpCoordinator(
     private fun settle(outcome: SecondFactorStepUpSettle) {
         val deferred = pending ?: return
         pending = null
+        openAction = null
         // Verified: the web step-up under way ends with the action's retry ([retried]); closed: cancelled.
         val attempt = webAttempt
         webAttempt = null

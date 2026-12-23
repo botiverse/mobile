@@ -397,7 +397,7 @@ class ThreadActionCardSpecStoreTest {
             assertEquals(listOf(key), starts.map { it.action }, kind)
         }
 
-        // Any other card's execute names no key: no Continue in browser, nothing started.
+        // Any other card's execute on an older server (no `action` in 403): no Continue in browser, nothing started.
         starts.clear()
         val other = coordinator()
         val h2 = Harness(this, other)
@@ -410,6 +410,32 @@ class ThreadActionCardSpecStoreTest {
         assertFalse(plain.continuesInBrowser)
         assertNull(plain.webStepUp)
         assertTrue(starts.isEmpty())
+
+        // On a newer server (slock#19823), an approver card's 403 names `action: "approval"`: Continue in browser works.
+        val approverRefusal =
+            DataResult.Error(
+                ScreenError(
+                    code = "action_execute_contract_mismatch",
+                    secondFactorStepUp =
+                        parseSharedSecondFactorStepUpRequired(
+                            403,
+                            """{"error":"Confirm it's you with your second step before approving this app's access.","code":"second_factor_step_up_required","action":"approval","methods":["passkey"]}""",
+                        ),
+                )
+            )
+        starts.clear()
+        val approverStepUp = coordinator()
+        val h3 = Harness(this, approverStepUp)
+        h3.answer(approverRefusal)
+        h3.store.dispatch(ThreadActionCardSpecIntent.Press("m-approver", "go", card(type = "integration:approve_agent_login"), spec("go" to execute)))
+        runCurrent()
+        approverStepUp.accept(SecondFactorStepUpIntent.Submit)
+        runCurrent()
+        val approverDialog = assertNotNull(approverStepUp.state.value)
+        assertTrue(approverDialog.continuesInBrowser, "approver card with server action offers Continue in browser")
+        approverStepUp.accept(SecondFactorStepUpIntent.ContinueInBrowser)
+        runCurrent()
+        assertEquals(listOf("approval"), starts.map { it.action })
     }
 
     @Test
