@@ -4,10 +4,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.ObserverHandle
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
@@ -19,6 +22,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextReplacement
@@ -44,6 +48,8 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.Json
 import org.junit.Rule
@@ -398,13 +404,21 @@ class SendPromptSheetUiTest {
             // Edit text, then simulate reopen with new requestKey: edit is not kept
             onNode(hasSetTextAction()).performTextReplacement("Edited prompt")
             waitForIdle()
-            requestKey = "req-open-2"
+            runOnIdle { requestKey = "req-open-2" }
             waitForIdle()
             onNode(hasSetTextAction() and hasText("Check builds")).assertIsDisplayed()
 
-            // Switch agent to Alex and send
-            onNode(hasTestTag(SendPromptAgentTriggerTestTag)).performClick()
-            waitForIdle()
+            // Switch agent to Alex and send. RaftDropdownMenu lives in a 3rd Android window
+            // (Activity -> RaftWindowDialog -> PopupLayout) whose focusability promotion
+            // (RaftPopupWindowPolicy) and room-capped layout traverse asynchronously via
+            // WindowManager, so wait until the popup row is actually displayed before clicking.
+            onNode(hasTestTag(SendPromptAgentTriggerTestTag)).assertIsDisplayed().performClick()
+            waitUntil(
+                conditionDescription = "send-prompt agent picker item 'send-prompt-agent-agent-alex' is displayed",
+                timeoutMillis = 5_000L,
+            ) {
+                onNode(hasTestTag("send-prompt-agent-agent-alex")).isDisplayed()
+            }
             onNode(hasTestTag("send-prompt-agent-agent-alex")).assertIsDisplayed().performClick()
             waitForIdle()
 
@@ -445,7 +459,7 @@ class SendPromptSheetUiTest {
             waitForIdle()
             onNode(hasTestTag(SendPromptAgentTriggerTestTag) and hasText("Cindy", substring = true)).assertIsDisplayed()
 
-            roster = listOf(atlas)
+            runOnIdle { roster = listOf(atlas) }
             waitForIdle()
             onNode(hasTestTag(SendPromptAgentTriggerTestTag) and hasText("Atlas", substring = true)).assertIsDisplayed()
             onNode(hasSetTextAction() and hasText("Audit logs")).assertIsDisplayed()
@@ -677,5 +691,86 @@ class SendPromptSheetUiTest {
             ).assertExists()
             onNode(hasText("@Ada Lovelace", substring = true), useUnmergedTree = true).assertDoesNotExist()
             onNode(hasText("@Reef", substring = true), useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun emptySuggestionsDoNotWriteComposerIndexSnapshotsOffMainThread() =
+        runRobolectricComposeUiTest {
+            val cindy = agent("agent-cindy", "Cindy", role = "admin")
+            val alex = agent("agent-alex", "Alex", role = "member")
+            var requestKey by mutableStateOf("req-snap-1")
+            val mainThread = Thread.currentThread()
+            val onMainWrites = AtomicInteger(0)
+            val offMainWrites = CopyOnWriteArrayList<String>()
+            val offMainApplies = CopyOnWriteArrayList<String>()
+
+            fun isIndexedSuggestionState(state: Any): Boolean =
+                Snapshot.withoutReadObservation {
+                    (state as? MutableState<*>)?.value is ThreadComposerIndexedSuggestions<*>
+                }
+
+            var writeHandle: ObserverHandle? = null
+            var applyHandle: ObserverHandle? = null
+            try {
+                writeHandle =
+                    Snapshot.registerGlobalWriteObserver { state ->
+                        if (isIndexedSuggestionState(state)) {
+                            if (Thread.currentThread() === mainThread) {
+                                onMainWrites.incrementAndGet()
+                            } else {
+                                offMainWrites += "${Thread.currentThread().name}:$state"
+                            }
+                        }
+                    }
+                applyHandle =
+                    Snapshot.registerApplyObserver { changed, _ ->
+                        if (Thread.currentThread() !== mainThread && changed.any(::isIndexedSuggestionState)) {
+                            offMainApplies += "${Thread.currentThread().name}:count=${changed.size}"
+                        }
+                    }
+
+                setContent {
+                    DialogTestShell {
+                        SendPromptDialog(
+                            prompt = "Check builds",
+                            serverId = "srv-1",
+                            recipients = listOf(cindy, alex),
+                            officialOnboardingAgentId = "agent-cindy",
+                            recentAgentIds = emptyList(),
+                            dmChannelByAgent = emptyMap(),
+                            loadPreview = { SendPromptDmPreviewResult.Loaded(emptyList()) },
+                            onSend = { _, _ -> true },
+                            onClose = {},
+                            requestKey = requestKey,
+                        )
+                    }
+                }
+
+                waitForIdle()
+                runOnIdle { requestKey = "req-snap-2" }
+                waitForIdle()
+                onNode(hasTestTag(SendPromptAgentTriggerTestTag)).assertIsDisplayed().performClick()
+                waitUntil(
+                    conditionDescription = "send-prompt agent picker item 'send-prompt-agent-agent-alex' is displayed",
+                    timeoutMillis = 5_000L,
+                ) {
+                    onNode(hasTestTag("send-prompt-agent-agent-alex")).isDisplayed()
+                }
+                onNode(hasTestTag("send-prompt-agent-agent-alex")).assertIsDisplayed().performClick()
+                waitForIdle()
+
+                assertTrue(
+                    onMainWrites.get() >= 4,
+                    "expected >= 4 main-thread empty suggestion index writes across both requestKeys, got ${onMainWrites.get()}",
+                )
+                assertEquals(emptyList(), offMainWrites, "empty suggestion indexing must stay off Dispatchers.Default")
+                assertEquals(emptyList(), offMainApplies, "empty suggestion indexing must not apply Compose snapshots off main thread")
+            } finally {
+                try {
+                    applyHandle?.dispose()
+                } finally {
+                    writeHandle?.dispose()
+                }
+            }
         }
 }
