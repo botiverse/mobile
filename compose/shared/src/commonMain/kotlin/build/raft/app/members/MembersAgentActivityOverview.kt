@@ -7,6 +7,7 @@ import build.raft.app.resources.*
 import build.raft.app.thread.RaftConnectedAppLogo
 import build.raft.app.thread.icon
 import build.raft.app.thread.reduce
+import build.raft.app.visibleToolStuck
 import build.raft.app.workingActivityDetailText
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,11 +29,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import build.raft.app.AgentToolStuckNotice
 import build.raft.app.RaftAgentStatusIndicatorState
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftCenteredLoading
@@ -146,6 +153,8 @@ internal data class MembersAgentActivityOverviewBinding(
     val onIntent: (AgentActivityOverviewIntent) -> Unit,
     /** Live sent-message previews for finished turns in the Profile Now Card (`slock#19515` + `#19525`). */
     val sentPreviews: MembersAgentNowSentPreviewsBinding? = null,
+    /** What the agent waits on, for the Activity overview's card only: the profile's status says its own. */
+    val liveWait: MembersAgentLiveWaitSource? = null,
 )
 
 internal enum class MembersAgentActivityView { Overview, Raw, Screen, Subagents }
@@ -403,7 +412,14 @@ internal fun MembersAgentActivityOverview(
             // With no turns the "now" card stays above loading and empty states: it is what shows
             // a live error (e.g. a usage limit).
             item(key = "activity-overview-now") {
-                MembersAgentActivityNowCard(now = now, finished = finished, running = running, timeContext = timeContext)
+                MembersAgentActivityNowCard(
+                    now = now,
+                    finished = finished,
+                    running = running,
+                    timeContext = timeContext,
+                    liveWait = binding.liveWait,
+                    onReloadTurns = { binding.onIntent(AgentActivityOverviewIntent.CatchUp) },
+                )
             }
         }
         when {
@@ -508,7 +524,14 @@ internal fun MembersAgentActivityOverview(
                     }
                 }
                 item(key = "activity-overview-now") {
-                    MembersAgentActivityNowCard(now = now, finished = finished, running = running, timeContext = timeContext)
+                    MembersAgentActivityNowCard(
+                        now = now,
+                        finished = finished,
+                        running = running,
+                        timeContext = timeContext,
+                        liveWait = binding.liveWait,
+                        onReloadTurns = { binding.onIntent(AgentActivityOverviewIntent.CatchUp) },
+                    )
                 }
             }
         }
@@ -594,20 +617,33 @@ private fun MembersAgentActivityNow.statusHeadline(): String {
  * on each second, or "Idle · last turn ended 15:53"), the step the agent is on while a turn runs,
  * then who that turn (else the last one) answers and what it has done. [finished]: the finished
  * turns shown, newest first; [running]: the turn still running, if any.
+ *
+ * With a [liveWait] (botiverse/slock #19852) the step says what the agent waits on and for how long,
+ * a stuck call its warning instead, and the background work has a line of its own.
  */
 @Composable
-private fun MembersAgentActivityNowCard(
+internal fun MembersAgentActivityNowCard(
     now: MembersAgentActivityNow,
     finished: List<AgentActivityTurn>,
     running: AgentActivityTurn?,
     timeContext: RaftTimeContext,
+    liveWait: MembersAgentLiveWaitSource? = null,
+    /** Reads the turns again, for the step of a call opened since. */
+    onReloadTurns: () -> Unit = {},
+    nowMillis: () -> Long = ::defaultNowMillis,
 ) {
     val status = now.indicator?.status
+    // Nothing is waited on outside of work (web `busy`).
+    val wait = liveWait.observed().takeIf { membersAgentNowBusy(status) }
+    MembersAgentOpenCallEffect(wait, running, onReloadTurns)
+    val words = remember(wait, now.indicator, running) { agentLiveWaitWords(wait, now.indicator, running?.recentSteps.orEmpty()) }
+    // An older Computer reports no wait, and its card stays as it was.
+    val toolStuck = if (wait != null) now.indicator.visibleToolStuck() else null
     MembersAgentNowCard(finished = finished, running = running, otter = now.otter(), timeContext = timeContext) {
         val colors = RaftTheme.colors
         val typography = RaftTheme.typography
         // Read here, so only these lines follow the clock.
-        val nowEpochMillis = rememberMembersAgentNowClock(ticking = membersAgentNowBusy(status) && running != null)
+        val nowEpochMillis = rememberMembersAgentNowClock(ticking = membersAgentNowBusy(status) && running != null, nowMillis = nowMillis)
         val headline = membersAgentNowHeadline(status, running, finished.firstOrNull(), nowEpochMillis)
         RaftText(
             text = when (headline) {
@@ -631,16 +667,33 @@ private fun MembersAgentActivityNowCard(
         )
         // The step it is on: without a running turn the headline already says it (web).
         if (headline is MembersAgentNowHeadline.WorkingFor) {
-            now.indicator?.copy(label = now.label)?.workingActivityDetailText()?.let { step ->
-                RaftText(
-                    text = step.localizedText(),
-                    style = typography.callout,
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("agent-now-step"),
-                )
+            val step = words.step
+            if (toolStuck != null) {
+                // Its Stop stays with the profile's status (web).
+                AgentToolStuckNotice(toolStuck = toolStuck, onStopTurn = null)
+            } else if (step != null) {
+                MembersAgentNowWaitStep(step.localized(), words.stepDetail)
+            } else {
+                now.indicator?.copy(label = now.label)?.workingActivityDetailText()?.let { detail ->
+                    RaftText(
+                        text = detail.localizedText(),
+                        style = typography.callout,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("agent-now-step"),
+                    )
+                }
             }
+        }
+        // Without a running turn too: background work outlives the turn that started it.
+        words.alongside?.let { alongside ->
+            RaftText(
+                text = alongside.localized(),
+                style = typography.callout,
+                color = colors.foreground,
+                modifier = Modifier.testTag("agent-now-background"),
+            )
         }
         // Paused after repeated stops at the Computer's per-agent memory limit: why, and what
         // to do (web AgentStatusBadge, botiverse/slock #10860). Older servers send no reason.
@@ -654,17 +707,44 @@ private fun MembersAgentActivityNowCard(
     }
 }
 
+/** Web `sm`: from this window width on, the step keeps to one line. */
+private val MembersAgentNowWideWindow = 640.dp
+
+/**
+ * The step and, muted after it, the command it runs. Two lines at phone width, so the time and the
+ * silence are not cut: the command, last, gives up its width first.
+ */
+@Composable
+private fun MembersAgentNowWaitStep(step: String, detail: String?) {
+    val colors = RaftTheme.colors
+    val windowWidth = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
+    RaftText(
+        text = buildAnnotatedString {
+            append(step)
+            if (!detail.isNullOrBlank()) {
+                append(" ")
+                withStyle(SpanStyle(color = colors.foregroundMuted)) { append(normalizeMembersAgentStepSingleLine(detail)) }
+            }
+        },
+        style = RaftTheme.typography.callout,
+        color = colors.foreground,
+        maxLines = if (windowWidth >= MembersAgentNowWideWindow) 1 else 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.testTag("agent-now-step"),
+    )
+}
+
 /**
  * The clock the "now" card reads (web AgentNowCard `useElapsed`): read again each second while
  * [ticking] (a turn runs), and only while the app is in front; back in front it catches up at once.
  */
 @Composable
-private fun rememberMembersAgentNowClock(ticking: Boolean): Long {
-    var nowEpochMillis by remember { mutableLongStateOf(defaultNowMillis()) }
+private fun rememberMembersAgentNowClock(ticking: Boolean, nowMillis: () -> Long): Long {
+    var nowEpochMillis by remember { mutableLongStateOf(nowMillis()) }
     LaunchedEffect(ticking) {
         if (!ticking) return@LaunchedEffect
         repeatWhileProcessForeground(intervalMillis = 1_000L, runImmediatelyOnStart = true) {
-            nowEpochMillis = defaultNowMillis()
+            nowEpochMillis = nowMillis()
         }
     }
     return nowEpochMillis
