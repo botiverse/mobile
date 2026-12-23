@@ -1273,8 +1273,12 @@ internal open class RaftCmpActivity :
                     // page's RaftCmpRoot uses it instead of adding its own).
                     // This window's own focus bookkeeping: another app window's dialog or focused
                     // field never decides this window's composer focus (RaftWindowFocusScope).
+                    // The keyboard's own windows (Gboard's language picker) take window focus but
+                    // leave the keyboard on this window: keep the composer's input session while
+                    // it shows (#proj-mobile:#734).
                     RaftWindowFocusScope(
                         coordinator = windowFocusCoordinator,
+                        hostImeVisible = hostImeInsets?.let { insets -> { insets.imeBottomPx > 0 } },
                     ) {
                         val voiceDictationPorts =
                             remember(application) {
