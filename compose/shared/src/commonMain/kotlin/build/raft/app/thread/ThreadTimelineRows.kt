@@ -9,6 +9,8 @@ import build.raft.app.thread.iconName
 import build.raft.app.thread.localizedLabel
 import build.raft.app.markdown.markdownToPreviewText
 import build.raft.designsystem.components.RaftSpinner
+import build.raft.designsystem.theme.rememberRaftQuoteFamily
+import build.raft.designsystem.theme.withRaftQuoteGlyphs
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.components.RaftButton
@@ -265,8 +267,11 @@ internal fun ThreadSystemMessageRow(
                 modifier = Modifier.weight(1f, fill = false).testTag(if (openReminderNotice != null) "system-notice-reminder-link" else "system-notice-agent-page-link"),
             )
         } else {
+            // Web paints U+0022 from its quote face (Space Grotesk's reads as a closing quote).
+            val quoteFamily = rememberRaftQuoteFamily()
+            val styledBody = remember(systemBody, quoteFamily) { withRaftQuoteGlyphs(systemBody, quoteFamily) }
             Text(
-                text = systemBody,
+                text = styledBody,
                 style = RaftType.Caption.copy(color = ThreadSystemMessageBodyColor),
                 color = ThreadSystemMessageBodyColor,
                 textAlign = TextAlign.Center,
