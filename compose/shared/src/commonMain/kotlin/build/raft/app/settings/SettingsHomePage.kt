@@ -1759,6 +1759,9 @@ private fun RaftAppShellReadyContent(
                 refreshActivityForSilentPull = homeActivityStore::refreshSilentForFreshness,
                 refreshHiddenServerActivityUnread = homeStore::requestHiddenServerActivityUnreadRefreshIfMultiServer,
                 afterDropCatchUpScheduler = sharedStores.afterDropCatchUpScheduler,
+                refreshServerRoleIfGuestOnSilentPull = { serverId ->
+                    sharedStores.refreshServerRoleIfGuest(serverId) != null
+                },
             )
         }
     AppShellHomeShellStoreEffects(
@@ -4285,6 +4288,7 @@ private fun RaftAppShellReadyContent(
         realtimeEvents = realtimeEvents,
         hostNetworkEvents = hostNetworkEvents,
         homeShellStore = homeShellStore,
+        authGateViewModel = authGateViewModel,
         latestReadySessionState = latestReadySessionState,
         membersAgentDetailRefreshKeyState = membersAgentDetailRefreshKeyState,
     )
@@ -8259,6 +8263,14 @@ private fun RaftAppShellReadyContent(
                             onDetailOpenRequestHandled = { wideNavMemberOpenRequest = null },
                             onForegroundActivity = { reason ->
                                 prewarmAdmissionGate.invalidate("members_$reason")
+                            },
+                            onSessionServersRefreshed = { reloaded ->
+                                applyReloadedSessionServers(
+                                    reloaded = reloaded,
+                                    latestReadySession = latestReadySession,
+                                    homeShellStore = homeShellStore,
+                                    authGateViewModel = authGateViewModel,
+                                )
                             },
                             // Web: the profile's DM button goes to the DM in Chat, beside the rail.
                             openDirectMessageInShell =

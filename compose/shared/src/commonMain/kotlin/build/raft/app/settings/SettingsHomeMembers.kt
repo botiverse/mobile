@@ -31,6 +31,7 @@ import build.raft.app.data.SharedAgentDetailIntent
 import build.raft.app.data.SharedAgentDetailStore
 import build.raft.app.data.SharedAgentPanelTabOrderStore
 import build.raft.app.data.raftSharedPreferenceStore
+import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.inCreatingServer
 import build.raft.app.localizedErrorPresentationStrings
 import build.raft.app.memberDetailAccessMode
@@ -150,6 +151,7 @@ internal fun SharedMembersScreen(
     detailOpenRequest: MemberDetailIdentity? = null,
     onDetailOpenRequestHandled: () -> Unit = {},
     onForegroundActivity: (String) -> Unit = {},
+    onSessionServersRefreshed: (StoredAuthSession) -> Unit = {},
     /** The split detail's DM button: open the DM in the shell (Chat, the DM selected); false = a page. */
     openDirectMessageInShell: ((ThreadLaunchConversationIdentity) -> Boolean)? = null,
 ) {
@@ -275,7 +277,8 @@ internal fun SharedMembersScreen(
         membersRetryForce = false
         var previousContent: SharedMembersUiState.Content? = null
         try {
-            val server = session?.servers?.firstOrNull { it.id == currentServerId }?.toServerSummary()
+            val activeSession = runCatchingPreservingCancellation { sharedStores.authStore.readSession() }.getOrNull() ?: session
+            var server = activeSession?.servers?.firstOrNull { it.id == currentServerId }?.toServerSummary()
             val currentStoreEntry =
                 currentServerId?.let { serverMembersStore.currentServerMembersEntry(ServerId(it)) }
             val currentStoreSnapshot =
@@ -285,7 +288,7 @@ internal fun SharedMembersScreen(
                     currentState = state as? SharedMembersUiState.Content,
                     initialContent = initialContent,
                     currentServerId = currentServerId,
-                    currentUserId = session?.user?.id,
+                    currentUserId = activeSession?.user?.id,
                     storeSnapshot = currentStoreSnapshot,
                     storeEntryStatus = currentStoreEntry?.status ?: SharedServerMembersLoadStatus.Idle,
                 )
@@ -296,10 +299,10 @@ internal fun SharedMembersScreen(
             } else {
                 state = SharedMembersUiState.Loading
             }
-            if (session == null || currentServerId.isNullOrBlank() || server == null) {
+            if (activeSession == null || currentServerId.isNullOrBlank() || server == null) {
                 // Was silent: a Retry that ends here never reached the network.
                 raftLogger("SlockMembersPage")(
-                    "members_page_load_skipped reason=server_required session=${session != null} " +
+                    "members_page_load_skipped reason=server_required session=${activeSession != null} " +
                         "serverSelected=${!currentServerId.isNullOrBlank()} serverInSession=${server != null}"
                 )
                 state = previousContent ?: SharedMembersUiState.Error("server_required")
@@ -307,24 +310,49 @@ internal fun SharedMembersScreen(
             }
             val serverId = ServerId(currentServerId)
             val response =
-                serverMembersStore.refreshMembers(
-                    serverId,
-                    DataRequestPriority.Visible,
-                    force = force,
-                    reason = if (force) "members_retry" else "members_page"
-                )
+                if (force) {
+                    build.raft.app.data.pullToRefreshMembers(
+                        serverId = currentServerId,
+                        priority = DataRequestPriority.Visible,
+                        reason = "members_retry",
+                        refreshServerRoleIfGuest = sharedStores::refreshServerRoleIfGuest,
+                        onServersReloaded = { reloaded ->
+                            reloaded.servers.firstOrNull { it.id == currentServerId }?.toServerSummary()?.let { server = it }
+                            onSessionServersRefreshed(reloaded)
+                        },
+                        refreshMembers = { targetServerId, priority, forceLoad, reason ->
+                            serverMembersStore.refreshMembers(targetServerId, priority, force = forceLoad, reason = reason)
+                        },
+                        refreshComputers = { targetServerId ->
+                            computersStore.dispatch(
+                                SharedComputersIntent.RefreshComputerPicker(
+                                    serverId = targetServerId,
+                                    priority = DataRequestPriority.Visible,
+                                )
+                            )
+                        },
+                    )
+                } else {
+                    serverMembersStore.refreshMembers(
+                        serverId,
+                        DataRequestPriority.Visible,
+                        force = false,
+                        reason = "members_page",
+                    )
+                }
+            val resolvedServer = requireNotNull(server)
             state =
                 when (response) {
                     is DataResult.Content -> {
                         val content =
-                            serverMembersStore.currentServerMembersContent(serverId, fallbackServer = server)?.let { snapshot ->
-                                SharedMembersUiState.Content(snapshot.server, snapshot.members, session.user.id)
-                            } ?: SharedMembersUiState.Content(server, emptyList(), session.user.id)
+                            serverMembersStore.currentServerMembersContent(serverId, fallbackServer = resolvedServer)?.let { snapshot ->
+                                SharedMembersUiState.Content(snapshot.server, snapshot.members, activeSession.user.id)
+                            } ?: SharedMembersUiState.Content(resolvedServer, emptyList(), activeSession.user.id)
                         onContentLoaded(content)
                         content
                     }
                     is DataResult.Empty -> {
-                        val content = SharedMembersUiState.Content(server, emptyList(), session.user.id)
+                        val content = SharedMembersUiState.Content(resolvedServer, emptyList(), activeSession.user.id)
                         onContentLoaded(content)
                         content
                     }
@@ -340,6 +368,30 @@ internal fun SharedMembersScreen(
         } finally {
             refreshing = false
         }
+    }
+
+    LaunchedEffect(
+        liveMembersEntry.status,
+        liveMembersEntry.serverId,
+        liveMembersEntry.members,
+        liveMembersEntry.server,
+        currentServerId,
+    ) {
+        val serverId = currentServerId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (state !is SharedMembersUiState.Error) return@LaunchedEffect
+        if (liveMembersEntry.serverId != serverId || liveMembersEntry.status != SharedServerMembersLoadStatus.Loaded) {
+            return@LaunchedEffect
+        }
+        val activeSession =
+            runCatchingPreservingCancellation { sharedStores.authStore.readSession() }.getOrNull() ?: session
+        val userId = activeSession?.user?.id ?: return@LaunchedEffect
+        val resolvedServer =
+            liveMembersEntry.server?.takeIf { it.id.value == serverId }
+                ?: activeSession.servers.firstOrNull { it.id == serverId }?.toServerSummary()
+                ?: return@LaunchedEffect
+        val content = SharedMembersUiState.Content(resolvedServer, liveMembersEntry.members, userId)
+        state = content
+        onContentLoaded(content)
     }
 
     when (val current = state) {
@@ -437,12 +489,15 @@ internal fun SharedMembersScreen(
             val retryMachines: () -> Unit = {
                 onForegroundActivity("retry_machines")
                 if (serverId.isNotBlank()) {
-                    computersStore.dispatch(
-                        SharedComputersIntent.RefreshComputerPicker(
-                            serverId = serverId,
-                            priority = DataRequestPriority.Visible
+                    routeScope.launch {
+                        sharedStores.refreshServerRoleIfGuest(serverId)?.let(onSessionServersRefreshed)
+                        computersStore.dispatch(
+                            SharedComputersIntent.RefreshComputerPicker(
+                                serverId = serverId,
+                                priority = DataRequestPriority.Visible
+                            )
                         )
-                    )
+                    }
                 }
             }
             // task #79: wire Settings → Members humans "+" invite flow.
@@ -721,12 +776,26 @@ internal fun SharedMembersScreen(
                             refreshing = true
                             membersRetryForce = true
                             membersRetryNonce += 1
-                            retryMachines()
                             onRetry()
                         },
                         onSilentRefresh = {
-                            retryMachines()
-                            serverMembersStore.requestServerMembersSilentPull(ServerId(serverId), routeScope)
+                            serverMembersStore.requestServerMembersSilentPull(
+                                serverId = ServerId(serverId),
+                                scope = routeScope,
+                                beforeRefresh = {
+                                    sharedStores.refreshServerRoleIfGuest(serverId)?.let(onSessionServersRefreshed)
+                                },
+                                afterRefresh = {
+                                    if (serverId.isNotBlank()) {
+                                        computersStore.dispatch(
+                                            SharedComputersIntent.RefreshComputerPicker(
+                                                serverId = serverId,
+                                                priority = DataRequestPriority.Visible,
+                                            )
+                                        )
+                                    }
+                                },
+                            )
                         }
                     )
                 },

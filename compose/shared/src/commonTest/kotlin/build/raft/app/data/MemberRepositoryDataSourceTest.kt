@@ -892,6 +892,7 @@ class MemberRepositoryDataSourceTest {
         var agentsListActivity: String = "idle"
         var agentsListActivityDetail: String = "Ready"
         var channelMembersResponse: HomeNetworkResponse? = null
+        var serverMembersResponse: HomeNetworkResponse? = null
         var channelDetailResponse: HomeNetworkResponse = HomeNetworkResponse(403, "{}")
         var memberProfileResponse: HomeNetworkResponse = HomeNetworkResponse(404, """{"error":"User not found"}""")
         var channelRoleResponse: HomeNetworkResponse = HomeNetworkResponse(500, "{}")
@@ -986,6 +987,15 @@ class MemberRepositoryDataSourceTest {
                 normalized == "agents" && method == "GET" -> {
                     calls += serverIdOverride?.let { "GET agents server=${it.value}" } ?: "GET agents"
                     ok("""[{"id":"agent-1","name":"noel","status":"active","activity":"$agentsListActivity","activityDetail":"$agentsListActivityDetail"}]""")
+                }
+                normalized == "servers/server-1/members" && method == "GET" -> {
+                    calls += "GET servers/server-1/members server=${serverIdOverride?.value}"
+                    serverMembersResponse
+                        ?: ok("""{"members":[{"userId":"user-1","name":"first-user","displayName":"First User"}]}""")
+                }
+                normalized == "servers/server-1/machines" && method == "GET" -> {
+                    calls += "GET servers/server-1/machines server=${serverIdOverride?.value}"
+                    ok("[]")
                 }
                 normalized == "servers/server-2/members" && method == "GET" -> {
                     calls += "GET servers/server-2/members server=${serverIdOverride?.value}"
@@ -1115,6 +1125,241 @@ class MemberRepositoryDataSourceTest {
             val patch = network.requests.single { it.method == "PATCH" && it.path == "agents/agent-1" }
             assertEquals(expected, patch.query["clientCapabilities"], "v2=${request.runtimeFormV2 != null}")
         }
+    }
+
+    @Test
+    fun getMembersForGuestSkipsAllRequestsPreservesNoPermissionAndReadsAfterPromotionToMember() = runBlocking {
+        // #proj-mobile:#750: a guest's `servers/:id/members` is 403 every time (slock routes/servers.ts:2516).
+        // Skip all three calls while keeping DataResult.NoPermission (never Empty), scope strictly to
+        // the requested serverId (not selectedServerId), re-read live session role on every call so
+        // promotion guest -> member immediately fetches the roster, and evict on member -> guest demotion.
+        fun twoServerSession(
+            server1Role: String?,
+            server2Role: String?,
+            selectedServerId: String = "server-1",
+        ): StoredAuthSession =
+            sampleSession().copy(
+                selectedServerId = selectedServerId,
+                servers =
+                    listOf(
+                        sampleSession().servers.single().copy(role = server1Role),
+                        StoredAuthServer(
+                            id = "server-2",
+                            name = "Second Server",
+                            slug = "second-server",
+                            ownerId = "user-1",
+                            onboardingAgentId = null,
+                            plan = "team",
+                            planDowngradedAt = null,
+                            role = server2Role,
+                            createdAt = "2026-07-01T00:00:00Z",
+                        ),
+                    ),
+            )
+        val authStore = InMemoryRaftAuthSessionStore(twoServerSession(server1Role = "guest", server2Role = "member"))
+        val network = FakeMemberNetworkClient()
+        val repository = RealMemberRepository(authStore, network)
+
+        for (guestRole in listOf("guest", " GUEST ")) {
+            authStore.saveSession(twoServerSession(server1Role = guestRole, server2Role = "member", selectedServerId = "server-2"))
+            val denied = assertIs<DataResult.NoPermission>(
+                repository.getMembers(DataRequestPriority.Visible, ServerId("server-1")),
+            )
+            assertEquals("server_forbidden", denied.blocker.code)
+            assertEquals("server_access", denied.blocker.requiredCapability)
+            assertEquals("server_management_guest_forbidden", denied.blocker.serverCode)
+        }
+        assertEquals(emptyList(), network.calls)
+
+        // Multi-server isolation: even when selectedServerId is the guest server (server-1),
+        // requesting member server-2 fetches server-2 normally.
+        authStore.saveSession(twoServerSession(server1Role = "guest", server2Role = "member", selectedServerId = "server-1"))
+        val server2Result = assertIs<DataResult.Content<MemberSnapshot>>(
+            repository.getMembers(DataRequestPriority.Visible, ServerId("server-2")),
+        )
+        assertTrue(server2Result.data.members.any { it.id.value == "user-2" })
+        assertEquals(
+            listOf(
+                "GET servers/server-2/members server=server-2",
+                "GET agents server=server-2",
+                "GET servers/server-2/machines server=server-2",
+            ),
+            network.calls,
+        )
+        network.calls.clear()
+
+        // End-to-end through SharedServerMembersStore + ProcessServerMembersCore: guest stays Error
+        // with server_forbidden (not Loaded/empty) and does not cache the denial across promotion.
+        val store = SharedServerMembersStore(memberRepository = repository)
+
+        val guestRefresh = assertIs<DataResult.NoPermission>(
+            store.refreshMembers(ServerId("server-1"), DataRequestPriority.Background, force = false, reason = "home_projection"),
+        )
+        assertEquals("server_forbidden", guestRefresh.blocker.code)
+        val guestEntry = store.currentServerMembersEntry(ServerId("server-1"))
+        assertEquals(SharedServerMembersLoadStatus.Error, guestEntry?.status)
+        assertEquals("server_forbidden", guestEntry?.errorCode)
+        assertEquals(emptyList(), network.calls)
+
+        // Promote guest -> member on the same live session: next non-forced refresh reads immediately.
+        authStore.saveSession(twoServerSession(server1Role = "member", server2Role = "member", selectedServerId = "server-1"))
+        val promoted = assertIs<DataResult.Content<Unit>>(
+            store.refreshMembers(ServerId("server-1"), DataRequestPriority.Background, force = false, reason = "after_promotion"),
+        )
+        assertEquals(Unit, promoted.data)
+        assertEquals(SharedServerMembersLoadStatus.Loaded, store.currentServerMembersEntry(ServerId("server-1"))?.status)
+        assertTrue(store.currentServerMembers(ServerId("server-1")).any { it.id.value == "user-1" })
+        assertTrue(store.currentServerMembers(ServerId("server-1")).any { it.id.value == "agent-1" })
+        assertEquals(
+            listOf(
+                "GET servers/server-1/members server=server-1",
+                "GET agents server=server-1",
+                "GET servers/server-1/machines server=server-1",
+            ),
+            network.calls,
+        )
+
+        // Demote member -> guest: forced refresh returns NoPermission with 0 HTTP calls and evicts
+        // the previously loaded roster via isConversationAccessLost().
+        network.calls.clear()
+        authStore.saveSession(twoServerSession(server1Role = "guest", server2Role = "member", selectedServerId = "server-1"))
+        val demoted = assertIs<DataResult.NoPermission>(
+            store.refreshMembers(ServerId("server-1"), DataRequestPriority.Background, force = true, reason = "after_demotion"),
+        )
+        assertEquals("server_forbidden", demoted.blocker.code)
+        assertEquals(emptyList(), network.calls)
+        assertEquals(emptyList(), store.currentServerMembers(ServerId("server-1")))
+        assertNull(store.state.value.entriesByServerId["server-1"])
+        assertEquals(SharedServerMembersLoadStatus.Idle, store.currentServerMembersEntry(ServerId("server-1"))?.status)
+    }
+
+    @Test
+    fun getMembersWithUnknownRoleRequestsNormally() = runBlocking {
+        // #proj-mobile:#750: when the cached session has no role (null or blank), do not assume guest.
+        for (unknownRole in listOf<String?>(null, "", "   ")) {
+            val session =
+                sampleSession().copy(
+                    servers = sampleSession().servers.map { it.copy(role = unknownRole) },
+                )
+            val network = FakeMemberNetworkClient()
+            val repository = RealMemberRepository(sampleStore(session), network)
+
+            val result = assertIs<DataResult.Content<MemberSnapshot>>(
+                repository.getMembers(DataRequestPriority.Visible, ServerId("server-1")),
+            )
+            assertTrue(result.data.members.any { it.id.value == "user-1" })
+            assertTrue(result.data.members.any { it.id.value == "agent-1" })
+            assertEquals(
+                listOf(
+                    "GET servers/server-1/members server=server-1",
+                    "GET agents server=server-1",
+                    "GET servers/server-1/machines server=server-1",
+                ),
+                network.calls,
+                "unknownRole=$unknownRole",
+            )
+        }
+    }
+
+    @Test
+    fun getMembersShortCircuitsAgentsAndMachinesWhenServerMembersRefusedOrFailsForNonGuest() = runBlocking {
+        // #proj-mobile:#750: a non-guest receiving 403, 401, plan/quota 403, 500, or blank 200 on
+        // `servers/:id/members` must not issue follow-up `/agents` or `/machines` requests whose
+        // results are discarded; a valid 200 empty human list still fetches agents and machines.
+        val memberSession =
+            sampleSession().copy(
+                servers = sampleSession().servers.map { it.copy(role = "member") },
+            )
+
+        // 1. Non-guest 403 permission denial -> short-circuits with NoPermission, 0 follow-up calls.
+        val forbiddenNetwork =
+            FakeMemberNetworkClient().apply {
+                serverMembersResponse =
+                    HomeNetworkResponse(
+                        code = 403,
+                        bodyText = null,
+                        errorBodyText = """{"code":"insufficient_role","error":"No permission to view members"}""",
+                    )
+            }
+        val forbiddenResult = assertIs<DataResult.NoPermission>(
+            RealMemberRepository(sampleStore(memberSession), forbiddenNetwork)
+                .getMembers(DataRequestPriority.Visible, ServerId("server-1")),
+        )
+        assertEquals("server_forbidden", forbiddenResult.blocker.code)
+        assertEquals("insufficient_role", forbiddenResult.blocker.serverCode)
+        assertEquals("No permission to view members", forbiddenResult.blocker.serverMessage)
+        assertEquals(listOf("GET servers/server-1/members server=server-1"), forbiddenNetwork.calls)
+
+        // 2. Non-guest 401 -> short-circuits with auth_required NoPermission, 0 follow-up calls.
+        val unauthNetwork =
+            FakeMemberNetworkClient().apply {
+                serverMembersResponse = HomeNetworkResponse(code = 401, bodyText = null, errorBodyText = """{"error":"expired"}""")
+            }
+        val unauthResult = assertIs<DataResult.NoPermission>(
+            RealMemberRepository(sampleStore(memberSession), unauthNetwork)
+                .getMembers(DataRequestPriority.Visible, ServerId("server-1")),
+        )
+        assertEquals("auth_required", unauthResult.blocker.code)
+        assertEquals(listOf("GET servers/server-1/members server=server-1"), unauthNetwork.calls)
+
+        // 3. Non-permission plan/quota 403 -> short-circuits with DataResult.Error, 0 follow-up calls.
+        val quotaNetwork =
+            FakeMemberNetworkClient().apply {
+                serverMembersResponse =
+                    HomeNetworkResponse(
+                        code = 403,
+                        bodyText = null,
+                        errorBodyText = """{"code":"quota_read_only","error":"Server is read-only due to quota"}""",
+                    )
+            }
+        val quotaResult = assertIs<DataResult.Error>(
+            RealMemberRepository(sampleStore(memberSession), quotaNetwork)
+                .getMembers(DataRequestPriority.Visible, ServerId("server-1")),
+        )
+        assertEquals("quota_read_only", quotaResult.error.code)
+        assertEquals(listOf("GET servers/server-1/members server=server-1"), quotaNetwork.calls)
+
+        // 4. Non-guest 500 -> short-circuits with Error, 0 follow-up calls.
+        val errorNetwork =
+            FakeMemberNetworkClient().apply {
+                serverMembersResponse = HomeNetworkResponse(code = 500, bodyText = """{"error":"boom"}""")
+            }
+        val errorResult = assertIs<DataResult.Error>(
+            RealMemberRepository(sampleStore(memberSession), errorNetwork)
+                .getMembers(DataRequestPriority.Visible, ServerId("server-1")),
+        )
+        assertEquals("server_unavailable", errorResult.error.code)
+        assertEquals(listOf("GET servers/server-1/members server=server-1"), errorNetwork.calls)
+
+        // 5. Blank 200 "" -> short-circuits with DataResult.Empty, 0 follow-up calls.
+        val blankNetwork =
+            FakeMemberNetworkClient().apply {
+                serverMembersResponse = HomeNetworkResponse(code = 200, bodyText = "")
+            }
+        assertIs<DataResult.Empty>(
+            RealMemberRepository(sampleStore(memberSession), blankNetwork)
+                .getMembers(DataRequestPriority.Visible, ServerId("server-1")),
+        )
+        assertEquals(listOf("GET servers/server-1/members server=server-1"), blankNetwork.calls)
+
+        // 6. Valid 200 with 0 humans still fetches agents + machines so agent-only rosters still load.
+        val emptyHumansNetwork =
+            FakeMemberNetworkClient().apply {
+                serverMembersResponse = HomeNetworkResponse(code = 200, bodyText = """{"members":[]}""")
+            }
+        val emptyHumansResult = assertIs<DataResult.Content<MemberSnapshot>>(
+            RealMemberRepository(sampleStore(memberSession), emptyHumansNetwork)
+                .getMembers(DataRequestPriority.Visible, ServerId("server-1")),
+        )
+        assertTrue(emptyHumansResult.data.members.any { it.id.value == "agent-1" })
+        assertEquals(
+            listOf(
+                "GET servers/server-1/members server=server-1",
+                "GET agents server=server-1",
+                "GET servers/server-1/machines server=server-1",
+            ),
+            emptyHumansNetwork.calls,
+        )
     }
 
     private fun sampleStore(session: StoredAuthSession = sampleSession()): RaftAuthSessionStore =

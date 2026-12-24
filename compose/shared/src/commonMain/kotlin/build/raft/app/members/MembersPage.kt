@@ -333,7 +333,8 @@ internal fun MembersPageContent(
             logger = { message -> bridge.log("members_$message") },
             ownerProvider = {
                 sharedStores.computersOwner(storeScope)
-            }
+            },
+            serverRole = sharedStores::viewerServerRole,
         )
     }
     val createAgentCoordinator = remember(agentsApiClient, computersApiClient) {
@@ -495,17 +496,28 @@ internal fun MembersPageContent(
             serverMembersStore = serverMembersStore,
         )
     val membersRefreshing = serverMembersEntry.status == build.raft.app.data.SharedServerMembersLoadStatus.InFlight
-    val refreshMembers: () -> Unit = remember(serverMembersStore, serverId) {
+    val refreshMembers: () -> Unit = remember(serverMembersStore, computersStore, sharedStores, serverId) {
         {
             val cleanServerId = serverId.trim()
             if (cleanServerId.isNotBlank()) {
                 scope.launch {
-                    serverMembersStore.refreshMembers(
-                        ServerId(cleanServerId),
-                        DataRequestPriority.Foreground,
-                        force = true
+                    build.raft.app.data.pullToRefreshMembers(
+                        serverId = cleanServerId,
+                        priority = DataRequestPriority.Foreground,
+                        reason = "members_pull_refresh",
+                        refreshServerRoleIfGuest = sharedStores::refreshServerRoleIfGuest,
+                        refreshMembers = { targetServerId, priority, forceLoad, reason ->
+                            serverMembersStore.refreshMembers(targetServerId, priority, force = forceLoad, reason = reason)
+                        },
+                        refreshComputers = { targetServerId ->
+                            computersStore.dispatch(
+                                SharedComputersIntent.RefreshComputerPicker(
+                                    serverId = targetServerId,
+                                    priority = DataRequestPriority.Visible,
+                                )
+                            )
+                        },
                     )
-
                 }
             }
         }
@@ -605,15 +617,18 @@ internal fun MembersPageContent(
             }
         }
     }
-    val retryMachines: () -> Unit = remember(computersStore, serverId) {
+    val retryMachines: () -> Unit = remember(computersStore, sharedStores, serverId) {
         {
             if (serverId.isNotBlank()) {
-                computersStore.dispatch(
-                    SharedComputersIntent.RefreshComputerPicker(
-                        serverId = serverId,
-                        priority = DataRequestPriority.Visible
+                scope.launch {
+                    sharedStores.refreshServerRoleIfGuest(serverId)
+                    computersStore.dispatch(
+                        SharedComputersIntent.RefreshComputerPicker(
+                            serverId = serverId,
+                            priority = DataRequestPriority.Visible
+                        )
                     )
-                )
+                }
             }
         }
     }
@@ -746,7 +761,19 @@ internal fun MembersPageContent(
         onSilentRefresh = {
             val cleanServerId = serverId.trim()
             if (cleanServerId.isNotBlank()) {
-                serverMembersStore.requestServerMembersSilentPull(ServerId(cleanServerId), scope)
+                serverMembersStore.requestServerMembersSilentPull(
+                    serverId = ServerId(cleanServerId),
+                    scope = scope,
+                    beforeRefresh = { sharedStores.refreshServerRoleIfGuest(cleanServerId) },
+                    afterRefresh = {
+                        computersStore.dispatch(
+                            SharedComputersIntent.RefreshComputerPicker(
+                                serverId = cleanServerId,
+                                priority = DataRequestPriority.Visible,
+                            )
+                        )
+                    },
+                )
             }
         },
         paneLayout = paneLayout,

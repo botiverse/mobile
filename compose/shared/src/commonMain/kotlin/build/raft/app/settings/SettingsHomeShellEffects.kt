@@ -77,6 +77,7 @@ import build.raft.app.shell.appShellComputersPrewarmServerId
 import build.raft.app.shell.appShellIsMoreChildTab
 import build.raft.app.shell.appShellPhonePrimaryTabKey
 import build.raft.app.shell.awaitStablePrewarmGeneration
+import build.raft.app.thread.threadViewerIsGuest
 import build.raft.app.data.selectedConversationWhenShellReturns
 import build.raft.app.shell.AppShellHomePushSelection
 import build.raft.app.data.RaftHostNetworkEvents
@@ -1682,7 +1683,8 @@ internal fun AppShellChildPagePrewarmEffects(
         appShellComputersPrewarmServerId(
             readyServerId = readyServerId,
             sessionReady = readySession != null && authoritativeHomeStartAllowed,
-            homeContentReady = homeState.content is SharedHomeContentState.Content
+            homeContentReady = homeState.content is SharedHomeContentState.Content,
+            viewerIsGuest = ((homeState.content as? SharedHomeContentState.Content)?.session ?: readySession).threadViewerIsGuest(readyServerId),
         )
     LaunchedEffect(
         selectedTab,
@@ -2182,6 +2184,7 @@ internal fun AppShellRealtimeSinkAndNetworkEffects(
     realtimeEvents: RaftRealtimeEvents,
     hostNetworkEvents: RaftHostNetworkEvents,
     homeShellStore: SharedHomeShellStore,
+    authGateViewModel: SharedAuthGateViewModel,
     latestReadySessionState: State<StoredAuthSession?>,
     membersAgentDetailRefreshKeyState: MutableState<Int>,
 ) {
@@ -2267,10 +2270,37 @@ internal fun AppShellRealtimeSinkAndNetworkEffects(
                     }
                     if (event.scope == build.raft.app.model.RealtimeRefreshScope.ServerMembers) {
                         appShellCoroutineScope.launch {
-                            appShellServerMembersStore.refreshMembers(
-                                serverId = build.raft.app.model.ServerId(serverId),
-                                priority = DataRequestPriority.Background,
-                                reason = "realtime_${event.reason}"
+                            handleServerMembersRealtimeRefresh(
+                                serverId = serverId,
+                                event = event,
+                                currentUserId = {
+                                    sharedStores.authStore.readSession()?.user?.id ?: latestReadySession?.user?.id
+                                },
+                                reloadServers = {
+                                    (sharedStores.authDataSource.loadServers() as? SharedAuthResult.Success)?.data
+                                },
+                                onServersReloaded = { reloaded ->
+                                    applyReloadedSessionServers(
+                                        reloaded = reloaded,
+                                        latestReadySession = latestReadySession,
+                                        homeShellStore = homeShellStore,
+                                        authGateViewModel = authGateViewModel,
+                                    )
+                                },
+                                refreshMembers = { targetServerId, force, reason ->
+                                    appShellServerMembersStore.refreshMembers(
+                                        serverId = targetServerId,
+                                        priority = DataRequestPriority.Background,
+                                        force = force,
+                                        reason = reason,
+                                    )
+                                },
+                                refreshMachines = { targetServerId, reason ->
+                                    sharedStores.refreshMachinesForSync(
+                                        serverId = targetServerId,
+                                        reason = reason,
+                                    )
+                                },
                             )
                         }
                     }
@@ -2329,5 +2359,70 @@ internal fun AppShellRealtimeSinkAndNetworkEffects(
                 }
             }
         onDispose { hostNetworkEvents.removeListener(callbackRef) }
+    }
+}
+
+internal fun shouldDispatchReloadedSessionServerReady(
+    reloaded: StoredAuthSession,
+    latestReadySession: StoredAuthSession?,
+    currentGateState: build.raft.app.data.SharedAuthGateState,
+): Boolean {
+    val currentGate = currentGateState as? build.raft.app.data.SharedAuthGateState.Ready ?: return false
+    if (currentGate.phase == build.raft.app.data.SharedAuthReadyPhase.CachedRestorePending) return false
+    val expectedUserId = latestReadySession?.user?.id ?: currentGate.session.user.id
+    return reloaded.user.id == expectedUserId &&
+        currentGate.session.user.id == reloaded.user.id &&
+        !reloaded.selectedServerId.isNullOrBlank() &&
+        reloaded.servers.any { it.id == reloaded.selectedServerId }
+}
+
+internal fun applyReloadedSessionServers(
+    reloaded: StoredAuthSession,
+    latestReadySession: StoredAuthSession?,
+    homeShellStore: SharedHomeShellStore,
+    authGateViewModel: SharedAuthGateViewModel,
+) {
+    val currentGateState = authGateViewModel.state.value
+    val currentReady = currentGateState as? build.raft.app.data.SharedAuthGateState.Ready ?: return
+    if (currentReady.session.user.id != reloaded.user.id) return
+    homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.SyncSessionServers))
+    if (shouldDispatchReloadedSessionServerReady(reloaded, latestReadySession, currentGateState)) {
+        authGateViewModel.dispatch(SharedAuthGateIntent.ServerReady(reloaded))
+    }
+}
+
+/**
+ * Handles a realtime `ServerMembers` refresh hint. When `server:member-updated` targets the
+ * signed-in user (e.g. a guest promoted to member, or a member demoted to guest), reloads the
+ * server list first via `loadServers()` so the live session role updates before reloading the
+ * member roster and computer list (#proj-mobile:#750).
+ */
+internal suspend fun handleServerMembersRealtimeRefresh(
+    serverId: String,
+    event: build.raft.app.model.RealtimeRefreshRequired,
+    currentUserId: suspend () -> String?,
+    reloadServers: suspend () -> StoredAuthSession?,
+    onServersReloaded: (StoredAuthSession) -> Unit = {},
+    refreshMembers: suspend (serverId: ServerId, force: Boolean, reason: String) -> Unit,
+    refreshMachines: suspend (serverId: String, reason: String) -> Unit,
+) {
+    val reason = "realtime_${event.reason}"
+    val updatedUserId = event.memberId?.value?.trim()?.takeIf { it.isNotEmpty() }
+    val selfUserId =
+        runCatchingPreservingCancellation { currentUserId()?.trim()?.takeIf { it.isNotEmpty() } }
+            .getOrNull()
+    val isOwnMemberUpdated =
+        event.reason == build.raft.app.data.realtime.RealtimeSocketEvents.ServerMemberUpdated &&
+            updatedUserId != null &&
+            updatedUserId == selfUserId
+    if (isOwnMemberUpdated) {
+        val reloaded = runCatchingPreservingCancellation { reloadServers() }.getOrNull()
+        if (reloaded != null) {
+            onServersReloaded(reloaded)
+        }
+        refreshMembers(ServerId(serverId), true, reason)
+        refreshMachines(serverId, reason)
+    } else {
+        refreshMembers(ServerId(serverId), false, reason)
     }
 }

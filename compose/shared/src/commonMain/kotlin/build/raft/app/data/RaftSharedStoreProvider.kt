@@ -1929,35 +1929,37 @@ internal class RaftSharedStoreProvider private constructor(
         reason: String,
         coalesceFreshWithin: Duration = Duration.ZERO,
         notStartedBefore: kotlin.time.ComparableTimeMark? = null,
-    ): Boolean {
-        val runResult =
-            machinesSyncRefreshCoalescer.runOrCoalesceWithResult(
-                serverId = serverId,
-                reason = reason,
-                coalesceFreshWithin = coalesceFreshWithin,
-                notStartedBefore = notStartedBefore,
-            ) {
-                val stores = syncComputersStores(serverId)
-                var allSucceeded = true
-                stores.forEach { store ->
-                    val ok =
-                        runCatchingPreservingCancellation { store.reloadMachinesForSyncSucceeded(serverId) }
-                            .getOrDefault(false)
-                    if (!ok) allSucceeded = false
+    ): Boolean =
+        refreshMachinesForSyncIfPermitted(
+            serverId = serverId,
+            reason = reason,
+            coalesceFreshWithin = coalesceFreshWithin,
+            notStartedBefore = notStartedBefore,
+            isGuest = ::viewerIsServerGuest,
+            coalescer = machinesSyncRefreshCoalescer,
+            logger = sharedInfoLogger("SlockSync", "sync_changes"),
+            onGuestSkipped = {
+                syncComputersStores(serverId).forEach { store ->
+                    if (store.hasLoadedOrObservedServer(serverId)) {
+                        runCatchingPreservingCancellation { store.ensureComputerPickerForServer(serverId) }
+                    }
                 }
-                refreshHomeMachineNotifications(serverId, reason)
-                sharedInfoLogger("SlockSync", "sync_changes")(
-                    "sync_machines_refresh serverId=$serverId computersStores=${stores.size} ok=$allSucceeded reason=$reason"
-                )
-                allSucceeded
+            },
+        ) {
+            val stores = syncComputersStores(serverId)
+            var allSucceeded = true
+            stores.forEach { store ->
+                val ok =
+                    runCatchingPreservingCancellation { store.reloadMachinesForSyncSucceeded(serverId) }
+                        .getOrDefault(false)
+                if (!ok) allSucceeded = false
             }
-        if (runResult.outcome != RaftRecentServerRefreshCoalescer.Outcome.Executed) {
+            refreshHomeMachineNotifications(serverId, reason)
             sharedInfoLogger("SlockSync", "sync_changes")(
-                "sync_machines_refresh serverId=$serverId outcome=${runResult.outcome.name.lowercase()} ok=${runResult.succeeded} reason=$reason"
+                "sync_machines_refresh serverId=$serverId computersStores=${stores.size} ok=$allSucceeded reason=$reason"
             )
+            allSucceeded
         }
-        return runResult.succeeded
-    }
 
     /**
      * Home's machine notifications of every shell showing [serverId]: a Machines-scope refresh, which
@@ -2474,12 +2476,32 @@ internal class RaftSharedStoreProvider private constructor(
     }
 
     /**
-     * The viewer is a guest of [serverId] (`role` of `GET /api/servers`). slock answers a guest's
-     * roster and machine lists 403 every time, so incremental sync's snapshots do not ask for them
-     * (#proj-mobile:#269); an unknown role still asks, and a 403 then counts as not readable.
+     * The viewer's live role on [serverId] (`role` of `GET /api/servers`), read fresh from the
+     * current session on every call so role changes (guest <-> member) take effect immediately.
      */
-    private suspend fun viewerIsServerGuest(serverId: String): Boolean =
-        authStore.readSession()?.servers?.firstOrNull { it.id == serverId }?.role?.trim()?.equals("guest", ignoreCase = true) == true
+    internal suspend fun viewerServerRole(serverId: String): String? =
+        authStore.readSession().serverRoleFor(serverId)
+
+    /**
+     * The viewer is a guest of [serverId] (`role` of `GET /api/servers`). slock answers a guest's
+     * roster and machine lists 403 every time, so sync and background machine refreshes do not ask
+     * for them (#proj-mobile:#269, #proj-mobile:#750); an unknown role still asks, and a 403 then
+     * counts as not readable. Always read live from the current session (role can change).
+     */
+    internal suspend fun viewerIsServerGuest(serverId: String): Boolean =
+        isGuestServerRole(viewerServerRole(serverId))
+
+    /**
+     * Re-reads `GET /servers` when the cached session still marks [serverId] as a guest so an
+     * explicit user pull-to-refresh or Retry recovers from a missed `server:member-updated` event
+     * without adding network traffic for non-guests or background refreshes (#proj-mobile:#750).
+     */
+    internal suspend fun refreshServerRoleIfGuest(serverId: String): StoredAuthSession? =
+        refreshServerRoleIfGuest(
+            serverId = serverId,
+            currentRole = ::viewerServerRole,
+            reloadServers = { (authDataSource.loadServers() as? SharedAuthResult.Success)?.data },
+        )
 
     private fun syncComputersStores(serverId: String): List<SharedComputersStore> {
         val activeScopes = scopesForServer(serverId).toSet()
@@ -2984,6 +3006,10 @@ internal class RaftSharedStoreProvider private constructor(
                     0L,
                     ComputersLiveRefreshCoordinator.DEFAULT_REALTIME_MAX_JITTER_MILLIS + 1L,
                 )
+            },
+            onSilentPullCheckGuestRole = { serverId ->
+                val reloaded = refreshServerRoleIfGuest(serverId)
+                reloaded != null && !isGuestServerRole(reloaded.serverRoleFor(serverId))
             },
             logger = sharedInfoLogger("SlockComputers", "computers_live_refresh"),
         )
@@ -5118,7 +5144,8 @@ internal class RaftSharedStoreProvider private constructor(
                 ownerProvider = { computersOwner(scope) },
                 // Typed (architecture review B, site 9): an unreadable session is not a sign-out.
                 ownerBinding = { computersOwnerBinding(scope) },
-                durableStore = computersDurableStore
+                durableStore = computersDurableStore,
+                serverRole = ::viewerServerRole,
             )
         }
 
@@ -5673,6 +5700,7 @@ internal class RaftSharedStoreProvider private constructor(
                 // Identity first: the hint slice attaches to the durable content it restores.
                 persistSlices = listOf(homeIdentityPersistSlice, homeRowHintPersistSlice),
                 realtimeMachineNotificationDelayMillis = ::defaultRealtimeMachineNotificationDelayMillis,
+                refreshServerRoleIfGuest = ::refreshServerRoleIfGuest,
                 shouldSuppressCachedPersistRestore = { accountId, serverId ->
                     val environmentId = apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
                     environmentId.isNotBlank() &&
@@ -7670,6 +7698,76 @@ internal fun activityListOwnsBadge(
     stores: List<Pair<RaftShellStoreScope, SharedActivityStore>>,
     liveScopes: Set<RaftShellStoreScope>
 ): Boolean = stores.any { (scope, store) -> scope in liveScopes && store.ownsBadgeFor(owner) }
+
+internal fun StoredAuthSession?.serverRoleFor(serverId: String): String? {
+    val normalizedServerId = serverId.trim().takeIf { it.isNotBlank() } ?: return null
+    return this?.servers?.firstOrNull { it.id.trim() == normalizedServerId }?.role
+}
+
+internal suspend fun refreshServerRoleIfGuest(
+    serverId: String,
+    currentRole: suspend (String) -> String?,
+    reloadServers: suspend () -> StoredAuthSession?,
+): StoredAuthSession? {
+    val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return null
+    val role = runCatchingPreservingCancellation { currentRole(cleanServerId) }.getOrNull()
+    if (!isGuestServerRole(role)) return null
+    return runCatchingPreservingCancellation { reloadServers() }.getOrNull()
+}
+
+internal suspend fun pullToRefreshMembers(
+    serverId: String,
+    priority: DataRequestPriority,
+    reason: String,
+    refreshServerRoleIfGuest: suspend (String) -> StoredAuthSession?,
+    onServersReloaded: (StoredAuthSession) -> Unit = {},
+    refreshMembers: suspend (ServerId, DataRequestPriority, Boolean, String) -> DataResult<Unit>,
+    refreshComputers: (suspend (String) -> Unit)? = null,
+): DataResult<Unit> {
+    val cleanServerId = serverId.trim()
+    if (cleanServerId.isEmpty()) {
+        return DataResult.Error(ScreenError(code = "server_missing", retryable = false, traceId = null))
+    }
+    refreshServerRoleIfGuest(cleanServerId)?.let(onServersReloaded)
+    refreshComputers?.invoke(cleanServerId)
+    return refreshMembers(ServerId(cleanServerId), priority, true, reason)
+}
+
+internal suspend fun refreshMachinesForSyncIfPermitted(
+    serverId: String,
+    reason: String,
+    coalesceFreshWithin: Duration = Duration.ZERO,
+    notStartedBefore: kotlin.time.ComparableTimeMark? = null,
+    isGuest: suspend (String) -> Boolean,
+    coalescer: RaftRecentServerRefreshCoalescer,
+    logger: (String) -> Unit,
+    onGuestSkipped: suspend () -> Unit = {},
+    refresh: suspend () -> Boolean,
+): Boolean {
+    // Skip before entering [coalescer] and invalidate any prior freshness window so a demotion
+    // clears stale snapshots and a subsequent promotion within [coalesceFreshWithin] fetches
+    // immediately (#proj-mobile:#750).
+    if (runCatchingPreservingCancellation { isGuest(serverId) }.getOrDefault(false)) {
+        coalescer.invalidate(serverId)
+        onGuestSkipped()
+        logger("sync_machines_refresh serverId=$serverId outcome=skipped_guest ok=true reason=$reason")
+        return true
+    }
+    val runResult =
+        coalescer.runOrCoalesceWithResult(
+            serverId = serverId,
+            reason = reason,
+            coalesceFreshWithin = coalesceFreshWithin,
+            notStartedBefore = notStartedBefore,
+            block = refresh,
+        )
+    if (runResult.outcome != RaftRecentServerRefreshCoalescer.Outcome.Executed) {
+        logger(
+            "sync_machines_refresh serverId=$serverId outcome=${runResult.outcome.name.lowercase()} ok=${runResult.succeeded} reason=$reason"
+        )
+    }
+    return runResult.succeeded
+}
 
 /**
  * #proj-mobile:#604: when the background prefetch queue must be cleared: the auth binding (environment,

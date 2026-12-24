@@ -207,7 +207,9 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
     /** Durable last-known machine lists (data-layer plan step 5); null keeps the store memory-only. */
     private val durableStore: RaftKeyedDurableSnapshotStore<RaftComputersDurableRecord>? = null,
     /** Per-store memory cap: least recently used servers leave first and re-seed from disk. */
-    private val maxServers: Int = DefaultMaxServers
+    private val maxServers: Int = DefaultMaxServers,
+    /** Live reader of the current session's role on [serverId] (never cached; role may change). */
+    private val serverRole: suspend (String) -> String? = { null },
 ) : SharedSettingsComputersSource {
     private val mutex = Mutex()
     private val _state = MutableStateFlow(SharedComputersState())
@@ -230,11 +232,12 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
     )
 
     /**
-     * Servers whose machine list answered "no permission" (a guest's non-auth 403) for this owner.
-     * An Ensure (a card naming a computer, a picker opening) never asks again for them while the
-     * owner stays; only a forced refresh (the person's own pull) does. Cleared with the owner.
+     * Servers whose machine list answered "no permission" (a non-auth 403) for this owner, keyed by
+     * the normalized server role at the time of that denial. An Ensure skips repeating 403 while
+     * the owner and role stay the same; if the session role changes (e.g. unknown/stale -> member)
+     * or a forced refresh runs, the old denial is forgotten (#proj-mobile:#750).
      */
-    private val deniedServers = mutableSetOf<String>()
+    private val deniedServerRoles = mutableMapOf<String, String?>()
 
     // Memory-only machine pages (workspaces / agents sections), LRU, cleared with the owner.
     private val detailCache = linkedMapOf<Pair<String, String>, SettingsComputerDetailSnapshot>()
@@ -477,14 +480,60 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                     return EnsureLoadOutcome(result = null, publishedSucceeded = false)
                 }
             }
+        val liveRole = runCatchingPreservingCancellation { serverRole(normalizedServerId) }.getOrNull()
+        val liveNormalizedRole = liveRole.normalizedRoleKey()
+        if (isGuestServerRole(liveRole)) {
+            val guestDenied = guestComputersNoPermission()
+            val shouldEvictDurable =
+                mutex.withLock {
+                    installOwnerLocked(owner)
+                    // Always forget any prior role-keyed 403 so promotion guest -> member fetches immediately.
+                    deniedServerRoles.remove(normalizedServerId)
+                    val previous = _state.value.selectComputerServerSlice(normalizedServerId)
+                    val hadLoad = loads.containsKey(normalizedServerId)
+                    val alreadyDenied =
+                        !previous.hasSnapshot &&
+                            previous.status == SharedComputersLoadStatus.Error &&
+                            previous.error?.code == guestDenied.blocker.code
+                    // Retire any in-flight load and evict stale machines on demotion, without
+                    // caching in deniedServerRoles so promotion from guest -> member reads immediately
+                    // on the next non-forced ensure (#proj-mobile:#750).
+                    if (hadLoad) supersedeLoadLocked(normalizedServerId)
+                    if (previous.hasSnapshot || hadLoad || !alreadyDenied) {
+                        removeServerLocked(normalizedServerId)
+                        lastPublishedSucceeded[normalizedServerId] = false
+                        setServerSliceLocked(
+                            normalizedServerId,
+                            SharedComputersServerSlice().withComputersFailure(guestDenied.toComputersScreenError()),
+                        )
+                    }
+                    previous.hasSnapshot || !alreadyDenied
+                }
+            if (shouldEvictDurable) {
+                owner.durableKey(normalizedServerId)?.let { durableKey ->
+                    durableStore?.evict(durableKey)
+                }
+            }
+            logger(
+                "store_load domain=computers serverId=$normalizedServerId result=no_permission_guest " +
+                    "priority=${priority.name} force=$force durationMs=${startedAt.elapsedNow().inWholeMilliseconds}"
+            )
+            return EnsureLoadOutcome(result = guestDenied, publishedSucceeded = false)
+        }
         hydrateFromDurable(owner, normalizedServerId)
         val durableEpoch = durableStore?.epoch ?: 0L
         val initialFlight = mutex.withLock {
             installOwnerLocked(owner)
             val current = _state.value.selectComputerServerSlice(normalizedServerId)
-            if (!force && normalizedServerId in deniedServers) {
-                logger("shared_computers_skip serverId=$normalizedServerId reason=no_permission_remembered")
-                return@withLock null
+            if (normalizedServerId in deniedServerRoles) {
+                if (deniedServerRoles[normalizedServerId] == liveNormalizedRole) {
+                    if (!force) {
+                        logger("shared_computers_skip serverId=$normalizedServerId reason=no_permission_remembered")
+                        return@withLock null
+                    }
+                } else {
+                    deniedServerRoles.remove(normalizedServerId)
+                }
             }
             if (!force && current.hasSnapshot && !current.seededFromDurable) {
                 logger("shared_computers_skip serverId=$normalizedServerId reason=snapshot_available")
@@ -545,7 +594,8 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                         serverId = normalizedServerId,
                         generation = generation,
                         result = result,
-                        durableEpoch = durableEpoch
+                        durableEpoch = durableEpoch,
+                        requestNormalizedRole = liveNormalizedRole,
                     )
                     logger(
                         "store_load domain=computers serverId=$normalizedServerId result=${result.logOutcome()} " +
@@ -591,7 +641,8 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
         serverId: String,
         generation: Long,
         result: DataResult<ComputerListSummary>,
-        durableEpoch: Long
+        durableEpoch: Long,
+        requestNormalizedRole: String?,
     ) {
         val publicationBinding = readOwnerBinding()
         val publicationOwner = publicationBinding.accountOrNull
@@ -614,15 +665,13 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                 loads.remove(serverId)
             }
             val current = _state.value.selectComputerServerSlice(serverId)
-            if (result is DataResult.NoPermission && result.isConversationAccessLost()) {
-                deniedServers += serverId
-            } else if (result is DataResult.Content || result is DataResult.Empty) {
-                deniedServers -= serverId
-            }
             if (result.isConversationAccessLost()) {
                 // Tenny rule 2: the account lost the server's machine list (non-auth 403 / 404).
                 // Nothing cached may paint again; the page shows the terminal state.
                 removeServerLocked(serverId)
+                if (result is DataResult.NoPermission) {
+                    deniedServerRoles[serverId] = requestNormalizedRole
+                }
                 lastPublishedSucceeded[serverId] = false
                 setServerSliceLocked(
                     serverId,
@@ -630,6 +679,9 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                 )
                 logger("shared_computers_result serverId=$serverId result=access_lost")
                 return@withLock ComputersDurableWrite.Evict
+            }
+            if (result is DataResult.Content || result is DataResult.Empty) {
+                deniedServerRoles.remove(serverId)
             }
             val next =
                 when (result) {
@@ -853,6 +905,7 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
     override suspend fun cachedSettingsComputersForServer(serverId: String): DataResult<SettingsComputersSnapshot>? {
         val normalizedServerId = serverId.normalizedComputerServerId() ?: return null
         val owner = ownerProvider() ?: return null
+        if (isGuestServerRole(runCatchingPreservingCancellation { serverRole(normalizedServerId) }.getOrNull())) return null
         hydrateFromDurable(owner, normalizedServerId)
         return mutex.withLock {
             if (currentOwner != owner) return@withLock null
@@ -942,6 +995,7 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
 
     private fun removeServerLocked(serverId: String) {
         synchronizedDetail { detailCache.keys.removeAll { it.first == serverId } }
+        deniedServerRoles.remove(serverId)
         loads.remove(serverId)
         generations.remove(serverId)
         lastPublishedSucceeded.remove(serverId)
@@ -966,7 +1020,7 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
     private fun installOwnerLocked(owner: SharedComputersOwner) {
         if (currentOwner == owner) return
         currentOwner = owner
-        deniedServers.clear()
+        deniedServerRoles.clear()
         loads.clear()
         generations.clear()
         lastPublishedSucceeded.clear()
@@ -976,7 +1030,7 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
 
     private fun clearOwnerLocked() {
         currentOwner = null
-        deniedServers.clear()
+        deniedServerRoles.clear()
         loads.clear()
         generations.clear()
         lastPublishedSucceeded.clear()
@@ -1047,11 +1101,29 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
     return nextObserved
 }
 
+private fun String?.normalizedRoleKey(): String? =
+    this?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+
+private fun guestComputersNoPermission(): DataResult.NoPermission =
+    DataResult.NoPermission(
+        PermissionBlocker(
+            code = "server_forbidden",
+            requiredCapability = "server_access",
+            serverCode = "insufficient_role",
+            traceId = null,
+        )
+    )
+
 private fun DataResult<*>.toComputersScreenError(): ScreenError =
     when (this) {
         is DataResult.Error -> error
         is DataResult.NoPermission ->
-            ScreenError(code = blocker.code, retryable = false, serverMessage = blocker.serverMessage)
+            ScreenError(
+                code = blocker.code,
+                retryable = false,
+                serverMessage = blocker.serverMessage,
+                traceId = blocker.traceId,
+            )
         else -> ScreenError(code = "computers_unavailable", retryable = true)
     }
 

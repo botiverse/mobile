@@ -1,6 +1,9 @@
 package build.raft.app.data
 
 import build.raft.app.model.ServerId
+import build.raft.app.shell.appShellComputersPrewarmServerId
+import build.raft.app.thread.threadViewerIsGuest
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -677,6 +680,351 @@ class SharedComputersStoreTest {
         assertEquals(SharedComputersLoadStatus.Error, store.state.value.selectComputerServerSlice("server-1").status)
         assertEquals(RaftSyncSnapshotRead.Failed, store.reloadMachinesForSync("server-1").syncSnapshotRead())
         assertEquals(2, api.calls.size)
+    }
+
+    @Test
+    fun guestComputersLoadSkipsNetworkPreservesNoPermissionAndLoadsAfterPromotionToMember() = runBlocking {
+        // #proj-mobile:#750: check guest role per serverId live (never cached across role changes);
+        // skip network while guest, isolate other servers, load immediately after guest -> member
+        // promotion, and evict cached + durable rows on demotion.
+        val rolesByServer = mutableMapOf<String, String?>("server-1" to "guest", "server-2" to "member")
+        val api = RecordingComputersApi()
+        val durableRows = linkedMapOf<String, String>()
+        val durableStorage =
+            object : RaftDurableRowStorage {
+                override suspend fun read(id: String): String? = durableRows[id]
+                override suspend fun write(id: String, value: String) {
+                    durableRows[id] = value
+                }
+                override suspend fun delete(id: String) {
+                    durableRows.remove(id)
+                }
+                override suspend fun ids(): List<String> = durableRows.keys.toList()
+            }
+        val durableStore =
+            RaftKeyedDurableSnapshotStore(
+                storage = durableStorage,
+                serializer = RaftComputersDurableRecord.serializer(),
+                label = "test_computers_guest",
+                maxRows = 16,
+            )
+        val store =
+            SharedComputersStore(
+                computersApiClient = RaftComputersApiClient(api),
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+                durableStore = durableStore,
+                serverRole = { id -> rolesByServer[id] },
+            )
+
+        store.ensureComputerPickerForServer("server-1")
+        assertEquals(0, api.calls.size)
+        val guestSlice = store.state.value.selectComputerServerSlice("server-1")
+        assertEquals(SharedComputersLoadStatus.Error, guestSlice.status)
+        assertEquals("server_forbidden", guestSlice.error?.code)
+        assertFalse(guestSlice.hasSnapshot)
+
+        val settingsResult = assertIs<DataResult.Error>(store.loadSettingsComputersForServer("server-1", force = false))
+        assertEquals("server_forbidden", settingsResult.error.code)
+        assertEquals(0, api.calls.size)
+
+        val syncRead = assertIs<DataResult.NoPermission>(store.reloadMachinesForSync("server-1"))
+        assertEquals("server_forbidden", syncRead.blocker.code)
+        assertEquals("insufficient_role", syncRead.blocker.serverCode)
+        assertEquals(RaftSyncSnapshotRead.NotReadable, syncRead.syncSnapshotRead())
+        assertEquals(0, api.calls.size)
+
+        // Multi-server isolation: server-2 (member) loads normally while server-1 is guest.
+        store.ensureComputerPickerForServer("server-2")
+        assertEquals(listOf("GET servers/server-2/machines"), api.calls)
+        assertEquals(SharedComputersLoadStatus.Loaded, store.state.value.selectComputerServerSlice("server-2").status)
+
+        // Promote server-1 guest -> member: next non-forced ensure must immediately read machines.
+        rolesByServer["server-1"] = "member"
+        store.ensureComputerPickerForServer("server-1")
+        assertEquals(listOf("GET servers/server-2/machines", "GET servers/server-1/machines"), api.calls)
+        val memberSlice = store.state.value.selectComputerServerSlice("server-1")
+        assertEquals(SharedComputersLoadStatus.Loaded, memberSlice.status)
+        assertTrue(memberSlice.hasSnapshot)
+        assertEquals(listOf("machine-1"), memberSlice.machines.map { it.id })
+        assertTrue(durableRows.keys.any { it.contains("server-1") })
+
+        // Demote server-1 member -> guest: clears cached machines + durable row without hitting network.
+        rolesByServer["server-1"] = " GUEST "
+        assertNull(store.cachedSettingsComputersForServer("server-1"))
+        store.ensureComputerPickerForServer("server-1")
+        assertEquals(2, api.calls.size)
+        val demotedSlice = store.state.value.selectComputerServerSlice("server-1")
+        assertEquals(SharedComputersLoadStatus.Error, demotedSlice.status)
+        assertEquals("server_forbidden", demotedSlice.error?.code)
+        assertFalse(demotedSlice.hasSnapshot)
+        assertEquals(emptyList(), demotedSlice.machines)
+        assertFalse(durableRows.keys.any { it.contains("server-1") })
+    }
+
+    @Test
+    fun rememberedMachines403ClearsWhenRoleChangesAndStaysQuietWhileRoleUnchanged() = runBlocking {
+        // #proj-mobile:#750: an HTTP 403 while role is unknown (null) or stale ("member") must not
+        // permanently block non-forced ensures after the session updates and promotes to "member".
+        // Case 1: unknown role (null) -> HTTP 403 -> same role stays quiet -> role becomes "member" -> loads.
+        val roles1 = mutableMapOf<String, String?>("server-1" to null)
+        val api1 = RecordingComputersApi()
+        api1.respond = { call ->
+            if (call == 1) HomeNetworkResponse(code = 403, bodyText = """{"code":"insufficient_role"}""")
+            else HomeNetworkResponse(code = 200, bodyText = machinesBody)
+        }
+        val store1 =
+            SharedComputersStore(
+                computersApiClient = RaftComputersApiClient(api1),
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+                serverRole = { id -> roles1[id] },
+            )
+        store1.ensureComputerPickerForServer("server-1")
+        assertEquals(1, api1.calls.size)
+        // Role still null: remembered 403 skips repeating non-forced request.
+        store1.ensureComputerPickerForServer("server-1")
+        assertEquals(1, api1.calls.size)
+        // Role updates to member: remembered null-role denial is forgotten and non-forced ensure fetches.
+        roles1["server-1"] = "member"
+        store1.ensureComputerPickerForServer("server-1")
+        assertEquals(2, api1.calls.size)
+        assertEquals(SharedComputersLoadStatus.Loaded, store1.state.value.selectComputerServerSlice("server-1").status)
+
+        // Case 2: stale "member" -> server-side demotion 403 -> session catches up to "guest" -> promoted to "member".
+        val roles2 = mutableMapOf<String, String?>("server-1" to "member")
+        val api2 = RecordingComputersApi()
+        api2.respond = { call ->
+            if (call == 1) HomeNetworkResponse(code = 403, bodyText = """{"code":"insufficient_role"}""")
+            else HomeNetworkResponse(code = 200, bodyText = machinesBody)
+        }
+        val store2 =
+            SharedComputersStore(
+                computersApiClient = RaftComputersApiClient(api2),
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+                serverRole = { id -> roles2[id] },
+            )
+        store2.ensureComputerPickerForServer("server-1")
+        assertEquals(1, api2.calls.size)
+        roles2["server-1"] = "guest"
+        store2.ensureComputerPickerForServer("server-1")
+        assertEquals(1, api2.calls.size)
+        roles2["server-1"] = "member"
+        store2.ensureComputerPickerForServer("server-1")
+        assertEquals(2, api2.calls.size)
+        assertEquals(SharedComputersLoadStatus.Loaded, store2.state.value.selectComputerServerSlice("server-1").status)
+    }
+
+    @Test
+    fun unknownRoleComputersLoadRequestsNormally() = runBlocking {
+        // #proj-mobile:#750: unknown role (null / blank) must still request machines normally.
+        for (unknownRole in listOf<String?>(null, "", "   ")) {
+            val api = RecordingComputersApi()
+            val rolesByServer = mapOf("server-1" to unknownRole, "server-2" to "guest")
+            val store =
+                SharedComputersStore(
+                    computersApiClient = RaftComputersApiClient(api),
+                    scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+                    serverRole = { id -> rolesByServer[id] },
+                )
+
+            store.ensureComputerPickerForServer("server-1")
+
+            assertEquals(listOf("GET servers/server-1/machines"), api.calls, "role=$unknownRole")
+            assertEquals(SharedComputersLoadStatus.Loaded, store.state.value.selectComputerServerSlice("server-1").status)
+        }
+    }
+
+    @Test
+    fun refreshMachinesForSyncSkipsGuestEvictsOnDemotionAndRunsAfterPromotionAndUnknownRole() = runBlocking {
+        // #proj-mobile:#750: refreshMachinesForSync skips guests without recording a coalescer
+        // fresh window, invalidates prior freshness and evicts stale slices on member -> guest
+        // demotion, runs immediately on promotion within coalesceFreshWithin, and runs on unknown role.
+        val rolesByServer = mutableMapOf<String, String?>("server-1" to "guest", "server-2" to null)
+        val api = RecordingComputersApi()
+        val store =
+            SharedComputersStore(
+                computersApiClient = RaftComputersApiClient(api),
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+                serverRole = { id -> rolesByServer[id] },
+            )
+        val coalescer =
+            RaftRecentServerRefreshCoalescer(
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            )
+        var refreshInvocations = 0
+        suspend fun runSyncRefresh(serverId: String, reason: String): Boolean =
+            refreshMachinesForSyncIfPermitted(
+                serverId = serverId,
+                reason = reason,
+                coalesceFreshWithin = 25.seconds,
+                isGuest = { id -> isGuestServerRole(rolesByServer[id]) },
+                coalescer = coalescer,
+                logger = {},
+                onGuestSkipped = {
+                    if (store.hasLoadedOrObservedServer(serverId)) {
+                        store.ensureComputerPickerForServer(serverId)
+                    }
+                },
+            ) {
+                refreshInvocations += 1
+                store.reloadMachinesForSyncSucceeded(serverId)
+            }
+
+        assertTrue(runSyncRefresh("server-1", "foreground_reconcile"))
+        assertEquals(0, refreshInvocations)
+        assertEquals(0, api.calls.size)
+
+        // Immediately promote guest -> member within the 25s coalesce window: must run now.
+        rolesByServer["server-1"] = "member"
+        assertTrue(runSyncRefresh("server-1", "foreground_reconcile"))
+        assertEquals(1, refreshInvocations)
+        assertEquals(listOf("GET servers/server-1/machines"), api.calls)
+        assertEquals(SharedComputersLoadStatus.Loaded, store.state.value.selectComputerServerSlice("server-1").status)
+
+        // Demote member -> guest within the 25s window: evicts stale slice and invalidates coalescer.
+        rolesByServer["server-1"] = "guest"
+        assertTrue(runSyncRefresh("server-1", "foreground_reconcile"))
+        assertEquals(1, refreshInvocations)
+        assertEquals(1, api.calls.size)
+        assertFalse(store.state.value.selectComputerServerSlice("server-1").hasSnapshot)
+        assertEquals(SharedComputersLoadStatus.Error, store.state.value.selectComputerServerSlice("server-1").status)
+
+        // Re-promote guest -> member immediately (still within 25s of original member load): must run now.
+        rolesByServer["server-1"] = "member"
+        assertTrue(runSyncRefresh("server-1", "foreground_reconcile"))
+        assertEquals(2, refreshInvocations)
+        assertEquals(2, api.calls.size)
+        assertTrue(store.state.value.selectComputerServerSlice("server-1").hasSnapshot)
+
+        // Unknown role on server-2 runs normally too.
+        assertTrue(runSyncRefresh("server-2", "presence_transport_connected"))
+        assertEquals(3, refreshInvocations)
+        assertEquals(
+            listOf("GET servers/server-1/machines", "GET servers/server-1/machines", "GET servers/server-2/machines"),
+            api.calls,
+        )
+
+        // Throwing isGuest predicate fails open (does not suppress a legitimate refresh).
+        assertTrue(
+            refreshMachinesForSyncIfPermitted(
+                serverId = "server-3",
+                reason = "exception_fail_open",
+                coalesceFreshWithin = 25.seconds,
+                isGuest = { throw IllegalStateException("unreadable session") },
+                coalescer = coalescer,
+                logger = {},
+            ) {
+                refreshInvocations += 1
+                true
+            }
+        )
+        assertEquals(4, refreshInvocations)
+    }
+
+    @Test
+    fun computersIdlePrewarmAndServerRoleLookupScopeToRequestedServer() {
+        // #proj-mobile:#750: cold-start idle prewarm and serverRoleFor resolve the requested
+        // serverId (not selectedServerId) via isGuestServerRole, re-enable after promotion, and
+        // allow unknown roles.
+        fun twoServerSession(server1Role: String?, server2Role: String?, selectedServerId: String = "server-2"): StoredAuthSession =
+            StoredAuthSession(
+                user =
+                    StoredAuthUser(
+                        id = "user-1",
+                        email = "user@slock.ai",
+                        name = "user",
+                        displayName = "User",
+                        description = null,
+                        avatarUrl = null,
+                        emailVerified = true,
+                    ),
+                accessToken = "tok",
+                refreshToken = "ref",
+                selectedServerId = selectedServerId,
+                selectedServerSlug = "s2",
+                servers =
+                    listOf(
+                        StoredAuthServer(
+                            id = "server-1",
+                            name = "S1",
+                            slug = "s1",
+                            ownerId = "owner-1",
+                            onboardingAgentId = null,
+                            plan = "team",
+                            planDowngradedAt = null,
+                            role = server1Role,
+                            createdAt = "2026-05-06T00:00:00Z",
+                        ),
+                        StoredAuthServer(
+                            id = "server-2",
+                            name = "S2",
+                            slug = "s2",
+                            ownerId = "owner-2",
+                            onboardingAgentId = null,
+                            plan = "team",
+                            planDowngradedAt = null,
+                            role = server2Role,
+                            createdAt = "2026-05-06T00:00:00Z",
+                        ),
+                    ),
+            )
+
+        for (guestRole in listOf("guest", "GUEST", " guest ")) {
+            val session = twoServerSession(server1Role = guestRole, server2Role = "member", selectedServerId = "server-2")
+            assertEquals(guestRole, session.serverRoleFor(" server-1 "))
+            assertEquals("member", session.serverRoleFor("server-2"))
+            assertNull(session.serverRoleFor("   "))
+            assertNull(session.serverRoleFor("server-missing"))
+            assertTrue(session.threadViewerIsGuest("server-1"), "role=$guestRole")
+            assertFalse(session.threadViewerIsGuest("server-2"), "role=$guestRole")
+            assertNull(
+                appShellComputersPrewarmServerId(
+                    readyServerId = "server-1",
+                    sessionReady = true,
+                    homeContentReady = true,
+                    viewerIsGuest = session.threadViewerIsGuest("server-1"),
+                ),
+                "role=$guestRole",
+            )
+            assertEquals(
+                "server-2",
+                appShellComputersPrewarmServerId(
+                    readyServerId = "server-2",
+                    sessionReady = true,
+                    homeContentReady = true,
+                    viewerIsGuest = session.threadViewerIsGuest("server-2"),
+                ),
+                "role=$guestRole",
+            )
+        }
+
+        // Promoted to member -> admitted.
+        val memberSession = twoServerSession(server1Role = "member", server2Role = "guest", selectedServerId = "server-2")
+        assertFalse(memberSession.threadViewerIsGuest("server-1"))
+        assertEquals(
+            "server-1",
+            appShellComputersPrewarmServerId(
+                readyServerId = "server-1",
+                sessionReady = true,
+                homeContentReady = true,
+                viewerIsGuest = memberSession.threadViewerIsGuest("server-1"),
+            ),
+        )
+
+        // Unknown role (null / blank) -> admitted.
+        for (unknownRole in listOf<String?>(null, "", "   ")) {
+            val session = twoServerSession(server1Role = unknownRole, server2Role = "guest", selectedServerId = "server-2")
+            assertFalse(session.threadViewerIsGuest("server-1"), "role=$unknownRole")
+            assertEquals(
+                "server-1",
+                appShellComputersPrewarmServerId(
+                    readyServerId = "server-1",
+                    sessionReady = true,
+                    homeContentReady = true,
+                    viewerIsGuest = session.threadViewerIsGuest("server-1"),
+                ),
+                "role=$unknownRole",
+            )
+        }
     }
 
     private fun store(api: RecordingComputersApi): SharedComputersStore =
