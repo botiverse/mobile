@@ -14,6 +14,16 @@
         tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
 
+    <!--
+      Allow BaselineProfileGeneratorTest (hosted in build.raft.app.connectedtest) to query
+      and launch the non-debuggable profileable target app under Android 11+ package visibility.
+      Never added to production variants.
+    -->
+    <queries>
+        <package android:name="build.raft.app.alpha" />
+        <package android:name="build.raft.app" />
+    </queries>
+
     <application>
         <activity
             android:name="build.raft.app.shared.AndroidImeVisibilityProbeActivity"
