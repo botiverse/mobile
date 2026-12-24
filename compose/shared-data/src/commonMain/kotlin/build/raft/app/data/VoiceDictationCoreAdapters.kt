@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.dictation.core.DictationAudioCodec
 import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.DictationCaptureProfile
 import build.raft.dictation.core.DictationError
 import build.raft.dictation.core.DictationErrorCode
 import build.raft.dictation.core.DictationHttpResponse
@@ -49,6 +50,7 @@ internal class RaftDictationSessionTag(
     val span: VoiceDictationComposerSpan,
     val onComposerUpdate: (VoiceDictationComposerUpdate) -> Unit,
     val startedAtMs: Long,
+    val requestedCaptureProfile: DictationCaptureProfile = DictationCaptureProfile.Raw,
 ) {
     // Protected by VoiceDictationV2Controller's appLock.
     var transcriptCapture: DictationTranscriptCapture = DictationTranscriptCapture()
@@ -56,6 +58,7 @@ internal class RaftDictationSessionTag(
     var connectedAtMs: Long? = null
     var firstPartialAtMs: Long? = null
     var usedFallback: Boolean = false
+    var activeCaptureProfile: DictationCaptureProfile? = null
 }
 
 internal fun VoiceDictationV2Quota.toCoreQuota(): DictationQuota =

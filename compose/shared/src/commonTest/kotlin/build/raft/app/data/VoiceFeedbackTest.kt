@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.model.ServerId
+import build.raft.dictation.core.DictationCaptureProfile
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -393,6 +394,62 @@ class VoiceFeedbackTest {
         )
         tracker.flushAbandoned(reRecorded = true)
         assertEquals(true, reports.last().clientMetrics.usedFallback)
+
+        // captureProfile encoding & tracker propagation (#wg-live:#93)
+        val withVp =
+            assertNotNull(
+                buildVoiceDictationFeedbackRequestBody(
+                    VoiceDictationFeedbackRequest(
+                        sessionId = "jti_cp_1",
+                        clientMetrics =
+                            VoiceDictationClientMetrics(
+                                sentAsIs = false,
+                                editRatio = 0.25,
+                                captureProfile = DictationCaptureProfile.VoiceProcessing,
+                            ),
+                    ),
+                ),
+            )
+        assertTrue(withVp.contains(""""captureProfile":"voice_processing""""), "expected voice_processing in $withVp")
+
+        val withRaw =
+            assertNotNull(
+                buildVoiceDictationFeedbackRequestBody(
+                    VoiceDictationFeedbackRequest(
+                        sessionId = "jti_cp_2",
+                        clientMetrics =
+                            VoiceDictationClientMetrics(
+                                sentAsIs = true,
+                                captureProfile = DictationCaptureProfile.Raw,
+                            ),
+                    ),
+                ),
+            )
+        assertTrue(withRaw.contains(""""captureProfile":"raw""""), "expected raw in $withRaw")
+
+        val withoutProfile =
+            assertNotNull(
+                buildVoiceDictationFeedbackRequestBody(
+                    VoiceDictationFeedbackRequest(
+                        sessionId = "jti_cp_3",
+                        clientMetrics = VoiceDictationClientMetrics(sentAsIs = true, captureProfile = null),
+                    ),
+                ),
+            )
+        assertFalse(withoutProfile.contains("captureProfile"), "expected null captureProfile omitted from $withoutProfile")
+
+        tracker.capture(
+            VoiceDictationOutcomeCaptureInput(
+                serverId = "srv-1",
+                sessionId = "jti_cp_sub",
+                composerText = "hello",
+                transcript = DictationTranscriptCapture(v2LastRawText = "hello"),
+                startedAtMs = 9_000L,
+                captureProfile = DictationCaptureProfile.VoiceProcessing,
+            ),
+        )
+        tracker.reportSubmitted("hello!")
+        assertEquals(DictationCaptureProfile.VoiceProcessing, reports.last().clientMetrics.captureProfile)
     }
 
     private val sampleRequest =

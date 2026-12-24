@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.dictation.core.DictationCaptureProfile
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -191,6 +192,7 @@ data class VoiceDictationOutcomeCaptureInput(
     val firstPartialAtMs: Long? = null,
     val sentBeforeRefineDone: Boolean = false,
     val usedFallback: Boolean = false,
+    val captureProfile: DictationCaptureProfile? = null,
 )
 
 /**
@@ -215,6 +217,7 @@ class VoiceDictationOutcomeTracker(
         val clientFirstPartialMs: Int?,
         val sentBeforeRefineDone: Boolean,
         val usedFallback: Boolean,
+        val captureProfile: DictationCaptureProfile?,
     )
 
     private val lock = SynchronizedObject()
@@ -268,6 +271,7 @@ class VoiceDictationOutcomeTracker(
                     clientFirstPartialMs = firstPartialMs,
                     sentBeforeRefineDone = input.sentBeforeRefineDone,
                     usedFallback = input.usedFallback,
+                    captureProfile = input.captureProfile,
                 )
         }
     }
@@ -302,6 +306,7 @@ class VoiceDictationOutcomeTracker(
                         clientFirstPartialMs = current.clientFirstPartialMs,
                         clientPlatform = clientPlatformProvider(),
                         usedFallback = current.usedFallback,
+                        captureProfile = current.captureProfile,
                     ),
             ),
         )
@@ -339,6 +344,7 @@ class VoiceDictationOutcomeTracker(
                         clientFirstPartialMs = current.clientFirstPartialMs,
                         clientPlatform = clientPlatformProvider(),
                         usedFallback = current.usedFallback,
+                        captureProfile = current.captureProfile,
                     ),
             ),
         )

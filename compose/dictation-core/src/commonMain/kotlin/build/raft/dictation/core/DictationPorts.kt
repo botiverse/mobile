@@ -327,6 +327,7 @@ sealed interface DictationEvent {
         val connectedAtMs: Long?,
         val firstPartialAtMs: Long?,
         val handedOffToFallback: Boolean = false,
+        val captureProfile: DictationCaptureProfile? = null,
     ) : DictationEvent
 
     /** Emitted when a session is aborted (cancel, submit, owner change, superseded). */

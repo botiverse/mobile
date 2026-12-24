@@ -2,6 +2,7 @@ package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.model.ServerId
+import build.raft.dictation.core.DictationCaptureProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -96,6 +97,12 @@ data class VoiceDictationClientMetrics(
     val clientFirstPartialMs: Int? = null,
     val clientPlatform: VoiceFeedbackClientPlatform? = null,
     val usedFallback: Boolean? = null,
+    /**
+     * Actual active microphone capture profile (`"raw"` | `"voice_processing"`, `#wg-live:#93`).
+     * Only populated when `dictation_voice_processing_v0` was enabled for the session so clients
+     * talking to older strict-schema servers never send an unknown field while the flag is OFF.
+     */
+    val captureProfile: DictationCaptureProfile? = null,
 )
 
 /** Request payload for `POST /api/voice/dictation/feedback`. */
@@ -139,6 +146,7 @@ fun buildVoiceDictationFeedbackRequestBody(request: VoiceDictationFeedbackReques
                 }
                 metrics.clientPlatform?.let { put("clientPlatform", it.wire) }
                 metrics.usedFallback?.let { put("usedFallback", it) }
+                metrics.captureProfile?.let { put("captureProfile", it.wire) }
             },
         )
     }.toString()

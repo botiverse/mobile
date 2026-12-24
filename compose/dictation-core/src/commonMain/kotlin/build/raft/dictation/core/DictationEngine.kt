@@ -496,6 +496,16 @@ class DictationEngine(
             }
         }
 
+    /** Actual active microphone capture profile recorded for session [key], or `null` when unavailable. */
+    fun captureProfileFor(key: DictationSessionKey): DictationCaptureProfile? =
+        synchronized(stateLock) {
+            when {
+                activeSession?.key == key -> activeSession?.captureProfile
+                backgroundSession?.key == key -> backgroundSession?.captureProfile
+                else -> null
+            }
+        }
+
     /** Updates and settles the active foreground session's gesture mode (`Tap` or `Hold`). */
     fun setMode(mode: DictationSessionMode) {
         val deferredToComplete =
@@ -4158,6 +4168,7 @@ class DictationEngine(
         var sessionId: String? = null
         var connectedAtMs: Long? = null
         var firstPartialAtMs: Long? = null
+        var captureProfile: DictationCaptureProfile? = null
         var deferTelemetry = false
         var submitFlushDeferred: CompletableDeferred<Boolean>? = null
         val completedAt = nowMillis()
@@ -4172,6 +4183,7 @@ class DictationEngine(
                 sessionId = session.sessionId
                 connectedAtMs = session.connectedAtMs
                 firstPartialAtMs = session.firstPartialAtMs
+                captureProfile = session.captureProfile
                 deferTelemetry = session.deferTelemetry
                 when {
                     activeSession === session -> {
@@ -4239,6 +4251,7 @@ class DictationEngine(
                 connectedAtMs = connectedAtMs,
                 firstPartialAtMs = firstPartialAtMs,
                 handedOffToFallback = deferTelemetry,
+                captureProfile = captureProfile,
             ),
         )
         if (!deferTelemetry) {
