@@ -51,6 +51,11 @@ internal object RaftWebViewRendererGoneReporter {
         RaftWebViewRendererGone.dailyStore =
             PreferencesDailyStore(appContext.getSharedPreferences(PreferencesName, Context.MODE_PRIVATE))
         RaftWebViewRendererGone.ticketSink = ticketSink@{ message, extras, done ->
+            RaftHandsReporting.blockedReason(appContext)?.let { reason ->
+                RaftAndroidLocalDiagnostics.recordLog("info", Tag, "renderer_gone_ticket_skipped reason=$reason")
+                done(false)
+                return@ticketSink
+            }
             // RAFT_PRIVACY_MODE: sent only while every signed-in server answers privacy mode off;
             // otherwise nothing leaves the device and the quota is given back.
             if (!RaftServicesPrivacyGate.allowsAutomatic()) {

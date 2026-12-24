@@ -43,6 +43,10 @@ internal object RaftHandsLaunchUploads {
         if (!started.compareAndSet(false, true)) return
         val appContext = context.applicationContext
         uploadScope.launch {
+            RaftHandsReporting.blockedReason(appContext)?.let { reason ->
+                RaftAndroidLocalDiagnostics.recordLog("info", Tag, "hands_launch_uploads skipped reason=$reason")
+                return@launch
+            }
             runHandsLaunchUploads(
                 decision = { RaftServicesPrivacyGate.awaitLaunchDecision() },
                 log = { level, line -> RaftAndroidLocalDiagnostics.recordLog(level, Tag, line) },

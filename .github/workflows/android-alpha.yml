@@ -119,6 +119,9 @@ jobs:
       - name: Build alpha debug APK
         working-directory: compose
         env:
+          # No defaults in build.gradle.kts. Alpha builds use a debug key, so no signer list.
+          SLOCK_HANDS_BASE_URL: https://hands.build
+          SLOCK_HANDS_CLIENT_KEY: qk_40c9c9ab0b91665c85ca6278f3b0268c08d5afa3
           SLOCK_HANDS_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.hands_channel || 'debug' }}
           ALPHA_HANDS_APP_SLUG: ${{ github.event_name == 'workflow_dispatch' && inputs.hands_app_slug || '' }}
           ALPHA_HANDS_CLIENT_KEY: ${{ github.event_name == 'workflow_dispatch' && inputs.hands_client_key || '' }}
@@ -140,7 +143,7 @@ jobs:
             exit 1
           fi
           # Another Hands app (an isolated acceptance app): slug and key together, or neither.
-          # The build reads SLOCK_HANDS_* only when set, so blank inputs keep the defaults.
+          # The build reads SLOCK_HANDS_* only when set, so blank inputs keep the values above.
           if [ -n "${ALPHA_HANDS_APP_SLUG}${ALPHA_HANDS_CLIENT_KEY}" ]; then
             if ! [[ "${ALPHA_HANDS_APP_SLUG}" =~ ^[a-z0-9-]{1,60}$ ]] || ! [[ "${ALPHA_HANDS_CLIENT_KEY}" =~ ^qk_[0-9a-f]{16,64}$ ]]; then
               echo "hands_app_slug and hands_client_key go together (slug a-z, 0-9, -; key qk_<hex>)" >&2

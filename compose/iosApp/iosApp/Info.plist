@@ -37,6 +37,10 @@
         <string>$(SLOCK_OAUTH_CALLBACK_SCHEME)</string>
         <key>HandsBuildCommit</key>
         <string>$(RAFT_GIT_COMMIT)</string>
+        <key>RaftHandsBaseURL</key>
+        <string>$(RAFT_HANDS_BASE_URL)</string>
+        <key>RaftHandsClientKey</key>
+        <string>$(RAFT_HANDS_CLIENT_KEY)</string>
         <key>SlockAPNSEnvironment</key>
         <string>$(APS_ENVIRONMENT)</string>
         <key>UIBackgroundModes</key>

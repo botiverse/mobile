@@ -738,10 +738,14 @@ android {
         manifestPlaceholders["oauthCallbackScheme"] = "raft"
         buildConfigField("String", "BUILD_TIME", "\"${raftBuildTime()}\"")
         buildConfigField("String", "GIT_COMMIT", "\"${raftGitCommit()}\"")
-        buildConfigField("String", "HANDS_BASE_URL", "\"${raftBuildConfigString("SLOCK_HANDS_BASE_URL", "https://hands.build")}\"")
+        // This source is public, so the Hands address and key have no default: our workflows pass them
+        // (android-release.yml, android-alpha.yml). Without them the app sends no reports to Hands
+        // and checks no updates. The signer list (RaftHandsReporting) covers our APK repackaged.
+        buildConfigField("String", "HANDS_BASE_URL", "\"${raftBuildConfigString("SLOCK_HANDS_BASE_URL", "")}\"")
         buildConfigField("String", "HANDS_APP_SLUG", "\"${raftBuildConfigString("SLOCK_HANDS_APP_SLUG", "raft-android")}\"")
         buildConfigField("String", "HANDS_CHANNEL", "\"${raftBuildConfigString("SLOCK_HANDS_CHANNEL", "main")}\"")
-        buildConfigField("String", "HANDS_CLIENT_KEY", "\"${raftBuildConfigString("SLOCK_HANDS_CLIENT_KEY", "qk_40c9c9ab0b91665c85ca6278f3b0268c08d5afa3")}\"")
+        buildConfigField("String", "HANDS_CLIENT_KEY", "\"${raftBuildConfigString("SLOCK_HANDS_CLIENT_KEY", "")}\"")
+        buildConfigField("String", "HANDS_SIGNER_SHA256", "\"${raftBuildConfigString("SLOCK_HANDS_SIGNER_SHA256", "")}\"")
     }
 
     buildTypes {

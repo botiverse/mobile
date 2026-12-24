@@ -2131,6 +2131,11 @@ internal object AndroidSystemKillReporter {
         if (!started.compareAndSet(false, true)) return
         val appContext = context.applicationContext
         uploadScope.launch {
+            RaftHandsReporting.blockedReason(appContext)?.let { reason ->
+                runCatching { RaftStartupPhaseMarker.prune(appContext.filesDir) }
+                RaftAndroidLocalDiagnostics.recordLog("info", Tag, "system_kill_report_skipped reason=$reason")
+                return@launch
+            }
             val privacyMode = RaftServicesPrivacyGate.awaitLaunchDecision()
             if (!RaftServicesPrivacyGate.allowsAutomatic(privacyMode)) {
                 // Keep enough startup records for a later launch to resolve intermediate sticky restarts.
