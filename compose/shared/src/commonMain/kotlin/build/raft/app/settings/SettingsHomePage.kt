@@ -6260,6 +6260,7 @@ private fun RaftAppShellReadyContent(
         RaftAppShellSurface(
             shellScope = shellScope,
             bottomTabs = appShellBottomTabItems,
+            artifactFullscreen = sideColumns.artifactFullscreen,
             // web MainLayout: ⌘\ / Ctrl+\ anywhere in the app, a text field included, while a
             // column can collapse.
             modifier =

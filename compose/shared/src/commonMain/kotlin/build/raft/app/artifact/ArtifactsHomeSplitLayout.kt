@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.testTag
 import build.raft.app.cmp.host.LocalRaftHost
 import build.raft.app.compat.pager.RaftPaneRole
 import build.raft.app.resources.*
+import build.raft.app.shell.LocalRaftArtifactFullscreen
 import build.raft.app.shell.RaftArtifactColumnCell
 import build.raft.app.shell.RaftArtifactColumnPane
 import build.raft.app.shell.RaftChildPage
@@ -91,7 +92,10 @@ internal fun ArtifactsHomeSplitLayout(
             }
         }
     val shellHost = LocalRaftHost.current
+    val fullscreen = LocalRaftArtifactFullscreen.current
+    val artifactFullscreenOwner = remember { Any() }
     val artifactOpen = artifact().isOpen
+    val artifactFilling = artifactOpen && fullscreen?.isOwner(artifactFullscreenOwner) == true
     val artifactColumn =
         if (artifactOpen) {
             raftArtifactColumn {
@@ -107,6 +111,8 @@ internal fun ArtifactsHomeSplitLayout(
                             onChange = changeArtifact,
                             openArtifact = openArtifact,
                             openSupporting = { name, data -> shellHost.navigator.openPage(name, data) },
+                            fullscreenOwner = artifactFullscreenOwner,
+                            onEnterFullscreen = { expand.restore() },
                             page = page,
                         )
                     }
@@ -130,6 +136,7 @@ internal fun ArtifactsHomeSplitLayout(
             RaftPaneGrid(
                 columns = listOfNotNull(artifactColumn),
                 modifier = modifier,
+                fillColumn = RaftPaneGridColumns.Artifact.id.takeIf { artifactFilling },
                 mainBounds = RaftPaneGridColumns.ArtifactsList,
                 mainTabLabel = mainTabLabel,
                 expand = expand,

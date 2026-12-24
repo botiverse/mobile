@@ -49,6 +49,7 @@ internal class RaftWideSideColumns {
     var artifact by mutableStateOf(RaftArtifactColumnPane())
     var artifactShown by mutableStateOf(false)
     val expand = RaftPaneGridExpand()
+    val artifactFullscreen = RaftArtifactFullscreenState()
 
     /** The conversation the columns' pages belong to ([moveTo]); null before any. */
     var conversation by mutableStateOf<RaftDetailConversation?>(null)
@@ -64,6 +65,7 @@ internal class RaftWideSideColumns {
         artifact = artifact.cleared()
         profileAgentTab = null
         expand.restore()
+        artifactFullscreen.exit()
     }
 
     /** [next] is the conversation now: the columns close for it ([cleared]) and are its from now on. */
@@ -97,6 +99,10 @@ internal class RaftWideSideColumns {
      * history steps). [overlayOpen]: the Tasks page's task column.
      */
     fun back(overlayOpen: Boolean, source: String, log: (String) -> Unit): Boolean {
+        if (!overlayOpen && artifactFullscreen.exit()) {
+            log("wide_history_back source=$source pops=artifact_fullscreen")
+            return true
+        }
         if (!overlayOpen && expand.restore()) {
             log("wide_history_back source=$source pops=row_expand")
             return true
@@ -133,7 +139,10 @@ internal fun rememberRaftWideSideColumns(
     val navigator = LocalRaftHost.current.navigator
     val conversation = selection?.detailConversation()
     LaunchedEffect(conversation) { columns.moveTo(conversation) }
-    LaunchedEffect(tab) { columns.expand.restore() }
+    LaunchedEffect(tab) {
+        columns.expand.restore()
+        columns.artifactFullscreen.exit()
+    }
     LaunchedEffect(navRailActive) { if (!navRailActive) columns.reopenOn(navigator) }
     return columns
 }
