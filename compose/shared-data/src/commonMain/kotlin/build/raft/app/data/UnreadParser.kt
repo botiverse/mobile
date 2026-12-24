@@ -325,3 +325,76 @@ fun parseMarkConversationUnreadResult(bodyText: String, channelId: ChannelId): R
         ReadReceiptResult(channelId = channelId, changed = true, markUnreadPending = true)
     }.getOrNull()
 }
+
+/**
+ * Parse a `POST /api/channels/inbox/read-all` answer (`#triage:#988`).
+ *
+ * A `202` [ReadMutationPendingResponseDto] (`status = "admitted"`, `outcome = "unknown"`, carrying
+ * `mutationId` / `authoritySeq` / `frontierUrl`) means the global read-all write is still running
+ * on the server and MUST NOT fall through to [WireReadReceipt] (whose `ok` defaults to `true`).
+ */
+fun parseInboxReadAllResult(
+    bodyText: String,
+    statusCode: Int = 200,
+): ReadReceiptResult? {
+    val pending = runCatching {
+        unreadJson.decodeFromString(ReadMutationPendingResponseDto.serializer(), bodyText)
+    }.getOrNull()
+    if (statusCode == 202) {
+        if (pending == null || pending.mutationId.isBlank()) return null
+        return ReadReceiptResult(
+            changed = true,
+            pendingMutation =
+                ReadMutationPendingReceipt(
+                    mutationId = pending.mutationId,
+                    authoritySeq = pending.authoritySeq,
+                    frontierUrl = pending.frontierUrl,
+                ),
+        )
+    }
+    if (pending != null && pending.mutationId.isNotBlank() && pending.status == "admitted") {
+        return ReadReceiptResult(
+            changed = true,
+            pendingMutation =
+                ReadMutationPendingReceipt(
+                    mutationId = pending.mutationId,
+                    authoritySeq = pending.authoritySeq,
+                    frontierUrl = pending.frontierUrl,
+                ),
+        )
+    }
+    return parseReadReceiptResult(bodyText)
+}
+
+@Serializable
+private data class WireReadMutationFrontier(
+    val lastTerminalAuthoritySeq: Long? = null,
+    val items: List<WireReadMutationFrontierItem> = emptyList(),
+)
+
+@Serializable
+private data class WireReadMutationFrontierItem(
+    val mutationId: String? = null,
+    val authoritySeq: Long? = null,
+    val state: String? = null,
+)
+
+/**
+ * Parses `GET /api/read-mutations/frontier?mutationId=<id>` (`#triage:#988`):
+ * - `true` when `lastTerminalAuthoritySeq >= authoritySeq` or the matching item reached
+ *   `"applied"` / `"retired_no_effect"`.
+ * - `false` when the frontier decoded cleanly and the mutation is still `"admitted"` / `"executing"`.
+ * - `null` on contract mismatch / invalid JSON.
+ */
+fun parseReadMutationFrontierTerminal(
+    bodyText: String,
+    mutationId: String,
+    authoritySeq: Long,
+): Boolean? = runCatching {
+    val decoded = unreadJson.decodeFromString(WireReadMutationFrontier.serializer(), bodyText)
+    val matchingItem = decoded.items.firstOrNull { it.mutationId == mutationId }
+    if (decoded.lastTerminalAuthoritySeq == null && matchingItem == null) return@runCatching null
+    val seqReached = decoded.lastTerminalAuthoritySeq != null && decoded.lastTerminalAuthoritySeq >= authoritySeq
+    val itemTerminal = matchingItem?.state == "applied" || matchingItem?.state == "retired_no_effect"
+    seqReached || itemTerminal
+}.getOrNull()

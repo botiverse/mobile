@@ -498,7 +498,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     /** Task #164: the backoff of the stale-Activity recovery read; injectable for virtual time. */
     staleRecoveryDelayMillis: (attempt: Int, retryAfterMillis: Long?) -> Long =
         { attempt, retryAfter -> raftStaleRecoveryDelayMillis(attempt, retryAfter) },
-    localMutationHoldMillis: Long = ActivityLocalMutationHoldMillis,
+    private val localMutationHoldMillis: Long = ActivityLocalMutationHoldMillis,
     /**
      * The process is in the foreground ([RaftStaleReadRecoverySignals.foreground]). The realtime
      * background reconcile never reads while it is false; it owes one read for the return.
@@ -653,6 +653,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private val onIngestActivityPreviews: ((serverId: String, accountId: String, items: List<InboxItem>) -> Unit)? = null,
     private val socketDownForMillis: (serverId: String) -> Long? = ProcessRaftSocketDowntime::downForMillis,
+    /** Poll interval for `GET /api/read-mutations/frontier` after a `202` from `inbox/read-all` (`#triage:#988`). */
+    private val pendingReadAllPollDelayMillis: Long = 1_000L,
+    /** Max frontier poll attempts after a `202` from `inbox/read-all` before falling back to a refresh (`#triage:#988`). */
+    private val pendingReadAllMaxPolls: Int = 45,
+    /** Post-write catch-up window (same 90 s cap as single-row read hold) to suppress pre-read-all totals while RisingWave catches up (`#triage:#988`). */
+    private val readAllPostWriteCatchUpMillis: Long = localMutationHoldMillis,
 ) {
     private val _state = raftStoreState(SharedActivityState(), "SharedActivityStore")
     val state: StateFlow<SharedActivityState> = _state.asStateFlow()
@@ -711,6 +717,78 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     // Local read / Done overlays: keep a confirmed mutation applied while the
     // lagging Activity view still serves the click-time activity marker.
     private val readOverlay = ActivityLocalMutationOverlay(nowMillis, localMutationHoldMillis)
+    private data class ReadAllTotalHold(
+        val generation: Long,
+        val pending: Boolean,
+        val expiresAtMillis: Long,
+    )
+    private val readAllTotalHoldLock = SynchronizedObject()
+    private val readAllTotalHolds = HashMap<ActivityOverlayOwner, ReadAllTotalHold>()
+    private var nextReadAllHoldGeneration = 0L
+
+    private fun armReadAllTotalHold(
+        owner: ActivityOverlayOwner?,
+        pending: Boolean,
+        ttlMillis: Long,
+    ): Long {
+        if (owner == null) return 0L
+        return synchronized(readAllTotalHoldLock) {
+            val generation = ++nextReadAllHoldGeneration
+            readAllTotalHolds[owner] =
+                ReadAllTotalHold(
+                    generation = generation,
+                    pending = pending,
+                    expiresAtMillis = nowMillis() + ttlMillis.coerceAtLeast(1L),
+                )
+            generation
+        }
+    }
+
+    private fun transitionReadAllTotalHoldToCatchUp(
+        owner: ActivityOverlayOwner?,
+        generation: Long,
+    ) {
+        if (owner == null || generation == 0L) return
+        synchronized(readAllTotalHoldLock) {
+            val existing = readAllTotalHolds[owner] ?: return
+            if (existing.generation != generation) return
+            if (readAllPostWriteCatchUpMillis <= 0L) {
+                readAllTotalHolds.remove(owner)
+            } else {
+                readAllTotalHolds[owner] =
+                    existing.copy(
+                        pending = false,
+                        expiresAtMillis = nowMillis() + readAllPostWriteCatchUpMillis,
+                    )
+            }
+        }
+    }
+
+    private fun clearReadAllTotalHold(
+        owner: ActivityOverlayOwner?,
+        generation: Long? = null,
+    ) {
+        if (owner == null) return
+        synchronized(readAllTotalHoldLock) {
+            val existing = readAllTotalHolds[owner] ?: return
+            if (generation == null || existing.generation == generation) {
+                readAllTotalHolds.remove(owner)
+            }
+        }
+    }
+
+    private fun activeReadAllTotalHold(owner: ActivityOverlayOwner?): ReadAllTotalHold? {
+        if (owner == null) return null
+        return synchronized(readAllTotalHoldLock) {
+            val existing = readAllTotalHolds[owner] ?: return@synchronized null
+            if (nowMillis() >= existing.expiresAtMillis) {
+                readAllTotalHolds.remove(owner)
+                null
+            } else {
+                existing
+            }
+        }
+    }
     /** `inbox_row_position_v1`: `local_read` lowerings waiting for this client's read ack (slock #15197). */
     private val localReadAckHold =
         ActivityLocalReadAckHold(
@@ -8197,11 +8275,28 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 pageItems.suppressedDoneUnreadCount +
                                 positionUnreadDelta
                         )
+                    val readAllHold = activeReadAllTotalHold(owner)
                     val canonicalUnreadCount =
-                        if (realtimeReconcile.preserveTotalUnreadFloor) {
-                            maxOf(current.totalUnreadCount, adjustedCanonicalUnreadCount)
-                        } else {
-                            adjustedCanonicalUnreadCount
+                        when {
+                            readAllHold != null && (readAllHold.pending || pageItems.suppressedUnreadCount > 0) -> {
+                                // `#triage:#988`: while `inbox/read-all` is in flight / `202` pending (or
+                                // immediately after while the list answer still returns pre-tap unread rows
+                                // suppressed by `readOverlay`), subtracting only the loaded page's rows from
+                                // a pre-write server total flashes a bogus remainder (e.g. 16 unread while
+                                // the Unread list is empty). Keep the local total (0 + any live post-tap
+                                // increments) until the write is terminal and caught up.
+                                current.totalUnreadCount
+                            }
+                            else -> {
+                                if (readAllHold != null && !readAllHold.pending && pageItems.suppressedUnreadCount == 0) {
+                                    clearReadAllTotalHold(owner, readAllHold.generation)
+                                }
+                                if (realtimeReconcile.preserveTotalUnreadFloor) {
+                                    maxOf(current.totalUnreadCount, adjustedCanonicalUnreadCount)
+                                } else {
+                                    adjustedCanonicalUnreadCount
+                                }
+                            }
                         }
                     val adjustedObjectCounts =
                         result.data.objectCounts?.let { counts ->
@@ -8698,77 +8793,161 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
         val overlayOwner = overlayOwner(previous)
         val readGenerations = rememberUnreadCleared(overlayOwner, snapshot.items)
+        val pendingHoldTtl =
+            maxOf(
+                localMutationHoldMillis,
+                pendingReadAllPollDelayMillis.coerceAtLeast(0L) * pendingReadAllMaxPolls.coerceAtLeast(1) + 15_000L,
+            )
+        val readAllHoldGeneration = armReadAllTotalHold(overlayOwner, pending = true, ttlMillis = pendingHoldTtl)
         reduceState(
             SharedActivityIntent.MarkAllRead,
             previous.copy(snapshot = updatedSnapshot, errorCode = null, retainedReadRowKeys = retainedReadRowKeys)
         )
         scope.launch {
-            withOverlaySettlement(readOverlay, overlayOwner, readGenerations) {
-                val serverId = currentServerId()
-                val clientRequestId = serverId?.let { ownActivityRequests.mint() }
-                val result = serverId?.let { readReceiptRepository.markInboxReadAll(it, clientRequestId) }
-                    ?: DataResult.NoPermission(PermissionBlocker(code = "server_missing"))
-                val owner =
-                    readReceiptOwnerFactory
-                        ?.invoke(previous.ownerServerId.orEmpty(), previous.ownerUserId.orEmpty())
-                        ?.toReadStateV1ProductionOwner()
-                var selected = false
-                if (result is DataResult.Content && owner != null) {
-                    result.data.scopes.forEach { ack ->
-                        val disposition =
-                            readStateV1Canary?.applyMutationAck(
-                                owner = owner,
-                                channelId = ack.channelId.value,
-                                readStateVersion = ack.readStateVersion,
-                                maxReadSeq = ack.maxReadSeq,
+            var readAllHoldSettled = false
+            try {
+                withOverlaySettlement(readOverlay, overlayOwner, readGenerations) {
+                    val serverId = currentServerId()
+                    val clientRequestId = serverId?.let { ownActivityRequests.mint() }
+                    val result = serverId?.let { readReceiptRepository.markInboxReadAll(it, clientRequestId) }
+                        ?: DataResult.NoPermission(PermissionBlocker(code = "server_missing"))
+                    val pendingMutation = (result as? DataResult.Content)?.data?.pendingMutation
+                    if (pendingMutation != null && serverId != null) {
+                        // `#triage:#988`: `202` means the global read-all was admitted but has not
+                        // finished applying on Postgres yet. Wait for `GET /api/read-mutations/frontier`
+                        // to report terminal before refreshing unread totals / badge counts.
+                        val terminal = awaitPendingReadAllTerminal(serverId, overlayOwner, pendingMutation)
+                        val stillSameOwner = currentServerId() == serverId && overlayOwner(_state.value) == overlayOwner
+                        val ackedReadSeq = pendingMutation.authoritySeq.takeIf { terminal && it > 0L }
+                        recordReadAllBadgeLowering(serverId, ackedReadSeq)
+                        readOverlay.confirmReadAll(overlayOwner, readGenerations) { null }
+                        if (terminal) {
+                            transitionReadAllTotalHoldToCatchUp(overlayOwner, readAllHoldGeneration)
+                        } else {
+                            clearReadAllTotalHold(overlayOwner, readAllHoldGeneration)
+                        }
+                        readAllHoldSettled = true
+                        if (stillSameOwner) {
+                            onUnreadCountsChanged()
+                            load(
+                                refresh = true,
+                                pullRefresh = false,
+                                backgroundRefresh = true,
+                                intent = SharedActivityIntent.Refresh,
+                                fetchReason = InboxFetchReason.Manual,
                             )
-                        selected = selected || (disposition != null && disposition !is ReadStateV1ProductionDisposition.Legacy)
+                        }
+                        return@withOverlaySettlement
+                    }
+                    val owner =
+                        readReceiptOwnerFactory
+                            ?.invoke(previous.ownerServerId.orEmpty(), previous.ownerUserId.orEmpty())
+                            ?.toReadStateV1ProductionOwner()
+                    var selected = false
+                    if (result is DataResult.Content && owner != null) {
+                        result.data.scopes.forEach { ack ->
+                            val disposition =
+                                readStateV1Canary?.applyMutationAck(
+                                    owner = owner,
+                                    channelId = ack.channelId.value,
+                                    readStateVersion = ack.readStateVersion,
+                                    maxReadSeq = ack.maxReadSeq,
+                                )
+                            selected = selected || (disposition != null && disposition !is ReadStateV1ProductionDisposition.Legacy)
+                        }
+                    }
+                    if (selected || result is DataResult.Content || result is DataResult.Empty) {
+                        val cleanReadSeq = (result as? DataResult.Content)?.data?.readSeq?.takeIf { it > 0L }
+                        if (serverId != null) {
+                            recordReadAllBadgeLowering(serverId, cleanReadSeq)
+                        }
+                        // #raft-architecture:#67: each conversation's ack bounds its rows' holds.
+                        val ackByChannel =
+                            (result as? DataResult.Content)?.data?.scopes.orEmpty()
+                                .mapNotNull { ack -> ack.maxReadSeq?.takeIf { it >= 0L }?.let { ack.channelId.value to it.toString() } }
+                                .toMap()
+                        val channelByKey = snapshot.items.associate { it.key to it.readReceiptChannelId()?.value }
+                        val reread = readOverlay.confirmReadAll(overlayOwner, readGenerations) { key -> channelByKey[key]?.let(ackByChannel::get) }
+                        if (reread.isNotEmpty()) {
+                            val scopeByKey = snapshot.items.associate { it.key to it.activityRowScopeId() }
+                            synchronized(realtimeOwnerLock) {
+                                if (rowPositionOnLocked()) rereadRowsPastReadAckLocked(reread.mapNotNull { scopeByKey[it] })
+                            }
+                        }
+                        transitionReadAllTotalHoldToCatchUp(overlayOwner, readAllHoldGeneration)
+                        readAllHoldSettled = true
+                        onUnreadCountsChanged()
+                        // Web refreshes in the background after a successful read-all
+                        // (slock 1bb70cbeb, inboxStore.ts:1405-1408); the read hold keeps a
+                        // lagging copy from undoing the local clear.
+                        load(refresh = true, pullRefresh = false, backgroundRefresh = true, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
+                    } else {
+                        clearReadAllTotalHold(overlayOwner, readAllHoldGeneration)
+                        readAllHoldSettled = true
+                        ownActivityRequests.forget(clientRequestId)
+                        readOverlay.forgetAll(overlayOwner, readGenerations)
+                        onUnreadCountsChanged()
+                        refreshAfterFailure(previous, "activity_mark_all_read_failed")
                     }
                 }
-                if (selected || result is DataResult.Content || result is DataResult.Empty) {
-                    val cleanReadSeq = (result as? DataResult.Content)?.data?.readSeq?.takeIf { it > 0L }
-                    if (serverId != null) {
-                        val badgeState = RaftVersionedBadgeStore.state.value
-                        if (badgeState.hasFullSnapshot && badgeState.effectiveByServer.containsKey(serverId.value)) {
-                            RaftVersionedBadgeStore.recordLocalLoweringWrite(
-                                serverId = serverId.value,
-                                newLocalCount = 0,
-                                readSeq = cleanReadSeq,
-                                isTimeOnlyAction = false,
-                            )
-                        } else if (cleanReadSeq != null) {
-                            RaftVersionedBadgeStore.recordObservedReadSeq(
-                                serverId = serverId.value,
-                                readSeq = cleanReadSeq,
-                            )
-                        }
-                    }
-                    // #raft-architecture:#67: each conversation's ack bounds its rows' holds.
-                    val ackByChannel =
-                        (result as? DataResult.Content)?.data?.scopes.orEmpty()
-                            .mapNotNull { ack -> ack.maxReadSeq?.takeIf { it >= 0L }?.let { ack.channelId.value to it.toString() } }
-                            .toMap()
-                    val channelByKey = snapshot.items.associate { it.key to it.readReceiptChannelId()?.value }
-                    val reread = readOverlay.confirmReadAll(overlayOwner, readGenerations) { key -> channelByKey[key]?.let(ackByChannel::get) }
-                    if (reread.isNotEmpty()) {
-                        val scopeByKey = snapshot.items.associate { it.key to it.activityRowScopeId() }
-                        synchronized(realtimeOwnerLock) {
-                            if (rowPositionOnLocked()) rereadRowsPastReadAckLocked(reread.mapNotNull { scopeByKey[it] })
-                        }
-                    }
-                    onUnreadCountsChanged()
-                    // Web refreshes in the background after a successful read-all
-                    // (slock 1bb70cbeb, inboxStore.ts:1405-1408); the read hold keeps a
-                    // lagging copy from undoing the local clear.
-                    load(refresh = true, pullRefresh = false, backgroundRefresh = true, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
-                } else {
-                    ownActivityRequests.forget(clientRequestId)
-                    readOverlay.forgetAll(overlayOwner, readGenerations)
-                    onUnreadCountsChanged()
-                    refreshAfterFailure(previous, "activity_mark_all_read_failed")
+            } finally {
+                if (!readAllHoldSettled) {
+                    clearReadAllTotalHold(overlayOwner, readAllHoldGeneration)
                 }
             }
         }
+    }
+
+    private fun recordReadAllBadgeLowering(serverId: ServerId, cleanReadSeq: Long?) {
+        val badgeState = RaftVersionedBadgeStore.state.value
+        if (badgeState.hasFullSnapshot && badgeState.effectiveByServer.containsKey(serverId.value)) {
+            RaftVersionedBadgeStore.recordLocalLoweringWrite(
+                serverId = serverId.value,
+                newLocalCount = 0,
+                readSeq = cleanReadSeq,
+                isTimeOnlyAction = false,
+            )
+        } else if (cleanReadSeq != null) {
+            RaftVersionedBadgeStore.recordObservedReadSeq(
+                serverId = serverId.value,
+                readSeq = cleanReadSeq,
+            )
+        }
+    }
+
+    private suspend fun awaitPendingReadAllTerminal(
+        serverId: ServerId,
+        expectedOwner: ActivityOverlayOwner?,
+        pending: ReadMutationPendingReceipt,
+    ): Boolean {
+        val maxAttempts = pendingReadAllMaxPolls.coerceAtLeast(1)
+        var consecutiveErrors = 0
+        for (attempt in 0 until maxAttempts) {
+            if (currentServerId() != serverId || overlayOwner(_state.value) != expectedOwner) {
+                return false
+            }
+            if (attempt > 0 && pendingReadAllPollDelayMillis > 0L) {
+                delay(pendingReadAllPollDelayMillis)
+            }
+            if (currentServerId() != serverId || overlayOwner(_state.value) != expectedOwner) {
+                return false
+            }
+            val terminal =
+                readReceiptRepository.checkReadMutationTerminal(
+                    serverId = serverId,
+                    mutationId = pending.mutationId,
+                    authoritySeq = pending.authoritySeq,
+                )
+            when (terminal) {
+                true -> return true
+                false -> consecutiveErrors = 0
+                null -> {
+                    consecutiveErrors += 1
+                    if (consecutiveErrors >= 5) return false
+                }
+            }
+        }
+        return false
     }
 
     private fun markDone(intent: SharedActivityIntent.MarkDone) {

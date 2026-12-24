@@ -2163,11 +2163,24 @@ data class ReadReceiptResult(
      */
     val markUnreadPending: Boolean = false,
     /**
+     * `POST /channels/inbox/read-all` answered 202 ([build.raft.app.data.generated.ReadMutationPendingResponseDto]):
+     * the global read-all write was admitted, not yet applied; poll [ReadMutationPendingReceipt.frontierUrl]
+     * before refreshing unread totals (`#triage:#988`).
+     */
+    val pendingMutation: ReadMutationPendingReceipt? = null,
+    /**
      * `X-Raft-Read-Seq` response header (`slock#17390`): per-server read authority sequence after
      * this read / read-all write, or `null` when absent (older server, no cursor row, stripped
      * header, or non-read writes such as mark-unread).
      */
     val readSeq: Long? = null,
+)
+
+@Serializable
+data class ReadMutationPendingReceipt(
+    val mutationId: String,
+    val authoritySeq: Long,
+    val frontierUrl: String,
 )
 
 @Serializable

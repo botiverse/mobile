@@ -259,11 +259,37 @@ class RealReadReceiptRepository(
             block = { networkClient.markInboxReadAll(DataRequestPriority.Visible, serverId, clientRequestId) },
             source = "read_inbox_all",
             mapper = { bodyText, response ->
-                parseReadReceiptResult(bodyText)
+                parseInboxReadAllResult(bodyText, statusCode = response.code)
                     ?.copy(readSeq = response.raftReadSeq())
-                    ?: throw IllegalStateException("Inbox read-all response missing ok")
+                    ?: throw IllegalStateException("Inbox read-all response missing ok or pending receipt")
             }
         )
+    }
+
+    override suspend fun checkReadMutationTerminal(
+        serverId: ServerId,
+        mutationId: String,
+        authoritySeq: Long,
+    ): Boolean? {
+        serverContext(serverId) ?: return null
+        val cleanMutationId = mutationId.trim().takeIf { it.isNotEmpty() } ?: return null
+        val response =
+            try {
+                networkClient.request(
+                    priority = DataRequestPriority.Background,
+                    path = "read-mutations/frontier",
+                    method = "GET",
+                    query = listOf("mutationId" to cleanMutationId),
+                    serverIdOverride = serverId,
+                )
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                return null
+            }
+        if (!response.isSuccessful) return null
+        val body = response.bodyText?.takeIf { it.isNotBlank() } ?: return null
+        return parseReadMutationFrontierTerminal(body, cleanMutationId, authoritySeq)
     }
 
     private suspend fun serverContext(serverId: ServerId): ReadReceiptServerContext? {
