@@ -132,8 +132,8 @@ internal fun LazyListScope.threadMessageItems(
     activeInlineSearchMessageId: String?,
     systemMessageFolds: List<ThreadSystemMessageFold?>,
     taskHandoffTimelineById: Map<String, TaskHandoffTimeline>,
-    expandedSystemMessageGroupsState: State<Set<String>>,
-    toggleSystemMessageGroup: (String, String, String) -> Unit,
+    openedSystemMessageIdsState: State<Set<String>>,
+    toggleSystemMessageGroup: (ThreadSystemMessageFold.Summary) -> Unit,
     requestRowExpandReveal: (String) -> Unit,
     handoffReasonMarkdown: ThreadTaskHandoffReasonMarkdown,
     requestNewerPage: (String) -> Unit,
@@ -141,7 +141,7 @@ internal fun LazyListScope.threadMessageItems(
     timeReveal: ThreadTimeRevealState?,
 ) {
     val activeFocusedMessageId by activeFocusedMessageIdState
-    val expandedSystemMessageGroups by expandedSystemMessageGroupsState
+    val openedSystemMessageIds by openedSystemMessageIdsState
     val threadListSegments = mutableListOf<LazyListScope.() -> Unit>()
     threadListSegments += {
     if (renderPayload.hasThreadOriginItem()) {
@@ -439,7 +439,7 @@ internal fun LazyListScope.threadMessageItems(
             firstViewportProbe.recordComposedMessage(message.id, absoluteMessageIndex)
         }
         val systemFold = systemMessageFolds.getOrNull(index)
-        val systemGroupExpanded = systemFold != null && systemFold.groupId in expandedSystemMessageGroups
+        val systemGroupExpanded = systemFold != null && systemFold.isOpen(openedSystemMessageIds)
         if (systemFold is ThreadSystemMessageFold.Member && !systemGroupExpanded) {
             // Folded into its group's closed summary row: the item stays (key and index
             // unchanged for anchoring and jumps) but draws nothing.
@@ -651,7 +651,7 @@ internal fun LazyListScope.threadMessageItems(
                         ThreadSystemMessageGroupHeader(
                             summary = threadSystemMessageGroupSummary(systemFold),
                             expanded = systemGroupExpanded,
-                            onToggle = { toggleSystemMessageGroup(systemFold.groupId, message.id, systemFold.memberIds.last()) },
+                            onToggle = { toggleSystemMessageGroup(systemFold) },
                         )
                         if (systemGroupExpanded) {
                             ThreadSystemMessageRow(

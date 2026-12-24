@@ -1733,7 +1733,8 @@ private fun ThreadMessagesListContent(
     }
     // Adjacent system messages fold into one row (ThreadSystemMessageGroups.kt, web
     // systemMessageGrouping). Render-only: every message keeps its own lazy item, key and index.
-    // Groups are closed by default; the open ones are kept while this conversation is shown.
+    // Groups are closed by default; the open ones are kept while this conversation is shown, by
+    // their messages' ids, so a new line joining an open group leaves it open (#proj-mobile:#751).
     val systemMessageFolds =
         remember(renderPayload.messages) {
             threadSystemMessageFolds(renderPayload.messages)
@@ -1748,8 +1749,8 @@ private fun ThreadMessagesListContent(
                 hasNewer = renderPayload.canLoadMoreAfter,
             )
         }
-    val expandedSystemMessageGroupsState = remember(threadInstanceKey) { mutableStateOf(emptySet<String>()) }
-    var expandedSystemMessageGroups by expandedSystemMessageGroupsState
+    val openedSystemMessageIdsState = remember(threadInstanceKey) { mutableStateOf(emptySet<String>()) }
+    var openedSystemMessageIds by openedSystemMessageIdsState
     // A jump or a search match on a message folded into a closed group opens the group, so the
     // target is a drawn row (web lands on the group's row). Only state: the focus anchor effect
     // and its growth retries own the scroll. Once per request, so the reader can close it again.
@@ -1766,15 +1767,15 @@ private fun ThreadMessagesListContent(
                 activeInlineSearchMessageId?.let { "search:$it" to it },
             ).filter { (identity, _) -> identity !in openedSystemGroupTargets }
         val opened = mutableSetOf<String>()
-        val groups = mutableSetOf<String>()
+        val openedIds = mutableSetOf<String>()
         for ((identity, messageId) in targets) {
             val group = systemMessageFolds.threadSystemGroupOf(renderPayload.messages, messageId) ?: continue
             opened += identity
-            groups += group
+            openedIds += group.memberIds
         }
         if (opened.isEmpty()) return@LaunchedEffect
         openedSystemGroupTargets = openedSystemGroupTargets + opened
-        expandedSystemMessageGroups = expandedSystemMessageGroups + groups
+        openedSystemMessageIds = openedSystemMessageIds + openedIds
     }
     // A user expand/collapse of a laid-out row (artin dm:@artin:#151): the row whose control was
     // tapped becomes the reading anchor (`keepReadingAnchorFor`, ThreadReadingAnchorKeeper.kt), so it
@@ -1803,11 +1804,12 @@ private fun ThreadMessagesListContent(
     // replay put it back, and an opened group stayed below the viewport. An opened group that ends
     // below the viewport is now brought into view by [expandRevealOwner].
     // Fences: the summary row is laid out and no scroll is active.
-    val toggleSystemMessageGroup: (String, String, String) -> Unit = { groupId, summaryMessageId, lastMemberId ->
+    val toggleSystemMessageGroup: (ThreadSystemMessageFold.Summary) -> Unit = { group ->
         timelinePlacementTracker.clear()
-        val expanding = groupId !in expandedSystemMessageGroups
-        expandedSystemMessageGroups =
-            if (expanding) expandedSystemMessageGroups + groupId else expandedSystemMessageGroups - groupId
+        val summaryMessageId = group.memberIds.first()
+        val lastMemberId = group.memberIds.last()
+        val expanding = !group.isOpen(openedSystemMessageIds)
+        openedSystemMessageIds = openedSystemMessageIds.withSystemGroupOpen(group.memberIds, expanding)
         val listItemIndex = renderPayload.threadMessageListItemIndex(summaryMessageId)
         val summaryItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listItemIndex }
         val ownsViewport = listItemIndex >= 0 && summaryItem != null && !listState.isScrollInProgress
@@ -3028,7 +3030,7 @@ private fun ThreadMessagesListContent(
                 activeInlineSearchMessageId = activeInlineSearchMessageId,
                 systemMessageFolds = systemMessageFolds,
                 taskHandoffTimelineById = taskHandoffTimelineById,
-                expandedSystemMessageGroupsState = expandedSystemMessageGroupsState,
+                openedSystemMessageIdsState = openedSystemMessageIdsState,
                 toggleSystemMessageGroup = toggleSystemMessageGroup,
                 requestRowExpandReveal = requestRowExpandReveal,
                 handoffReasonMarkdown = handoffReasonMarkdown,

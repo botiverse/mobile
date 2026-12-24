@@ -36,6 +36,8 @@ import build.raft.designsystem.components.raftClickable
  * "There are 4 task updates", collapsed by default; a tap opens or closes it. Render-only: the
  * message list keeps every message as its own lazy item (keys and indexes unchanged), so history,
  * scroll anchoring and jump targets stay exact; a folded member of a closed group draws nothing.
+ * Open groups are remembered by their messages' ids ([isOpen]), not by an id made from the run's
+ * first and last message, which changes with every line that joins the run.
  *
  * A run is broken only by a message that does not fold: a normal message, or a system line drawn
  * as a card (an action card, a task handed off to someone else). A day boundary does not break it
@@ -58,19 +60,30 @@ internal data class ThreadTaskAmendFoldSummary(
 
 /** Where a message sits in a folded run; null when it is not in one. */
 internal sealed interface ThreadSystemMessageFold {
-    val groupId: String
+    /** Every message of the run, oldest first. */
+    val memberIds: List<String>
 
     /** The run's first message: its row draws the summary (and, opened, its own line under it). */
     data class Summary(
-        override val groupId: String,
         val categories: List<ThreadSystemMessageCategory>,
-        val memberIds: List<String>,
+        override val memberIds: List<String>,
         val taskAmendSummary: ThreadTaskAmendFoldSummary? = null,
     ) : ThreadSystemMessageFold
 
     /** A later message of the run: drawn only while the group is open. */
-    data class Member(override val groupId: String) : ThreadSystemMessageFold
+    data class Member(override val memberIds: List<String>) : ThreadSystemMessageFold
 }
+
+/**
+ * Whether the reader opened this group: any of its messages is in [openedMessageIds]. A group they
+ * opened stays open when a new line joins it at the end or older history joins it at the start.
+ */
+internal fun ThreadSystemMessageFold.isOpen(openedMessageIds: Set<String>): Boolean =
+    openedMessageIds.isNotEmpty() && memberIds.any { it in openedMessageIds }
+
+/** [this] set of opened messages after the reader opens or closes the group of [memberIds]. */
+internal fun Set<String>.withSystemGroupOpen(memberIds: List<String>, open: Boolean): Set<String> =
+    if (open) this + memberIds else this - memberIds.toSet()
 
 private val ThreadSystemTaskEventPattern =
     Regex("""^(.+?) (?:converted a message to task #\d+|claimed #\d+|released #\d+|moved #\d+|deleted #\d+)\s+"[^"]*"""")
@@ -143,15 +156,14 @@ internal fun threadSystemMessageFolds(
         }
         if (end - i > 1) {
             val run = messages.subList(i, end)
-            val groupId = "system-group:${messages[i].id}:${messages[end - 1].id}"
+            val memberIds = run.map { it.id }
             folds[i] =
                 ThreadSystemMessageFold.Summary(
-                    groupId = groupId,
                     categories = categories.subList(i, end).filterNotNull(),
-                    memberIds = run.map { it.id },
+                    memberIds = memberIds,
                     taskAmendSummary = sameTaskAmendFoldSummary(run),
                 )
-            for (j in i + 1 until end) folds[j] = ThreadSystemMessageFold.Member(groupId)
+            for (j in i + 1 until end) folds[j] = ThreadSystemMessageFold.Member(memberIds)
         }
         i = end
     }
@@ -162,10 +174,10 @@ internal fun threadSystemMessageFolds(
 internal fun List<ThreadSystemMessageFold?>.threadSystemGroupOf(
     messages: List<RaftThreadMessageItem>,
     messageId: String?,
-): String? {
+): ThreadSystemMessageFold? {
     if (messageId == null) return null
     val index = messages.indexOfFirst { it.id == messageId }
-    return getOrNull(index)?.groupId
+    return getOrNull(index)
 }
 
 /** Web `taskAmendNoticeLine`: a single task-wording line in the reader's language. */
