@@ -254,7 +254,7 @@ jobs:
       - name: Setup JDK 17
         uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: "17"
 
       - name: Setup Android SDK
@@ -460,7 +460,7 @@ jobs:
         if: ${{ steps.plan.outputs.active == 'true' }}
         uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: "17"
 
       - name: Setup Android SDK
@@ -623,7 +623,7 @@ jobs:
       - name: Set up JDK
         uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: "17"
 
       - name: Apply Gradle cache policy

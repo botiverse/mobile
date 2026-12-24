@@ -127,7 +127,7 @@ jobs:
       - name: Setup JDK 17
         uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: "17"
 
       - name: Setup Android SDK
@@ -456,7 +456,7 @@ jobs:
         if: ${{ inputs.login_mode == 'release-prelogin' }}
         uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: "17"
 
       - name: Install build-tools 36.0.0 for the release identity checks
@@ -693,7 +693,7 @@ jobs:
         if: ${{ steps.stamp-claim.outputs.claimed_case == 'login-email-password' }}
         uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: "17"
 
       - name: Install build-tools 36.0.0 for the login acceptance certificate check
