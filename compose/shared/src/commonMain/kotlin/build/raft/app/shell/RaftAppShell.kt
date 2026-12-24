@@ -138,9 +138,15 @@ internal fun rememberRaftAppShellScope(
     adaptivePane: RaftAdaptivePaneState = RaftAdaptivePaneState()
 ): RaftAppShellScope {
     // A host tab bar laid out along the top edge covers the status bar area too.
-    // Under the minimum build gate's notice the band above the page cleared both already.
+    // Under the wide top bar (LocalRaftTopSafeAreaConsumed) or the minimum build gate's notice
+    // (LocalRaftTopSafeAreaClearedAbovePage), the band above already cleared the status bar, so
+    // inline list panes (Saved, Drafts, Search) must not pad it again (#proj-mobile:#754).
     val topSafeArea =
-        if (LocalRaftTopSafeAreaClearedAbovePage.current) 0.dp else maxOf(raftWindowTopSafeAreaPadding(), raftNativeTabBarEdgeInsets().top)
+        if (LocalRaftTopSafeAreaConsumed.current || LocalRaftTopSafeAreaClearedAbovePage.current) {
+            0.dp
+        } else {
+            maxOf(raftWindowTopSafeAreaPadding(), raftNativeTabBarEdgeInsets().top)
+        }
     val bottomSafeArea = raftBottomSafeAreaPadding()
     val bottomTabBarContentInset = raftAppBottomTabBarContentInset(bottomSafeArea)
     val bottomTabBarOverlaysContent = raftAppBottomTabBarOverlaysContent()
