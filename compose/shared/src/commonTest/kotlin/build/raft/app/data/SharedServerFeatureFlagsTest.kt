@@ -1854,7 +1854,9 @@ class SharedServerFeatureFlagsTest {
                     serverId: ServerId?,
                     ifNoneMatch: String?,
                 ): HomeNetworkResponse =
-                    ok("""{"flags":{"$RECAP_2026_FEATURE_FLAG_KEY":true},"variants":{},"traceSample":{}}""")
+                    ok(
+                        """{"schemaVersion":1,"configVersion":1117,"platform":"mobile","serverId":"${server.value}","flags":{"$RECAP_2026_FEATURE_FLAG_KEY":true},"variants":{},"traceSample":{}}"""
+                    )
             }
         val viaClientConfig = SharedServerFeatureFlags(clientConfigApi)
         assertFalse(viaClientConfig.isRecap2026Enabled(null))
@@ -1872,7 +1874,9 @@ class SharedServerFeatureFlagsTest {
                     serverId: ServerId?,
                     ifNoneMatch: String?,
                 ): HomeNetworkResponse =
-                    ok("""{"flags":{},"variants":{},"traceSample":{}}""")
+                    ok(
+                        """{"schemaVersion":1,"configVersion":1118,"platform":"mobile","serverId":"${server.value}","flags":{},"variants":{},"traceSample":{}}"""
+                    )
             }
         val viaClientConfigOff = SharedServerFeatureFlags(clientConfigOffApi)
         viaClientConfigOff.prefetch(server)

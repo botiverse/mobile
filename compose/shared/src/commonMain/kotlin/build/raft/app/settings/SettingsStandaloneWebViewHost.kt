@@ -473,6 +473,14 @@ internal data class StandaloneSettingsWebViewSpec(
     val opensAppEntries: Boolean = false,
     /** Uses non-persistent/incognito WebView storage (e.g. Desktop Wry or iOS own-web fallback). */
     val ephemeral: Boolean = raftPlatformUsesEphemeralAuthWebView(),
+    /**
+     * When true, omits the native [RaftTopPageHeader] so the web page renders full-screen with its
+     * own close affordance (`#host=close`), while preserving [RaftBackHandler] (Android Back / iOS
+     * edge swipe-back).
+     */
+    val chromeless: Boolean = false,
+    /** Optional container safe-area policy override (null keeps [settingsWebViewSafeAreaPolicy]). */
+    val safeAreaPolicy: WebContainerSafeAreaPolicy? = null,
     val buildWebUrl: (webBaseUrl: String?, session: StoredAuthSession?, localeTag: String) -> String,
 )
 
@@ -507,6 +515,7 @@ internal fun StandaloneSettingsWebViewPage(
         webViewController = controller,
         trailingContent = trailingContent,
         nativeActions = nativeActions,
+        showHeader = !spec.chromeless,
     ) { scaffoldController, onScaffoldNavigationStateChange ->
         StandaloneSettingsWebViewBody(
             pager = pager,
@@ -536,6 +545,7 @@ internal fun SettingsWebViewPageScaffold(
     webViewController: RaftWebViewController = rememberRaftWebViewController(),
     trailingContent: (@Composable BoxScope.() -> Unit)? = null,
     nativeActions: List<RaftNativeNavBarAction> = emptyList(),
+    showHeader: Boolean = true,
     content: @Composable (
         controller: RaftWebViewController,
         onNavigationStateChange: (SettingsWebViewNavigationUpdate) -> Unit,
@@ -579,6 +589,15 @@ internal fun SettingsWebViewPageScaffold(
         blocksBackSwipe = false,
         onBack = ::goBackOrClose,
     )
+
+    if (!showHeader) {
+        Box(modifier = Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) {
+            content(webViewController) { update ->
+                navigationState = update.state
+            }
+        }
+        return
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) {
         // This wrapper, rather than RaftTopPageHeader's inner content Box, is the sibling of the
@@ -971,6 +990,7 @@ internal fun StandaloneSettingsWebViewContent(
                 hostEventsEnabled = spec.hostEventsEnabled,
                 bottomContentPadding = spec.bottomContentPadding,
                 ephemeral = spec.ephemeral,
+                safeAreaPolicy = spec.safeAreaPolicy,
                 injectedJavaScript = injectedJavaScript,
                 controller = controller,
                 // Key the WebView on both auth binding generation and selected server id so a page

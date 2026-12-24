@@ -1541,15 +1541,6 @@ internal object RaftLucideIconPaths {
                         RaftLucidePathSpec("M3.34 19a10 10 0 1 1 17.32 0"),
                     ),
                 )
-            RaftLucideIconName.Gem ->
-                RaftLucideIconSpec(
-                    "gem",
-                    listOf(
-                        RaftLucidePathSpec("M10.5 3 8 9l4 13 4-13-2.5-6"),
-                        RaftLucidePathSpec("M17 3a2 2 0 0 1 1.6.8l3 4a2 2 0 0 1 .013 2.382l-7.99 10.986a2 2 0 0 1-3.247 0l-7.99-10.986A2 2 0 0 1 2.4 7.8l2.998-3.997A2 2 0 0 1 7 3z"),
-                        RaftLucidePathSpec("M2 9h20"),
-                    ),
-                )
             RaftLucideIconName.GitBranch ->
                 RaftLucideIconSpec(
                     "git-branch",
@@ -2321,6 +2312,13 @@ internal object RaftLucideIconPaths {
                     listOf(
                         RaftLucidePathSpec("M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"),
                         RaftLucidePathSpec("M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"),
+                    ),
+                )
+            RaftLucideIconName.RecapShell ->
+                RaftLucideIconSpec(
+                    "recap-shell",
+                    listOf(
+                        RaftLucidePathSpec("M8 20h8M9 20l-5.9-7.2a2.6 2.6 0 0 1 1-4.3 2.9 2.9 0 0 1 4.3-3.2 3.9 3.9 0 0 1 7.2 0 2.9 2.9 0 0 1 4.3 3.2 2.6 2.6 0 0 1 1 4.3L15 20M12 15.5V9M9 15l-1.2-3.5M15 15l1.2-3.5"),
                     ),
                 )
             RaftLucideIconName.RefreshCw ->
