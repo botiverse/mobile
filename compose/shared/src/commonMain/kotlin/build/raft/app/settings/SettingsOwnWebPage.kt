@@ -42,8 +42,8 @@ import build.raft.app.raftPlatformSupportsEmbeddedOwnWebView
 import build.raft.app.raftPlatformUsesEphemeralAuthWebView
 import build.raft.app.shell.raftShellStoreScopeOrNull
 import build.raft.app.raftWebOriginOf
-import build.raft.app.raftWebViewNeedsHostBottomInsets
 import build.raft.app.rememberRaftWebViewController
+import build.raft.webcontainer.WebContainerSafeAreaColorMode
 import build.raft.webcontainer.WebContainerSafeAreaPolicy
 import build.raft.app.shell.resolveRaftLinkOpenDecision
 import build.raft.app.settings.iconName
@@ -596,9 +596,16 @@ internal fun Pager.openRaftOwnWebPage(
 }
 
 /**
+ * Opening backdrop of the 2026 Recap (`RECAP_SECTION_THEMES.s1.bg`, `#F4EBE3`): used as the fixed
+ * container safe-area gutter color so status-bar text stays dark on a light backdrop even when the
+ * app runs in Dark Mode, and the page's top-right `×` sits cleanly below the status bar / Dynamic
+ * Island on both Android and iOS (`#wg-mobile-sync:#612`).
+ */
+internal const val RAFT_RECAP_2026_SAFE_AREA_BACKDROP_ARGB: Int = 0xFFF4EBE3.toInt()
+
+/**
  * Whether [url] renders chromeless full-screen without [RaftTopPageHeader] (`#wg-mobile-sync:#612`):
- * the 2026 recap draws its own top-right close button (`×` -> `#host=close` via `back=host`) and
- * pads its controls with `env(safe-area-inset-*)`.
+ * the 2026 recap draws its own top-right close button (`×` -> `#host=close` via `back=host`).
  */
 internal fun raftOwnWebPageIsChromeless(url: String): Boolean =
     raftOwnWebPageIsRecap(url)
@@ -607,24 +614,26 @@ internal fun raftOwnWebPageIsChromeless(url: String): Boolean =
  * Container safe-area policy for a [SettingsOwnWebViewPage]:
  * - Standard pages rendered below the native top header keep `null` (default
  *   [settingsWebViewSafeAreaPolicy]).
- * - Chromeless full-screen pages (`/recap/2026`):
- *   - On Android (`hostOwnsWebViewInsets == true`), Chromium receives zeroed top `statusBars()` /
- *     `displayCutout()`, so the container applies [WebContainerSafeAreaPolicy.FullScreen] gutters
- *     with auto-sampled page colors so the top-right `×` clears the status bar and cutout.
- *   - On iOS / Desktop (`hostOwnsWebViewInsets == false`), `WKWebView` with `viewport-fit=cover`
- *     delivers native `env(safe-area-inset-*)` to CSS, so [WebContainerSafeAreaPolicy.None] lets
- *     the full-bleed artwork flow behind the Dynamic Island and home indicator without native bars.
+ * - Chromeless full-screen pages (`/recap/2026`) reserve top (status bar / Dynamic Island), bottom
+ *   (navigation bar / Home indicator), horizontal cutout, and IME gutters at the container layer on
+ *   both Android and iOS, painted with [RAFT_RECAP_2026_SAFE_AREA_BACKDROP_ARGB] (`#F4EBE3`) so
+ *   `×` always clears the status bar and [RaftStatusBarBackdropClaim] keeps status-bar icons dark
+ *   even when the app runs in Dark Mode.
  */
 internal fun raftOwnWebPageSafeAreaPolicy(
     url: String,
-    hostOwnsWebViewInsets: Boolean = raftWebViewNeedsHostBottomInsets,
 ): WebContainerSafeAreaPolicy? =
     if (!raftOwnWebPageIsChromeless(url)) {
         null
-    } else if (hostOwnsWebViewInsets) {
-        WebContainerSafeAreaPolicy.FullScreen
     } else {
-        WebContainerSafeAreaPolicy.None
+        WebContainerSafeAreaPolicy(
+            applyTop = true,
+            applyBottom = true,
+            applyHorizontal = true,
+            applyIme = true,
+            colorMode = WebContainerSafeAreaColorMode.Fixed,
+            fallbackBackdropArgb = RAFT_RECAP_2026_SAFE_AREA_BACKDROP_ARGB,
+        )
     }
 
 @Composable

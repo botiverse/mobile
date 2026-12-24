@@ -6,9 +6,11 @@ import build.raft.app.settings.raftAuthenticatedOwnWebPageUrlOrNull
 import build.raft.app.settings.raftOwnWebPageAsksHostClose
 import build.raft.app.settings.raftOwnWebPageDeclaresHostOpenIntent
 import build.raft.app.settings.raftOwnWebPageHostOpenIntentTarget
+import build.raft.app.settings.RAFT_RECAP_2026_SAFE_AREA_BACKDROP_ARGB
 import build.raft.app.settings.raftOwnWebPageIsChromeless
 import build.raft.app.settings.raftOwnWebPageSafeAreaPolicy
 import build.raft.app.settings.resolveSettingsOwnWebViewRenderUrl
+import build.raft.webcontainer.WebContainerSafeAreaColorMode
 import build.raft.webcontainer.WebContainerSafeAreaPolicy
 import build.raft.app.settings.SETTINGS_WEB_VIEW_TARGET_URL
 import build.raft.app.settings.raftOwnWebPageNavigation
@@ -490,16 +492,24 @@ class SettingsOwnWebPageTest {
     }
 
     @Test
-    fun recapOpensChromelessWithPlatformSafeAreaPolicy() {
+    fun recapOpensChromelessWithFullScreenFixedLightSafeAreaPolicy() {
         val recapUrl = "$prodBase/recap/2026?$recapEmbed&back=host&hostOpen=intent"
         val artifactUrl = "$prodBase/artifacts/pt_1?$recapEmbed"
 
         assertTrue(raftOwnWebPageIsChromeless(recapUrl))
         assertFalse(raftOwnWebPageIsChromeless(artifactUrl))
-        assertEquals(WebContainerSafeAreaPolicy.FullScreen, raftOwnWebPageSafeAreaPolicy(recapUrl, hostOwnsWebViewInsets = true))
-        assertEquals(WebContainerSafeAreaPolicy.None, raftOwnWebPageSafeAreaPolicy(recapUrl, hostOwnsWebViewInsets = false))
-        assertNull(raftOwnWebPageSafeAreaPolicy(artifactUrl, hostOwnsWebViewInsets = true))
-        assertNull(raftOwnWebPageSafeAreaPolicy(artifactUrl, hostOwnsWebViewInsets = false))
+        assertEquals(
+            WebContainerSafeAreaPolicy(
+                applyTop = true,
+                applyBottom = true,
+                applyHorizontal = true,
+                applyIme = true,
+                colorMode = WebContainerSafeAreaColorMode.Fixed,
+                fallbackBackdropArgb = RAFT_RECAP_2026_SAFE_AREA_BACKDROP_ARGB,
+            ),
+            raftOwnWebPageSafeAreaPolicy(recapUrl),
+        )
+        assertNull(raftOwnWebPageSafeAreaPolicy(artifactUrl))
     }
 
     @Test
