@@ -69,6 +69,7 @@ import build.raft.app.settings.threadTimeCapabilities
 import build.raft.app.shell.RaftChildPage
 import build.raft.app.shell.openRaftPage
 import build.raft.app.shell.raftShellStoreScope
+import build.raft.app.shell.withRaftConversationServer
 import build.raft.app.shell.withRaftShellStoreScope
 import build.raft.app.thread.THREAD_PAGE
 import build.raft.app.thread.key
@@ -320,7 +321,11 @@ private fun androidx.compose.foundation.layout.ColumnScope.AssistantPageDm(
                     )
                 }
                 ?.toWireThreadLaunchPayloadOrNull()
-                ?.let { threadLaunchPageData(it).withRaftShellStoreScope(RaftShellStoreScope.create(storeScope.shellInstanceId, serverId)) }
+                ?.let {
+                    threadLaunchPageData(it)
+                        .withRaftShellStoreScope(RaftShellStoreScope.create(storeScope.shellInstanceId, serverId))
+                        .withRaftConversationServer(serverId)
+                }
         }
     LaunchedEffect(dmPageData == null) {
         if (dmPageData == null) onWarn("assistant_page_dm_unresolved dm=$dmChannelId")

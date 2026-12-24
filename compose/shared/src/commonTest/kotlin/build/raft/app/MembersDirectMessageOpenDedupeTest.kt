@@ -109,10 +109,20 @@ class MembersDirectMessageOpenDedupeTest {
             )
         }
 
+        override suspend fun openAgentDirectMessage(
+            serverId: ServerId,
+            agentId: MemberId,
+        ): DataResult<OpenDirectMessageResult> = openAgentDirectMessage(agentId)
+
         override suspend fun openUserDirectMessage(userId: MemberId): DataResult<OpenDirectMessageResult> {
             userCalls += 1
             error("network must not be called")
         }
+
+        override suspend fun openUserDirectMessage(
+            serverId: ServerId,
+            userId: MemberId,
+        ): DataResult<OpenDirectMessageResult> = openUserDirectMessage(userId)
     }
 
     private fun DataResult<OpenDirectMessageResult>.openPage(member: MemberProfile, unavailable: MutableList<String>) =

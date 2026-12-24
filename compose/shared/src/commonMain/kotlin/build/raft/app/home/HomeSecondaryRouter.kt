@@ -570,7 +570,8 @@ private fun HomeActivityRouterContent(
                         timeContext = environment.timeContext,
                         alignOwnMessagesRight = environment.alignOwnMessagesRight,
                         compactConsecutiveMessages = environment.compactConsecutiveMessages,
-                            storeScope = environment.storeScope
+                        storeScope = environment.storeScope,
+                        conversationServerId = activityServerId,
                     )
                 }
             },
@@ -1199,7 +1200,8 @@ private fun HomeSearchRouterContent(
                 timeContext = environment.timeContext,
                 alignOwnMessagesRight = environment.alignOwnMessagesRight,
                 compactConsecutiveMessages = environment.compactConsecutiveMessages,
-                storeScope = environment.storeScope
+                storeScope = environment.storeScope,
+                conversationServerId = searchServerId,
             )
         }
     }
@@ -1330,13 +1332,14 @@ private fun HomeSearchRouterContent(
                                 serverId = searchServerId,
                             )
                             environment.pager.openStandaloneHomeMessageRequest(
-                            bridge = environment.bridge,
-                            request = resolution.request,
-                            source = "home_search",
-                            timeContext = environment.timeContext,
-                            alignOwnMessagesRight = environment.alignOwnMessagesRight,
-                            compactConsecutiveMessages = environment.compactConsecutiveMessages,
-                            storeScope = environment.storeScope
+                                bridge = environment.bridge,
+                                request = resolution.request,
+                                source = "home_search",
+                                timeContext = environment.timeContext,
+                                alignOwnMessagesRight = environment.alignOwnMessagesRight,
+                                compactConsecutiveMessages = environment.compactConsecutiveMessages,
+                                storeScope = environment.storeScope,
+                                conversationServerId = searchServerId,
                             )
                         }
                     if (opened) {
@@ -1405,7 +1408,11 @@ private fun HomeSearchRouterContent(
                             openHomeSearchEntityWithDirectMessage(
                                 entity = tapped,
                                 openDirectMessage = { identity ->
-                                    searchChannelRepository.openPinnedMemberDirectMessage(identity, searchSnapshot)?.also { result ->
+                                    searchChannelRepository.openPinnedMemberDirectMessage(
+                                        identity = identity,
+                                        homeSnapshot = searchSnapshot,
+                                        serverId = searchServerId?.trim()?.takeIf { it.isNotBlank() }?.let(::ServerId),
+                                    )?.also { result ->
                                         if (result is DataResult.Content) {
                                             environment.sharedHomeStore?.dispatch(SharedHomeIntent.Refresh)
                                         }
@@ -1607,7 +1614,8 @@ private fun HomeSavedRouterContent(
                             timeContext = environment.timeContext,
                             alignOwnMessagesRight = environment.alignOwnMessagesRight,
                             compactConsecutiveMessages = environment.compactConsecutiveMessages,
-                            storeScope = environment.storeScope
+                            storeScope = environment.storeScope,
+                            conversationServerId = savedServerId,
                         )
                     }
                 }
@@ -1797,7 +1805,8 @@ private fun HomeDraftsRouterContent(
                         timeContext = environment.timeContext,
                         alignOwnMessagesRight = environment.alignOwnMessagesRight,
                         compactConsecutiveMessages = environment.compactConsecutiveMessages,
-                        storeScope = environment.storeScope
+                        storeScope = environment.storeScope,
+                        conversationServerId = dir.serverId,
                     )
                 }
             },

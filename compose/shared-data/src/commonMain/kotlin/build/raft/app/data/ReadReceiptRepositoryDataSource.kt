@@ -182,7 +182,7 @@ class RealReadReceiptRepository(
         return markChannelReadAll(context.server.id, channelId)
     }
 
-    @RaftCoreInternalApi suspend fun markChannelReadAll(
+    override suspend fun markChannelReadAll(
         serverId: ServerId,
         channelId: ChannelId
     ): DataResult<ReadReceiptResult> {

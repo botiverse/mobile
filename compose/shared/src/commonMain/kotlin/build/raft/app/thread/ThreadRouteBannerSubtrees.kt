@@ -19,6 +19,7 @@ import build.raft.app.shell.RaftChildPage
 import build.raft.app.shell.RaftForegroundBannerHandoff
 import build.raft.app.shell.RaftForegroundMessageBannerView
 import build.raft.app.shell.foregroundBannerMemberServerId
+import build.raft.app.shell.withRaftConversationServer
 import build.raft.app.shell.withRaftShellStoreScope
 
 // Subtrees of the banner host's content lambda in `SharedThreadRouteContentContent`, moved verbatim
@@ -84,6 +85,7 @@ internal fun ThreadRouteAssistantPanel(
                 launch?.let {
                     threadLaunchPageData(it)
                         .withRaftShellStoreScope(RaftShellStoreScope.create(storeScope.shellInstanceId, otter.serverId))
+                        .withRaftConversationServer(otter.serverId)
                 }
             }
         LaunchedEffect(dmPageData == null) {

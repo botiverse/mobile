@@ -27,6 +27,7 @@ import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
 import build.raft.app.model.serverPermissionsForRole
 import build.raft.app.shell.openRaftPage
+import build.raft.app.shell.withRaftConversationServer
 
 /**
  * Thread-scoped host for clickable reminder system notices (`reminder_runs_v0`,
@@ -130,7 +131,10 @@ internal fun rememberThreadReminderNoticeHost(
                     }
                     pager.openRaftPage(
                         pageName = MEMBER_DETAIL_PAGE,
-                        pageData = pageData,
+                        pageData =
+                            pageData.withRaftConversationServer(
+                                effectiveServerId ?: storeScope.conversationServerId ?: storeScope.initialServerId
+                            ),
                         storeScopeOverride = storeScope,
                         onMissingScope = {
                             bridge.logWarn("thread_reminder_notice_open_skip reason=missing_shell_scope agentId=$ownerAgentId")

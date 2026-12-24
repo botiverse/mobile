@@ -153,7 +153,7 @@ internal fun SharedMembersScreen(
     onForegroundActivity: (String) -> Unit = {},
     onSessionServersRefreshed: (StoredAuthSession) -> Unit = {},
     /** The split detail's DM button: open the DM in the shell (Chat, the DM selected); false = a page. */
-    openDirectMessageInShell: ((ThreadLaunchConversationIdentity) -> Boolean)? = null,
+    openDirectMessageInShell: ((ThreadLaunchConversationIdentity, String?) -> Boolean)? = null,
 ) {
     val errorStrings = localizedErrorPresentationStrings()
     val membersTitle = stringResource(Res.string.tab_members)

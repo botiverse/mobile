@@ -55,9 +55,20 @@ import kotlinx.coroutines.flow.update
             if (_pending.compareAndSet(current, current + key)) break
         }
         return try {
+            val targetServer = cleanServerId?.let(::ServerId)
             when (peerKind) {
-                MemberKind.Agent -> channelRepository.openAgentDirectMessage(peerId)
-                MemberKind.Human -> channelRepository.openUserDirectMessage(peerId)
+                MemberKind.Agent ->
+                    if (targetServer != null) {
+                        channelRepository.openAgentDirectMessage(targetServer, peerId)
+                    } else {
+                        channelRepository.openAgentDirectMessage(peerId)
+                    }
+                MemberKind.Human ->
+                    if (targetServer != null) {
+                        channelRepository.openUserDirectMessage(targetServer, peerId)
+                    } else {
+                        channelRepository.openUserDirectMessage(peerId)
+                    }
                 MemberKind.System, MemberKind.External -> DataResult.Empty(EmptyReason.NoChannels)
             }
         } finally {

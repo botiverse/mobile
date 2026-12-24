@@ -14,6 +14,7 @@ import build.raft.app.shell.openRaftPage
 import build.raft.app.shell.raftBottomSafeAreaPadding
 import build.raft.app.shell.raftShellStoreScope
 import build.raft.app.shell.raftTopSafeAreaPadding
+import build.raft.app.shell.withRaftConversationServer
 import build.raft.app.thread.ArchivedNameCollisionBanner
 import build.raft.app.thread.ChannelProfileUpdateStatus
 import build.raft.app.thread.RaftLongMessageCollapseConversationSetting
@@ -256,6 +257,31 @@ internal fun JSONObject.toChannelSettingsRouteOrNull(): ChannelSettingsRoute? {
     val serverId = optString("serverId").trim().takeIf(String::isNotBlank)?.let(::ServerId) ?: return null
     val channelId = optString("channelId").trim().takeIf(String::isNotBlank)?.let(::ChannelId) ?: return null
     return ChannelSettingsRoute(serverId = serverId, channelId = channelId)
+}
+
+internal fun Pager.openChannelSettingsConversation(
+    conversation: ThreadLaunchConversationIdentity,
+    serverId: ServerId,
+    storeScope: RaftShellStoreScope,
+    onWarn: (String) -> Unit,
+    beforeOpen: () -> Unit = {},
+): Boolean {
+    val launch =
+        buildStandaloneConversationThreadLaunchPayload(
+            conversation = conversation,
+            timeContext = null,
+            onWarn = onWarn,
+        )
+    beforeOpen()
+    if (launch == null) {
+        onWarn("channel_settings_archived_open_rejected reason=identity_unresolved")
+        return false
+    }
+    return openRaftPage(
+        THREAD_PAGE,
+        threadLaunchPageData(launch).withRaftConversationServer(serverId.value),
+        storeScopeOverride = storeScope,
+    )
 }
 
 internal fun channelSettingsCanManage(content: SharedHomeContentState): Boolean =
@@ -945,18 +971,13 @@ private fun ChannelSettingsPageScreen() {
             is ChannelSettingsEffect.OpenChannel -> {
                 confirm = null
                 if (effect.unarchived) homeStore?.dispatch(SharedHomeIntent.Refresh)
-                val launch =
-                    buildStandaloneConversationThreadLaunchPayload(
-                        conversation = effect.conversation,
-                        timeContext = null,
-                        onWarn = bridge::logWarn,
-                    )
-                router.closePage()
-                if (launch != null) {
-                    pager.openRaftPage(THREAD_PAGE, threadLaunchPageData(launch), storeScopeOverride = storeScope)
-                } else {
-                    bridge.logWarn("channel_settings_archived_open_rejected reason=identity_unresolved")
-                }
+                pager.openChannelSettingsConversation(
+                    conversation = effect.conversation,
+                    serverId = route.serverId,
+                    storeScope = storeScope,
+                    onWarn = bridge::logWarn,
+                    beforeOpen = router::closePage,
+                )
             }
             null -> Unit
         }

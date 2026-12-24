@@ -13,6 +13,8 @@ import build.raft.app.data.normalizedOrNull
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.module.RouterModule
 import build.raft.app.compat.pager.Pager
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 internal const val RAFT_SHELL_INSTANCE_ID = "slockShellInstanceId"
 const val RAFT_SHELL_SERVER_ID = "slockShellServerId"
@@ -96,6 +98,13 @@ internal fun JSONObject.withRaftConversationServer(serverId: String?): JSONObjec
     val normalized = serverId?.trim()?.takeIf { it.isNotBlank() } ?: return this
     return put(RAFT_CONVERSATION_SERVER_ID, normalized)
 }
+
+internal fun JsonObject.raftConversationServerIdOrNull(): String? =
+    (this[RAFT_CONVERSATION_SERVER_ID] as? JsonPrimitive)
+        ?.takeIf { it.isString }
+        ?.content
+        ?.trim()
+        ?.takeIf { it.isNotBlank() }
 
 /**
  * The scope of a conversation page. It keeps the server the page was opened under for the page's

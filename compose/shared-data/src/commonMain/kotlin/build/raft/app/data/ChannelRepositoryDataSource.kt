@@ -114,8 +114,12 @@ private suspend fun RaftNetworkClient.setChannelVisitorVisible(
 ): HomeNetworkResponse =
     request(priority, "channels/${channelId.value}", method = "PATCH", bodyText = bodyText)
 
-private suspend fun RaftNetworkClient.openDirectMessage(priority: DataRequestPriority, bodyText: String): HomeNetworkResponse =
-    request(priority, "channels/dm", method = "POST", bodyText = bodyText)
+private suspend fun RaftNetworkClient.openDirectMessage(
+    priority: DataRequestPriority,
+    bodyText: String,
+    serverId: ServerId? = null,
+): HomeNetworkResponse =
+    request(priority, "channels/dm", method = "POST", bodyText = bodyText, serverIdOverride = serverId)
 
 private suspend fun RaftNetworkClient.setChannelActivityMuted(
     priority: DataRequestPriority,
@@ -181,12 +185,36 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
             source = "dm_open_agent"
         )
 
+    override suspend fun openAgentDirectMessage(
+        serverId: ServerId,
+        agentId: MemberId,
+    ): DataResult<OpenDirectMessageResult> =
+        openDirectMessage(
+            memberId = agentId,
+            expectedPeerKind = MemberKind.Agent,
+            bodyText = buildOpenAgentDirectMessageBody(agentId),
+            source = "dm_open_agent",
+            serverId = serverId,
+        )
+
     override suspend fun openUserDirectMessage(userId: MemberId): DataResult<OpenDirectMessageResult> =
         openDirectMessage(
             memberId = userId,
             expectedPeerKind = MemberKind.Human,
             bodyText = buildOpenUserDirectMessageBody(userId),
             source = "dm_open_user"
+        )
+
+    override suspend fun openUserDirectMessage(
+        serverId: ServerId,
+        userId: MemberId,
+    ): DataResult<OpenDirectMessageResult> =
+        openDirectMessage(
+            memberId = userId,
+            expectedPeerKind = MemberKind.Human,
+            bodyText = buildOpenUserDirectMessageBody(userId),
+            source = "dm_open_user",
+            serverId = serverId,
         )
 
     override suspend fun createChannel(request: CreateChannelRequest): DataResult<CreateChannelResult> {
@@ -432,13 +460,15 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
         memberId: MemberId,
         expectedPeerKind: MemberKind,
         bodyText: String,
-        source: String
+        source: String,
+        serverId: ServerId? = null,
     ): DataResult<OpenDirectMessageResult> {
-        currentContext() ?: return authRequired()
+        val context = if (serverId != null) serverContext(serverId) else currentContext()
+        context ?: return authRequired()
         if (memberId.value.isBlank()) return DataResult.Empty(EmptyReason.NoChannels)
         return executeChannel(
             emptyReason = EmptyReason.NoChannels,
-            block = { networkClient.openDirectMessage(DataRequestPriority.Foreground, bodyText) },
+            block = { networkClient.openDirectMessage(DataRequestPriority.Foreground, bodyText, context.server.id) },
             source = source,
             mapper = { responseBody ->
                 val result =

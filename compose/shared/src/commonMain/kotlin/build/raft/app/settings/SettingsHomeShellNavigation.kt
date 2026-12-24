@@ -1156,12 +1156,27 @@ internal fun appShellHomeConversationOpenAllowed(
 ): Boolean = authoritativeHomeStartAllowed || cachedRestoreUsable
 
 /** A Home tap held while [appShellHomeConversationOpenAllowed] is false (Hands 6134cf15). */
+/**
+ * Wide-rail DM / Lounge opens only navigate inside the shell's Chat pane when the conversation's
+ * server still matches the shell's live selected server; otherwise the caller falls back to a
+ * standalone conversation page pinned to [targetServerId] without hijacking the active tab.
+ */
+internal fun appShellDirectMessageOpenInShellAllowed(
+    targetServerId: String?,
+    liveServerId: String?,
+): Boolean {
+    val cleanTarget = targetServerId?.trim()?.takeIf(String::isNotBlank) ?: return true
+    val cleanLive = liveServerId?.trim()?.takeIf(String::isNotBlank) ?: return true
+    return cleanTarget == cleanLive
+}
+
 internal data class DeferredHomeConversationOpen(
     val conversation: ThreadLaunchConversationIdentity,
     val source: String,
     val anchorMessageId: String?,
     val originFallback: ThreadLaunchOriginFallback?,
     val requestedAt: kotlin.time.TimeMark,
+    val conversationServerId: String? = null,
 )
 
 /**

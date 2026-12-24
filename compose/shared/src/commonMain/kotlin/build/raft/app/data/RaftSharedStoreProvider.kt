@@ -5602,6 +5602,7 @@ internal class RaftSharedStoreProvider private constructor(
         markChannelUnread: suspend (ChannelId) -> DataResult<ReadReceiptResult> = {
             DataResult.Empty(EmptyReason.NoMessages)
         },
+        markChannelUnreadForServer: (suspend (ServerId, ChannelId) -> DataResult<ReadReceiptResult>)? = null,
         markConversationReadAll: suspend (ChannelId) -> DataResult<ReadReceiptResult> = {
             DataResult.Empty(EmptyReason.NoMessages)
         },
@@ -5628,6 +5629,7 @@ internal class RaftSharedStoreProvider private constructor(
                 updateServerOrder = updateServerOrder,
                 markChannelReadAll = markChannelReadAll,
                 markChannelUnread = markChannelUnread,
+                markChannelUnreadForServer = markChannelUnreadForServer,
                 markConversationReadAll = markConversationReadAll,
                 archiveChannel = archiveChannel,
                 leaveChannel = leaveChannel,
@@ -5659,6 +5661,7 @@ internal class RaftSharedStoreProvider private constructor(
                 updateServerOrder = updateServerOrder,
                 markChannelReadAll = markChannelReadAll,
                 markChannelUnread = markChannelUnread,
+                markChannelUnreadForServer = markChannelUnreadForServer,
                 markConversationReadAll = markConversationReadAll,
                 archiveChannel = archiveChannel,
                 leaveChannel = leaveChannel,

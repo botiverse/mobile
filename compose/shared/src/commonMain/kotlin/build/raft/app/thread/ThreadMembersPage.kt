@@ -245,6 +245,7 @@ import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.RealExternalInvitesDataSource
 import build.raft.app.ThreadAddMemberPanel
 import build.raft.app.shell.authenticatedRouteOwnerOrNull
+import build.raft.app.shell.withRaftConversationServer
 import build.raft.app.available
 import build.raft.app.compat.pager.Page
 import build.raft.app.compat.module.RouterModule
@@ -1040,7 +1041,7 @@ private fun ThreadMembersPageScreen() {
                 }
             pager.openRaftPage(
                 pageName = MEMBER_DETAIL_PAGE,
-                pageData = pageData,
+                pageData = pageData.withRaftConversationServer(route.serverId.value),
                 onMissingScope = {
                     bridge.toast(unableToOpenProfileLabel)
                     bridge.logWarn(
@@ -1083,7 +1084,7 @@ private fun ThreadMembersPageScreen() {
             )
             pager.openRaftPage(
                 pageName = MEMBER_DETAIL_PAGE,
-                pageData = pageData,
+                pageData = pageData.withRaftConversationServer(route.serverId.value),
                 onMissingScope = {
                     bridge.toast(unableToOpenProfileLabel)
                     bridge.logWarn(

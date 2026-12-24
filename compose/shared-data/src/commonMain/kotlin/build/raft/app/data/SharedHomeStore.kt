@@ -169,6 +169,7 @@ private data class HomeNotificationAuthority(
     private var markChannelUnread: suspend (ChannelId) -> DataResult<ReadReceiptResult> = {
         DataResult.Empty(EmptyReason.NoMessages)
     },
+    private var markChannelUnreadForServer: (suspend (ServerId, ChannelId) -> DataResult<ReadReceiptResult>)? = null,
     /** Sidebar "Mark All as Read": `POST channels/:id/conversation-read-all` (channel + followed threads). */
     private var markConversationReadAll: suspend (ChannelId) -> DataResult<ReadReceiptResult> = {
         DataResult.Empty(EmptyReason.NoMessages)
@@ -818,6 +819,7 @@ private data class HomeNotificationAuthority(
         markChannelUnread: suspend (ChannelId) -> DataResult<ReadReceiptResult> = {
             DataResult.Empty(EmptyReason.NoMessages)
         },
+        markChannelUnreadForServer: (suspend (ServerId, ChannelId) -> DataResult<ReadReceiptResult>)? = this.markChannelUnreadForServer,
         markConversationReadAll: suspend (ChannelId) -> DataResult<ReadReceiptResult> = {
             DataResult.Empty(EmptyReason.NoMessages)
         },
@@ -856,6 +858,7 @@ private data class HomeNotificationAuthority(
         this.updateServerOrder = updateServerOrder
         this.markChannelReadAll = markChannelReadAll
         this.markChannelUnread = markChannelUnread
+        this.markChannelUnreadForServer = markChannelUnreadForServer
         this.markConversationReadAll = markConversationReadAll
         this.archiveChannel = archiveChannel
         this.leaveChannel = leaveChannel
@@ -7086,7 +7089,8 @@ private data class HomeNotificationAuthority(
         applyHomeSnapshotLocally { it.withConversationUnread(conversationId, nextUnread) }
         val readOwner = readReceiptOwnerFactory?.invoke(serverId.value, accountId.value)
         if (readOwner != null) readReceiptCoordinator?.settleReadsBeforeUnread(readOwner, channelId)
-        when (val result = markChannelUnread(channelId)) {
+        val result = markChannelUnreadForServer?.invoke(serverId, channelId) ?: markChannelUnread(channelId)
+        when (result) {
             is DataResult.Content -> {
                 if (readOwner != null) readReceiptCoordinator?.noteUnreadAnswer(readOwner, channelId, result.data)
                 // The read point may not have moved (a mark), or moved back: the next open must send its

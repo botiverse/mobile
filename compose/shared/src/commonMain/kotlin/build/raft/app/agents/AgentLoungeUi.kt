@@ -1371,6 +1371,7 @@ internal fun rememberThreadPageLounge(
                                                 networkClient = stores.networkClient(storeScope),
                                             ),
                                         sharedHomeStore = sharedHomeStore,
+                                        serverId = ServerId(cleanServerId),
                                     )
                                 } finally {
                                     openingPrivateDm = false

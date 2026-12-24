@@ -755,7 +755,17 @@ interface ChannelRepository {
     suspend fun getChannelsIncludingArchived(serverId: ServerId): DataResult<ChannelSnapshot> = getChannels(serverId)
     suspend fun getDirectMessages(serverId: ServerId): DataResult<DirectMessageSnapshot>
     suspend fun openAgentDirectMessage(agentId: MemberId): DataResult<OpenDirectMessageResult>
+
+    /** [openAgentDirectMessage] sent to [serverId], the server the member profile was opened under. */
+    suspend fun openAgentDirectMessage(serverId: ServerId, agentId: MemberId): DataResult<OpenDirectMessageResult> =
+        openAgentDirectMessage(agentId)
+
     suspend fun openUserDirectMessage(userId: MemberId): DataResult<OpenDirectMessageResult>
+
+    /** [openUserDirectMessage] sent to [serverId], the server the member profile was opened under. */
+    suspend fun openUserDirectMessage(serverId: ServerId, userId: MemberId): DataResult<OpenDirectMessageResult> =
+        openUserDirectMessage(userId)
+
     suspend fun createChannel(request: CreateChannelRequest): DataResult<CreateChannelResult>
     suspend fun joinChannel(channelId: ChannelId): DataResult<ChannelJoinResult>
     suspend fun leaveChannel(channelId: ChannelId): DataResult<ChannelLeaveResult>
@@ -826,6 +836,11 @@ interface ReadReceiptRepository {
     suspend fun getUnreadCounts(serverId: ServerId): DataResult<ChannelUnreadSnapshot>
     suspend fun markChannelReadToSeq(channelId: ChannelId, seq: Long): DataResult<ReadReceiptResult>
     suspend fun markChannelReadAll(channelId: ChannelId): DataResult<ReadReceiptResult>
+
+    /** [markChannelReadAll] sent to [serverId], the server the conversation was opened under. */
+    suspend fun markChannelReadAll(serverId: ServerId, channelId: ChannelId): DataResult<ReadReceiptResult> =
+        markChannelReadAll(channelId)
+
     suspend fun markChannelUnread(channelId: ChannelId): DataResult<ReadReceiptResult>
 
     /** [markChannelUnread] sent to [serverId], the server the conversation was opened under. */

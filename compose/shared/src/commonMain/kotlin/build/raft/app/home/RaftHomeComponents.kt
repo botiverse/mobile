@@ -63,6 +63,7 @@ import build.raft.app.shell.RaftNativeTabBarAvatar
 import build.raft.app.shell.RaftNativeTabBarCover
 import build.raft.app.shell.RaftSideColumnPosture
 import build.raft.app.shell.openRaftPage
+import build.raft.app.shell.withRaftConversationServer
 import build.raft.app.shell.rememberRaftHeaderSyncStatusUi
 import build.raft.app.shell.rememberRaftNativeHeaderStatusText
 import build.raft.app.shell.raftAppBottomTabBarContentInset
@@ -1181,14 +1182,19 @@ private fun RaftHomePageContent(routeVisibleTick: Int = 0) {
             standaloneScope.launch {
                 val homeSnapshot = standaloneHomeStore.snapshotFor(ServerId(payload.currentServerId))
                 val result =
-                    standaloneChannelRepository.openPinnedMemberDirectMessage(identity, homeSnapshot)
+                    standaloneChannelRepository.openPinnedMemberDirectMessage(
+                        identity = identity,
+                        homeSnapshot = homeSnapshot,
+                        serverId = ServerId(payload.currentServerId),
+                    )
                         ?: return@launch
                 when (result) {
                     is DataResult.Content -> {
                         standaloneHomeStore.dispatch(SharedHomeIntent.Refresh)
                         pager.openThreadPageFromConversation(
                             result.data.conversation,
-                            "${payload.instanceId}:${identity.kind.memberKindWireValue()}:${identity.memberId.value}"
+                            "${payload.instanceId}:${identity.kind.memberKindWireValue()}:${identity.memberId.value}",
+                            payload.currentServerId,
                         )
                     }
                     is DataResult.Empty -> bridge.toast(unableToOpenDirectMessage)
@@ -1261,12 +1267,13 @@ private fun openThreadPageFromConversationId(
         buildHomeConversationThreadLaunchPayload(payload, conversationId)
             ?: return
     if (!homeConversationOpenBarrier.tryAcquire(launchPayload.instanceId)) return
-    pager.openRaftPage(THREAD_PAGE, threadLaunchPageData(launchPayload))
+    pager.openRaftPage(THREAD_PAGE, threadLaunchPageData(launchPayload).withRaftConversationServer(payload.currentServerId))
 }
 
 private fun Pager.openThreadPageFromConversation(
     conversation: HomeDirectMessageRow,
-    instanceIdOverride: String
+    instanceIdOverride: String,
+    conversationServerId: String?,
 ) {
     val launchPayload =
         buildStandaloneConversationThreadLaunchPayload(
@@ -1274,7 +1281,7 @@ private fun Pager.openThreadPageFromConversation(
             timeContext = null,
             instanceIdOverride = instanceIdOverride
         ) ?: return
-    openRaftPage(THREAD_PAGE, threadLaunchPageData(launchPayload))
+    openRaftPage(THREAD_PAGE, threadLaunchPageData(launchPayload).withRaftConversationServer(conversationServerId))
 }
 
 /**
@@ -1284,13 +1291,14 @@ private fun Pager.openThreadPageFromConversation(
 internal suspend fun ChannelRepository.openPinnedMemberDirectMessage(
     identity: MemberDetailIdentity,
     homeSnapshot: HomeSnapshot?,
-    directMessageOpens: RaftDirectMessageOpens = RaftDirectMessageOpens.shared
+    directMessageOpens: RaftDirectMessageOpens = RaftDirectMessageOpens.shared,
+    serverId: ServerId? = homeSnapshot?.server?.id,
 ): DataResult<OpenDirectMessageResult>? =
     when (identity.kind) {
         MemberKind.Agent, MemberKind.Human ->
             directMessageOpens.open(
                 channelRepository = this,
-                serverId = homeSnapshot?.server?.id,
+                serverId = serverId?.value?.trim()?.takeIf { it.isNotBlank() }?.let(::ServerId) ?: homeSnapshot?.server?.id,
                 peerKind = identity.kind,
                 peerId = identity.memberId,
                 homeSnapshot = homeSnapshot

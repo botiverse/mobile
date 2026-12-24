@@ -668,6 +668,11 @@ class AgentDmLinkTest {
                     openDmAgentCalls += agentId.value
                     return openDmOutcome(agentId)
                 }
+
+                override suspend fun openAgentDirectMessage(
+                    serverId: ServerId,
+                    agentId: MemberId,
+                ): DataResult<OpenDirectMessageResult> = openAgentDirectMessage(agentId)
             }
 
         override fun currentSession(): StoredAuthSession? = sessionState
