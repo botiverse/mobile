@@ -189,6 +189,8 @@ import build.raft.app.data.normalizeSidebarCustomSections
 import build.raft.app.data.normalizeSidebarSectionOrder
 import build.raft.app.data.normalizeSidebarSectionPlacements
 import build.raft.app.data.resolveSidebarPlacementSectionId
+import build.raft.app.data.RaftHomeSectionCollapseKey
+import build.raft.app.data.RaftHomeSectionCollapseStore
 import build.raft.app.data.RaftSidebarHideEmptySectionsDefault
 import build.raft.app.data.ScreenError
 import build.raft.app.data.APP_UPDATE_HOME_NOTIFICATION_ID
@@ -1962,6 +1964,8 @@ internal data class RaftStructuralHomeShellData(
     val sectionPlacements: List<SettingsServerSidebarSectionPlacement> = emptyList(),
     /** Web "Display > Hide Empty Sections" (a local, not server-synced, preference). */
     val hideEmptySections: Boolean = RaftSidebarHideEmptySectionsDefault,
+    /** Where a section header tap is remembered between app opens; null keeps it for this screen only. */
+    val sectionCollapseStore: RaftHomeSectionCollapseStore? = null,
     /** Web "Display > Joined channels only" (a per-server, local-only preference). */
     val joinedChannelsOnly: Boolean = RaftSidebarJoinedChannelsOnlyDefault,
     val canArchiveChannels: Boolean = false,
@@ -2124,6 +2128,7 @@ internal fun RaftStructuralHomeShell(
     sectionOrder: List<String> = emptyList(),
     sectionPlacements: List<SettingsServerSidebarSectionPlacement> = emptyList(),
     hideEmptySections: Boolean = RaftSidebarHideEmptySectionsDefault,
+    sectionCollapseStore: RaftHomeSectionCollapseStore? = null,
     joinedChannelsOnly: Boolean = RaftSidebarJoinedChannelsOnlyDefault,
     canArchiveChannels: Boolean = false,
     canCreateChannel: Boolean = true,
@@ -2267,6 +2272,7 @@ internal fun RaftStructuralHomeShell(
                 sectionOrder = sectionOrder,
                 sectionPlacements = sectionPlacements,
                 hideEmptySections = hideEmptySections,
+                sectionCollapseStore = sectionCollapseStore,
                 joinedChannelsOnly = joinedChannelsOnly,
                 canArchiveChannels = canArchiveChannels,
                 canCreateChannel = canCreateChannel,
@@ -2476,10 +2482,11 @@ private fun RaftStructuralHomeShellContent(
     val diagnosticsLogger = callbacks.diagnosticsLogger
     val onPinMenuDismiss = callbacks.onPinMenuDismiss
     val onListPositionSnapshot = callbacks.onListPositionSnapshot
-    var channelsExpanded by remember { mutableStateOf(true) }
-    var jointChannelsExpanded by remember { mutableStateOf(true) }
-    var directMessagesExpanded by remember { mutableStateOf(true) }
-    var pinnedExpanded by remember(currentServerId) { mutableStateOf(true) }
+    val sectionCollapse = remember(data.sectionCollapseStore) { HomeSectionCollapseState(data.sectionCollapseStore) }
+    val channelsExpanded = !sectionCollapse.isCollapsed(RaftHomeSectionCollapseKey.Channels)
+    val jointChannelsExpanded = !sectionCollapse.isCollapsed(RaftHomeSectionCollapseKey.JointChannels)
+    val directMessagesExpanded = !sectionCollapse.isCollapsed(RaftHomeSectionCollapseKey.DirectMessages)
+    val pinnedExpanded = !sectionCollapse.isCollapsed(RaftHomeSectionCollapseKey.Pinned)
     var channelSortModeState by remember(currentServerId) { mutableStateOf(RaftSidebarSortMode.fromWireValue(channelSortMode)) }
     var jointChannelSortModeState by remember(currentServerId) { mutableStateOf(RaftSidebarSortMode.fromWireValue(jointChannelSortMode)) }
     var directMessageSortMode by remember(currentServerId) { mutableStateOf(RaftSidebarSortMode.fromWireValue(dmSortMode)) }
@@ -2553,10 +2560,13 @@ private fun RaftStructuralHomeShellContent(
         }
     var sortOverlaySection by remember(currentServerId) { mutableStateOf<RaftHomeSortSection?>(null) }
     var activeMenuSection by remember(currentServerId) { mutableStateOf<RaftHomeSortSection?>(null) }
-    // task #512: custom-section UI state — collapsed ids, the header context
-    // menu, the create/rename dialog, the delete confirmation, and the
-    // move-to-section submenu target.
-    var collapsedCustomSectionIds by remember(currentServerId) { mutableStateOf(setOf<String>()) }
+    val collapsedCustomSectionIds =
+        customSections.mapNotNullTo(HashSet()) { section ->
+            section.id.takeIf { sectionCollapse.isCollapsed(RaftHomeSectionCollapseKey.custom(it)) }
+        }
+    // task #512: custom-section UI state — the header context menu, the
+    // create/rename dialog, the delete confirmation, and the move-to-section
+    // submenu target.
     var activeSectionMenuId by remember(currentServerId) { mutableStateOf<String?>(null) }
     var sectionMenuAnchor by remember(currentServerId) { mutableStateOf<RaftPopoverAnchor?>(null) }
     var activeCustomSectionAddMenuId by remember(currentServerId) { mutableStateOf<String?>(null) }
@@ -3299,7 +3309,7 @@ private fun RaftStructuralHomeShellContent(
                                                             if (it) RaftSidebarAction.ExpandSection else RaftSidebarAction.CollapseSection,
                                                             RaftSidebarActionSurface.SectionHeader,
                                                         )
-                                                        pinnedExpanded = it
+                                                        sectionCollapse.setCollapsed(RaftHomeSectionCollapseKey.Pinned, !it)
                                                     }
                                                 },
                                                 longPressIdentity = "$currentServerId:system:pinned",
@@ -3537,7 +3547,7 @@ private fun RaftStructuralHomeShellContent(
                                                             if (it) RaftSidebarAction.ExpandSection else RaftSidebarAction.CollapseSection,
                                                             RaftSidebarActionSurface.SectionHeader,
                                                         )
-                                                        jointChannelsExpanded = it
+                                                        sectionCollapse.setCollapsed(RaftHomeSectionCollapseKey.JointChannels, !it)
                                                     }
                                                 },
                                                 longPressIdentity = "$currentServerId:system:joint",
@@ -3659,7 +3669,7 @@ private fun RaftStructuralHomeShellContent(
                                                             if (it) RaftSidebarAction.ExpandSection else RaftSidebarAction.CollapseSection,
                                                             RaftSidebarActionSurface.SectionHeader,
                                                         )
-                                                        channelsExpanded = it
+                                                        sectionCollapse.setCollapsed(RaftHomeSectionCollapseKey.Channels, !it)
                                                     }
                                                 },
                                                 longPressIdentity = "$currentServerId:system:channels",
@@ -3797,7 +3807,7 @@ private fun RaftStructuralHomeShellContent(
                                                             if (it) RaftSidebarAction.ExpandSection else RaftSidebarAction.CollapseSection,
                                                             RaftSidebarActionSurface.SectionHeader,
                                                         )
-                                                        directMessagesExpanded = it
+                                                        sectionCollapse.setCollapsed(RaftHomeSectionCollapseKey.DirectMessages, !it)
                                                     }
                                                 },
                                                 longPressIdentity = "$currentServerId:system:dms",
@@ -3971,12 +3981,10 @@ private fun RaftStructuralHomeShellContent(
                                                             if (expanded) RaftSidebarAction.ExpandSection else RaftSidebarAction.CollapseSection,
                                                             RaftSidebarActionSurface.SectionHeader,
                                                         )
-                                                        collapsedCustomSectionIds =
-                                                            if (expanded) {
-                                                                collapsedCustomSectionIds - customSection.id
-                                                            } else {
-                                                                collapsedCustomSectionIds + customSection.id
-                                                            }
+                                                        sectionCollapse.setCollapsed(
+                                                            RaftHomeSectionCollapseKey.custom(customSection.id),
+                                                            !expanded,
+                                                        )
                                                     }
                                                 },
                                                 longPressIdentity = "$currentServerId:${customSection.id}",
