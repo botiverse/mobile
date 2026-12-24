@@ -229,12 +229,14 @@ private fun membersAgentActivityOverviewBindingOrNull(
     store: build.raft.app.data.SharedAgentActivityOverviewStore?,
     enabled: Boolean,
     sentPreviews: MembersAgentNowSentPreviewsBinding? = null,
+    liveWait: MembersAgentLiveWaitSource? = null,
 ): MembersAgentActivityOverviewBinding? {
     if (!enabled || store == null) return null
     return MembersAgentActivityOverviewBinding(
         state = store.state,
         onIntent = store::dispatch,
         sentPreviews = sentPreviews,
+        liveWait = liveWait,
     )
 }
 
@@ -1550,6 +1552,14 @@ internal fun MemberDetailPageContent(
                         } else {
                             null
                         }
+                    val agentLiveWait =
+                        remember(provider.serverMembersStore, current.server.id, member.id) {
+                            val store = provider.serverMembersStore
+                            MembersAgentLiveWaitSource(
+                                flow = store.agentLiveWaitFlow(current.server.id, member.id.value),
+                                current = { store.currentAgentLiveWait(current.server.id, member.id.value) },
+                            )
+                        }
                     MembersDetailContent(
                         member = member,
                         currentUserId = current.currentUserId,
@@ -1562,6 +1572,7 @@ internal fun MemberDetailPageContent(
                                 store = activityOverviewStore,
                                 enabled = overviewAllowed,
                                 sentPreviews = nowSentPreviewsBinding,
+                                liveWait = agentLiveWait,
                             ),
                         runtimeModels = MembersAgentRuntimeModelInputs(
                             agentMachineRuntimes =
