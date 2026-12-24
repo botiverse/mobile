@@ -279,10 +279,11 @@ internal fun raftArtifactViewerHostExpanded(control: RaftArtifactExpandControl?)
 
 /**
  * `hostExpanded` for a pane-grid [RaftPaneGridExpandControl]: kept alongside the
- * [RaftArtifactExpandControl] overload for row-plan contract tests.
+ * [RaftArtifactExpandControl] overload for row-plan contract tests (non-null so `null` resolves
+ * unambiguously to the [RaftArtifactExpandControl] overload).
  */
-internal fun raftArtifactViewerHostExpanded(control: RaftPaneGridExpandControl?): Boolean? =
-    control?.takeIf { it.shown }?.pressed
+internal fun raftArtifactViewerHostExpanded(control: RaftPaneGridExpandControl): Boolean? =
+    control.takeIf { it.shown }?.pressed
 
 /**
  * True where an Artifact opened here opens in a wide split viewer pane: a conversation, its thread
