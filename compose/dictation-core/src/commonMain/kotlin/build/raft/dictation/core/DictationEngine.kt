@@ -110,6 +110,7 @@ class DictationEngine(
         val sink: DictationTranscriptSink,
         val reusableScopeKey: String? = null,
         val startContext: DictationStartContext? = null,
+        val requestedCaptureProfile: DictationCaptureProfile = DictationCaptureProfile.Raw,
     ) {
         var liveAudioChannel: Channel<QueuedAudioChunk> = Channel(Channel.UNLIMITED)
         var readyReceived: CompletableDeferred<Unit> = CompletableDeferred()
@@ -163,6 +164,7 @@ class DictationEngine(
         var wsConnectStartedAtMs: Long? = null
         var wsConnectedAtMs: Long? = null
         var micPermissionState: DictationMicPermissionState? = null
+        var captureProfile: DictationCaptureProfile? = null
         var parallelPermit: Boolean = false
         var callerContextFallback: Boolean = false
         var reusableActive: Boolean = false
@@ -281,6 +283,7 @@ class DictationEngine(
                 enginePreloaded = enginePreloaded,
                 micWarmed = micWarmed,
                 micPermissionState = micPermissionState,
+                captureProfile = captureProfile,
             )
 
         fun markRecorderNeedsStop() {
@@ -629,6 +632,7 @@ class DictationEngine(
                         sink = sink,
                         reusableScopeKey = request.reusableScopeKey?.trim()?.takeIf { it.isNotEmpty() },
                         startContext = request.startContext,
+                        requestedCaptureProfile = request.captureProfile,
                     )
                 val prev = stateFlow.value
                 activeSession = created
@@ -688,7 +692,7 @@ class DictationEngine(
 
                     val audioStart =
                         try {
-                            session.audioSource.start { pcm16, level ->
+                            session.audioSource.start(session.requestedCaptureProfile) { pcm16, level ->
                                 handleAudioChunk(session, pcm16, level)
                             }
                         } catch (cancellation: CancellationException) {
@@ -713,9 +717,12 @@ class DictationEngine(
                     when (audioStart) {
                         DictationAudioStartResult.Started -> {
                             session.markRecorderNeedsStop()
+                            val activeCaptureProfile =
+                                runCatching { session.audioSource.activeCaptureProfile() }.getOrNull()
                             val micReadyAt = nowMillis()
                             val enteredListening =
                                 synchronized(stateLock) {
+                                    session.captureProfile = activeCaptureProfile
                                     if (session.aborted || activeSession !== session) {
                                         false
                                     } else {
@@ -4760,6 +4767,7 @@ class DictationEngine(
                 enginePreloaded = summary.enginePreloaded ?: timing.enginePreloaded,
                 micWarmed = summary.micWarmed ?: timing.micWarmed,
                 micPermissionState = summary.micPermissionState ?: timing.micPermissionState,
+                captureProfile = summary.captureProfile ?: timing.captureProfile,
                 connectMode = resolvedConnectMode,
             )
         runCatching {

@@ -161,7 +161,20 @@ data class DictationSessionTiming(
     val micWarmed: Boolean? = null,
     /** Mic permission state captured right before `connect_mode` resolved; null if not captured. */
     val micPermissionState: DictationMicPermissionState? = null,
+    /** Actual microphone capture profile active for this session; null when not applicable. */
+    val captureProfile: DictationCaptureProfile? = null,
 )
+
+/**
+ * Closed `capture_profile` enum on `slock.composer.voice_dictation_session` (`#wg-live:#93`):
+ * records the actual microphone capture profile activated on the device (`raw` vs
+ * `voice_processing`). A `null` value means capture profile does not apply (e.g. desktop) or
+ * capture did not start.
+ */
+enum class DictationCaptureProfile(val wire: String) {
+    Raw("raw"),
+    VoiceProcessing("voice_processing"),
+}
 
 /**
  * Closed `mic_permission_state` enum on `slock.composer.voice_dictation_session` (web parity, slock#19601).
@@ -209,6 +222,8 @@ data class DictationSessionSummary(
     val micWarmed: Boolean? = null,
     /** Mic permission state captured right before `connect_mode` resolved (`mic_permission_state`). */
     val micPermissionState: DictationMicPermissionState? = null,
+    /** Actual microphone capture profile activated on the device (`capture_profile`, `#wg-live:#93`). */
+    val captureProfile: DictationCaptureProfile? = null,
     /** `"parallel"` when permit ran concurrently with mic start, `"serial"` otherwise (`connect_mode`). */
     val connectMode: String? = null,
     /** True when the session switched from primary `url` to `fallbackUrl` before `ready`. */
@@ -474,7 +489,7 @@ fun formatDictationSessionTimingLogFields(
     summary: DictationSessionSummary,
     timing: DictationSessionTiming,
 ): Map<String, Any?> =
-    linkedMapOf(
+    linkedMapOf<String, Any?>(
         "mode" to summary.mode.wire,
         "stoppedBy" to summary.stoppedBy.wire,
         "durationMs" to summary.durationMs.coerceAtLeast(0L),
@@ -496,4 +511,9 @@ fun formatDictationSessionTimingLogFields(
         "pcmBytes" to summary.pcmAudioBytes.coerceAtLeast(0L),
         "codecFallback" to (summary.codecFallback?.wire ?: "none"),
         "errorCode" to (summary.errorCode?.wire ?: "none"),
-    )
+    ).apply {
+        val resolvedProfile = summary.captureProfile ?: timing.captureProfile
+        if (resolvedProfile != null) {
+            put("capture_profile", resolvedProfile.wire)
+        }
+    }

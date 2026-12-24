@@ -1,8 +1,10 @@
 package build.raft.app
 
+import android.media.MediaRecorder
 import build.raft.app.data.VoiceDictationPlatformPorts
 import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.DictationCaptureProfile
 import build.raft.dictation.core.computeDictationPcm16LeLevel
 import build.raft.dictation.core.dictationChunkByteSize
 import java.util.concurrent.CopyOnWriteArrayList
@@ -24,6 +26,8 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -568,6 +572,245 @@ class AndroidVoiceDictationAudioRecorderTest {
         assertEquals(recorder, ports.audioSourceProvider())
     }
 
+    @Test
+    fun candidateAudioSourcesDifferentiateRawAndVoiceProcessing() {
+        assertArrayEquals(
+            intArrayOf(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
+            ),
+            androidVoiceDictationCandidateAudioSources(DictationCaptureProfile.Raw),
+        )
+        assertArrayEquals(
+            intArrayOf(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
+            ),
+            androidVoiceDictationCandidateAudioSources(DictationCaptureProfile.VoiceProcessing),
+        )
+    }
+
+    @Test
+    fun selectPcmSourceAttachesNoiseSuppressorForVoiceProcessingAndFallsBackCleanly() {
+        // 1. Raw profile opens VOICE_RECOGNITION without attempting NoiseSuppressor.
+        run {
+            val tried = mutableListOf<Int>()
+            var nsRequested = false
+            val selected =
+                selectAndroidVoiceDictationPcmSource(
+                    captureProfile = DictationCaptureProfile.Raw,
+                    tryOpenRecord = { source ->
+                        tried += source
+                        "rec-$source" to 42
+                    },
+                    createNoiseSuppressor = {
+                        nsRequested = true
+                        null
+                    },
+                    wrap = { _, _, profile -> FakePcmSource(emptyList(), captureProfile = profile) },
+                )
+            assertNotNull(selected)
+            assertEquals(listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION), tried)
+            assertFalse(nsRequested)
+            assertEquals(DictationCaptureProfile.Raw, selected!!.captureProfile)
+        }
+
+        // 2. VoiceProcessing opens VOICE_COMMUNICATION, attaches/enables NoiseSuppressor, and releases it before record.
+        run {
+            val tried = mutableListOf<Int>()
+            val events = mutableListOf<String>()
+            val suppressor =
+                object : AndroidVoiceDictationAudioEffectHandle {
+                    override fun enable(): Boolean {
+                        events += "ns.enable"
+                        return true
+                    }
+
+                    override fun release() {
+                        events += "ns.release"
+                    }
+                }
+            val selected =
+                selectAndroidVoiceDictationPcmSource(
+                    captureProfile = DictationCaptureProfile.VoiceProcessing,
+                    tryOpenRecord = { source ->
+                        tried += source
+                        "rec-$source" to 101
+                    },
+                    createNoiseSuppressor = { sessionId ->
+                        assertEquals(101, sessionId)
+                        suppressor
+                    },
+                    wrap = { record, ns, profile ->
+                        object : AndroidVoiceDictationPcmSource {
+                            override val captureProfile: DictationCaptureProfile = profile
+                            override fun startRecording(): Boolean = true
+                            override fun read(buffer: ByteArray, offset: Int, size: Int): Int = 0
+                            override fun stopAndRelease() {
+                                ns?.release()
+                                events += "record.release:$record"
+                            }
+                        }
+                    },
+                )
+            assertNotNull(selected)
+            assertEquals(listOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION), tried)
+            assertEquals(DictationCaptureProfile.VoiceProcessing, selected!!.captureProfile)
+            selected.stopAndRelease()
+            assertEquals(
+                listOf(
+                    "ns.enable",
+                    "ns.release",
+                    "record.release:rec-${MediaRecorder.AudioSource.VOICE_COMMUNICATION}",
+                ),
+                events,
+            )
+        }
+
+        // 3. VOICE_COMMUNICATION fails -> VOICE_RECOGNITION + enabled NoiseSuppressor reports VoiceProcessing.
+        run {
+            val tried = mutableListOf<Int>()
+            val selected =
+                selectAndroidVoiceDictationPcmSource(
+                    captureProfile = DictationCaptureProfile.VoiceProcessing,
+                    tryOpenRecord = { source ->
+                        tried += source
+                        if (source == MediaRecorder.AudioSource.VOICE_COMMUNICATION) null else "rec-$source" to 202
+                    },
+                    createNoiseSuppressor = {
+                        object : AndroidVoiceDictationAudioEffectHandle {
+                            override fun enable(): Boolean = true
+                            override fun release() = Unit
+                        }
+                    },
+                    wrap = { _, _, profile -> FakePcmSource(emptyList(), captureProfile = profile) },
+                )
+            assertNotNull(selected)
+            assertEquals(
+                listOf(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                ),
+                tried,
+            )
+            assertEquals(DictationCaptureProfile.VoiceProcessing, selected!!.captureProfile)
+        }
+
+        // 4. VOICE_COMMUNICATION fails & NoiseSuppressor fails to enable on VOICE_RECOGNITION -> releases NS and falls back to Raw.
+        run {
+            var nsReleased = false
+            var attachedToWrap: AndroidVoiceDictationAudioEffectHandle? = null
+            val selected =
+                selectAndroidVoiceDictationPcmSource(
+                    captureProfile = DictationCaptureProfile.VoiceProcessing,
+                    tryOpenRecord = { source ->
+                        if (source == MediaRecorder.AudioSource.VOICE_COMMUNICATION) null else "rec-$source" to 303
+                    },
+                    createNoiseSuppressor = {
+                        object : AndroidVoiceDictationAudioEffectHandle {
+                            override fun enable(): Boolean = false
+                            override fun release() {
+                                nsReleased = true
+                            }
+                        }
+                    },
+                    wrap = { _, ns, profile ->
+                        attachedToWrap = ns
+                        FakePcmSource(emptyList(), captureProfile = profile)
+                    },
+                )
+            assertNotNull(selected)
+            assertTrue("disabled NoiseSuppressor must be released immediately", nsReleased)
+            assertNull(attachedToWrap)
+            assertEquals(DictationCaptureProfile.Raw, selected!!.captureProfile)
+        }
+
+        // 5. VOICE_COMMUNICATION & VOICE_RECOGNITION both fail -> final MIC fallback reports Raw without NS.
+        run {
+            var nsRequested = false
+            val selected =
+                selectAndroidVoiceDictationPcmSource(
+                    captureProfile = DictationCaptureProfile.VoiceProcessing,
+                    tryOpenRecord = { source ->
+                        if (source == MediaRecorder.AudioSource.MIC) "rec-mic" to 404 else null
+                    },
+                    createNoiseSuppressor = {
+                        nsRequested = true
+                        null
+                    },
+                    wrap = { _, _, profile -> FakePcmSource(emptyList(), captureProfile = profile) },
+                )
+            assertNotNull(selected)
+            assertFalse(nsRequested)
+            assertEquals(DictationCaptureProfile.Raw, selected!!.captureProfile)
+        }
+    }
+
+    @Test
+    fun recorderForwardsCaptureProfileAndPublishesActiveCaptureProfile() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val requestedProfiles = mutableListOf<DictationCaptureProfile>()
+        var nextSource: AndroidVoiceDictationPcmSource? =
+            FakePcmSource(emptyList(), captureProfile = DictationCaptureProfile.VoiceProcessing)
+        val factory =
+            object : AndroidVoiceDictationPcmSourceFactory {
+                override fun create(sampleRateHz: Int, chunkBytes: Int): AndroidVoiceDictationPcmSource? =
+                    create(sampleRateHz, chunkBytes, DictationCaptureProfile.Raw)
+
+                override fun create(
+                    sampleRateHz: Int,
+                    chunkBytes: Int,
+                    captureProfile: DictationCaptureProfile,
+                ): AndroidVoiceDictationPcmSource? {
+                    requestedProfiles += captureProfile
+                    return nextSource
+                }
+            }
+        val recorder =
+            AndroidVoiceDictationAudioRecorder(
+                permissionRequester = { AndroidRecordAudioPermissionOutcome.Granted },
+                sourceFactory = factory,
+                captureDispatcher = dispatcher,
+                logWarning = {},
+            )
+
+        assertNull(recorder.activeCaptureProfile())
+
+        assertEquals(
+            DictationAudioStartResult.Started,
+            recorder.start(DictationCaptureProfile.VoiceProcessing) { _, _ -> },
+        )
+        assertEquals(DictationCaptureProfile.VoiceProcessing, recorder.activeCaptureProfile())
+        recorder.stop()
+        // Retains last opened profile until next start so telemetry read during/after stop sees it.
+        assertEquals(DictationCaptureProfile.VoiceProcessing, recorder.activeCaptureProfile())
+
+        nextSource = FakePcmSource(emptyList(), captureProfile = DictationCaptureProfile.Raw)
+        assertEquals(
+            DictationAudioStartResult.Started,
+            recorder.start { _, _ -> },
+        )
+        assertEquals(DictationCaptureProfile.Raw, recorder.activeCaptureProfile())
+        recorder.stop()
+
+        // Failed start clears stale profile.
+        nextSource = null
+        assertEquals(
+            DictationAudioStartResult.DeviceUnavailable,
+            recorder.start(DictationCaptureProfile.VoiceProcessing) { _, _ -> },
+        )
+        assertNull(recorder.activeCaptureProfile())
+        assertEquals(
+            listOf(
+                DictationCaptureProfile.VoiceProcessing,
+                DictationCaptureProfile.Raw,
+                DictationCaptureProfile.VoiceProcessing,
+            ),
+            requestedProfiles,
+        )
+    }
+
     private fun pcm16LeChunk(sample: Short, byteSize: Int): ByteArray {
         val out = ByteArray(byteSize)
         val lo = (sample.toInt() and 0xFF).toByte()
@@ -583,6 +826,7 @@ class AndroidVoiceDictationAudioRecorderTest {
 
     private class FakePcmSource(
         private val reads: List<ByteArray>,
+        override val captureProfile: DictationCaptureProfile = DictationCaptureProfile.Raw,
     ) : AndroidVoiceDictationPcmSource {
         private var index = 0
         val releaseCount = AtomicInteger(0)

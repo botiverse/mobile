@@ -1765,4 +1765,75 @@ class SharedServerFeatureFlagsTest {
         assertFalse(failed.prefetch(server).resolved)
         assertFalse(failed.isSyncResumeRefreshEnabled(server))
     }
+
+    @Test
+    fun dictationVoiceProcessingFlagDefaultsOffRespectsServerRulesKillSwitchAndLocalOverride() = runTest {
+        assertEquals("dictation_voice_processing_v0", DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY)
+        assertTrue(DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertFalse(DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
+        assertFalse(DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
+
+        val enabled =
+            SharedServerFeatureFlags(
+                FakeApi(
+                    ok(
+                        """{"evaluations":[{"key":"$DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY","enabled":true,"reason":"server_rule"}]}"""
+                    )
+                )
+            )
+        assertFalse(enabled.isDictationVoiceProcessingEnabled(null))
+        assertFalse(enabled.isDictationVoiceProcessingEnabled(server), "unresolved defaults OFF")
+        enabled.prefetch(server)
+        assertTrue(enabled.isDictationVoiceProcessingEnabled(server))
+        assertFalse(enabled.isDictationVoiceProcessingEnabled(ServerId("s2")), "other server stays OFF until evaluated")
+
+        val missing =
+            SharedServerFeatureFlags(
+                FakeApi(
+                    ok(
+                        """{"evaluations":[{"key":"$DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY","enabled":false,"reason":"$FEATURE_FLAG_REASON_MISSING_FLAG"}]}"""
+                    )
+                )
+            )
+        missing.prefetch(server)
+        assertFalse(missing.isDictationVoiceProcessingEnabled(server), "missing_flag stays OFF")
+
+        val killed =
+            SharedServerFeatureFlags(
+                FakeApi(
+                    ok(
+                        """{"evaluations":[{"key":"$DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY","enabled":false,"reason":"$FEATURE_FLAG_REASON_KILL_SWITCH"}]}"""
+                    )
+                )
+            )
+        killed.prefetch(server)
+        assertFalse(killed.isDictationVoiceProcessingEnabled(server), "kill_switch forces OFF")
+
+        val failed = SharedServerFeatureFlags(FakeApi(HomeNetworkResponse(code = 500, bodyText = null)))
+        assertFalse(failed.prefetch(server).resolved)
+        assertFalse(failed.isDictationVoiceProcessingEnabled(server))
+
+        var now = 1_000L
+        val registry =
+            DiagnosticFeatureFlagOverrideRegistry(
+                nowMillis = { now },
+                readStateController = ReadStateV1DiagnosticOverrideController { now },
+            )
+        val scope = DiagnosticFeatureFlagScope("https://api.example", "acct-1", server.value)
+        assertTrue(DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY in registry.supportedKeys)
+        registry.configureEntitlement(true)
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn),
+        )
+        assertTrue(registry.decide(DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY, false, scope).finalEffective)
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff),
+        )
+        assertFalse(registry.decide(DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY, true, scope).finalEffective)
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.Server),
+        )
+        assertTrue(registry.decide(DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY, true, scope).finalEffective)
+        assertFalse(registry.decide(DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY, false, scope).finalEffective)
+    }
 }

@@ -24,6 +24,7 @@ import build.raft.dictation.core.DICTATION_RESUME_DEFAULT_MAX_BUFFER_MS
 import build.raft.dictation.core.DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS
 import build.raft.dictation.core.DictationApplyResult
 import build.raft.dictation.core.DictationAudioSource
+import build.raft.dictation.core.DictationCaptureProfile
 import build.raft.dictation.core.DictationClock
 import build.raft.dictation.core.DictationConfig
 import build.raft.dictation.core.DictationDeps
@@ -905,6 +906,8 @@ class VoiceDictationV2Controller(
         targetKey: String? = null,
         /** Memory-only reusable pool scope key (`serverId:userId`), null uses single-use permits. */
         reusableScopeKey: String? = null,
+        /** Requested microphone capture profile (`#wg-live:#93`); defaults to [DictationCaptureProfile.Raw]. */
+        captureProfile: DictationCaptureProfile = DictationCaptureProfile.Raw,
         onComposerUpdate: (VoiceDictationComposerUpdate) -> Unit,
     ) {
         legacy?.let {
@@ -954,6 +957,7 @@ class VoiceDictationV2Controller(
                         mode = mode,
                         deferStartMode = deferStartMode,
                         sessionTag = null,
+                        captureProfile = captureProfile,
                     ),
                 sink = DictationTranscriptSink { DictationApplyResult.Ignored },
             )
@@ -1006,6 +1010,7 @@ class VoiceDictationV2Controller(
                     mode = mode,
                     deferStartMode = deferStartMode,
                     sessionTag = tag,
+                    captureProfile = captureProfile,
                 ),
             sink = DictationTranscriptSink { transcript -> handleTranscript(tag, transcript) },
         )

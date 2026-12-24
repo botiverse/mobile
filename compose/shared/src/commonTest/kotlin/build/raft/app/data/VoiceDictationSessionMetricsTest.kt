@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.model.ServerId
+import build.raft.dictation.core.DictationCaptureProfile
 import build.raft.dictation.core.DictationMicPermissionState
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -341,6 +342,15 @@ class VoiceDictationSessionMetricsTest {
         assertEquals(
             listOf("granted", "prompt", "denied", "unsupported", "pending"),
             DictationMicPermissionState.entries.map { it.wire },
+        )
+        assertFalse("capture_profile" in attrs) // not set -> omitted (null)
+        for (profile in DictationCaptureProfile.entries) {
+            val profileAttrs = voiceDictationSessionTraceAttrs(fullSummary.copy(captureProfile = profile))
+            assertEquals(profile.wire, profileAttrs["capture_profile"]?.jsonPrimitive?.content)
+        }
+        assertEquals(
+            listOf("raw", "voice_processing"),
+            DictationCaptureProfile.entries.map { it.wire },
         )
         assertEquals(646L, splitAttrs["connect_ms"]?.jsonPrimitive?.long)
 

@@ -265,4 +265,26 @@ final class RaftIosVoiceDictationAudioRecorderTests: XCTestCase {
         XCTAssertGreaterThan(level, 0.1)
         XCTAssertLessThanOrEqual(level, 1.0)
     }
+
+    func testVoiceDictationPolicyAudioSessionConfigurationForCaptureProfiles() {
+        let rawConfig = RaftIosVoiceDictationPolicy.audioSessionConfiguration(for: "raw")
+        XCTAssertEqual(rawConfig.category, .record)
+        XCTAssertEqual(rawConfig.mode, .measurement)
+        XCTAssertEqual(rawConfig.options, [])
+
+        let vpConfig = RaftIosVoiceDictationPolicy.audioSessionConfiguration(for: "voice_processing")
+        XCTAssertEqual(vpConfig.category, .playAndRecord)
+        XCTAssertEqual(vpConfig.mode, .voiceChat)
+        XCTAssertEqual(vpConfig.options, [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker])
+
+        let unknownConfig = RaftIosVoiceDictationPolicy.audioSessionConfiguration(for: "unknown")
+        XCTAssertEqual(unknownConfig.category, .record)
+        XCTAssertEqual(unknownConfig.mode, .measurement)
+        XCTAssertEqual(unknownConfig.options, [])
+
+        let emptyConfig = RaftIosVoiceDictationPolicy.audioSessionConfiguration(for: "")
+        XCTAssertEqual(emptyConfig.category, .record)
+        XCTAssertEqual(emptyConfig.mode, .measurement)
+        XCTAssertEqual(emptyConfig.options, [])
+    }
 }

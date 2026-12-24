@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.dictation.core.DictationCaptureProfile
 import build.raft.dictation.core.DictationResumeOutcome
 import build.raft.dictation.core.DictationSessionErrorCode
 import build.raft.dictation.core.DictationSessionMetrics
@@ -26,6 +27,10 @@ typealias VoiceDictationSessionMode = DictationSessionMode
 /** Closed stop reason for a voice dictation session (`stopped_by` attribute). */
 @RaftCoreInternalApi
 typealias VoiceDictationStopReason = DictationStopReason
+
+/** Closed `capture_profile` enum emitted on `slock.composer.voice_dictation_session` (`#wg-live:#93`). */
+@RaftCoreInternalApi
+typealias VoiceDictationCaptureProfile = DictationCaptureProfile
 
 /** Closed `resume_outcome` enum emitted on `slock.composer.voice_dictation_session` (`#wg-live:#85`). */
 @RaftCoreInternalApi
@@ -119,6 +124,7 @@ fun voiceDictationSessionTraceAttrs(
         summary.enginePreloaded?.let { put("engine_preloaded", it) }
         summary.micWarmed?.let { put("mic_warmed", it) }
         summary.micPermissionState?.let { put("mic_permission_state", it.wire) }
+        summary.captureProfile?.let { put("capture_profile", it.wire) }
         summary.connectMode?.takeIf { it == "parallel" || it == "serial" }?.let { put("connect_mode", it) }
         summary.micStartMs?.let { put("mic_start_ms", it.coerceAtLeast(0L)) }
         summary.permitMs?.let { put("permit_ms", it.coerceAtLeast(0L)) }
