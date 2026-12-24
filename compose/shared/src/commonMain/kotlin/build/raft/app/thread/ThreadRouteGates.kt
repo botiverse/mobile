@@ -16,6 +16,7 @@ import build.raft.app.data.ScreenError
 import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedHomeState
 import build.raft.app.data.StoredAuthSession
+import build.raft.app.data.isGuestServerRole
 import build.raft.app.data.DataResult
 import build.raft.app.data.map
 import build.raft.app.data.realtime.RealtimeRoutePolicy
@@ -693,12 +694,13 @@ internal fun threadDmMainTimelineLabHidesReplyStart(
 
 internal fun StoredAuthSession?.threadViewerIsGuest(serverId: String?): Boolean {
     val session = this ?: return false
-    val resolvedServerId = serverId?.takeIf { it.isNotBlank() } ?: session.currentServerId
-    return session.servers
-        .firstOrNull { it.id == resolvedServerId }
-        ?.role
-        ?.trim()
-        ?.equals("guest", ignoreCase = true) == true
+    val resolvedServerId = serverId?.trim()?.takeIf { it.isNotBlank() } ?: session.currentServerId?.trim()
+    if (resolvedServerId.isNullOrBlank()) return false
+    return isGuestServerRole(
+        session.servers
+            .firstOrNull { it.id.trim() == resolvedServerId }
+            ?.role
+    )
 }
 
 internal fun handleThreadStoreRetryEvent(

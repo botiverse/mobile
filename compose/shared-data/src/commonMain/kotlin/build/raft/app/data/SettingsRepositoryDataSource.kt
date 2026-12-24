@@ -783,7 +783,18 @@ class RealSettingsRepository(
         val server = selectedServer() ?: return serverRequired()
         val serverId = server.id
         logger("machines_fetch_start serverId=$serverId")
-        val result = settingsComputers(serverId, canManageServer = server.canManageServer)
+        val result =
+            if (isGuestServerRole(server.role)) {
+                DataResult.NoPermission(
+                    PermissionBlocker(
+                        code = "server_forbidden",
+                        requiredCapability = "server_access",
+                        serverCode = "insufficient_role",
+                    )
+                )
+            } else {
+                settingsComputers(serverId, canManageServer = server.canManageServer)
+            }
         when (result) {
             is DataResult.Content -> logger(
                 "machines_fetch_content serverId=$serverId count=${result.data.computers.size} canAdd=${result.data.canAddComputer}"
@@ -796,10 +807,23 @@ class RealSettingsRepository(
     }
 
     override suspend fun getComputerDetail(machineId: String): DataResult<SettingsComputerDetailSnapshot> {
-        val serverId = selectedServerId() ?: return serverRequired()
+        val server = selectedServer() ?: return serverRequired()
+        val serverId = server.id
         if (machineId.isBlank()) return DataResult.Empty(EmptyReason.NoSettingsAvailable)
         logger("machine_detail_fetch_start serverId=$serverId machineId=$machineId")
         logger("machine_detail_section_start serverId=$serverId machineId=$machineId section=machines")
+        if (isGuestServerRole(server.role)) {
+            val denied: DataResult<SettingsComputersSnapshot> =
+                DataResult.NoPermission(
+                    PermissionBlocker(
+                        code = "server_forbidden",
+                        requiredCapability = "server_access",
+                        serverCode = "insufficient_role",
+                    )
+                )
+            denied.logMachineDetailSection(serverId, machineId, "machines", null, logger, warningLogger)
+            return denied.mapSettingsDetailError(serverId, machineId)
+        }
         val machines = settingsComputers(serverId, canManageServer = false).emptyWhen { it.computers.isEmpty() }
         machines.logMachineDetailSection(serverId, machineId, "machines", (machines as? DataResult.Content)?.data?.computers?.size, logger, warningLogger)
         if (machines !is DataResult.Content) return machines.mapSettingsDetailError(serverId, machineId)
@@ -1065,7 +1089,18 @@ class RealSettingsRepository(
         val canManageServer = server.canManageServer
         logger("server_settings_fetch_start serverId=$serverId")
 
-        val members = fetchServerMembers(serverId)
+        val members =
+            if (isGuestServerRole(server.role)) {
+                DataResult.NoPermission(
+                    PermissionBlocker(
+                        code = "server_forbidden",
+                        requiredCapability = "server_access",
+                        serverCode = "server_management_guest_forbidden",
+                    )
+                )
+            } else {
+                fetchServerMembers(serverId)
+            }
         val usage = fetchServerUsage(serverId)
         val billing = fetchServerBilling()
         val invites =
@@ -1939,6 +1974,12 @@ class RealSettingsRepository(
         agents: List<SettingsComputerAgentSnapshot>
     ): List<SettingsComputerAgentSnapshot> {
         if (agents.isEmpty()) return agents
+        val viewerRole =
+            sessionStore.readSession()
+                ?.servers
+                ?.firstOrNull { it.id.trim() == serverId.trim() }
+                ?.role
+        if (isGuestServerRole(viewerRole)) return agents
         val members = executeSettings(
             emptyReason = EmptyReason.NoMembers,
             block = { networkClient.serverMembers(DataRequestPriority.Visible, serverId) },

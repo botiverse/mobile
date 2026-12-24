@@ -922,6 +922,15 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
     override suspend fun getMembers(priority: DataRequestPriority, serverId: ServerId): DataResult<MemberSnapshot> {
         val startedAt = TimeSource.Monotonic.markNow()
         val context = sessionStore.readSession()?.toNetworkServerContext(serverId) ?: return authRequired()
+        // slock refuses a guest `GET /servers/:id/members` with 403 every time (routes/servers.ts:2516).
+        // Check the live session role on every call (never cached; role may change) and preserve the
+        // exact NoPermission result so the UI never mistakes a permission denial for an empty roster
+        // (#proj-mobile:#750).
+        if (isGuestServerRole(context.server.role)) {
+            val guestDenied = guestServerMembersNoPermission()
+            guestDenied.logMemberCounts(source = "server_members", serverId = serverId.value, logger = logger)
+            return guestDenied
+        }
         val result =
             executeMember(
                 emptyReason = EmptyReason.NoMembers,
@@ -932,6 +941,12 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
                         ?: throw IllegalStateException("Server members response missing member array")
                 }
             )
+        // When `servers/:id/members` does not return content (e.g. a non-guest 403, server error,
+        // or blank body), agent and machine results would be discarded; do not issue them (#proj-mobile:#750).
+        if (result !is DataResult.Content) {
+            result.logMemberCounts(source = "server_members", serverId = serverId.value, logger = logger)
+            return result
+        }
         val agentResult =
             executeMember(
                 emptyReason = EmptyReason.NoMembers,
@@ -952,35 +967,30 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
                         ?: throw IllegalStateException("Machines response missing machines")
                 }
             )
+        val mergeStartedAt = TimeSource.Monotonic.markNow()
+        val machineNames = (machineNameResult as? DataResult.Content)?.data.orEmpty()
+        val parsedAgents = (agentResult as? DataResult.Content)?.data
+        val agents = parsedAgents?.active.orEmpty().resolveComputerLabels(machineNames)
+        val deletedAgents = parsedAgents?.deleted.orEmpty().resolveComputerLabels(machineNames)
+        logAgentsWithoutComputer(logger, serverId, agents)
+        val mergedMembers = (result.data.members + agents).distinctBy { it.memberKey }
+        val mergeMs = mergeStartedAt.elapsedNow().inWholeMilliseconds
+        logger(
+            "repository_merge domain=members source=server_members serverId=${serverId.value} " +
+                "humans=${result.data.members.size} agents=${agents.size} machines=${machineNames.size} " +
+                "merged=${mergedMembers.size} mergeMs=$mergeMs " +
+                "durationMs=${startedAt.elapsedNow().inWholeMilliseconds}"
+        )
         val mergedResult =
-            when (result) {
-                is DataResult.Content -> {
-                    val mergeStartedAt = TimeSource.Monotonic.markNow()
-                    val machineNames = (machineNameResult as? DataResult.Content)?.data.orEmpty()
-                    val parsedAgents = (agentResult as? DataResult.Content)?.data
-                    val agents = parsedAgents?.active.orEmpty().resolveComputerLabels(machineNames)
-                    val deletedAgents = parsedAgents?.deleted.orEmpty().resolveComputerLabels(machineNames)
-                    logAgentsWithoutComputer(logger, serverId, agents)
-                    val mergedMembers = (result.data.members + agents).distinctBy { it.memberKey }
-                    val mergeMs = mergeStartedAt.elapsedNow().inWholeMilliseconds
-                    logger(
-                        "repository_merge domain=members source=server_members serverId=${serverId.value} " +
-                            "humans=${result.data.members.size} agents=${agents.size} machines=${machineNames.size} " +
-                            "merged=${mergedMembers.size} mergeMs=$mergeMs " +
-                            "durationMs=${startedAt.elapsedNow().inWholeMilliseconds}"
+            if (mergedMembers.isEmpty()) {
+                DataResult.Empty(EmptyReason.NoMembers)
+            } else {
+                DataResult.Content(
+                    result.data.copy(
+                        members = mergedMembers,
+                        deletedAgents = deletedAgents,
                     )
-                    if (mergedMembers.isEmpty()) {
-                        DataResult.Empty(EmptyReason.NoMembers)
-                    } else {
-                        DataResult.Content(
-                            result.data.copy(
-                                members = mergedMembers,
-                                deletedAgents = deletedAgents,
-                            )
-                        )
-                    }
-                }
-                else -> result
+                )
             }
         mergedResult.logMemberCounts(source = "server_members", serverId = serverId.value, logger = logger)
         logger(
@@ -2040,6 +2050,15 @@ private fun StoredAuthSession.toNetworkServerContext(serverId: ServerId): Shared
 
 private fun authRequired(): DataResult.NoPermission =
     authSessionRequiredResult()
+
+private fun guestServerMembersNoPermission(): DataResult.NoPermission =
+    DataResult.NoPermission(
+        PermissionBlocker(
+            code = "server_forbidden",
+            requiredCapability = "server_access",
+            serverCode = "server_management_guest_forbidden",
+        )
+    )
 
 private fun <T> HomeNetworkResponse.toDataError(): DataResult<T> {
     val envelope = parseHttpErrorEnvelope()

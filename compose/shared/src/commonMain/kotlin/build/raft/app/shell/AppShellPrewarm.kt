@@ -35,11 +35,12 @@ internal fun appShellChildPagePrewarmPolicy(
 internal fun appShellComputersPrewarmServerId(
     readyServerId: String?,
     sessionReady: Boolean,
-    homeContentReady: Boolean
+    homeContentReady: Boolean,
+    viewerIsGuest: Boolean = false,
 ): String? =
     readyServerId
         ?.trim()
-        ?.takeIf { sessionReady && homeContentReady && it.isNotBlank() }
+        ?.takeIf { sessionReady && homeContentReady && !viewerIsGuest && it.isNotBlank() }
 
 /**
  * Product-level admission gate for speculative prewarm work.

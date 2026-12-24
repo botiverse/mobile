@@ -2149,6 +2149,74 @@ class SettingsRepositoryDataSourceTest {
         }
     }
 
+    @Test
+    fun guestSettingsSkipMembersAndMachinesPreservingNoPermissionAndReadAfterPromotionOrUnknownRole() = runBlocking {
+        // #proj-mobile:#750: Settings -> Server and Settings -> Computers must not issue 403
+        // `servers/:id/members` or `servers/:id/machines` for a known guest, preserve NoPermission
+        // state, and immediately read again once promoted to member or when role is unknown.
+        fun sessionWithRole(role: String?): StoredAuthSession =
+            sampleSession().copy(
+                servers = sampleSession().servers.map { it.copy(role = role) },
+            )
+        val authStore = InMemoryRaftAuthSessionStore(sessionWithRole("guest"))
+        val network =
+            FakeSettingsNetworkClient(
+                membersJson = """[{"userId":"user-1","name":"owner","displayName":"Owner","role":"owner"}]""",
+                machinesJson =
+                    """{"machines":[{"id":"machine-1","name":"Builder Mac","status":"online","daemonVersion":"1.5.0"}]}""",
+                agentsJson = """[{"id":"agent-1","name":"bot","machineId":"machine-1","creatorId":"user-1","status":"active"}]""",
+            )
+        val repository = RealSettingsRepository(authStore, network)
+
+        // 1. Guest: getServerSettings skips servers/server-1/members and reports NoPermission detail.
+        val guestServer = assertIs<DataResult.Content<SettingsServerSnapshot>>(repository.getServerSettings())
+        assertFalse(network.requestLog.any { it.contains("servers/server-1/members") })
+        val adminsSection = guestServer.data.sections.first { it.key == "admins" }
+        assertEquals("You do not have permission to view server members.", adminsSection.detail)
+
+        // 2. Guest: getComputers, getComputerDetail, and enrichComputerAgents skip machines & members.
+        network.requestLog.clear()
+        val guestComputers = assertIs<DataResult.NoPermission>(repository.getComputers())
+        assertEquals("server_forbidden", guestComputers.blocker.code)
+        assertEquals("insufficient_role", guestComputers.blocker.serverCode)
+        assertEquals(emptyList(), network.requestLog)
+
+        val guestDetail = assertIs<DataResult.NoPermission>(repository.getComputerDetail("machine-1"))
+        assertEquals("server_forbidden", guestDetail.blocker.code)
+        assertEquals(emptyList(), network.requestLog)
+
+        val detailForKnownComputer =
+            assertIs<DataResult.Content<SettingsComputerDetailSnapshot>>(
+                repository.getComputerDetailForComputer(
+                    SettingsComputerSnapshot(id = "machine-1", name = "Builder Mac", daemonVersion = "1.5.0", online = true),
+                ),
+            )
+        assertEquals(1, detailForKnownComputer.data.agents.size)
+        assertFalse(network.requestLog.any { it.contains("servers/server-1/members") })
+
+        // 3. Promote guest -> member on the live session: next reads fetch members and machines.
+        network.requestLog.clear()
+        authStore.saveSession(sessionWithRole("member"))
+        val memberServer = assertIs<DataResult.Content<SettingsServerSnapshot>>(repository.getServerSettings())
+        assertTrue(network.requestLog.any { it.contains("servers/server-1/members") })
+        assertEquals("1 owner/admin member", memberServer.data.sections.first { it.key == "admins" }.detail)
+
+        network.requestLog.clear()
+        val memberComputers = assertIs<DataResult.Content<SettingsComputersSnapshot>>(repository.getComputers())
+        assertTrue(network.requestLog.any { it.contains("servers/server-1/machines") })
+        assertEquals(listOf("machine-1"), memberComputers.data.computers.map { it.id })
+
+        // 4. Unknown role (null / blank) reads members and machines normally.
+        for (unknownRole in listOf<String?>(null, "", "   ")) {
+            network.requestLog.clear()
+            authStore.saveSession(sessionWithRole(unknownRole))
+            assertIs<DataResult.Content<SettingsServerSnapshot>>(repository.getServerSettings())
+            assertTrue(network.requestLog.any { it.contains("servers/server-1/members") }, "role=$unknownRole")
+            assertIs<DataResult.Content<SettingsComputersSnapshot>>(repository.getComputers())
+            assertTrue(network.requestLog.any { it.contains("servers/server-1/machines") }, "role=$unknownRole")
+        }
+    }
+
     private fun sampleStore(session: StoredAuthSession = sampleSession()): RaftAuthSessionStore =
         InMemoryRaftAuthSessionStore(session)
 

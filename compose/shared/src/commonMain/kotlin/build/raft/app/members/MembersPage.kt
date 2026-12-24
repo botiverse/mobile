@@ -333,7 +333,8 @@ internal fun MembersPageContent(
             logger = { message -> bridge.log("members_$message") },
             ownerProvider = {
                 sharedStores.computersOwner(storeScope)
-            }
+            },
+            serverRole = sharedStores::viewerServerRole,
         )
     }
     val createAgentCoordinator = remember(agentsApiClient, computersApiClient) {

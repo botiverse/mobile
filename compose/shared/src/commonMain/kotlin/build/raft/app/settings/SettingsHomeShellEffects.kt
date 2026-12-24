@@ -77,6 +77,7 @@ import build.raft.app.shell.appShellComputersPrewarmServerId
 import build.raft.app.shell.appShellIsMoreChildTab
 import build.raft.app.shell.appShellPhonePrimaryTabKey
 import build.raft.app.shell.awaitStablePrewarmGeneration
+import build.raft.app.thread.threadViewerIsGuest
 import build.raft.app.data.selectedConversationWhenShellReturns
 import build.raft.app.shell.AppShellHomePushSelection
 import build.raft.app.data.RaftHostNetworkEvents
@@ -1682,7 +1683,8 @@ internal fun AppShellChildPagePrewarmEffects(
         appShellComputersPrewarmServerId(
             readyServerId = readyServerId,
             sessionReady = readySession != null && authoritativeHomeStartAllowed,
-            homeContentReady = homeState.content is SharedHomeContentState.Content
+            homeContentReady = homeState.content is SharedHomeContentState.Content,
+            viewerIsGuest = readySession.threadViewerIsGuest(readyServerId),
         )
     LaunchedEffect(
         selectedTab,
