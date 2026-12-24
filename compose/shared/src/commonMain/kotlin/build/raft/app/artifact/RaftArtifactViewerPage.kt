@@ -82,6 +82,7 @@ import build.raft.app.thread.RaftMessageLinkIngress
 import build.raft.app.thread.openTarget
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
+import build.raft.app.shell.RaftArtifactExpandControl
 import build.raft.designsystem.components.RaftPaneGridExpandControl
 import build.raft.designsystem.gesture.RaftTakeBackSwipe
 import build.raft.designsystem.theme.RaftTheme
@@ -262,19 +263,27 @@ internal val LocalRaftArtifactViewerInColumn = compositionLocalOf { false }
 internal val LocalRaftArtifactViewerColumnWidthDp = compositionLocalOf<Float?> { null }
 
 /**
- * The row's Expand for the Artifact column the viewer stands in (#proj-mobile:#636, #189 rule 5: the shell's
- * `RaftPaneGridExpand`, region `artifact`); null outside a planned row's column. The page draws it after its ⋯
- * (`#host=row-expand`), told its state by `hostExpanded` ([raftArtifactViewerHostExpanded]).
+ * The Expand / Restore control for the Artifact viewer in a wide pane (in-window full screen inside
+ * the shell, or the row's `RaftPaneGridExpand` outside one); null on a standalone phone page. The
+ * page draws it after its ⋯ (`#host=row-expand`), told its state by `hostExpanded`
+ * ([raftArtifactViewerHostExpanded]).
  */
-internal val LocalRaftArtifactColumnExpand = compositionLocalOf<RaftPaneGridExpandControl?> { null }
+internal val LocalRaftArtifactColumnExpand = compositionLocalOf<RaftArtifactExpandControl?> { null }
 
 /**
- * `hostExpanded` for [control] (the column's Expand, [LocalRaftArtifactColumnExpand]): on while the column is the one
- * expanded, off where the row offers Expand (another column beside it), null (absent: the page draws none) elsewhere,
- * as web `useRowExpand`'s `shown`.
+ * `hostExpanded` for [control] ([LocalRaftArtifactColumnExpand]): on while expanded / full screen,
+ * off while offered and not expanded, null (absent: the page draws none) elsewhere.
  */
-internal fun raftArtifactViewerHostExpanded(control: RaftPaneGridExpandControl?): Boolean? =
+internal fun raftArtifactViewerHostExpanded(control: RaftArtifactExpandControl?): Boolean? =
     control?.takeIf { it.shown }?.pressed
+
+/**
+ * `hostExpanded` for a pane-grid [RaftPaneGridExpandControl]: kept alongside the
+ * [RaftArtifactExpandControl] overload for row-plan contract tests (non-null so `null` resolves
+ * unambiguously to the [RaftArtifactExpandControl] overload).
+ */
+internal fun raftArtifactViewerHostExpanded(control: RaftPaneGridExpandControl): Boolean? =
+    control.takeIf { it.shown }?.pressed
 
 /**
  * True where an Artifact opened here opens in a wide split viewer pane: a conversation, its thread

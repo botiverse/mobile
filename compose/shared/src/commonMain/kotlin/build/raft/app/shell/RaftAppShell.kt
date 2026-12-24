@@ -25,6 +25,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import build.raft.app.compat.ui.LocalRaftHostImeInsets
 import build.raft.app.compat.ui.raftImeBottomPx
 import build.raft.designsystem.components.LocalRaftPageCoverSignal
+import build.raft.designsystem.components.LocalRaftWindowTitleBar
 import build.raft.designsystem.components.RaftStatusBarBackdropClaim
 import build.raft.designsystem.components.RaftLaidAside
 import build.raft.designsystem.theme.RaftTheme
@@ -202,6 +203,8 @@ internal fun RaftAppShellSurface(
     pageVisibleTick: Int = 0,
     /** Advances each time the native host reports the shell reappeared (iOS `slockAppShellHostDidAppear`). */
     hostDidAppearTick: Int = 0,
+    /** In-window full-screen state shared with wide Artifact viewers (Chat, Activity, Artifacts). */
+    artifactFullscreen: RaftArtifactFullscreenState = remember { RaftArtifactFullscreenState() },
     content: @Composable () -> Unit
 ) {
     build.raft.app.thread.LocalThreadImeFrameRecompositionProbe.current?.onAppShellSurfaceComposition()
@@ -221,7 +224,16 @@ internal fun RaftAppShellSurface(
     // #338 (Kirby 11-24): the wide shell's top bar steps aside the same way, back at once when the keyboard closes.
     val wideKeyboardRoom = rememberRaftWideKeyboardRoom(shellScope.topSafeArea)
     val wideKeyboardUp by remember(wideKeyboardRoom) { derivedStateOf { wideKeyboardRoom.value != null } }
-    val topBarShown = raftAppShellTopBarShown(topNavigation != null, wideKeyboardUp)
+    val windowTitleBar = LocalRaftWindowTitleBar.current
+    val hasWindowTitleBar = windowTitleBar.height > 0.dp || windowTitleBar.startInset > 0.dp
+    val isArtifactFullscreen = artifactFullscreen.isActive
+    val topBarShown =
+        raftAppShellTopBarShown(
+            hasTopBar = topNavigation != null,
+            keyboardUp = wideKeyboardUp,
+            artifactFullscreen = isArtifactFullscreen,
+            hasWindowTitleBar = hasWindowTitleBar,
+        )
     // #338 step 3 (Kirby 640ad7a2, "通栏全宽"): only the composer fits above the keyboard and it is what is typed in,
     // so the rail and the list column step aside and the composer runs the window's width. Laid aside, not removed:
     // nothing is recomposed or reparented, so the composer keeps its draft, its focus and the keyboard.
@@ -230,7 +242,8 @@ internal fun RaftAppShellSurface(
         remember(wideKeyboardRoom, composerFocus) {
             derivedStateOf { composerFocus.focused && raftWideKeyboardComposerOnly(wideKeyboardRoom.value) }
         }
-    val wideComposerOnly = topNavigation != null && !topBarShown && composerOnlyRoom
+    val wideComposerOnly = topNavigation != null && wideKeyboardUp && !topBarShown && composerOnlyRoom
+    val leadingNavAside = wideComposerOnly || isArtifactFullscreen
     val effectiveModalHostState = modalHostState ?: ownedModalHostState
     val bodyTopBanner: (@Composable (topLevelPage: Boolean) -> Unit)? =
         if (topNavigation == null) {
@@ -284,16 +297,18 @@ internal fun RaftAppShellSurface(
                             topNavigation()
                         }
                     } else if (topNavigation != null) {
-                        // The top bar is aside for the keyboard: its status bar strip stays, as the pages below
-                        // still count on the shell to clear the status bar.
+                        // The top bar is aside for the keyboard or a full-screen Artifact: its
+                        // status bar strip stays, as the pages below still count on the shell to
+                        // clear the status bar. Match the Artifact viewer's canvas when full screen.
                         RaftDesignSystemTheme {
-                            RaftStatusBarBackdropClaim(RaftTheme.colors.layerFrame, enabled = shellScope.topSafeArea > 0.dp)
+                            val statusBarColor = if (isArtifactFullscreen) RaftColor.Canvas else RaftTheme.colors.layerFrame
+                            RaftStatusBarBackdropClaim(statusBarColor, enabled = shellScope.topSafeArea > 0.dp)
                             Box(
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()
                                         .height(shellScope.topSafeArea)
-                                        .background(RaftTheme.colors.layerFrame)
+                                        .background(statusBarColor)
                             )
                         }
                     }
@@ -310,8 +325,8 @@ internal fun RaftAppShellSurface(
                     Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                         Row(modifier = Modifier.fillMaxSize()) {
                             if (leadingNavigation != null) {
-                                // #338: aside while only the composer fits above the keyboard (wideComposerOnly).
-                                RaftLaidAside(aside = wideComposerOnly, modifier = Modifier.fillMaxHeight()) {
+                                // #338 & Artifact full screen: aside while only the composer fits or an Artifact fills the window.
+                                RaftLaidAside(aside = leadingNavAside, modifier = Modifier.fillMaxHeight()) {
                                     RaftFocusRegionHost(region = RaftFocusRegion.Navigation, modifier = Modifier.fillMaxHeight()) {
                                         leadingNavigation()
                                     }
@@ -325,7 +340,7 @@ internal fun RaftAppShellSurface(
                                         // The rail beside it takes the start safe area (its frame
                                         // bleeds to the edge); the content starts past the rail.
                                         .then(
-                                            if (leadingNavigation != null && !wideComposerOnly) {
+                                            if (leadingNavigation != null && !leadingNavAside) {
                                                 Modifier.raftConsumeSafeAreaHorizontal(WindowInsetsSides.Start)
                                             } else {
                                                 Modifier
@@ -338,9 +353,10 @@ internal fun RaftAppShellSurface(
                                     // The top bar above cleared the status bar: pages here (list
                                     // and detail panes) must not pad it again (xxchan 11-02).
                                     LocalRaftTopSafeAreaConsumed provides (topNavigation != null),
-                                    LocalRaftWideKeyboardRoom provides (if (topNavigation != null && !topBarShown) wideKeyboardRoom else null),
+                                    LocalRaftWideKeyboardRoom provides (if (topNavigation != null && wideKeyboardUp && !topBarShown) wideKeyboardRoom else null),
                                     LocalRaftWideKeyboardComposerFocus provides (if (topNavigation != null) composerFocus else null),
                                     LocalRaftWideKeyboardComposerOnly provides wideComposerOnly,
+                                    LocalRaftArtifactFullscreen provides artifactFullscreen,
                                 ) {
                                     content()
                                 }
@@ -586,10 +602,17 @@ private fun rememberRaftAppShellBottomTabsShown(
 
 /**
  * The wide shell's top bar is drawn unless a keyboard is open ([raftWideKeyboardRoom]; #338, Kirby 11-24: it steps
- * aside like the phone's bottom bar, and comes back at once, without animation, when the keyboard closes).
+ * aside like the phone's bottom bar, and comes back at once, without animation, when the keyboard closes) or an
+ * Artifact is in-window full screen without a macOS window title bar owning the top band (windowed macOS keeps the
+ * top bar so traffic lights never collide with the Artifact toolbar).
  */
-internal fun raftAppShellTopBarShown(hasTopBar: Boolean, keyboardUp: Boolean): Boolean =
-    hasTopBar && !keyboardUp
+internal fun raftAppShellTopBarShown(
+    hasTopBar: Boolean,
+    keyboardUp: Boolean,
+    artifactFullscreen: Boolean = false,
+    hasWindowTitleBar: Boolean = false,
+): Boolean =
+    hasTopBar && !keyboardUp && !(artifactFullscreen && !hasWindowTitleBar)
 
 /** How long the bottom bar takes to come back when the keyboard closes (raft-design #620). */
 internal const val RaftAppShellBottomBarReturnMillis = 200

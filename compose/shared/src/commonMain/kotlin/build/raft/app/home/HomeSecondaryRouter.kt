@@ -28,7 +28,10 @@ import build.raft.app.settings.standaloneSettingsWebBaseUrl
 import build.raft.app.settings.threadTimeCapabilities
 import build.raft.app.settings.toHomeSearchComputerDirectory
 import build.raft.app.settings.toSearchIsoBounds
+import build.raft.app.shell.LocalRaftArtifactFullscreen
 import build.raft.app.shell.RaftAppShellScope
+import build.raft.app.shell.RaftArtifactFullscreenState
+import build.raft.designsystem.components.RaftLaidAside
 import build.raft.app.shell.RaftChildPage
 import build.raft.app.shell.RaftInlineListSelection
 import build.raft.app.shell.homeSearchPageChrome
@@ -733,48 +736,65 @@ private fun HomeActivityRouterContent(
             selection != null &&
             workspace?.presentation == RaftAdaptiveWorkspacePresentation.DetailOnly
     if (dualPane) {
-        Row(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .width(360.dp)
-                    .fillMaxHeight(),
-            ) {
-                activityListPane(true)
-            }
-            Spacer(
-                modifier = Modifier
-                    .width(RaftStroke.Hairline)
-                    .fillMaxHeight()
-                    .background(RaftTheme.colors.lineSeam),
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-            ) {
-                if (activityArtifactState.isOpen) {
-                    RaftActivityArtifactDetailPane(
-                        state = activityArtifactState,
-                        active = true,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else if (detailPageData != null && selection != null) {
-                    RaftChildPage(
-                        pageName = THREAD_PAGE,
-                        pageData = detailPageData,
-                        modifier = Modifier.fillMaxSize(),
-                        active = true,
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = stringResource(Res.string.home_adaptive_select_conversation),
-                            color = RaftColor.TextMutedGray,
-                            fontSize = 15.sp,
+        val parentFullscreen = LocalRaftArtifactFullscreen.current
+        val localFullscreen = remember { RaftArtifactFullscreenState() }
+        val fullscreen = parentFullscreen ?: localFullscreen
+        val artifactFullscreen = activityArtifactState.isOpen && fullscreen.isActive
+        CompositionLocalProvider(LocalRaftArtifactFullscreen provides fullscreen) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                val listWidth = 360.dp + RaftStroke.Hairline
+                Box(
+                    modifier =
+                        (if (artifactFullscreen) Modifier.width(0.dp) else Modifier.width(listWidth))
+                            .fillMaxHeight(),
+                ) {
+                    RaftLaidAside(aside = artifactFullscreen, modifier = Modifier.fillMaxSize(), asideWidth = listWidth) {
+                        Row(Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .width(360.dp)
+                                    .fillMaxHeight(),
+                            ) {
+                                activityListPane(true)
+                            }
+                            Spacer(
+                                modifier = Modifier
+                                    .width(RaftStroke.Hairline)
+                                    .fillMaxHeight()
+                                    .background(RaftTheme.colors.lineSeam),
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                ) {
+                    if (activityArtifactState.isOpen) {
+                        RaftActivityArtifactDetailPane(
+                            state = activityArtifactState,
+                            active = true,
+                            modifier = Modifier.fillMaxSize(),
                         )
+                    } else if (detailPageData != null && selection != null) {
+                        RaftChildPage(
+                            pageName = THREAD_PAGE,
+                            pageData = detailPageData,
+                            modifier = Modifier.fillMaxSize(),
+                            active = true,
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stringResource(Res.string.home_adaptive_select_conversation),
+                                color = RaftColor.TextMutedGray,
+                                fontSize = 15.sp,
+                            )
+                        }
                     }
                 }
             }

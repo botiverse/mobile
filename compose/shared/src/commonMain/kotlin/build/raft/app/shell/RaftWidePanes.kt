@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
@@ -635,34 +636,70 @@ internal fun RaftArtifactColumnCell(
     openSupporting: (String, JsonObject) -> Unit,
     /** When true (folded results list, slock#19288), the viewer leads with Back instead of trailing Close. */
     covering: Boolean = false,
+    /** Token identifying this cell in [LocalRaftArtifactFullscreen]; defaults to a remembered per-cell token. */
+    fullscreenOwner: Any = remember { Any() },
+    /** Called when entering in-window full screen (e.g. to clear any active row-level expand first). */
+    onEnterFullscreen: (() -> Unit)? = null,
     page: @Composable (entry: RaftPaneEntry, active: Boolean) -> Unit,
 ) {
     val currentPane by rememberUpdatedState(pane)
     val currentOnChange by rememberUpdatedState(onChange)
     val currentOpenArtifact by rememberUpdatedState(openArtifact)
     val currentOpenSupporting by rememberUpdatedState(openSupporting)
+    val currentOnEnterFullscreen by rememberUpdatedState(onEnterFullscreen)
     val platform = LocalRaftHost.current.navigator
     val shown = LocalRaftPaneGridColumnShown.current
-    // The row's Expand for this column (#proj-mobile:#636, rule 5), which the page draws after its ⋯ once it draws the
-    // only bar (`#host=row-expand`, `hostExpanded`); Back restores an expanded row first (the row's own handler).
+    // In-window full screen inside the shell (Chat, Activity, Artifacts); falls back to the row's
+    // Expand (#proj-mobile:#636, rule 5) in isolated pane-grid fixtures without a shell.
+    val fullscreen = LocalRaftArtifactFullscreen.current
     val columnExpand = raftPaneGridCellExpand(RAFT_ARTIFACT_COLUMN_CELL)
     val entry = pane().entry
-    RaftBackHandler(enabled = entry != null && active && shown && backOn(), label = "wide_artifact_column", blocksBackSwipe = false) {
+    val isFullscreen = entry != null && active && fullscreen?.isOwner(fullscreenOwner) == true
+    DisposableEffect(fullscreen, fullscreenOwner) {
+        onDispose { fullscreen?.exitIf(fullscreenOwner) }
+    }
+    LaunchedEffect(fullscreen, fullscreenOwner, active, entry != null) {
+        if (!active || entry == null) fullscreen?.exitIf(fullscreenOwner)
+    }
+    RaftBackHandler(enabled = entry != null && active && shown && backOn() && !isFullscreen, label = "wide_artifact_column", blocksBackSwipe = false) {
+        fullscreen?.exitIf(fullscreenOwner)
         currentOnChange(currentPane().cleared())
     }
+    RaftBackHandler(enabled = isFullscreen, label = "wide_artifact_fullscreen", blocksBackSwipe = false) {
+        fullscreen?.exitIf(fullscreenOwner)
+    }
     if (entry == null) return
+    val expandControl =
+        if (fullscreen != null) {
+            RaftArtifactExpandControl(
+                shown = true,
+                pressed = isFullscreen,
+                onToggle = {
+                    if (fullscreen.toggle(fullscreenOwner)) currentOnEnterFullscreen?.invoke()
+                },
+            )
+        } else {
+            columnExpand?.toArtifactExpandControl()
+        }
     key(entry.id) {
-        val sidePane = remember { RaftSidePanePage(depth = 1) { currentOnChange(currentPane().close(entry.id)) } }
+        val closeEntry: (Long) -> Unit = { id ->
+            fullscreen?.exitIf(fullscreenOwner)
+            currentOnChange(currentPane().close(id))
+        }
+        val sidePane = remember { RaftSidePanePage(depth = 1) { closeEntry(entry.id) } }
         RaftPaneHost(
             wide = true,
             openInPane = { role, name, data ->
                 when (role) {
                     RaftPaneRole.Artifact -> currentOpenArtifact(name, data)
-                    RaftPaneRole.Supporting -> currentOpenSupporting(name, data)
+                    RaftPaneRole.Supporting -> {
+                        fullscreen?.exitIf(fullscreenOwner)
+                        currentOpenSupporting(name, data)
+                    }
                     else -> platform.openPage(name, data)
                 }
             },
-            close = { currentOnChange(currentPane().close(entry.id)) },
+            close = { closeEntry(entry.id) },
         ) {
             // The page lays out at the column's width (its content keeps 480 and clips), which decides Desktop Mode.
             BoxWithConstraints(Modifier.fillMaxSize().testTag(RAFT_ARTIFACT_COLUMN_PAGE_TEST_TAG)) {
@@ -670,7 +707,7 @@ internal fun RaftArtifactColumnCell(
                     LocalRaftSidePanePage provides (if (covering) null else sidePane),
                     LocalRaftArtifactViewerInColumn provides true,
                     LocalRaftArtifactViewerColumnWidthDp provides maxWidth.value,
-                    LocalRaftArtifactColumnExpand provides columnExpand,
+                    LocalRaftArtifactColumnExpand provides expandControl,
                 ) {
                     page(entry, active && shown)
                 }
@@ -741,20 +778,26 @@ internal fun RaftWorkspaceDetailGrid(
     // Only the main detail pane reports whether the columns are shown, each of their cells by itself.
     val profileShownCells = remember { RaftShownCells() }
     val artifactShownCells = remember { RaftShownCells() }
+    val artifactFullscreen = LocalRaftArtifactFullscreen.current
+    val artifactFullscreenOwner = remember { Any() }
     val currentPanes by rememberUpdatedState(panes)
     val currentOnPanesChange by rememberUpdatedState(onPanesChange)
     val currentArtifact by rememberUpdatedState(artifact)
     val currentOnArtifactChange by rememberUpdatedState(onArtifactChange)
     val profileDeclared = columnOpen && tabSelected
     val artifactDeclared = artifactOpen && tabSelected
+    val artifactFilling = artifactDeclared && artifactFullscreen?.isOwner(artifactFullscreenOwner) == true
     val currentProfileDeclared by rememberUpdatedState(profileDeclared)
     val currentArtifactDeclared by rememberUpdatedState(artifactDeclared)
     // Every change to the columns' pages goes through here: one that opens a page while a region is expanded restores
-    // the row first (web restoreRowExpand).
+    // the row first (web restoreRowExpand), and releases Artifact full screen so the new page shows.
     val change: (RaftProfileColumnPanes) -> Unit =
-        remember(expand) {
+        remember(expand, artifactFullscreen, artifactFullscreenOwner) {
             { next: RaftProfileColumnPanes ->
-                if (next.openedSince(currentPanes())) expand.restore()
+                if (next.openedSince(currentPanes())) {
+                    expand.restore()
+                    artifactFullscreen?.exitIf(artifactFullscreenOwner)
+                }
                 currentOnPanesChange(next)
             }
         }
@@ -808,6 +851,8 @@ internal fun RaftWorkspaceDetailGrid(
                             openArtifact = openArtifact,
                             onChange = changeArtifact,
                             openSupporting = { name, data -> change(currentPanes().open(name, data)) },
+                            fullscreenOwner = artifactFullscreenOwner,
+                            onEnterFullscreen = { expand.restore() },
                             page = page,
                         )
                     }
@@ -836,6 +881,7 @@ internal fun RaftWorkspaceDetailGrid(
                 // The Artifact's column before the profile's: both trail, in this order (web DEFAULT_CHANNEL_SIDE_LAYOUT).
                 columns = listOfNotNull(sideThreadColumn, artifactColumn, profileColumn),
                 modifier = modifier,
+                fillColumn = RaftPaneGridColumns.Artifact.id.takeIf { artifactFilling },
                 expand = expand,
                 main = main,
             )

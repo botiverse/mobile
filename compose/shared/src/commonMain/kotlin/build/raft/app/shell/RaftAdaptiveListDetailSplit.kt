@@ -175,10 +175,12 @@ internal fun RaftAdaptiveListDetailSplit(
     // conversation"); [collapsed] is kept, so it hides again once something opens.
     val listCollapsed = dualPane && !listFillsRow && collapsed && hasSelection
     val split = dualPane && !listFillsRow && !listCollapsed
-    // #338 step 3 & #proj-mobile:#698: while only the conversation's composer fits above the
-    // keyboard, or while the results list folds before clipping, the list steps aside (still
-    // composed, its scroll & filter kept) so the detail runs the full width right of the rail.
-    val listAside = split && hasSelection && (LocalRaftWideKeyboardComposerOnly.current || resultsListFolded)
+    // #338 step 3, #proj-mobile:#698 & Artifact full screen: while only the conversation's
+    // composer fits above the keyboard, the results list folds before clipping, or an Artifact is
+    // full screen, the list steps aside (still composed, its scroll & filter kept) so the detail
+    // runs the full width.
+    val artifactFullscreen = LocalRaftArtifactFullscreen.current?.isActive == true
+    val listAside = split && hasSelection && (LocalRaftWideKeyboardComposerOnly.current || resultsListFolded || artifactFullscreen)
     // #337: whether the list gives way to the columns open right of the detail (raftSidebarGivesWay), told to the
     // host after each frame while the list stands beside the detail or is collapsed; false once it can't.
     val givesWayReport by rememberUpdatedState(onGivesWayChange)
