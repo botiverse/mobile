@@ -5,3 +5,6 @@ third_party/markdown-parser/** -whitespace
 
 # PDF files are binary (xref entries end in a required space).
 *.pdf binary
+
+# Generated ART baseline profile (regenerated via scripts/android/record-baseline-profile.sh).
+compose/androidApp/src/main/baseline-prof.txt linguist-generated=true -diff

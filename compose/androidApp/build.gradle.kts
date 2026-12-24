@@ -109,6 +109,24 @@ val raftAlphaOptimized =
                 )
         }
         .getOrElse(false)
+// Opt-in non-debuggable, non-minified `alpha` using release submodule variants for recording
+// `src/main/baseline-prof.txt` with BaselineProfileGeneratorTest (#wg-mobile-feedback:#391).
+// Keeps class/method names unobfuscated for R8 while matching release submodule internal suffixes
+// (`$build_raft_app_shared_release`, `$compose_shared_data_release`, `$designsystem_release`, etc.).
+val raftAlphaBaselineProfile =
+    providers.gradleProperty("raftAlphaBaselineProfile")
+        .map { value ->
+            value.toBooleanStrictOrNull()
+                ?: throw GradleException(
+                    "raftAlphaBaselineProfile must be exactly true or false: $value"
+                )
+        }
+        .getOrElse(false)
+if (raftAlphaOptimized && raftAlphaBaselineProfile) {
+    throw GradleException(
+        "raftAlphaOptimized and raftAlphaBaselineProfile are mutually exclusive"
+    )
+}
 
 if (handsAlphaDeltaMetadata["schemaVersion"]?.toString() != "1") {
     throw GradleException("Unsupported Hands Alpha delta metadata schema")
@@ -734,7 +752,7 @@ android {
         create("alpha") {
             initWith(getByName("debug"))
             applicationIdSuffix = handsAlphaDeltaApplicationIdSuffix
-            buildConfigField("Boolean", "SHOW_TEST_BUILD_BADGE", (!raftAlphaOptimized).toString())
+            buildConfigField("Boolean", "SHOW_TEST_BUILD_BADGE", (!raftAlphaOptimized && !raftAlphaBaselineProfile).toString())
             // Keep PERFORMANCE_TRACE_RING_ENABLED=true even when raftAlphaOptimized=true:
             // Android rc-gate / mobile_perf runs on optimized alpha builds and relies on
             // RaftPerformanceDiagnostics (RaftModifierCounters ds_nodes/ds_node for ds_list_scroll,
@@ -757,6 +775,13 @@ android {
                     getDefaultProguardFile("proguard-android-optimize.txt"),
                     "proguard-rules.pro"
                 )
+                matchingFallbacks += listOf("release")
+            } else if (raftAlphaBaselineProfile) {
+                // Non-debuggable, non-minified profileable build against release submodule variants
+                // so BaselineProfileRule captures unobfuscated release Compose/shared symbols.
+                isDebuggable = false
+                isMinifyEnabled = false
+                isShrinkResources = false
                 matchingFallbacks += listOf("release")
             } else {
                 matchingFallbacks += listOf("debug")
