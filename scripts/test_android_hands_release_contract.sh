@@ -28,6 +28,7 @@ env -u SLOCK_CREATE_HANDS_DRAFT \
   grep -q 'create_hands_draft=true' || fail "canonical wrapper help does not expose draft creation"
 
 ruby -e '
+  require "json"
   require "open3"
   require "tempfile"
   require "yaml"
@@ -48,6 +49,18 @@ ruby -e '
   end
 
   jobs = workflow.fetch("jobs")
+  # The Hands address, key and signer list come from our workflows only, never from this public source.
+  gradle = File.read("compose/androidApp/build.gradle.kts")
+  raise "build.gradle.kts must not default the Hands address or key" if gradle.match?(/https:\/\/hands\.build|qk_[0-9a-f]{16}/)
+  build_env = jobs.fetch("build_android_release").fetch("steps").find { |step| step["name"].to_s.start_with?("Gradle build") }.fetch("env")
+  raise "release build must pass the Hands address" unless build_env.fetch("SLOCK_HANDS_BASE_URL") == "https://hands.build"
+  raise "release build must pass the Hands client key" unless build_env.fetch("SLOCK_HANDS_CLIENT_KEY").match?(/\Aqk_[0-9a-f]{40}\z/)
+  signers = build_env.fetch("SLOCK_HANDS_SIGNER_SHA256").split(",")
+  verifier = File.read("scripts/verify_android_apk_with_rotation.sh")
+  pinned = verifier.scan(/signer_sha256="([0-9a-f]{64})"/).flatten
+  play = JSON.parse(File.read("scripts/app_links/config.json")).fetch("android_extra_fingerprints").map { |f| f.fetch("sha256").delete(":").downcase }
+  raise "release signer list must be the APK signers plus the Play signing key" unless pinned.length == 2 && signers.sort == (pinned + play).sort
+
   resolve_job = jobs.fetch("resolve")
   resolve_outputs = resolve_job.fetch("outputs")
   raise "resolve job must output android_abi_filters" unless resolve_outputs.fetch("android_abi_filters") == "${{ steps.p.outputs.android_abi_filters }}"

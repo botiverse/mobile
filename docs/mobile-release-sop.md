@@ -477,7 +477,10 @@ channel automatically on upgrade.
 `--channel main` (and `alpha` with `--channel alpha` for engineering/delta
 smoke), each with its own `versionCode`; never publish one APK to another
 channel. (1.15.3 shipped a preview-built APK on `main`; 1.14.0 shipped the Play
-build on `main`, whose installs can never update.) Ship every public release
+build on `main`, whose installs can never update.) The Hands address, client
+key and official signer list are also passed by the workflow only, with no
+default in the source: a build made any other way neither reports to Hands nor
+updates from it. Ship every public release
 train to `beta` (vetted RC / early-access round) and `main` (production).
 
 Hands draft:

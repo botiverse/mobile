@@ -5914,6 +5914,11 @@ internal class RaftBridgeModule(
             return
         }
         if (action == "handsUpdateCheck" || action == "handsUpdateStatus" || action == "handsUpdateInstall") {
+            // A build given no Hands address (not one of ours) has nowhere to look for updates.
+            if (BuildConfig.HANDS_BASE_URL.isBlank()) {
+                callback?.invoke(handsApkUpdateDisabledResponse())
+                return
+            }
             val scope = (activity as? ComponentActivity)?.lifecycleScope ?: CoroutineScope(Dispatchers.Main)
             scope.launch {
                 // RAFT_PRIVACY_MODE: the automatic status check (Home's banner, About, the signed-out

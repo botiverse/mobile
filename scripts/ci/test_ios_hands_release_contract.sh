@@ -77,6 +77,17 @@ info_plist = Path("compose/iosApp/iosApp/Info.plist").read_text()
 if "<key>HandsBuildCommit</key>\n        <string>$(RAFT_GIT_COMMIT)</string>" not in info_plist:
     raise SystemExit("compose/iosApp/iosApp/Info.plist must bind HandsBuildCommit to $(RAFT_GIT_COMMIT)")
 
+# The Hands address and client key come from the release build only, never from this public source.
+release_workflow = Path(".github/workflows/ios-release.yml").read_text()
+bridge = Path("compose/iosApp/iosApp/Host/HRBridgeModule.m").read_text()
+for plist_key, setting in (("RaftHandsBaseURL", "RAFT_HANDS_BASE_URL"), ("RaftHandsClientKey", "RAFT_HANDS_CLIENT_KEY")):
+    if f"<key>{plist_key}</key>\n        <string>$({setting})</string>" not in info_plist:
+        raise SystemExit(f"Info.plist must bind {plist_key} to $({setting})")
+    if not re.search(rf'"{setting}=[^"$]+"', release_workflow):
+        raise SystemExit(f"ios-release.yml must pass {setting} to xcodebuild")
+if '@"https://hands.build' in bridge or '@"qk_' in bridge:
+    raise SystemExit("HRBridgeModule.m must not hard-code the Hands address or client key")
+
 pbxproj = Path("compose/iosApp/iosApp.xcodeproj/project.pbxproj").read_text()
 target_match = re.search(
     r'7555FF7A242A565900829871 /\* iosApp \*/ = \{.*?buildPhases = \((.*?)\);',

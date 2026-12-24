@@ -74,9 +74,18 @@ static NSString *const RaftDiagnosticsSummaryFileName = @"raft-diagnostics-summa
 static NSString *const RaftFeedbackDiagnosticsContentType = @"application/zip";
 static unsigned long long const RaftFeedbackDiagnosticsMaxBytes = 200ULL * 1024ULL * 1024ULL;
 static NSUInteger const RaftFeedbackDiagnosticsMaxR2KeyLength = 1024;
-static NSString *const RaftHandsFeedbackBaseURL = @"https://hands.build";
 static NSString *const RaftHandsFeedbackAppSlug = @"raft-ios";
-static NSString *const RaftHandsFeedbackClientKey = @"qk_2d6ac57a6532bc7ff1d3183b43bda99e2e732a99";
+
+// This source is public, so the Hands address and client key have no default: our workflows pass
+// them as build settings (RAFT_HANDS_BASE_URL, RAFT_HANDS_CLIENT_KEY; ios-release.yml), Info.plist
+// carries them. Without them the app records crashes locally and sends nothing to Hands.
+static NSString *RaftHandsInfoValue(NSString *key) {
+    id value = [NSBundle.mainBundle objectForInfoDictionaryKey:key];
+    return [value isKindOfClass:NSString.class] ? value : @"";
+}
+static NSString *RaftHandsBaseURL(void) { return RaftHandsInfoValue(@"RaftHandsBaseURL"); }
+static NSString *RaftHandsClientKey(void) { return RaftHandsInfoValue(@"RaftHandsClientKey"); }
+
 static NSString *const RaftApiEnvironmentMMKVNamespace = @"slock_api_server_environment";
 static NSUInteger const RaftDiagnosticsMemoryEntryLimit = 512;
 static NSUInteger const RaftDiagnosticsMessageMaxChars = 2048;
@@ -2757,10 +2766,10 @@ void RaftIosInstallHandsReporting(void) {
         // RAFT_PRIVACY_MODE (Hands iOS SDK 0.3.0): crash handling only. Pending crash reports
         // stay on disk and no device ping is sent until RaftIosHandsLaunchUploads (shared) sees
         // every signed-in server answer privacy mode off and calls RaftIosRunHandsLaunchUploads.
-        [Hands installWithConfig:[HandsConfig configWithBaseUrl:@"https://hands.build"
-                                                          appSlug:@"raft-ios"
+        [Hands installWithConfig:[HandsConfig configWithBaseUrl:RaftHandsBaseURL()
+                                                          appSlug:RaftHandsFeedbackAppSlug
                                                           channel:handsChannel
-                                                        clientKey:@"qk_2d6ac57a6532bc7ff1d3183b43bda99e2e732a99"]
+                                                        clientKey:RaftHandsClientKey()]
                   uploadOnLaunch:NO];
         // Install fatal handlers before our diagnostic registration/logging.
         // The provider is evaluated on a later upload, not during registration.
@@ -2769,6 +2778,10 @@ void RaftIosInstallHandsReporting(void) {
 }
 
 void RaftIosRunHandsLaunchUploads(void) {
+    if (RaftHandsBaseURL().length == 0) {
+        RaftDiagnosticsRecord(@"info", @"SlockDiagnostics", @"hands_launch_uploads skipped reason=no_hands_address");
+        return;
+    }
     // The SDK's serial upload queue keeps a repeated call from sending a report twice.
     [Hands uploadPendingAfterDelay:0];
     [Hands reportDevice];
@@ -3788,12 +3801,12 @@ static NSDictionary *RaftFeedbackDiagnosticsWriteArchive(BOOL (^isCancelled)(voi
         self.fileName = archive[@"fileName"];
         self.fileSize = [archive[@"size"] unsignedLongLongValue];
         [self.lock unlock];
-        NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@/public/v2/apps/%@/feedback/presign", RaftHandsFeedbackBaseURL, RaftHandsFeedbackAppSlug]];
+        NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@/public/v2/apps/%@/feedback/presign", RaftHandsBaseURL(), RaftHandsFeedbackAppSlug]];
         NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
         request.HTTPMethod = @"POST";
         [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
         [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
-        [request setValue:RaftHandsFeedbackClientKey forHTTPHeaderField:@"X-Hands-Client-Key"];
+        [request setValue:RaftHandsClientKey() forHTTPHeaderField:@"X-Hands-Client-Key"];
         NSDictionary *body = @{ @"files" : @[ @{ @"filename" : self.fileName ?: @"diagnostics.zip",
                                                  @"content_type" : RaftFeedbackDiagnosticsContentType,
                                                  @"size" : @(self.fileSize) } ] };

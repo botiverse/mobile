@@ -474,6 +474,12 @@ jobs:
         working-directory: compose
         env:
           SLOCK_HANDS_CHANNEL: ${{ needs.resolve.outputs.hands_channel }}
+          # No defaults in build.gradle.kts: a build without these neither reports nor updates.
+          SLOCK_HANDS_BASE_URL: https://hands.build
+          SLOCK_HANDS_CLIENT_KEY: qk_40c9c9ab0b91665c85ca6278f3b0268c08d5afa3
+          # Certificates an official install can carry: legacy (Android 12L and older), rotated
+          # (Android 13+), Google Play app signing. Reports from any other signer are not sent.
+          SLOCK_HANDS_SIGNER_SHA256: "b4919381d8f9cede4f8eb8f6d132f6dfe0d6d15bf6d1f63057d5eba045161a45,5f08bbe82a27ccdad26c13523a60b5670d3aa7633e8ed2fd71fa6b5751f9b0b1,d7707184a6be7f0cecd62e3ff9e089d458a84fafa3bd8e2fae4b3b60d8c56ad6"
         shell: bash
         run: |
           case "${{ needs.resolve.outputs.android_variant }}" in
@@ -516,6 +522,13 @@ jobs:
           ./gradlew \
             "${GRADLE_ARGS[@]}" \
             --no-daemon --max-workers=${{ env.GRADLE_MAX_WORKERS }} --console=plain --stacktrace
+          # A release without them could never update itself or report a crash: stop here.
+          BUILD_CONFIG="$(find androidApp/build/generated/source/buildConfig -path "*/${{ needs.resolve.outputs.android_variant }}/*" -name BuildConfig.java)"
+          for field in "HANDS_BASE_URL = \"${SLOCK_HANDS_BASE_URL}\"" \
+            "HANDS_CLIENT_KEY = \"${SLOCK_HANDS_CLIENT_KEY}\"" \
+            "HANDS_SIGNER_SHA256 = \"${SLOCK_HANDS_SIGNER_SHA256}\""; do
+            grep -qF "${field}" "${BUILD_CONFIG}" || { echo "BuildConfig lacks ${field%% =*}" >&2; exit 1; }
+          done
 
       - name: Determine APK path
         id: locate

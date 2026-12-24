@@ -559,6 +559,9 @@ jobs:
             "RAFT_IOS_VERSION_NAME=${RAFT_IOS_VERSION_NAME}"
             "RAFT_IOS_VERSION_CODE=${RAFT_IOS_VERSION_CODE}"
             "RAFT_GIT_COMMIT=${GITHUB_SHA}"
+            # No defaults in the project: a build without these sends no crash reports or feedback.
+            "RAFT_HANDS_BASE_URL=https://hands.build"
+            "RAFT_HANDS_CLIENT_KEY=qk_2d6ac57a6532bc7ff1d3183b43bda99e2e732a99"
             "CODE_SIGN_STYLE=Manual"
             "DEVELOPMENT_TEAM=${TEAM_ID}"
             "CODE_SIGN_IDENTITY=${CODE_SIGN_IDENTITY}"
@@ -585,6 +588,11 @@ jobs:
             "${BUILD_SETTINGS[@]}" \
             archive | tee "${ARCHIVE_LOG}"
           echo "ARCHIVE_PATH=${ARCHIVE_PATH}" >> "$GITHUB_ENV"
+          # A release without them could never report a crash or send feedback: stop here.
+          APP_PLIST="$(find "${ARCHIVE_PATH}/Products/Applications" -maxdepth 2 -path '*.app/Info.plist' | head -n 1)"
+          for key in RaftHandsBaseURL RaftHandsClientKey; do
+            [ -n "$(/usr/libexec/PlistBuddy -c "Print :${key}" "${APP_PLIST}")" ] || { echo "Info.plist lacks ${key}" >&2; exit 1; }
+          done
           # Surface a regression of the duplicate link without failing a release.
           if grep -E '> Task :shared:link[A-Za-z0-9]*Framework[A-Za-z0-9]*$' "${ARCHIVE_LOG}"; then
             echo "::warning::xcodebuild relinked the shared framework inside the archive (expected SKIPPED); the archive took the slow path."
