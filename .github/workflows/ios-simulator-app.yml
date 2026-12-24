@@ -318,7 +318,7 @@ jobs:
       - name: Set up JDK
         uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: ${{ steps.config.outputs.configuration == 'Release' && '25' || '17' }}
 
       - name: Apply Gradle cache policy
