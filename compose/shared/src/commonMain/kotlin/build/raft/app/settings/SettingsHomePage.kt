@@ -333,6 +333,7 @@ import build.raft.app.model.RealtimeRefreshScope
 import build.raft.app.model.ServerDeleted
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerMembershipRemoved
+import build.raft.app.model.ServerSummary
 import build.raft.app.data.realtime.RaftRealtimeNotifyContract
 import build.raft.app.data.realtime.GeneratedRealtimeContract
 import build.raft.app.model.TaskSummary
