@@ -75,6 +75,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.concurrent.Executor
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -155,6 +157,7 @@ object WebContainerAndroidKeepAlive {
         resourceInterceptor: WebResourceInterceptor?,
         telemetrySink: WebContainerTelemetrySink?,
         fileChooser: WebContainerAndroidFileChooser?,
+        shareConfig: WebContainerAndroidShareConfig = WebContainerAndroidShareConfig(),
         incomingConfig: WebContainerConfig? = null,
     ): WebContainerAndroidView? {
         if (telemetrySink != null) poolTelemetrySink = telemetrySink
@@ -180,6 +183,7 @@ object WebContainerAndroidKeepAlive {
             nextInterceptor = resourceInterceptor,
             nextTelemetry = telemetrySink,
             nextFileChooser = fileChooser,
+            nextShareConfig = shareConfig,
             willReload = willReload,
         )
         return view
@@ -532,6 +536,7 @@ internal actual fun WebContainerPlatformHost(
     modifier: Modifier,
 ) {
     val fileChooser = LocalAndroidWebFileChooser.current
+    val shareConfig = LocalAndroidWebShareConfig.current ?: WebContainerAndroidShareConfig()
     AndroidView(
         factory = { context ->
             val poolKey =
@@ -560,6 +565,7 @@ internal actual fun WebContainerPlatformHost(
                         resourceInterceptor = resourceInterceptor,
                         telemetrySink = telemetrySink,
                         fileChooser = fileChooser,
+                        shareConfig = shareConfig,
                         incomingConfig = config,
                     )
                 }
@@ -578,6 +584,7 @@ internal actual fun WebContainerPlatformHost(
                 resourceInterceptor = resourceInterceptor,
                 telemetrySink = telemetrySink,
                 fileChooser = fileChooser,
+                shareConfig = shareConfig,
             )
         },
         modifier = modifier,
@@ -585,6 +592,7 @@ internal actual fun WebContainerPlatformHost(
             view.events = events
             view.telemetrySink = telemetrySink
             view.fileChooser = fileChooser
+            view.shareConfig = shareConfig
             view.updateRuntimeHooks(jsbRegistry, resourceInterceptor)
             view.applyConfig(config)
             view.bindController(controller)
@@ -623,8 +631,10 @@ internal class WebContainerAndroidView(
     @Volatile private var resourceInterceptor: WebResourceInterceptor?,
     @Volatile var telemetrySink: WebContainerTelemetrySink?,
     var fileChooser: WebContainerAndroidFileChooser? = null,
+    @Volatile var shareConfig: WebContainerAndroidShareConfig = WebContainerAndroidShareConfig(),
     watchdogPolicy: WebContainerWatchdogPolicy = WebContainerWatchdogPolicy(),
     private val nowMs: () -> Long = ::webContainerMonotonicMillis,
+    private val shareExecutor: Executor = WebContainerAndroidShareIo,
 ) : FrameLayout(context), WebPooledContainer {
     private var webView: WebView = WebView(context)
     @Volatile private var destroyed: Boolean = false
@@ -689,6 +699,11 @@ internal class WebContainerAndroidView(
     private val pendingBlobDownloads = LinkedHashMap<String, WebContainerBlobDownloadAssembler>()
     private var downloadBridgeOrigin: String? = null
     private var downloadNameScriptHandler: ScriptHandler? = null
+    private var shareSession: WebContainerAndroidShareSession? = null
+    private var shareSessionWebView: WebView? = null
+    private var shareExpiryCheck: Runnable? = null
+    private var shareWorkSubmitted: Boolean = false
+    private val appCacheDir: File = (context.applicationContext ?: context).cacheDir
     private val downloadJson = Json { ignoreUnknownKeys = true }
     private var boundController: WebContainerController? = null
     private val jsDialogTracker = WebJsDialogTracker()
@@ -1076,6 +1091,8 @@ internal class WebContainerAndroidView(
         boundController = null
         events = WebContainerEvents()
         fileChooser = null
+        abortPendingShares("parked")
+        shareConfig = WebContainerAndroidShareConfig()
         parkedForKeepAlive = true
         syncWatchdogLifecycle()
         jsbRegistry = JsbRegistry.Empty
@@ -1094,6 +1111,7 @@ internal class WebContainerAndroidView(
         nextInterceptor: WebResourceInterceptor?,
         nextTelemetry: WebContainerTelemetrySink?,
         nextFileChooser: WebContainerAndroidFileChooser?,
+        nextShareConfig: WebContainerAndroidShareConfig = WebContainerAndroidShareConfig(),
         willReload: Boolean = false,
     ) {
         (context as? MutableContextWrapper)?.baseContext = hostContext
@@ -1101,6 +1119,7 @@ internal class WebContainerAndroidView(
         events = nextEvents
         telemetrySink = nextTelemetry
         fileChooser = nextFileChooser
+        shareConfig = nextShareConfig
         resourceInterceptor = nextInterceptor
         jsbRegistry = nextRegistry
         rebuildJsbDispatcher()
@@ -1139,6 +1158,7 @@ internal class WebContainerAndroidView(
         audioPermissionController.cancelAll()
         WebContainerAndroidKeepAlive.onParkedLoadFinished(this)
         fileChooser = null
+        shareConfig = WebContainerAndroidShareConfig()
         cancelPendingSafeAreaColorProbes()
         cancelWatchdogTick()
         boundController?.unbindDispatcher(this)
@@ -1635,6 +1655,7 @@ internal class WebContainerAndroidView(
                     }
                     hostCancelledLoadGeneration = -1
                     hostCancelledIntermediateUrl = ""
+                    abortPendingShares("main_frame_navigation")
                     currentUrl = target
                     currentTitle = ""
                     currentProgress = 0
@@ -2539,31 +2560,61 @@ internal class WebContainerAndroidView(
             return
         }
         runCatching {
+            val targetWebView = webView
+            val session =
+                WebContainerAndroidShareSession(
+                    defaultShareRoot = File(appCacheDir, shareConfig.stagingDirName),
+                )
             val listener =
-                WebViewCompat.WebMessageListener { _, message, sourceOrigin, isMainFrame, _ ->
-                    if (destroyed || parkedForKeepAlive || events.onDownloadRequested == null || !isMainFrame) {
+                WebViewCompat.WebMessageListener { view, message, sourceOrigin, isMainFrame, _ ->
+                    if (view !== webView || message.type != WebMessageCompat.TYPE_STRING) {
                         return@WebMessageListener
                     }
-                    val normalizedSource = parseWebContainerOrigin(sourceOrigin.toString())?.asOriginString()
-                    if (normalizedSource != originRule) return@WebMessageListener
-                    if (message.type != WebMessageCompat.TYPE_STRING) return@WebMessageListener
                     val raw = runCatching { message.data }.getOrNull() ?: return@WebMessageListener
-                    handleDownloadMessage(raw)
+                    dispatchDownloadPortMessage(
+                        session = session,
+                        expectedOriginRule = originRule,
+                        sourceOrigin = sourceOrigin.toString(),
+                        isMainFrame = isMainFrame,
+                        raw = raw,
+                    )
                 }
             WebViewCompat.addWebMessageListener(
-                webView,
+                targetWebView,
                 WEB_CONTAINER_DOWNLOAD_PORT_NAME,
                 setOf(originRule),
                 listener,
             )
             downloadBridgeOrigin = originRule
+            shareSession = session
+            shareSessionWebView = targetWebView
             downloadNameScriptHandler =
                 WebViewCompat.addDocumentStartJavaScript(
-                    webView,
-                    WEB_CONTAINER_DOWNLOAD_NAME_HOOK_SCRIPT,
+                    targetWebView,
+                    WEB_CONTAINER_DOWNLOAD_NAME_HOOK_SCRIPT + "\n" + buildWebContainerShareShimScript(),
                     setOf(originRule),
                 )
+        }.onFailure {
+            removeDownloadBridge()
         }
+    }
+
+    internal fun dispatchDownloadPortMessage(
+        session: WebContainerAndroidShareSession,
+        expectedOriginRule: String,
+        sourceOrigin: String,
+        isMainFrame: Boolean,
+        raw: String,
+    ) {
+        if (destroyed || parkedForKeepAlive || !isMainFrame || !config.allowScripts) return
+        val normalizedSource = parseWebContainerOrigin(sourceOrigin)?.asOriginString()
+        if (normalizedSource != expectedOriginRule) return
+        if (webContainerIsShareMessage(raw)) {
+            acceptShareMessage(session, raw)
+            return
+        }
+        if (events.onDownloadRequested == null) return
+        handleDownloadMessage(raw)
     }
 
     private fun removeDownloadBridge() {
@@ -2574,6 +2625,152 @@ internal class WebContainerAndroidView(
         runCatching { downloadNameScriptHandler?.remove() }
         downloadNameScriptHandler = null
         pendingBlobDownloads.clear()
+        shareExpiryCheck?.let { mainHandler.removeCallbacks(it) }
+        shareExpiryCheck = null
+        val hadWork = shareWorkSubmitted
+        shareWorkSubmitted = false
+        val targetWebView = shareSessionWebView
+        shareSessionWebView = null
+        shareSession?.let { session ->
+            shareSession = null
+            if (hadWork) {
+                runShareIo(session, targetWebView) { session.close() }
+            } else {
+                runCatching { shareExecutor.execute { runCatching { session.close() } } }
+            }
+        }
+    }
+
+    private fun acceptShareMessage(
+        session: WebContainerAndroidShareSession,
+        raw: String,
+    ) {
+        if (destroyed || parkedForKeepAlive || shareSession !== session) return
+        val targetWebView = shareSessionWebView ?: webView
+        val shareRoot = File(appCacheDir, shareConfig.stagingDirName)
+        shareWorkSubmitted = true
+        scheduleShareExpiry(session, targetWebView)
+        runShareIo(session, targetWebView) { session.accept(raw, shareRoot) }
+    }
+
+    private fun abortPendingShares(reason: String) {
+        shareExpiryCheck?.let { mainHandler.removeCallbacks(it) }
+        shareExpiryCheck = null
+        if (!shareWorkSubmitted) return
+        shareWorkSubmitted = false
+        val session = shareSession ?: return
+        val targetWebView = shareSessionWebView ?: webView
+        runShareIo(session, targetWebView) { session.abortPending(reason) }
+    }
+
+    private fun runShareIo(
+        session: WebContainerAndroidShareSession,
+        targetWebView: WebView?,
+        rearmExpiry: Boolean = false,
+        work: () -> List<WebContainerAndroidStagedShareSignal>?,
+    ) {
+        runCatching {
+            shareExecutor.execute {
+                val signals =
+                    runCatching(work).getOrElse {
+                        runCatching { session.abortPending("internal") }.getOrDefault(emptyList())
+                    }
+                if (!signals.isNullOrEmpty()) {
+                    mainHandler.post { deliverShareSignals(session, targetWebView, signals) }
+                }
+                if (rearmExpiry && runCatching { session.hasPending() }.getOrDefault(false)) {
+                    mainHandler.post {
+                        if (!destroyed && !parkedForKeepAlive && shareSession === session && shareExpiryCheck == null) {
+                            scheduleShareExpiry(session, targetWebView, WEB_CONTAINER_SHARE_EXPIRY_RECHECK_MS)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun deliverShareSignals(
+        session: WebContainerAndroidShareSession,
+        targetWebView: WebView?,
+        signals: List<WebContainerAndroidStagedShareSignal>,
+    ) {
+        val current =
+            !destroyed &&
+                !parkedForKeepAlive &&
+                config.allowScripts &&
+                shareSession === session &&
+                targetWebView === webView
+        signals.forEach { staged ->
+            runCatching {
+                when (val signal = staged.signal) {
+                    is WebContainerShareSignal.Ack ->
+                        if (current) targetWebView?.evaluateJavascript(buildWebContainerShareAckScript(signal.id), null)
+                    is WebContainerShareSignal.Failed -> settleShare(targetWebView, signal.id, signal.errorName)
+                    is WebContainerShareSignal.Ready ->
+                        if (current) {
+                            presentShare(targetWebView, signal.request, staged.folder)
+                        } else {
+                            discardShareFolder(staged.folder)
+                            settleShare(targetWebView, signal.request.id, "AbortError")
+                        }
+                }
+                Unit
+            }
+        }
+    }
+
+    private fun scheduleShareExpiry(
+        session: WebContainerAndroidShareSession,
+        targetWebView: WebView?,
+        delayMs: Long = WEB_CONTAINER_SHARE_IDLE_TIMEOUT_MS + 1_000L,
+    ) {
+        shareExpiryCheck?.let { mainHandler.removeCallbacks(it) }
+        val check =
+            Runnable {
+                shareExpiryCheck = null
+                if (!destroyed && !parkedForKeepAlive && shareSession === session) {
+                    runShareIo(session, targetWebView, rearmExpiry = true) { session.expire() }
+                }
+            }
+        shareExpiryCheck = check
+        mainHandler.postDelayed(check, delayMs)
+    }
+
+    private fun discardShareFolder(folder: File?) {
+        if (folder == null) return
+        runCatching { shareExecutor.execute { runCatching { folder.deleteRecursively() } } }
+    }
+
+    private fun presentShare(
+        targetWebView: WebView?,
+        request: WebContainerShareRequest,
+        folder: File?,
+    ) {
+        val result = presentAndroidWebContainerShare(webView.context, request, folder, shareConfig)
+        if (result.isSuccess) {
+            settleShare(targetWebView, request.id, null)
+        } else {
+            discardShareFolder(folder)
+            settleShare(targetWebView, request.id, "AbortError")
+        }
+    }
+
+    private fun settleShare(
+        targetWebView: WebView?,
+        id: String,
+        errorName: String?,
+    ) {
+        if (destroyed || !config.allowScripts || targetWebView == null || targetWebView !== webView) return
+        targetWebView.evaluateJavascript(buildWebContainerShareSettleScript(id, errorName), null)
+    }
+
+    internal fun attachTestShareSession(
+        session: WebContainerAndroidShareSession,
+        originRule: String? = resolveDesiredDownloadOrigin(),
+    ) {
+        shareSession = session
+        shareSessionWebView = webView
+        downloadBridgeOrigin = originRule
     }
 
     private fun startPageDownload(

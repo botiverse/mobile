@@ -74,6 +74,7 @@ internal val settingsDataPrivacyWebViewSpec: StandaloneSettingsWebViewSpec =
         surface = SettingsWebViewSurface.DataPrivacy,
         allowNavigation = true,
         lockToWebOrigin = true,
+        allowDownloads = true,
         buildWebUrl = { webBaseUrl, session, localeTag ->
             settingsDataPrivacyWebViewUrl(webBaseUrl, session, localeTag)
         },

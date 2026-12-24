@@ -42,6 +42,9 @@ import build.raft.app.compat.module.RouterModule
 import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.Page
 import build.raft.app.compat.pager.Pager
+import build.raft.app.RaftWebViewDownloadToastStrings
+import build.raft.app.raftSaveWebViewDownloadWithOpenToast
+import build.raft.app.raftWebViewDownloadCacheId
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.ArtifactViewerDesktopModePreferenceRepository
 import build.raft.app.data.ARTIFACT_CONTENT_DOMAIN
@@ -54,9 +57,6 @@ import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.runCatchingPreservingCancellation
-import build.raft.app.network.HEADER_AUTHORIZATION
-import build.raft.app.network.HEADER_SERVER_ID
-import build.raft.app.network.AttachmentDownloadLocalBytes
 import build.raft.app.resources.*
 import build.raft.app.settings.ProcessSettingsWebViewTokenClock
 import build.raft.app.settings.SettingsWebViewAccessTokenRefresher
@@ -2502,108 +2502,29 @@ internal suspend fun raftSaveArtifactDownloadWithOpenToast(
     hasDesktopDownloadBar: Boolean = raftPlatformSavedFileHost() != null,
     openScope: kotlinx.coroutines.CoroutineScope = raftSavedDownloadToastOpenScope,
 ) {
-    var savedAttachmentId = ""
-    var fallbackFileName = ""
-    var savedMimeType: String? = null
-    val result: JSONObject? =
-        when (download) {
-            is RaftWebViewDownload.Failed -> {
-                bridge.log("artifact_viewer_download action=save result=failed reason=${download.reason}")
-                bridge.errorToast(failedMessage)
-                return
-            }
-            is RaftWebViewDownload.Bytes -> {
-                if (owner == null) {
-                    bridge.log("artifact_viewer_download action=save kind=bytes result=no_owner")
-                    bridge.errorToast(failedMessage)
-                    return
-                }
-                bridge.log("artifact_viewer_download action=save kind=bytes bytes=${download.bytes.size}")
-                val token = raftArtifactViewerDownloadCacheId(scope.serverId, download.fileName + "|" + kotlin.random.Random.nextLong())
-                savedAttachmentId = token
-                fallbackFileName = download.fileName
-                savedMimeType = download.mimeType
-                bridge.saveAttachment(
-                    url = "${AttachmentDownloadLocalBytes.SCHEME}://download/$token",
-                    attachmentId = token,
-                    fileName = download.fileName,
-                    owner = owner,
-                    mimeType = download.mimeType,
-                    localBytes = AttachmentDownloadLocalBytes.Source(download.bytes, download.fileName, download.mimeType),
-                )
-            }
-            is RaftWebViewDownload.Url -> {
-                val session =
-                    readSession()
-                        ?.takeIf { it.user.id.trim() == scope.accountId && it.accessToken.isNotBlank() }
-                if (owner == null || session == null || raftWebOriginOf(download.url) != raftWebOriginOf(scope.webOrigin)) {
-                    bridge.log("artifact_viewer_download action=save kind=url result=refused")
-                    bridge.errorToast(failedMessage)
-                    return
-                }
-                bridge.log("artifact_viewer_download action=save kind=url")
-                val pageName = download.pageFileName
-                val cacheId = raftArtifactViewerDownloadCacheId(scope.serverId, download.url)
-                val requestedName = raftWebViewDownloadFileName(pageName, download.contentDisposition, download.url, download.mimeType)
-                savedAttachmentId = cacheId
-                fallbackFileName = requestedName
-                savedMimeType = download.mimeType
-                bridge.saveAttachment(
-                    url = download.url,
-                    attachmentId = cacheId,
-                    fileName = requestedName,
-                    owner = owner,
-                    mimeType = download.mimeType,
-                    // The page's own name wins; else the name the response gives.
-                    fileNameFromResponse = pageName == null,
-                    sessionHeaders =
-                        mapOf(
-                            HEADER_AUTHORIZATION to "Bearer ${session.accessToken}",
-                            HEADER_SERVER_ID to scope.serverId,
-                        ),
-                )
-            }
-        }
-    when (val status = result?.optString("status").orEmpty()) {
-        "saved" -> {
-            bridge.log("artifact_viewer_download action=save result=saved")
-            val toastMessage =
-                raftArtifactViewerSavedToast(
-                    result,
-                    saved = savedMessage,
-                    savedToDownloads = savedToDownloadsMessage,
-                    alreadySaved = alreadySavedMessage,
-                    savedToFiles = savedToFilesMessage,
-                )
-            val openTarget =
-                owner?.let { currentOwner ->
-                    raftSavedDownloadTargetFromResult(
-                        attachmentId = savedAttachmentId,
-                        fallbackFileName = fallbackFileName,
-                        owner = currentOwner,
-                        mimeType = savedMimeType,
-                        result = result,
-                    )
-                }
-            raftShowSavedDownloadToast(
-                bridge = bridge,
-                message = toastMessage,
-                openLabel = openActionLabel,
-                target = openTarget,
+    raftSaveWebViewDownloadWithOpenToast(
+        bridge = bridge,
+        logPrefix = "artifact_viewer_download",
+        cachePrefix = "artifact",
+        serverId = scope.serverId,
+        accountId = scope.accountId,
+        webOrigin = scope.webOrigin,
+        owner = owner,
+        readSession = readSession,
+        download = download,
+        strings =
+            RaftWebViewDownloadToastStrings(
+                savedMessage = savedMessage,
+                savedToDownloadsMessage = savedToDownloadsMessage,
+                alreadySavedMessage = alreadySavedMessage,
+                savedToFilesMessage = savedToFilesMessage,
+                failedMessage = failedMessage,
+                openActionLabel = openActionLabel,
                 openResultTerms = openResultTerms,
-                hasDesktopDownloadBar = hasDesktopDownloadBar,
-                openScope = openScope,
-            )
-        }
-        "cancelled" -> bridge.log("artifact_viewer_download action=save result=cancelled")
-        else -> {
-            bridge.log(
-                "artifact_viewer_download action=save result=failed status=${status.ifBlank { "none" }} " +
-                    "errorKind=${result?.optString("errorKind").orEmpty().ifBlank { "none" }}"
-            )
-            bridge.errorToast(failedMessage)
-        }
-    }
+            ),
+        hasDesktopDownloadBar = hasDesktopDownloadBar,
+        openScope = openScope,
+    )
 }
 
 /**
@@ -2647,11 +2568,5 @@ internal suspend fun raftArtifactViewerShareLink(
 }
 
 /** A file-name-safe key for the device copy of [url] in [serverId]: `artifact-<16 hex>` (FNV-1a 64). */
-internal fun raftArtifactViewerDownloadCacheId(serverId: String, url: String): String {
-    var hash = -0x340d631b7bdddcdbL // FNV offset basis 14695981039346656037
-    for (byte in "$serverId|$url".encodeToByteArray()) {
-        hash = hash xor (byte.toLong() and 0xff)
-        hash *= 0x100000001b3L
-    }
-    return "artifact-" + hash.toULong().toString(16).padStart(16, '0')
-}
+internal fun raftArtifactViewerDownloadCacheId(serverId: String, url: String): String =
+    raftWebViewDownloadCacheId("artifact", serverId, url)

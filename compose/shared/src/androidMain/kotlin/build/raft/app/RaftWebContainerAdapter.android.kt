@@ -20,7 +20,9 @@ import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
 import build.raft.app.settings.matches
 import build.raft.app.thread.key
 import build.raft.webcontainer.LocalAndroidWebFileChooser
+import build.raft.webcontainer.LocalAndroidWebShareConfig
 import build.raft.webcontainer.WebContainerAndroidFileChooser
+import build.raft.webcontainer.WebContainerAndroidShareConfig
 import build.raft.webcontainer.pool.WebContainerTelemetryEvent
 import build.raft.webcontainer.resource.WebResourceInterceptor
 import build.raft.webcontainer.resource.WebResourceResponseData
@@ -110,6 +112,9 @@ private fun unwrapWebContainerFileChooserHost(context: Context): RaftWebViewFile
     return null
 }
 
+private val RaftAndroidWebContainerShareConfig =
+    WebContainerAndroidShareConfig(stagingDirName = RaftWebViewShareStagingDirName)
+
 private val RaftAndroidWebContainerFileChooser =
     WebContainerAndroidFileChooser { context, params, callback ->
         val host = unwrapWebContainerFileChooserHost(context)
@@ -186,11 +191,24 @@ internal actual fun RaftWebContainerPlatformScope(
         )
         onDispose {}
     }
-    if (LocalAndroidWebFileChooser.current != null) {
-        content()
-    } else {
-        CompositionLocalProvider(LocalAndroidWebFileChooser provides RaftAndroidWebContainerFileChooser) {
-            content()
-        }
+    val hasFileChooser = LocalAndroidWebFileChooser.current != null
+    val hasShareConfig = LocalAndroidWebShareConfig.current != null
+    when {
+        hasFileChooser && hasShareConfig -> content()
+        hasFileChooser ->
+            CompositionLocalProvider(LocalAndroidWebShareConfig provides RaftAndroidWebContainerShareConfig) {
+                content()
+            }
+        hasShareConfig ->
+            CompositionLocalProvider(LocalAndroidWebFileChooser provides RaftAndroidWebContainerFileChooser) {
+                content()
+            }
+        else ->
+            CompositionLocalProvider(
+                LocalAndroidWebFileChooser provides RaftAndroidWebContainerFileChooser,
+                LocalAndroidWebShareConfig provides RaftAndroidWebContainerShareConfig,
+            ) {
+                content()
+            }
     }
 }

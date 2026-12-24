@@ -451,4 +451,97 @@ class RaftSavedDownloadToastTest {
             Dispatchers.resetMain()
         }
     }
+
+    @Test
+    fun settingsWebViewDownloadSavesRecapJpegAndEnforcesAllowUrlGate() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val shellId = "shell-settings-webview-download"
+        val owner = bindOwner(shellId)
+        val session = SharedThreadStoreTest.sampleSession()
+        val calls = mutableListOf<RecordedBridgeCall>()
+        val nativeToasts = mutableListOf<String>()
+        val harness = attachHarness("settings-webview-dl", calls, nativeToasts)
+        val openScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val toastStrings =
+            RaftWebViewDownloadToastStrings(
+                savedMessage = "Downloaded",
+                savedToDownloadsMessage = "Saved to Downloads",
+                alreadySavedMessage = "Already downloaded",
+                savedToFilesMessage = "Saved to Files",
+                failedMessage = "Unable to download",
+                openActionLabel = "Open",
+                openResultTerms = openTerms,
+            )
+        try {
+            // 1. Blob JPEG download from /recap/2026 saves with "webview-" cache prefix and toast.
+            val bytesJob =
+                async(dispatcher) {
+                    raftSaveWebViewDownloadWithOpenToast(
+                        bridge = harness.bridge,
+                        logPrefix = "settings_web-page_download",
+                        cachePrefix = "webview",
+                        serverId = "",
+                        accountId = session.user.id,
+                        webOrigin = "https://raft.example",
+                        owner = owner,
+                        readSession = { session },
+                        download =
+                            RaftWebViewDownload.Bytes(
+                                bytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()),
+                                fileName = "raft-2026-recap.jpg",
+                                mimeType = "image/jpeg",
+                            ),
+                        strings = toastStrings,
+                        hasDesktopDownloadBar = false,
+                        openScope = openScope,
+                    )
+                }
+            runCurrent()
+            val saveCall = calls.single { it.method == "saveAttachment" }
+            assertTrue(saveCall.params.optString("attachmentId").startsWith("webview-"))
+            assertEquals("raft-2026-recap.jpg", saveCall.params.optString("fileName"))
+            assertEquals("image/jpeg", saveCall.params.optString("mimeType"))
+            AttachmentDownloadLocalBytes.forget(saveCall.params.optString("downloadId"))
+            saveCall.callback("""{"status":"saved","cached":true,"fileName":"raft-2026-recap.jpg"}""")
+            bytesJob.await()
+
+            val toast = harness.toastState.visible.single()
+            assertEquals("Saved to Downloads", toast.title)
+            assertEquals("Open", toast.actionLabel)
+
+            // 2. Same-origin URL blocked by per-surface allowUrlDownload gate fails closed without calling bridge.
+            calls.clear()
+            raftSaveWebViewDownloadWithOpenToast(
+                bridge = harness.bridge,
+                logPrefix = "settings_web-page_download",
+                cachePrefix = "webview",
+                serverId = "",
+                accountId = session.user.id,
+                webOrigin = "https://raft.example",
+                owner = owner,
+                readSession = { session },
+                download =
+                    RaftWebViewDownload.Url(
+                        url = "https://raft.example/s/team/settings/billing",
+                        pageFileName = "billing.html",
+                        contentDisposition = null,
+                        mimeType = "text/html",
+                    ),
+                strings = toastStrings,
+                allowUrlDownload = { url -> !url.contains("/billing") },
+                hasDesktopDownloadBar = false,
+                openScope = openScope,
+            )
+            assertTrue(calls.none { it.method == "saveAttachment" })
+            assertEquals("Unable to download", harness.toastState.visible.last().title)
+        } finally {
+            openScope.cancel()
+            harness.toastState.dismissAll()
+            harness.toastWindow.detach()
+            PagerManager.unregister(harness.pager)
+            ProcessAttachmentAuthScopes.retireShell(shellId)
+            Dispatchers.resetMain()
+        }
+    }
 }
