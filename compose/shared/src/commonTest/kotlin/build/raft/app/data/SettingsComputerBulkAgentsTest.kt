@@ -326,4 +326,117 @@ class SettingsComputerBulkAgentsTest {
         )
         assertEquals("opus", ids.first())
     }
+
+    @Test
+    fun openCodeLoadLocalPluginsParsedAndPreservedInBulkModelChange() {
+        assertTrue(raftRuntimeConfigOpenCodeLocalPlugins(SettingsComputerAgentRuntimeConfig(runtime = "opencode", loadLocalPlugins = true)))
+        assertFalse(raftRuntimeConfigOpenCodeLocalPlugins(SettingsComputerAgentRuntimeConfig(runtime = "opencode", loadLocalPlugins = false)))
+        assertFalse(raftRuntimeConfigOpenCodeLocalPlugins(SettingsComputerAgentRuntimeConfig(runtime = "claude", loadLocalPlugins = true)))
+        assertFalse(raftRuntimeConfigOpenCodeLocalPlugins(null))
+
+        val body =
+            """
+            [
+              {
+                "id": "oc-on",
+                "name": "OpenCodeOn",
+                "machineId": "m-1",
+                "runtime": "opencode",
+                "model": "openai/gpt-5.5",
+                "runtimeConfig": {
+                  "version": 1,
+                  "runtime": "opencode",
+                  "model": { "kind": "preset", "id": "openai/gpt-5.5" },
+                  "mode": { "kind": "default" },
+                  "loadLocalPlugins": true
+                }
+              },
+              {
+                "id": "oc-off",
+                "name": "OpenCodeOff",
+                "machineId": "m-1",
+                "runtime": "opencode",
+                "model": "openai/gpt-5.5",
+                "runtimeConfig": {
+                  "version": 1,
+                  "runtime": "opencode",
+                  "model": { "kind": "preset", "id": "openai/gpt-5.5" },
+                  "mode": { "kind": "default" },
+                  "loadLocalPlugins": false
+                }
+              },
+              {
+                "id": "oc-bad-type",
+                "name": "OpenCodeBadType",
+                "machineId": "m-1",
+                "runtime": "opencode",
+                "model": "openai/gpt-5.5",
+                "runtimeConfig": {
+                  "version": 1,
+                  "runtime": "opencode",
+                  "model": { "kind": "preset", "id": "openai/gpt-5.5" },
+                  "mode": { "kind": "default" },
+                  "loadLocalPlugins": "true"
+                }
+              },
+              {
+                "id": "claude-stray",
+                "name": "ClaudeStray",
+                "machineId": "m-1",
+                "runtime": "claude",
+                "model": "sonnet",
+                "runtimeConfig": {
+                  "version": 1,
+                  "runtime": "claude",
+                  "provider": { "kind": "default" },
+                  "model": { "kind": "preset", "id": "sonnet" },
+                  "mode": { "kind": "default" },
+                  "loadLocalPlugins": true
+                }
+              }
+            ]
+            """.trimIndent()
+
+        val parsed = requireNotNull(parseSharedSettingsComputerAgents(body, machineId = "m-1")).associateBy { it.id }
+        assertTrue(parsed.getValue("oc-on").runtimeConfig?.loadLocalPlugins == true)
+        assertFalse(parsed.getValue("oc-off").runtimeConfig?.loadLocalPlugins == true)
+        assertFalse(parsed.getValue("oc-bad-type").runtimeConfig?.loadLocalPlugins == true)
+        assertFalse(parsed.getValue("claude-stray").runtimeConfig?.loadLocalPlugins == true)
+
+        fun runtimeConfigOf(payload: String) =
+            Json.parseToJsonElement(payload).jsonObject.getValue("runtimeConfig").jsonObject
+
+        // OpenCode -> OpenCode preserves loadLocalPlugins: true (slock #19871).
+        val stayOn =
+            runtimeConfigOf(
+                buildRaftBulkAgentModelUpdateBody(
+                    agent = parsed.getValue("oc-on"),
+                    target = RaftBulkModelTarget(runtime = "opencode", model = "openai/gpt-6", reasoningEffort = null),
+                    restart = false,
+                )
+            )
+        assertEquals("true", stayOn["loadLocalPlugins"]?.jsonPrimitive?.content)
+
+        // OpenCode with loadLocalPlugins=false -> OpenCode omits the key.
+        val stayOff =
+            runtimeConfigOf(
+                buildRaftBulkAgentModelUpdateBody(
+                    agent = parsed.getValue("oc-off"),
+                    target = RaftBulkModelTarget(runtime = "opencode", model = "openai/gpt-6", reasoningEffort = null),
+                    restart = false,
+                )
+            )
+        assertFalse("loadLocalPlugins" in stayOff, "false loadLocalPlugins must be omitted: $stayOff")
+
+        // OpenCode -> Claude omits loadLocalPlugins.
+        val leaveOpenCode =
+            runtimeConfigOf(
+                buildRaftBulkAgentModelUpdateBody(
+                    agent = parsed.getValue("oc-on"),
+                    target = RaftBulkModelTarget(runtime = "claude", model = "sonnet", reasoningEffort = null),
+                    restart = false,
+                )
+            )
+        assertFalse("loadLocalPlugins" in leaveOpenCode, "non-OpenCode target must omit loadLocalPlugins: $leaveOpenCode")
+    }
 }

@@ -1139,7 +1139,7 @@
     <string name="channel_settings_unarchive">取消封存頻道</string>
     <string name="channel_settings_unarchiving">正在取消封存…</string>
     <string name="channel_settings_unarchive_failed">無法取消封存頻道</string>
-    <string name="channel_settings_delete_confirm">「%1$s」及其中的所有訊息都將永久刪除，且無法復原。</string>
+    <string name="channel_settings_delete_confirm">伺服器「%2$s」的頻道「%1$s」及其中的所有訊息都將永久刪除，且無法復原。</string>
     <string name="channel_settings_deleting">刪除中…</string>
     <string name="channel_settings_leave">離開頻道</string>
     <string name="channel_settings_leave_title">離開頻道？</string>

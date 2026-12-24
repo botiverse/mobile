@@ -523,6 +523,9 @@ private fun JsonElement?.toSettingsStringMap(): Map<String, String>? =
 private fun JsonElement?.settingsString(key: String): String? =
     ((this as? JsonObject)?.get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
 
+private fun JsonElement?.settingsBoolean(key: String): Boolean? =
+    ((this as? JsonObject)?.get(key) as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+
 private fun JsonObject.toSettingsComputerAgentRuntimeConfig(): SettingsComputerAgentRuntimeConfig {
     val runtime = settingsString("runtime")
     return SettingsComputerAgentRuntimeConfig(
@@ -535,6 +538,7 @@ private fun JsonObject.toSettingsComputerAgentRuntimeConfig(): SettingsComputerA
         codexAccess =
             settingsString("codexAccess")
                 ?.takeIf { runtime == "codex" && isRaftCodexAccess(it) },
+        loadLocalPlugins = runtime == "opencode" && settingsBoolean("loadLocalPlugins") == true,
     )
 }
 

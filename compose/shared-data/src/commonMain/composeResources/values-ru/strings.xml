@@ -1139,7 +1139,7 @@
     <string name="channel_settings_unarchive">Вернуть канал из архива</string>
     <string name="channel_settings_unarchiving">Возврат из архива…</string>
     <string name="channel_settings_unarchive_failed">Не удалось вернуть канал из архива</string>
-    <string name="channel_settings_delete_confirm">Канал «%1$s» и все его сообщения будут удалены навсегда. Это действие нельзя отменить.</string>
+    <string name="channel_settings_delete_confirm">Канал «%1$s» на сервере «%2$s» и все его сообщения будут удалены навсегда. Это действие нельзя отменить.</string>
     <string name="channel_settings_deleting">Удаление…</string>
     <string name="channel_settings_leave">Выйти из канала</string>
     <string name="channel_settings_leave_title">Выйти из канала?</string>

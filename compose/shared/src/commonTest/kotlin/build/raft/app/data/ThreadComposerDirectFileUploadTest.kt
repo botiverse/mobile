@@ -265,6 +265,36 @@ class ThreadComposerDirectFileUploadTest {
         assertEquals(1, gateway.completeCalls)
     }
 
+    @Test
+    fun singlePartCompleteRetriesOnNetworkDropWithBackoffAndThenSucceeds() = runBlocking {
+        val gateway = FakeThreadGateway()
+        val delays = mutableListOf<Long>()
+        gateway.completeResults.add(DataResult.Error(ScreenError(code = "network_request_failed", retryable = true)))
+        gateway.completeResults.add(DataResult.Error(ScreenError(code = "network_unavailable", retryable = true)))
+        gateway.completeResults.add(
+            DataResult.Content(
+                AttachmentUploadSessionCompleteResult(
+                    uploadId = gateway.lastCreatedId,
+                    state = "completed",
+                    attachment = matchingAttachment(),
+                ),
+            ),
+        )
+
+        val result =
+            gateway.uploadOneThreadFile(
+                channelId = ChannelId("channel-1"),
+                file = file(size = 100, id = "local-drop"),
+                clientRequestId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                delayMillis = { delays += it },
+            )
+
+        assertIs<DataResult.Content<Attachment>>(result)
+        assertEquals(3, gateway.completeCalls)
+        assertEquals(listOf(1_000L, 2_000L), delays)
+        assertEquals(0, gateway.cancelCalls)
+    }
+
     private fun enabled(
         threshold: Long?,
         maxBytes: Long,

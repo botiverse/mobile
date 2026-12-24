@@ -27,6 +27,24 @@ import kotlinx.coroutines.withContext
 @RaftCoreInternalApi const val CHUNKED_PART_FIRST_BACKOFF_MS: Long = 1_000L
 private const val CHUNKED_CONTROL_MAX_TRIES: Int = 3
 private const val CHUNKED_COMPLETE_MAX_ROUNDS: Int = 3
+internal const val ATTACHMENT_COMPLETE_NETWORK_MAX_TRIES: Int = 5
+internal const val ATTACHMENT_COMPLETE_NETWORK_FIRST_BACKOFF_MS: Long = 1_000L
+internal const val ATTACHMENT_COMPLETE_ANSWERED_MAX_TRIES: Int = 3
+internal const val ATTACHMENT_COMPLETE_IN_PROGRESS_AFTER_DROP_MAX_TRIES: Int = 15
+
+/**
+ * Transport failures where the `complete` request got no HTTP answer (offline / connection dropped),
+ * matching web `ERR_NETWORK` (slock #19918). Deliberately excludes `network_timeout`: a timed-out
+ * control call already spent its 45 s deadline budget and must not be retried inside the attempt
+ * (`DirectAttachmentUploadNetworkContractTest`, slock #15743).
+ */
+private val ATTACHMENT_COMPLETE_NETWORK_FAILURE_CODES =
+    setOf(
+        "network_request_failed",
+        "network_unavailable",
+        "network_connect_failed",
+        "network_dns_failed",
+    )
 
 private val CHUNKED_CONTROL_RETRY_CODES =
     setOf(
@@ -1276,34 +1294,81 @@ private suspend fun DirectAttachmentUploadSessionGateway.sendChunkedPartsAndComp
     return DataResult.Error(ScreenError("attachment_upload_session_complete_failed", retryable = true))
 }
 
+private fun ScreenError.isAttachmentCompleteNetworkFailure(): Boolean =
+    serverCode == null && code.trim().lowercase() in ATTACHMENT_COMPLETE_NETWORK_FAILURE_CODES
+
+/**
+ * Shared `complete` retry loop (web `attachmentUploadRequest.ts`, slock #19918):
+ * - A request that got no HTTP answer (offline / connection dropped) is retried up to
+ *   [ATTACHMENT_COMPLETE_NETWORK_MAX_TRIES] times (waiting 1, 2, 4, and 8 s). Complete is
+ *   idempotent, so re-asking after a lost answer is safe.
+ * - Answered contract-retryable codes (`UPLOAD_OBJECT_NOT_FOUND`, `UPLOAD_VERIFICATION_IN_PROGRESS`,
+ *   `UPLOAD_STORAGE_UNAVAILABLE`) are retried up to [ATTACHMENT_COMPLETE_ANSWERED_MAX_TRIES] times,
+ *   or up to [ATTACHMENT_COMPLETE_IN_PROGRESS_AFTER_DROP_MAX_TRIES] times for
+ *   `UPLOAD_VERIFICATION_IN_PROGRESS` after a dropped request (server still assembling a large file).
+ * - Only the very first attempt counts toward `control_ms` when [timeFirstAttempt] is true.
+ */
+internal suspend fun completeAttachmentUploadWithRetries(
+    timeFirstAttempt: Boolean,
+    delayMillis: suspend (Long) -> Unit,
+    onRetry: (String) -> Unit = {},
+    completeCall: suspend () -> DataResult<AttachmentUploadSessionCompleteResult>,
+): DataResult<AttachmentUploadSessionCompleteResult> {
+    var answeredTries = 0
+    var networkFailures = 0
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        val first = answeredTries == 0 && networkFailures == 0
+        val result = raftUploadControlCall(counted = timeFirstAttempt && first) { completeCall() }
+        if (result is DataResult.Content) return result
+        val error = (result as? DataResult.Error)?.error ?: return result
+        if (error.isAttachmentCompleteNetworkFailure()) {
+            networkFailures += 1
+            if (networkFailures >= ATTACHMENT_COMPLETE_NETWORK_MAX_TRIES) {
+                return result
+            }
+            onRetry(error.code)
+            delayMillis(ATTACHMENT_COMPLETE_NETWORK_FIRST_BACKOFF_MS shl (networkFailures - 1))
+            continue
+        }
+        answeredTries += 1
+        val code = error.serverCode?.trim()?.lowercase() ?: error.code.trim().lowercase()
+        val maxTries =
+            if (networkFailures > 0 && code == "upload_verification_in_progress") {
+                ATTACHMENT_COMPLETE_IN_PROGRESS_AFTER_DROP_MAX_TRIES
+            } else {
+                ATTACHMENT_COMPLETE_ANSWERED_MAX_TRIES
+            }
+        if (code !in CHUNKED_COMPLETE_RETRY_CODES || answeredTries >= maxTries) {
+            return result
+        }
+        onRetry(code)
+        delayMillis(error.retryAfterMillis ?: (error.retryAfterSeconds?.times(1_000L)) ?: (250L * answeredTries))
+    }
+}
+
 private suspend fun DirectAttachmentUploadSessionGateway.completeChunkedWithRetries(
     uploadId: String,
     expectedAttachmentId: AttachmentId?,
     timeFirstAttempt: Boolean,
     delayMillis: suspend (Long) -> Unit,
 ): DataResult<Attachment> {
-    var last: DataResult<AttachmentUploadSessionCompleteResult>? = null
-    for (attempt in 0 until CHUNKED_CONTROL_MAX_TRIES) {
-        currentCoroutineContext().ensureActive()
-        val result = raftUploadControlCall(counted = timeFirstAttempt && attempt == 0) { complete(uploadId) }
-        last = result
-        if (result is DataResult.Content) {
-            return validateCompletedAttachment(
-                expectedUploadId = uploadId,
-                expectedAttachmentId = expectedAttachmentId,
-                actualUploadId = result.data.uploadId,
-                state = result.data.state,
-                attachment = result.data.attachment,
-            )
-        }
-        val error = (result as? DataResult.Error)?.error
-        val code = error?.serverCode?.trim()?.lowercase() ?: error?.code?.lowercase()
-        if (code !in CHUNKED_COMPLETE_RETRY_CODES || attempt + 1 >= CHUNKED_CONTROL_MAX_TRIES) {
-            return result.asNothingError("attachment_upload_session_complete_failed")
-        }
-        delayMillis(error?.retryAfterMillis ?: (error?.retryAfterSeconds?.times(1_000L)) ?: 1_000L)
+    val result =
+        completeAttachmentUploadWithRetries(
+            timeFirstAttempt = timeFirstAttempt,
+            delayMillis = delayMillis,
+            completeCall = { complete(uploadId) },
+        )
+    if (result is DataResult.Content) {
+        return validateCompletedAttachment(
+            expectedUploadId = uploadId,
+            expectedAttachmentId = expectedAttachmentId,
+            actualUploadId = result.data.uploadId,
+            state = result.data.state,
+            attachment = result.data.attachment,
+        )
     }
-    return last.asNothingError("attachment_upload_session_complete_failed")
+    return result.asNothingError("attachment_upload_session_complete_failed")
 }
 
 private suspend fun <T> controlCallWithRetries(

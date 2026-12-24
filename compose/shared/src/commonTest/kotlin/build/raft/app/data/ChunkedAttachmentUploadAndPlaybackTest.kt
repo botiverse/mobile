@@ -1094,6 +1094,79 @@ class ChunkedAttachmentUploadAndPlaybackTest {
         assertFalse(recordedCalls.last().third.orEmpty().contains("variant"))
     }
 
+    @Test
+    fun chunkedCompleteRetriesFiveTimesOnNetworkDropWithBackoffAndKeepsResumeKeyWhenExhausted() = runBlocking<Unit> {
+        val gateway = ChunkedTestGateway()
+        val recordedDelays = mutableListOf<Long>()
+        var attempts = 0
+        gateway.onComplete = { _ ->
+            attempts += 1
+            DataResult.Error(ScreenError(code = "network_unavailable", retryable = true))
+        }
+        val store = KeyValueChunkedUploadResumeKeyStore(InMemoryRaftKeyValueStore(), nowMillis = { 10_000L })
+        val result =
+            gateway.uploadOneThreadFile(
+                channelId = ChannelId("channel-1"),
+                file = videoFile(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)),
+                clientRequestId = "00000000-0000-4000-8000-000000000918",
+                capabilities = chunkedCapabilities(minBytes = 4L, partSizeBytes = 4L, maxConcurrency = 1),
+                authority = testAuthority(),
+                resumeKeyStore = store,
+                inFlightRegistry = ChunkedAttachmentUploadInFlightRegistry(),
+                delayMillis = { recordedDelays += it },
+                nowMillis = { 10_000L },
+            )
+
+        val error = assertIs<DataResult.Error>(result).error
+        assertEquals("network_unavailable", error.code)
+        assertTrue(error.retryable)
+        assertEquals(5, attempts, "complete must try 5 times on network drop (slock #19918)")
+        assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L), recordedDelays)
+        val createdId = gateway.createdUploadIds.single()
+        assertTrue(gateway.cancelledIds.isEmpty(), "network-dropped complete must keep session for retry")
+        assertNotNull(store.get(createdId, ApiBaseUrl, "acct-1", "srv-1"), "network-dropped complete must keep resume key")
+    }
+
+    @Test
+    fun chunkedCompleteAfterNetworkDropWaitsUpToFifteenInProgressRepliesBeforeCompleting() = runBlocking<Unit> {
+        val gateway = ChunkedTestGateway()
+        val recordedDelays = mutableListOf<Long>()
+        var attempts = 0
+        gateway.onComplete = { uploadId ->
+            attempts += 1
+            when {
+                attempts == 1 ->
+                    DataResult.Error(ScreenError(code = "network_connect_failed", retryable = true))
+                attempts <= 6 ->
+                    DataResult.Error(
+                        ScreenError(
+                            code = "http_409",
+                            retryable = true,
+                            serverCode = "UPLOAD_VERIFICATION_IN_PROGRESS",
+                            retryAfterMillis = 500L,
+                        )
+                    )
+                else -> gateway.defaultCompleteResult(uploadId)
+            }
+        }
+        val result =
+            gateway.uploadOneThreadFile(
+                channelId = ChannelId("channel-1"),
+                file = videoFile(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)),
+                clientRequestId = "00000000-0000-4000-8000-000000000919",
+                capabilities = chunkedCapabilities(minBytes = 4L, partSizeBytes = 4L, maxConcurrency = 1),
+                authority = testAuthority(),
+                resumeKeyStore = KeyValueChunkedUploadResumeKeyStore(InMemoryRaftKeyValueStore(), nowMillis = { 10_000L }),
+                inFlightRegistry = ChunkedAttachmentUploadInFlightRegistry(),
+                delayMillis = { recordedDelays += it },
+                nowMillis = { 10_000L },
+            )
+
+        assertIs<DataResult.Content<Attachment>>(result)
+        assertEquals(7, attempts, "1 drop + 5 UPLOAD_VERIFICATION_IN_PROGRESS + 1 success must succeed")
+        assertEquals(listOf(1_000L, 500L, 500L, 500L, 500L, 500L), recordedDelays)
+    }
+
     private fun testAuthority() =
         RaftExpectedAuthBinding(
             accountId = "acct-1",
@@ -1162,6 +1235,7 @@ class ChunkedAttachmentUploadAndPlaybackTest {
         val partsViewByUploadId = mutableMapOf<String, AttachmentUploadPartsView>()
         private val attachmentIdsByUpload = mutableMapOf<String, String>()
         var onCreate: (suspend (AttachmentUploadSessionCreateRequest) -> DataResult<AttachmentUploadSessionCreateResult>)? = null
+        var onComplete: (suspend (String) -> DataResult<AttachmentUploadSessionCompleteResult>)? = null
         var onPutPart: suspend (
             part: AttachmentUploadPartUrl,
             file: PlatformFile,
@@ -1243,7 +1317,7 @@ class ChunkedAttachmentUploadAndPlaybackTest {
             onUploadProgress: ((RaftWireTransferProgress) -> Unit)?,
         ): DataResult<Unit> = DataResult.Content(Unit)
 
-        override suspend fun complete(uploadId: String): DataResult<AttachmentUploadSessionCompleteResult> =
+        fun defaultCompleteResult(uploadId: String): DataResult<AttachmentUploadSessionCompleteResult> =
             DataResult.Content(
                 AttachmentUploadSessionCompleteResult(
                     uploadId = uploadId,
@@ -1258,6 +1332,9 @@ class ChunkedAttachmentUploadAndPlaybackTest {
                         ),
                 )
             )
+
+        override suspend fun complete(uploadId: String): DataResult<AttachmentUploadSessionCompleteResult> =
+            onComplete?.invoke(uploadId) ?: defaultCompleteResult(uploadId)
 
         override suspend fun cancel(uploadId: String): DataResult<AttachmentUploadSessionView> {
             synchronized(lock) { cancelledIds += uploadId }
