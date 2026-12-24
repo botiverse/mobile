@@ -391,10 +391,6 @@ jobs:
         shell: bash
         run: scripts/check_canonical_action_metadata_v7_vector.sh
 
-      - name: Guard Web/mobile human pixel-avatar vector
-        shell: bash
-        run: scripts/check_human_pixel_avatar_vector.sh
-
       - name: Guard server/Android notification copy keys
         shell: bash
         run: scripts/check_notification_copy_vector.sh

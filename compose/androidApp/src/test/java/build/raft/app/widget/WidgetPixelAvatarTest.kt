@@ -3,7 +3,6 @@ package build.raft.app.widget
 import build.raft.app.raftPixelAvatarRaster
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -54,6 +53,13 @@ class WidgetPixelAvatarTest {
         val robot = raftPixelAvatarRaster("pixel:robot")!!.widgetPixelArgb()
         assertArrayEquals(robot, raftPixelAvatarRaster("pixel:not-a-real-avatar")!!.widgetPixelArgb())
         assertArrayEquals(robot, raftPixelAvatarRaster("pixel:")!!.widgetPixelArgb())
+    }
+
+    @Test
+    fun retiredPixelHumanWireValuesReturnNullRaster() {
+        assertNull(raftPixelAvatarRaster("pixel-human:v1:yellow.2.short.ink.wink.cap.none"))
+        assertNull(raftPixelAvatarRaster("pixel-human:v1:sky.3.bun.brown.calm.none.none/auto"))
+        assertNull(raftPixelAvatarRaster("pixel-human:v2:future.recipe"))
     }
 
     // Mirrors the former Canvas path: background fill, then each opaque cell as a rect with

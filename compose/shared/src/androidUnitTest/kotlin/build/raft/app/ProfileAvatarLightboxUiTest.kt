@@ -1,14 +1,19 @@
 package build.raft.app
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -16,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.PageData
@@ -44,15 +50,14 @@ import build.raft.app.model.MemberProfile
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.ServerId
 import build.raft.app.resources.StringDesc
-import build.raft.app.settings.HumanAvatarEditTriggerTag
 import build.raft.app.settings.RaftSettingsAccountPayload
 import build.raft.app.settings.RaftSettingsAccountProfile
 import build.raft.app.settings.SettingsAccountContent
-import build.raft.app.settings.SettingsHumanAvatarBuilderUi
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import org.junit.Rule
@@ -173,14 +178,25 @@ class ProfileAvatarLightboxUiTest {
                 apiBaseUrl = "https://api.raft.build/api",
             ),
         )
-        assertEquals(
-            emptyList(),
-            resolveProfileAvatarImageCandidates(
-                kind = RaftAvatarKind.Human,
-                avatarWireValue = "pixel-human:v1:yellow.2.short.ink.wink.cap.none",
-                apiBaseUrl = "https://api.raft.build/api",
-            ),
-        )
+        for (
+            retiredWire in listOf(
+                "pixel-human:v1:yellow.2.short.ink.wink.cap.none",
+                "pixel-human:v1:sky.3.bun.brown.calm.none.none/auto",
+                "pixel-human:v2:future.recipe",
+            )
+        ) {
+            for (kind in RaftAvatarKind.entries) {
+                assertEquals(
+                    emptyList(),
+                    resolveProfileAvatarImageCandidates(
+                        kind = kind,
+                        avatarWireValue = retiredWire,
+                        apiBaseUrl = "https://api.raft.build/api",
+                    ),
+                    "kind=$kind wire=$retiredWire",
+                )
+            }
+        }
         assertEquals(
             emptyList(),
             resolveProfileAvatarImageCandidates(
@@ -455,7 +471,7 @@ class ProfileAvatarLightboxUiTest {
         }
 
     @Test
-    fun settingsAccountAvatarWithCustomPhotoOpensViewerFirstAndChangeOpensEditMenu() =
+    fun settingsAccountAvatarWithCustomPhotoOpensViewerFirstAndChangeTriggersUpload() =
         runRobolectricComposeUiTest {
             var uploadTriggered = false
             val payload =
@@ -477,7 +493,6 @@ class ProfileAvatarLightboxUiTest {
                     SettingsAccountContent(
                         payload = payload,
                         applyTopSafeArea = false,
-                        humanAvatarBuilder = SettingsHumanAvatarBuilderUi(onSaveRecipe = { true }),
                         onEvent = { action, _ ->
                             if (action == "uploadAvatar") uploadTriggered = true
                         },
@@ -494,17 +509,13 @@ class ProfileAvatarLightboxUiTest {
             onNodeWithTag(ProfileAvatarLightboxChangeButtonTag).assertIsDisplayed().assertTextEquals("Change").performClick()
             waitForIdle()
             assertEquals(0, onAllNodesWithTag(RaftImageLightboxTag).fetchSemanticsNodes().size)
-
-            onNodeWithText("Upload a photo").assertIsDisplayed()
-            onNodeWithText("Build an avatar").assertIsDisplayed()
-            onNodeWithText("Upload a photo").performClick()
-            waitForIdle()
             assertTrue(uploadTriggered)
         }
 
     @Test
-    fun settingsAccountAvatarWithoutCustomPhotoOpensEditMenuDirectly() =
+    fun settingsAccountAvatarWithoutCustomPhotoTriggersUploadDirectly() =
         runRobolectricComposeUiTest {
+            var uploadTriggered = false
             val payload =
                 RaftSettingsAccountPayload(
                     instanceId = "test-account-no-avatar",
@@ -524,18 +535,207 @@ class ProfileAvatarLightboxUiTest {
                     SettingsAccountContent(
                         payload = payload,
                         applyTopSafeArea = false,
-                        humanAvatarBuilder = SettingsHumanAvatarBuilderUi(onSaveRecipe = { true }),
-                        onEvent = { _, _ -> },
+                        onEvent = { action, _ ->
+                            if (action == "uploadAvatar") uploadTriggered = true
+                        },
                     )
                 }
             }
             waitForIdle()
 
             assertEquals(0, onAllNodesWithTag(ProfileAvatarViewTriggerTag).fetchSemanticsNodes().size)
-            onNodeWithTag(HumanAvatarEditTriggerTag).assertIsDisplayed().performClick()
+            onNodeWithContentDescription("Change avatar").assertIsDisplayed().performClick()
             waitForIdle()
             assertEquals(0, onAllNodesWithTag(RaftImageLightboxTag).fetchSemanticsNodes().size)
-            onNodeWithText("Upload a photo").assertIsDisplayed()
-            onNodeWithText("Build an avatar").assertIsDisplayed()
+            assertTrue(uploadTriggered)
+        }
+
+    @Test
+    fun selfHumanProfileWithoutCustomAvatarTriggersUploadDirectly() =
+        runRobolectricComposeUiTest {
+            var uploadCalls = 0
+            val selfMember = sampleHuman(id = "user-self", displayName = "Self User", handle = "self", avatar = null)
+
+            setContent {
+                ProfileTestHost {
+                    MembersHumanDetailSections(
+                        member = selfMember,
+                        timeContext = RaftTimeContext(localOffsetMinutes = 0),
+                        currentUserId = "user-self",
+                        currentServerId = "server-1",
+                        onUploadOwnAvatar = {
+                            uploadCalls += 1
+                            DataResult.Empty(EmptyReason.NoSettingsAvailable)
+                        },
+                    )
+                }
+            }
+            waitForIdle()
+
+            assertEquals(0, onAllNodesWithTag(ProfileAvatarViewTriggerTag).fetchSemanticsNodes().size)
+            onNodeWithContentDescription("Change avatar").assertIsDisplayed().performClick()
+            waitForIdle()
+            assertEquals(0, onAllNodesWithTag(RaftImageLightboxTag).fetchSemanticsNodes().size)
+            assertEquals(1, uploadCalls)
+        }
+
+    @Test
+    fun inactiveOrRemoteSelfHumanProfileCannotUploadAvatar() =
+        runRobolectricComposeUiTest {
+            var uploadCalls = 0
+            val inactiveSelf =
+                sampleHuman(id = "user-self", displayName = "Self Inactive", handle = "self", avatar = null)
+                    .copy(membershipStatus = null)
+            val remoteSelf =
+                sampleHuman(id = "user-self", displayName = "Self Remote", handle = "self", avatar = null)
+
+            setContent {
+                ProfileTestHost {
+                    Column {
+                        MembersHumanDetailSections(
+                            member = inactiveSelf,
+                            timeContext = RaftTimeContext(localOffsetMinutes = 0),
+                            currentUserId = "user-self",
+                            currentServerId = "server-1",
+                            onUploadOwnAvatar = {
+                                uploadCalls += 1
+                                DataResult.Empty(EmptyReason.NoSettingsAvailable)
+                            },
+                        )
+                        MembersHumanDetailSections(
+                            member = remoteSelf,
+                            timeContext = RaftTimeContext(localOffsetMinutes = 0),
+                            accessMode = MemberDetailAccessMode.RemoteProfileOnly,
+                            currentUserId = "user-self",
+                            currentServerId = "server-1",
+                            onUploadOwnAvatar = {
+                                uploadCalls += 1
+                                DataResult.Empty(EmptyReason.NoSettingsAvailable)
+                            },
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+
+            assertEquals(0, onAllNodesWithContentDescription("Change avatar").fetchSemanticsNodes().size)
+            assertEquals(0, uploadCalls)
+        }
+
+    @Test
+    fun retiredPixelHumanAvatarUrlFallsBackCleanlyWithoutCrashing() =
+        runRobolectricComposeUiTest {
+            val retiredWire = "pixel-human:v1:yellow.2.short.ink.wink.cap.none"
+            val retiredAutoWire = "pixel-human:v1:sky.3.bun.brown.calm.none.none/auto"
+            val retiredFutureWire = "pixel-human:v2:future.recipe"
+            val member = sampleHuman(avatar = AvatarReference.fromWireValue(retiredWire))
+
+            setContent {
+                ProfileTestHost {
+                    Column {
+                        Box(Modifier.size(48.dp).testTag("labeled-retired")) {
+                            RaftAppAvatar(
+                                kind = RaftAvatarKind.Labeled,
+                                avatarWireValue = retiredWire,
+                                label = "Alice Chen",
+                                avatarSize = 48.dp,
+                            )
+                        }
+                        Box(Modifier.size(48.dp).testTag("labeled-null")) {
+                            RaftAppAvatar(
+                                kind = RaftAvatarKind.Labeled,
+                                avatarWireValue = null,
+                                label = "Alice Chen",
+                                avatarSize = 48.dp,
+                            )
+                        }
+                        Box(Modifier.size(48.dp).testTag("human-retired")) {
+                            RaftAppAvatar(
+                                kind = RaftAvatarKind.Human,
+                                avatarWireValue = retiredWire,
+                                label = "Alice Chen",
+                                avatarSize = 48.dp,
+                            )
+                        }
+                        Box(Modifier.size(48.dp).testTag("human-retired-auto")) {
+                            RaftAppAvatar(
+                                kind = RaftAvatarKind.Human,
+                                avatarWireValue = retiredAutoWire,
+                                label = "Alice Chen",
+                                avatarSize = 48.dp,
+                            )
+                        }
+                        Box(Modifier.size(48.dp).testTag("human-retired-future")) {
+                            RaftAppAvatar(
+                                kind = RaftAvatarKind.Human,
+                                avatarWireValue = retiredFutureWire,
+                                label = "Alice Chen",
+                                avatarSize = 48.dp,
+                            )
+                        }
+                        Box(Modifier.size(48.dp).testTag("human-null")) {
+                            RaftAppAvatar(
+                                kind = RaftAvatarKind.Human,
+                                avatarWireValue = null,
+                                label = "Alice Chen",
+                                avatarSize = 48.dp,
+                            )
+                        }
+                        Box(Modifier.size(48.dp).testTag("agent-retired-human")) {
+                            RaftAppAvatar(
+                                kind = RaftAvatarKind.Agent,
+                                avatarWireValue = retiredWire,
+                                label = "Lagoon",
+                                avatarSize = 48.dp,
+                            )
+                        }
+                        Box(Modifier.size(48.dp).testTag("agent-robot")) {
+                            RaftAppAvatar(
+                                kind = RaftAvatarKind.Agent,
+                                avatarWireValue = "pixel:robot",
+                                label = "Lagoon",
+                                avatarSize = 48.dp,
+                            )
+                        }
+                        Box(Modifier.size(48.dp).testTag("agent-cat")) {
+                            RaftAppAvatar(
+                                kind = RaftAvatarKind.Agent,
+                                avatarWireValue = "pixel:cat",
+                                label = "Lagoon",
+                                avatarSize = 48.dp,
+                            )
+                        }
+                        MembersHumanDetailSections(
+                            member = member,
+                            timeContext = RaftTimeContext(localOffsetMinutes = 0),
+                            currentUserId = "user-viewer",
+                            currentServerId = "server-1",
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+
+            // Labeled fallback renders the exact same initials bitmap as avatarWireValue = null.
+            val labeledRetired = onNodeWithTag("labeled-retired").captureToImage().asAndroidBitmap()
+            val labeledNull = onNodeWithTag("labeled-null").captureToImage().asAndroidBitmap()
+            assertTrue(labeledRetired.sameAs(labeledNull), "Labeled pixel-human: must draw the exact initials fallback")
+
+            // Human fallback renders the exact same placeholder bitmap as avatarWireValue = null.
+            val humanNull = onNodeWithTag("human-null").captureToImage().asAndroidBitmap()
+            for (tag in listOf("human-retired", "human-retired-auto", "human-retired-future")) {
+                val rendered = onNodeWithTag(tag).captureToImage().asAndroidBitmap()
+                assertTrue(rendered.sameAs(humanNull), "$tag must draw the exact Human placeholder fallback")
+            }
+
+            // Agent fallback draws the default pixel robot for retired pixel-human:, while pixel:cat stays intact.
+            val agentRetired = onNodeWithTag("agent-retired-human").captureToImage().asAndroidBitmap()
+            val agentRobot = onNodeWithTag("agent-robot").captureToImage().asAndroidBitmap()
+            val agentCat = onNodeWithTag("agent-cat").captureToImage().asAndroidBitmap()
+            assertTrue(agentRetired.sameAs(agentRobot), "Agent pixel-human: must fall back to the default pixel robot")
+            assertFalse(agentCat.sameAs(agentRobot), "Agent pixel:cat must still render its distinct pixel art")
+
+            onNodeWithText("Alice Chen").assertIsDisplayed()
+            assertEquals(0, onAllNodesWithTag(ProfileAvatarViewTriggerTag).fetchSemanticsNodes().size)
         }
 }

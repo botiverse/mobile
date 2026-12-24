@@ -142,8 +142,7 @@ private fun isSafeArtifactAvatarUrl(url: String): Boolean =
     url.startsWith("https://") ||
         url.startsWith("http://") ||
         (url.startsWith("/") && !url.startsWith("//")) ||
-        url.startsWith("pixel:") ||
-        url.startsWith("pixel-human:")
+        url.startsWith("pixel:")
 
 /** Clamps a search string to [ARTIFACTS_HOME_SEARCH_MAX_CHARS] Unicode code points (web `clampSearch`). */
 @RaftCoreInternalApi fun clampArtifactsHomeSearch(raw: String?): String {

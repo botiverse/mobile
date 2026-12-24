@@ -267,6 +267,8 @@ class RaftIosExternalShareEnvelopeHostIosTest {
         assertEquals((random.size * random.size * 4).toULong(), random.rgbaData.length)
 
         assertEquals(null, raftIosRenderPixelAvatarRgba("https://example.com/avatar.png"))
+        assertEquals(null, raftIosRenderPixelAvatarRgba("pixel-human:v1:yellow.2.short.ink.wink.cap.none"))
+        assertEquals(null, raftIosRenderPixelAvatarRgba("pixel-human:v1:sky.3.bun.brown.calm.none.none/auto"))
         assertEquals(null, raftIosRenderPixelAvatarRgba(""))
 
         // Zero-network-I/O cached server avatar helper returns null cleanly on blank or uncached URLs.

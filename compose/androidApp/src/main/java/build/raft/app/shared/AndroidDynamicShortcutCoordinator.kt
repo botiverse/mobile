@@ -680,7 +680,7 @@ private fun resolveAndroidPixelAvatarRasterByWire(
     wireValue: String?
 ): RaftPixelAvatarRaster? {
     val wire = wireValue?.trim().orEmpty()
-    if (!wire.startsWith("pixel:") && !wire.startsWith("random:") && !wire.startsWith("pixel-human:")) {
+    if (!wire.startsWith("pixel:") && !wire.startsWith("random:")) {
         return null
     }
     // Isolate persisted runtime-table loading so bundled pixel art still renders if MMKV

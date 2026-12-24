@@ -103,7 +103,6 @@ import build.raft.app.members.profilev2.rememberAgentProfileV2Flag
 import build.raft.app.members.reminders.rememberMemberDetailReminderRunsInputs
 import build.raft.app.members.reminders.rememberReminderRunsFlag
 import build.raft.app.settings.LocalRaftPhoneTabRootBottomInset
-import build.raft.app.settings.toSaveRequest
 import build.raft.app.shell.raftBottomSafeAreaPadding
 import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.mergedSharedConversationDirectoryState
@@ -2024,23 +2023,15 @@ internal fun MemberDetailPageContent(
                 }
             }
             is MemberDetailRouteState.Human -> {
-                val humanServerId = current.server.id
-                LaunchedEffect(provider.serverFeatureFlags, humanServerId) {
-                    val flags = provider.serverFeatureFlags ?: return@LaunchedEffect
-                    if (!flags.snapshotFor(humanServerId).resolved) {
-                        runCatchingPreservingCancellation { flags.prefetch(humanServerId) }
-                    }
-                }
                 val canEditOwnHumanAvatar =
                     remember(
                         current.member.id,
+                        current.member.kind,
+                        current.member.membershipStatus,
                         current.currentUserId,
-                        provider.serverFeatureFlags,
-                        humanServerId,
-                        serverFeatureFlagRevision,
+                        current.accessMode,
                     ) {
-                        membersHumanIsSelf(current.member, current.currentUserId) &&
-                            provider.serverFeatureFlags?.isHumanAvatarBuilderEnabled(humanServerId) == true
+                        membersHumanCanEditOwnAvatar(current.member, current.currentUserId, current.accessMode)
                     }
                 val serverMembers = serverMembersState.entryFor(current.server.id)?.members.orEmpty()
                 val ownerCount = serverMembers.count {
@@ -2267,18 +2258,6 @@ internal fun MemberDetailPageContent(
                         onUploadOwnAvatar =
                             if (canEditOwnHumanAvatar) {
                                 { provider.uploadOwnHumanAvatar(current.server.id, current.member.id) }
-                            } else {
-                                null
-                            },
-                        onSaveOwnAvatarRecipe =
-                            if (canEditOwnHumanAvatar) {
-                                { recipe ->
-                                    provider.saveOwnHumanAvatarRecipe(
-                                        serverId = current.server.id,
-                                        memberId = current.member.id,
-                                        request = recipe.toSaveRequest(current.server.id.value),
-                                    )
-                                }
                             } else {
                                 null
                             },

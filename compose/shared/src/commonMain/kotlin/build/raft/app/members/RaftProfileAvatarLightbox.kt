@@ -141,7 +141,7 @@ internal fun rememberProfileAvatarApiBaseUrl(): String? =
  * a custom uploaded/remote image (matching [build.raft.app.RaftAppAvatar]).
  *
  * Returns an empty list for null/blank avatars, default placeholders, initials monograms, retired
- * Gravatar values, and built-in/procedural pixel avatars (`pixel:...`, `pixel-human:v1:...`), so
+ * Gravatar or `pixel-human:` values, and built-in agent pixel presets (`pixel:...`), so
  * non-image avatars are never clickable to open the full-screen image viewer.
  */
 internal fun resolveProfileAvatarImageCandidates(

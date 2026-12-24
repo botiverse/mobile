@@ -32,16 +32,15 @@ private const val LegacyRandomAvatarPrefix = "random:"
 private val iosShareColdStartScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 /**
- * Resolves `pixel:<key>`, legacy `random:<seed>`, `pixel:random:<seed>`, and `pixel-human:`
- * avatars into a straight opaque RGBA8888 [NSData] buffer for CoreGraphics. Returns null for any
- * non-pixel wire value.
+ * Resolves `pixel:<key>`, legacy `random:<seed>`, and `pixel:random:<seed>` avatars into a
+ * straight opaque RGBA8888 [NSData] buffer for CoreGraphics. Returns null for any non-pixel
+ * wire value.
  */
 fun raftIosRenderPixelAvatarRgba(wireValue: String): RaftIosPixelAvatarRgba? {
     val trimmed = wireValue.trim()
     if (
         !trimmed.startsWith("pixel:") &&
-        !trimmed.startsWith(LegacyRandomAvatarPrefix) &&
-        !trimmed.startsWith("pixel-human:")
+        !trimmed.startsWith(LegacyRandomAvatarPrefix)
     ) {
         return null
     }

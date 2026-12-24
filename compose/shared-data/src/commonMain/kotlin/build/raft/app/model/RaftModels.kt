@@ -3,7 +3,6 @@ package build.raft.app.model
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.data.StickerRef
 
-import build.raft.app.isRaftHumanPixelAvatarUrl
 import build.raft.app.toRaftAvatarLabel
 import build.raft.app.canonical.message.CanonicalMessageCarry
 import build.raft.app.data.SettingsServerSidebarPinnedItem
@@ -530,18 +529,9 @@ sealed class AvatarReference {
         override val wireValue: String = "pixel:random:$seed"
     }
 
-    /**
-     * A person's built pixel avatar, `pixel-human:v1:...` as stored (web `HumanPixelAvatar`).
-     * Like [Url], the person's own concrete avatar, not a render fallback.
-     */
-    @Serializable
-    data class HumanPixel(val value: String) : AvatarReference() {
-        override val wireValue: String = value
-    }
-
-    /** The person's or agent's own avatar (a photo or a built pixel avatar), not a render fallback. */
+    /** The person's or agent's own uploaded avatar URL, not a render fallback. */
     val isConcrete: Boolean
-        get() = this is Url || this is HumanPixel
+        get() = this is Url
 
     companion object {
         fun fromWireValue(value: String?): AvatarReference? {
@@ -557,7 +547,6 @@ sealed class AvatarReference {
                 normalized.startsWith("http://") || normalized.startsWith("https://") ->
                     normalized.takeUnless { it.isLegacyGravatarAvatarUrl() }?.let(::Url)
                 normalized.isRelativeAppAvatarPath() -> Url(normalized)
-                isRaftHumanPixelAvatarUrl(normalized) -> HumanPixel(normalized)
                 else -> null
             }
         }

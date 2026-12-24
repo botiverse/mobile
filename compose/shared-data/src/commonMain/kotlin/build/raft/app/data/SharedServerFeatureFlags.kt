@@ -452,16 +452,6 @@ const val DM_MAIN_TIMELINE_LAB_FEATURE_FLAG_KEY: String = "dm_main_timeline_lab_
 @RaftCoreInternalApi const val REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY: String = "referral_source_prompt_v0"
 
 /**
- * Human pixel avatar builder (botiverse/slock `packages/shared/src/featureFlags.ts`
- * `HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY`, web `serverFeatureFlags.ts` `humanAvatarBuilder`):
- * per server, default OFF (unresolved or missing evaluates false; non-last-known). When ON,
- * Settings › Account and your own profile offer "Build an avatar" beside "Upload a photo" and
- * save recipes via `PUT /api/auth/me/avatar-recipe`. Rendering existing `pixel-human:v1:...`
- * avatars is never gated.
- */
-@RaftCoreInternalApi const val HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY: String = "human_avatar_builder_v0"
-
-/**
  * Message edit & delete (botiverse/slock `MESSAGE_EDIT_DELETE_FEATURE_FLAG_KEY`, slock #17863, Architecture
  * #46, `#proj-mobile:#523`): per server, default OFF (unresolved or missing evaluates false; non-last-known).
  * When ON, a person's own messages offer Edit and Delete for everyone within the server's window, and
@@ -713,8 +703,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     VOICE_DICTATION_V1_FEATURE_FLAG_KEY,
     // Post-onboarding "How did you hear about Raft?" prompt (botiverse/slock referral_source_prompt_v0, default OFF).
     REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY,
-    // Human pixel avatar builder (botiverse/slock HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY, default OFF).
-    HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY,
     // Message edit & delete (botiverse/slock #17863, default OFF).
     MESSAGE_EDIT_DELETE_V0_FEATURE_FLAG_KEY,
     // Agent failed-turn notice & Retry (botiverse/slock #17835/#17873/#17936, default OFF).
@@ -1704,13 +1692,6 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isReferralSourcePromptEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY)
-
-    /**
-     * Human pixel avatar builder gate (botiverse/slock `HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY`):
-     * per server, default OFF (unresolved or missing evaluates false; non-last-known).
-     */
-    @RaftCoreInternalApi fun isHumanAvatarBuilderEnabled(serverId: ServerId?): Boolean =
-        serverId != null && isEnabled(serverId, HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY)
 
     /**
      * Message edit & delete gate (`#proj-mobile:#523`, botiverse/slock `message_edit_delete_v0`):

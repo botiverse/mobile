@@ -10757,8 +10757,6 @@ internal fun RaftAppAvatar(
             }
         }
     }
-    // A person's built pixel avatar (`pixel-human:v1:...`, web PersonAvatar → HumanPixelAvatar).
-    val humanPixelPicture = remember(displayAvatarWireValue) { raftHumanPixelAvatarPicture(displayAvatarWireValue) }
     val fill = fallbackFill
     when {
         pending -> RaftAppAvatarFrame(modifier, avatarSize, borderWidth, fill) {}
@@ -10771,11 +10769,6 @@ internal fun RaftAppAvatar(
                     alignment = Alignment.Center,
                     modifier = Modifier.fillMaxSize(),
                 )
-            }
-        }
-        humanPixelPicture != null -> traceMarkdownSection(RaftAvatarTraceNames.RENDER, displayAvatarWireValue?.length ?: 0) {
-            RaftAppAvatarFrame(modifier, avatarSize, borderWidth, humanPixelPicture.background) {
-                RaftNativeHumanPixelAvatar(humanPixelPicture)
             }
         }
         pixelSpec != null -> traceMarkdownSection(RaftAvatarTraceNames.RENDER, displayAvatarWireValue?.length ?: 0) {

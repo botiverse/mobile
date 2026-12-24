@@ -391,6 +391,20 @@ class AndroidDynamicShortcutCoordinatorTest {
         assertEquals(108, pixelBitmap.width)
         assertEquals(108, pixelBitmap.height)
         pixelBitmap.recycle()
+
+        val retiredHumanPixelSuggestion =
+            shareSuggestion(
+                "srv-1",
+                RaftShareSuggestionKind.DirectMessage,
+                "dm-human-retired",
+                "Alice",
+                avatarWireValue = "pixel-human:v1:yellow.2.short.ink.wink.cap.none"
+            )
+        assertEquals(null, resolveAndroidShareSuggestionPixelRaster(context, retiredHumanPixelSuggestion))
+        val retiredFallbackBitmap = renderAndroidShareSuggestionAvatarBitmap(context, retiredHumanPixelSuggestion)
+        assertEquals(108, retiredFallbackBitmap.width)
+        assertEquals(108, retiredFallbackBitmap.height)
+        retiredFallbackBitmap.recycle()
     }
 
     @Test

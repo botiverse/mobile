@@ -90,6 +90,28 @@ class RaftMemberAvatarRefStoreTest {
         assertNull(RaftMemberAvatarRefStore(preferences).avatarWireValue(ServerKey, "m", null), "a new owner replaces the page")
     }
 
+    @Test
+    fun retiredPixelHumanDurableRefIsIgnoredOnColdStart() {
+        val preferences = InMemoryRaftKeyValueStore()
+        val refs = RaftMemberAvatarRefStore(preferences)
+        refs.record(
+            ServerKey,
+            Owner,
+            mapOf(
+                "human-retired" to "pixel-human:v1:yellow.2.short.ink.wink.cap.none",
+                "human-retired-auto" to "pixel-human:v1:sky.3.bun.brown.calm.none.none/auto",
+                "agent-pixel" to "pixel:cat",
+                "human-photo" to HumanAvatar,
+            ),
+        )
+
+        val coldStore = SharedServerMembersStore(PresenceNoopMemberRepository, avatarRefStore = RaftMemberAvatarRefStore(preferences))
+        assertNull(coldStore.durableMemberAvatarWireValue(ServerId(ServerKey), "human-retired"))
+        assertNull(coldStore.durableMemberAvatarWireValue(ServerId(ServerKey), "human-retired-auto"))
+        assertEquals("pixel:cat", coldStore.durableMemberAvatarWireValue(ServerId(ServerKey), "agent-pixel"))
+        assertEquals(HumanAvatar, coldStore.durableMemberAvatarWireValue(ServerId(ServerKey), "human-photo"))
+    }
+
     private fun server(): ServerSummary = ServerSummary(id = ServerId(ServerKey), name = "Raft")
 
     private fun agent(id: String, avatarUrl: String): MemberProfile =
