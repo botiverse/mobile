@@ -61,6 +61,16 @@ class ComposerImageEditorScreenshotTest {
     }
 
     @Test
+    fun cropModeWhiteBackgroundLight() = capture("file.preview.image-editor.crop.white", RaftAppAppearance.Light) { _ ->
+        EditorPage(
+            image = whitePortraitPicture(),
+            history = RaftComposerImageEditorHistory(content = RaftComposerImageEditorContent()),
+            tool = RaftComposerImageEditorTool.Crop,
+            aspect = RaftComposerImageCropAspect.Free,
+        )
+    }
+
+    @Test
     fun penModeLight() = capture("file.preview.image-editor.pen", RaftAppAppearance.Light) { image ->
         EditorPage(image = image, history = penHistory(), tool = RaftComposerImageEditorTool.Pencil, penOptions = true)
     }
@@ -174,6 +184,13 @@ class ComposerImageEditorScreenshotTest {
                 close()
             }
         canvas.drawPath(hill, paint)
+        return bitmap.asImageBitmap()
+    }
+
+    /** A pure-white 900x1600 portrait screenshot so crop handles and outlines are checked on white. */
+    private fun whitePortraitPicture(): ImageBitmap {
+        val bitmap = android.graphics.Bitmap.createBitmap(900, 1600, android.graphics.Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(bitmap).drawColor(android.graphics.Color.WHITE)
         return bitmap.asImageBitmap()
     }
 

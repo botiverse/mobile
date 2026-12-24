@@ -185,6 +185,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
@@ -224,9 +225,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onGloballyPositioned
 import build.raft.app.compat.pager.LocalActivity
 import androidx.compose.ui.platform.LocalDensity
@@ -5888,6 +5892,8 @@ internal fun RaftFilePreviewComposerImageEditor(
         }
     val latestTimingTracker by rememberUpdatedState(timingTracker)
     val latestTimingLog by rememberUpdatedState(onEditorTimingLog)
+    val latestSaving by rememberUpdatedState(saving)
+    val latestImage by rememberUpdatedState(mosaicImage)
     LaunchedEffect(timingTracker) {
         latestTimingLog?.invoke(
             "composer_image_editor_enter opensInEditor=${payload.composerImageOpensInEditor} " +
@@ -5911,6 +5917,7 @@ internal fun RaftFilePreviewComposerImageEditor(
     val editorDensity = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
     var stageSize by remember(payload.imageUrl) { mutableStateOf(Size.Zero) }
+    var cropCaptureSize by remember(payload.imageUrl) { mutableStateOf<Size?>(null) }
     var transientCropRect by remember(payload.imageUrl) { mutableStateOf(state.history.content.cropRect) }
     var activeCropHandle by remember(payload.imageUrl) { mutableStateOf(RaftCropDragHandle.None) }
     var cropDragOriginContent by remember(payload.imageUrl) { mutableStateOf<RaftComposerImageEditorContent?>(null) }
@@ -6310,6 +6317,81 @@ internal fun RaftFilePreviewComposerImageEditor(
                     .weight(1f)
                     .background(Color(0xFF000000)) // raft-color: image editor stage is black in both modes
                     .clipToBounds()
+                    .raftKeepsBackSwipe(tool == RaftComposerImageEditorTool.Crop)
+                    .pointerInput(payload.imageUrl, tool) {
+                        // Crop gestures live on the full black stage (not clipped to the image Box)
+                        // so touches starting on or slightly outside the bottom/side edges still
+                        // grab the handle, and handle detection runs at initial finger-down before
+                        // touch slop can shift the point into Center.
+                        if (tool != RaftComposerImageEditorTool.Crop) return@pointerInput
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (latestSaving || editorFinishing) return@awaitEachGesture
+                            val currentCanvas =
+                                if (editorCanvasSize.width > 0 && editorCanvasSize.height > 0) {
+                                    Size(editorCanvasSize.width.toFloat(), editorCanvasSize.height.toFloat())
+                                } else {
+                                    cropCaptureSize?.let {
+                                        Size(it.width * editorDensity.density, it.height * editorDensity.density)
+                                    } ?: return@awaitEachGesture
+                                }
+                            val stagePx = Size(size.width.toFloat(), size.height.toFloat())
+                            val turns = state.history.content.rotationQuarterTurns
+                            val canvasDown =
+                                raftComposerImageViewToCanvas(
+                                    point = down.position,
+                                    canvasSize = currentCanvas,
+                                    stageSize = stagePx,
+                                    turns = turns,
+                                    view = RaftComposerImageViewTransform.Identity,
+                                )
+                            val hitRadiusPx = RaftCropHandleHitRadiusDp * editorDensity.density
+                            val handle =
+                                raftCropDetectHandle(
+                                    point = canvasDown,
+                                    cropRect = transientCropRect,
+                                    canvasSize = currentCanvas,
+                                    hitRadius = hitRadiusPx,
+                                )
+                            if (handle == RaftCropDragHandle.None) return@awaitEachGesture
+
+                            var started = false
+                            try {
+                                drag(down.id) { change ->
+                                    val stageDelta = change.positionChange()
+                                    if (stageDelta != Offset.Zero) {
+                                        change.consume()
+                                        if (latestSaving || editorFinishing) return@drag
+                                        if (!started) {
+                                            started = true
+                                            latestTimingTracker
+                                                .onFirstGesture(RaftComposerImageEditorTool.Crop, "drag")
+                                                ?.let { latestTimingLog?.invoke(it) }
+                                            activeCropHandle = handle
+                                            cropDragOriginContent = state.history.content
+                                        }
+                                        val canvasDelta = raftComposerImageViewDeltaToCanvas(stageDelta, turns)
+                                        val image = latestImage
+                                        val imageWidth = image?.width ?: 0
+                                        val imageHeight = image?.height ?: 0
+                                        transientCropRect =
+                                            raftCropApplyDragWithAspect(
+                                                handle = handle,
+                                                cropRect = transientCropRect,
+                                                dragAmount = canvasDelta,
+                                                canvasSize = currentCanvas,
+                                                ratio = cropAspect.pixelRatio(imageWidth, imageHeight),
+                                                imageWidth = imageWidth,
+                                                imageHeight = imageHeight,
+                                            )
+                                    }
+                                }
+                            } finally {
+                                activeCropHandle = RaftCropDragHandle.None
+                                cropDragOriginContent = null
+                            }
+                        }
+                    }
                     .pointerInput(payload.imageUrl, tool) {
                         // Two fingers zoom and pan the picture in every tool but Crop; one finger
                         // stays with the tool. The pinch takes the gesture in the Initial pass, so
@@ -6372,18 +6454,29 @@ internal fun RaftFilePreviewComposerImageEditor(
                 }
             }
             val quarterTurns = committedContent.rotationQuarterTurns
+            // Leave a breathing margin around the photo in Crop mode so all four edges and
+            // handles sit inside the dark stage away from the bottom toolbar / screen edges and
+            // render unclipped even when Uncropped.
+            val cropStageInsetDp = if (isCropTool) RaftCropStageInsetDp else 0f
+            val fitStageWidth = (stageWidth - cropStageInsetDp * 2f).coerceAtLeast(1f)
+            val fitStageHeight = (stageHeight - cropStageInsetDp * 2f).coerceAtLeast(1f)
             // Unrotated canvas size: turned by the graphics layer below, it fits the stage.
             val captureSize =
                 mosaicImage?.let { image ->
                     raftComposerImageEditorCanvasSize(
                         imageWidth = image.width,
                         imageHeight = image.height,
-                        stageWidth = stageWidth,
-                        stageHeight = stageHeight,
+                        stageWidth = fitStageWidth,
+                        stageHeight = fitStageHeight,
                         cropRect = currentCrop,
                         turns = quarterTurns,
                     )
                 }
+            SideEffect {
+                if (cropCaptureSize != captureSize) {
+                    cropCaptureSize = captureSize
+                }
+            }
             LaunchedEffect(timingTracker, mosaicImage, captureSize, editorCanvasSize) {
                 val image = mosaicImage ?: return@LaunchedEffect
                 if (captureSize != null && editorCanvasSize.width > 0 && editorCanvasSize.height > 0) {
@@ -6447,7 +6540,7 @@ internal fun RaftFilePreviewComposerImageEditor(
                     }
                     .raftKeepsBackSwipe(tool != RaftComposerImageEditorTool.Text)
                     .pointerInput(payload.imageUrl, tool, pencilMode, selectedPenColor, penWidth, cropAspect, spaceHeld) {
-                        if (tool == RaftComposerImageEditorTool.Text || spaceHeld) return@pointerInput
+                        if (tool == RaftComposerImageEditorTool.Text || tool == RaftComposerImageEditorTool.Crop || spaceHeld) return@pointerInput
                         var lastMosaicPoint = Offset.Zero
                         detectDragGestures(
                             onDragStart = { start ->
@@ -6474,17 +6567,7 @@ internal fun RaftFilePreviewComposerImageEditor(
                                         raftComposerImageAccumulateMosaicTiles(activeMosaicTiles, start)
                                         activeMosaicRevision += 1
                                     }
-                                    RaftComposerImageEditorTool.Crop -> {
-                                        val canvasSize =
-                                            if (editorCanvasSize.width > 0 && editorCanvasSize.height > 0) {
-                                                Size(editorCanvasSize.width.toFloat(), editorCanvasSize.height.toFloat())
-                                            } else {
-                                                Size(captureSize.width * editorDensity.density, captureSize.height * editorDensity.density)
-                                            }
-                                        val hitRadiusPx = 36f * editorDensity.density
-                                        activeCropHandle = raftCropDetectHandle(start, transientCropRect, canvasSize, hitRadius = hitRadiusPx)
-                                        cropDragOriginContent = state.history.content
-                                    }
+                                    RaftComposerImageEditorTool.Crop -> Unit
                                 }
                             },
                             onDragEnd = {
@@ -6587,27 +6670,7 @@ internal fun RaftFilePreviewComposerImageEditor(
                                         activeMosaicRevision += 1
                                     }
                                 }
-                                RaftComposerImageEditorTool.Crop -> {
-                                    if (activeCropHandle != RaftCropDragHandle.None) {
-                                        val canvasSize =
-                                            if (editorCanvasSize.width > 0 && editorCanvasSize.height > 0) {
-                                                Size(editorCanvasSize.width.toFloat(), editorCanvasSize.height.toFloat())
-                                            } else {
-                                                Size(captureSize.width * editorDensity.density, captureSize.height * editorDensity.density)
-                                            }
-                                        val imageWidth = mosaicImage?.width ?: 0
-                                        val imageHeight = mosaicImage?.height ?: 0
-                                        transientCropRect = raftCropApplyDragWithAspect(
-                                            handle = activeCropHandle,
-                                            cropRect = transientCropRect,
-                                            dragAmount = dragAmount,
-                                            canvasSize = canvasSize,
-                                            ratio = cropAspect.pixelRatio(imageWidth, imageHeight),
-                                            imageWidth = imageWidth,
-                                            imageHeight = imageHeight,
-                                        )
-                                    }
-                                }
+                                RaftComposerImageEditorTool.Crop -> Unit
                             }
                         }
                             },
@@ -6758,16 +6821,24 @@ internal fun RaftFilePreviewComposerImageEditor(
                 }
                     }
             }
-                    if (tool == RaftComposerImageEditorTool.Crop) {
-                        key(transientCropRect) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                drawRaftCropOverlay(
-                                    cropRect = transientCropRect,
-                                    canvasSize = Size(size.width, size.height),
-                                    density = editorDensity.density,
-                                )
-                            }
-                        }
+                }
+                if (tool == RaftComposerImageEditorTool.Crop) {
+                    // Draw the crop frame & handles as an unclipped sibling above the image Box
+                    // so edge bars, L-corners, and dark contrast outlines are never halved at the
+                    // image boundary.
+                    Canvas(
+                        modifier =
+                            Modifier
+                                .requiredSize(width = captureSize.width.dp, height = captureSize.height.dp)
+                                .graphicsLayer {
+                                    rotationZ = quarterTurns * 90f
+                                }
+                    ) {
+                        drawRaftCropOverlay(
+                            cropRect = transientCropRect,
+                            canvasSize = Size(size.width, size.height),
+                            density = editorDensity.density,
+                        )
                     }
                 }
             }
@@ -7883,6 +7954,9 @@ private fun raftDistanceToSegmentSquared(point: Offset, start: Offset, end: Offs
     return point.raftDistanceSquaredTo(projection)
 }
 
+internal const val RaftCropStageInsetDp = 16f
+internal const val RaftCropHandleHitRadiusDp = 44f
+
 internal enum class RaftCropDragHandle {
     TopLeft,
     Top,
@@ -7913,27 +7987,50 @@ internal fun raftCropDetectHandle(
         val dy = point.y - cy
         return dx * dx + dy * dy
     }
-    val effectiveHitRadius = minOf(hitRadius, (rectRight - rectLeft) / 3f, (rectBottom - rectTop) / 3f).coerceAtLeast(8f)
+    val rectWidth = rectRight - rectLeft
+    val rectHeight = rectBottom - rectTop
+    val insideBox = point.x in rectLeft..rectRight && point.y in rectTop..rectBottom
+    // Keep an interior band for moving the whole crop box when small, while letting touches
+    // outside the box use the full hit radius (Center cannot be hit outside anyway).
+    val effectiveHitRadius =
+        if (insideBox) {
+            minOf(hitRadius, rectWidth / 3f, rectHeight / 3f).coerceAtLeast(8f)
+        } else {
+            hitRadius.coerceAtLeast(8f)
+        }
     val r2 = effectiveHitRadius * effectiveHitRadius
 
-    // Check corners first (highest priority)
-    if (distanceSquared(rectLeft, rectTop) <= r2) return RaftCropDragHandle.TopLeft
-    if (distanceSquared(rectRight, rectTop) <= r2) return RaftCropDragHandle.TopRight
-    if (distanceSquared(rectLeft, rectBottom) <= r2) return RaftCropDragHandle.BottomLeft
-    if (distanceSquared(rectRight, rectBottom) <= r2) return RaftCropDragHandle.BottomRight
+    // Check corners first (highest priority, choosing the closest corner within hit radius).
+    val nearestCorner =
+        listOf(
+            RaftCropDragHandle.TopLeft to distanceSquared(rectLeft, rectTop),
+            RaftCropDragHandle.TopRight to distanceSquared(rectRight, rectTop),
+            RaftCropDragHandle.BottomLeft to distanceSquared(rectLeft, rectBottom),
+            RaftCropDragHandle.BottomRight to distanceSquared(rectRight, rectBottom),
+        )
+            .filter { (_, d2) -> d2 <= r2 }
+            .minByOrNull { (_, d2) -> d2 }
+    if (nearestCorner != null) return nearestCorner.first
 
-    // Check edges
-    if (point.x in (rectLeft + effectiveHitRadius)..(rectRight - effectiveHitRadius) &&
-        abs(point.y - rectTop) <= effectiveHitRadius) return RaftCropDragHandle.Top
-    if (point.x in (rectLeft + effectiveHitRadius)..(rectRight - effectiveHitRadius) &&
-        abs(point.y - rectBottom) <= effectiveHitRadius) return RaftCropDragHandle.Bottom
-    if (point.y in (rectTop + effectiveHitRadius)..(rectBottom - effectiveHitRadius) &&
-        abs(point.x - rectLeft) <= effectiveHitRadius) return RaftCropDragHandle.Left
-    if (point.y in (rectTop + effectiveHitRadius)..(rectBottom - effectiveHitRadius) &&
-        abs(point.x - rectRight) <= effectiveHitRadius) return RaftCropDragHandle.Right
+    // Check edges across the full edge span so there is no dead notch beside corners.
+    val edgeCandidates = buildList {
+        if (point.x in rectLeft..rectRight && abs(point.y - rectTop) <= effectiveHitRadius) {
+            add(RaftCropDragHandle.Top to abs(point.y - rectTop))
+        }
+        if (point.x in rectLeft..rectRight && abs(point.y - rectBottom) <= effectiveHitRadius) {
+            add(RaftCropDragHandle.Bottom to abs(point.y - rectBottom))
+        }
+        if (point.y in rectTop..rectBottom && abs(point.x - rectLeft) <= effectiveHitRadius) {
+            add(RaftCropDragHandle.Left to abs(point.x - rectLeft))
+        }
+        if (point.y in rectTop..rectBottom && abs(point.x - rectRight) <= effectiveHitRadius) {
+            add(RaftCropDragHandle.Right to abs(point.x - rectRight))
+        }
+    }
+    edgeCandidates.minByOrNull { (_, dist) -> dist }?.let { return it.first }
 
     // Check center (moving whole box)
-    if (point.x >= rectLeft && point.x <= rectRight && point.y >= rectTop && point.y <= rectBottom) {
+    if (insideBox) {
         return RaftCropDragHandle.Center
     }
 
@@ -8191,7 +8288,32 @@ internal fun DrawScope.drawRaftCropOverlay(
         )
     }
 
+    val gridShadowColor = Color(0x4D000000) // raft-color: crop overlay drawn on the photo
+    val gridColor = Color(0x88FFFFFF) // raft-color: crop overlay drawn on the photo
+    val gridStroke = (1f * density).coerceAtLeast(1f)
+    val gridShadowStroke = gridStroke + (1.5f * density).coerceAtLeast(1f)
+    val oneThirdW = rectWidth / 3f
+    val twoThirdW = 2f * rectWidth / 3f
+    val oneThirdH = rectHeight / 3f
+    val twoThirdH = 2f * rectHeight / 3f
+
+    fun drawGridLine(start: Offset, end: Offset) {
+        drawLine(color = gridShadowColor, start = start, end = end, strokeWidth = gridShadowStroke)
+        drawLine(color = gridColor, start = start, end = end, strokeWidth = gridStroke)
+    }
+    drawGridLine(Offset(rectLeft + oneThirdW, rectTop), Offset(rectLeft + oneThirdW, rectBottom))
+    drawGridLine(Offset(rectLeft + twoThirdW, rectTop), Offset(rectLeft + twoThirdW, rectBottom))
+    drawGridLine(Offset(rectLeft, rectTop + oneThirdH), Offset(rectRight, rectTop + oneThirdH))
+    drawGridLine(Offset(rectLeft, rectTop + twoThirdH), Offset(rectRight, rectTop + twoThirdH))
+
     val borderWidth = (1.5f * density).coerceAtLeast(1f)
+    val borderOutlineWidth = borderWidth + (2f * density).coerceAtLeast(1.5f)
+    drawRect(
+        color = Color(0x99000000), // raft-color: crop overlay drawn on the photo
+        topLeft = Offset(rectLeft, rectTop),
+        size = Size(rectWidth, rectHeight),
+        style = Stroke(width = borderOutlineWidth),
+    )
     drawRect(
         color = Color(0xFFFFFFFF), // raft-color: crop overlay drawn on the photo
         topLeft = Offset(rectLeft, rectTop),
@@ -8199,62 +8321,64 @@ internal fun DrawScope.drawRaftCropOverlay(
         style = Stroke(width = borderWidth),
     )
 
-    val gridColor = Color(0x66FFFFFF) // raft-color: crop overlay drawn on the photo
-    val gridStroke = (1f * density).coerceAtLeast(1f)
-    val oneThirdW = rectWidth / 3f
-    val twoThirdW = 2f * rectWidth / 3f
-    val oneThirdH = rectHeight / 3f
-    val twoThirdH = 2f * rectHeight / 3f
-
-    drawLine(
-        color = gridColor,
-        start = Offset(rectLeft + oneThirdW, rectTop),
-        end = Offset(rectLeft + oneThirdW, rectBottom),
-        strokeWidth = gridStroke,
+    val maxCornerLen = (minOf(rectWidth, rectHeight) / 2f).coerceAtLeast(1f)
+    val cornerLen = (20f * density).coerceIn(minOf(12f, maxCornerLen), maxCornerLen)
+    val cornerThickness = (3.5f * density).coerceAtLeast(2.5f)
+    val handleOutlineColor = Color(0xBF000000) // raft-color: crop overlay drawn on the photo
+    val handleColor = Color(0xFFFFFFFF) // raft-color: crop overlay drawn on the photo
+    val cornerOutlineStroke = Stroke(
+        width = cornerThickness + (2.5f * density).coerceAtLeast(2f),
+        cap = StrokeCap.Square,
+        join = StrokeJoin.Miter,
     )
-    drawLine(
-        color = gridColor,
-        start = Offset(rectLeft + twoThirdW, rectTop),
-        end = Offset(rectLeft + twoThirdW, rectBottom),
-        strokeWidth = gridStroke,
-    )
-    drawLine(
-        color = gridColor,
-        start = Offset(rectLeft, rectTop + oneThirdH),
-        end = Offset(rectRight, rectTop + oneThirdH),
-        strokeWidth = gridStroke,
-    )
-    drawLine(
-        color = gridColor,
-        start = Offset(rectLeft, rectTop + twoThirdH),
-        end = Offset(rectRight, rectTop + twoThirdH),
-        strokeWidth = gridStroke,
+    val cornerFillStroke = Stroke(
+        width = cornerThickness,
+        cap = StrokeCap.Square,
+        join = StrokeJoin.Miter,
     )
 
-    val cornerLen = (18f * density).coerceIn(12f, minOf(rectWidth, rectHeight) / 2f)
-    val cornerThickness = (3f * density).coerceAtLeast(2f)
-    val cornerColor = Color(0xFFFFFFFF) // raft-color: crop overlay drawn on the photo
+    fun drawCornerBracket(cornerX: Float, cornerY: Float, dx: Float, dy: Float) {
+        val path =
+            Path().apply {
+                moveTo(cornerX + dx, cornerY)
+                lineTo(cornerX, cornerY)
+                lineTo(cornerX, cornerY + dy)
+            }
+        drawPath(path = path, color = handleOutlineColor, style = cornerOutlineStroke)
+        drawPath(path = path, color = handleColor, style = cornerFillStroke)
+    }
+    drawCornerBracket(rectLeft, rectTop, cornerLen, cornerLen)
+    drawCornerBracket(rectRight, rectTop, -cornerLen, cornerLen)
+    drawCornerBracket(rectLeft, rectBottom, cornerLen, -cornerLen)
+    drawCornerBracket(rectRight, rectBottom, -cornerLen, -cornerLen)
 
-    drawLine(cornerColor, Offset(rectLeft, rectTop), Offset(rectLeft + cornerLen, rectTop), strokeWidth = cornerThickness)
-    drawLine(cornerColor, Offset(rectLeft, rectTop), Offset(rectLeft, rectTop + cornerLen), strokeWidth = cornerThickness)
-
-    drawLine(cornerColor, Offset(rectRight, rectTop), Offset(rectRight - cornerLen, rectTop), strokeWidth = cornerThickness)
-    drawLine(cornerColor, Offset(rectRight, rectTop), Offset(rectRight, rectTop + cornerLen), strokeWidth = cornerThickness)
-
-    drawLine(cornerColor, Offset(rectLeft, rectBottom), Offset(rectLeft + cornerLen, rectBottom), strokeWidth = cornerThickness)
-    drawLine(cornerColor, Offset(rectLeft, rectBottom), Offset(rectLeft, rectBottom - cornerLen), strokeWidth = cornerThickness)
-
-    drawLine(cornerColor, Offset(rectRight, rectBottom), Offset(rectRight - cornerLen, rectBottom), strokeWidth = cornerThickness)
-    drawLine(cornerColor, Offset(rectRight, rectBottom), Offset(rectRight, rectBottom - cornerLen), strokeWidth = cornerThickness)
-
-    val edgeBarLen = (14f * density).coerceIn(8f, minOf(rectWidth, rectHeight) / 3f)
+    val maxEdgeBarLen = (minOf(rectWidth, rectHeight) / 3f).coerceAtLeast(1f)
+    val edgeBarLen = (24f * density).coerceIn(minOf(12f, maxEdgeBarLen), maxEdgeBarLen)
+    val edgeBarThickness = (4f * density).coerceAtLeast(3f)
+    val edgeBarOutlineThickness = edgeBarThickness + (2.5f * density).coerceAtLeast(2f)
     val edgeCenterX = rectLeft + rectWidth / 2f
     val edgeCenterY = rectTop + rectHeight / 2f
 
-    drawLine(cornerColor, Offset(edgeCenterX - edgeBarLen / 2f, rectTop), Offset(edgeCenterX + edgeBarLen / 2f, rectTop), strokeWidth = cornerThickness)
-    drawLine(cornerColor, Offset(edgeCenterX - edgeBarLen / 2f, rectBottom), Offset(edgeCenterX + edgeBarLen / 2f, rectBottom), strokeWidth = cornerThickness)
-    drawLine(cornerColor, Offset(rectLeft, edgeCenterY - edgeBarLen / 2f), Offset(rectLeft, edgeCenterY + edgeBarLen / 2f), strokeWidth = cornerThickness)
-    drawLine(cornerColor, Offset(rectRight, edgeCenterY - edgeBarLen / 2f), Offset(rectRight, edgeCenterY + edgeBarLen / 2f), strokeWidth = cornerThickness)
+    fun drawEdgeBar(start: Offset, end: Offset) {
+        drawLine(
+            color = handleOutlineColor,
+            start = start,
+            end = end,
+            strokeWidth = edgeBarOutlineThickness,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = handleColor,
+            start = start,
+            end = end,
+            strokeWidth = edgeBarThickness,
+            cap = StrokeCap.Round,
+        )
+    }
+    drawEdgeBar(Offset(edgeCenterX - edgeBarLen / 2f, rectTop), Offset(edgeCenterX + edgeBarLen / 2f, rectTop))
+    drawEdgeBar(Offset(edgeCenterX - edgeBarLen / 2f, rectBottom), Offset(edgeCenterX + edgeBarLen / 2f, rectBottom))
+    drawEdgeBar(Offset(rectLeft, edgeCenterY - edgeBarLen / 2f), Offset(rectLeft, edgeCenterY + edgeBarLen / 2f))
+    drawEdgeBar(Offset(rectRight, edgeCenterY - edgeBarLen / 2f), Offset(rectRight, edgeCenterY + edgeBarLen / 2f))
 }
 
 internal data class FilePreviewLaunchPayloadTrace(

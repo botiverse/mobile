@@ -253,4 +253,67 @@ class RaftFilePreviewCropMathTest {
         assertEquals(250f, updated.textAnnotations[0].position.x, 0.1f)
         assertEquals(250f, updated.textAnnotations[0].position.y, 0.1f)
     }
+
+    @Test
+    fun handleDetectionCapturesTouchesOutsideUncroppedEdges() {
+        val canvasSize = Size(400f, 600f)
+        val cropRect = RaftComposerImageCropRect.Uncropped
+        val hitRadius = 44f
+
+        // Finger touching slightly below the bottom edge (in the black stage margin).
+        assertEquals(
+            RaftCropDragHandle.Bottom,
+            raftCropDetectHandle(Offset(200f, 616f), cropRect, canvasSize, hitRadius),
+        )
+        // Finger touching slightly above the top edge, or outside left / right edges.
+        assertEquals(
+            RaftCropDragHandle.Top,
+            raftCropDetectHandle(Offset(200f, -14f), cropRect, canvasSize, hitRadius),
+        )
+        assertEquals(
+            RaftCropDragHandle.Left,
+            raftCropDetectHandle(Offset(-14f, 300f), cropRect, canvasSize, hitRadius),
+        )
+        assertEquals(
+            RaftCropDragHandle.Right,
+            raftCropDetectHandle(Offset(414f, 300f), cropRect, canvasSize, hitRadius),
+        )
+        // Finger touching slightly outside bottom-right corner.
+        assertEquals(
+            RaftCropDragHandle.BottomRight,
+            raftCropDetectHandle(Offset(412f, 612f), cropRect, canvasSize, hitRadius),
+        )
+    }
+
+    @Test
+    fun handleDetectionHasNoDeadNotchBesideCorners() {
+        val canvasSize = Size(1000f, 1000f)
+        val cropRect = RaftComposerImageCropRect(0.2f, 0.2f, 0.8f, 0.8f)
+        val hitRadius = 40f
+
+        // (232, 768) is 45.25px from BottomLeft (200, 800) so outside corner circle, yet only 32px
+        // from both the bottom and left edges; it must resolve to an edge handle, never Center.
+        val nearBottomEdge = raftCropDetectHandle(Offset(235f, 772f), cropRect, canvasSize, hitRadius)
+        assertEquals(RaftCropDragHandle.Bottom, nearBottomEdge)
+
+        val nearLeftEdge = raftCropDetectHandle(Offset(228f, 765f), cropRect, canvasSize, hitRadius)
+        assertEquals(RaftCropDragHandle.Left, nearLeftEdge)
+    }
+
+    @Test
+    fun handleDetectionOutsideSmallCropUsesFullHitRadius() {
+        val canvasSize = Size(1000f, 1000f)
+        // Small 60x60 box: interior effective radius is 20px, but outside there is no Center to
+        // protect so touches 35px below the bottom edge still grab Bottom.
+        val small = RaftComposerImageCropRect(0.47f, 0.47f, 0.53f, 0.53f)
+        assertEquals(
+            RaftCropDragHandle.Bottom,
+            raftCropDetectHandle(Offset(500f, 565f), small, canvasSize, hitRadius = 44f),
+        )
+        // Exact center inside the small box still drags Center.
+        assertEquals(
+            RaftCropDragHandle.Center,
+            raftCropDetectHandle(Offset(500f, 500f), small, canvasSize, hitRadius = 44f),
+        )
+    }
 }
