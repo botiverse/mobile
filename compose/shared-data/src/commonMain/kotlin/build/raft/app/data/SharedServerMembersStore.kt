@@ -996,6 +996,8 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     private val incrementalSyncCoversRoster: (ServerId) -> Boolean = { false },
     /** Wait before the one retry of a failed reconnect roster refill ([refreshAfterPresenceTransportConnected]). */
     private val presenceRefillRetryDelay: Duration = SharedServerMembersPresenceRefillRetryDelay,
+    /** Clock of [agentLiveWaitFlow]: the one the parsers stamp `AgentLiveWait.receivedAtMonotonicMs` with. */
+    private val liveWaitNowMillis: () -> Long = ::agentLiveWaitNowMillis,
 ) {
     private val mutex = Mutex()
 
@@ -2128,6 +2130,31 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         }.distinctUntilChanged()
     }
 
+    /**
+     * What [agentId] waits on now (`liveWait`, botiverse/slock #19834), from the same registry partition
+     * as its status: a new value on every newer frame or read and whenever a shown minute turns; null
+     * when it waits on nothing, the server reports nothing (an older one), or no news came for
+     * [ACTIVITY_READ_STALE_SEC]. Ages run on the server's clock, never on this device's wall clock.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun agentLiveWaitFlow(serverId: ServerId?, agentId: String?): Flow<AgentLiveWaitView?> {
+        val cleanServerId = serverId?.value.normalizedServerMembersId() ?: return flowOf(null)
+        val cleanAgentId = agentId.normalizedServerMembersId() ?: return flowOf(null)
+        return presenceOwnerFlow(ServerId(cleanServerId))
+            .flatMapLatest { owner -> owner?.let { presenceRegistry.factsFlow(it) } ?: flowOf(emptyMap()) }
+            .map { facts -> facts[cleanAgentId]?.liveWait }
+            .distinctUntilChanged()
+            .flatMapLatest { wait -> wait?.viewFlow(liveWaitNowMillis) ?: flowOf(null) }
+            .distinctUntilChanged()
+    }
+
+    /** The value [agentLiveWaitFlow] emits first, read synchronously (a page's first frame). */
+    fun currentAgentLiveWait(serverId: ServerId?, agentId: String?): AgentLiveWaitView? {
+        val cleanServerId = serverId?.value.normalizedServerMembersId() ?: return null
+        val owner = presenceOwner(ServerId(cleanServerId)) ?: return null
+        return presenceRegistry.factFor(owner, agentId)?.liveWait?.viewAt(liveWaitNowMillis())
+    }
+
     @RaftCoreInternalApi fun currentServerMemberStatusSnapshot(
         serverId: ServerId?,
     ): SharedServerMemberStatusSnapshot {
@@ -2915,6 +2942,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                         runningWorkers = profile.agentRunningWorkers,
                         serviceTier = profile.agentServiceTier,
                         appliedReasoningEffort = profile.agentAppliedReasoningEffort,
+                        liveWait = profile.agentLiveWait.liveWait,
                         serverSeq = null
                     ),
                 writeGeneration = write.writeGeneration
@@ -4456,6 +4484,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                         runningWorkers = profile.agentRunningWorkers,
                         serviceTier = profile.agentServiceTier,
                         appliedReasoningEffort = profile.agentAppliedReasoningEffort,
+                        liveWait = profile.agentLiveWait.liveWait,
                         serverSeq = null
                     )
             )

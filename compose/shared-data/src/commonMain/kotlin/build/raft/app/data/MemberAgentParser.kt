@@ -7,6 +7,7 @@ import build.raft.app.strictProjectionDiagnosticsLogger
 import build.raft.app.toRaftAvatarLabel
 import build.raft.app.model.isExternalAgent
 import build.raft.app.model.AgentActivitySubagentLineage
+import build.raft.app.model.AgentLiveWaitReadBack
 import build.raft.app.model.AgentReadiness
 import build.raft.app.model.AgentReadinessFact
 import build.raft.app.model.AgentReadinessResource
@@ -233,6 +234,9 @@ private data class WireAgent(
     val serviceTier: JsonElement? = null,
     /** `GET /agents` / `GET /channels/:id/members` `appliedReasoningEffort` (botiverse/slock #18001): parsed via [parseAgentAppliedReasoningEffort]. */
     val appliedReasoningEffort: JsonElement? = null,
+    /** `GET /agents` `liveWait` (botiverse/slock #19834): parsed via [parseAgentLiveWait]. */
+    val liveWait: JsonElement? = null,
+    val activityDetailKind: String? = null,
 )
 
 @Serializable
@@ -1382,6 +1386,10 @@ private fun WireAgent.toMemberProfile(): MemberProfile {
         agentRunningWorkers = parseAgentRunningWorkers(runningWorkers),
         agentServiceTier = parseAgentServiceTier(serviceTier),
         agentAppliedReasoningEffort = parseAgentAppliedReasoningEffort(appliedReasoningEffort),
+        agentLiveWait =
+            AgentLiveWaitReadBack(
+                parseAgentLiveWait(liveWait, activity = resolvedActivity, detailKind = activityDetailKind)
+            ),
         membershipStatus = if (deletedAt.isNullOrBlank()) null else "deleted",
         agentDeletedAt = deletedAt?.takeIf { it.isNotBlank() },
         lastSeenAt = lastSeenAt?.takeIf { it.isNotBlank() },

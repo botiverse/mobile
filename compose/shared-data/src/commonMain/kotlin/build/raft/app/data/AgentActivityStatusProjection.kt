@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.model.AgentDeliveryHold
+import build.raft.app.model.AgentLiveWait
 import build.raft.app.model.AgentStatus
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
@@ -45,6 +46,8 @@ import build.raft.app.model.Presence
     val serviceTier: String? = null,
     /** Live applied reasoning effort reported by the session (botiverse/slock #18001); null when unknown. */
     val appliedReasoningEffort: String? = null,
+    /** What the agent waits on (botiverse/slock #19834), from a current REST summary only; null when nothing. */
+    val liveWait: AgentLiveWait? = null,
 ) {
     val presence: Presence
         get() = status.presence
@@ -135,6 +138,7 @@ import build.raft.app.model.Presence
         appliedReasoningEffort =
             normalizeAgentAppliedReasoningEffort(appliedReasoningEffort)
                 .takeUnless { status == AgentStatus.Offline || status == AgentStatus.Disconnected },
+        liveWait = liveWait,
     )
 }
 
@@ -182,7 +186,8 @@ import build.raft.app.model.Presence
         appliedReasoningEffort =
             normalizeAgentAppliedReasoningEffort(appliedReasoningEffort)
                 .takeUnless { status == AgentStatus.Offline || status == AgentStatus.Disconnected },
-        errorCode = errorCode
+        errorCode = errorCode,
+        liveWait = liveWait
     )
 
 @RaftCoreInternalApi const val AgentActivityDetailKindCompactingContext = "compacting_context"

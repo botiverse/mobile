@@ -668,6 +668,9 @@ data class MemberProfile(
      * stale live effort values.
      */
     val agentAppliedReasoningEffort: String? = null,
+    /** `GET /agents` `liveWait` of this answer (botiverse/slock #19834), for the presence registry only; never persisted. */
+    @Transient
+    val agentLiveWait: AgentLiveWaitReadBack = AgentLiveWaitReadBack(),
     /**
      * External agents (runtime `external`) have no managed liveness. Web keeps
      * `agent.external === true || runtime === "external"` as parallel sources
@@ -1846,6 +1849,12 @@ data class MemberPresenceUpdated(
      * attaches it to every frame while that is true, so a frame without it means "not stuck".
      */
     val toolStuck: AgentToolStuck? = null,
+    /**
+     * What the agent waits on (the `liveWait` carrier of `agent:activity`, botiverse/slock #19834). Every
+     * detailed frame states it, so a frame without it means nothing to show. The coarse
+     * `agent:activity_state` never carries it.
+     */
+    val liveWait: AgentLiveWait? = null,
     /**
      * Why the daemon holds the agent for an unusable sign-in another agent on the same credential
      * saw rejected, with [detailKind] `idle` (the `credentialHold` carrier of `agent:activity`,
