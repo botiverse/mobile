@@ -2,6 +2,7 @@
 type: fixed
 area: attachments
 platforms: [android, ios, desktop]
+pull_request: 7180
 rollout: full
 ---
 
