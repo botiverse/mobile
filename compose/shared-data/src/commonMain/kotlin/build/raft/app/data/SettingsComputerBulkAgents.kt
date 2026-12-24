@@ -151,10 +151,18 @@ private val RAFT_FAST_MODE_UNSUPPORTED_MODELS =
     if (config?.runtime == "codex" && isRaftCodexAccess(config.codexAccess)) config.codexAccess else null
 
 /**
+ * Shared `runtimeConfigOpenCodeLocalPlugins` (slock #19871): whether an OpenCode config opted in
+ * to loading local user-dir plugins and config.
+ */
+@RaftCoreInternalApi fun raftRuntimeConfigOpenCodeLocalPlugins(config: SettingsComputerAgentRuntimeConfig?): Boolean =
+    config?.runtime == "opencode" && config.loadLocalPlugins
+
+/**
  * The `PATCH /agents/:id` body for one agent (web `buildBulkAgentUpdate` + `updateAgent`):
  * `runtime`, `model`, `reasoningEffort` and a rebuilt v1 `runtimeConfig` that keeps the agent's
- * own env vars, its fast mode while it stays on a runtime and model that run fast, and its
- * `codexAccess` choice (`"auto"` / `"inherit"`, slock #16692) while a Codex agent stays on Codex.
+ * own env vars, its fast mode while it stays on a runtime and model that run fast, its
+ * `codexAccess` choice (`"auto"` / `"inherit"`, slock #16692) while a Codex agent stays on Codex,
+ * and its `loadLocalPlugins: true` opt-in (slock #19871) while an OpenCode agent stays on OpenCode.
  * Provider and command never appear here: such agents are skipped by the planner. [restart] adds
  * `restartMode: "restart"`.
  */
@@ -171,6 +179,11 @@ fun buildRaftBulkAgentModelUpdateBody(agent: SettingsComputerAgentSnapshot, targ
         } else {
             null
         }
+    // #proj-runtime:#181 (slock #19871): an OpenCode agent staying on OpenCode keeps its user-dir plugins opt-in.
+    val openCodeLocalPlugins =
+        agent.runtime == "opencode" &&
+            target.runtime == "opencode" &&
+            raftRuntimeConfigOpenCodeLocalPlugins(agent.runtimeConfig)
     val envVars = agent.runtimeConfig?.envVars ?: agent.envVars
     val effort: JsonPrimitive = target.reasoningEffort?.let(::JsonPrimitive) ?: JsonNull
     val runtimeConfig: JsonObject =
@@ -194,6 +207,7 @@ fun buildRaftBulkAgentModelUpdateBody(agent: SettingsComputerAgentSnapshot, targ
                 put("envVars", JsonObject(envVars.mapValues { JsonPrimitive(it.value) }))
             }
             if (codexAccess != null) put("codexAccess", codexAccess)
+            if (openCodeLocalPlugins) put("loadLocalPlugins", true)
         }
     return buildJsonObject {
         put("runtime", target.runtime)

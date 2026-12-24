@@ -1139,7 +1139,7 @@
     <string name="channel_settings_unarchive">채널 보관 취소</string>
     <string name="channel_settings_unarchiving">보관 취소 중…</string>
     <string name="channel_settings_unarchive_failed">채널 보관을 취소하지 못했어요</string>
-    <string name="channel_settings_delete_confirm">‘%1$s’ 채널과 그 안의 모든 메시지가 영구적으로 삭제돼요. 되돌릴 수 없어요.</string>
+    <string name="channel_settings_delete_confirm">‘%2$s’ 서버의 ‘%1$s’ 채널과 그 안의 모든 메시지가 영구적으로 삭제돼요. 되돌릴 수 없어요.</string>
     <string name="channel_settings_deleting">삭제 중…</string>
     <string name="channel_settings_leave">채널 나가기</string>
     <string name="channel_settings_leave_title">채널에서 나갈까요?</string>

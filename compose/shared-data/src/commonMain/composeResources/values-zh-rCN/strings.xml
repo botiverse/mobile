@@ -1139,7 +1139,7 @@
     <string name="channel_settings_unarchive">取消归档频道</string>
     <string name="channel_settings_unarchiving">正在取消归档…</string>
     <string name="channel_settings_unarchive_failed">取消归档频道失败</string>
-    <string name="channel_settings_delete_confirm">「%1$s」及其中的所有消息都会被永久删除，且无法撤销。</string>
+    <string name="channel_settings_delete_confirm">服务器「%2$s」的频道「%1$s」及其中的所有消息都会被永久删除，且无法撤销。</string>
     <string name="channel_settings_deleting">删除中…</string>
     <string name="channel_settings_leave">离开频道</string>
     <string name="channel_settings_leave_title">离开频道？</string>

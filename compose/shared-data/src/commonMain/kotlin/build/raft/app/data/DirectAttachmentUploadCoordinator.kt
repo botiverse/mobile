@@ -296,18 +296,6 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
     private val videoCompressionOverrideRegistry: DiagnosticFeatureFlagOverrideRegistry = ProcessDiagnosticFeatureFlagOverrides.registry,
     private val serverFeatureFlags: SharedServerFeatureFlags? = null,
 ) {
-    private companion object {
-        /**
-         * Explicit server contract codes whose complete operation is safe to retry once.  HTTP
-         * status classes, transport text, and the `retryable` presentation bit are deliberately
-         * not used here: a complete request may have committed even when the client saw a 5xx.
-         */
-        val COMPLETE_RETRY_SERVER_CODES =
-            setOf(
-                "upload_object_not_found",
-                "upload_verification_in_progress",
-            )
-    }
     constructor(
         repository: ConversationRepository,
         diagnosticsLogger: (String) -> Unit = {},
@@ -731,14 +719,13 @@ private class ConversationRepositoryDirectAttachmentUploadSessionGateway(
 
     private suspend fun completeWithWhitelistedRetry(
         uploadId: String,
-    ): DataResult<AttachmentUploadSessionCompleteResult> {
-        val first = safeCall("complete") { gateway.complete(uploadId) }
-        val firstError = (first as? DataResult.Error)?.error ?: return first
-        val serverCode = firstError.serverCode?.trim()?.lowercase()
-        if (serverCode !in COMPLETE_RETRY_SERVER_CODES) return first
-        safeDiagnostics("attachment_upload_complete_retry serverCode=$serverCode")
-        return safeCall("complete") { gateway.complete(uploadId) }
-    }
+    ): DataResult<AttachmentUploadSessionCompleteResult> =
+        completeAttachmentUploadWithRetries(
+            timeFirstAttempt = false,
+            delayMillis = delayMillis,
+            onRetry = { code -> safeDiagnostics("attachment_upload_complete_retry code=$code") },
+            completeCall = { safeCall("complete") { gateway.complete(uploadId) } },
+        )
 
     /**
      * Resolve a create response even when the first transport reports cancellation.

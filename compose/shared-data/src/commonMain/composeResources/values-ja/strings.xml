@@ -1139,7 +1139,7 @@
     <string name="channel_settings_unarchive">チャンネルのアーカイブを解除</string>
     <string name="channel_settings_unarchiving">アーカイブを解除中…</string>
     <string name="channel_settings_unarchive_failed">チャンネルのアーカイブを解除できませんでした</string>
-    <string name="channel_settings_delete_confirm">「%1$s」とそのすべてのメッセージは完全に削除されます。この操作は取り消せません。</string>
+    <string name="channel_settings_delete_confirm">サーバー「%2$s」のチャンネル「%1$s」とそのすべてのメッセージは完全に削除されます。この操作は取り消せません。</string>
     <string name="channel_settings_deleting">削除中…</string>
     <string name="channel_settings_leave">チャンネルから退出</string>
     <string name="channel_settings_leave_title">チャンネルから退出しますか？</string>

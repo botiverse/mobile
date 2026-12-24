@@ -1139,7 +1139,7 @@
     <string name="channel_settings_unarchive">Unarchive channel</string>
     <string name="channel_settings_unarchiving">Unarchiving…</string>
     <string name="channel_settings_unarchive_failed">Failed to unarchive channel</string>
-    <string name="channel_settings_delete_confirm">“%1$s” and all of its messages will be permanently deleted. This cannot be undone.</string>
+    <string name="channel_settings_delete_confirm">“%1$s” on the server “%2$s” and all of its messages will be permanently deleted. This cannot be undone.</string>
     <string name="channel_settings_deleting">Deleting…</string>
     <string name="channel_settings_leave">Leave channel</string>
     <string name="channel_settings_leave_title">Leave channel?</string>

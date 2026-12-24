@@ -1191,9 +1191,19 @@ private fun ChannelSettingsPageScreen() {
 
         val activeConfirm = confirm
         if (channel != null && activeConfirm != null) {
+            val channelServerName =
+                viewerServerName?.takeIf { it.isNotBlank() }
+                    ?: (homeState?.content as? SharedHomeContentState.Content)
+                        ?.snapshot
+                        ?.server
+                        ?.takeIf { it.id == route.serverId }
+                        ?.name
+                        ?.takeIf { it.isNotBlank() }
+                    ?: ""
             ChannelSettingsConfirmDialog(
                 confirm = activeConfirm,
                 channelName = channel.name.removePrefix("#"),
+                serverName = channelServerName,
                 leaveVariant = leaveChannelConfirmVariant(channel, memberSlice),
                 hostArchiveHint = channelSettingsHostCannotDisconnect(channel),
                 busy = settingsState.actionInFlight == activeConfirm.action,
@@ -2919,6 +2929,7 @@ private fun ChannelActionRow(
 internal fun ChannelSettingsConfirmDialog(
     confirm: ChannelSettingsConfirm,
     channelName: String,
+    serverName: String,
     leaveVariant: LeaveChannelConfirmVariant,
     busy: Boolean,
     onDismiss: () -> Unit,
@@ -2964,7 +2975,7 @@ internal fun ChannelSettingsConfirmDialog(
         ChannelSettingsConfirm.Leave -> return
         ChannelSettingsConfirm.Delete -> {
             title = stringResource(Res.string.thread_settings_delete_title)
-            description = stringResource(Res.string.channel_settings_delete_confirm, channelName)
+            description = stringResource(Res.string.channel_settings_delete_confirm, channelName, serverName)
             confirmLabel = stringResource(Res.string.thread_settings_delete)
             loadingLabel = stringResource(Res.string.channel_settings_deleting)
             variant = RaftButtonVariant.Danger

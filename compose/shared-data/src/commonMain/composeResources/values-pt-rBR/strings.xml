@@ -1139,7 +1139,7 @@
     <string name="channel_settings_unarchive">Desarquivar canal</string>
     <string name="channel_settings_unarchiving">Desarquivando…</string>
     <string name="channel_settings_unarchive_failed">Não foi possível desarquivar o canal</string>
-    <string name="channel_settings_delete_confirm">“%1$s” e todas as suas mensagens serão excluídos permanentemente. Isso não pode ser desfeito.</string>
+    <string name="channel_settings_delete_confirm">“%1$s”, do servidor “%2$s”, e todas as suas mensagens serão excluídos permanentemente. Isso não pode ser desfeito.</string>
     <string name="channel_settings_deleting">Excluindo…</string>
     <string name="channel_settings_leave">Sair do canal</string>
     <string name="channel_settings_leave_title">Sair do canal?</string>

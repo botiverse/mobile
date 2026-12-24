@@ -130,12 +130,6 @@ private val PUT_UNCERTAIN_CODES =
         "attachment_upload_session_put_failed",
     )
 
-private val COMPLETE_RETRY_CODES =
-    setOf(
-        "upload_object_not_found",
-        "upload_verification_in_progress",
-    )
-
 /**
  * Per-file Thread composer direct upload. Independent of the Gallery N/N compensating
  * batch: one file can fail without retracting siblings, and PUT uncertainty stays on
@@ -238,6 +232,7 @@ private val COMPLETE_RETRY_CODES =
         prepared = prepared,
         onPhase = onPhase,
         onUploadProgress = onUploadProgress,
+        delayMillis = delayMillis,
     )
 }
 
@@ -246,6 +241,7 @@ private suspend fun DirectAttachmentUploadSessionGateway.runSingleThreadFilePutA
     prepared: PlatformFile,
     onPhase: (ThreadComposerDirectUploadPhase) -> Unit,
     onUploadProgress: ((build.raft.app.network.RaftWireTransferProgress) -> Unit)?,
+    delayMillis: suspend (Long) -> Unit,
 ): DataResult<Attachment> {
     val upload =
         created.upload
@@ -263,6 +259,7 @@ private suspend fun DirectAttachmentUploadSessionGateway.runSingleThreadFilePutA
                     expectedUploadId = created.uploadId,
                     expectedAttachmentId = created.attachmentId,
                     putResult = putResult,
+                    delayMillis = delayMillis,
                 )
             if (recovered != null) {
                 if (recovered is DataResult.Error &&
@@ -282,6 +279,7 @@ private suspend fun DirectAttachmentUploadSessionGateway.runSingleThreadFilePutA
                 expectedUploadId = created.uploadId,
                 expectedAttachmentId = created.attachmentId,
                 timeFirstAttempt = true,
+                delayMillis = delayMillis,
             )
         if (completed is DataResult.Error &&
             completed.error.code == "attachment_upload_session_contract_invalid"
@@ -305,6 +303,7 @@ private suspend fun DirectAttachmentUploadSessionGateway.recoverSameSessionAfter
     expectedUploadId: String,
     expectedAttachmentId: AttachmentId,
     putResult: DataResult<*>,
+    delayMillis: suspend (Long) -> Unit,
 ): DataResult<Attachment>? {
     val error = (putResult as? DataResult.Error)?.error ?: return null
     val cancelled = error.code.equals("cancelled", ignoreCase = true)
@@ -330,6 +329,7 @@ private suspend fun DirectAttachmentUploadSessionGateway.recoverSameSessionAfter
             completeThreadFile(
                 expectedUploadId = expectedUploadId,
                 expectedAttachmentId = expectedAttachmentId,
+                delayMillis = delayMillis,
             )
     ) {
         is DataResult.Content -> completed
@@ -359,28 +359,24 @@ private suspend fun DirectAttachmentUploadSessionGateway.completeThreadFile(
     expectedUploadId: String,
     expectedAttachmentId: AttachmentId,
     timeFirstAttempt: Boolean = false,
+    delayMillis: suspend (Long) -> Unit = ::delay,
 ): DataResult<Attachment> {
-    var last: DataResult<AttachmentUploadSessionCompleteResult>? = null
-    repeat(3) { attempt ->
-        currentCoroutineContext().ensureActive()
-        val result = raftUploadControlCall(counted = timeFirstAttempt && attempt == 0) { complete(expectedUploadId) }
-        last = result
-        val error = (result as? DataResult.Error)?.error
-        val serverCode = error?.serverCode?.trim()?.lowercase() ?: error?.code?.lowercase()
-        if (result is DataResult.Content) {
-            return boundCompletedAttachment(
-                expectedUploadId = expectedUploadId,
-                expectedAttachmentId = expectedAttachmentId,
-                uploadId = result.data.uploadId,
-                state = result.data.state,
-                attachment = result.data.attachment,
-            )
-        }
-        if (serverCode !in COMPLETE_RETRY_CODES || attempt == 2) {
-            return result.asAttachmentFailure("attachment_upload_session_complete_failed")
-        }
+    val result =
+        completeAttachmentUploadWithRetries(
+            timeFirstAttempt = timeFirstAttempt,
+            delayMillis = delayMillis,
+            completeCall = { complete(expectedUploadId) },
+        )
+    if (result is DataResult.Content) {
+        return boundCompletedAttachment(
+            expectedUploadId = expectedUploadId,
+            expectedAttachmentId = expectedAttachmentId,
+            uploadId = result.data.uploadId,
+            state = result.data.state,
+            attachment = result.data.attachment,
+        )
     }
-    return last.asAttachmentFailure("attachment_upload_session_complete_failed")
+    return result.asAttachmentFailure("attachment_upload_session_complete_failed")
 }
 
 private fun boundCompletedAttachment(

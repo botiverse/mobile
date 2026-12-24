@@ -3013,6 +3013,8 @@ data class SettingsComputerAgentRuntimeConfig(
     val envVars: Map<String, String>? = null,
     /** `codexAccess`: `"auto"` or `"inherit"` (Codex only); null is All Access (slock #16692). */
     val codexAccess: String? = null,
+    /** `loadLocalPlugins`: OpenCode user-dir plugins opt-in (slock #19871); OpenCode only. */
+    val loadLocalPlugins: Boolean = false,
 )
 
 data class SettingsServerSnapshot(
