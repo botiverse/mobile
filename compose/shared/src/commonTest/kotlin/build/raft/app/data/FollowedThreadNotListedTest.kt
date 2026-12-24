@@ -617,7 +617,7 @@ class FollowedThreadNotListedTest {
     }
 
     @Test
-    fun moreThanFiveHundredThreadIdsChunkedByRouteLimit() = runTest {
+    fun moreThreadIdsThanOneAddressHoldsAreChunked() = runTest {
         val chunkSizes = mutableListOf<Int>()
         val coordinator =
             FollowedNotListedCoordinator(
@@ -641,7 +641,7 @@ class FollowedThreadNotListedTest {
         }
         advanceTimeBy(1_500L)
         runCurrent()
-        assertEquals(listOf(500, 1), chunkSizes)
+        assertEquals(listOf(FOLLOWED_SUMMARY_ASK_IDS_MAX, 1), chunkSizes)
     }
 
     @Test

@@ -70,8 +70,13 @@ import kotlinx.coroutines.launch
 /** More parent channels than this in one batch window falls back to one immediate list reload. */
 @RaftCoreInternalApi const val FOLLOWED_SUMMARY_ASK_CHANNELS_MAX: Int = 5
 
-/** Max parentMessageIds per `GET /channels/:id/threads` request (server `THREAD_SUMMARY_PARENT_IDS_MAX`). */
-@RaftCoreInternalApi const val FOLLOWED_SUMMARY_ASK_IDS_MAX: Int = 500
+/**
+ * Max parentMessageIds per `GET /channels/:id/threads` request. The route takes 500, but the ids travel
+ * in the address and production answers 414 above about 8 KB: 200 ids pass, 210 do not (2026-12-24).
+ */
+@RaftCoreInternalApi const val CHANNEL_THREADS_PARENT_IDS_PER_REQUEST: Int = 150
+
+@RaftCoreInternalApi const val FOLLOWED_SUMMARY_ASK_IDS_MAX: Int = CHANNEL_THREADS_PARENT_IDS_PER_REQUEST
 
 /** Max `threadChannelId`s retained in `answeredNotFollowed` (web `ANSWERED_CAP`). */
 @RaftCoreInternalApi const val FOLLOWED_ANSWERED_NOT_FOLLOWED_CAP: Int = 2_000

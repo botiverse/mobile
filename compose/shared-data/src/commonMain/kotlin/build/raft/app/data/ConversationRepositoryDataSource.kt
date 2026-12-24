@@ -138,12 +138,54 @@ private suspend fun RaftNetworkClient.messageSync(
             )
     )
 
+/**
+ * `GET /api/channels/:id/threads`. A conversation refresh names every loaded message, so the ids go
+ * out in batches of [CHANNEL_THREADS_PARENT_IDS_PER_REQUEST] and the answers, records keyed by parent
+ * id, are joined. A batch that fails is the answer to the whole read: a partial record would read as
+ * "the other parents have no replies".
+ */
 private suspend fun RaftNetworkClient.channelThreads(
     priority: DataRequestPriority,
     channelId: ChannelId,
     limit: Int? = null,
     parentMessageIds: List<MessageId>? = null,
     serverIdOverride: ServerId? = null,
+): HomeNetworkResponse {
+    val batches =
+        parentMessageIds
+            .orEmpty()
+            .map { it.value }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .chunked(CHANNEL_THREADS_PARENT_IDS_PER_REQUEST)
+    if (batches.size <= 1) {
+        return channelThreadsRequest(priority, channelId, limit, batches.firstOrNull(), serverIdOverride)
+    }
+    val summaries = linkedMapOf<String, JsonElement>()
+    var last: HomeNetworkResponse? = null
+    for (batch in batches) {
+        val response = channelThreadsRequest(priority, channelId, limit, batch, serverIdOverride)
+        if (!response.isSuccessful) return response
+        val record =
+            withContext(RaftJsonParseDispatcher) {
+                response.bodyText?.let { body ->
+                    runCatching { conversationRepositoryJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
+                }
+            }
+        // Not a summary record: hand it on, the caller's parser refuses it as it would a single answer.
+        if (record == null || "threads" in record) return response
+        summaries.putAll(record)
+        last = response
+    }
+    return checkNotNull(last).copy(bodyText = JsonObject(summaries).toString())
+}
+
+private suspend fun RaftNetworkClient.channelThreadsRequest(
+    priority: DataRequestPriority,
+    channelId: ChannelId,
+    limit: Int?,
+    parentMessageIds: List<String>?,
+    serverIdOverride: ServerId?,
 ): HomeNetworkResponse =
     // Server `GET /api/channels/:id/threads` records `X-Raft-Fetch-Trigger` / `X-Raft-Fetch-Coalesced`
     // trace attributes when asked by `followed_not_listed_ask` (`slock#19099`); unlabelled callers
@@ -156,14 +198,7 @@ private suspend fun RaftNetworkClient.channelThreads(
         query =
             listOfNotNull(
                 limit?.let { "limit" to it.toString() },
-                parentMessageIds
-                    ?.asSequence()
-                    ?.map { it.value }
-                    ?.filter { it.isNotBlank() }
-                    ?.distinct()
-                    ?.joinToString(",")
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { "parentMessageIds" to it }
+                parentMessageIds?.let { "parentMessageIds" to it.joinToString(",") }
             )
     )
 
