@@ -17,6 +17,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -41,6 +42,7 @@ import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.isArtifactContentHost
 import build.raft.app.data.raftSharedPreferenceStore
 import build.raft.app.data.resolveAppLinkIconUrl
+import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.displayTitle
 import build.raft.app.fill
 import build.raft.app.get
@@ -86,6 +88,7 @@ import build.raft.app.RaftTopPageHeader
 import build.raft.app.RaftType
 import build.raft.app.RaftWebView
 import build.raft.app.RaftWebViewController
+import build.raft.app.RaftWebViewDownload
 import build.raft.app.RaftWebViewLoadPhase
 import build.raft.app.RaftWebViewLoadWatchdog
 import build.raft.app.RaftWebViewNavigationState
@@ -96,6 +99,7 @@ import build.raft.app.compat.pager.Page
 import build.raft.app.compat.module.RouterModule
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.Pager
+import build.raft.app.currentAttachmentOwnerLease
 import build.raft.app.nav.RAFT_REPLACE_CURRENT_PAGE
 import build.raft.app.optString
 import build.raft.app.shell.raftBottomSafeAreaPadding
@@ -103,11 +107,14 @@ import build.raft.app.shell.raftPageWindowTopSafeAreaPadding
 import build.raft.app.raftEmbeddedWebLangTag
 import build.raft.app.raftOwnWebUrlForLog
 import build.raft.app.raftPlatformUsesEphemeralAuthWebView
+import build.raft.app.raftSaveWebViewDownloadWithOpenToast
 import build.raft.app.shell.raftShellStoreScope
 import build.raft.app.raftWebOriginOf
 import build.raft.app.raftWebUrlWithLang
 import build.raft.app.raftWebViewUrlForLog
 import build.raft.app.rememberRaftWebViewController
+import build.raft.app.rememberRaftWebViewDownloadToastStrings
+import kotlinx.coroutines.launch
 import build.raft.webcontainer.WebContainerAndroidInsetMode
 import build.raft.webcontainer.WebContainerSafeAreaColorMode
 import build.raft.webcontainer.WebContainerSafeAreaPolicy
@@ -471,6 +478,13 @@ internal data class StandaloneSettingsWebViewSpec(
      * treat `#host=open-app` as an ordinary external link.
      */
     val opensAppEntries: Boolean = false,
+    /**
+     * When true, in-page `blob:` / `data:` / same-origin downloads save through the app's native
+     * download pipeline (Android Downloads / iOS Files) instead of being dropped as blocked links.
+     */
+    val allowDownloads: Boolean = false,
+    /** Additional per-surface gate for same-origin `http(s)` downloads (e.g. App Store allowlists). */
+    val allowUrlDownload: (String) -> Boolean = { true },
     /** Uses non-persistent/incognito WebView storage (e.g. Desktop Wry or iOS own-web fallback). */
     val ephemeral: Boolean = raftPlatformUsesEphemeralAuthWebView(),
     val buildWebUrl: (webBaseUrl: String?, session: StoredAuthSession?, localeTag: String) -> String,
@@ -496,6 +510,7 @@ internal fun StandaloneSettingsWebViewPage(
     onOpenExternalLink: ((String) -> Unit)? = null,
     onOpenBlockedNavigation: ((String) -> Unit)? = null,
     routesMainFrameNavigation: ((String) -> Boolean)? = null,
+    onDownloadRequested: ((RaftWebViewDownload) -> Unit)? = null,
 ) {
     SettingsWebViewPageScaffold(
         pager = pager,
@@ -520,6 +535,7 @@ internal fun StandaloneSettingsWebViewPage(
             onOpenExternalLink = onOpenExternalLink,
             onOpenBlockedNavigation = onOpenBlockedNavigation,
             routesMainFrameNavigation = routesMainFrameNavigation,
+            onDownloadRequested = onDownloadRequested,
         )
     }
 }
@@ -732,6 +748,7 @@ private fun StandaloneSettingsWebViewBody(
     onOpenExternalLink: ((String) -> Unit)? = null,
     onOpenBlockedNavigation: ((String) -> Unit)? = null,
     routesMainFrameNavigation: ((String) -> Boolean)? = null,
+    onDownloadRequested: ((RaftWebViewDownload) -> Unit)? = null,
 ) {
     val bridge = Utils.bridgeModule(pager.pagerId)
     val sharedStores = remember(bridge) { build.raft.app.data.RaftSharedStoreRegistry.get(bridge) }
@@ -785,6 +802,44 @@ private fun StandaloneSettingsWebViewBody(
             onDispose { sharedStores.invalidateInstalledAppOriginsCache() }
         }
     }
+    val downloadScope = rememberCoroutineScope()
+    val downloadToastStrings = if (onDownloadRequested == null && spec.allowDownloads) rememberRaftWebViewDownloadToastStrings() else null
+    val currentSession by rememberUpdatedState(authSnapshot.session)
+    val currentWebOrigin by rememberUpdatedState(
+        raftWebOriginOf(build.raft.app.sharedSettingsResolvedWebBaseUrl(webBaseUrl)).orEmpty(),
+    )
+    val currentAllowUrlDownload by rememberUpdatedState(spec.allowUrlDownload)
+    val effectiveOnDownloadRequested: ((RaftWebViewDownload) -> Unit)? =
+        when {
+            onDownloadRequested != null -> onDownloadRequested
+            spec.allowDownloads && downloadToastStrings != null -> {
+                { download ->
+                    val sessionSnapshot = currentSession
+                    val serverId = sessionSnapshot?.currentServerId?.trim().orEmpty()
+                    val accountId = sessionSnapshot?.user?.id?.trim().orEmpty()
+                    val webOrigin = currentWebOrigin
+                    val owner = currentAttachmentOwnerLease(storeScope)
+                    downloadScope.launch {
+                        raftSaveWebViewDownloadWithOpenToast(
+                            bridge = bridge,
+                            logPrefix = "settings_${spec.surface.diagnosticsName}_download",
+                            cachePrefix = "webview",
+                            serverId = serverId,
+                            accountId = accountId,
+                            webOrigin = webOrigin,
+                            owner = owner,
+                            readSession = {
+                                runCatchingPreservingCancellation { authStore.readSession() }.getOrNull()
+                            },
+                            download = download,
+                            strings = downloadToastStrings,
+                            allowUrlDownload = currentAllowUrlDownload,
+                        )
+                    }
+                }
+            }
+            else -> null
+        }
     LaunchedEffect(spec.surface, spec) {
         bridge.log("settings_${spec.surface.diagnosticsName}_open")
     }
@@ -816,6 +871,7 @@ private fun StandaloneSettingsWebViewBody(
         onOpenExternalLink = onOpenExternalLink,
         onOpenBlockedNavigation = onOpenBlockedNavigation,
         routesMainFrameNavigation = routesMainFrameNavigation,
+        onDownloadRequested = effectiveOnDownloadRequested,
         verifyInstalledAppOrigin = verifyInstalledAppOrigin,
     )
 }
@@ -839,6 +895,7 @@ internal fun StandaloneSettingsWebViewContent(
     onOpenExternalLink: ((String) -> Unit)? = null,
     onOpenBlockedNavigation: ((String) -> Unit)? = null,
     routesMainFrameNavigation: ((String) -> Boolean)? = null,
+    onDownloadRequested: ((RaftWebViewDownload) -> Unit)? = null,
     verifyInstalledAppOrigin: (suspend (serverId: String, targetOrigin: String) -> RaftInstalledAppOriginMatch?)? = null,
 ) {
     val linkNavigator = LocalRaftLinkNavigator.current
@@ -1014,6 +1071,7 @@ internal fun StandaloneSettingsWebViewContent(
                 onHostMessage = onHostMessage,
                 onDocumentReadyChange = { documentReady = it },
                 routesMainFrameNavigation = routesMainFrameNavigation,
+                onDownloadRequested = onDownloadRequested,
             )
         }
     }
@@ -1109,6 +1167,7 @@ internal fun SettingsWebViewContent(
     onWebViewInvalidated: () -> Unit = {},
     onDocumentReadyChange: (Boolean) -> Unit = {},
     routesMainFrameNavigation: ((String) -> Boolean)? = null,
+    onDownloadRequested: ((RaftWebViewDownload) -> Unit)? = null,
 ) {
     var reloadKey by remember(url, generationKey) { mutableStateOf(0) }
     /** The document committed (first content on its way); gates [documentReady], not visibility. */
@@ -1218,6 +1277,12 @@ internal fun SettingsWebViewContent(
                     onNavigationBlocked = { blockedUrl ->
                         if (navigationAuthority.accepts(navigationOwner)) onNavigationBlocked(blockedUrl)
                     },
+                    onDownloadRequested =
+                        onDownloadRequested?.let { handler ->
+                            { download ->
+                                if (navigationAuthority.accepts(navigationOwner)) handler(download)
+                            }
+                        },
                     onHostMessage = { kind, payload ->
                         if (navigationAuthority.accepts(navigationOwner)) {
                             // The page's own bridge `ready` is a ready signal too.

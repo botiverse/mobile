@@ -631,6 +631,8 @@ internal fun RaftWebView(
     onNavigationBlocked: (String) -> Unit = {},
     /** [RaftWebViewEvents.onNavigationBlockedWithGesture]. */
     onNavigationBlockedWithGesture: ((url: String, isUserGesture: Boolean) -> Unit)? = null,
+    /** [RaftWebViewEvents.onDownloadRequested]; null routes downloads as blocked navigations. */
+    onDownloadRequested: ((RaftWebViewDownload) -> Unit)? = null,
     onUrlChange: (String) -> Unit = {},
     controller: RaftWebViewController,
     allowedNavigationSchemes: Set<String> = emptySet(),
@@ -699,6 +701,7 @@ internal fun RaftWebView(
         onLoadFailure = onLoadFailure,
         onNavigationBlocked = onNavigationBlocked,
         onNavigationBlockedWithGesture = onNavigationBlockedWithGesture,
+        onDownloadRequested = onDownloadRequested,
         onUrlChange = onUrlChange,
         controller = controller,
         allowedNavigationSchemes = allowedNavigationSchemes,

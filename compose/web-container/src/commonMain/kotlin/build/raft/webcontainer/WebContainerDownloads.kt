@@ -109,7 +109,7 @@ fun resolveWebDownloadFileName(
     return "$chosen.$ext"
 }
 
-private fun inferDownloadExtensionFromMime(mimeType: String?): String? =
+internal fun inferDownloadExtensionFromMime(mimeType: String?): String? =
     when (mimeType?.substringBefore(';')?.trim()?.lowercase()) {
         "application/zip", "application/x-zip-compressed" -> "zip"
         "application/pdf" -> "pdf"

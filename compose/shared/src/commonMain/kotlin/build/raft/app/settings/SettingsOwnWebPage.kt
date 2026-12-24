@@ -646,13 +646,22 @@ internal fun SettingsOwnWebViewPage(pager: Pager) {
     }
 
     val spec =
-        remember(validatedUrl, appStoreBillingRules) {
+        remember(validatedUrl, webBaseUrl, appStoreBillingRules) {
             StandaloneSettingsWebViewSpec(
                 surface = SettingsWebViewSurface.WebPage,
                 headerFollowsDocumentTitle = true,
                 allowNavigation = true,
                 allowedNavigationSchemes = setOf("http", "https"),
                 lockToWebOrigin = true,
+                allowDownloads = true,
+                allowUrlDownload = { candidateUrl ->
+                    raftAuthenticatedOwnWebPageUrlOrNull(
+                        rawUrl = candidateUrl,
+                        activeWebBaseUrl = webBaseUrl,
+                        embedHostShell = false,
+                        blockAppStoreBilling = appStoreBillingRules,
+                    ) != null
+                },
                 frameHosts =
                     if (raftOwnWebPageNeedsArtifactContentFrame(validatedUrl)) {
                         setOf(ARTIFACT_CONTENT_DOMAIN)
