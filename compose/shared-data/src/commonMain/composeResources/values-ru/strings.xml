@@ -531,6 +531,7 @@
     <string name="settings_about_title">О Raft</string>
     <string name="settings_about_subtitle">Версия и сведения о сборке</string>
     <string name="settings_release_notes_title">Список изменений</string>
+    <string name="settings_recap_2026_title">Ваш 2026 год в Raft</string>
     <string name="settings_release_notes_subtitle">История версий и изменений</string>
     <string name="settings_feedback_title">Обратная связь</string>
     <string name="settings_feedback_subtitle">Сообщить о проблеме или предложить идею</string>

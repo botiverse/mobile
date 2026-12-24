@@ -531,6 +531,7 @@
     <string name="settings_about_title">정보</string>
     <string name="settings_about_subtitle">버전 및 빌드 정보</string>
     <string name="settings_release_notes_title">릴리스 노트</string>
+    <string name="settings_recap_2026_title">2026년 돌아보기</string>
     <string name="settings_release_notes_subtitle">버전 기록 및 변경 내역</string>
     <string name="settings_feedback_title">피드백</string>
     <string name="settings_feedback_subtitle">문제 신고 또는 제안</string>

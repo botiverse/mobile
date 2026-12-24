@@ -604,6 +604,14 @@ object RaftEarlyAccessPolicyHost {
  */
 @RaftCoreInternalApi const val SERVER_DELETE_REFUND_FEATURE_FLAG_KEY: String = "server_delete_refund"
 
+/**
+ * 2026 year-in-review re-entry row in Settings (`#wg-mobile-sync:#612`, botiverse/slock
+ * `recap_2026_v0`, `randomizationUnit = user`, `clientPlatforms = ["mobile", "web"]`):
+ * default OFF (unresolved or missing evaluates false) so turning off the flag removes the row
+ * without an app release.
+ */
+const val RECAP_2026_FEATURE_FLAG_KEY: String = "recap_2026_v0"
+
 // long_message_auto_fold_v0 is no longer read (1.42, #proj-chat:#76 / raft-design#1713): wall-of-text
 // folding (600dp / 80%), chat code-block folding (360dp / 60%), and the bottom sticky Collapse bar
 // are now controlled by the per-device Appearance setting ("Fold long messages", default OFF).
@@ -761,6 +769,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     AGENT_DM_POLICY_FEATURE_FLAG_KEY,
     // Card refund line in the delete-server confirmation (#raft-feature-flag:#156, #proj-commercial:#45, default OFF).
     SERVER_DELETE_REFUND_FEATURE_FLAG_KEY,
+    // 2026 year-in-review Settings re-entry row (#wg-mobile-sync:#612, default OFF).
+    RECAP_2026_FEATURE_FLAG_KEY,
 )
 
 /**
@@ -1541,6 +1551,13 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isServerDeleteRefundEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, SERVER_DELETE_REFUND_FEATURE_FLAG_KEY)
+
+    /**
+     * 2026 year-in-review Settings re-entry gate (`#wg-mobile-sync:#612`, botiverse/slock
+     * `recap_2026_v0`): default OFF (unresolved or missing evaluates false).
+     */
+    fun isRecap2026Enabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, RECAP_2026_FEATURE_FLAG_KEY)
 
     /**
      * Activity "To answer" filter gate (botiverse/slock `TO_ANSWER_LIST_FEATURE_FLAG_KEY`,
