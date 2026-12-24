@@ -32,13 +32,18 @@ internal const val ATTACHMENT_COMPLETE_NETWORK_FIRST_BACKOFF_MS: Long = 1_000L
 internal const val ATTACHMENT_COMPLETE_ANSWERED_MAX_TRIES: Int = 3
 internal const val ATTACHMENT_COMPLETE_IN_PROGRESS_AFTER_DROP_MAX_TRIES: Int = 15
 
+/**
+ * Transport failures where the `complete` request got no HTTP answer (offline / connection dropped),
+ * matching web `ERR_NETWORK` (slock #19918). Deliberately excludes `network_timeout`: a timed-out
+ * control call already spent its 45 s deadline budget and must not be retried inside the attempt
+ * (`DirectAttachmentUploadNetworkContractTest`, slock #15743).
+ */
 private val ATTACHMENT_COMPLETE_NETWORK_FAILURE_CODES =
     setOf(
         "network_request_failed",
         "network_unavailable",
         "network_connect_failed",
         "network_dns_failed",
-        "network_timeout",
     )
 
 private val CHUNKED_CONTROL_RETRY_CODES =

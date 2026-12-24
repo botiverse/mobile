@@ -271,6 +271,15 @@ class ThreadComposerDirectFileUploadTest {
         val delays = mutableListOf<Long>()
         gateway.completeResults.add(DataResult.Error(ScreenError(code = "network_request_failed", retryable = true)))
         gateway.completeResults.add(DataResult.Error(ScreenError(code = "network_unavailable", retryable = true)))
+        gateway.completeResults.add(
+            DataResult.Content(
+                AttachmentUploadSessionCompleteResult(
+                    uploadId = gateway.lastCreatedId,
+                    state = "completed",
+                    attachment = matchingAttachment(),
+                ),
+            ),
+        )
 
         val result =
             gateway.uploadOneThreadFile(
