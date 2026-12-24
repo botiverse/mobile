@@ -3,7 +3,11 @@ package build.raft.app
 import build.raft.app.data.HomeNetworkResponse
 import build.raft.app.data.RaftServerSetupProjectionApi
 import build.raft.app.data.RaftServerSetupProjectionRepository
+import build.raft.app.data.StoredAuthServer
+import build.raft.app.data.StoredAuthSession
+import build.raft.app.data.StoredAuthUser
 import build.raft.app.model.ServerId
+import build.raft.app.settings.appShellServerMenuSource
 import build.raft.app.thread.key
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -222,6 +226,110 @@ class ServerSetupAdmissionHomeTest {
         assertIs<ServerSetupAdmissionState.Loading>(retryPublished.first())
         assertTrue(serverSetupBlocksHome(state))
     }
+
+    @Test
+    fun coldServerSwitchWhileHomeShownKeepsHomeMountedDuringBackgroundCheck() = runTest {
+        val serverBKey = ServerSetupAdmissionMemory.key("env", "account", "server-b")
+        val serverBIdentity = ServerSetupAdmissionIdentity("env", "account", "server-b", "generation:20")
+        val controller = controller { projectionResponse(blocksChat = false, gateReason = "setup_complete") }
+        val homeAlreadyShown = serverSetupInitialHomeAlreadyShown(gateEnabled = true, hostCurrentlyShowingHome = true)
+        assertTrue(homeAlreadyShown)
+        // Before network returns, allowsHome is already true so AppShell stays mounted without flashing.
+        assertTrue(
+            serverSetupHostAllowsHome(
+                gateEnabled = true,
+                state = null,
+                previouslyAllowed = false,
+                homeShownBeforeGate = homeAlreadyShown,
+            )
+        )
+
+        val published = mutableListOf<ServerSetupAdmissionState>()
+        runServerSetupCheck(
+            controller = controller,
+            identity = serverBIdentity,
+            memoryKey = serverBKey,
+            setupShowing = false,
+            homeAlreadyShown = homeAlreadyShown,
+        ) { next ->
+            published += next
+            assertTrue(
+                serverSetupHostAllowsHome(
+                    gateEnabled = true,
+                    state = next,
+                    previouslyAllowed = ServerSetupAdmissionMemory.contains(serverBKey),
+                    homeShownBeforeGate = homeAlreadyShown,
+                )
+            )
+        }
+        assertTrue(published.none { it is ServerSetupAdmissionState.Loading })
+        assertIs<ServerSetupAdmissionState.Admitted>(published.single())
+        assertTrue(ServerSetupAdmissionMemory.contains(serverBKey))
+    }
+
+    @Test
+    fun coldServerSwitchWhileHomeShownStillBlocksWhenTargetServerRequiresSetup() = runTest {
+        val serverBKey = ServerSetupAdmissionMemory.key("env", "account", "server-b")
+        val serverBIdentity = ServerSetupAdmissionIdentity("env", "account", "server-b", "generation:21")
+        val controller = controller { projectionResponse(blocksChat = true, gateReason = "setup_required") }
+        var hostCurrentlyShowingHome = true
+        var homeAlreadyShown = serverSetupInitialHomeAlreadyShown(gateEnabled = true, hostCurrentlyShowingHome = hostCurrentlyShowingHome)
+        var state: ServerSetupAdmissionState? = null
+
+        val published = mutableListOf<ServerSetupAdmissionState>()
+        runServerSetupCheck(
+            controller = controller,
+            identity = serverBIdentity,
+            memoryKey = serverBKey,
+            setupShowing = false,
+            homeAlreadyShown = homeAlreadyShown,
+        ) { next ->
+            published += next
+            if (next is ServerSetupAdmissionState.Blocked) {
+                homeAlreadyShown = false
+                hostCurrentlyShowingHome = false
+            }
+            state = next
+        }
+        assertTrue(published.none { it is ServerSetupAdmissionState.Loading })
+        assertIs<ServerSetupAdmissionState.Blocked>(state)
+        assertFalse(hostCurrentlyShowingHome)
+        assertFalse(
+            serverSetupHostAllowsHome(
+                gateEnabled = true,
+                state = state,
+                previouslyAllowed = false,
+                homeShownBeforeGate = homeAlreadyShown,
+            )
+        )
+        // Switching away from a Blocked screen starts without assuming Home is shown.
+        assertFalse(serverSetupInitialHomeAlreadyShown(gateEnabled = true, hostCurrentlyShowingHome = hostCurrentlyShowingHome))
+    }
+
+    @Test
+    fun appShellServerMenuSourceFallsBackToReadySessionWhileLoadingUncachedServer() {
+        val session =
+            StoredAuthSession(
+                user = StoredAuthUser(id = "u1", email = "u1@test.local", name = "artin"),
+                accessToken = "tok",
+                refreshToken = "ref",
+                selectedServerId = "s-a",
+                servers =
+                    listOf(
+                        StoredAuthServer(id = "s-a", name = "Alpha", slug = "alpha"),
+                        StoredAuthServer(id = "s-b", name = "Beta", slug = "beta"),
+                    ),
+            )
+        val resolved =
+            appShellServerMenuSource(
+                serverMenuContent = null,
+                fallbackSession = session,
+                fallbackServerId = "s-b",
+            )
+        assertEquals("s-b", resolved?.second?.id?.value)
+        assertEquals("Beta", resolved?.second?.name)
+    }
+
     private fun identity(generation: Int) = ServerSetupAdmissionIdentity("env", "account", "server", "generation:$generation")
 
     private fun controller(response: () -> HomeNetworkResponse) =

@@ -333,6 +333,7 @@ import build.raft.app.model.RealtimeRefreshScope
 import build.raft.app.model.ServerDeleted
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerMembershipRemoved
+import build.raft.app.model.ServerSummary
 import build.raft.app.data.realtime.RaftRealtimeNotifyContract
 import build.raft.app.data.realtime.GeneratedRealtimeContract
 import build.raft.app.model.TaskSummary
@@ -5140,6 +5141,8 @@ private fun RaftAppShellReadyContent(
     val serverMenuModel =
         rememberAppShellServerMenuModel(
             serverMenuContent = serverMenuContent,
+            fallbackSession = (homeState.content as? SharedHomeContentState.Loading)?.session ?: readySession,
+            fallbackServerId = readyServerId,
             homeState = homeState,
             serverActivityExpectedOwner = serverActivityExpectedOwner,
             moreAttention = moreAttention,
@@ -9316,43 +9319,69 @@ private fun AppShellAuthGateContent(
 }
 
 /**
+ * Resolves `(session, selectedServer)` for the shell's server switcher/menu. While switching cold
+ * to an uncached server (`homeState.content` is [SharedHomeContentState.Loading]), falls back to
+ * the authenticated session and target server id so the wide top bar, rail tile, and bottom server
+ * tab never vanish during the switch (`#proj-mobile:#753`).
+ */
+internal fun appShellServerMenuSource(
+    serverMenuContent: SharedHomeContentState.Content?,
+    fallbackSession: StoredAuthSession?,
+    fallbackServerId: String?,
+): Pair<StoredAuthSession, ServerSummary>? =
+    serverMenuContent?.let { it.session to it.snapshot.server }
+        ?: fallbackSession?.let { session ->
+            val targetId = fallbackServerId?.takeIf { it.isNotBlank() } ?: session.currentServerId
+            val summary =
+                session.servers.firstOrNull { it.id == targetId }?.toServerSummary()
+                    ?: session.servers.firstOrNull()?.toServerSummary()
+            summary?.let { session to it }
+        }
+
+/**
  * The current-server tab's menu model, from the Home switcher's own items. Kept out of
  * RaftAppShellReadyContent (JVM method size); the expression is moved verbatim.
  */
 @Composable
 private fun rememberAppShellServerMenuModel(
     serverMenuContent: SharedHomeContentState.Content?,
+    fallbackSession: StoredAuthSession? = null,
+    fallbackServerId: String? = null,
     homeState: SharedHomeState,
     serverActivityExpectedOwner: build.raft.app.data.ReadReceiptOwner?,
     moreAttention: Set<RaftMoreAttention>,
     tasksUnread: Boolean = false,
 ): RaftServerMenuModel? =
-        serverMenuContent?.let { content ->
-            remember(
-                content.session,
-                content.snapshot.server,
-                homeState.serverUnreadCounts,
-                serverActivityExpectedOwner,
-                homeState.serverActivityUnread,
-                moreAttention,
-                tasksUnread,
-            ) {
-                raftServerMenuModel(
-                    servers =
-                        sharedHomeSwitcherItems(
-                            session = content.session,
-                            selectedServer = content.snapshot.server,
-                            serverUnreadCounts = homeState.serverUnreadCounts,
-                            activityExpectedOwner = serverActivityExpectedOwner,
-                            activityProjection = homeState.serverActivityUnread,
-                        ),
-                    currentServerId = content.snapshot.server.id.value,
-                    currentServerName = content.snapshot.server.name,
-                    moreAttention = moreAttention,
-                    tasksUnread = tasksUnread,
-                )
-            }
+    appShellServerMenuSource(
+        serverMenuContent = serverMenuContent,
+        fallbackSession = fallbackSession,
+        fallbackServerId = fallbackServerId,
+    )?.let { (session, selectedServer) ->
+        remember(
+            session,
+            selectedServer,
+            homeState.serverUnreadCounts,
+            serverActivityExpectedOwner,
+            homeState.serverActivityUnread,
+            moreAttention,
+            tasksUnread,
+        ) {
+            raftServerMenuModel(
+                servers =
+                    sharedHomeSwitcherItems(
+                        session = session,
+                        selectedServer = selectedServer,
+                        serverUnreadCounts = homeState.serverUnreadCounts,
+                        activityExpectedOwner = serverActivityExpectedOwner,
+                        activityProjection = homeState.serverActivityUnread,
+                    ),
+                currentServerId = selectedServer.id.value,
+                currentServerName = selectedServer.name,
+                moreAttention = moreAttention,
+                tasksUnread = tasksUnread,
+            )
         }
+    }
 
 /**
  * The shell's foreground banner host around the main route, and the external share launch host.

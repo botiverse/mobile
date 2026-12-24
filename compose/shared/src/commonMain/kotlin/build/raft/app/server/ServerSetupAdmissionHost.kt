@@ -83,6 +83,18 @@ internal fun serverSetupHostAllowsHome(
 internal fun serverSetupGateEnabled(serverId: String): Boolean = serverId.isNotBlank()
 
 /**
+ * Whether a newly selected server should keep Home/AppShell mounted while its setup-projection
+ * check runs in the background (`#proj-mobile:#753`). True when the gate is off, or when the user
+ * is switching from a server where Home is already on screen (not from a Blocked setup screen):
+ * switching to an unvisited server then avoids unmounting the AppShell to a blank loading cover
+ * while still switching to Setup if `setup-projection` positively returns `blocksChat = true`.
+ */
+internal fun serverSetupInitialHomeAlreadyShown(
+    gateEnabled: Boolean,
+    hostCurrentlyShowingHome: Boolean,
+): Boolean = !gateEnabled || hostCurrentlyShowingHome
+
+/**
  * A server admitted earlier in this process keeps Home: its check is not run again (see
  * [runServerSetupCheck]), and a server switch no longer blanks to the loading cover.
  */
@@ -215,8 +227,20 @@ internal fun rememberServerSetupAdmissionHost(
     var refreshEpoch by remember(identity) { mutableStateOf(0) }
     var state by remember(identity) { mutableStateOf<ServerSetupAdmissionState?>(null) }
     val memoryKey = ServerSetupAdmissionMemory.key(environmentId, accountId, serverId)
+    // Track across server switches for the same account whether AppShell/Home is currently shown
+    // (not blocked by a setup screen). Switching to an unvisited server then keeps AppShell
+    // mounted while setup-projection runs in the background instead of flashing a blank cover
+    // (#proj-mobile:#753).
+    var hostCurrentlyShowingHome by remember(environmentId, accountId) { mutableStateOf(false) }
     var setupShown by remember(identity) { mutableStateOf(false) }
-    var homeAlreadyShown by remember(identity) { mutableStateOf(!gateEnabled) }
+    var homeAlreadyShown by remember(identity) {
+        mutableStateOf(
+            serverSetupInitialHomeAlreadyShown(
+                gateEnabled = gateEnabled,
+                hostCurrentlyShowingHome = hostCurrentlyShowingHome,
+            )
+        )
+    }
     LaunchedEffect(repository, identity, refreshEpoch, refreshSignal, gateEnabled) {
         if (!gateEnabled) {
             state = null
@@ -234,6 +258,7 @@ internal fun rememberServerSetupAdmissionHost(
                 is ServerSetupAdmissionState.Blocked -> {
                     setupShown = true
                     homeAlreadyShown = false
+                    hostCurrentlyShowingHome = false
                 }
                 is ServerSetupAdmissionState.Admitted -> homeAlreadyShown = true
                 is ServerSetupAdmissionState.Failed -> if (!next.duringSetup) homeAlreadyShown = true
@@ -252,6 +277,7 @@ internal fun rememberServerSetupAdmissionHost(
             {
                 if (!setupShown && !serverSetupBlocksHome(state)) {
                     homeAlreadyShown = true
+                    hostCurrentlyShowingHome = true
                 }
             }
         }
