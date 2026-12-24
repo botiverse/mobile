@@ -498,7 +498,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     /** Task #164: the backoff of the stale-Activity recovery read; injectable for virtual time. */
     staleRecoveryDelayMillis: (attempt: Int, retryAfterMillis: Long?) -> Long =
         { attempt, retryAfter -> raftStaleRecoveryDelayMillis(attempt, retryAfter) },
-    localMutationHoldMillis: Long = ActivityLocalMutationHoldMillis,
+    private val localMutationHoldMillis: Long = ActivityLocalMutationHoldMillis,
     /**
      * The process is in the foreground ([RaftStaleReadRecoverySignals.foreground]). The realtime
      * background reconcile never reads while it is false; it owes one read for the return.
@@ -657,8 +657,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private val pendingReadAllPollDelayMillis: Long = 1_000L,
     /** Max frontier poll attempts after a `202` from `inbox/read-all` before falling back to a refresh (`#triage:#988`). */
     private val pendingReadAllMaxPolls: Int = 45,
-    /** Short post-write catch-up window to suppress pre-read-all totals while RisingWave catches up (`#triage:#988`). */
-    private val readAllPostWriteCatchUpMillis: Long = 15_000L,
+    /** Post-write catch-up window (same 90 s cap as single-row read hold) to suppress pre-read-all totals while RisingWave catches up (`#triage:#988`). */
+    private val readAllPostWriteCatchUpMillis: Long = localMutationHoldMillis,
 ) {
     private val _state = raftStoreState(SharedActivityState(), "SharedActivityStore")
     val state: StateFlow<SharedActivityState> = _state.asStateFlow()

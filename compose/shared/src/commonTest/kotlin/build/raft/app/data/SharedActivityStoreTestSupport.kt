@@ -150,7 +150,7 @@ internal fun activityStore(
     socketDownForMillis: (serverId: String) -> Long? = { null },
     pendingReadAllPollDelayMillis: Long = 1_000L,
     pendingReadAllMaxPolls: Int = 45,
-    readAllPostWriteCatchUpMillis: Long = 15_000L,
+    readAllPostWriteCatchUpMillis: Long = localMutationHoldMillis,
 ): SharedActivityStore =
     SharedActivityStore(
         authStore = authStore,
