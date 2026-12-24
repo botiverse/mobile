@@ -274,7 +274,7 @@ internal fun appShellSettingsHomePayload(
                 key = SettingsDestinationRecap2026,
                 title = stringResource(Res.string.settings_recap_2026_title),
                 subtitle = "",
-                iconName = RaftLucideIconName.Sparkles,
+                iconName = RaftLucideIconName.Gem,
                 section = personalSection
             ),
             SettingsHomePageLinkPayload(

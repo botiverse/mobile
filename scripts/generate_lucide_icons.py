@@ -216,6 +216,7 @@ LUCIDE_ICONS = [
     "forward",
     "funnel",
     "gauge",
+    "gem",
     "git-branch",
     "globe",
     "grid-3x3",

@@ -170,6 +170,7 @@ enum class RaftLucideIconName(val wireName: String) {
     Forward("forward"),
     Funnel("funnel"),
     Gauge("gauge"),
+    Gem("gem"),
     GitBranch("git-branch"),
     Globe("globe"),
     Grid3x3("grid-3x3"),
