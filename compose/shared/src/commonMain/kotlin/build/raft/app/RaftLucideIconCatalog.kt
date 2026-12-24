@@ -252,6 +252,7 @@ enum class RaftLucideIconName(val wireName: String) {
     Private("private"),
     PublicPageChannel("public-page-channel"),
     Quote("quote"),
+    RecapShell("recap-shell"),
     RefreshCw("refresh-cw"),
     ReopenTask("reopen-task"),
     Artifact("artifact"),

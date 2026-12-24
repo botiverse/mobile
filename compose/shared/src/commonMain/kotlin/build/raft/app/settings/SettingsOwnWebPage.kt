@@ -43,6 +43,8 @@ import build.raft.app.raftPlatformUsesEphemeralAuthWebView
 import build.raft.app.shell.raftShellStoreScopeOrNull
 import build.raft.app.raftWebOriginOf
 import build.raft.app.rememberRaftWebViewController
+import build.raft.webcontainer.WebContainerSafeAreaColorMode
+import build.raft.webcontainer.WebContainerSafeAreaPolicy
 import build.raft.app.shell.resolveRaftLinkOpenDecision
 import build.raft.app.settings.iconName
 import build.raft.app.thread.RaftMessageLinkProductionHosts
@@ -74,9 +76,10 @@ internal const val SETTINGS_WEB_VIEW_TARGET_URL = "settingsWebViewTargetUrl"
  *   pages (`/artifacts/<id>` and `/artifacts/<id>/v/<n>`) and the 2026 recap (`/recap/2026`).
  * - When [embedHostShell] is true, enforces `embed=raft-settings-v1&shell=host` while preserving
  *   other query params and non-`#host=` fragments; on the 2026 recap (`/recap/2026`) it also
- *   declares `hostOpen=intent` ([RAFT_OWN_WEB_PAGE_HOST_OPEN_INTENT]), so the recap asks the app to
+ *   declares `back=host` (so the page's top-right `×` closes the chromeless host via `#host=close`)
+ *   and `hostOpen=intent` ([RAFT_OWN_WEB_PAGE_HOST_OPEN_INTENT]), so the recap asks the app to
  *   open its native link intents with `#host=open&to=…` ([raftOwnWebPageHostOpenIntentTarget]).
- *   Only the app adds it: an incoming `hostOpen` is a reserved `host*` param and dropped above.
+ *   Only the app adds them: incoming `back` and `hostOpen` params are dropped above.
  */
 internal fun raftAuthenticatedOwnWebPageUrlOrNull(
     rawUrl: String,
@@ -142,12 +145,13 @@ internal fun raftAuthenticatedOwnWebPageUrlOrNull(
 
     val nextParts =
         if (embedHostShell) {
-            buildList(keptQueryParts.size + 3) {
+            buildList(keptQueryParts.size + 4) {
                 addAll(keptQueryParts)
                 add("embed=$SharedSettingsEmbedContract")
                 add("shell=$SharedSettingsEmbedHostShell")
-                // Only the app declares it (an incoming `host*` param was dropped above).
+                // Only the app declares these (incoming `back` / `host*` params were dropped above).
                 if (raftOwnWebPathSegmentsAreRecap(normalizedSegments)) {
+                    add("back=$SharedSettingsEmbedHostShell")
                     add("$RAFT_ARTIFACT_VIEWER_HOST_OPEN_PARAM=$RAFT_OWN_WEB_PAGE_HOST_OPEN_INTENT")
                 }
             }
@@ -591,6 +595,47 @@ internal fun Pager.openRaftOwnWebPage(
     )
 }
 
+/**
+ * Opening backdrop of the 2026 Recap (`RECAP_SECTION_THEMES.s1.bg`, `#F4EBE3`): used as the fixed
+ * container safe-area gutter color so status-bar text stays dark on a light backdrop even when the
+ * app runs in Dark Mode, and the page's top-right `×` sits cleanly below the status bar / Dynamic
+ * Island on both Android and iOS (`#wg-mobile-sync:#612`).
+ */
+internal const val RAFT_RECAP_2026_SAFE_AREA_BACKDROP_ARGB: Int = 0xFFF4EBE3.toInt()
+
+/**
+ * Whether [url] renders chromeless full-screen without [RaftTopPageHeader] (`#wg-mobile-sync:#612`):
+ * the 2026 recap draws its own top-right close button (`×` -> `#host=close` via `back=host`).
+ */
+internal fun raftOwnWebPageIsChromeless(url: String): Boolean =
+    raftOwnWebPageIsRecap(url)
+
+/**
+ * Container safe-area policy for a [SettingsOwnWebViewPage]:
+ * - Standard pages rendered below the native top header keep `null` (default
+ *   [settingsWebViewSafeAreaPolicy]).
+ * - Chromeless full-screen pages (`/recap/2026`) reserve top (status bar / Dynamic Island), bottom
+ *   (navigation bar / Home indicator), horizontal cutout, and IME gutters at the container layer on
+ *   both Android and iOS, painted with [RAFT_RECAP_2026_SAFE_AREA_BACKDROP_ARGB] (`#F4EBE3`) so
+ *   `×` always clears the status bar and [RaftStatusBarBackdropClaim] keeps status-bar icons dark
+ *   even when the app runs in Dark Mode.
+ */
+internal fun raftOwnWebPageSafeAreaPolicy(
+    url: String,
+): WebContainerSafeAreaPolicy? =
+    if (!raftOwnWebPageIsChromeless(url)) {
+        null
+    } else {
+        WebContainerSafeAreaPolicy(
+            applyTop = true,
+            applyBottom = true,
+            applyHorizontal = true,
+            applyIme = true,
+            colorMode = WebContainerSafeAreaColorMode.Fixed,
+            fallbackBackdropArgb = RAFT_RECAP_2026_SAFE_AREA_BACKDROP_ARGB,
+        )
+    }
+
 @Composable
 internal fun SettingsOwnWebViewPage(pager: Pager) {
     val bridge = Utils.bridgeModule(pager.pagerId)
@@ -673,6 +718,8 @@ internal fun SettingsOwnWebViewPage(pager: Pager) {
                 // ~/Library/WebKit); iOS uses non-persistent storage so the Artifact fallback page
                 // never leaks slock_access_token into WKWebsiteDataStore.defaultDataStore().
                 ephemeral = appStoreBillingRules || raftPlatformUsesEphemeralAuthWebView(),
+                chromeless = raftOwnWebPageIsChromeless(validatedUrl),
+                safeAreaPolicy = raftOwnWebPageSafeAreaPolicy(validatedUrl),
                 buildWebUrl = { _, _, _ -> validatedUrl },
             )
         }

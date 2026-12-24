@@ -6,7 +6,12 @@ import build.raft.app.settings.raftAuthenticatedOwnWebPageUrlOrNull
 import build.raft.app.settings.raftOwnWebPageAsksHostClose
 import build.raft.app.settings.raftOwnWebPageDeclaresHostOpenIntent
 import build.raft.app.settings.raftOwnWebPageHostOpenIntentTarget
+import build.raft.app.settings.RAFT_RECAP_2026_SAFE_AREA_BACKDROP_ARGB
+import build.raft.app.settings.raftOwnWebPageIsChromeless
+import build.raft.app.settings.raftOwnWebPageSafeAreaPolicy
 import build.raft.app.settings.resolveSettingsOwnWebViewRenderUrl
+import build.raft.webcontainer.WebContainerSafeAreaColorMode
+import build.raft.webcontainer.WebContainerSafeAreaPolicy
 import build.raft.app.settings.SETTINGS_WEB_VIEW_TARGET_URL
 import build.raft.app.settings.raftOwnWebPageNavigation
 import build.raft.app.settings.stripRaftOwnWebPageEmbedParams
@@ -448,7 +453,7 @@ class SettingsOwnWebPageTest {
 
     @Test
     fun recapIsOpenedDeclaringHostOpenIntentAndNothingElseIs() {
-        val opened = "$prodBase/recap/2026?$recapEmbed&hostOpen=intent"
+        val opened = "$prodBase/recap/2026?$recapEmbed&back=host&hostOpen=intent"
         for (blockAppStoreBilling in listOf(true, false)) {
             assertEquals(
                 opened,
@@ -468,22 +473,43 @@ class SettingsOwnWebPageTest {
         // An untrusted link cannot smuggle it (or anything else) in: only the app adds it.
         for (smuggled in listOf(
             "$prodBase/recap/2026?hostOpen=intent",
-            "$prodBase/recap/2026?hostOpen=intent,message&embed=x&shell=y",
+            "$prodBase/recap/2026?back=browser&hostOpen=intent,message&embed=x&shell=y",
             "$prodBase/recap/2026?HostOpen=intent#host=open&to=%2Fservers",
         )) {
             assertEquals(opened, raftAuthenticatedOwnWebPageUrlOrNull(smuggled, prodBase, blockAppStoreBilling = false), smuggled)
         }
         assertEquals(
             "$prodBase/recap/2026",
-            raftAuthenticatedOwnWebPageUrlOrNull("$prodBase/recap/2026?hostOpen=intent", prodBase, embedHostShell = false),
+            raftAuthenticatedOwnWebPageUrlOrNull("$prodBase/recap/2026?back=host&hostOpen=intent", prodBase, embedHostShell = false),
         )
-        // Other pages never declare it, and a smuggled one is stripped there too.
+        // Other pages never declare back=host or hostOpen=intent, and smuggled ones are stripped.
         for (other in listOf("$prodBase/artifacts/pt_1", "$prodBase/s/hq/settings/account", "$prodBase/recap/2025")) {
-            val built = raftAuthenticatedOwnWebPageUrlOrNull("$other?hostOpen=intent", prodBase, blockAppStoreBilling = false)
+            val built = raftAuthenticatedOwnWebPageUrlOrNull("$other?back=host&hostOpen=intent", prodBase, blockAppStoreBilling = false)
             assertEquals("$other?$recapEmbed", built, other)
             assertFalse(raftOwnWebPageDeclaresHostOpenIntent(built!!), other)
         }
         assertFalse(raftOwnWebPageDeclaresHostOpenIntent("$prodBase/recap/2026?$recapEmbed"))
+    }
+
+    @Test
+    fun recapOpensChromelessWithFullScreenFixedLightSafeAreaPolicy() {
+        val recapUrl = "$prodBase/recap/2026?$recapEmbed&back=host&hostOpen=intent"
+        val artifactUrl = "$prodBase/artifacts/pt_1?$recapEmbed"
+
+        assertTrue(raftOwnWebPageIsChromeless(recapUrl))
+        assertFalse(raftOwnWebPageIsChromeless(artifactUrl))
+        assertEquals(
+            WebContainerSafeAreaPolicy(
+                applyTop = true,
+                applyBottom = true,
+                applyHorizontal = true,
+                applyIme = true,
+                colorMode = WebContainerSafeAreaColorMode.Fixed,
+                fallbackBackdropArgb = RAFT_RECAP_2026_SAFE_AREA_BACKDROP_ARGB,
+            ),
+            raftOwnWebPageSafeAreaPolicy(recapUrl),
+        )
+        assertNull(raftOwnWebPageSafeAreaPolicy(artifactUrl))
     }
 
     @Test

@@ -531,6 +531,7 @@
     <string name="settings_about_title">情報</string>
     <string name="settings_about_subtitle">バージョンとビルド情報</string>
     <string name="settings_release_notes_title">リリースノート</string>
+    <string name="settings_recap_2026_title">2026 年の振り返り</string>
     <string name="settings_release_notes_subtitle">バージョン履歴と変更履歴</string>
     <string name="settings_feedback_title">フィードバック</string>
     <string name="settings_feedback_subtitle">問題や提案を報告</string>

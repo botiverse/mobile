@@ -2,7 +2,9 @@ package build.raft.app.settings
 
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
+import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.StoredAuthSession
+import build.raft.app.model.ServerId
 import build.raft.app.get
 import build.raft.app.iconName
 import build.raft.app.members.iconName
@@ -115,6 +117,8 @@ internal fun SettingsAppShellHomeContent(
     imBridgesEnabled: Boolean = false,
     /** The server's `server_labs_ui_v0` flag: the Labs row. */
     labsEnabled: Boolean = false,
+    /** The user's `recap_2026_v0` flag: the 2026 Recap re-entry row (#wg-mobile-sync:#612). */
+    recap2026Enabled: Boolean = false,
     /** Search settings on top of the list; null: no field. */
     search: SettingsSearchHost? = null,
 ) {
@@ -124,6 +128,7 @@ internal fun SettingsAppShellHomeContent(
             session,
             imBridgesEnabled = imBridgesEnabled,
             labsEnabled = labsEnabled,
+            recap2026Enabled = recap2026Enabled,
             serverPanelPages = true,
         )
     val payload =
@@ -180,9 +185,12 @@ internal fun settingsHomeRowKeys(
     storage: Boolean = settingsStorageAvailable(),
     billing: Boolean = true,
     administration: Boolean = true,
+    /** 2026 year-in-review re-entry row (`recap_2026_v0`, #wg-mobile-sync:#612). */
+    recap2026: Boolean = false,
 ): List<String> =
     listOfNotNull(
         SettingsDestinationAccount,
+        SettingsDestinationRecap2026.takeIf { recap2026 },
         SettingsNativeDetailPage.LanguageRegion.key,
         SettingsNativeDetailPage.Appearance.key,
         SettingsNativeDetailPage.Notifications.key,
@@ -218,6 +226,16 @@ internal fun settingsReleaseNotesAvailable(appSlug: String = raftReleaseNotesApp
 /** Settings › Storage shows only where the host reports local storage ([raftPlatformHasStorageInfo]). */
 internal fun settingsStorageAvailable(hasStorageInfo: Boolean = raftPlatformHasStorageInfo()): Boolean = hasStorageInfo
 
+/**
+ * Whether Settings shows the 2026 Recap re-entry row (`#wg-mobile-sync:#612`): `recap_2026_v0`
+ * evaluated on via `client-config` / `feature-flags/evaluate`. Default OFF before resolution or
+ * with no server so disabling the flag hides the row without an app release.
+ */
+internal fun settingsRecap2026Enabled(flags: SharedServerFeatureFlags, serverId: String?): Boolean {
+    val id = serverId?.trim()?.takeIf { it.isNotBlank() } ?: return false
+    return flags.isRecap2026Enabled(ServerId(id))
+}
+
 @Composable
 internal fun appShellSettingsHomePayload(
     session: StoredAuthSession?,
@@ -225,6 +243,8 @@ internal fun appShellSettingsHomePayload(
     imBridgesEnabled: Boolean = false,
     /** The server's `server_labs_ui_v0` flag: the Labs row ([settingsHomeRowKeys]). */
     labsEnabled: Boolean = false,
+    /** The user's `recap_2026_v0` flag: the 2026 Recap re-entry row ([settingsHomeRowKeys]). */
+    recap2026Enabled: Boolean = false,
     /** iOS: Billing opens the system browser ([settingsBillingLeavesRaft]), its row a trailing ↗. */
     billingOpensExternally: Boolean = settingsBillingLeavesRaft(),
     /** The phone: Computers and Apps are on the server panel ([settingsHomeRowKeys]). */
@@ -248,6 +268,13 @@ internal fun appShellSettingsHomePayload(
                 subtitle = stringResource(Res.string.settings_account_subtitle),
                 iconName = RaftLucideIconName.User,
                 value = session?.user?.bestDisplayName,
+                section = personalSection
+            ),
+            SettingsHomePageLinkPayload(
+                key = SettingsDestinationRecap2026,
+                title = stringResource(Res.string.settings_recap_2026_title),
+                subtitle = "",
+                iconName = RaftLucideIconName.RecapShell,
                 section = personalSection
             ),
             SettingsHomePageLinkPayload(
@@ -395,6 +422,7 @@ internal fun appShellSettingsHomePayload(
                 guest = serverRole.equals("guest", ignoreCase = true),
                 billing = settingsHomeBillingVisible(serverRole),
                 administration = settingsHomeAdministrationVisible(serverRole),
+                recap2026 = recap2026Enabled,
             ).mapNotNull(rows::get),
     )
 }

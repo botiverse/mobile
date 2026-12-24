@@ -1836,4 +1836,62 @@ class SharedServerFeatureFlagsTest {
         assertTrue(registry.decide(DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY, true, scope).finalEffective)
         assertFalse(registry.decide(DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY, false, scope).finalEffective)
     }
+
+    @Test
+    fun recap2026FlagDefaultsOffAndReadsFromClientConfigAndEvaluateFallback() = runTest {
+        assertEquals("recap_2026_v0", RECAP_2026_FEATURE_FLAG_KEY)
+        assertTrue(RECAP_2026_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertFalse(RECAP_2026_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
+        assertFalse(RECAP_2026_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
+
+        // Primary path: GET /api/client-config?platform=mobile returns flags.recap_2026_v0.
+        val clientConfigApi =
+            object : RaftFeatureFlagsApi {
+                override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse =
+                    error("evaluate should not run when client-config succeeds")
+
+                override suspend fun fetchClientConfig(
+                    serverId: ServerId?,
+                    ifNoneMatch: String?,
+                ): HomeNetworkResponse =
+                    ok(
+                        """{"schemaVersion":1,"configVersion":1117,"platform":"mobile","serverId":"${server.value}","flags":{"$RECAP_2026_FEATURE_FLAG_KEY":true},"variants":{},"traceSample":{}}"""
+                    )
+            }
+        val viaClientConfig = SharedServerFeatureFlags(clientConfigApi)
+        assertFalse(viaClientConfig.isRecap2026Enabled(null))
+        assertFalse(viaClientConfig.isRecap2026Enabled(server), "unresolved defaults OFF")
+        viaClientConfig.prefetch(server)
+        assertTrue(viaClientConfig.isRecap2026Enabled(server))
+
+        // When the server omits the flag from client-config (disabled / turned off), it stays OFF.
+        val clientConfigOffApi =
+            object : RaftFeatureFlagsApi {
+                override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse =
+                    error("evaluate should not run when client-config succeeds")
+
+                override suspend fun fetchClientConfig(
+                    serverId: ServerId?,
+                    ifNoneMatch: String?,
+                ): HomeNetworkResponse =
+                    ok(
+                        """{"schemaVersion":1,"configVersion":1118,"platform":"mobile","serverId":"${server.value}","flags":{},"variants":{},"traceSample":{}}"""
+                    )
+            }
+        val viaClientConfigOff = SharedServerFeatureFlags(clientConfigOffApi)
+        viaClientConfigOff.prefetch(server)
+        assertFalse(viaClientConfigOff.isRecap2026Enabled(server))
+
+        // Older-server fallback: POST /api/feature-flags/evaluate.
+        val viaEvaluate =
+            SharedServerFeatureFlags(
+                FakeApi(
+                    ok(
+                        """{"evaluations":[{"key":"$RECAP_2026_FEATURE_FLAG_KEY","enabled":true,"reason":"default"}]}"""
+                    )
+                )
+            )
+        viaEvaluate.prefetch(server)
+        assertTrue(viaEvaluate.isRecap2026Enabled(server))
+    }
 }

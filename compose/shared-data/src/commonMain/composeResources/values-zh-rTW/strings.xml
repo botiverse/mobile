@@ -531,6 +531,7 @@
     <string name="settings_about_title">關於</string>
     <string name="settings_about_subtitle">版本與建置資訊</string>
     <string name="settings_release_notes_title">更新說明</string>
+    <string name="settings_recap_2026_title">2026 年度回顧</string>
     <string name="settings_release_notes_subtitle">版本記錄與更新內容</string>
     <string name="settings_feedback_title">意見回饋</string>
     <string name="settings_feedback_subtitle">回報問題或提出建議</string>

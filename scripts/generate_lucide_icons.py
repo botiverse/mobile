@@ -298,6 +298,7 @@ LUCIDE_ICONS = [
     "private",
     "public-page-channel",
     "quote",
+    "recap-shell",
     "refresh-cw",
     "reopen-task",
     "artifact",
@@ -428,6 +429,9 @@ CUSTOM_ICONS = {
     "public-page-channel": os.path.join(RAFT_UI_ICON_SOURCE_DIR, "public-page-channel.svg"),
     "slack-channel": os.path.join(RAFT_UI_ICON_SOURCE_DIR, "slack-channel.svg"),
     "slack-channel-private": os.path.join(RAFT_UI_ICON_SOURCE_DIR, "slack-channel-private.svg"),
+    # 2026 year-in-review scallop icon shared with web (single <path> so translucent tints never
+    # double-stroke at path intersections; #wg-mobile-sync:#612).
+    "recap-shell": os.path.join(RAFT_UI_ICON_SOURCE_DIR, "recap-shell.svg"),
 }
 
 BRAND_SVGS = {

@@ -697,6 +697,8 @@ internal const val SettingsDestinationReleaseNotes = "releaseNotes"
 internal const val SettingsDestinationHandsFeedback = "hands-feedback"
 /** Settings > Resources > Documentation: the docs site in the browser (web: a link, ↗). */
 internal const val SettingsDestinationDocumentation = "documentation"
+/** Settings > Personal > 2026 Recap re-entry row (`recap_2026_v0`, #wg-mobile-sync:#612). */
+internal const val SettingsDestinationRecap2026 = "recap2026"
 
 internal const val AppShellInitialTabKey = "slockInitialTab"
 private const val AppShellRealtimeAuthRefreshAction = RaftRealtimeNotifyContract.ActionAuthRefreshRequired
@@ -5786,6 +5788,13 @@ private fun RaftAppShellReadyContent(
         settingsHeaderTaps.reset()
         when (key) {
             SettingsDestinationAccount -> pager.openSettingsAccountPage(storeScope, anchor)
+            SettingsDestinationRecap2026 -> {
+                val webBase = sharedStores.apiEnvironmentStore.current().webUrl.trimEnd('/')
+                val recapUrl = "$webBase/recap/2026"
+                if (!pager.openRaftOwnWebPage(recapUrl, storeScope, activeWebBaseUrl = webBase)) {
+                    bridge.openUrl(recapUrl, inBrowser = true)
+                }
+            }
             SettingsDestinationStorage -> pager.openSettingsStoragePage(storeScope)
             SettingsDestinationReleaseNotes -> pager.openReleaseNotesPage(storeScope = storeScope)
             SettingsDestinationDocumentation -> bridge.openUrl(RaftDocumentationUrl, inBrowser = true)
@@ -8337,6 +8346,11 @@ private fun RaftAppShellReadyContent(
                             remember(readyServerId, settingsFeatureFlagRevision) {
                                 settingsLabsEnabled(sharedStores.serverFeatureFlags, readyServerId)
                             }
+                        // 2026 Recap re-entry row: gated by `recap_2026_v0` (#wg-mobile-sync:#612).
+                        val recap2026Enabled =
+                            remember(readyServerId, settingsFeatureFlagRevision) {
+                                settingsRecap2026Enabled(sharedStores.serverFeatureFlags, readyServerId)
+                            }
                         // Search settings (raft-design settings.md#searching-settings): the query
                         // stays while Settings stays on one server; who can find what follows the
                         // role and the server flags the pages read themselves.
@@ -8361,7 +8375,12 @@ private fun RaftAppShellReadyContent(
                             // section opens beside the list (SettingsWideSplit.kt). Feedback is pushed.
                             SettingsWideListDetail(
                                 payload =
-                                    appShellSettingsHomePayload(settingsSession, imBridgesEnabled = imBridgesEnabled, labsEnabled = labsEnabled)
+                                    appShellSettingsHomePayload(
+                                        settingsSession,
+                                        imBridgesEnabled = imBridgesEnabled,
+                                        labsEnabled = labsEnabled,
+                                        recap2026Enabled = recap2026Enabled,
+                                    )
                                         .withAttentionRows(settingsWideAttentionRowKeys(moreAttention)),
                                 widths = adaptiveListPaneWidths,
                                 active = active,
@@ -8449,6 +8468,7 @@ private fun RaftAppShellReadyContent(
                             session = settingsSession,
                             imBridgesEnabled = imBridgesEnabled,
                             labsEnabled = labsEnabled,
+                            recap2026Enabled = recap2026Enabled,
                             bottomContentPadding =
                                 if (stackPageClose != null) raftBottomSafeAreaPadding() + RaftAppSpacing.Lg else appShellBottomContentInset,
                             scrollToTopRequest = tabScrollToTopRequests.more,

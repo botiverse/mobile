@@ -2314,6 +2314,13 @@ internal object RaftLucideIconPaths {
                         RaftLucidePathSpec("M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"),
                     ),
                 )
+            RaftLucideIconName.RecapShell ->
+                RaftLucideIconSpec(
+                    "recap-shell",
+                    listOf(
+                        RaftLucidePathSpec("M8 20h8M9 20l-5.9-7.2a2.6 2.6 0 0 1 1-4.3 2.9 2.9 0 0 1 4.3-3.2 3.9 3.9 0 0 1 7.2 0 2.9 2.9 0 0 1 4.3 3.2 2.6 2.6 0 0 1 1 4.3L15 20M12 15.5V9M9 15l-1.2-3.5M15 15l1.2-3.5"),
+                    ),
+                )
             RaftLucideIconName.RefreshCw ->
                 RaftLucideIconSpec(
                     "refresh-cw",

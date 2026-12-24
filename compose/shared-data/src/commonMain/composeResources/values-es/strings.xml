@@ -531,6 +531,7 @@
     <string name="settings_about_title">Acerca de</string>
     <string name="settings_about_subtitle">Información de versión y compilación</string>
     <string name="settings_release_notes_title">Notas de la versión</string>
+    <string name="settings_recap_2026_title">Tu 2026 en Raft</string>
     <string name="settings_release_notes_subtitle">Historial de versiones y cambios</string>
     <string name="settings_feedback_title">Comentarios</string>
     <string name="settings_feedback_subtitle">Informar un problema o hacer una sugerencia</string>
