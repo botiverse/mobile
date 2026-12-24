@@ -849,6 +849,18 @@ interface ReadReceiptRepository {
     suspend fun markInboxReadAll(serverId: ServerId): DataResult<ReadReceiptResult>
     suspend fun markInboxReadAll(serverId: ServerId, clientRequestId: String?): DataResult<ReadReceiptResult> =
         markInboxReadAll(serverId)
+
+    /**
+     * Polls `GET /api/read-mutations/frontier?mutationId=<id>` (`#triage:#988`) to check whether an
+     * admitted `202` read mutation has reached a terminal state (`applied` / `retired_no_effect`, or
+     * `lastTerminalAuthoritySeq >= authoritySeq`). Returns `true` when terminal, `false` when still
+     * executing/admitted, or `null` when unavailable/errored.
+     */
+    suspend fun checkReadMutationTerminal(
+        serverId: ServerId,
+        mutationId: String,
+        authoritySeq: Long,
+    ): Boolean? = null
 }
 
 interface InboxRepository {

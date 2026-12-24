@@ -148,6 +148,9 @@ internal fun activityStore(
     taskWaitingOnYouEnabled: (serverId: String) -> Boolean = { false },
     activityClientRequestIdGenerator: () -> String = ::randomActivityClientRequestId,
     socketDownForMillis: (serverId: String) -> Long? = { null },
+    pendingReadAllPollDelayMillis: Long = 1_000L,
+    pendingReadAllMaxPolls: Int = 45,
+    readAllPostWriteCatchUpMillis: Long = 15_000L,
 ): SharedActivityStore =
     SharedActivityStore(
         authStore = authStore,
@@ -215,6 +218,9 @@ internal fun activityStore(
         taskWaitingOnYouEnabled = taskWaitingOnYouEnabled,
         activityClientRequestIdGenerator = activityClientRequestIdGenerator,
         socketDownForMillis = socketDownForMillis,
+        pendingReadAllPollDelayMillis = pendingReadAllPollDelayMillis,
+        pendingReadAllMaxPolls = pendingReadAllMaxPolls,
+        readAllPostWriteCatchUpMillis = readAllPostWriteCatchUpMillis,
     )
 
 internal class FakeInboxRepository(
@@ -309,6 +315,18 @@ internal class FakeReadReceiptRepository(
         onInboxReadAll(serverId, clientRequestId)
         pendingInboxReadAllResult?.let { return it.await() }
         return DataResult.Content(ReadReceiptResult())
+    }
+
+    var frontierPollResponder: (suspend (ServerId, String, Long) -> Boolean?)? = null
+    val frontierPollCalls = mutableListOf<Triple<ServerId, String, Long>>()
+
+    override suspend fun checkReadMutationTerminal(
+        serverId: ServerId,
+        mutationId: String,
+        authoritySeq: Long,
+    ): Boolean? {
+        frontierPollCalls += Triple(serverId, mutationId, authoritySeq)
+        return frontierPollResponder?.invoke(serverId, mutationId, authoritySeq)
     }
 }
 
