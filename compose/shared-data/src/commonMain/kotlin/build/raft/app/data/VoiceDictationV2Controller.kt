@@ -979,6 +979,7 @@ class VoiceDictationV2Controller(
                     ),
                 onComposerUpdate = onComposerUpdate,
                 startedAtMs = now,
+                requestedCaptureProfile = captureProfile,
             )
         synchronized(appLock) {
             pendingStartTag = tag
@@ -1048,6 +1049,7 @@ class VoiceDictationV2Controller(
             if (tag != null) {
                 synchronized(appLock) {
                     tag.usedFallback = engine!!.usedFallbackFor(key)
+                    tag.activeCaptureProfile = engine.captureProfileFor(key)
                 }
                 captureSessionOutcome(tag, sentBeforeRefineDone = true)
             }
@@ -1597,6 +1599,7 @@ class VoiceDictationV2Controller(
                             if (wasSubmitFlush) {
                                 if (tag != null) {
                                     tag.usedFallback = engine!!.usedFallbackFor(event.key)
+                                    tag.activeCaptureProfile = engine.captureProfileFor(event.key)
                                     submitFlushFailedTag = tag
                                 }
                                 stateFlow.value =
@@ -1646,6 +1649,7 @@ class VoiceDictationV2Controller(
                         val t = sessionsByKey[event.key]
                         if (t != null) {
                             t.usedFallback = event.usedFallback
+                            t.activeCaptureProfile = event.captureProfile
                             if (event.sessionId != null) t.sessionId = event.sessionId
                             if (event.connectedAtMs != null) t.connectedAtMs = event.connectedAtMs
                             if (event.firstPartialAtMs != null) t.firstPartialAtMs = event.firstPartialAtMs
@@ -1695,6 +1699,7 @@ class VoiceDictationV2Controller(
                     val tag = if (event.key !in fallbackAppKeys) sessionsByKey.remove(event.key) else sessionsByKey[event.key]
                     if (wasSubmitFlush && event.closeReason == DICTATION_CLOSE_REASON_SUBMIT && tag != null) {
                         tag.usedFallback = engine!!.usedFallbackFor(event.key)
+                        tag.activeCaptureProfile = engine.captureProfileFor(event.key)
                         submitTimeoutOutcomeTag = tag
                     }
                     if (event.closeReason == DICTATION_CLOSE_REASON_USER_CANCEL) {
@@ -1788,6 +1793,12 @@ class VoiceDictationV2Controller(
                     firstPartialAtMs = tag.firstPartialAtMs,
                     sentBeforeRefineDone = sentBeforeRefineDone,
                     usedFallback = tag.usedFallback,
+                    captureProfile =
+                        if (tag.requestedCaptureProfile == DictationCaptureProfile.VoiceProcessing) {
+                            tag.activeCaptureProfile
+                        } else {
+                            null
+                        },
                 )
             }
         outcomeTracker.capture(input)

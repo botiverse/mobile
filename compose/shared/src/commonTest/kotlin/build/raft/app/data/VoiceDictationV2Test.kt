@@ -3,6 +3,9 @@ package build.raft.app.data
 import build.raft.app.RaftDiagnosticsVolumePolicy
 import build.raft.app.model.ServerId
 import build.raft.app.raftRedactLogMessage
+import build.raft.dictation.core.DictationAudioSource
+import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.DictationCaptureProfile
 import build.raft.realtime.socket.RaftWebSocketConnector
 import build.raft.realtime.socket.RaftWebSocketFrame
 import build.raft.realtime.socket.RaftWebSocketSession
@@ -2139,6 +2142,95 @@ class VoiceDictationV2Test {
         assertEquals(120, first.clientMetrics.clientConnectMs)
         assertEquals(370, first.clientMetrics.clientFirstPartialMs)
         assertEquals(VoiceFeedbackClientPlatform.Mobile, first.clientMetrics.clientPlatform)
+        assertNull(first.clientMetrics.captureProfile)
+
+        // 1b. Feedback captureProfile is populated ONLY when voice processing was requested
+        //     (flag ON), reporting actual active profile ("voice_processing" or fallback "raw"),
+        //     and omitted when flag OFF so older strict-schema servers never reject it (#wg-live:#93).
+        class ProfileAudioSource(
+            private val actualProfile: DictationCaptureProfile,
+        ) : DictationAudioSource {
+            private var active: DictationCaptureProfile? = null
+
+            override fun activeCaptureProfile(): DictationCaptureProfile? = active
+
+            override suspend fun start(
+                onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
+            ): DictationAudioStartResult {
+                active = actualProfile
+                return DictationAudioStartResult.Started
+            }
+
+            override suspend fun start(
+                captureProfile: DictationCaptureProfile,
+                onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
+            ): DictationAudioStartResult {
+                active = actualProfile
+                return DictationAudioStartResult.Started
+            }
+
+            override suspend fun stop() = Unit
+        }
+
+        suspend fun runOutcomeWithProfile(
+            sessionId: String,
+            requested: DictationCaptureProfile,
+            actual: DictationCaptureProfile,
+        ): VoiceDictationOutcomeReport {
+            val ws = FakeDictationWebSocketSession()
+            val captured = mutableListOf<VoiceDictationOutcomeReport>()
+            val ctrl =
+                VoiceDictationV2Controller(
+                    permitApi = FakeDictationPermitApi(defaultPermitOutcome(sessionId = sessionId)),
+                    streamConnector = VoiceDictationV2StreamClient { _, _ -> ws },
+                    scope = backgroundScope,
+                    audioSourceProvider = { ProfileAudioSource(actual) },
+                    nowMillis = { fakeNowMs },
+                    onOutcomeReport = { captured += it },
+                    privacyModeProvider = { RaftPrivacyMode.Off },
+                    clientPlatformProvider = { VoiceFeedbackClientPlatform.Mobile },
+                )
+            ctrl.start(
+                serverId = "srv-1",
+                baseText = "",
+                captureProfile = requested,
+                onComposerUpdate = {},
+            )
+            runCurrent()
+            ws.pushText("""{"deck":"ready"}""")
+            ws.pushText("""{"deck":"text","text":"Ship it.","stable_len":8,"refined":true}""")
+            runCurrent()
+            ctrl.stop()
+            runCurrent()
+            ws.pushText("""{"deck":"done"}""")
+            runCurrent()
+            ctrl.reportComposerSubmitted("Ship it now.")
+            return captured.single()
+        }
+
+        val flagOffReport =
+            runOutcomeWithProfile(
+                sessionId = "jti_flag_off",
+                requested = DictationCaptureProfile.Raw,
+                actual = DictationCaptureProfile.Raw,
+            )
+        assertNull(flagOffReport.clientMetrics.captureProfile)
+
+        val flagOnVpReport =
+            runOutcomeWithProfile(
+                sessionId = "jti_flag_on_vp",
+                requested = DictationCaptureProfile.VoiceProcessing,
+                actual = DictationCaptureProfile.VoiceProcessing,
+            )
+        assertEquals(DictationCaptureProfile.VoiceProcessing, flagOnVpReport.clientMetrics.captureProfile)
+
+        val flagOnFallbackReport =
+            runOutcomeWithProfile(
+                sessionId = "jti_flag_on_fallback",
+                requested = DictationCaptureProfile.VoiceProcessing,
+                actual = DictationCaptureProfile.Raw,
+            )
+        assertEquals(DictationCaptureProfile.Raw, flagOnFallbackReport.clientMetrics.captureProfile)
 
         // 2. Sent before background refine done (`finishForSubmit` while background drain active)
         val ws2 = FakeDictationWebSocketSession()
