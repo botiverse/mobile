@@ -2057,6 +2057,7 @@ private fun guestServerMembersNoPermission(): DataResult.NoPermission =
             code = "server_forbidden",
             requiredCapability = "server_access",
             serverCode = "server_management_guest_forbidden",
+            traceId = null,
         )
     )
 

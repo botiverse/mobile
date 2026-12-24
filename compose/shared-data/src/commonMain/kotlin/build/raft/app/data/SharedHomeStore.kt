@@ -56,6 +56,7 @@ import build.raft.app.model.RealtimeRefreshRequired
 import build.raft.app.model.RealtimeRefreshScope
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
+import build.raft.app.model.serverPermissionsForRole
 import build.raft.app.model.SyncResumeResponse
 import build.raft.app.model.ThreadUpdated
 import build.raft.app.model.mentionsUser
@@ -299,6 +300,13 @@ private data class HomeNotificationAuthority(
      * owners/admins do not hit `GET /servers/:id/machines` in lockstep.
      */
     private val realtimeMachineNotificationDelayMillis: () -> Long = { 0L },
+    /**
+     * Re-reads `GET /servers` on an explicit user Home pull-to-refresh / retry when the cached
+     * session still marks the active server as a guest, so a guest promoted to member recovers
+     * even if `server:member-updated` was missed (#proj-mobile:#750). Never called on background
+     * or automatic foreground refreshes.
+     */
+    private val refreshServerRoleIfGuest: (suspend (String) -> StoredAuthSession?)? = null,
 ) : SharedConversationIdentityProvider {
     private val _state = raftStoreState(SharedHomeState(), "SharedHomeStore")
     val state: StateFlow<SharedHomeState> = _state.asStateFlow()
@@ -1292,6 +1300,16 @@ private data class HomeNotificationAuthority(
                 )
             }
             SharedHomeIntent.Refresh -> {
+                val targetServerId =
+                    _state.value.serverSwitchState.selectedServerId ?: authStore.readSession()?.currentServerId
+                if (!targetServerId.isNullOrBlank()) {
+                    val reloaded =
+                        runCatchingPreservingCancellation { refreshServerRoleIfGuest?.invoke(targetServerId) }
+                            .getOrNull()
+                    if (reloaded != null) {
+                        syncSessionServers()
+                    }
+                }
                 val nextSwitch = _state.value.serverSwitchState.refresh()
                 reduceState(_state.value.copy(serverSwitchState = nextSwitch))
                 load(
@@ -5346,6 +5364,9 @@ private data class HomeNotificationAuthority(
                             snapshot.server.copy(
                                 name = fresh.name.ifBlank { snapshot.server.name },
                                 avatarUrl = fresh.avatarUrl,
+                                role = fresh.role,
+                                hideHumansFromMembers = fresh.hideHumansFromMembers,
+                                permissions = serverPermissionsForRole(fresh.role),
                             )
                     )
                 } else {

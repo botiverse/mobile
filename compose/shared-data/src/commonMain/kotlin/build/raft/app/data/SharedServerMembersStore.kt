@@ -1086,6 +1086,8 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         serverId: ServerId,
         scope: CoroutineScope,
         nowMillis: () -> Long = ::raftForegroundGateNowMillis,
+        beforeRefresh: (suspend () -> Unit)? = null,
+        afterRefresh: (suspend () -> Unit)? = null,
     ) {
         val clean = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
         val started =
@@ -1101,8 +1103,10 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
             var succeeded = false
             var cancelled = false
             try {
+                runCatchingPreservingCancellation { beforeRefresh?.invoke() }
                 val result = refreshMembers(ServerId(clean), DataRequestPriority.Background, force = true)
                 succeeded = result.syncSnapshotRead() != RaftSyncSnapshotRead.Failed
+                runCatchingPreservingCancellation { afterRefresh?.invoke() }
             } catch (cancellation: CancellationException) {
                 cancelled = true
                 throw cancellation

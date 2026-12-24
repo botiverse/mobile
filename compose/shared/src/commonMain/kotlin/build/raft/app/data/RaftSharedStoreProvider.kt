@@ -2491,6 +2491,18 @@ internal class RaftSharedStoreProvider private constructor(
     internal suspend fun viewerIsServerGuest(serverId: String): Boolean =
         isGuestServerRole(viewerServerRole(serverId))
 
+    /**
+     * Re-reads `GET /servers` when the cached session still marks [serverId] as a guest so an
+     * explicit user pull-to-refresh or Retry recovers from a missed `server:member-updated` event
+     * without adding network traffic for non-guests or background refreshes (#proj-mobile:#750).
+     */
+    internal suspend fun refreshServerRoleIfGuest(serverId: String): StoredAuthSession? =
+        refreshServerRoleIfGuest(
+            serverId = serverId,
+            currentRole = ::viewerServerRole,
+            reloadServers = { (authDataSource.loadServers() as? SharedAuthResult.Success)?.data },
+        )
+
     private fun syncComputersStores(serverId: String): List<SharedComputersStore> {
         val activeScopes = scopesForServer(serverId).toSet()
         return shellComputersStores.entries().filter { (scope, _) -> scope in activeScopes }.map { it.second }.distinct()
@@ -2994,6 +3006,10 @@ internal class RaftSharedStoreProvider private constructor(
                     0L,
                     ComputersLiveRefreshCoordinator.DEFAULT_REALTIME_MAX_JITTER_MILLIS + 1L,
                 )
+            },
+            onSilentPullCheckGuestRole = { serverId ->
+                val reloaded = refreshServerRoleIfGuest(serverId)
+                reloaded != null && !isGuestServerRole(reloaded.serverRoleFor(serverId))
             },
             logger = sharedInfoLogger("SlockComputers", "computers_live_refresh"),
         )
@@ -5684,6 +5700,7 @@ internal class RaftSharedStoreProvider private constructor(
                 // Identity first: the hint slice attaches to the durable content it restores.
                 persistSlices = listOf(homeIdentityPersistSlice, homeRowHintPersistSlice),
                 realtimeMachineNotificationDelayMillis = ::defaultRealtimeMachineNotificationDelayMillis,
+                refreshServerRoleIfGuest = ::refreshServerRoleIfGuest,
                 shouldSuppressCachedPersistRestore = { accountId, serverId ->
                     val environmentId = apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
                     environmentId.isNotBlank() &&
@@ -7685,6 +7702,35 @@ internal fun activityListOwnsBadge(
 internal fun StoredAuthSession?.serverRoleFor(serverId: String): String? {
     val normalizedServerId = serverId.trim().takeIf { it.isNotBlank() } ?: return null
     return this?.servers?.firstOrNull { it.id.trim() == normalizedServerId }?.role
+}
+
+internal suspend fun refreshServerRoleIfGuest(
+    serverId: String,
+    currentRole: suspend (String) -> String?,
+    reloadServers: suspend () -> StoredAuthSession?,
+): StoredAuthSession? {
+    val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return null
+    val role = runCatchingPreservingCancellation { currentRole(cleanServerId) }.getOrNull()
+    if (!isGuestServerRole(role)) return null
+    return runCatchingPreservingCancellation { reloadServers() }.getOrNull()
+}
+
+internal suspend fun pullToRefreshMembers(
+    serverId: String,
+    priority: DataRequestPriority,
+    reason: String,
+    refreshServerRoleIfGuest: suspend (String) -> StoredAuthSession?,
+    onServersReloaded: (StoredAuthSession) -> Unit = {},
+    refreshMembers: suspend (ServerId, DataRequestPriority, Boolean, String) -> DataResult<Unit>,
+    refreshComputers: (suspend (String) -> Unit)? = null,
+): DataResult<Unit> {
+    val cleanServerId = serverId.trim()
+    if (cleanServerId.isEmpty()) {
+        return DataResult.Error(ScreenError(code = "server_missing", retryable = false, traceId = null))
+    }
+    refreshServerRoleIfGuest(cleanServerId)?.let(onServersReloaded)
+    refreshComputers?.invoke(cleanServerId)
+    return refreshMembers(ServerId(cleanServerId), priority, true, reason)
 }
 
 internal suspend fun refreshMachinesForSyncIfPermitted(

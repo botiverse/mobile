@@ -81,6 +81,13 @@ import kotlin.time.TimeSource
      * [SharedChannelAnnouncementStore].
      */
     private val reconnectJitterMillis: () -> Long = { reconnectRefetchJitterMillis(Random.Default) },
+    /**
+     * Re-reads `GET /servers` on an explicit user silent pull-to-refresh when the cached session
+     * still marks the server as a guest, returning true if the viewer's role was promoted out of
+     * guest so the coordinator fetches `/machines` directly instead of skipping (#proj-mobile:#750).
+     * Never invoked for automatic foreground, reconnect, network-restored, or realtime refreshes.
+     */
+    private val onSilentPullCheckGuestRole: (suspend (serverId: String) -> Boolean)? = null,
     private val logger: (String) -> Unit = {},
 ) {
     private val lock = SynchronizedObject()
@@ -353,7 +360,12 @@ import kotlin.time.TimeSource
                     null
                 } else {
                     cancelledJitter = pendingAfterDropReconnects.remove(normalizedServerId)?.job
-                    launchFreshnessLoopLocked(normalizedServerId, RaftFreshnessTrigger.Foreground, eventAt)
+                    launchFreshnessLoopLocked(
+                        serverId = normalizedServerId,
+                        initialTrigger = RaftFreshnessTrigger.Foreground,
+                        initialBoundary = eventAt,
+                        initialSilentPull = true,
+                    )
                 }
             }
         cancelledJitter?.cancel()
@@ -518,16 +530,20 @@ import kotlin.time.TimeSource
         serverId: String,
         initialTrigger: RaftFreshnessTrigger,
         initialBoundary: ComparableTimeMark?,
+        initialSilentPull: Boolean = false,
     ): Job {
         lateinit var job: Job
         job =
             scope.launch(start = CoroutineStart.LAZY) {
                 var currentTrigger: RaftFreshnessTrigger? = initialTrigger
                 var currentBoundary: ComparableTimeMark? = initialBoundary
+                var currentSilentPull = initialSilentPull
                 try {
                     while (currentTrigger != null) {
                         val trigger = currentTrigger
                         val boundary = currentBoundary
+                        val isSilentPull = currentSilentPull
+                        currentSilentPull = false
                         coroutineContext.ensureActive()
                         val stillRelevant =
                             when (trigger) {
@@ -545,7 +561,14 @@ import kotlin.time.TimeSource
                             }
                             return@launch
                         }
-                        val useIncrementalSync = syncChangesPullAllowed(serverId)
+                        val promotedFromGuest =
+                            if (isSilentPull) {
+                                runCatchingPreservingCancellation { onSilentPullCheckGuestRole?.invoke(serverId) }
+                                    .getOrNull() == true
+                            } else {
+                                false
+                            }
+                        val useIncrementalSync = !promotedFromGuest && syncChangesPullAllowed(serverId)
                         logger(
                             "computers_freshness_refresh serverId=$serverId trigger=${trigger.wireName} " +
                                 "mode=${if (useIncrementalSync) "sync_changes" else "machines"}"
@@ -560,9 +583,9 @@ import kotlin.time.TimeSource
                                 } else {
                                     refreshMachines(
                                         serverId,
-                                        "freshness_${trigger.wireName}",
-                                        freshnessCoalesceWithin,
-                                        boundary,
+                                        if (promotedFromGuest) "freshness_silent_pull_role_updated" else "freshness_${trigger.wireName}",
+                                        if (promotedFromGuest) Duration.ZERO else freshnessCoalesceWithin,
+                                        if (promotedFromGuest) null else boundary,
                                     )
                                 }
                             } catch (cancellation: CancellationException) {

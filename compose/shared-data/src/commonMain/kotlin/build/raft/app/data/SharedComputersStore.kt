@@ -1110,6 +1110,7 @@ private fun guestComputersNoPermission(): DataResult.NoPermission =
             code = "server_forbidden",
             requiredCapability = "server_access",
             serverCode = "insufficient_role",
+            traceId = null,
         )
     )
 
@@ -1117,7 +1118,12 @@ private fun DataResult<*>.toComputersScreenError(): ScreenError =
     when (this) {
         is DataResult.Error -> error
         is DataResult.NoPermission ->
-            ScreenError(code = blocker.code, retryable = false, serverMessage = blocker.serverMessage)
+            ScreenError(
+                code = blocker.code,
+                retryable = false,
+                serverMessage = blocker.serverMessage,
+                traceId = blocker.traceId,
+            )
         else -> ScreenError(code = "computers_unavailable", retryable = true)
     }
 

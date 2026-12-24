@@ -996,6 +996,12 @@ class SharedSettingsDataSource(
      * [RaftAppFontSizeRuntime]. Never synced to or from the server.
      */
     private val appFontSizeStore: AppFontSizeLocalStore? = null,
+    /**
+     * Reloads `GET /servers` when an explicit user pull-to-refresh / retry runs while the cached
+     * session still marks the current server as a guest, recovering from a missed
+     * `server:member-updated` event (#proj-mobile:#750). Never called by background refreshes.
+     */
+    private val reloadServers: (suspend () -> StoredAuthSession?)? = null,
 ) {
     private fun readLocalAppFontSize(): String = appFontSizeStore?.read() ?: RaftAppFontSizeRuntime.selectedKey
 
@@ -1176,6 +1182,14 @@ class SharedSettingsDataSource(
 
     suspend fun uninstallMarketplaceApp(clientRecordId: String): DataResult<SettingsConnectedAppsSnapshot> =
         settingsRepository?.uninstallMarketplaceApp(clientRecordId) ?: DataResult.Empty(EmptyReason.NoSettingsAvailable)
+
+    suspend fun refreshServerRoleIfGuest(): StoredAuthSession? {
+        val session = sessionStore.readSession() ?: return null
+        val serverId = session.currentServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val role = session.servers.firstOrNull { it.id.trim() == serverId }?.role
+        if (!isGuestServerRole(role)) return null
+        return runCatchingPreservingCancellation { reloadServers?.invoke() }.getOrNull()
+    }
 
     suspend fun loadComputers(forceComputers: Boolean = false): DataResult<SettingsComputersSnapshot> {
         val session = sessionStore.readSession()
@@ -2894,7 +2908,8 @@ class SharedSettingsStore(
                                 if (confirmedFresh) computerDetailValidatedAt = openMachineId to nowMillis()
                             }
                             is ScreenLoadState.Error,
-                            is ScreenLoadState.Empty -> {
+                            is ScreenLoadState.Empty,
+                            is ScreenLoadState.NoPermission -> {
                                 if (confirmedFresh && loadJob?.isActive != true) {
                                     loadJob = scope.launch {
                                         loadComputerDetail(openMachineId, forceComputers = false)
@@ -2902,8 +2917,7 @@ class SharedSettingsStore(
                                     }
                                 }
                             }
-                            ScreenLoadState.Loading,
-                            is ScreenLoadState.NoPermission -> Unit
+                            ScreenLoadState.Loading -> Unit
                         }
                     } else if (
                         confirmedFresh &&
@@ -2989,11 +3003,25 @@ class SharedSettingsStore(
                     )
                 loadHome()
             }
-            // An explicit refresh bypasses the computers cache (the in-memory computers slice).
+            // An explicit refresh bypasses the computers cache (the in-memory computers slice), and
+            // when the local role is still guest re-reads `GET /servers` first so a user pull/retry
+            // recovers from a missed `server:member-updated` event (#proj-mobile:#750).
             SharedSettingsIntent.Refresh ->
-                whileRefreshing(_state.value.route.destination) { loadCurrentRoute(forceComputers = true) }
+                whileRefreshing(_state.value.route.destination) {
+                    when (_state.value.route.destination) {
+                        SharedSettingsDestination.Computers,
+                        SharedSettingsDestination.ComputerDetail,
+                        SharedSettingsDestination.Server,
+                        SharedSettingsDestination.Administration -> dataSource.refreshServerRoleIfGuest()
+                        else -> Unit
+                    }
+                    loadCurrentRoute(forceComputers = true)
+                }
             SharedSettingsIntent.RefreshComputers ->
-                whileRefreshing(SharedSettingsDestination.Computers) { refreshComputers() }
+                whileRefreshing(SharedSettingsDestination.Computers) {
+                    dataSource.refreshServerRoleIfGuest()
+                    refreshComputers()
+                }
             SharedSettingsIntent.CatchUpComputers -> catchUpComputers()
             is SharedSettingsIntent.ScanComputerWorkspaces -> scanComputerWorkspaces(intent.machineId)
             SharedSettingsIntent.Logout ->

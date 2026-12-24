@@ -185,6 +185,7 @@ internal fun rememberStandaloneSettingsEnvironment(
                 pushPreviewModePreferenceStore = KeyValuePushPreviewModePreferenceStore(sharedPreferenceStore),
                 clearInAppBrowserStorage = { raftClearInAppBrowserStorage() },
                 clearLocalCache = { sharedStores.clearLocalCacheForActiveAccount() },
+                reloadServers = { (authDataSource.loadServers() as? build.raft.app.data.SharedAuthResult.Success)?.data },
             ).withAvatarCacheRuntime(
                 runtime = sharedStores.avatarCacheRuntime,
                 nativeCache = avatarNativeCache

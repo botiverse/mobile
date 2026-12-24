@@ -785,13 +785,7 @@ class RealSettingsRepository(
         logger("machines_fetch_start serverId=$serverId")
         val result =
             if (isGuestServerRole(server.role)) {
-                DataResult.NoPermission(
-                    PermissionBlocker(
-                        code = "server_forbidden",
-                        requiredCapability = "server_access",
-                        serverCode = "insufficient_role",
-                    )
-                )
+                guestSettingsComputersNoPermission()
             } else {
                 settingsComputers(serverId, canManageServer = server.canManageServer)
             }
@@ -813,14 +807,7 @@ class RealSettingsRepository(
         logger("machine_detail_fetch_start serverId=$serverId machineId=$machineId")
         logger("machine_detail_section_start serverId=$serverId machineId=$machineId section=machines")
         if (isGuestServerRole(server.role)) {
-            val denied: DataResult<SettingsComputersSnapshot> =
-                DataResult.NoPermission(
-                    PermissionBlocker(
-                        code = "server_forbidden",
-                        requiredCapability = "server_access",
-                        serverCode = "insufficient_role",
-                    )
-                )
+            val denied: DataResult<SettingsComputersSnapshot> = guestSettingsComputersNoPermission()
             denied.logMachineDetailSection(serverId, machineId, "machines", null, logger, warningLogger)
             return denied.mapSettingsDetailError(serverId, machineId)
         }
@@ -1091,13 +1078,7 @@ class RealSettingsRepository(
 
         val members =
             if (isGuestServerRole(server.role)) {
-                DataResult.NoPermission(
-                    PermissionBlocker(
-                        code = "server_forbidden",
-                        requiredCapability = "server_access",
-                        serverCode = "server_management_guest_forbidden",
-                    )
-                )
+                guestSettingsMembersNoPermission()
             } else {
                 fetchServerMembers(serverId)
             }
@@ -3595,6 +3576,26 @@ private fun <T> DataResult<T>.logMachineDetailSection(
         )
     }
 }
+
+private fun guestSettingsComputersNoPermission(): DataResult.NoPermission =
+    DataResult.NoPermission(
+        PermissionBlocker(
+            code = "server_forbidden",
+            requiredCapability = "server_access",
+            serverCode = "insufficient_role",
+            traceId = null,
+        )
+    )
+
+private fun guestSettingsMembersNoPermission(): DataResult.NoPermission =
+    DataResult.NoPermission(
+        PermissionBlocker(
+            code = "server_forbidden",
+            requiredCapability = "server_access",
+            serverCode = "server_management_guest_forbidden",
+            traceId = null,
+        )
+    )
 
 private fun adminsSectionDetail(result: DataResult<List<SettingsServerAdminSnapshot>>, count: Int): String =
     when (result) {

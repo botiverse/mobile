@@ -99,6 +99,13 @@ class SharedHomeShellStore(
      * immediately on reconnect.
      */
     private val afterDropCatchUpScheduler: RaftAfterDropCatchUpScheduler? = null,
+    /**
+     * Re-reads `GET /servers` on an explicit user Home silent pull-to-refresh when the cached
+     * session still marks the active server as a guest, returning true when the session's server
+     * list was reloaded so Home syncs the updated role (#proj-mobile:#750). Never called for
+     * automatic foreground/reconnect catch-ups.
+     */
+    private val refreshServerRoleIfGuestOnSilentPull: (suspend (serverId: String) -> Boolean)? = null,
 ) {
     private val freshnessLock = SynchronizedObject()
     private val freshnessGate =
@@ -643,6 +650,18 @@ class SharedHomeShellStore(
                     homeCatchUpGeneration
                 }
             try {
+                if (silentPull) {
+                    val targetServerId = observedHomeServerId ?: freshnessServerId
+                    if (!targetServerId.isNullOrBlank()) {
+                        val reloaded =
+                            runCatchingPreservingCancellation {
+                                refreshServerRoleIfGuestOnSilentPull?.invoke(targetServerId)
+                            }.getOrNull() == true
+                        if (reloaded) {
+                            dispatchHome(SharedHomeIntent.SyncSessionServers)
+                        }
+                    }
+                }
                 val ok =
                     refreshHomeForFreshness?.invoke() ?: run {
                         dispatchHomeVisibleRefresh()
