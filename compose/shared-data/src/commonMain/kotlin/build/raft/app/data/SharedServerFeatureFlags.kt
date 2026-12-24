@@ -435,6 +435,16 @@ const val DM_MAIN_TIMELINE_LAB_FEATURE_FLAG_KEY: String = "dm_main_timeline_lab_
 @RaftCoreInternalApi const val VOICE_DICTATION_V1_FEATURE_FLAG_KEY: String = "voice_dictation_v1"
 
 /**
+ * On-device voice processing during composer voice dictation (`#wg-live:#93`): per server,
+ * default OFF (unresolved or missing evaluates false; non-last-known; not client-default-on).
+ * When ON, Android prefers `VOICE_COMMUNICATION` + `NoiseSuppressor` and iOS prefers
+ * `.playAndRecord` + `.voiceChat`, falling back cleanly to raw capture if unsupported.
+ * Local QA override is registered in
+ * [build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry].
+ */
+const val DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY: String = "dictation_voice_processing_v0"
+
+/**
  * Temporary one-release rollback switch for `:dictation-core` (`#wg-live:#54`): per server,
  * default OFF (uses `:dictation-core`'s [build.raft.dictation.core.DictationEngine]). When
  * explicitly enabled by the server, [VoiceDictationV2Controller] falls back to the frozen pre-PR2
@@ -701,6 +711,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MCP_ACCOUNT_MODEL_FEATURE_FLAG_KEY,
     // Composer streaming voice dictation (#wg-mobile-sync:#334, default OFF).
     VOICE_DICTATION_V1_FEATURE_FLAG_KEY,
+    // Dictation on-device voice processing (#wg-live:#93, default OFF).
+    DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY,
     // Post-onboarding "How did you hear about Raft?" prompt (botiverse/slock referral_source_prompt_v0, default OFF).
     REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY,
     // Message edit & delete (botiverse/slock #17863, default OFF).
@@ -1582,6 +1594,13 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isVoiceDictationEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, VOICE_DICTATION_V1_FEATURE_FLAG_KEY)
+
+    /**
+     * On-device voice processing during composer voice dictation (`#wg-live:#93`,
+     * `dictation_voice_processing_v0`): per server, default OFF (unresolved or missing evaluates false).
+     */
+    fun isDictationVoiceProcessingEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY)
 
     /**
      * Evaluates [MOBILE_DICTATION_CORE_LEGACY_FEATURE_FLAG_KEY]. When the server already answered

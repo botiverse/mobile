@@ -319,6 +319,7 @@ class DictationEngineTest {
                 DictationAudioCodec.entries.mapTo(this) { it.wire }
                 DictationCodecFallbackReason.entries.mapTo(this) { it.wire }
                 DictationFallbackReason.entries.mapTo(this) { it.wire }
+                DictationCaptureProfile.entries.mapTo(this) { it.wire }
                 addAll(listOf("none", DICTATION_STREAM_URL_SOURCE_UNKNOWN))
             }
         assertTrue(logs.isNotEmpty())
@@ -1255,6 +1256,117 @@ class DictationEngineTest {
         assertEquals("parallel", finished[1].connectMode)
         assertEquals(DictationMicPermissionState.Granted, finished[1].micPermissionState)
         assertEquals(35L, finished[1].readyWaitMs)
+        engine.dispose()
+    }
+
+    @Test
+    fun forwardsRequestedCaptureProfileAndRecordsActiveCaptureProfileInSummaryAndTimingLog() = runTest {
+        val sockets = mutableListOf<FakeSocket>()
+        val requestedProfiles = mutableListOf<DictationCaptureProfile>()
+        val finished = mutableListOf<DictationSessionSummary>()
+        val timingLogs = mutableListOf<Map<String, Any?>>()
+        var reportedProfile: DictationCaptureProfile? = DictationCaptureProfile.VoiceProcessing
+
+        val audio =
+            object : DictationAudioSource {
+                override fun activeCaptureProfile(): DictationCaptureProfile? = reportedProfile
+
+                override suspend fun start(onChunk: (pcm16: ByteArray, level: Float?) -> Unit): DictationAudioStartResult =
+                    start(DictationCaptureProfile.Raw, onChunk)
+
+                override suspend fun start(
+                    captureProfile: DictationCaptureProfile,
+                    onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
+                ): DictationAudioStartResult {
+                    requestedProfiles += captureProfile
+                    return DictationAudioStartResult.Started
+                }
+
+                override suspend fun stop() = Unit
+            }
+
+        val engine =
+            DictationEngine(
+                deps =
+                    DictationDeps(
+                        permitProvider = { DictationPermitResult.Issued(wsPermit()) },
+                        streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
+                        audioSourceProvider = { audio },
+                        logger = { event, fields ->
+                            if (event == "voice_dictation_session_timing") {
+                                timingLogs += fields
+                            }
+                        },
+                        clock = { testScheduler.currentTime },
+                        encoderDispatcher = null,
+                        onEvent = { event ->
+                            if (event is DictationEvent.SessionFinished) {
+                                finished += event.summary
+                            }
+                        },
+                    ),
+                config = DictationConfig(enableHttpFallback = false, enableCodecProbe = false, minRecordingMs = 0L, stopPostRollMs = 0L),
+                scope = backgroundScope,
+            )
+
+        // Session 1: requests VoiceProcessing, device activates VoiceProcessing.
+        engine.start(
+            DictationStartRequest(scopeKey = "srv-1", captureProfile = DictationCaptureProfile.VoiceProcessing),
+            DictationTranscriptSink { DictationApplyResult.Applied },
+        )
+        runCurrent()
+        sockets.last().pushText("""{"deck":"ready"}""")
+        runCurrent()
+        engine.stop(DictationStopReason.Button)
+        runCurrent()
+        sockets.last().pushText("""{"deck":"done"}""")
+        runCurrent()
+
+        // Session 2: requests VoiceProcessing, device falls back to Raw.
+        reportedProfile = DictationCaptureProfile.Raw
+        engine.start(
+            DictationStartRequest(scopeKey = "srv-1", captureProfile = DictationCaptureProfile.VoiceProcessing),
+            DictationTranscriptSink { DictationApplyResult.Applied },
+        )
+        runCurrent()
+        sockets.last().pushText("""{"deck":"ready"}""")
+        runCurrent()
+        engine.stop(DictationStopReason.Button)
+        runCurrent()
+        sockets.last().pushText("""{"deck":"done"}""")
+        runCurrent()
+
+        // Session 3: default Raw request on a source reporting null (e.g. desktop) -> capture_profile omitted.
+        reportedProfile = null
+        engine.start(
+            DictationStartRequest(scopeKey = "srv-1"),
+            DictationTranscriptSink { DictationApplyResult.Applied },
+        )
+        runCurrent()
+        sockets.last().pushText("""{"deck":"ready"}""")
+        runCurrent()
+        engine.stop(DictationStopReason.Button)
+        runCurrent()
+        sockets.last().pushText("""{"deck":"done"}""")
+        runCurrent()
+
+        assertEquals(
+            listOf(
+                DictationCaptureProfile.VoiceProcessing,
+                DictationCaptureProfile.VoiceProcessing,
+                DictationCaptureProfile.Raw,
+            ),
+            requestedProfiles,
+        )
+        assertEquals(3, finished.size)
+        assertEquals(DictationCaptureProfile.VoiceProcessing, finished[0].captureProfile)
+        assertEquals(DictationCaptureProfile.Raw, finished[1].captureProfile)
+        assertNull(finished[2].captureProfile)
+
+        assertEquals(3, timingLogs.size)
+        assertEquals("voice_processing", timingLogs[0]["capture_profile"])
+        assertEquals("raw", timingLogs[1]["capture_profile"])
+        assertFalse("capture_profile" in timingLogs[2])
         engine.dispose()
     }
 }

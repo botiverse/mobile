@@ -24,6 +24,30 @@ enum RaftIosVoiceDictationPolicy {
     static let peakAttackMs: Double = 150.0
     static let peakDecayMs: Double = 3_000.0
     static let silenceSnapEpsilon: Float = 0.005
+    static let captureProfileRawToken: String = "raw"
+    static let captureProfileVoiceProcessingToken: String = "voice_processing"
+
+    /// Resolves `AVAudioSession` category, mode, and options for a requested capture profile token
+    /// (`"voice_processing"` vs `"raw"` / unknown).
+    ///
+    /// `.voiceChat` enables iOS on-device voice processing and requires `.playAndRecord`; `"raw"`
+    /// and any unknown token keep the un-AGC'd `.record` + `.measurement` path unchanged.
+    static func audioSessionConfiguration(
+        for captureProfile: String
+    ) -> (category: AVAudioSession.Category, mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions) {
+        if captureProfile == captureProfileVoiceProcessingToken {
+            return (
+                category: .playAndRecord,
+                mode: .voiceChat,
+                options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
+            )
+        }
+        return (
+            category: .record,
+            mode: .measurement,
+            options: []
+        )
+    }
 
     /// Computes raw normalized RMS in `0...1` for signed 16-bit little-endian mono PCM bytes.
     static func computePcm16RawRms(data: Data) -> Float {
@@ -220,6 +244,7 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
     private final class ActiveCapture: @unchecked Sendable {
         let generation: UInt64
         let listener: RaftIosVoiceDictationRecorderListener
+        let captureProfile: String
         /// Serializes `converter`, `targetFormat`, `pendingBytes`, `audioLevelMeter`, `audioClosed`,
         /// and `discardChunks` between audio tap callbacks and `teardown(_:flushTail:)`.
         /// Never nested with `RaftIosVoiceDictationAudioRecorder.lock` and never held across listener callbacks.
@@ -234,9 +259,10 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
         var audioClosed: Bool = false
         var discardChunks: Bool = false
 
-        init(generation: UInt64, listener: RaftIosVoiceDictationRecorderListener) {
+        init(generation: UInt64, listener: RaftIosVoiceDictationRecorderListener, captureProfile: String) {
             self.generation = generation
             self.listener = listener
+            self.captureProfile = captureProfile
         }
     }
 
@@ -253,6 +279,7 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
     )
     private var generationCounter: UInt64 = 0
     private var activeCapture: ActiveCapture?
+    private var lastActiveCaptureProfile: String?
 
     static func install() {
         RaftIosVoiceDictationRecorderHost.shared.install(recorder: sharedInstance)
@@ -289,14 +316,35 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
         }
     }
 
+    func activeCaptureProfileToken() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastActiveCaptureProfile
+    }
+
     func startCapture(listener: RaftIosVoiceDictationRecorderListener) {
+        startCaptureWithProfile(
+            listener: listener,
+            captureProfile: RaftIosVoiceDictationPolicy.captureProfileRawToken
+        )
+    }
+
+    func startCaptureWithProfile(
+        listener: RaftIosVoiceDictationRecorderListener,
+        captureProfile: String
+    ) {
         let previous = detachActiveCapture()
         teardown(previous, flushTail: false)
 
         let capture: ActiveCapture
         lock.lock()
         generationCounter &+= 1
-        capture = ActiveCapture(generation: generationCounter, listener: listener)
+        lastActiveCaptureProfile = nil
+        capture = ActiveCapture(
+            generation: generationCounter,
+            listener: listener,
+            captureProfile: captureProfile
+        )
         activeCapture = capture
         lock.unlock()
 
@@ -332,8 +380,9 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
             return
         }
 
+        let activatedProfile: String
         do {
-            try await activateRecordingAudioSession()
+            activatedProfile = try await activateRecordingAudioSession(captureProfile: capture.captureProfile)
         } catch {
             _ = clearIfCurrent(capture)
             capture.listener.onStarted(
@@ -414,7 +463,13 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
             return
         }
 
-        guard isCurrent(capture) else {
+        lock.lock()
+        let stillCurrentAfterStart = activeCapture === capture
+        if stillCurrentAfterStart {
+            lastActiveCaptureProfile = activatedProfile
+        }
+        lock.unlock()
+        guard stillCurrentAfterStart else {
             teardown(capture, flushTail: false)
             return
         }
@@ -561,14 +616,30 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
         }
     }
 
-    private func activateRecordingAudioSession() async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+    private func activateRecordingAudioSession(captureProfile: String) async throws -> String {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
             audioSessionQueue.async {
+                let audioSession = AVAudioSession.sharedInstance()
+                if captureProfile == RaftIosVoiceDictationPolicy.captureProfileVoiceProcessingToken {
+                    let vpConfig = RaftIosVoiceDictationPolicy.audioSessionConfiguration(
+                        for: RaftIosVoiceDictationPolicy.captureProfileVoiceProcessingToken
+                    )
+                    do {
+                        try audioSession.setCategory(vpConfig.category, mode: vpConfig.mode, options: vpConfig.options)
+                        try audioSession.setActive(true, options: [])
+                        continuation.resume(returning: RaftIosVoiceDictationPolicy.captureProfileVoiceProcessingToken)
+                        return
+                    } catch {
+                        // Fall back to raw (.record + .measurement) when .playAndRecord/.voiceChat fails.
+                    }
+                }
+                let rawConfig = RaftIosVoiceDictationPolicy.audioSessionConfiguration(
+                    for: RaftIosVoiceDictationPolicy.captureProfileRawToken
+                )
                 do {
-                    let audioSession = AVAudioSession.sharedInstance()
-                    try audioSession.setCategory(.record, mode: .measurement, options: [])
+                    try audioSession.setCategory(rawConfig.category, mode: rawConfig.mode, options: rawConfig.options)
                     try audioSession.setActive(true, options: [])
-                    continuation.resume()
+                    continuation.resume(returning: RaftIosVoiceDictationPolicy.captureProfileRawToken)
                 } catch {
                     continuation.resume(throwing: error)
                 }

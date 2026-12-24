@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.NoiseSuppressor
 import androidx.core.content.ContextCompat
 import build.raft.app.core.data.diagnostics.RaftAppLog
 import build.raft.app.data.VoiceDictationPlatformPorts
@@ -16,6 +17,7 @@ import build.raft.dictation.core.DICTATION_PCM16_BYTES_PER_SAMPLE
 import build.raft.dictation.core.DictationAudioLevelMeter
 import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.DictationCaptureProfile
 import build.raft.dictation.core.DictationMicPermissionState
 import build.raft.dictation.core.dictationChunkByteSize
 import java.util.concurrent.atomic.AtomicBoolean
@@ -39,20 +41,110 @@ internal fun interface AndroidVoiceDictationPermissionRequester {
 }
 
 internal interface AndroidVoiceDictationPcmSource {
+    val captureProfile: DictationCaptureProfile
+        get() = DictationCaptureProfile.Raw
+
     fun startRecording(): Boolean
     fun read(buffer: ByteArray, offset: Int, size: Int): Int
     fun stopRecording() = stopAndRelease()
     fun stopAndRelease()
 }
 
+internal interface AndroidVoiceDictationAudioEffectHandle {
+    fun enable(): Boolean
+    fun release()
+}
+
 internal fun interface AndroidVoiceDictationPcmSourceFactory {
     fun create(sampleRateHz: Int, chunkBytes: Int): AndroidVoiceDictationPcmSource?
+
+    fun create(
+        sampleRateHz: Int,
+        chunkBytes: Int,
+        captureProfile: DictationCaptureProfile,
+    ): AndroidVoiceDictationPcmSource? = create(sampleRateHz, chunkBytes)
+}
+
+internal fun androidVoiceDictationCandidateAudioSources(
+    captureProfile: DictationCaptureProfile,
+): IntArray =
+    when (captureProfile) {
+        DictationCaptureProfile.Raw ->
+            intArrayOf(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
+            )
+        DictationCaptureProfile.VoiceProcessing ->
+            intArrayOf(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
+            )
+    }
+
+internal fun <T> selectAndroidVoiceDictationPcmSource(
+    captureProfile: DictationCaptureProfile,
+    tryOpenRecord: (audioSource: Int) -> Pair<T, Int>?,
+    createNoiseSuppressor: (audioSessionId: Int) -> AndroidVoiceDictationAudioEffectHandle?,
+    wrap: (
+        record: T,
+        noiseSuppressor: AndroidVoiceDictationAudioEffectHandle?,
+        actualProfile: DictationCaptureProfile,
+    ) -> AndroidVoiceDictationPcmSource,
+): AndroidVoiceDictationPcmSource? {
+    val sources = androidVoiceDictationCandidateAudioSources(captureProfile)
+    for (audioSource in sources) {
+        val opened = tryOpenRecord(audioSource) ?: continue
+        val (record, audioSessionId) = opened
+        val wantNoiseSuppressor =
+            captureProfile == DictationCaptureProfile.VoiceProcessing &&
+                (audioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION ||
+                    audioSource == MediaRecorder.AudioSource.VOICE_RECOGNITION)
+        var attachedSuppressor: AndroidVoiceDictationAudioEffectHandle? = null
+        if (wantNoiseSuppressor) {
+            val effect = runCatching { createNoiseSuppressor(audioSessionId) }.getOrNull()
+            if (effect != null) {
+                val enabled = runCatching { effect.enable() }.getOrDefault(false)
+                if (enabled) {
+                    attachedSuppressor = effect
+                } else {
+                    runCatching { effect.release() }
+                }
+            }
+        }
+        val actualProfile =
+            when {
+                captureProfile == DictationCaptureProfile.Raw -> DictationCaptureProfile.Raw
+                audioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION -> DictationCaptureProfile.VoiceProcessing
+                audioSource == MediaRecorder.AudioSource.VOICE_RECOGNITION && attachedSuppressor != null ->
+                    DictationCaptureProfile.VoiceProcessing
+                else -> DictationCaptureProfile.Raw
+            }
+        return wrap(record, attachedSuppressor, actualProfile)
+    }
+    return null
+}
+
+private class PlatformNoiseSuppressorHandle(
+    private val effect: NoiseSuppressor,
+) : AndroidVoiceDictationAudioEffectHandle {
+    override fun enable(): Boolean =
+        runCatching {
+            effect.setEnabled(true)
+            effect.enabled
+        }.getOrDefault(false)
+
+    override fun release() {
+        runCatching { effect.release() }
+    }
 }
 
 private const val ANDROID_AUDIO_RECORD_READ_SLICE_BYTES = 640
 
 private class AudioRecordPcmSource(
     private val audioRecord: AudioRecord,
+    private val noiseSuppressor: AndroidVoiceDictationAudioEffectHandle? = null,
+    override val captureProfile: DictationCaptureProfile = DictationCaptureProfile.Raw,
 ) : AndroidVoiceDictationPcmSource {
     private val stateLock = Any()
     private var stopped = false
@@ -95,14 +187,22 @@ private class AudioRecordPcmSource(
                 }
             }
             released = true
+            runCatching { noiseSuppressor?.release() }
             runCatching { audioRecord.release() }
         }
     }
 }
 
 private object DefaultAndroidVoiceDictationPcmSourceFactory : AndroidVoiceDictationPcmSourceFactory {
+    override fun create(sampleRateHz: Int, chunkBytes: Int): AndroidVoiceDictationPcmSource? =
+        create(sampleRateHz, chunkBytes, DictationCaptureProfile.Raw)
+
     @SuppressLint("MissingPermission")
-    override fun create(sampleRateHz: Int, chunkBytes: Int): AndroidVoiceDictationPcmSource? {
+    override fun create(
+        sampleRateHz: Int,
+        chunkBytes: Int,
+        captureProfile: DictationCaptureProfile,
+    ): AndroidVoiceDictationPcmSource? {
         val minBufferBytes =
             AudioRecord.getMinBufferSize(
                 sampleRateHz,
@@ -111,32 +211,45 @@ private object DefaultAndroidVoiceDictationPcmSourceFactory : AndroidVoiceDictat
             )
         if (minBufferBytes <= 0) return null
         val bufferSize = maxOf(minBufferBytes * 2, chunkBytes * 4)
-        val sources =
-            intArrayOf(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                MediaRecorder.AudioSource.MIC,
-            )
-        for (audioSource in sources) {
-            val candidate =
-                try {
-                    AudioRecord(
-                        audioSource,
-                        sampleRateHz,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        bufferSize,
-                    )
-                } catch (security: SecurityException) {
-                    throw security
-                } catch (_: Throwable) {
+        return selectAndroidVoiceDictationPcmSource(
+            captureProfile = captureProfile,
+            tryOpenRecord = { audioSource ->
+                val candidate =
+                    try {
+                        AudioRecord(
+                            audioSource,
+                            sampleRateHz,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                            bufferSize,
+                        )
+                    } catch (security: SecurityException) {
+                        throw security
+                    } catch (_: Throwable) {
+                        null
+                    }
+                if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    candidate to candidate.audioSessionId
+                } else {
+                    runCatching { candidate?.release() }
                     null
                 }
-            if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
-                return AudioRecordPcmSource(candidate)
-            }
-            runCatching { candidate?.release() }
-        }
-        return null
+            },
+            createNoiseSuppressor = { audioSessionId ->
+                if (!NoiseSuppressor.isAvailable()) {
+                    null
+                } else {
+                    NoiseSuppressor.create(audioSessionId)?.let(::PlatformNoiseSuppressorHandle)
+                }
+            },
+            wrap = { record, suppressor, actualProfile ->
+                AudioRecordPcmSource(
+                    audioRecord = record,
+                    noiseSuppressor = suppressor,
+                    captureProfile = actualProfile,
+                )
+            },
+        )
     }
 }
 
@@ -184,6 +297,8 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
     private val captureScope = CoroutineScope(SupervisorJob() + captureDispatcher)
     private var activeCapture: ActiveCapture? = null
     private var pendingReleaseJob: Job? = null
+    @Volatile
+    private var lastActiveCaptureProfile: DictationCaptureProfile? = null
 
     override fun hasPermission(): Boolean =
         runCatching { hasRecordAudioPermissionProvider() }.getOrDefault(false)
@@ -191,9 +306,17 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
     override fun micPermissionState(): DictationMicPermissionState? =
         runCatching { micPermissionStateProvider() }.getOrNull()
 
+    override fun activeCaptureProfile(): DictationCaptureProfile? = lastActiveCaptureProfile
+
     override suspend fun start(
         onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
+    ): DictationAudioStartResult = start(DictationCaptureProfile.Raw, onChunk)
+
+    override suspend fun start(
+        captureProfile: DictationCaptureProfile,
+        onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
     ): DictationAudioStartResult {
+        lastActiveCaptureProfile = null
         stopCapture(discardTail = true)
         awaitPendingRelease()
 
@@ -216,7 +339,7 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
         val chunkBytes = dictationChunkByteSize(sampleRateHz = sampleRateHz)
         val source =
             try {
-                openSource(chunkBytes)
+                openSource(chunkBytes, captureProfile)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: SecurityException) {
@@ -229,6 +352,8 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
         if (source == null) {
             return DictationAudioStartResult.DeviceUnavailable
         }
+
+        lastActiveCaptureProfile = source.captureProfile
 
         // Nothing suspends from here until activeCapture is set, so a cancellation cannot drop the source.
         val capture = ActiveCapture(source = source)
@@ -289,12 +414,15 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
      * created one is released here: `withContext` drops its result when start is cancelled before it
      * resumes, and [stop] cannot find a source that never became [activeCapture].
      */
-    private suspend fun openSource(chunkBytes: Int): AndroidVoiceDictationPcmSource? {
+    private suspend fun openSource(
+        chunkBytes: Int,
+        captureProfile: DictationCaptureProfile,
+    ): AndroidVoiceDictationPcmSource? {
         var unowned: AndroidVoiceDictationPcmSource? = null
         try {
             val opened =
                 withContext(captureDispatcher) {
-                    val created = sourceFactory.create(sampleRateHz, chunkBytes) ?: return@withContext null
+                    val created = sourceFactory.create(sampleRateHz, chunkBytes, captureProfile) ?: return@withContext null
                     unowned = created
                     ensureActive()
                     if (created.startRecording()) created else null

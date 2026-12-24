@@ -77,6 +77,7 @@ import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.currentRaftEffectiveDateTimeContext
+import build.raft.app.data.DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY
 import build.raft.app.data.KtorVoiceDictationCodecCapabilityProbe
 import build.raft.app.data.KtorVoiceDictationHttpUploader
 import build.raft.app.data.LocalVoiceDictationPlatformPorts
@@ -92,6 +93,7 @@ import build.raft.app.data.VoiceDictationUsageMarker
 import build.raft.app.data.VoiceDictationUsageMarkerRepository
 import build.raft.app.data.buildVoiceDictationReusableScopeKey
 import build.raft.dictation.core.DictationAudioSource
+import build.raft.dictation.core.DictationCaptureProfile
 import build.raft.dictation.core.DictationOpusEncoderFactory
 import build.raft.dictation.core.DictationReusablePool
 import build.raft.app.data.RaftVoiceFeedbackNetworkApi
@@ -132,6 +134,9 @@ import build.raft.app.model.floorDiv
 import build.raft.app.model.formatRaftLocalClock
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.network.raftValidTraceIdOrNull
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
+import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
 import build.raft.app.resources.*
 import build.raft.app.traceId
 import build.raft.designsystem.components.LocalRaftSpinnerStillStep
@@ -559,6 +564,7 @@ internal class ThreadVoiceDictationHost(
     val onMicPrewarmInteraction: () -> Unit = {},
     val onComposerFocusPrewarm: () -> Unit = {},
     val active: Boolean = true,
+    val captureProfile: DictationCaptureProfile = DictationCaptureProfile.Raw,
 ) {
     fun canShow(composerEditable: Boolean): Boolean =
         canShowComposerVoiceDictation(
@@ -571,6 +577,32 @@ internal class ThreadVoiceDictationHost(
 
 internal val LocalThreadVoiceDictationHost =
     compositionLocalOf<ThreadVoiceDictationHost?> { null }
+
+/**
+ * Resolves the requested microphone capture profile for [serverId] from
+ * [DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY] plus any entitled local diagnostics override
+ * ([DiagnosticFeatureFlagOverrideRegistry]). Defaults to [DictationCaptureProfile.Raw] when off,
+ * unresolved, or missing.
+ */
+internal fun resolveVoiceDictationCaptureProfile(
+    serverFeatureFlags: SharedServerFeatureFlags,
+    serverId: ServerId?,
+    overrideRegistry: DiagnosticFeatureFlagOverrideRegistry = ProcessDiagnosticFeatureFlagOverrides.registry,
+): DictationCaptureProfile {
+    val serverEffective = serverFeatureFlags.isDictationVoiceProcessingEnabled(serverId)
+    val snapshot = overrideRegistry.snapshot(DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY)
+    val enabled =
+        if (!snapshot.entitled) {
+            serverEffective
+        } else {
+            when (snapshot.mode) {
+                DiagnosticFeatureFlagOverrideMode.ForceOn -> true
+                DiagnosticFeatureFlagOverrideMode.ForceOff -> false
+                DiagnosticFeatureFlagOverrideMode.Server -> serverEffective
+            }
+        }
+    return if (enabled) DictationCaptureProfile.VoiceProcessing else DictationCaptureProfile.Raw
+}
 
 /**
  * Creates and lifecycle-manages a [ThreadVoiceDictationHost] for any composer surface (chat thread,
@@ -640,6 +672,17 @@ internal fun rememberComposerVoiceDictationHost(
     // The legacy controller has no reusable permits; every other enabled server uses them (the server
     // refuses with 404 `voice_dictation_reusable_disabled`, which falls back to single-use permits).
     val reusablePermitsEnabled = flagEnabled && !useLegacyDictationController
+    val voiceProcessingOverrideRevision by
+        remember {
+            ProcessDiagnosticFeatureFlagOverrides.registry.revisionFor(DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY)
+        }.collectAsState()
+    val captureProfile =
+        remember(serverFeatureFlags, serverIdObj, flagRevision, voiceProcessingOverrideRevision) {
+            resolveVoiceDictationCaptureProfile(
+                serverFeatureFlags = serverFeatureFlags,
+                serverId = serverIdObj,
+            )
+        }
     val platformPorts = LocalVoiceDictationPlatformPorts.current ?: remember { defaultVoiceDictationPlatformPorts() }
     val resolvedAudioSourceProvider: (() -> DictationAudioSource?)? =
         audioSourceProvider ?: if (audioRecorderProvider == null) platformPorts.audioSourceProvider else null
@@ -925,6 +968,7 @@ internal fun rememberComposerVoiceDictationHost(
         reusablePrewarmCoordinator,
         resolvedReusablePool,
         appForegroundFlow,
+        captureProfile,
     ) {
         val dictationEligible = flagEnabled && surfaceEditable && effectiveServerId != null && signedInUserId != null
         val reusableEligible = dictationEligible && !useLegacyDictationController
@@ -1028,6 +1072,7 @@ internal fun rememberComposerVoiceDictationHost(
             onMicPrewarmInteraction = onMicPrewarmInteraction,
             onComposerFocusPrewarm = onComposerFocusPrewarm,
             active = active,
+            captureProfile = captureProfile,
         )
     }
 }

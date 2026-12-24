@@ -7,6 +7,7 @@ import build.raft.dictation.core.DICTATION_OPUS_SAMPLE_RATES_HZ
 import build.raft.dictation.core.DictationAudioCodec
 import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.DictationCaptureProfile
 import build.raft.dictation.core.DictationMicPermissionState
 import build.raft.dictation.core.DictationOpusEncoder
 import build.raft.dictation.core.DictationOpusEncoderFactory
@@ -53,7 +54,22 @@ interface RaftIosVoiceDictationNativeRecorder {
      * (`AVAudioApplication`/`AVAudioSession`); anything else/`null` means unknown.
      */
     fun microphonePermissionToken(): String? = null
+
+    /**
+     * Actual capture profile token active for the current/last start (`"raw"` or
+     * `"voice_processing"`), or `null` when unknown / not started.
+     */
+    fun activeCaptureProfileToken(): String? = null
+
     fun startCapture(listener: RaftIosVoiceDictationRecorderListener)
+
+    fun startCaptureWithProfile(
+        listener: RaftIosVoiceDictationRecorderListener,
+        captureProfile: String,
+    ) {
+        startCapture(listener)
+    }
+
     fun stopCapture()
 }
 
@@ -156,7 +172,15 @@ private class IosVoiceDictationAudioRecorderAdapter(
     override fun micPermissionState(): DictationMicPermissionState? =
         mapIosRecordPermissionToken(runCatching { nativeRecorder.microphonePermissionToken() }.getOrNull())
 
+    override fun activeCaptureProfile(): DictationCaptureProfile? =
+        mapIosCaptureProfileToken(runCatching { nativeRecorder.activeCaptureProfileToken() }.getOrNull())
+
     override suspend fun start(
+        onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
+    ): DictationAudioStartResult = start(DictationCaptureProfile.Raw, onChunk)
+
+    override suspend fun start(
+        captureProfile: DictationCaptureProfile,
         onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
     ): DictationAudioStartResult {
         val currentGeneration =
@@ -189,7 +213,7 @@ private class IosVoiceDictationAudioRecorderAdapter(
             }
 
         try {
-            nativeRecorder.startCapture(listener)
+            nativeRecorder.startCaptureWithProfile(listener, captureProfile.wire)
         } catch (error: Throwable) {
             return DictationAudioStartResult.Failed(error.message)
         }
@@ -293,6 +317,13 @@ private class IosVoiceDictationOpusEncoderAdapter(
         }
     }
 }
+
+private fun mapIosCaptureProfileToken(token: String?): DictationCaptureProfile? =
+    when (token?.trim()?.lowercase()) {
+        DictationCaptureProfile.Raw.wire -> DictationCaptureProfile.Raw
+        DictationCaptureProfile.VoiceProcessing.wire -> DictationCaptureProfile.VoiceProcessing
+        else -> null
+    }
 
 @OptIn(ExperimentalForeignApi::class)
 private fun NSData.toVoiceDictationByteArray(): ByteArray {

@@ -144,11 +144,23 @@ interface DictationAudioSource {
      */
     fun micPermissionState(): DictationMicPermissionState? = null
 
+    /** Actual capture profile active for the current/last start, or null when not applicable (e.g. desktop). */
+    fun activeCaptureProfile(): DictationCaptureProfile? = null
+
     /**
      * Starts capture. [onChunk] may be invoked on any thread; `pcm16` may be empty when only
      * updating [level] (normalized `0f..1f`), and [level] may be `null` when only delivering PCM.
      */
     suspend fun start(onChunk: (pcm16: ByteArray, level: Float?) -> Unit): DictationAudioStartResult
+
+    /**
+     * Starts capture using [captureProfile] when supported by the platform recorder, falling back
+     * to [start] for implementations that do not differentiate capture profiles.
+     */
+    suspend fun start(
+        captureProfile: DictationCaptureProfile,
+        onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
+    ): DictationAudioStartResult = start(onChunk)
 
     /** Stops capture (idempotent). */
     suspend fun stop()
@@ -361,6 +373,8 @@ data class DictationStartRequest(
     val reusableScopeKey: String? = null,
     /** Per-utterance composer context forwarded on v3 reusable `{ "deck": "start" }` frames. */
     val startContext: DictationStartContext? = null,
+    /** Requested microphone capture profile (`#wg-live:#93`); defaults to [DictationCaptureProfile.Raw]. */
+    val captureProfile: DictationCaptureProfile = DictationCaptureProfile.Raw,
 )
 
 /** Behavioral knobs and overrides for [DictationEngine]. */

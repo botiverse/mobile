@@ -9,6 +9,7 @@ package build.raft.app.data
 import build.raft.dictation.core.DICTATION_DEFAULT_SAMPLE_RATE_HZ
 import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.DictationCaptureProfile
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -213,6 +214,60 @@ class IosVoiceDictationAudioRecorderBridgeIosTest {
         assertTrue(source.hasPermission())
         shouldThrow = true
         assertFalse(source.hasPermission())
+    }
+
+    @Test
+    fun startWithCaptureProfileForwardsWireTokenAndMapsActiveCaptureProfileToken() = runTest {
+        val startedProfiles = mutableListOf<String>()
+        var reportedToken: String? = null
+        var throwOnToken = false
+        val fakeNative =
+            object : RaftIosVoiceDictationNativeRecorder {
+                override val sampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ
+
+                override fun activeCaptureProfileToken(): String? {
+                    if (throwOnToken) throw IllegalStateException("audio session unavailable")
+                    return reportedToken
+                }
+
+                override fun startCapture(listener: RaftIosVoiceDictationRecorderListener) {
+                    startCaptureWithProfile(listener, DictationCaptureProfile.Raw.wire)
+                }
+
+                override fun startCaptureWithProfile(
+                    listener: RaftIosVoiceDictationRecorderListener,
+                    captureProfile: String,
+                ) {
+                    startedProfiles += captureProfile
+                    reportedToken = captureProfile
+                    listener.onStarted(RaftIosVoiceDictationStartStatus.STARTED, null)
+                }
+
+                override fun stopCapture() = Unit
+            }
+
+        val source = createIosVoiceDictationAudioSource(fakeNative)
+        assertNull(source.activeCaptureProfile())
+
+        assertEquals<DictationAudioStartResult>(
+            DictationAudioStartResult.Started,
+            source.start(DictationCaptureProfile.VoiceProcessing) { _, _ -> },
+        )
+        assertEquals(DictationCaptureProfile.VoiceProcessing, source.activeCaptureProfile())
+
+        assertEquals<DictationAudioStartResult>(
+            DictationAudioStartResult.Started,
+            source.start { _, _ -> },
+        )
+        assertEquals(DictationCaptureProfile.Raw, source.activeCaptureProfile())
+        assertEquals(listOf("voice_processing", "raw"), startedProfiles)
+
+        reportedToken = "unexpected_token"
+        assertNull(source.activeCaptureProfile())
+        reportedToken = null
+        assertNull(source.activeCaptureProfile())
+        throwOnToken = true
+        assertNull(source.activeCaptureProfile())
     }
 
     private fun ByteArray.toNsData(): NSData =
