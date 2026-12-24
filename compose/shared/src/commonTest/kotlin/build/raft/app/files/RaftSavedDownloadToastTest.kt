@@ -458,13 +458,7 @@ class RaftSavedDownloadToastTest {
         Dispatchers.setMain(dispatcher)
         val shellId = "shell-settings-webview-download"
         val owner = bindOwner(shellId)
-        val session =
-            StoredAuthSession(
-                accessToken = "token-settings-dl",
-                user = AuthUser(id = "user-toast", email = "u@raft.example", name = "U"),
-                servers = emptyList(),
-                currentServerId = null,
-            )
+        val session = SharedThreadStoreTest.sampleSession()
         val calls = mutableListOf<RecordedBridgeCall>()
         val nativeToasts = mutableListOf<String>()
         val harness = attachHarness("settings-webview-dl", calls, nativeToasts)
