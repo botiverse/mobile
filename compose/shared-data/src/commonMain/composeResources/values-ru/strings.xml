@@ -6377,11 +6377,14 @@
     <string name="member_activity_workers_reason_parent_restarted">@%1$s перезапущен</string>
     <string name="member_activity_workers_reason_daemon_shutdown">Computer выключен</string>
     <string name="member_activity_workers_reason_start_failed">не удалось запустить</string>
+    <string name="member_activity_workers_reason_could_not_finish">не удалось завершить</string>
+    <string name="member_activity_workers_reason_other">завершился</string>
     <string name="member_activity_workers_reason_error">произошла ошибка</string>
     <string name="member_activity_workers_state_working">В работе</string>
     <string name="member_activity_workers_state_finished">Завершено</string>
     <string name="member_activity_workers_state_stopped">Остановлено</string>
     <string name="member_activity_workers_state_error">Ошибка</string>
+    <string name="member_activity_workers_state_unfinished">Не завершено</string>
     <string name="member_activity_workers_state_ended">Завершено</string>
     <string name="member_activity_workers_detail_conversation">Обрабатываемый диалог</string>
     <string name="member_activity_workers_detail_model">Модель</string>
@@ -6430,6 +6433,7 @@
     <string name="member_activity_workers_event_settled_agent_left">@%1$s покинул канал через %2$s</string>
     <string name="member_activity_workers_event_settled_expired">Никто не ответил за 24 часа</string>
     <string name="member_activity_workers_event_ended_done">Завершён · работал %1$s</string>
+    <string name="member_activity_workers_event_ended_could_not_finish">Не удалось завершить · время работы: %1$s</string>
     <string name="member_activity_workers_event_ended">Остановлен (%1$s) · работал %2$s</string>
     <string name="member_activity_workers_event_ended_waiting_on">Приостановлен, ожидает @%1$s · работал %2$s</string>
     <string name="member_activity_workers_event_ended_waiting_on_someone">Приостановлен, ожидает другого участника · работал %1$s</string>
@@ -6991,6 +6995,7 @@
     <string name="task_created_from_message_notice_created_many">📌 %1$s: из этого сообщения созданы задачи %2$s</string>
     <string name="worker_ended_notice_note_truncated">%1$s… (обрезано до %2$d символов; полная заметка отправлена @%3$s)</string>
     <string name="worker_ended_notice_finished">%1$s завершил работу (длительность %2$s): %3$s</string>
+    <string name="worker_ended_notice_could_not_finish">%1$s не смог завершить работу (длительность %2$s): %3$s</string>
     <string name="worker_ended_notice_waiting_on">%1$s — %2$s (длительность %3$s): %4$s</string>
     <string name="worker_ended_notice_stopped">%1$s остановлен (%2$s) через %3$s: %4$s</string>
     <string name="worker_ended_notice_handed_back_one">%1$s · %2$d сообщение возвращено @%3$s</string>

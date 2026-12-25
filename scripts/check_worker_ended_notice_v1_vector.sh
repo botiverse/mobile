@@ -7,9 +7,9 @@
 set -euo pipefail
 
 readonly WEB_REPOSITORY="botiverse/slock"
-readonly WEB_HEAD="d4a7b9eb937cf08cd054520943538db2a3ae9796"
+readonly WEB_HEAD="625b6d515a4526bdabf12c095cbb9974f1cd7fc2"
 readonly WEB_PATH="packages/shared/src/workerEndedNotice.v1.vector.json"
-readonly EXPECTED_SHA256="38a3ac6ff290e08f09d13b4aef92d379844740e35d48843fa3f362eca81e2255"
+readonly EXPECTED_SHA256="4cbce28732599a67f2748d403f247cbfa3d33bd5b408e776c7cc084c7a91b99a"
 readonly VENDORED_PATH="compose/shared/src/androidUnitTest/resources/workerendednotice/workerEndedNotice.v1.vector.json"
 readonly VENDORED_DIGEST_PATH="compose/shared/src/androidUnitTest/resources/workerendednotice/workerEndedNotice.v1.vector.sha256"
 

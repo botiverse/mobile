@@ -6377,11 +6377,14 @@
     <string name="member_activity_workers_reason_parent_restarted">@%1$s이(가) 다시 시작됨</string>
     <string name="member_activity_workers_reason_daemon_shutdown">Computer가 종료됨</string>
     <string name="member_activity_workers_reason_start_failed">시작하지 못함</string>
+    <string name="member_activity_workers_reason_could_not_finish">끝내지 못함</string>
+    <string name="member_activity_workers_reason_other">종료됨</string>
     <string name="member_activity_workers_reason_error">오류가 발생함</string>
     <string name="member_activity_workers_state_working">작업 중</string>
     <string name="member_activity_workers_state_finished">완료됨</string>
     <string name="member_activity_workers_state_stopped">중지됨</string>
     <string name="member_activity_workers_state_error">오류</string>
+    <string name="member_activity_workers_state_unfinished">미완료</string>
     <string name="member_activity_workers_state_ended">종료됨</string>
     <string name="member_activity_workers_detail_conversation">처리한 대화</string>
     <string name="member_activity_workers_detail_model">모델</string>
@@ -6430,6 +6433,7 @@
     <string name="member_activity_workers_event_settled_agent_left">@%1$s이(가) %2$s 후 채널을 나감</string>
     <string name="member_activity_workers_event_settled_expired">24시간 동안 아무도 답하지 않음</string>
     <string name="member_activity_workers_event_ended_done">완료 · %1$s 실행</string>
+    <string name="member_activity_workers_event_ended_could_not_finish">끝내지 못함 · %1$s 동안 실행</string>
     <string name="member_activity_workers_event_ended">중지됨(%1$s) · %2$s 실행</string>
     <string name="member_activity_workers_event_ended_waiting_on">일시 중지됨, @%1$s 대기 중 · %2$s 실행</string>
     <string name="member_activity_workers_event_ended_waiting_on_someone">일시 중지됨, 다른 사람 대기 중 · %1$s 실행</string>
@@ -6991,6 +6995,7 @@
     <string name="task_created_from_message_notice_created_many">📌 %1$s님이 이 메시지에서 %2$s을(를) 만들었어요</string>
     <string name="worker_ended_notice_note_truncated">%1$s… (%2$d자에서 잘림; 전체 메모는 @%3$s에게 전달됨)</string>
     <string name="worker_ended_notice_finished">%1$s 완료됨(실행 %2$s): %3$s</string>
+    <string name="worker_ended_notice_could_not_finish">%1$s 끝내지 못함(실행 %2$s): %3$s</string>
     <string name="worker_ended_notice_waiting_on">%1$s %2$s(실행 %3$s): %4$s</string>
     <string name="worker_ended_notice_stopped">%1$s %3$s 후 중지됨(%2$s): %4$s</string>
     <string name="worker_ended_notice_handed_back_one">%1$s · 메시지 %2$d개를 @%3$s에게 돌려줌</string>

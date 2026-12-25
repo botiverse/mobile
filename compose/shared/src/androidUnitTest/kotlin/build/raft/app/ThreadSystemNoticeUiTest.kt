@@ -573,9 +573,10 @@ class ThreadSystemNoticeUiTest {
         runRobolectricComposeUiTest {
             val f = WorkerEndedNoticeFixtures
             StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
-            rows(f.waitingOnAlice, f.stoppedByBob, f.undelegatedAfter, f.undelegatedNoDuration)
+            rows(f.waitingOnAlice, f.stoppedByBob, f.couldNotFinish, f.undelegatedAfter, f.undelegatedNoDuration)
             onNodeWithText("@Reef 的 Worker w4 暂停，等 @alice（用时 5 分钟）：Need approval", useUnmergedTree = true).assertExists()
             onNodeWithText("@Reef 的 Worker w5 在运行 1 小时 15 分后停止（被 @bob 停止）：没有说明", useUnmergedTree = true).assertExists()
+            onNodeWithText("@Reef 的 Worker w5 没能完成（用时 47 分钟）：No access to the CI secrets.", useUnmergedTree = true).assertExists()
             onNodeWithText("@Reef 的 Worker w6 在 3 分钟后交还了此对话。现在改由 @Reef 在这里回复。", useUnmergedTree = true).assertExists()
             onNodeWithText("@Reef 的 Worker w7 已交还此对话。现在改由 @Reef 在这里回复。", useUnmergedTree = true).assertExists()
             // Clicking to expand must keep localized text and leak zero structured metadata keys.
@@ -591,8 +592,9 @@ class ThreadSystemNoticeUiTest {
         runRobolectricComposeUiTest {
             val f = WorkerEndedNoticeFixtures
             StringDesc.localeType = AppLocale.Japanese.stringDescLocaleType
-            rows(f.stoppedByBob, f.undelegatedAfter)
+            rows(f.stoppedByBob, f.couldNotFinish, f.undelegatedAfter)
             onNodeWithText("@Reef の Worker w5 は 1時間15分後に停止しました（@bob が停止）：メモなし", useUnmergedTree = true).assertExists()
+            onNodeWithText("@Reef の Worker w5 は完了できませんでした（実行時間 47分）：No access to the CI secrets.", useUnmergedTree = true).assertExists()
             onNodeWithText("@Reef の Worker w6 が 3分後にこの会話を返却しました。これからは @Reef がここで返信します。", useUnmergedTree = true).assertExists()
         }
 
@@ -1116,6 +1118,14 @@ internal object WorkerEndedNoticeFixtures {
             "2026-11-10T15:02:00.000Z",
             "Worker w5 of @Reef stopped (stopped by @bob) after 1h15m: no note",
             """{"kind":"worker-ended","version":1,"event":"ended","worker":"w5","parent":$REEF,"reason":"stopped_by","stoppedBy":"bob","durationMs":4500000,"handedBack":0}""",
+        )
+
+    val couldNotFinish =
+        row(
+            "we3b",
+            "2026-11-10T15:02:30.000Z",
+            "Worker w5 of @Reef could not finish (ran 47m): No access to the CI secrets.",
+            """{"kind":"worker-ended","version":1,"event":"ended","worker":"w5","parent":$REEF,"reason":"could_not_finish","durationMs":2820000,"note":"No access to the CI secrets.","handedBack":0}""",
         )
 
     val undelegatedAfter =

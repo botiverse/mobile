@@ -6598,11 +6598,14 @@
     <string name="member_activity_workers_reason_parent_restarted">@%1$s 重启了</string>
     <string name="member_activity_workers_reason_daemon_shutdown">Computer 关机了</string>
     <string name="member_activity_workers_reason_start_failed">没能启动</string>
+    <string name="member_activity_workers_reason_could_not_finish">没能完成</string>
+    <string name="member_activity_workers_reason_other">已结束</string>
     <string name="member_activity_workers_reason_error">出错了</string>
     <string name="member_activity_workers_state_working">工作中</string>
     <string name="member_activity_workers_state_finished">已完成</string>
     <string name="member_activity_workers_state_stopped">已停止</string>
     <string name="member_activity_workers_state_error">错误</string>
+    <string name="member_activity_workers_state_unfinished">未完成</string>
     <string name="member_activity_workers_state_ended">已结束</string>
     <string name="member_activity_workers_detail_conversation">处理的对话</string>
     <string name="member_activity_workers_detail_model">模型</string>
@@ -6651,6 +6654,7 @@
     <string name="member_activity_workers_event_settled_agent_left">@%1$s 在 %2$s 后离开了频道</string>
     <string name="member_activity_workers_event_settled_expired">24 小时没有人回</string>
     <string name="member_activity_workers_event_ended_done">已完成 · 用时 %1$s</string>
+    <string name="member_activity_workers_event_ended_could_not_finish">没能完成 · 用时 %1$s</string>
     <string name="member_activity_workers_event_ended">已停止（%1$s）· 用时 %2$s</string>
     <string name="member_activity_workers_event_ended_waiting_on">已暂停，等 @%1$s · 用时 %2$s</string>
     <string name="member_activity_workers_event_ended_waiting_on_someone">已暂停，等别人 · 用时 %1$s</string>
@@ -7152,6 +7156,7 @@
     <string name="task_created_from_message_notice_created_many">📌 %1$s 从这条消息创建了 %2$s</string>
     <string name="worker_ended_notice_note_truncated">%1$s…（已在 %2$d 字符处截断；完整说明已发给 @%3$s）</string>
     <string name="worker_ended_notice_finished">%1$s 已完成（用时 %2$s）：%3$s</string>
+    <string name="worker_ended_notice_could_not_finish">%1$s 没能完成（用时 %2$s）：%3$s</string>
     <string name="worker_ended_notice_waiting_on">%1$s %2$s（用时 %3$s）：%4$s</string>
     <string name="worker_ended_notice_stopped">%1$s 在运行 %3$s后停止（%2$s）：%4$s</string>
     <string name="worker_ended_notice_handed_back_one">%1$s · 已将 %2$d 条消息交还给 @%3$s</string>

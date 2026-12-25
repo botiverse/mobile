@@ -216,6 +216,7 @@ class HomeFirstPasswordNoticeTest {
                                 "email": "ada@example.com",
                                 "name": "ada",
                                 "displayName": "Ada",
+                                "createdAt": "2026-12-24T00:00:00.000Z",
                                 "firstPasswordSetAt": "$setAt"
                             }""",
                     )
@@ -253,9 +254,10 @@ class HomeFirstPasswordNoticeTest {
         assertEquals(setAt, loginResult.data.user.firstPasswordSetAt)
 
         val meResult = assertIs<AuthApiResult.Success<StoredAuthUser>>(typedApi.currentUser("Bearer tok-1"))
+        assertEquals("2026-12-24T00:00:00.000Z", meResult.data.createdAt)
         assertEquals(setAt, meResult.data.firstPasswordSetAt)
 
-        // completeProfile (PATCH /api/auth/me) omits firstPasswordSetAt; SharedAuthDataSource preserves it.
+        // completeProfile (PATCH /api/auth/me) omits createdAt and firstPasswordSetAt; SharedAuthDataSource preserves both.
         val sessionStore = InMemoryRaftAuthSessionStore()
         sessionStore.saveSession(
             StoredAuthSession(
@@ -266,6 +268,7 @@ class HomeFirstPasswordNoticeTest {
                         name = "ada",
                         displayName = "Ada",
                         profileSetupCompletedAt = null,
+                        createdAt = "2026-12-24T00:00:00.000Z",
                         firstPasswordSetAt = setAt,
                     ),
                 accessToken = "tok-1",
@@ -278,6 +281,8 @@ class HomeFirstPasswordNoticeTest {
         val authDataSource = SharedAuthDataSource(api = typedApi, sessionStore = sessionStore)
         val updated = assertIs<SharedAuthResult.Success<StoredAuthSession>>(authDataSource.completeProfile("adalovelace", "Ada Lovelace"))
         assertEquals("Ada Lovelace", updated.data.user.displayName)
+        assertEquals("2026-12-24T00:00:00.000Z", updated.data.user.createdAt)
+        assertEquals("2026-12-24T00:00:00.000Z", sessionStore.readSession()?.user?.createdAt)
         assertEquals(setAt, updated.data.user.firstPasswordSetAt)
         assertEquals(setAt, sessionStore.readSession()?.user?.firstPasswordSetAt)
     }

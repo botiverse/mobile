@@ -6377,11 +6377,14 @@
     <string name="member_activity_workers_reason_parent_restarted">@%1$s foi reiniciado</string>
     <string name="member_activity_workers_reason_daemon_shutdown">o Computer foi desligado</string>
     <string name="member_activity_workers_reason_start_failed">não conseguiu iniciar</string>
+    <string name="member_activity_workers_reason_could_not_finish">não conseguiu terminar</string>
+    <string name="member_activity_workers_reason_other">terminou</string>
     <string name="member_activity_workers_reason_error">encontrou um erro</string>
     <string name="member_activity_workers_state_working">Trabalhando</string>
     <string name="member_activity_workers_state_finished">Concluído</string>
     <string name="member_activity_workers_state_stopped">Interrompido</string>
     <string name="member_activity_workers_state_error">Erro</string>
+    <string name="member_activity_workers_state_unfinished">Não concluído</string>
     <string name="member_activity_workers_state_ended">Encerrado</string>
     <string name="member_activity_workers_detail_conversation">Conversa atendida</string>
     <string name="member_activity_workers_detail_model">Modelo</string>
@@ -6430,6 +6433,7 @@
     <string name="member_activity_workers_event_settled_agent_left">@%1$s saiu do canal após %2$s</string>
     <string name="member_activity_workers_event_settled_expired">Ninguém respondeu em 24 horas</string>
     <string name="member_activity_workers_event_ended_done">Concluído · durou %1$s</string>
+    <string name="member_activity_workers_event_ended_could_not_finish">Não conseguiu terminar · rodou por %1$s</string>
     <string name="member_activity_workers_event_ended">Interrompido (%1$s) · durou %2$s</string>
     <string name="member_activity_workers_event_ended_waiting_on">Pausado, aguardando @%1$s · durou %2$s</string>
     <string name="member_activity_workers_event_ended_waiting_on_someone">Pausado, aguardando outra pessoa · durou %1$s</string>
@@ -6991,6 +6995,7 @@
     <string name="task_created_from_message_notice_created_many">📌 %1$s criou %2$s a partir desta mensagem</string>
     <string name="worker_ended_notice_note_truncated">%1$s… (cortada em %2$d caracteres; a nota completa foi enviada para @%3$s)</string>
     <string name="worker_ended_notice_finished">%1$s concluiu (durou %2$s): %3$s</string>
+    <string name="worker_ended_notice_could_not_finish">%1$s não conseguiu terminar (durou %2$s): %3$s</string>
     <string name="worker_ended_notice_waiting_on">%1$s %2$s (durou %3$s): %4$s</string>
     <string name="worker_ended_notice_stopped">%1$s parou (%2$s) após %3$s: %4$s</string>
     <string name="worker_ended_notice_handed_back_one">%1$s · %2$d mensagem devolvida para @%3$s</string>

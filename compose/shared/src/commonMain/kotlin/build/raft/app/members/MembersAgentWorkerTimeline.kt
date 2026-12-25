@@ -127,6 +127,8 @@ internal fun MembersAgentWorkerTimelineStateChip(
                 RaftBadgeVariant.Busy to stringResource(Res.string.member_activity_workers_state_working)
             AgentWorkerTimelineChipState.Finished ->
                 RaftBadgeVariant.Success to stringResource(Res.string.member_activity_workers_state_finished)
+            AgentWorkerTimelineChipState.Unfinished ->
+                RaftBadgeVariant.Warning to stringResource(Res.string.member_activity_workers_state_unfinished)
             AgentWorkerTimelineChipState.Stopped ->
                 RaftBadgeVariant.Muted to stringResource(Res.string.member_activity_workers_state_stopped)
             AgentWorkerTimelineChipState.Error ->
@@ -144,6 +146,7 @@ internal fun MembersAgentWorkerTimelineStateChip(
                 AgentWorkerTimelineChipState.Working -> RaftStatusDot(presence = RaftPresence.Busy)
                 AgentWorkerTimelineChipState.Finished -> RaftStatusDot(variant = RaftStatusVariant.Success)
                 AgentWorkerTimelineChipState.Error -> RaftStatusDot(presence = RaftPresence.Error)
+                AgentWorkerTimelineChipState.Unfinished,
                 AgentWorkerTimelineChipState.Stopped,
                 AgentWorkerTimelineChipState.Ended -> RaftStatusDot(presence = RaftPresence.Offline)
             }
@@ -759,6 +762,8 @@ private fun membersWorkerTimelineEventTitle(
             when (data.reason) {
                 AgentWorkerEndReason.Done ->
                     stringResource(Res.string.member_activity_workers_event_ended_done, span)
+                AgentWorkerEndReason.CouldNotFinish ->
+                    stringResource(Res.string.member_activity_workers_event_ended_could_not_finish, span)
                 AgentWorkerEndReason.WaitingOn -> {
                     val waitingOn = data.waitingOn
                     if (!waitingOn.isNullOrBlank()) {

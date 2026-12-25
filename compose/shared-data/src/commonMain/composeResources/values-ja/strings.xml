@@ -6598,11 +6598,14 @@
     <string name="member_activity_workers_reason_parent_restarted">@%1$s が再起動</string>
     <string name="member_activity_workers_reason_daemon_shutdown">Computer がシャットダウン</string>
     <string name="member_activity_workers_reason_start_failed">起動できませんでした</string>
+    <string name="member_activity_workers_reason_could_not_finish">完了できず</string>
+    <string name="member_activity_workers_reason_other">終了</string>
     <string name="member_activity_workers_reason_error">エラーが発生しました</string>
     <string name="member_activity_workers_state_working">作業中</string>
     <string name="member_activity_workers_state_finished">完了</string>
     <string name="member_activity_workers_state_stopped">停止</string>
     <string name="member_activity_workers_state_error">エラー</string>
+    <string name="member_activity_workers_state_unfinished">未完了</string>
     <string name="member_activity_workers_state_ended">終了</string>
     <string name="member_activity_workers_detail_conversation">担当した会話</string>
     <string name="member_activity_workers_detail_model">モデル</string>
@@ -6651,6 +6654,7 @@
     <string name="member_activity_workers_event_settled_agent_left">@%1$s が %2$s 後にチャンネルを退出</string>
     <string name="member_activity_workers_event_settled_expired">24 時間返信がありませんでした</string>
     <string name="member_activity_workers_event_ended_done">完了 · 実行 %1$s</string>
+    <string name="member_activity_workers_event_ended_could_not_finish">完了できず · 実行時間 %1$s</string>
     <string name="member_activity_workers_event_ended">停止（%1$s）· 実行 %2$s</string>
     <string name="member_activity_workers_event_ended_waiting_on">一時停止、@%1$s の応答待ち · 実行 %2$s</string>
     <string name="member_activity_workers_event_ended_waiting_on_someone">一時停止、他の人の応答待ち · 実行 %1$s</string>
@@ -7152,6 +7156,7 @@
     <string name="task_created_from_message_notice_created_many">📌 %1$s がこのメッセージから %2$sを作成しました</string>
     <string name="worker_ended_notice_note_truncated">%1$s…（%2$d 文字で省略；全文は @%3$s に送信されました）</string>
     <string name="worker_ended_notice_finished">%1$s が完了しました（実行時間 %2$s）：%3$s</string>
+    <string name="worker_ended_notice_could_not_finish">%1$s は完了できませんでした（実行時間 %2$s）：%3$s</string>
     <string name="worker_ended_notice_waiting_on">%1$s：%2$s（実行時間 %3$s）：%4$s</string>
     <string name="worker_ended_notice_stopped">%1$s は %3$s後に停止しました（%2$s）：%4$s</string>
     <string name="worker_ended_notice_handed_back_one">%1$s · %2$d 件のメッセージを @%3$s に返却しました</string>

@@ -8346,10 +8346,14 @@ private fun RaftAppShellReadyContent(
                             remember(readyServerId, settingsFeatureFlagRevision) {
                                 settingsLabsEnabled(sharedStores.serverFeatureFlags, readyServerId)
                             }
-                        // 2026 Recap re-entry row: gated by `recap_2026_v0` (#wg-mobile-sync:#612).
+                        // 2026 Recap re-entry row: gated by `recap_2026_v0` + account createdAt cutoff (#wg-mobile-sync:#612, #617).
                         val recap2026Enabled =
-                            remember(readyServerId, settingsFeatureFlagRevision) {
-                                settingsRecap2026Enabled(sharedStores.serverFeatureFlags, readyServerId)
+                            remember(readyServerId, settingsFeatureFlagRevision, settingsSession?.user?.createdAt) {
+                                settingsRecap2026Enabled(
+                                    sharedStores.serverFeatureFlags,
+                                    readyServerId,
+                                    settingsSession?.user?.createdAt,
+                                )
                             }
                         // Search settings (raft-design settings.md#searching-settings): the query
                         // stays while Settings stays on one server; who can find what follows the

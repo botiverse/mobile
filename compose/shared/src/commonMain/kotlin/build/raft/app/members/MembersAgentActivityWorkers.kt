@@ -224,9 +224,13 @@ internal fun membersWorkerEndReasonText(
             stringResource(Res.string.member_activity_workers_reason_daemon_shutdown)
         AgentWorkerEndReason.StartFailed ->
             stringResource(Res.string.member_activity_workers_reason_start_failed)
+        AgentWorkerEndReason.CouldNotFinish ->
+            stringResource(Res.string.member_activity_workers_reason_could_not_finish)
         AgentWorkerEndReason.Exited,
         AgentWorkerEndReason.TurnFailed ->
             stringResource(Res.string.member_activity_workers_reason_error)
+        AgentWorkerEndReason.Other ->
+            stringResource(Res.string.member_activity_workers_reason_other)
     }
 
 /** Web `agoText`: "1 minute ago", "4 minutes ago", "3 hours ago", "2 days ago", "3 days ago". */

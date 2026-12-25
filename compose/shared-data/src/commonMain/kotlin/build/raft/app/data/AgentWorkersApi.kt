@@ -457,7 +457,7 @@ private data class AgentWorkerStopResponseDto(
 // Wire shapes verified against botiverse/slock `packages/shared/src/workerEvents.ts` and
 // `packages/web/src/components/agent/AgentWorkerTimeline.tsx`.
 
-/** Why a Worker ended (`WORKER_EVENT_END_REASONS` in `workerEvents.ts`). */
+/** Why a Worker ended (`WORKER_EVENT_END_REASONS` in `workerEvents.ts`, plus [Other] for newer unknown reasons). */
 @RaftCoreInternalApi enum class AgentWorkerEndReason(val wireValue: String) {
     Exited("exited"),
     Stopped("stopped"),
@@ -465,11 +465,14 @@ private data class AgentWorkerStopResponseDto(
     DaemonShutdown("daemon_shutdown"),
     StartFailed("start_failed"),
     Done("done"),
+    CouldNotFinish("could_not_finish"),
     WaitingOn("waiting_on"),
     StoppedBy("stopped_by"),
     StoppedByPerson("stopped_by_person"),
     Expired("expired"),
-    TurnFailed("turn_failed");
+    TurnFailed("turn_failed"),
+    /** Neutral fallback for a non-blank wire reason from a newer server that this build does not know yet. */
+    Other("other");
 
     /** Web `endedWithError`: error chip / warning timeline dot. */
     fun isErrorReason(): Boolean =
@@ -477,7 +480,13 @@ private data class AgentWorkerStopResponseDto(
 
     companion object {
         fun fromWire(raw: String?): AgentWorkerEndReason? =
-            entries.firstOrNull { it.wireValue == raw }
+            entries.firstOrNull { it != Other && it.wireValue == raw }
+
+        /** Maps known wire values strictly and preserves unknown non-blank reasons as [Other] so ended events are not dropped. */
+        fun fromWireOrOther(raw: String?): AgentWorkerEndReason? {
+            val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return fromWire(clean) ?: Other
+        }
     }
 }
 
@@ -768,6 +777,7 @@ private data class AgentWorkerStopResponseDto(
 @RaftCoreInternalApi enum class AgentWorkerTimelineChipState {
     Working,
     Finished,
+    Unfinished,
     Stopped,
     Error,
     Ended,
@@ -781,6 +791,7 @@ private data class AgentWorkerStopResponseDto(
         isLive -> AgentWorkerTimelineChipState.Working
         reason == null -> AgentWorkerTimelineChipState.Ended
         reason == AgentWorkerEndReason.Done -> AgentWorkerTimelineChipState.Finished
+        reason == AgentWorkerEndReason.CouldNotFinish -> AgentWorkerTimelineChipState.Unfinished
         reason.isErrorReason() -> AgentWorkerTimelineChipState.Error
         else -> AgentWorkerTimelineChipState.Stopped
     }
@@ -1026,7 +1037,8 @@ private data class AgentWorkerStopResponseDto(
                     variant =
                         when {
                             data.reason == AgentWorkerEndReason.Done -> AgentWorkerTimelineVariant.Success
-                            data.reason.isErrorReason() -> AgentWorkerTimelineVariant.Warning
+                            data.reason.isErrorReason() || data.reason == AgentWorkerEndReason.CouldNotFinish ->
+                                AgentWorkerTimelineVariant.Warning
                             else -> AgentWorkerTimelineVariant.Default
                         },
                     warning = false,
@@ -1068,7 +1080,7 @@ private data class AgentRecentWorkerRowDto(
             objectKind = kind,
             startedAt = cleanStartedAt,
             endedAt = cleanEndedAt,
-            reason = AgentWorkerEndReason.fromWire(reason?.trim()),
+            reason = AgentWorkerEndReason.fromWireOrOther(reason),
             handedBack = handedBack?.takeIf { it >= 0 },
             stoppedBy = stoppedBy?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() },
             waitingOn = waitingOn?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() },
@@ -1345,7 +1357,7 @@ private data class AgentWorkerTimelineEventDto(
                     }
                     AgentWorkerEventKind.Ended -> {
                         val dto = agentWorkersJson.decodeFromJsonElement(EndedEventDataDto.serializer(), rawData)
-                        val reason = AgentWorkerEndReason.fromWire(dto.reason?.trim()) ?: return null
+                        val reason = AgentWorkerEndReason.fromWireOrOther(dto.reason) ?: return null
                         val handedBack = dto.handedBack?.takeIf { it >= 0 } ?: 0
                         val durationMs = dto.durationMs?.takeIf { it >= 0L } ?: 0L
                         AgentWorkerTimelineEventData.Ended(

@@ -5,6 +5,7 @@ import build.raft.app.settings.iconName
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.model.ServerId
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.get
 import build.raft.app.iconName
 import build.raft.app.members.iconName
@@ -227,13 +228,46 @@ internal fun settingsReleaseNotesAvailable(appSlug: String = raftReleaseNotesApp
 internal fun settingsStorageAvailable(hasStorageInfo: Boolean = raftPlatformHasStorageInfo()): Boolean = hasStorageInfo
 
 /**
- * Whether Settings shows the 2026 Recap re-entry row (`#wg-mobile-sync:#612`): `recap_2026_v0`
- * evaluated on via `client-config` / `feature-flags/evaluate`. Default OFF before resolution or
- * with no server so disabling the flag hides the row without an app release.
+ * `2026-12-24T00:00:00Z` (`Date.UTC(2026, 11, 24, 0, 0, 0)` in `botiverse/slock #19964`
+ * `packages/web/src/features/recap2026/recap2026EntryGate.ts`). Accounts created on or after
+ * this instant have no 2026 recap data and hide the Settings entry.
  */
-internal fun settingsRecap2026Enabled(flags: SharedServerFeatureFlags, serverId: String?): Boolean {
+internal const val RECAP_2026_ACCOUNT_CUTOFF_MS: Long = 1_798_070_400_000L
+
+/**
+ * Web `isRecap2026EntryEligible` (`recap2026EntryGate.ts`, `slock#19964` / `#19958`):
+ * shown only while `recap_2026_v0` is enabled; hides once `GET /api/auth/me` reports
+ * `createdAt >= 2026-12-24T00:00:00Z`. Absent or unparseable `createdAt` falls back to
+ * [flagEnabled] alone so older servers keep working.
+ */
+internal fun isRecap2026EntryEligible(
+    flagEnabled: Boolean,
+    userCreatedAt: String?,
+): Boolean {
+    if (!flagEnabled) return false
+    val createdMs = parseRaftTimestampEpochMillisOrNull(userCreatedAt)
+    if (createdMs != null && createdMs >= RECAP_2026_ACCOUNT_CUTOFF_MS) {
+        return false
+    }
+    return true
+}
+
+/**
+ * Whether Settings shows the 2026 Recap re-entry row (`#wg-mobile-sync:#612`, `#617`):
+ * `recap_2026_v0` evaluated on via `client-config` / `feature-flags/evaluate` and account
+ * `createdAt < 2026-12-24T00:00:00Z` when reported by `/api/auth/me`. Default OFF before
+ * resolution or with no server so disabling the flag hides the row without an app release.
+ */
+internal fun settingsRecap2026Enabled(
+    flags: SharedServerFeatureFlags,
+    serverId: String?,
+    userCreatedAt: String? = null,
+): Boolean {
     val id = serverId?.trim()?.takeIf { it.isNotBlank() } ?: return false
-    return flags.isRecap2026Enabled(ServerId(id))
+    return isRecap2026EntryEligible(
+        flagEnabled = flags.isRecap2026Enabled(ServerId(id)),
+        userCreatedAt = userCreatedAt,
+    )
 }
 
 @Composable

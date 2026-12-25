@@ -282,6 +282,39 @@
       "english": "Worker w5 of @Sage stopped (expired) after 1h: no note"
     },
     {
+      "name": "ended-could-not-finish",
+      "metadata": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w5",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "could_not_finish",
+        "durationMs": 3600000,
+        "handedBack": 0
+      },
+      "verdict": "accept",
+      "parsed": {
+        "kind": "worker-ended",
+        "version": 1,
+        "event": "ended",
+        "worker": "w5",
+        "parent": {
+          "kind": "agent",
+          "id": "3f2a1c4e-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+          "fallback": "Sage"
+        },
+        "reason": "could_not_finish",
+        "durationMs": 3600000,
+        "handedBack": 0
+      },
+      "english": "Worker w5 of @Sage could not finish (ran 1h): no note"
+    },
+    {
       "name": "ended-parent-restarted",
       "metadata": {
         "kind": "worker-ended",

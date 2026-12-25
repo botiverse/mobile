@@ -276,6 +276,7 @@ private fun WorkerEndedNoticeEndReason.toAgentWorkerEndReason(): AgentWorkerEndR
         WorkerEndedNoticeEndReason.DaemonShutdown -> AgentWorkerEndReason.DaemonShutdown
         WorkerEndedNoticeEndReason.StartFailed -> AgentWorkerEndReason.StartFailed
         WorkerEndedNoticeEndReason.Done -> AgentWorkerEndReason.Done
+        WorkerEndedNoticeEndReason.CouldNotFinish -> AgentWorkerEndReason.CouldNotFinish
         WorkerEndedNoticeEndReason.WaitingOn -> AgentWorkerEndReason.WaitingOn
         WorkerEndedNoticeEndReason.StoppedBy -> AgentWorkerEndReason.StoppedBy
         WorkerEndedNoticeEndReason.StoppedByPerson -> AgentWorkerEndReason.StoppedByPerson
@@ -333,6 +334,8 @@ internal fun workerEndedNoticeLine(notice: WorkerEndedNotice): String {
                 when (notice.reason) {
                     WorkerEndedNoticeEndReason.Done ->
                         stringResource(Res.string.worker_ended_notice_finished, who, span, note)
+                    WorkerEndedNoticeEndReason.CouldNotFinish ->
+                        stringResource(Res.string.worker_ended_notice_could_not_finish, who, span, note)
                     WorkerEndedNoticeEndReason.WaitingOn -> {
                         val reasonText =
                             membersWorkerEndReasonText(
