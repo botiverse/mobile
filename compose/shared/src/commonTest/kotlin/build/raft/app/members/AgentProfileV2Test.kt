@@ -54,7 +54,11 @@ import build.raft.app.members.profilev2.toLegacyTabOrderKey
 import build.raft.app.members.profilev2.toggleAgentProfileV2ExpandingRow
 import build.raft.app.members.profilev2.visibleAgentProfileV2Pages
 import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
 import build.raft.app.model.ServerId
+import build.raft.app.model.ServerSummary
+import build.raft.app.MemberDetailAccessMode
+import build.raft.app.MemberDetailIdentity
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
 import build.raft.app.network.sync.ReadStateV1DiagnosticOverrideController
@@ -428,5 +432,101 @@ class AgentProfileV2Test {
         assertEquals(none, controls(deleted = true))
         assertEquals(none, controls(canManage = false))
         assertFalse(none.startStop)
+    }
+
+    @Test
+    fun membersListLaunchIgnoresLegacyTabOrderUnderAgentProfileV2() {
+        val identity = MemberDetailIdentity(memberId = MemberId("agent-1"), kind = MemberKind.Agent)
+
+        // Normal tap from Members list when user's legacy sidebar-order puts Activity first:
+        // pageData keeps agentPanelTabOrder for legacy v1, but does NOT bake Activity into initialAgentTab.
+        val listLaunch =
+            RaftMembersPayload(
+                instanceId = "members",
+                agentPanelTabOrder = listOf("activity", "profile", "usage"),
+            ).toMemberDetailPageData(identity)!!
+                .toRaftMemberDetailPayload()
+        assertNull(listLaunch.initialAgentTab)
+        assertEquals(listOf("activity", "profile", "usage"), listLaunch.agentPanelTabOrder)
+
+        val legacyRenderTab =
+            membersInitialAgentDetailTabForRender(
+                expectedKind = MemberKind.Agent,
+                explicitInitialTab = listLaunch.initialAgentTab.toMembersAgentDetailTabOrNull(),
+                payloadAgentPanelTabOrder = listLaunch.agentPanelTabOrder,
+                orderKnown = true,
+            )
+        assertEquals(MembersAgentDetailTab.Activity, legacyRenderTab)
+
+        // Under agent_profile_v2, normal Members list tap lands on the grouped Profile root page (null).
+        assertNull(
+            membersResolvedInitialAgentDetailTab(
+                allowsPrivateAgentSurfaces = true,
+                agentProfileV2Enabled = true,
+                explicitInitialTab = listLaunch.initialAgentTab.toMembersAgentDetailTabOrNull(),
+                legacyInitialTabForRender = legacyRenderTab,
+            )
+        )
+        // Legacy v1 still opens on the user's ordered first tab.
+        assertEquals(
+            MembersAgentDetailTab.Activity,
+            membersResolvedInitialAgentDetailTab(
+                allowsPrivateAgentSurfaces = true,
+                agentProfileV2Enabled = false,
+                explicitInitialTab = listLaunch.initialAgentTab.toMembersAgentDetailTabOrNull(),
+                legacyInitialTabForRender = legacyRenderTab,
+            ),
+        )
+
+        // Explicit deep link (e.g. Members > Usage) still opens Usage under agent_profile_v2.
+        val usageLaunch =
+            RaftMembersPayload(
+                instanceId = "members",
+                initialAgentTab = MembersAgentDetailTab.Usage.serverOrderKey,
+                agentPanelTabOrder = listOf("activity", "profile", "usage"),
+            ).toMemberDetailPageData(identity)!!
+                .toRaftMemberDetailPayload()
+        assertEquals("usage", usageLaunch.initialAgentTab)
+        assertEquals(
+            MembersAgentDetailTab.Usage,
+            membersResolvedInitialAgentDetailTab(
+                allowsPrivateAgentSurfaces = true,
+                agentProfileV2Enabled = true,
+                explicitInitialTab = usageLaunch.initialAgentTab.toMembersAgentDetailTabOrNull(),
+                legacyInitialTabForRender = legacyRenderTab,
+            ),
+        )
+        // Without private surface access, always pins Profile.
+        assertEquals(
+            MembersAgentDetailTab.Profile,
+            membersResolvedInitialAgentDetailTab(
+                allowsPrivateAgentSurfaces = false,
+                agentProfileV2Enabled = true,
+                explicitInitialTab = MembersAgentDetailTab.Usage,
+                legacyInitialTabForRender = legacyRenderTab,
+            ),
+        )
+    }
+
+    @Test
+    fun jointChannelRemoteAgentEvaluatesAgentProfileV2AgainstViewerServer() {
+        val viewerServer = ServerSummary(id = ServerId("srv-viewer"), name = "Viewer Server")
+        val remoteServer = ServerSummary(id = ServerId("srv-remote"), name = "Remote Server")
+        val remoteRoute =
+            MemberDetailRouteState.Agent(
+                server = remoteServer,
+                currentUserId = "user-1",
+                accessMode = MemberDetailAccessMode.RemoteProfileOnly,
+                viewerServer = viewerServer,
+            )
+        val localRoute =
+            MemberDetailRouteState.Agent(
+                server = viewerServer,
+                currentUserId = "user-1",
+                accessMode = MemberDetailAccessMode.LocalFull,
+            )
+
+        assertEquals("srv-viewer", agentProfileV2FlagServerId(remoteRoute))
+        assertEquals("srv-viewer", agentProfileV2FlagServerId(localRoute))
     }
 }

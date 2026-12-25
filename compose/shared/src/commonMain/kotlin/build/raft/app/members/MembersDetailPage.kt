@@ -1516,7 +1516,7 @@ internal fun MemberDetailPageContent(
                             serverFeatureFlags = provider.serverFeatureFlags,
                             environmentId = provider.apiEnvironmentStore.current().apiBaseUrl,
                             accountId = current.currentUserId.orEmpty(),
-                            serverId = current.server.id.value,
+                            serverId = agentProfileV2FlagServerId(current),
                         )
                     val agentDmPolicyEnabled =
                         rememberAgentDmPolicyFlag(
@@ -2005,11 +2005,12 @@ internal fun MemberDetailPageContent(
                             // A Members row's Edit agent (only where the reader may see the private tabs).
                             openRuntimeEditor = payload.openRuntimeEditor && current.accessMode.allowsPrivateAgentSurfaces,
                             initialAgentTab =
-                                if (current.accessMode.allowsPrivateAgentSurfaces) {
-                                    initialAgentTabForRender
-                                } else {
-                                    MembersAgentDetailTab.Profile
-                                },
+                                membersResolvedInitialAgentDetailTab(
+                                    allowsPrivateAgentSurfaces = current.accessMode.allowsPrivateAgentSurfaces,
+                                    agentProfileV2Enabled = agentProfileV2Enabled,
+                                    explicitInitialTab = initialAgentTab,
+                                    legacyInitialTabForRender = initialAgentTabForRender,
+                                ),
                             initialReminderId =
                                 if (current.accessMode.allowsPrivateAgentSurfaces) {
                                     payload.initialReminderId
@@ -2652,12 +2653,7 @@ internal fun RaftMembersPayload.toMemberDetailPageData(
 ): JSONObject? {
     val selected = identity.memberId.value.trim().takeIf { it.isNotBlank() } ?: return null
     val selectedMember = members.firstOrNull { it.id.value == selected }
-    val launchInitialAgentTab =
-        membersInitialAgentDetailTabForLaunch(
-            explicitInitialTab = initialAgentTab,
-            agentPanelTabOrder = agentPanelTabOrder,
-            selectedMemberKind = identity.kind
-        )
+    val explicitInitialAgentTab = initialAgentTab.toMembersAgentDetailTabOrNull()
     return JSONObject().apply {
         put("pageName", MEMBER_DETAIL_PAGE)
         put("instanceId", "members-detail-${instanceId.ifBlank { "members" }}-$selected")
@@ -2670,7 +2666,11 @@ internal fun RaftMembersPayload.toMemberDetailPageData(
             put("initialAgentTab", MembersAgentDetailTab.Profile.serverOrderKey)
             put(MemberDetailOpenRuntimeEditorKey, true)
         } else {
-            launchInitialAgentTab?.let { put("initialAgentTab", it.serverOrderKey) }
+            // Only preserve an explicit deep-link tab (e.g. Members > Usage). Do NOT bake the
+            // legacy agentPanelTabOrder's first tab into `initialAgentTab`: `agentPanelTabOrder`
+            // is carried below so legacy v1 still opens on the user's ordered first tab, while
+            // `agent_profile_v2` lands on the grouped Profile root page (web rightPanelUrlSync.ts).
+            explicitInitialAgentTab?.let { put("initialAgentTab", it.serverOrderKey) }
         }
         localOffsetMinutes?.let { put("localOffsetMinutes", it) }
         todayEpochDay?.let { put("todayEpochDay", it) }
