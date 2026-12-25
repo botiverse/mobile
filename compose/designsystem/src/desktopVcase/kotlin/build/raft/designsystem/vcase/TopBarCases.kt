@@ -30,6 +30,7 @@ import build.raft.designsystem.components.LocalRaftTooltipPreview
 import build.raft.designsystem.components.LocalRaftWindowTitleBar
 import build.raft.designsystem.components.RaftAvatarAttentionLight
 import build.raft.designsystem.components.RaftAvatarBadgeBox
+import build.raft.designsystem.components.RaftAvatarBadgePosition
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftGlyph
@@ -99,6 +100,7 @@ private fun Bar(width: Dp, currentKey: String, name: String? = null, arrows: Boo
                 avatar = {
                     RaftAvatarBadgeBox(
                         size = RaftAvatarSize.Sm,
+                        position = RaftAvatarBadgePosition.TopRight,
                         badge = {
                             if (!stripShown && otherUnread) {
                                 RaftAvatarAttentionLight(RaftAvatarSize.Sm, cutout = RaftTheme.colors.layerFrame)

@@ -189,11 +189,19 @@ enum class RaftGlyph(internal vararg val paths: String) {
     ),
     ;
 
-    internal val parsed: List<Path> by lazy { paths.map { PathParser().parsePathString(it).toPath() } }
+    /**
+     * Every stroke in one path, drawn in one go: the grays are translucent, so strokes drawn one
+     * by one would show a dark spot wherever two of them cross (raft-design #1740).
+     */
+    internal val outline: Path by lazy { raftIconOutline(*paths) }
 
     /** Drawn filled rather than stroked: only [Private] (ricons' one filled icon). */
     internal val filled: Boolean get() = this == Private
 }
+
+/** SVG path data joined into one path, so a translucent ink covers crossing strokes once. */
+internal fun raftIconOutline(vararg data: String): Path =
+    Path().apply { data.forEach { addPath(PathParser().parsePathString(it).toPath()) } }
 
 /** An SVG `<circle>` as path data (two arcs). */
 private fun circle(cx: Float, cy: Float, r: Float): String =
@@ -220,7 +228,7 @@ fun RaftGlyphIcon(
         val unit = this.size.minDimension / 24f
         scale(unit, unit, pivot = Offset.Zero) {
             val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            glyph.parsed.forEach { drawPath(it, ink, style = if (glyph.filled) Fill else stroke) }
+            drawPath(glyph.outline, ink, style = if (glyph.filled) Fill else stroke)
         }
     }
 }

@@ -47,6 +47,7 @@ import build.raft.app.homeServerSwitcherHasOtherUnread
 import build.raft.app.raftArgbHex
 import build.raft.designsystem.components.RaftAvatarAttentionLight
 import build.raft.designsystem.components.RaftAvatarBadgeBox
+import build.raft.designsystem.components.RaftAvatarBadgePosition
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
@@ -137,6 +138,7 @@ internal fun RaftAppShellTopBar(
                             // server's unread; without it, the button's avatar does (web AppTopBar).
                             RaftAvatarBadgeBox(
                                 size = RaftAvatarSize.Sm,
+                                position = RaftAvatarBadgePosition.TopRight,
                                 badge = {
                                     if (otherUnread && !stripShown) {
                                         RaftAvatarAttentionLight(

@@ -453,7 +453,7 @@ internal fun ThreadMessageAvatar(
             }
         RaftAvatarWithOriginCorner(
             servers = originServers,
-            avatarEdge = RaftAvatarSize.Md.edge,
+            size = RaftAvatarSize.Md,
             contentDescription = originDescription,
         ) {
             if (delegatedBy == null) {

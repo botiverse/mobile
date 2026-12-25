@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -127,7 +128,8 @@ internal enum class AppIcon(vararg val paths: String) {
     ),
     ;
 
-    val parsed by lazy { paths.map { PathParser().parsePathString(it).toPath() } }
+    /** One path, as the app tints its icons as a whole: crossing strokes take a translucent ink once. */
+    val outline by lazy { Path().apply { paths.forEach { addPath(PathParser().parsePathString(it).toPath()) } } }
 }
 
 /** Draws [icon] like the app's RaftLucideIcon: the 24-unit outline with a 2-unit round stroke. */
@@ -137,7 +139,7 @@ internal fun AppIconImage(icon: AppIcon, size: Dp, color: Color = RaftTheme.colo
         val unit = this.size.minDimension / 24f
         scale(unit, unit, pivot = Offset.Zero) {
             val stroke = Stroke(width = 2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            icon.parsed.forEach { drawPath(it, color, style = stroke) }
+            drawPath(icon.outline, color, style = stroke)
         }
     }
 }

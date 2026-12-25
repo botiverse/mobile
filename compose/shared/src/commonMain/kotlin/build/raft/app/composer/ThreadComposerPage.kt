@@ -4,6 +4,7 @@ import build.raft.app.assistant.threadComposerComposing
 import build.raft.app.data.RaftMessageDeliveryWarning
 import build.raft.app.data.RaftMessageDeliveryWarningReason
 import build.raft.app.resources.*
+import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftDropdownMenu
 import build.raft.designsystem.components.RaftMenuItem
 import build.raft.app.settings.matches
@@ -6208,8 +6209,7 @@ internal fun ComposerMemberSuggestionRow(
             // the viewer has none (the xs face has no room for a tile; #proj-raft-ui:#276).
             RaftAvatarWithOriginCorner(
                 servers = member.mentionOriginServers(),
-                avatarEdge = ComposerMemberSuggestionAvatarSize,
-                small = true,
+                size = RaftAvatarSize.Xs,
             ) {
                 RaftAvatarWithStatus(
                     statusColor = agentStatus?.color,

@@ -8,13 +8,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +36,8 @@ import build.raft.app.RaftAvatarHttpImage
 import build.raft.app.data.RaftAvatarCacheSubject
 import build.raft.app.fill
 import build.raft.app.model.MemberServerRef
+import build.raft.designsystem.components.RaftAvatarOriginBox
+import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
@@ -47,12 +46,11 @@ import build.raft.designsystem.tokens.RaftUiPalette
 
 /*
  * Member labels (#wg-rbac:#46, web botiverse/slock #14535 `components/member/MemberLabelParts.tsx`):
- * the marks of someone from another server that raft-ui has no part for yet, kept here as the
- * web keeps them out of raft-ui:
+ * the marks of someone from another server, with the app's data in them:
  *
  * - [RaftAvatarWithOriginCorner]: another server's tile on an avatar's top-left corner (the
  *   bottom-right stays the presence light or the delegated face), in the message author row,
- *   the channel member list and the @ list (round there: the server's logo, or a plain dot);
+ *   the channel member list and the @ list; drawn by the design system's [RaftAvatarOriginBox];
  * - [RaftProfilePreviewExternalRibbon]: the band across the top of the profile card with the
  *   person's servers and "External".
  *
@@ -127,59 +125,20 @@ internal fun MemberServerRef.originLabel(): String = name.trim().ifBlank { slug.
 /** A server tile's letter: the first of its name (web AvatarSlot `serverInitial`). */
 internal fun MemberServerRef.originInitial(): String = originLabel().take(1).uppercase()
 
-/**
- * Where the corner sits and how large it is, from the avatar as drawn (web: a query container over
- * the face): the tile is 42% of the face, 7–19dp; it overhangs the top and left edges by 9%, 3–5dp;
- * its initial is 23%, 8–11sp. A small face (under 26dp, and always with [small], the @ list's
- * faces) gets a round corner instead of a tile (raft-design identity-and-presence, #proj-raft-ui:#276):
- * the server's logo when the viewer has it ([hasLogo]), at least 10dp so the logo can be made out,
- * else a plain dot without an initial (an initial cannot be read at that size).
- */
-@Immutable
-internal data class RaftAvatarOriginCornerGeometry(
-    val tile: Dp,
-    val overhang: Dp,
-    val initialSize: TextUnit,
-    val dot: Boolean,
-)
-
-internal fun raftAvatarOriginCornerGeometry(
-    avatarEdge: Dp,
-    small: Boolean = false,
-    hasLogo: Boolean = false,
-): RaftAvatarOriginCornerGeometry {
-    val edge = avatarEdge.value
-    val round = small || edge < 26f
-    val minTile = if (round && hasLogo) RaftAvatarOriginSmallLogoMinEdge else 7f
-    return RaftAvatarOriginCornerGeometry(
-        tile = (edge * 0.42f).coerceIn(minTile, 19f).dp,
-        overhang = (edge * 0.09f).coerceIn(3f, 5f).dp,
-        initialSize = (edge * 0.23f).coerceIn(8f, 11f).sp,
-        dot = round,
-    )
-}
-
-/** A small face's round logo is never under 10dp: smaller, a logo cannot be made out (#proj-raft-ui:#276). */
-private const val RaftAvatarOriginSmallLogoMinEdge = 10f
-
 internal const val RaftAvatarOriginCornerTestTag = "avatar-origin-corner"
-internal const val RaftAvatarOriginCornerLogoTestTag = "avatar-origin-corner-logo"
-internal const val RaftAvatarOriginCornerDotTestTag = "avatar-origin-corner-dot"
-internal const val RaftAvatarOriginCornerTileTestTag = "avatar-origin-corner-tile"
 internal const val RaftProfilePreviewExternalRibbonTestTag = "profile-card-external-ribbon"
 
 /**
- * [avatar] (an [avatarEdge] square) with the first of [servers]' tile on its top-left corner, or
- * [avatar] alone when [servers] is empty (someone of the viewed server, or an external member
- * whose server was not named). The corner is decoration, hidden from accessibility services,
- * unless [contentDescription] is given (the author row's "From Acme Corp").
+ * [avatar] (a [size] avatar) with the first of [servers]' mark on its top-left corner
+ * ([RaftAvatarOriginBox]), or [avatar] alone when [servers] is empty (someone of the viewed server,
+ * or an external member whose server was not named). The mark is decoration, hidden from
+ * accessibility services, unless [contentDescription] is given (the author row's "From Acme Corp").
  */
 @Composable
 internal fun RaftAvatarWithOriginCorner(
     servers: List<MemberServerRef>,
-    avatarEdge: Dp,
+    size: RaftAvatarSize,
     modifier: Modifier = Modifier,
-    small: Boolean = false,
     contentDescription: String? = null,
     avatar: @Composable () -> Unit,
 ) {
@@ -188,71 +147,33 @@ internal fun RaftAvatarWithOriginCorner(
         Box(modifier) { avatar() }
         return
     }
-    Box(modifier) {
-        avatar()
-        val logo = raftOriginServerLogo(first, LocalRaftViewerServerLogos.current)
-        RaftAvatarOriginCorner(
-            server = first,
-            logo = logo,
-            geometry = raftAvatarOriginCornerGeometry(avatarEdge, small = small, hasLogo = logo != null),
-            contentDescription = contentDescription,
-        )
-    }
-}
-
-@Composable
-private fun RaftAvatarOriginCorner(
-    server: MemberServerRef,
-    logo: String?,
-    geometry: RaftAvatarOriginCornerGeometry,
-    contentDescription: String?,
-) {
-    val stickerEdge = RaftTheme.colors.stickerEdge
-    // Which face the corner wears (tests): kept outside the corner, whose own semantics are cleared.
-    val variantTag =
-        when {
-            !geometry.dot -> RaftAvatarOriginCornerTileTestTag
-            logo != null -> RaftAvatarOriginCornerLogoTestTag
-            else -> RaftAvatarOriginCornerDotTestTag
-        }
-    Box(Modifier.testTag(variantTag)) {
-        Box(
-            Modifier
-                .offset(x = -geometry.overhang, y = -geometry.overhang)
-                .size(geometry.tile)
-                .testTag(RaftAvatarOriginCornerTestTag)
-                .clearAndSetSemantics { if (contentDescription != null) this.contentDescription = contentDescription },
-        ) {
-            if (geometry.dot) {
-                // `rounded-full border border-sticker-ink bg-sticker-ink shadow-[0_0_0_1.5px_var(--sticker-edge)]`:
-                // the plain dot, and under the logo while it loads or when it fails.
-                val dot: @Composable () -> Unit = {
-                    Box(Modifier.fillMaxSize().background(RaftUiPalette.stickerInk, CircleShape))
-                }
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .originOuterRing(stickerEdge, circle = true)
-                        .background(RaftUiPalette.stickerInk, CircleShape)
-                        .clip(CircleShape),
-                ) {
-                    if (logo != null) {
-                        RaftAvatarHttpImage(
-                            source = logo,
-                            modifier = Modifier.fillMaxSize(),
-                            cacheSubject = RaftAvatarCacheSubject.Server(server.id),
-                            cacheServerId = server.id,
-                            serverDiagnosticsId = server.id,
-                            fallback = dot,
-                            placeholder = dot,
-                        )
-                    }
-                }
-            } else {
-                RaftServerOriginTile(server, geometry.tile, geometry.initialSize)
+    val logo = raftOriginServerLogo(first, LocalRaftViewerServerLogos.current)
+    val logoFace: (@Composable (@Composable () -> Unit) -> Unit)? =
+        if (logo == null) {
+            null
+        } else {
+            { fallback ->
+                RaftAvatarHttpImage(
+                    source = logo,
+                    modifier = Modifier.fillMaxSize(),
+                    cacheSubject = RaftAvatarCacheSubject.Server(first.id),
+                    cacheServerId = first.id,
+                    serverDiagnosticsId = first.id,
+                    fallback = fallback,
+                    placeholder = {},
+                )
             }
         }
-    }
+    RaftAvatarOriginBox(
+        size = size,
+        initial = first.originInitial(),
+        modifier = modifier,
+        markModifier =
+            Modifier
+                .testTag(RaftAvatarOriginCornerTestTag)
+                .clearAndSetSemantics { if (contentDescription != null) this.contentDescription = contentDescription },
+        logo = logoFace,
+    ) { avatar() }
 }
 
 /**
@@ -285,7 +206,7 @@ internal fun RaftServerOriginTile(server: MemberServerRef, edge: Dp, initialSize
     Box(
         Modifier
             .size(edge)
-            .originOuterRing(stickerEdge, circle = false)
+            .originOuterRing(stickerEdge)
             .background(RaftUiPalette.stickerInk, shape)
             .clip(shape),
         contentAlignment = Alignment.Center,
@@ -307,25 +228,20 @@ internal fun RaftServerOriginTile(server: MemberServerRef, edge: Dp, initialSize
 }
 
 /** `shadow-[0_0_0_1.5px_var(--sticker-edge)]`: a 1.5dp ring outside the box; transparent in light. */
-private fun Modifier.originOuterRing(color: Color, circle: Boolean): Modifier =
+private fun Modifier.originOuterRing(color: Color): Modifier =
     if (color.alpha == 0f) {
         this
     } else {
         drawBehind {
             val width = RaftStroke.Control.toPx()
             val inset = width / 2f
-            if (circle) {
-                drawCircle(color = color, radius = size.minDimension / 2f + inset, style = Stroke(width))
-            } else {
-                val radius = RaftRadius.Sticker.toPx() + inset
-                drawRoundRect(
-                    color = color,
-                    topLeft = Offset(-inset, -inset),
-                    size = Size(size.width + width, size.height + width),
-                    cornerRadius = CornerRadius(radius),
-                    style = Stroke(width),
-                )
-            }
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(-inset, -inset),
+                size = Size(size.width + width, size.height + width),
+                cornerRadius = CornerRadius(RaftRadius.Sticker.toPx() + inset),
+                style = Stroke(width),
+            )
         }
     }
 

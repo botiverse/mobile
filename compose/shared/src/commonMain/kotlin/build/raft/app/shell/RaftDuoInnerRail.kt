@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.Dp
 import build.raft.designsystem.components.RaftAppRailItem
 import build.raft.designsystem.components.RaftAvatarAttentionLight
 import build.raft.designsystem.components.RaftAvatarBadgeBox
+import build.raft.designsystem.components.RaftAvatarBadgePosition
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftPressSurface
@@ -220,6 +221,7 @@ internal fun RaftAppRailServerTile(
     val tile: @Composable () -> Unit = {
         RaftAvatarBadgeBox(
             size = RaftAvatarSize.Md,
+            position = RaftAvatarBadgePosition.TopRight,
             modifier =
                 Modifier
                     .size(itemSize)

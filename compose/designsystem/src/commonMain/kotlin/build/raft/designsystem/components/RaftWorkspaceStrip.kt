@@ -239,8 +239,8 @@ fun RaftWorkspaceStripItem(
                 Box(Modifier.size(RaftAvatarSize.Xs.edge)) {
                     avatar()
                     if (attention) {
-                        val dot = RaftAvatarSize.Xs.badgeEdge
-                        Box(Modifier.align(Alignment.TopEnd).offset(x = dot / 2, y = -dot / 2)) {
+                        val overhang = RaftAvatarSize.Xs.badgeOverhang
+                        Box(Modifier.align(Alignment.TopEnd).offset(x = overhang, y = -overhang)) {
                             RaftAvatarAttentionLight(RaftAvatarSize.Xs, cutout = colors.layerFrame)
                         }
                     }

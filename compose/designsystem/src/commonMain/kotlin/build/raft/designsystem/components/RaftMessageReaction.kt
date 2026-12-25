@@ -270,10 +270,8 @@ private fun RaftFilledGlyph(glyph: RaftGlyph, ink: androidx.compose.ui.graphics.
         val unit = size.minDimension / 24f
         scale(unit, unit, pivot = Offset.Zero) {
             val stroke = Stroke(width = 2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            glyph.parsed.forEach {
-                drawPath(it, ink, style = Fill)
-                drawPath(it, ink, style = stroke)
-            }
+            drawPath(glyph.outline, ink, style = Fill)
+            drawPath(glyph.outline, ink, style = stroke)
         }
     }
 }

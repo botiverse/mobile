@@ -43,6 +43,7 @@ import build.raft.designsystem.components.LocalRaftSpinnerStillStep
 import build.raft.designsystem.components.RaftAvatar
 import build.raft.designsystem.components.RaftAvatarAttentionLight
 import build.raft.designsystem.components.RaftAvatarBadgeBox
+import build.raft.designsystem.components.RaftAvatarBadgePosition
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftAvatarType
 import build.raft.designsystem.components.RaftBanner
@@ -732,6 +733,7 @@ fun WorkspaceButtonGallery() {
                 avatar = {
                     RaftAvatarBadgeBox(
                         size = RaftAvatarSize.Sm,
+                        position = RaftAvatarBadgePosition.TopRight,
                         badge = { if (unread) RaftAvatarAttentionLight(RaftAvatarSize.Sm, cutout = RaftTheme.colors.layerCanvas) },
                     ) { RaftAvatar(RaftAvatarType.Human, RaftAvatarSize.Sm, initials = "B") }
                 },

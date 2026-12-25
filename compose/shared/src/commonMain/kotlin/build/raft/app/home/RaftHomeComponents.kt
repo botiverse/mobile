@@ -114,6 +114,7 @@ import build.raft.designsystem.components.RaftMutedCount
 import build.raft.designsystem.components.raftUnreadCountText
 import build.raft.designsystem.components.RaftAvatarAttentionLight
 import build.raft.designsystem.components.RaftAvatarBadgeBox
+import build.raft.designsystem.components.RaftAvatarBadgePosition
 import build.raft.designsystem.components.RaftAvatar
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.raftAvatarTriggerFace
@@ -7142,9 +7143,10 @@ private fun HomeServerIdentityCluster(
         status = headerStatus,
         statusShowDelayMillis = headerStatusShowDelayMillis,
         avatar = {
-            // Web: another server's unread rides on the avatar's badge corner (AttentionDot).
+            // Web: another server's unread rides on the avatar's top-right corner (AttentionDot).
             RaftAvatarBadgeBox(
                 size = RaftAvatarSize.Sm,
+                position = RaftAvatarBadgePosition.TopRight,
                 badge = {
                     if (unread) {
                         RaftAvatarAttentionLight(
