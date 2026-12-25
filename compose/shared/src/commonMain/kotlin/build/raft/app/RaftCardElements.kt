@@ -350,7 +350,7 @@ private fun RaftCardNode(
             }
         is CardRelativeTime ->
             RaftText(
-                text = raftRelativeTimestampLabel(node.at, clampFuture = true),
+                text = raftRelativeTimestampLabel(node.at, clampFutureSkewMinutes = RAFT_CARD_FUTURE_SKEW_CLAMP_MINUTES),
                 style = typography.monoMeta,
                 color = colors.foregroundMuted,
                 maxLines = 1,

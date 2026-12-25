@@ -50,4 +50,38 @@ class RaftRelativeTimeFutureClampTest {
             assertEquals(label, label.clampedFutureToNow())
         }
     }
+
+    @Test
+    fun cardBodyRelativeTimeKeepsFutureDeadlinesWhileClampingSmallClockSkew() {
+        fun cardSelection(timestamp: Long) =
+            (resolveRaftRelativeTimeLabel(timestamp.toString(), context)
+                .clampedSmallFutureSkewToNow() as RaftRelativeTimeLabel.Relative)
+                .selectLocalizedStringResource()
+
+        // +50 s clock skew still reads as "this minute".
+        assertEquals(
+            RaftRelativeTimeStringSelection(Res.string.thread_timestamp_now),
+            cardSelection(now + 50_000L),
+        )
+        // +2 min still within skew tolerance.
+        assertEquals(
+            RaftRelativeTimeStringSelection(Res.string.thread_timestamp_now),
+            cardSelection(now + 120_000L),
+        )
+        // +5 min is an intentional future time ("in 5 minutes").
+        assertEquals(
+            RaftRelativeTimeStringSelection(Res.string.relative_time_minute_future_many, 5),
+            cardSelection(now + 5 * 60_000L),
+        )
+        // +7 days deadline reads as "in 7 days" (#proj-mobile:#762).
+        assertEquals(
+            RaftRelativeTimeStringSelection(Res.string.relative_time_day_future_many, 7),
+            cardSelection(now + 7L * 86_400_000L),
+        )
+        // Past timestamps remain untouched.
+        assertEquals(
+            RaftRelativeTimeStringSelection(Res.string.relative_time_minute_past_many, 5),
+            cardSelection(now - 5 * 60_000L),
+        )
+    }
 }

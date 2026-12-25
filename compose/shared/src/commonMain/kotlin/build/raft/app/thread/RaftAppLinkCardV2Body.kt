@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.RAFT_CARD_BADGE_TAG
+import build.raft.app.RAFT_CARD_FUTURE_SKEW_CLAMP_MINUTES
 import build.raft.app.RaftCardRowShrinkRole
 import build.raft.app.RaftCardSingleLineRow
 import build.raft.app.data.CardDuration
@@ -127,7 +128,7 @@ private fun RaftAppLinkCardV2Node(card: RaftAppLinkCardV2, id: String, depth: In
             }
         is CardRelativeTime ->
             RaftText(
-                text = raftRelativeTimestampLabel(node.at, clampFuture = true),
+                text = raftRelativeTimestampLabel(node.at, clampFutureSkewMinutes = RAFT_CARD_FUTURE_SKEW_CLAMP_MINUTES),
                 style = typography.monoMeta,
                 color = colors.foregroundMuted,
                 maxLines = 1,
@@ -257,7 +258,7 @@ private fun AppLinkCardV2RowPart.detail(): RaftPreviewCardDetail =
                     RaftLinkCardTextTone.Warning -> RaftPreviewCardDetailTone.Warning
                 },
             )
-        is AppLinkCardV2RowPart.Time -> RaftPreviewCardDetail.Text(raftRelativeTimestampLabel(at, clampFuture = true))
+        is AppLinkCardV2RowPart.Time -> RaftPreviewCardDetail.Text(raftRelativeTimestampLabel(at, clampFutureSkewMinutes = RAFT_CARD_FUTURE_SKEW_CLAMP_MINUTES))
         is AppLinkCardV2RowPart.Duration -> RaftPreviewCardDetail.Text(raftCardDurationText(node).orEmpty())
     }
 
