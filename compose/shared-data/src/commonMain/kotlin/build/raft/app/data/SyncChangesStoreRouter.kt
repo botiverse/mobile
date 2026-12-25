@@ -16,6 +16,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
@@ -26,6 +27,14 @@ import kotlinx.serialization.json.JsonPrimitive
  * `first_sync` latency without saturating weak mobile networks or causing backend bursts.
  */
 @RaftCoreInternalApi const val SYNC_CHANGES_SNAPSHOT_RELOAD_MAX_CONCURRENCY: Int = 2
+
+/** One `channel` upsert row from `GET /api/sync/changes` carrying a channel's current name/description. */
+@RaftCoreInternalApi data class RaftSyncChannelProfileUpdate(
+    val channelId: ChannelId,
+    val name: String,
+    val description: String? = null,
+    val updateDescription: Boolean = false,
+)
 
 /**
  * The stores incremental sync writes into, each through its own reducer (MVI: no UI state is
@@ -52,6 +61,12 @@ import kotlinx.serialization.json.JsonPrimitive
 
     /** `machine` rows into [SharedComputersStore.applySyncedMachineRows]. */
     suspend fun applyMachineRows(serverId: String, upserts: List<ComputerSummary>, deletes: Set<String>)
+
+    /**
+     * `channel` upsert rows carrying a non-blank `name` (non-DM): propagates channel renames
+     * across in-memory and durable caches alongside the Home/Activity refresh.
+     */
+    suspend fun applyChannelProfileRows(serverId: String, updates: List<RaftSyncChannelProfileUpdate>) = Unit
 
     /**
      * Home (channels, DMs, sidebar order, server order, followed threads, unread) reloads through
@@ -482,6 +497,37 @@ import kotlinx.serialization.json.JsonPrimitive
         val inboxRowsNotApplied = plan.inboxRows.isNotEmpty() && inboxRows == RaftSyncInboxRowsOutcome.NotApplied
 
         // Home: channel list, orders, the viewer's own conversation state.
+        val channelProfileUpdates =
+            plan.upsertsOf(RaftSyncRowEntity.Channel).entries.mapNotNull { (rowId, row) ->
+                val type = (row["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+                if (type == "dm") return@mapNotNull null
+                val channelId =
+                    (row["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: rowId.trim().takeIf { it.isNotEmpty() }
+                        ?: return@mapNotNull null
+                val name =
+                    (row["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: return@mapNotNull null
+                val descElem = row["description"]
+                val updateDescription =
+                    "description" in row &&
+                        (descElem is JsonNull || (descElem is JsonPrimitive && descElem.isString))
+                val description =
+                    if (updateDescription) {
+                        (descElem as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+                    } else {
+                        null
+                    }
+                RaftSyncChannelProfileUpdate(
+                    channelId = ChannelId(channelId),
+                    name = name,
+                    description = description,
+                    updateDescription = updateDescription,
+                )
+            }
+        if (channelProfileUpdates.isNotEmpty()) {
+            targets.applyChannelProfileRows(serverId, channelProfileUpdates)
+        }
         val conversations = applyConversationStates(serverId, plan, settledRows)
         val homeChanged =
             RaftSyncRowEntity.Channel in plan.upserts || RaftSyncRowEntity.Channel in plan.deletes ||

@@ -127,6 +127,40 @@ import kotlinx.atomicfu.locks.synchronized
             removed
         }
 
+    fun removeWhere(predicate: (RaftOwnerScopedCacheOwner, ResourceKey) -> Boolean): List<Value> =
+        synchronized(lock) {
+            val removed = mutableListOf<Value>()
+            val iterator = entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (predicate(entry.key.owner, entry.key.resource)) {
+                    removed += entry.value
+                    iterator.remove()
+                }
+            }
+            removed
+        }
+
+    fun updateWhere(
+        predicate: (RaftOwnerScopedCacheOwner, ResourceKey) -> Boolean,
+        transform: (Value) -> Value,
+    ): Int =
+        synchronized(lock) {
+            var updated = 0
+            val iterator = entries.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (predicate(entry.key.owner, entry.key.resource)) {
+                    val next = transform(entry.value)
+                    if (next !== entry.value) {
+                        entry.setValue(next)
+                        updated += 1
+                    }
+                }
+            }
+            updated
+        }
+
     val size: Int
         get() = synchronized(lock) { entries.size }
 }

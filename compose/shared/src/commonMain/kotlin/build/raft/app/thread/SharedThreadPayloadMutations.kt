@@ -177,6 +177,34 @@ internal fun RaftThreadScreenPayload.withChannelUpdateArchiveState(event: Realti
     return withChannelArchived(event.channelId?.value ?: return this, archived)
 }
 
+/**
+ * Applies both archive state and channel profile (`channelName` / `channelDescription`) from a
+ * live `channel:updated` row where it names this page's channel.
+ */
+internal fun RaftThreadScreenPayload.withChannelUpdate(event: RealtimeRefreshRequired): RaftThreadScreenPayload {
+    if (!followsChannelUpdate(event)) return this
+    val withArchive = withChannelUpdateArchiveState(event)
+    if (withArchive.surfaceKind != RaftThreadSurfaceKind.Channel) return withArchive
+    val nextTitle =
+        event.channelName
+            ?.trim()
+            ?.removePrefix("#")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: withArchive.title
+    val nextSubtitle =
+        if (event.channelDescriptionPresent) {
+            event.channelDescription
+        } else {
+            withArchive.subtitle
+        }
+    return if (nextTitle == withArchive.title && nextSubtitle == withArchive.subtitle) {
+        withArchive
+    } else {
+        withArchive.copy(title = nextTitle, subtitle = nextSubtitle)
+    }
+}
+
 internal fun RaftThreadScreenPayload.withCanonicalConversationAccessFrom(
     patch: RaftThreadScreenPayload
 ): RaftThreadScreenPayload =

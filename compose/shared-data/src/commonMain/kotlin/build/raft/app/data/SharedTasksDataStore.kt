@@ -6,6 +6,7 @@ import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.MessageId
+import build.raft.app.model.ServerId
 import build.raft.app.model.TaskId
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
@@ -2328,6 +2329,176 @@ private data class ExactChannelSnapshotFreshness(
         if (lists != null && offlineOwner != null) {
             runCatchingPreservingCancellation {
                 lists.remove(offlineOwner, normalizedServerId, channelScope)
+            }
+        }
+    }
+
+    /**
+     * Patches `channelName` on every held [TaskSummary] and projection route for
+     * ([serverId], [channelId]) across server snapshots, channel snapshots, offline stand-ins,
+     * canonical task facts, and in-flight mutations. Updating [state] automatically wakes the
+     * [offlineLists] write-through mirror so `TaskListResourceSpec` stays current on disk.
+     */
+    fun applyChannelRenamed(
+        serverId: ServerId,
+        channelId: ChannelId,
+        newName: String,
+    ) {
+        val normalizedServerId = serverId.value.normalizedTasksStoreId() ?: return
+        val normalizedChannelId = channelId.value.normalizedTasksStoreId() ?: return
+        val cleanName = newName.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return
+
+        fun TaskSummary.withRenamedChannel(): TaskSummary =
+            if (
+                channelType != "dm" &&
+                this.channelId?.value.normalizedTasksStoreId() == normalizedChannelId &&
+                channelName != cleanName
+            ) {
+                copy(channelName = cleanName)
+            } else {
+                this
+            }
+
+        fun TaskSnapshot.withRenamedChannel(): TaskSnapshot {
+            var changed = false
+            val nextTasks =
+                tasks.map { task ->
+                    val patched = task.withRenamedChannel()
+                    if (patched !== task) changed = true
+                    patched
+                }
+            return if (changed) copy(tasks = nextTasks) else this
+        }
+
+        state.update { current ->
+            var changed = false
+            val nextServerSnapshots =
+                current.serverSnapshots[normalizedServerId]?.let { snapshot ->
+                    val patched = snapshot.withRenamedChannel()
+                    if (patched !== snapshot) {
+                        changed = true
+                        current.serverSnapshots + (normalizedServerId to patched)
+                    } else {
+                        current.serverSnapshots
+                    }
+                } ?: current.serverSnapshots
+            val nextChannelSnapshots =
+                if (current.channelSnapshots.isEmpty()) {
+                    current.channelSnapshots
+                } else {
+                    current.channelSnapshots.mapValues { (key, snapshot) ->
+                        if (key.serverId != normalizedServerId || key.channelId != normalizedChannelId) {
+                            snapshot
+                        } else {
+                            val patched = snapshot.withRenamedChannel()
+                            if (patched !== snapshot) changed = true
+                            patched
+                        }
+                    }
+                }
+            val nextOfflineStandIns =
+                if (current.offlineChannelStandIns.isEmpty()) {
+                    current.offlineChannelStandIns
+                } else {
+                    current.offlineChannelStandIns.mapValues { (key, snapshot) ->
+                        if (key.serverId != normalizedServerId || key.channelId != normalizedChannelId) {
+                            snapshot
+                        } else {
+                            val patched = snapshot.withRenamedChannel()
+                            if (patched !== snapshot) changed = true
+                            patched
+                        }
+                    }
+                }
+            val nextTaskMutations =
+                if (current.taskMutations.isEmpty()) {
+                    current.taskMutations
+                } else {
+                    current.taskMutations.mapValues { (key, mutation) ->
+                        val task = mutation.task
+                        if (key.serverId != normalizedServerId || task == null) {
+                            mutation
+                        } else {
+                            val patched = task.withRenamedChannel()
+                            if (patched !== task) {
+                                changed = true
+                                mutation.copy(task = patched)
+                            } else {
+                                mutation
+                            }
+                        }
+                    }
+                }
+            val nextStatusMutations =
+                if (current.statusMutations.isEmpty()) {
+                    current.statusMutations
+                } else {
+                    current.statusMutations.mapValues { (key, permit) ->
+                        if (key.serverId != normalizedServerId) {
+                            permit
+                        } else {
+                            val prev = permit.previousTask.withRenamedChannel()
+                            val opt = permit.optimisticTask.withRenamedChannel()
+                            if (prev !== permit.previousTask || opt !== permit.optimisticTask) {
+                                changed = true
+                                permit.copy(previousTask = prev, optimisticTask = opt)
+                            } else {
+                                permit
+                            }
+                        }
+                    }
+                }
+            val nextRoutes =
+                if (current.taskProjectionRoutes.isEmpty()) {
+                    current.taskProjectionRoutes
+                } else {
+                    current.taskProjectionRoutes.mapValues { (key, route) ->
+                        if (
+                            key.serverId == normalizedServerId &&
+                            route.channelId?.value.normalizedTasksStoreId() == normalizedChannelId &&
+                            route.channelName != cleanName
+                        ) {
+                            changed = true
+                            route.copy(channelName = cleanName)
+                        } else {
+                            route
+                        }
+                    }
+                }
+            val nextCanonicalFacts =
+                if (current.canonicalTaskFacts.isEmpty()) {
+                    current.canonicalTaskFacts
+                } else {
+                    current.canonicalTaskFacts.mapValues { (taskId, task) ->
+                        val route = current.taskProjectionRoutes[SharedTasksTaskKey(normalizedServerId, taskId)]
+                        val matchesServer =
+                            route != null ||
+                                current.serverSnapshots[normalizedServerId]?.tasks?.any { it.id == taskId } == true ||
+                                current.channelSnapshots.any { (k, snap) ->
+                                    k.serverId == normalizedServerId && snap.tasks.any { it.id == taskId }
+                                }
+                        if (!matchesServer) {
+                            task
+                        } else {
+                            val patched = task.withRenamedChannel()
+                            if (patched !== task) changed = true
+                            patched
+                        }
+                    }
+                }
+            if (!changed) {
+                current
+            } else {
+                current.copy(
+                    serverSnapshots = nextServerSnapshots,
+                    channelSnapshots = nextChannelSnapshots,
+                    offlineChannelStandIns = nextOfflineStandIns,
+                    taskMutations = nextTaskMutations,
+                    statusMutations = nextStatusMutations,
+                    taskProjectionRoutes = nextRoutes,
+                    canonicalTaskFacts = nextCanonicalFacts,
+                    projectionRevision = current.projectionRevision + 1L,
+                )
             }
         }
     }

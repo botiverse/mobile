@@ -35,6 +35,7 @@ import build.raft.app.compat.pager.Page
 import build.raft.app.compat.pager.Pager
 import build.raft.app.data.ArtifactLinkTarget
 import build.raft.app.data.ArtifactOwnFollowEvent
+import build.raft.app.data.ChannelRenamedEvent
 import build.raft.app.data.ArtifactsHomeEvent
 import build.raft.app.data.ArtifactsHomeFilterRepository
 import build.raft.app.data.ArtifactsHomeIntent
@@ -118,6 +119,7 @@ internal class ArtifactsHomeViewModel(
     filterRepository: ArtifactsHomeFilterRepository,
     settledSeenRepository: ArtifactsHomeSettledSeenRepository,
     ownFollowEvents: SharedFlow<ArtifactOwnFollowEvent>? = null,
+    channelRenamedEvents: SharedFlow<ChannelRenamedEvent>? = null,
     onOwnFollowCommitted: (serverId: String, artifactId: String, following: Boolean) -> Unit = { _, _, _ -> },
     snapshotCache: ArtifactsHomeSnapshotCache? = null,
     environmentIdProvider: () -> String = { "" },
@@ -134,6 +136,7 @@ internal class ArtifactsHomeViewModel(
             filterRepository = filterRepository,
             settledSeenRepository = settledSeenRepository,
             ownFollowEvents = ownFollowEvents,
+            channelRenamedEvents = channelRenamedEvents,
             onOwnFollowCommitted = onOwnFollowCommitted,
             snapshotCache = snapshotCache,
             environmentIdProvider = environmentIdProvider,
@@ -203,6 +206,7 @@ internal fun ArtifactsHomeRoute(pageVisibleResumeTick: Int = 0, pageVisible: Boo
                 filterRepository = sharedStores.artifactsHomeFilterRepository,
                 settledSeenRepository = sharedStores.artifactsHomeSettledSeenRepository,
                 ownFollowEvents = sharedStores.artifactFollowStore.events,
+                channelRenamedEvents = sharedStores.channelRenamedEvents,
                 onOwnFollowCommitted = { srv, id, following -> sharedStores.artifactFollowStore.reportOwnFollow(srv, id, following) },
                 snapshotCache = sharedStores.artifactsHomeSnapshotCache,
                 environmentIdProvider = { sharedStores.apiEnvironmentStore.current().apiBaseUrl },

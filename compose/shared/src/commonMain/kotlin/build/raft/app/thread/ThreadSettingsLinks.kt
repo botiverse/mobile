@@ -139,7 +139,19 @@ internal fun rememberThreadSettingsLinks(
             onProfileSaved = { name, description ->
                 channelId?.let { id ->
                     threadViewModel.dispatch(SharedThreadIntent.ApplyChannelProfile(id.value, name, description))
-                    sharedHomeStore?.dispatch(SharedHomeIntent.ChannelProfileUpdated(channelId = id, name = name, description = description))
+                    if (serverId != null) {
+                        sharedStores.applyChannelRenamed(
+                            serverId = serverId,
+                            channelId = id,
+                            name = name,
+                            description = description,
+                            updateDescription = true,
+                        )
+                    } else {
+                        sharedHomeStore?.dispatch(
+                            SharedHomeIntent.ChannelProfileUpdated(channelId = id, name = name, description = description)
+                        )
+                    }
                 }
             },
             onChannelChanged = { sharedHomeStore?.dispatch(SharedHomeIntent.Refresh) },

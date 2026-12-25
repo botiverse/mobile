@@ -112,6 +112,7 @@ private object SharedActivityPersistSpec :
                     intent is SharedActivityIntent.MarkUnread ||
                     intent is SharedActivityIntent.ApplyReadReceiptPrediction ||
                     intent is SharedActivityIntent.ApplyRealtimeSummaryEvent ||
+                    intent is SharedActivityIntent.ChannelRenamed ||
                     // A read fact accepted here also advanced the shared read-state version on disk
                     // (PerReceiverStateVersionStore); persist the rows it cleared with it, or a cold
                     // start shows the old unread under the newer version (audit addendum 2 item 4).

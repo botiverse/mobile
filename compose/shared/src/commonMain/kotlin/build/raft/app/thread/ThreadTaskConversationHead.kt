@@ -87,6 +87,7 @@ private data class TaskConversationDirectorySnapshot(
     val canWriteChannel: Boolean = true,
     val dmPeerMemberId: MemberId? = null,
     val dmFallbackTitle: String? = null,
+    val channelName: String? = null,
 )
 
 private fun extractTaskConversationDirectorySnapshot(
@@ -101,6 +102,17 @@ private fun extractTaskConversationDirectorySnapshot(
         } else {
             directory.canWriteTasksInChannel(serverId, parentChannelId)
         }
+    val parentChannelProjection =
+        parentChannelId
+            ?.let { directory.resolve(it.value) }
+            ?.takeIf { it.serverId == serverId.value && it.conversationKind != ConversationKind.DirectMessage }
+    val liveChannelName =
+        parentChannelProjection
+            ?.title
+            ?.trim()
+            ?.removePrefix("#")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && it != parentChannelProjection.canonicalChannelId }
     val dmProjection =
         dmTaskChannelId
             ?.let { directory.resolve(it.value) }
@@ -115,6 +127,7 @@ private fun extractTaskConversationDirectorySnapshot(
         canWriteChannel = writable,
         dmPeerMemberId = dmProjection?.peerIdentity?.memberId,
         dmFallbackTitle = dmFallbackTitle,
+        channelName = liveChannelName,
     )
 }
 
@@ -464,6 +477,7 @@ internal fun rememberThreadTaskConversationHead(
                 serverId = currentServerId,
                 viewerUserId = currentSession?.user?.id,
                 dmPeerName = taskDmPeerName,
+                channelNameOverride = taskConversationDirectorySnapshot.channelName,
                 // Web #14115: the creator, or a server owner / admin (`deleteAnyTask`); asks first.
                 onDeleteTask =
                     { taskHeadScrollState.deleteConfirming = true }.takeIf {

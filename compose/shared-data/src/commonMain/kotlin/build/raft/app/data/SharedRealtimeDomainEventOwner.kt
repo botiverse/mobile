@@ -7,6 +7,7 @@ import build.raft.app.data.realtime.MessageSeqRecoveryPolicy
 import build.raft.app.data.realtime.MessageSeqRecoveryState
 import build.raft.app.data.realtime.MessageSeqRepairBatch
 import build.raft.app.data.realtime.RealtimeAppliedSeqCursorStore
+import build.raft.app.data.realtime.RealtimeSocketEvents
 import build.raft.app.data.realtime.RealtimeSyncResumeRefresh
 import build.raft.app.data.realtime.SyncResumeRefreshCoordinator
 import build.raft.app.data.realtime.otherServerIdOrNull
@@ -337,6 +338,14 @@ private class RealtimeGuardedSinkRegistration(
         remindersRealtimeSink = sink
     }
 
+    // `channel:updated` carrying a channel row's `name` / `description`: propagates renames across
+    // process-level stores (Home, IdentityHub, Activity, Pins, Tasks, Artifacts, Saved/Search, Settings).
+    private var channelProfileUpdatedSink: ((serverId: String, event: RealtimeRefreshRequired) -> Unit)? = null
+
+    fun installChannelProfileUpdatedSink(sink: (serverId: String, event: RealtimeRefreshRequired) -> Unit) {
+        channelProfileUpdatedSink = sink
+    }
+
     // `task:updated` accepted by SharedTasksDataStore: carries the prior canonical fact (captured
     // atomically before upsert) alongside the incoming task so Activity can re-read a listed task
     // row when a new waiting-on-you hold lands (`task_waiting_on_you_v0`, slock #16759 / #17085).
@@ -620,6 +629,16 @@ private class RealtimeGuardedSinkRegistration(
                 if (eventServerId.isNullOrEmpty() || eventServerId == serverId) {
                     remindersRealtimeSink?.invoke(serverId, acceptedEvent)
                 }
+            }
+            if (
+                acceptedEvent is RealtimeRefreshRequired &&
+                acceptedEvent.reason == RealtimeSocketEvents.ChannelUpdated &&
+                acceptedEvent.channelId != null &&
+                (acceptedEvent.channelName != null || acceptedEvent.channelDescriptionPresent)
+            ) {
+                val targetServerId =
+                    acceptedEvent.serverId?.value?.trim()?.takeIf { it.isNotEmpty() } ?: serverId
+                channelProfileUpdatedSink?.invoke(targetServerId, acceptedEvent)
             }
         }
 
