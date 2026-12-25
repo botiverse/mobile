@@ -278,9 +278,12 @@ internal class ThreadReplyCacheProvenanceOwner(
     }
 
     /**
-     * Send terminal work may cross a transparent token rotation, but never a new auth binding or
-     * selected server. Keep the ordinary cache/read fence above strict; this relation is only for
-     * the already-admitted local send state machine.
+     * Allows in-flight conversation fetches, durable/memory cache reads, hydration, visible reads,
+     * and local-send terminal work to survive a transparent same-binding token rotation
+     * (`auth_refresh_successor_commit`, `identityChanged = false`), while failing closed on any
+     * sign-out, account/environment/server switch, `bindingGeneration` change, or zero binding.
+     * Keep [isCurrentReplyCacheProvenance] strictly exact for admission gates that require an
+     * unchanged generation.
      */
     internal fun isCurrentReplyCacheProvenanceForLocalSend(expected: ReplyCacheProvenance): Boolean =
         synchronized(replyCacheProvenanceLock) {
@@ -323,7 +326,9 @@ internal class ThreadReplyCacheProvenanceOwner(
         payload: RaftThreadScreenPayload,
     ): RaftThreadScreenPayload? =
         synchronized(replyCacheProvenanceLock) {
-            if (replyCacheProvenance.value != expected) return@synchronized null
+            if (replyCacheProvenance.value?.isCurrentOrSuccessorForLocalSend(expected) != true) {
+                return@synchronized null
+            }
             payloadCache.applyReplyCountFacts(
                 serverId = expected.serverId,
                 threadId = threadId,
@@ -455,7 +460,9 @@ internal class ThreadReplyCacheProvenanceOwner(
         expectedProvenance: ReplyCacheProvenance
     ): RaftThreadScreenPayload? =
         synchronized(replyCacheProvenanceLock) {
-            if (replyCacheProvenance.value != expectedProvenance) return@synchronized null
+            if (replyCacheProvenance.value?.isCurrentOrSuccessorForLocalSend(expectedProvenance) != true) {
+                return@synchronized null
+            }
             val ownerScopeId = expectedProvenance.threadPayloadOwnerScopeId ?: return@synchronized null
             payloadCache.get(
                 expectedProvenance.serverId,
@@ -472,7 +479,9 @@ internal class ThreadReplyCacheProvenanceOwner(
         expectedProvenance: ReplyCacheProvenance,
     ): Boolean =
         synchronized(replyCacheProvenanceLock) {
-            if (replyCacheProvenance.value != expectedProvenance) return@synchronized false
+            if (replyCacheProvenance.value?.isCurrentOrSuccessorForLocalSend(expectedProvenance) != true) {
+                return@synchronized false
+            }
             val ownerScopeId = expectedProvenance.threadPayloadOwnerScopeId ?: return@synchronized false
             payloadCache.hasResolvedAccess(expectedProvenance.serverId, threadId, ownerScopeId)
         }
@@ -483,7 +492,9 @@ internal class ThreadReplyCacheProvenanceOwner(
         expectedProvenance: ReplyCacheProvenance
     ): RaftThreadScreenPayload? =
         synchronized(replyCacheProvenanceLock) {
-            if (replyCacheProvenance.value != expectedProvenance) return@synchronized null
+            if (replyCacheProvenance.value?.isCurrentOrSuccessorForLocalSend(expectedProvenance) != true) {
+                return@synchronized null
+            }
             val ownerScopeId = expectedProvenance.threadPayloadOwnerScopeId ?: return@synchronized null
             payloadCache.getSuperseded(
                 expectedProvenance.serverId,
@@ -500,7 +511,9 @@ internal class ThreadReplyCacheProvenanceOwner(
         expectedProvenance: ReplyCacheProvenance
     ): String? =
         synchronized(replyCacheProvenanceLock) {
-            if (replyCacheProvenance.value != expectedProvenance) return@synchronized null
+            if (replyCacheProvenance.value?.isCurrentOrSuccessorForLocalSend(expectedProvenance) != true) {
+                return@synchronized null
+            }
             val ownerScopeId = expectedProvenance.threadPayloadOwnerScopeId ?: return@synchronized null
             payloadCache.staleConversationCause(expectedProvenance.serverId, threadId, ownerScopeId)
         }
@@ -510,7 +523,9 @@ internal class ThreadReplyCacheProvenanceOwner(
         expectedProvenance: ReplyCacheProvenance,
     ): Boolean =
         synchronized(replyCacheProvenanceLock) {
-            if (replyCacheProvenance.value != expectedProvenance) return@synchronized false
+            if (replyCacheProvenance.value?.isCurrentOrSuccessorForLocalSend(expectedProvenance) != true) {
+                return@synchronized false
+            }
             val threadId =
                 payload.resolveThreadRouteIdentity().timelineChannelId
                     ?: return@synchronized false

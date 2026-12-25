@@ -10,6 +10,7 @@ import build.raft.app.data.RaftStoreThreading
 import build.raft.app.data.RawMessagePage
 import build.raft.app.durableMessagePartitionOrNull
 import build.raft.app.get
+import build.raft.app.isCurrentOrSuccessorForLocalSend
 import build.raft.app.isSameTimelineCacheAccount
 import build.raft.app.messages
 import build.raft.app.model.ThreadReplyUpdated
@@ -89,8 +90,8 @@ internal class ThreadDurableCacheGateway(
 
     private fun currentReplyCacheProvenance(): ReplyCacheProvenance? = provenanceOwner.currentReplyCacheProvenance()
 
-    private fun isCurrentReplyCacheProvenance(expected: ReplyCacheProvenance): Boolean =
-        provenanceOwner.isCurrentReplyCacheProvenance(expected)
+    private fun isCurrentReplyCacheProvenanceForLocalSend(expected: ReplyCacheProvenance): Boolean =
+        provenanceOwner.isCurrentReplyCacheProvenanceForLocalSend(expected)
 
     /**
      * Phase 3b: the durable partition's head epoch, read BEFORE a page's HTTP request and handed to the durable
@@ -136,7 +137,7 @@ internal class ThreadDurableCacheGateway(
         val partition =
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return null
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         return RaftStoreThreading.runOffStoreDispatcher {
             loader.beginEnter(partition, channelId, (admission as? DurableScopeAdmission.ReplyThread)?.parent)
         }
@@ -151,7 +152,7 @@ internal class ThreadDurableCacheGateway(
         val partition =
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return null
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         return RaftStoreThreading.runOffStoreDispatcher { loader.requestStamp(partition) }
     }
 
@@ -173,7 +174,7 @@ internal class ThreadDurableCacheGateway(
     ) {
         val loader = enteredScopeSnapshotLoader ?: return
         RaftStoreThreading.runOffStoreDispatcher {
-            val stillCurrent = { isCurrentReplyCacheProvenance(context.provenance) }
+            val stillCurrent = { isCurrentReplyCacheProvenanceForLocalSend(context.provenance) }
             val effective =
                 ticket ?: run {
                     // Never read at write time: the stamp must predate the request (see above).
@@ -249,7 +250,7 @@ internal class ThreadDurableCacheGateway(
         val partition =
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return false
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return false
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return false
         RaftStoreThreading.runOffStoreDispatcher {
             extender.extendWithAdjacentPage(
                 partition = partition,
@@ -264,7 +265,7 @@ internal class ThreadDurableCacheGateway(
                 historyLimited = rawPage.historyLimited,
                 revAtRequest = revAtRequest,
                 replyCountByParentId = rawPage.replyCountsByParentId,
-            ) { isCurrentReplyCacheProvenance(context.provenance) }
+            ) { isCurrentReplyCacheProvenanceForLocalSend(context.provenance) }
         }
         return true
     }
@@ -296,7 +297,7 @@ internal class ThreadDurableCacheGateway(
         val partition =
             page.context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return skip("no_partition")
-        if (!isCurrentReplyCacheProvenance(page.context.provenance)) return skip("identity_changed")
+        if (!isCurrentReplyCacheProvenanceForLocalSend(page.context.provenance)) return skip("identity_changed")
         // The scope key is the response's, which may be a thread of this route's channel; never the route's by default.
         val response = page.rawPage.context ?: return skip("no_response_channel")
         val routeParent = (admission as? DurableScopeAdmission.ReplyThread)?.parent
@@ -316,7 +317,7 @@ internal class ThreadDurableCacheGateway(
                 historyLimited = page.rawPage.historyLimited,
                 revAtRequest = page.revAtRequest,
                 replyCountByParentId = page.rawPage.replyCountsByParentId,
-            ) { isCurrentReplyCacheProvenance(page.context.provenance) }
+            ) { isCurrentReplyCacheProvenanceForLocalSend(page.context.provenance) }
         }
         return true
     }
@@ -360,7 +361,7 @@ internal class ThreadDurableCacheGateway(
         val partition =
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return false
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return false
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return false
         RaftStoreThreading.runOffStoreDispatcher {
             extender.applyLatestPageAfterBaseline(
                 partition = partition,
@@ -374,7 +375,7 @@ internal class ThreadDurableCacheGateway(
                 historyLimited = rawPage.historyLimited,
                 requestHeadEpoch = headEpochAtRequest,
                 revAtRequest = revAtRequest,
-            ) { isCurrentReplyCacheProvenance(context.provenance) }
+            ) { isCurrentReplyCacheProvenanceForLocalSend(context.provenance) }
         }
         return true
     }
@@ -411,7 +412,7 @@ internal class ThreadDurableCacheGateway(
         val partition =
             resolution.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return null
-        if (!isCurrentReplyCacheProvenance(resolution.provenance)) return null
+        if (!isCurrentReplyCacheProvenanceForLocalSend(resolution.provenance)) return null
         return RaftStoreThreading.runOffStoreDispatcher {
             extender.beginLatestPageBaseline(
                 partition,
@@ -437,7 +438,7 @@ internal class ThreadDurableCacheGateway(
         val partition =
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return null
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         return extender.threadJoinConfirmations().filter { confirmed ->
             confirmed.partition == partition &&
                 confirmed.threadScopeId == channelId &&
@@ -458,7 +459,7 @@ internal class ThreadDurableCacheGateway(
         context: ReplyCacheProducerContext,
     ): Map<String, RaftCachedThreadReplyWindow> {
         val cache = durableLastKnownReader?.replyWindowCache ?: return emptyMap()
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return emptyMap()
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return emptyMap()
         return cache.peekLoaded(page)
     }
 
@@ -468,9 +469,9 @@ internal class ThreadDurableCacheGateway(
         parentMessageIds: Collection<String> = emptyList(),
     ): Map<String, RaftCachedThreadReplyWindow> {
         val cache = durableLastKnownReader?.replyWindowCache ?: return emptyMap()
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return emptyMap()
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return emptyMap()
         val windows = RaftStoreThreading.runOffStoreDispatcher { cache.load(page, parentMessageIds) }
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return emptyMap()
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return emptyMap()
         return windows
     }
 
@@ -485,9 +486,9 @@ internal class ThreadDurableCacheGateway(
     ): Map<String, RaftCachedThreadReplyWindow> {
         if (parentMessageIds.isEmpty()) return emptyMap()
         val cache = durableLastKnownReader?.replyWindowCache ?: return emptyMap()
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return emptyMap()
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return emptyMap()
         val windows = RaftStoreThreading.runOffStoreDispatcher { cache.loadParents(page, parentMessageIds) }
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return emptyMap()
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return emptyMap()
         return windows
     }
 
@@ -522,7 +523,7 @@ internal class ThreadDurableCacheGateway(
         val partition =
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return payload
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return payload
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return payload
         val enriched =
             withContext(durableDbDispatcher) {
                 payload.withUnifiedLocalChildThreadInlineReplies(
@@ -532,7 +533,7 @@ internal class ThreadDurableCacheGateway(
                     memberResolver = { memberId -> resolveLocalMemberProfile(context.provenance.serverId, memberId) },
                 )
             }
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return payload
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return payload
         return enriched
     }
 
@@ -545,9 +546,9 @@ internal class ThreadDurableCacheGateway(
         context: ReplyCacheProducerContext,
     ) {
         val prewarm = prewarmDurableMessageCards ?: return
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return
         withContext(durableDbDispatcher) {
-            if (!isCurrentReplyCacheProvenance(context.provenance)) return@withContext
+            if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return@withContext
             prewarm(context.provenance, payload)
         }
     }
@@ -584,7 +585,7 @@ internal class ThreadDurableCacheGateway(
     ) {
         if (snapshots.isEmpty() || !page.isValid()) return
         if (page.principalId != expectedProvenance.principalId || page.serverId != expectedProvenance.serverId) return
-        if (!isCurrentReplyCacheProvenance(expectedProvenance)) return
+        if (!isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) return
         val syncStore = durableLastKnownReader?.threadRepliesSyncStore
         if (syncStore != null) {
             syncStore.ingestAuthoritativeSummaries(
@@ -630,7 +631,7 @@ internal class ThreadDurableCacheGateway(
         expectedProvenance: ReplyCacheProvenance,
     ): Long? {
         val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return null
-        if (!isCurrentReplyCacheProvenance(expectedProvenance)) return null
+        if (!isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) return null
         return syncStore.beginAuthoritativeRebaseline(expectedProvenance.environmentId, page)
     }
 
@@ -653,7 +654,7 @@ internal class ThreadDurableCacheGateway(
         snapshots: List<ThreadRepliesAuthoritativeSnapshot>,
     ): Boolean {
         val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return false
-        if (!isCurrentReplyCacheProvenance(expectedProvenance)) {
+        if (!isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) {
             syncStore.abortAuthoritativeRebaseline(expectedProvenance.environmentId, page, generation)
             return false
         }
@@ -679,7 +680,7 @@ internal class ThreadDurableCacheGateway(
     ) {
         val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return
         val provenance = currentReplyCacheProvenance() ?: return
-        if (expectedProvenance != null && provenance != expectedProvenance) return
+        if (expectedProvenance != null && !provenance.isCurrentOrSuccessorForLocalSend(expectedProvenance)) return
         if (page.principalId != provenance.principalId || page.serverId != provenance.serverId) return
         syncStore.ingestLiveThreadUpdated(
             environmentId = provenance.environmentId,
@@ -697,7 +698,7 @@ internal class ThreadDurableCacheGateway(
     ) {
         val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return
         val provenance = currentReplyCacheProvenance() ?: return
-        if (expectedProvenance != null && provenance != expectedProvenance) return
+        if (expectedProvenance != null && !provenance.isCurrentOrSuccessorForLocalSend(expectedProvenance)) return
         if (page.principalId != provenance.principalId || page.serverId != provenance.serverId) return
         syncStore.ingestLiveThreadReplyUpdated(
             environmentId = provenance.environmentId,
@@ -742,7 +743,7 @@ internal class ThreadDurableCacheGateway(
         windows: Map<String, RaftCachedThreadReplyWindow>,
     ) {
         val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return
-        if (windows.isEmpty() || !isCurrentReplyCacheProvenance(expectedProvenance)) return
+        if (windows.isEmpty() || !isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) return
         syncStore.seedLocalCacheWindows(expectedProvenance.environmentId, page, windows)
     }
 
@@ -754,7 +755,7 @@ internal class ThreadDurableCacheGateway(
         model: ThreadRepliesReadModel,
     ) {
         val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return
-        if (model.replies.isEmpty() || !isCurrentReplyCacheProvenance(expectedProvenance)) return
+        if (model.replies.isEmpty() || !isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) return
         syncStore.seedLocalChildSynthesized(
             environmentId = expectedProvenance.environmentId,
             page = page,
@@ -769,7 +770,7 @@ internal class ThreadDurableCacheGateway(
         expectedProvenance: ReplyCacheProvenance,
     ): Map<String, ThreadReplyScopeProjection> {
         val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return emptyMap()
-        if (!isCurrentReplyCacheProvenance(expectedProvenance)) return emptyMap()
+        if (!isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) return emptyMap()
         return syncStore.peekPageProjections(expectedProvenance.environmentId, page)
     }
 
@@ -778,7 +779,7 @@ internal class ThreadDurableCacheGateway(
         expectedProvenance: ReplyCacheProvenance,
     ): StateFlow<Map<String, ThreadReplyScopeProjection>>? {
         val syncStore = durableLastKnownReader?.threadRepliesSyncStore ?: return null
-        if (!isCurrentReplyCacheProvenance(expectedProvenance)) return null
+        if (!isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) return null
         return syncStore.observePageProjections(expectedProvenance.environmentId, page)
     }
 
@@ -801,10 +802,10 @@ internal class ThreadDurableCacheGateway(
         val partition =
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return
         val allowedScopeKinds = routeIdentity.durableScopeKinds()
         withContext(durableDbDispatcher) {
-            if (!isCurrentReplyCacheProvenance(context.provenance)) return@withContext
+            if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return@withContext
             reader.touchConversationUserAccess(
                 partition = partition,
                 channelId = channelId,
@@ -841,7 +842,7 @@ internal class ThreadDurableCacheGateway(
         val partition =
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return null
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         // RFC v9 §6.3 Guardrail 3: on same-account re-login, block cached conversation display
         // until the server's authoritative channel list reconciles & evicts revoked scopes.
         if (isDurableReadBlockedByReLoginReconcile(partition.environmentId, partition.serverId, partition.principalId)) {
@@ -885,7 +886,7 @@ internal class ThreadDurableCacheGateway(
                     memberResolver = memberResolver,
                     diagnostics = diagnosticsLogger,
                 ) ?: return@runOffStoreDispatcher null
-            if (!isCurrentReplyCacheProvenance(context.provenance)) return@runOffStoreDispatcher null
+            if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return@runOffStoreDispatcher null
             SharedThreadDurableLastKnownResult(
                 payload = unifiedPayload,
                 scope = canonicalResult?.scope,
@@ -943,7 +944,7 @@ internal class ThreadDurableCacheGateway(
                     null
                 }
         if (timelinePage != null) {
-            if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+            if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
             if (timelinePage.scope.scopeKind !in allowedScopeKinds) {
                 diagnosticsLogger(
                     "thread_durable_last_known threadId=$channelId outcome=surface_mismatch " +
@@ -1072,10 +1073,10 @@ internal class ThreadDurableCacheGateway(
             } ?: return null
         // The disk read suspended; a sign-out / account switch in between must not let identity A's
         // rows act under identity B's route. Rendering is ALSO refused by the commit gate in start()
-        // (`withCurrentReplyCacheProvenance`), but `seedThreadAuthorProfiles` runs upstream of that
+        // (`withCurrentReplyCacheProvenanceForLocalSend`), but `seedThreadAuthorProfiles` runs upstream of that
         // gate: without this check A's author profiles would be written into the process-wide
         // `serverMembersStore` before the frame is rejected. This line guards the write, not the display.
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         if (frame.scope.scopeKind !in allowedScopeKinds) {
             diagnosticsLogger(
                 "thread_durable_last_known threadId=$channelId outcome=surface_mismatch " +
@@ -1173,7 +1174,7 @@ internal class ThreadDurableCacheGateway(
         val partition =
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return refuse("no_partition")
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return refuse("identity_changed")
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return refuse("identity_changed")
         val pageSize = threadPageSize(partition.serverId)
         val timelineAnchor =
             ThreadDurableTimelineAnchor.Before(
@@ -1189,7 +1190,7 @@ internal class ThreadDurableCacheGateway(
                         reader.readReplyThreadTimeline(partition, channelId, admission.parent, timelineAnchor, touchUserAccess = false)
                 }
             if (timelinePage != null) {
-                if (!isCurrentReplyCacheProvenance(context.provenance)) return@runOffStoreDispatcher refuse("identity_changed")
+                if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return@runOffStoreDispatcher refuse("identity_changed")
                 if (timelinePage.scope.scopeKind !in allowedScopeKinds) return@runOffStoreDispatcher refuse("surface_mismatch")
                 if (!timelinePage.insideProvenSegment) return@runOffStoreDispatcher refuse("segment_edge")
                 val messages =
@@ -1241,7 +1242,7 @@ internal class ThreadDurableCacheGateway(
                     is DurableScopeAdmission.ReplyThread ->
                         reader.readReplyThreadBefore(partition, channelId, admission.parent, beforeSeq, pageSize)
                 } ?: return@runOffStoreDispatcher refuse("no_frame")
-            if (!isCurrentReplyCacheProvenance(context.provenance)) return@runOffStoreDispatcher refuse("identity_changed")
+            if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return@runOffStoreDispatcher refuse("identity_changed")
             if (page.scope.scopeKind !in allowedScopeKinds) return@runOffStoreDispatcher refuse("surface_mismatch")
             val messages =
                 page.envelopes.mapNotNull { envelope ->
@@ -1304,7 +1305,7 @@ internal class ThreadDurableCacheGateway(
         val partition =
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return refuse("no_partition")
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return refuse("identity_changed")
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return refuse("identity_changed")
         val pageSize = threadPageSize(partition.serverId)
         val timelineAnchor =
             ThreadDurableTimelineAnchor.After(
@@ -1319,7 +1320,7 @@ internal class ThreadDurableCacheGateway(
                     is DurableScopeAdmission.ReplyThread ->
                         reader.readReplyThreadTimeline(partition, channelId, admission.parent, timelineAnchor, touchUserAccess = false)
                 } ?: return@runOffStoreDispatcher refuse("no_timeline_reader")
-            if (!isCurrentReplyCacheProvenance(context.provenance)) return@runOffStoreDispatcher refuse("identity_changed")
+            if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return@runOffStoreDispatcher refuse("identity_changed")
             if (timelinePage.scope.scopeKind !in allowedScopeKinds) return@runOffStoreDispatcher refuse("surface_mismatch")
             if (!timelinePage.insideProvenSegment) return@runOffStoreDispatcher refuse("segment_edge")
             val messages =
@@ -1429,7 +1430,7 @@ internal class ThreadDurableCacheGateway(
         val partition =
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return skip("no_partition")
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return skip("identity_changed")
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return skip("identity_changed")
         RaftStoreThreading.runOffStoreDispatcher {
             loader.persistReplyThreadPrewarmPage(
                 partition = partition,
@@ -1442,7 +1443,7 @@ internal class ThreadDurableCacheGateway(
                 historyLimited = rawPage.historyLimited,
                 requestHeadEpoch = headEpochAtRequest,
                 revAtRequest = revAtRequest,
-            ) { isCurrentReplyCacheProvenance(context.provenance) }
+            ) { isCurrentReplyCacheProvenanceForLocalSend(context.provenance) }
         }
     }
 
@@ -1464,7 +1465,7 @@ internal class ThreadDurableCacheGateway(
         val partition =
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return null
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         val allowedScopeKinds = routeIdentity.durableScopeKinds()
         val fallbackScopeKind =
             when (routeIdentity.surfaceKind) {
@@ -1489,7 +1490,7 @@ internal class ThreadDurableCacheGateway(
             parentWatch = parentWatch,
             historyLimited = historyLimited,
             dbDispatcher = durableDbDispatcher,
-            isSessionCurrent = { isCurrentReplyCacheProvenance(context.provenance) },
+            isSessionCurrent = { isCurrentReplyCacheProvenanceForLocalSend(context.provenance) },
             // SharedThreadStore.watchUnifiedScopeProjection drops initial baseline emissions
             // (`lastChangeReason == null && !evicted`) because startRoute already loaded the
             // first-frame payload; skip the redundant full SQLite snapshot read on route open.
@@ -1518,7 +1519,7 @@ internal class ThreadDurableCacheGateway(
         val partition =
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return null
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         val allowedScopeKinds = routeIdentity.durableScopeKinds()
         val (rawSegments, latestStoredSeq) =
             withContext(durableDbDispatcher) {
@@ -1531,7 +1532,7 @@ internal class ThreadDurableCacheGateway(
                     }
                 segs to latest
             }
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         val syncSegments =
             rawSegments.map { segment ->
                 SyncMessageSegment(

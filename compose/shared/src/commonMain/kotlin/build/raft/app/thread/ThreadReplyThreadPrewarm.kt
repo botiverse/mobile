@@ -24,6 +24,7 @@ import build.raft.app.data.ThreadActionResult
 import build.raft.app.data.authSessionRequiredResult
 import build.raft.app.durableMessagePartitionOrNull
 import build.raft.app.get
+import build.raft.app.isCurrentOrSuccessorForLocalSend
 import build.raft.app.messages
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
@@ -84,8 +85,8 @@ internal class ThreadReplyThreadPrewarm(
     private val replyCacheProvenanceLock: SynchronizedObject get() = provenanceOwner.replyCacheProvenanceLock
     private val replyCacheProvenance: StateFlow<ReplyCacheProvenance?> get() = provenanceOwner.replyCacheProvenanceState
 
-    private fun isCurrentReplyCacheProvenance(expected: ReplyCacheProvenance): Boolean =
-        provenanceOwner.isCurrentReplyCacheProvenance(expected)
+    private fun isCurrentReplyCacheProvenanceForLocalSend(expected: ReplyCacheProvenance): Boolean =
+        provenanceOwner.isCurrentReplyCacheProvenanceForLocalSend(expected)
 
     private fun seedThreadAuthorProfiles(serverId: String?, payload: RaftThreadScreenPayload, source: String) =
         seedAuthorProfiles(serverId, payload, source)
@@ -162,7 +163,9 @@ internal class ThreadReplyThreadPrewarm(
         threadChannelId: String
     ): Boolean =
         synchronized(replyCacheProvenanceLock) {
-            if (replyCacheProvenance.value != provenance) return@synchronized false
+            if (replyCacheProvenance.value?.isCurrentOrSuccessorForLocalSend(provenance) != true) {
+                return@synchronized false
+            }
             cacheReplyThreadResolution(
                 provenance.namespaceId,
                 parentChannelId,
@@ -399,7 +402,7 @@ internal class ThreadReplyThreadPrewarm(
                 ownerScopeId = payloadOwnerScopeId,
                 pooled = !marker.pressed,
             ) {
-                if (!isCurrentReplyCacheProvenance(resolutionScope.provenance)) {
+                if (!isCurrentReplyCacheProvenanceForLocalSend(resolutionScope.provenance)) {
                     return@prewarm staleReplyCacheProvenanceResult()
                 }
                 rateLimitPausedResultOrNull(resolutionScope.provenance)?.let { return@prewarm it }
@@ -417,6 +420,7 @@ internal class ThreadReplyThreadPrewarm(
                         }
                 ) {
                     is FocusedInitialContextOutcome.Loaded -> outcome.result
+                    FocusedInitialContextOutcome.ProvenanceStale -> staleReplyCacheProvenanceResult()
                     // The context answered for another conversation (or not at all): nothing to warm.
                     else -> DataResult.Error(ScreenError(code = "thread_prewarm_context_mismatch", retryable = false))
                 }

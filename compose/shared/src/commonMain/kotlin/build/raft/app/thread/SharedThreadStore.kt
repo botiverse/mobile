@@ -75,6 +75,7 @@ import build.raft.app.ReplyCacheProvenance
 import build.raft.app.ReplyCacheProvenanceStaleCode
 import build.raft.app.ThreadRouteIdentity
 import build.raft.app.canRetainThreadPageFor
+import build.raft.app.isCurrentOrSuccessorForLocalSend
 import build.raft.app.normalizedThreadChannelKind
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -1738,7 +1739,7 @@ internal class SharedThreadStore(
         var publishedImmediateFrame: RaftThreadScreenPayload? = null
         var immediateFrameKeptAccess = false
         if (immediateFirstFrameCandidate != null && producerContext != null) {
-            if (dataSource.isCurrentReplyCacheProvenance(producerContext.provenance)) {
+            if (dataSource.isCurrentReplyCacheProvenanceForLocalSend(producerContext.provenance)) {
                 dataSource.seedThreadAuthorProfiles(
                     serverId = session?.currentServerId,
                     payload = immediateFirstFrameCandidate,
@@ -1782,7 +1783,7 @@ internal class SharedThreadStore(
                     return@withLock
                 }
                 val admitted =
-                    dataSource.withCurrentReplyCacheProvenance(producerContext.provenance) {
+                    dataSource.withCurrentReplyCacheProvenanceForLocalSend(producerContext.provenance) {
                         visiblePayloadOwnerScopeId = payloadOwnerScopeId
                         reduceState {
                             val seededPayload = immediateReplyParentSeed?.payload ?: immediateVisiblePayload
@@ -2010,7 +2011,7 @@ internal class SharedThreadStore(
                 }
                 val admitted =
                     producerContext?.let { context ->
-                        dataSource.withCurrentReplyCacheProvenance(context.provenance) {
+                        dataSource.withCurrentReplyCacheProvenanceForLocalSend(context.provenance) {
                             immediateMemoryAdmitted = true
                             val livePayload = _state.value.payload
                             if (!shouldUpgradeImmediateFromDisk || durableLastKnownForFirstFrame == null) {
@@ -2328,7 +2329,7 @@ internal class SharedThreadStore(
                 }
                 val admitted =
                     producerContext?.let { context ->
-                        dataSource.withCurrentReplyCacheProvenance(context.provenance) {
+                        dataSource.withCurrentReplyCacheProvenanceForLocalSend(context.provenance) {
                             visiblePayloadOwnerScopeId = payloadOwnerScopeId
                             if (durableCandidateSelected) {
                                 adoptedDurableScope = durableLastKnownScope
@@ -2438,7 +2439,7 @@ internal class SharedThreadStore(
         delay(SharedThreadFirstFrameDelayMillis)
         if (
             staleTokenStillCurrent(staleToken, "thread_start", "highlight_mentions", routeContextPayload) &&
-            producerContext?.provenance?.let(dataSource::isCurrentReplyCacheProvenance) == true
+            producerContext?.provenance?.let(dataSource::isCurrentReplyCacheProvenanceForLocalSend) == true
         ) {
             val mentions = initialHighlightedMentions
             reduceState { current ->
@@ -2622,7 +2623,7 @@ internal class SharedThreadStore(
             cardPrewarmJob.join()
             if (
                 !staleTokenStillCurrent(staleToken, stagePrefix, "after_inline_replies", routeContextPayload) ||
-                !dataSource.isCurrentReplyCacheProvenance(producerContext.provenance)
+                !dataSource.isCurrentReplyCacheProvenanceForLocalSend(producerContext.provenance)
             ) {
                 return@coroutineScope null
             }
@@ -2666,9 +2667,9 @@ internal class SharedThreadStore(
                     if (!staleTokenStillCurrent(staleToken, "thread_durable_enrich", "apply", routeContextPayload)) {
                         return@withLock
                     }
-                    dataSource.withCurrentReplyCacheProvenance(producerContext.provenance) {
+                    dataSource.withCurrentReplyCacheProvenanceForLocalSend(producerContext.provenance) {
                         if (visiblePayloadOwnerScopeId != payloadOwnerScopeId) {
-                            return@withCurrentReplyCacheProvenance
+                            return@withCurrentReplyCacheProvenanceForLocalSend
                         }
                         reduceState { currentState ->
                             if (!routeStillCurrent(routeContextPayload, "thread_durable_enrich", "apply", currentState.payload)) {
@@ -2811,8 +2812,14 @@ internal class SharedThreadStore(
         val capturedEpoch =
             synchronized(syncCoreRepliesObserverLock) {
                 if (syncCoreRepliesObserverCleared) return
+                val existing = syncCoreRepliesObserverBinding
                 if (
-                    syncCoreRepliesObserverBinding == desiredBinding &&
+                    existing != null &&
+                    existing.page == desiredBinding.page &&
+                    (
+                        desiredBinding.provenance.isCurrentOrSuccessorForLocalSend(existing.provenance) ||
+                            existing.provenance.isCurrentOrSuccessorForLocalSend(desiredBinding.provenance)
+                        ) &&
                     syncCoreRepliesObserverJob?.isActive == true
                 ) {
                     return
@@ -2839,7 +2846,7 @@ internal class SharedThreadStore(
                 var firstEmission = true
                 projectionsFlow.collect { projections ->
                     if (
-                        !dataSource.isCurrentReplyCacheProvenance(provenance) ||
+                        !dataSource.isCurrentReplyCacheProvenanceForLocalSend(provenance) ||
                         !dataSource.isThreadRepliesSyncCoreEnabledFor(provenance.serverId)
                     ) {
                         cancelSyncCoreRepliesObserverIfMatches(desiredBinding)
@@ -4009,7 +4016,7 @@ internal class SharedThreadStore(
                 projections.collect { projection ->
                     // Initial baseline emission is already covered by startRoute's first-frame path.
                     if (projection.lastChangeReason == null && !projection.evicted) return@collect
-                    if (!dataSource.isCurrentReplyCacheProvenance(context.provenance)) {
+                    if (!dataSource.isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) {
                         unifiedScopeObserverJob?.cancel()
                         unifiedScopeObserverJob = null
                         return@collect
@@ -4081,7 +4088,7 @@ internal class SharedThreadStore(
                                     diagnostics = diagnostics,
                                 )
                             }
-                        if (!dataSource.isCurrentReplyCacheProvenance(context.provenance)) {
+                        if (!dataSource.isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) {
                             unifiedScopeObserverJob?.cancel()
                             unifiedScopeObserverJob = null
                             return@collect
@@ -5997,15 +6004,15 @@ internal class SharedThreadStore(
             } else {
                 null
             }
-        dataSource.withCurrentReplyCacheProvenance(context.provenance) {
+        dataSource.withCurrentReplyCacheProvenanceForLocalSend(context.provenance) {
             if (
                 !staleTokenStillCurrent(staleToken, "thread_jump", "durable_island_apply", focusRoute) ||
                 !routeStillCurrent(focusRoute, "thread_jump", "durable_island_apply")
             ) {
-                return@withCurrentReplyCacheProvenance
+                return@withCurrentReplyCacheProvenanceForLocalSend
             }
             if (visiblePayloadOwnerScopeId != null && visiblePayloadOwnerScopeId != ownerScopeId) {
-                return@withCurrentReplyCacheProvenance
+                return@withCurrentReplyCacheProvenanceForLocalSend
             }
             val restoredIsland =
                 dataSource.restorePendingLocalSends(

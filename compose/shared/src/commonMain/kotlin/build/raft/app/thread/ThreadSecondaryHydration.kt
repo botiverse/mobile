@@ -328,7 +328,7 @@ internal class ThreadSecondaryHydration(
                 beforeFocusedOriginCommit?.invoke(payloadBeforeCommit)
                 var committedPayload: RaftThreadScreenPayload? = null
                 var emitted = false
-                dataSource.withCurrentReplyCacheProvenance(originContext.provenance) {
+                dataSource.withCurrentReplyCacheProvenanceForLocalSend(originContext.provenance) {
                     storeState.update { currentState ->
                         emitted = false
                         committedPayload = null
@@ -582,7 +582,7 @@ internal class ThreadSecondaryHydration(
         val enriched: RaftThreadScreenPayload
         val replyProjectedEnriched: RaftThreadScreenPayload
         try {
-            if (!dataSource.isCurrentReplyCacheProvenance(expectedProvenance)) {
+            if (!dataSource.isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) {
                 dropForOwnerChange("before_summary")
                 return
             }
@@ -633,12 +633,12 @@ internal class ThreadSecondaryHydration(
                         is DataResult.NoPermission -> beforeFetch
                     }
                 }
-            if (!dataSource.isCurrentReplyCacheProvenance(expectedProvenance)) {
+            if (!dataSource.isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) {
                 dropForOwnerChange("after_summary")
                 return
             }
             val enrichedResult = dataSource.enrichSavedStatus(followedPayload, producerContext)
-            if (!dataSource.isCurrentReplyCacheProvenance(expectedProvenance)) {
+            if (!dataSource.isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) {
                 dropForOwnerChange("after_saved_status")
                 return
             }
@@ -688,7 +688,7 @@ internal class ThreadSecondaryHydration(
                 abortRebaseline()
             }
         }
-        if (!dataSource.isCurrentReplyCacheProvenance(expectedProvenance)) {
+        if (!dataSource.isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) {
             dropForOwnerChange("after_rebaseline")
             return
         }
@@ -782,7 +782,7 @@ internal class ThreadSecondaryHydration(
                     commitState(accepted)
                 }
             } else {
-                dataSource.withCurrentReplyCacheProvenance(expectedProvenance) {
+                dataSource.withCurrentReplyCacheProvenanceForLocalSend(expectedProvenance) {
                     commitState(accepted)
                 }
             }

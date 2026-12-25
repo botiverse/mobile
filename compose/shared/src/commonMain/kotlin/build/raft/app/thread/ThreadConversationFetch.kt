@@ -4,7 +4,9 @@ import build.raft.app.RaftTaskConversationChannelKind
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ReplyCacheProducerContext
 import build.raft.app.ReplyCacheProvenance
+import build.raft.app.ReplyCacheProvenanceStaleCode
 import build.raft.app.ReplyResolutionScope
+import build.raft.app.isCurrentOrSuccessorForLocalSend
 import build.raft.app.normalizedThreadChannelKind
 import build.raft.app.thread.SharedThreadDataSource.FocusedInitialContextOutcome
 import build.raft.app.thread.resolveThreadRouteIdentity
@@ -70,8 +72,8 @@ internal class ThreadConversationFetch(
 ) {
     private val onReplyThreadAccessValidatedForTest: (suspend () -> Unit)? get() = replyThreadAccessValidatedHook()
 
-    private fun isCurrentReplyCacheProvenance(expected: ReplyCacheProvenance): Boolean =
-        provenanceOwner.isCurrentReplyCacheProvenance(expected)
+    private fun isCurrentReplyCacheProvenanceForLocalSend(expected: ReplyCacheProvenance): Boolean =
+        provenanceOwner.isCurrentReplyCacheProvenanceForLocalSend(expected)
 
     private fun durableHeadEpochOrNull(provenance: ReplyCacheProvenance): Long? =
         durableCacheGateway.durableHeadEpochOrNull(provenance)
@@ -102,8 +104,22 @@ internal class ThreadConversationFetch(
         basePayload: RaftThreadScreenPayload
     ): Boolean {
         val currentScope = readReplyResolutionScope() ?: return false
-        return currentScope.provenance == expectedProvenance &&
+        if (
+            currentScope.provenance == expectedProvenance &&
             replyThreadAccessFlightKey(currentScope, basePayload) == expectedKey
+        ) {
+            return true
+        }
+        val currentKey = replyThreadAccessFlightKey(currentScope, basePayload) ?: return false
+        return expectedProvenance.bindingGeneration > 0L &&
+            currentScope.provenance.bindingGeneration == expectedProvenance.bindingGeneration &&
+            currentScope.provenance.isCurrentOrSuccessorForLocalSend(expectedProvenance) &&
+            isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance) &&
+            currentKey.environmentId == expectedKey.environmentId &&
+            currentKey.principalId == expectedKey.principalId &&
+            currentKey.serverId == expectedKey.serverId &&
+            currentKey.parentChannelId == expectedKey.parentChannelId &&
+            currentKey.parentMessageId == expectedKey.parentMessageId
     }
 
     internal suspend fun fetchThreadPage(
@@ -248,6 +264,9 @@ internal class ThreadConversationFetch(
         if (focusedContextOutcome is FocusedInitialContextOutcome.Loaded) {
             return focusedContextOutcome.result
         }
+        if (focusedContextOutcome is FocusedInitialContextOutcome.ProvenanceStale) {
+            return staleReplyCacheProvenanceResult()
+        }
         val focusMissing = focusedContextOutcome is FocusedInitialContextOutcome.TargetMissing
         val fallbackBase =
             if (focusMissing) {
@@ -391,6 +410,9 @@ internal class ThreadConversationFetch(
             when (contextResult) {
                 is DataResult.Content -> contextResult.data
                 is DataResult.Error -> {
+                    if (contextResult.error.code == ReplyCacheProvenanceStaleCode) {
+                        return FocusedInitialContextOutcome.ProvenanceStale
+                    }
                     if (isFinalFocusedMessageNotFoundError(contextResult.error)) {
                         val cause = contextResult.error.serverCode ?: contextResult.error.code
                         diagnosticsLogger(
@@ -587,6 +609,9 @@ internal class ThreadConversationFetch(
             }
         if (focusedContextOutcome is FocusedInitialContextOutcome.Loaded) {
             return@coroutineScope focusedContextOutcome.result
+        }
+        if (focusedContextOutcome is FocusedInitialContextOutcome.ProvenanceStale) {
+            return@coroutineScope staleReplyCacheProvenanceResult()
         }
         val focusMissing = focusedContextOutcome is FocusedInitialContextOutcome.TargetMissing
         val effectiveBase =
@@ -896,13 +921,16 @@ internal class ThreadConversationFetch(
                         candidate.kind != ConversationKind.Thread
                 }
         if (detail != null) {
-            if (!isCurrentReplyCacheProvenance(expectedProvenance)) {
+            if (!isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) {
                 diagnosticsLogger(
                     "conversation_directory_canonical_drop reason=stale_producer " +
                         "serverId=${expectedProvenance.serverId} channelId=${detail.channelId?.value.orEmpty()}"
                 )
             } else {
                 try {
+                    // Preserve the request's true provenance (including its original authGeneration)
+                    // so SharedConversationIdentityHub keeps newer post-rotation details ahead of
+                    // slower pre-rotation responses.
                     val published = canonicalConversationIdentityPublisher(expectedProvenance, detail)
                     if (published) {
                         storedConversationDetails?.recordCanonical(
@@ -927,13 +955,17 @@ internal class ThreadConversationFetch(
             }
         }
         val goneConversationId = loadedConversationId?.trim()?.takeIf { it.isNotEmpty() && result.isConversationGone() }
-        if (goneConversationId != null && storedConversationDetails != null && isCurrentReplyCacheProvenance(expectedProvenance)) {
+        if (
+            goneConversationId != null &&
+            storedConversationDetails != null &&
+            isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)
+        ) {
             // Deleted / no longer visible: its name and topic must not come back on a cold open.
             storedConversationDetails.remove(expectedProvenance.storedConversationDetailOwner(), goneConversationId)
         }
         if (
             !allowCapturedScopeResultAfterProvenanceChange &&
-            !isCurrentReplyCacheProvenance(expectedProvenance)
+            !isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)
         ) {
             return staleReplyCacheProvenanceResult()
         }

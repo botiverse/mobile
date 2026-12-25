@@ -207,7 +207,7 @@ internal class ThreadVisibleRead(
             return currentState.accessResolution == ThreadAccessResolution.Resolved &&
                 currentState.writeActionsEnabled &&
                 currentState.payload.resolveThreadRouteIdentity() == expectedRoute &&
-                dataSource.isCurrentReplyCacheProvenance(expectedProvenance)
+                dataSource.isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)
         }
         if (!authorityStillCurrent()) return
         val marker = authorityState.payload.visibleReadMarker(visibleTailIndex) ?: return
@@ -315,7 +315,7 @@ internal class ThreadVisibleRead(
             return currentState.accessResolution == ThreadAccessResolution.Resolved &&
                 currentState.writeActionsEnabled &&
                 currentState.payload.resolveThreadRouteIdentity() == expectedRoute &&
-                dataSource.isCurrentReplyCacheProvenance(expectedProvenance)
+                dataSource.isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)
         }
         if (!authorityStillCurrent()) return
         sendRead(marker, expectedProvenance, ::authorityStillCurrent)

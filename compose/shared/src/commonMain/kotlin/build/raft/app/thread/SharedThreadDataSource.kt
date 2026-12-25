@@ -409,7 +409,7 @@ internal class SharedThreadDataSource(
         context: ReplyCacheProducerContext,
     ): List<RaftThreadMessageItem> {
         val source = activityOpenSeedSource?.invoke() ?: return emptyList()
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return emptyList()
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return emptyList()
         return threadActivityOpenSeedMessages(
             source = source,
             routeIdentity = routeIdentity,
@@ -434,7 +434,7 @@ internal class SharedThreadDataSource(
         context: ReplyCacheProducerContext,
     ): String? {
         val source = activityOpenSeedSource?.invoke() ?: return null
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         return threadActivityOpenSeedTaskTitle(
             source = source,
             routeIdentity = routeIdentity,
@@ -448,7 +448,7 @@ internal class SharedThreadDataSource(
         context: ReplyCacheProducerContext,
     ): ThreadPreReadUnreadSeed? {
         val source = activityOpenSeedSource?.invoke() ?: return null
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         return threadActivityOpenSeedPreReadUnread(
             source = source,
             routeIdentity = routeIdentity,
@@ -1345,7 +1345,7 @@ internal class SharedThreadDataSource(
     ): Int? {
         if (routeIdentity.surfaceKind != RaftThreadSurfaceKind.ReplyThread) return null
         val source = activityOpenSeedSource?.invoke() ?: return null
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         if (source.ownerServerId != context.provenance.serverId) return null
         if (source.ownerUserId != null && source.ownerUserId != context.provenance.principalId) return null
         val stream = routeIdentity.timelineChannelId ?: return null
@@ -1415,7 +1415,7 @@ internal class SharedThreadDataSource(
         basePayload: RaftThreadScreenPayload,
         context: ReplyCacheProducerContext
     ): ScreenError? {
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         val resolutionScope =
             ReplyResolutionScope(
                 session = context.session,
@@ -1430,7 +1430,7 @@ internal class SharedThreadDataSource(
         basePayload: RaftThreadScreenPayload,
         context: ReplyCacheProducerContext,
     ): Boolean {
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return false
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return false
         val resolutionScope =
             ReplyResolutionScope(
                 session = context.session,
@@ -1439,7 +1439,7 @@ internal class SharedThreadDataSource(
             )
         val key = replyThreadAccessFlightKey(resolutionScope, basePayload) ?: return true
         payloadCache.clearReplyThreadAccessFailure(key)
-        return isCurrentReplyCacheProvenance(context.provenance)
+        return isCurrentReplyCacheProvenanceForLocalSend(context.provenance)
     }
 
     private fun replyThreadAccessFlightKey(
@@ -1917,14 +1917,14 @@ internal class SharedThreadDataSource(
         payload: RaftThreadScreenPayload,
         expectedContext: ReplyCacheProducerContext,
     ): DataResult<RaftThreadScreenPayload> {
-        if (!isCurrentReplyCacheProvenance(expectedContext.provenance)) {
+        if (!isCurrentReplyCacheProvenanceForLocalSend(expectedContext.provenance)) {
             return staleReplyCacheProvenanceResult()
         }
         val serverId =
             expectedContext.provenance.serverId.takeIf { it.isNotBlank() }?.let(::ServerId)
                 ?: return DataResult.Content(payload)
         val result = payload.withSavedStatus(serverId)
-        if (!isCurrentReplyCacheProvenance(expectedContext.provenance)) {
+        if (!isCurrentReplyCacheProvenanceForLocalSend(expectedContext.provenance)) {
             return staleReplyCacheProvenanceResult()
         }
         return DataResult.Content(result)
@@ -2338,14 +2338,14 @@ internal class SharedThreadDataSource(
         if (channelId.isBlank()) {
             return DataResult.Error(ScreenError(code = "thread_id_missing", retryable = false))
         }
-        if (expectedProvenance != null && !isCurrentReplyCacheProvenance(expectedProvenance)) {
+        if (expectedProvenance != null && !isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) {
             return staleReplyCacheProvenanceResult()
         }
         val coordinator = readReceiptCoordinator
         val ownerFactory = readReceiptOwnerFactory
         if (coordinator != null && ownerFactory != null) {
             val session = readSession() ?: return authSessionRequiredResult()
-            if (expectedProvenance != null && !isCurrentReplyCacheProvenance(expectedProvenance)) {
+            if (expectedProvenance != null && !isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) {
                 return staleReplyCacheProvenanceResult()
             }
             val serverId =
@@ -2355,7 +2355,7 @@ internal class SharedThreadDataSource(
             val owner = ownerFactory(serverId, session.user.id)
             return coordinator.awaitReadToSeq(owner, ChannelId(channelId), latestSeq ?: 0L)
         }
-        if (expectedProvenance != null && !isCurrentReplyCacheProvenance(expectedProvenance)) {
+        if (expectedProvenance != null && !isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) {
             return staleReplyCacheProvenanceResult()
         }
         val response =
@@ -2411,7 +2411,7 @@ internal class SharedThreadDataSource(
         val coordinator = readReceiptCoordinator ?: return null
         val ownerFactory = readReceiptOwnerFactory ?: return null
         if (channelId.isBlank()) return false
-        if (!isCurrentReplyCacheProvenance(expectedProvenance)) return false
+        if (!isCurrentReplyCacheProvenanceForLocalSend(expectedProvenance)) return false
         val serverId =
             expectedProvenance.serverId.takeIf { it.isNotBlank() }
                 ?: return false
@@ -2435,6 +2435,7 @@ internal class SharedThreadDataSource(
     internal sealed interface FocusedInitialContextOutcome {
         data class Loaded(val result: DataResult<RaftThreadScreenPayload>) : FocusedInitialContextOutcome
         data class TargetMissing(val cause: String) : FocusedInitialContextOutcome
+        data object ProvenanceStale : FocusedInitialContextOutcome
         data object NotAttemptedOrTransient : FocusedInitialContextOutcome
     }
 
