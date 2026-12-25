@@ -422,7 +422,7 @@ import kotlin.time.TimeSource
                 expectedAuthority == null ||
                     (
                         expectedAuthority.matchesCurrentEnvironment(liveBaseUrl) &&
-                            session.matchesExpectedAuthority(expectedAuthority, effectiveServerId, liveBaseUrl)
+                            session.matchesExpectedAuthorityForRequest(expectedAuthority, effectiveServerId, liveBaseUrl)
                         )
             if (authorityValid && effectiveServerId.isNotEmpty() && sessionUserId.isNotEmpty()) {
                 val channelKey =
@@ -1768,7 +1768,7 @@ import kotlin.time.TimeSource
             return false
         }
         val session = sessionStore.readSession() ?: return false
-        return session.matchesExpectedAuthority(
+        return session.matchesExpectedAuthorityForRequest(
             expected = expected,
             effectiveServerId = expected.serverId,
             effectiveEnvironmentId = environment,

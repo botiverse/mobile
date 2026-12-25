@@ -150,7 +150,7 @@ import kotlinx.coroutines.withContext
             }
         if (
             expectedAuthority != null &&
-                !session.matchesExpectedAuthority(
+                !session.matchesExpectedAuthorityForRequest(
                     expectedAuthority,
                     serverId,
                     environmentIdProvider(),
@@ -163,10 +163,13 @@ import kotlinx.coroutines.withContext
         }
 
         // Proactive single-flight refresh when the stored JWT access token is already expired or
-        // about to expire (#proj-mobile:#269). Skipped for bound mutations (`expectedAuthority != null`),
-        // whose token witness must never rotate transparently ahead of the first attempt.
+        // about to expire (#proj-mobile:#269). Skipped for strict single-mutation witnesses
+        // (`expectedAuthority != null && !expectedAuthority.allowTokenRotation`), whose token
+        // witness must never rotate transparently ahead of the first attempt; long-running
+        // multi-step flows (chunked attachment uploads, #raft-feature-flag:#163) opt in via
+        // `allowTokenRotation = true` while still enforcing account/server/environment identity.
         var activeSession = session
-        if (expectedAuthority == null) {
+        if (expectedAuthority == null || expectedAuthority.allowTokenRotation) {
             when (
                 val proactive =
                     refreshProactivelyIfNeeded(
@@ -176,6 +179,16 @@ import kotlinx.coroutines.withContext
                     )
             ) {
                 is RaftProactiveRefreshResult.Proceed -> {
+                    if (
+                        expectedAuthority != null &&
+                            !proactive.session.matchesExpectedAuthorityForRequest(
+                                expectedAuthority,
+                                serverId,
+                                environmentIdProvider(),
+                            )
+                    ) {
+                        return authorityChangedResponse()
+                    }
                     if (requireServerId && serverId.isBlank()) {
                         return sessionExpiredResponse()
                     }
@@ -247,7 +260,7 @@ import kotlinx.coroutines.withContext
         val retryServerId = serverId
         if (
             expectedAuthority != null &&
-                !refreshed.matchesExpectedAuthority(
+                !refreshed.matchesExpectedAuthorityForRequest(
                     expectedAuthority,
                     retryServerId,
                     environmentIdProvider(),
@@ -340,7 +353,26 @@ import kotlinx.coroutines.withContext
      * operation must always carry a normalized, non-blank environment id.
      */
     val environmentId: String = "",
+    /**
+     * When `true` (long-running direct/chunked attachment upload flows, `#raft-feature-flag:#163`),
+     * transparent access/refresh token rotation for the exact same `(environmentId, accountId,
+     * serverId)` session is permitted instead of aborting mid-transfer with `auth_authority_changed`.
+     * Sign-out, account switch, server switch, and environment switch still fail closed.
+     */
+    val allowTokenRotation: Boolean = false,
 )
+
+@RaftCoreInternalApi fun StoredAuthSession.matchesExpectedAuthorityForRequest(
+    expected: RaftExpectedAuthBinding,
+    effectiveServerId: String,
+    effectiveEnvironmentId: String? = null,
+): Boolean =
+    if (expected.allowTokenRotation) {
+        accessToken.isNotBlank() &&
+            matchesExpectedAuthorityIdentity(expected, effectiveServerId, effectiveEnvironmentId)
+    } else {
+        matchesExpectedAuthority(expected, effectiveServerId, effectiveEnvironmentId)
+    }
 
 @RaftCoreInternalApi fun StoredAuthSession.matchesExpectedAuthority(
     expected: RaftExpectedAuthBinding,

@@ -18,7 +18,7 @@ import build.raft.app.data.ScreenError
 import build.raft.app.data.ThreadApiResult
 import build.raft.app.data.ThreadAttachmentOpenTarget
 import build.raft.app.data.map
-import build.raft.app.data.matchesExpectedAuthority
+import build.raft.app.data.matchesExpectedAuthorityForRequest
 import build.raft.app.data.normalizedEnvironmentId
 import build.raft.app.model.AttachmentId
 import build.raft.app.model.ChannelId
@@ -77,7 +77,7 @@ internal class ThreadAttachmentTransfers(
         val repository =
             conversationRepository
                 ?: return null
-        val authority = captureExternalShareSendAuthority() ?: return null
+        val authority = captureExternalShareSendAuthority()?.copy(allowTokenRotation = true) ?: return null
         return (repository as? RealConversationRepository)
             ?.directAttachmentUploadOperation(authority, diagnosticsLogger)
     }
@@ -172,7 +172,7 @@ internal class ThreadAttachmentTransfers(
         val expectedEnvironment = expected.environmentId.normalizedEnvironmentId()
         return expectedEnvironment.isNotBlank() &&
             environmentId == expectedEnvironment &&
-            session.matchesExpectedAuthority(
+            session.matchesExpectedAuthorityForRequest(
                 expected = expected,
                 effectiveServerId = expected.serverId,
                 effectiveEnvironmentId = environmentId,

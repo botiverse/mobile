@@ -873,6 +873,62 @@ class DirectAttachmentUploadNetworkContractTest {
     }
 
     @Test
+    fun directUploadOperationSurvivesTransparentTokenRotationWhileRejectingServerSwitch() = runBlocking {
+        val store = authenticatedSessionStore()
+        val executor = RecordingExecutor()
+        val networkClient =
+            SharedRaftNetworkClient(
+                sessionStore = store,
+                baseUrl = ApiBaseUrl,
+                executor = executor,
+            )
+        val repository =
+            RealConversationRepository(
+                sessionStore = store,
+                networkClient = networkClient,
+                routeEnvironmentIdProvider = { ApiBaseUrl },
+            )
+        val operation = requireNotNull(repository.directAttachmentUploadOperation(expectedBinding()))
+        assertTrue(operation.authority.allowTokenRotation)
+
+        // Simulate transparent access + refresh token rotation mid-upload (same user, server, env).
+        val current = requireNotNull(store.readSession())
+        store.saveSession(current.copy(accessToken = "rotated-access-token", refreshToken = "rotated-refresh-token"))
+
+        val partUrl =
+            AttachmentUploadPartUrl(
+                partNumber = 1,
+                url = PresignedUrl,
+                headers = mapOf("Content-Length" to "3"),
+            )
+        val rotatedPartResp =
+            networkClient.boundTo(operation.authority).putAttachmentUploadPartBytes(
+                priority = DataRequestPriority.Foreground,
+                part = partUrl,
+                bytes = byteArrayOf(1, 2, 3),
+            )
+        assertEquals(200, rotatedPartResp.code)
+
+        // Switching server mid-upload still fails closed with 409 auth_authority_changed.
+        store.saveSession(
+            current.copy(
+                accessToken = "rotated-access-token",
+                refreshToken = "rotated-refresh-token",
+                selectedServerId = "server-2",
+                servers = current.servers + StoredAuthServer(id = "server-2", name = "Other"),
+            )
+        )
+        val switchedServerResp =
+            networkClient.boundTo(operation.authority).putAttachmentUploadPartBytes(
+                priority = DataRequestPriority.Foreground,
+                part = partUrl,
+                bytes = byteArrayOf(1, 2, 3),
+            )
+        assertEquals(409, switchedServerResp.code)
+        assertContains(switchedServerResp.errorBodyText.orEmpty(), "auth_authority_changed")
+    }
+
+    @Test
     fun directFilePutUsesResolverStatInsteadOfCallerHintAndClosesAfterSuccess() = runBlocking {
         val source = CountingChunkSource(totalBytes = 3L)
         val resolver =
