@@ -485,115 +485,141 @@ internal class ThreadAppLinkCardPress(
         secrets: MutableMap<String, String>?,
         onKeepOpen: ((Map<String, String>) -> Unit)?,
     ) {
+        var settled = false
+
         fun stayOpen(next: PendingConfirmation) {
+            settled = true
             confirming = next
             if (secrets != null) {
                 onKeepOpen?.invoke(secrets)
-                secrets.clear()
             }
         }
 
         fun closeAndClear() {
+            settled = true
             confirming = null
-            secrets?.clear()
-        }
-
-        val read = pressReread(host)
-        if (!read) {
-            host.toastWithIntent(refreshFailedText, RaftToastIntent.Warning)
-            stayOpen(pending.copy(executing = false, descriptionChanged = false))
-            return
-        }
-        val fresh = host.held?.invoke(card.url)
-        val matchedButton = fresh?.sameExecuteButton(opened.action)
-        val freshHandle = fresh?.handles?.get(pending.actionId)
-        val freshSealTo = fresh?.sealsTo?.get(pending.actionId)
-        val sealMatches = sameOptionalSealTarget(freshSealTo, pending.sealTo)
-        if (
-            fresh == null ||
-            matchedButton == null ||
-            freshHandle == null ||
-            fresh.claimedRevision.isEmpty() ||
-            fresh.cardRevision != opened.card.cardRevision ||
-            fresh.claimedRevision != opened.card.claimedRevision ||
-            matchedButton.action != opened.action ||
-            !sealMatches
-        ) {
-            host.toastWithIntent(sealStaleText, RaftToastIntent.Warning)
-            closeAndClear()
-            return
         }
 
         var execHandle = pending.handle
         var execPrepared = pending.prepared!!
-        var execSealTo = pending.sealTo
+        var sealedToSend: String? = null
+        var shouldExecute = false
 
-        if (linkCardFormRanOut(opened, pending.sealTo, host.nowMillis())) {
-            val againAskedAt = host.nowMillis()
-            when (val again = host.prepare(freshHandle, fresh.claimedRevision)) {
-                is AppLinkActionResult.Ok -> {
-                    val renewed = again.value
-                    if (renewed.descriptionWords != opened.descriptionWords) {
-                        val updatedOpened =
-                            opened.copy(
-                                card = fresh,
-                                descriptionWords = renewed.descriptionWords,
-                                askedAtMillis = againAskedAt,
+        try {
+            val read = pressReread(host)
+            if (!read) {
+                host.toastWithIntent(refreshFailedText, RaftToastIntent.Warning)
+                stayOpen(pending.copy(executing = false, descriptionChanged = false))
+                return
+            }
+            val fresh = host.held?.invoke(card.url)
+            val matchedButton = fresh?.sameExecuteButton(opened.action)
+            val freshHandle = fresh?.handles?.get(pending.actionId)
+            val freshSealTo = fresh?.sealsTo?.get(pending.actionId)
+            val sealMatches = sameOptionalSealTarget(freshSealTo, pending.sealTo)
+            if (
+                fresh == null ||
+                matchedButton == null ||
+                freshHandle == null ||
+                fresh.claimedRevision.isEmpty() ||
+                fresh.cardRevision != opened.card.cardRevision ||
+                fresh.claimedRevision != opened.card.claimedRevision ||
+                matchedButton.action != opened.action ||
+                !sealMatches
+            ) {
+                host.toastWithIntent(sealStaleText, RaftToastIntent.Warning)
+                closeAndClear()
+                return
+            }
+
+            var execSealTo = pending.sealTo
+
+            if (linkCardFormRanOut(opened, pending.sealTo, host.nowMillis())) {
+                val againAskedAt = host.nowMillis()
+                when (val again = host.prepare(freshHandle, fresh.claimedRevision)) {
+                    is AppLinkActionResult.Ok -> {
+                        val renewed = again.value
+                        if (renewed.descriptionWords != opened.descriptionWords) {
+                            val updatedOpened =
+                                opened.copy(
+                                    card = fresh,
+                                    descriptionWords = renewed.descriptionWords,
+                                    askedAtMillis = againAskedAt,
+                                )
+                            stayOpen(
+                                pending.copy(
+                                    handle = freshHandle,
+                                    prepared = renewed,
+                                    sealTo = freshSealTo,
+                                    executing = false,
+                                    openedLinkForm = updatedOpened,
+                                    descriptionChanged = true,
+                                ),
                             )
-                        stayOpen(
-                            pending.copy(
-                                handle = freshHandle,
-                                prepared = renewed,
-                                sealTo = freshSealTo,
-                                executing = false,
-                                openedLinkForm = updatedOpened,
-                                descriptionChanged = true,
-                            ),
-                        )
+                            return
+                        }
+                        execHandle = freshHandle
+                        execPrepared = renewed
+                        execSealTo = freshSealTo
+                    }
+                    is AppLinkActionResult.Failed -> {
+                        if (again.refused) {
+                            host.toastWithIntent(stateHintText("refused") ?: failedText, RaftToastIntent.Warning)
+                            closeAndClear()
+                            return
+                        }
+                        if (again.httpStatus == 404 || again.httpStatus == 409 || again.httpStatus == 410 || again.outOfDate) {
+                            closeAndClear()
+                            failure(host, again)
+                            return
+                        }
+                        host.errorToast(again.message ?: failedText, again.traceId)
+                        stayOpen(pending.copy(executing = false, descriptionChanged = false))
                         return
                     }
-                    execHandle = freshHandle
-                    execPrepared = renewed
-                    execSealTo = freshSealTo
-                }
-                is AppLinkActionResult.Failed -> {
-                    if (again.refused) {
-                        host.toastWithIntent(stateHintText("refused") ?: failedText, RaftToastIntent.Warning)
-                        closeAndClear()
-                        return
-                    }
-                    if (again.httpStatus == 404 || again.httpStatus == 409 || again.httpStatus == 410 || again.outOfDate) {
-                        closeAndClear()
-                        failure(host, again)
-                        return
-                    }
-                    host.errorToast(again.message ?: failedText, again.traceId)
-                    stayOpen(pending.copy(executing = false, descriptionChanged = false))
-                    return
                 }
             }
-        }
 
-        val sealed =
-            if (secrets != null) {
-                sealReadLinkCardSecrets(
-                    host = host,
-                    actionId = pending.actionId,
-                    handle = execHandle,
-                    prepared = execPrepared,
-                    requestId = pending.requestId,
-                    sealTo = execSealTo,
-                    secrets = secrets,
-                )
-            } else {
-                null
+            val sealed =
+                if (secrets != null) {
+                    sealReadLinkCardSecrets(
+                        host = host,
+                        actionId = pending.actionId,
+                        handle = execHandle,
+                        prepared = execPrepared,
+                        requestId = pending.requestId,
+                        sealTo = execSealTo,
+                        secrets = secrets,
+                    )
+                } else {
+                    null
+                }
+            if (secrets != null && sealed == null) {
+                closeAndClear()
+                return
             }
-        if (secrets != null && sealed == null) {
+            settled = true
             confirming = null
-            return
+            sealedToSend = sealed
+            shouldExecute = true
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            // Do not retain or log error details: they may reflect form inputs.
+            host.toastWithIntent(failedText, RaftToastIntent.Warning)
+            if (!settled && confirming?.requestId == pending.requestId) {
+                settled = true
+                confirming = pending.copy(executing = false, descriptionChanged = false)
+            }
+        } finally {
+            secrets?.clear()
+            if (!settled && confirming?.requestId == pending.requestId && confirming?.executing == true) {
+                confirming = pending.copy(executing = false, descriptionChanged = false)
+            }
         }
-        confirming = null
-        run(host, pending.actionId, execHandle, execPrepared, pending.requestId, inputs, sealedInputs = sealed)
+        if (shouldExecute) {
+            run(host, pending.actionId, execHandle, execPrepared, pending.requestId, inputs, sealedInputs = sealedToSend)
+        }
     }
 
     /**

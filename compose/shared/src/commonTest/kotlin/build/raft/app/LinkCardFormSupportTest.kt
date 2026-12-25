@@ -25,8 +25,13 @@ import build.raft.app.data.parseAppLinkCardReadAnswer
 import build.raft.app.data.parseAppLinkPrepareAnswer
 import build.raft.app.thread.ThreadAppLinkCardActionHost
 import build.raft.app.thread.ThreadAppLinkCardPress
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -495,5 +500,87 @@ class LinkCardFormSupportTest {
         assertNull(press.confirmation)
         assertFalse(restored3)
         assertTrue(s3.isEmpty())
+    }
+
+    @Test
+    fun `cancelling or throwing during link-card form confirm always clears secrets and unlocks dialog`() = runTest {
+        val action = RaftLinkCardButtonAction.Execute("save", confirm = true, form = secretForm)
+        var now = 1_000_000L
+        val sealA = RaftLinkCardSealTo(keyA, "vault", handleExp = 1_600L, revision = "cr-1")
+        val (initialCard, button) = makeLinkCard(action, handle = "h-1", sealTo = sealA, readAtMillis = now)
+        val prep1 = AppLinkPrepared("p-1", "d-1", AppLinkActionDescription("Add key", confirmLabel = "Save", cancelLabel = "Cancel"))
+
+        // 1. Scope cancelled mid-reread -> finally clears secrets and resets executing.
+        val rereadGate = CompletableDeferred<Boolean>()
+        val childScope = CoroutineScope(coroutineContext + SupervisorJob())
+        val cancelHost =
+            ThreadAppLinkCardActionHost(
+                prepare = { _, _ -> AppLinkActionResult.Ok(prep1) },
+                execute = { _, _, _ -> error("must not execute") },
+                reread = { rereadGate.await() },
+                held = { initialCard },
+                nowMillis = { now },
+                toast = {},
+                viewerKey = "user-1:server-1",
+            )
+        val cancelPress =
+            ThreadAppLinkCardPress(
+                card = initialCard,
+                actions = cancelHost,
+                scope = childScope,
+                failedText = "fail",
+                undoLabel = "Undo",
+                refreshFailedText = "refresh",
+            )
+        assertNotNull(cancelPress.button(button, action)).onClick()
+        runCurrent()
+        assertNotNull(cancelPress.confirmation)
+
+        val cancelledSecrets = mutableMapOf("value" to secretMarker)
+        cancelPress.confirm(inputs = null, secrets = cancelledSecrets)
+        runCurrent()
+        assertTrue(cancelPress.confirmation!!.executing)
+        childScope.cancel()
+        runCurrent()
+        assertTrue(cancelledSecrets.isEmpty())
+        assertFalse(cancelPress.confirmation!!.executing)
+        cancelPress.dismissConfirmation()
+        assertNull(cancelPress.confirmation)
+
+        // 2. Unexpected throw during expired re-prepare -> clears secrets and resets executing so Cancel works.
+        var prepareCalls = 0
+        val throwHost =
+            ThreadAppLinkCardActionHost(
+                prepare = { _, _ ->
+                    prepareCalls += 1
+                    if (prepareCalls == 1) AppLinkActionResult.Ok(prep1) else throw IllegalStateException("boom")
+                },
+                execute = { _, _, _ -> error("must not execute") },
+                reread = { true },
+                held = { initialCard },
+                nowMillis = { now },
+                toast = {},
+                viewerKey = "user-1:server-1",
+            )
+        val throwPress =
+            ThreadAppLinkCardPress(
+                card = initialCard,
+                actions = throwHost,
+                scope = this,
+                failedText = "fail",
+                undoLabel = "Undo",
+                refreshFailedText = "refresh",
+            )
+        assertNotNull(throwPress.button(button, action)).onClick()
+        advanceUntilIdle()
+        now += 6 * 60_000L
+        val thrownSecrets = mutableMapOf("value" to secretMarker)
+        throwPress.confirm(inputs = null, secrets = thrownSecrets)
+        advanceUntilIdle()
+        assertTrue(thrownSecrets.isEmpty())
+        assertNotNull(throwPress.confirmation)
+        assertFalse(throwPress.confirmation!!.executing)
+        throwPress.dismissConfirmation()
+        assertNull(throwPress.confirmation)
     }
 }
