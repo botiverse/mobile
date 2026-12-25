@@ -258,9 +258,10 @@ internal class ProductionMembersAgentMcpAppsHost(
 
 /**
  * One MCP App row on the Agent profile's Apps tab under `mcp_account_model` (`slock#18150`
- * `McpModelAgentAppRows.tsx`): App logo + name, which account the Agent uses (with expired warning
- * when `needs_sign_in`), chevron linking to App details › Accounts at that account row, and an
- * exclusion switch only where the server allows (`canExclude` while on, `canUnexclude` while off).
+ * `McpModelAgentAppRows.tsx`, `slock#19878`): App logo + name, which account the Agent uses (with
+ * a "Not connected" warning when `needs_sign_in`), chevron linking to App details › Accounts at
+ * that account row, and an exclusion switch only where the server allows (`canExclude` while on,
+ * `canUnexclude` while off).
  */
 @Composable
 internal fun MembersAgentMcpModelAppRow(
@@ -287,7 +288,7 @@ internal fun MembersAgentMcpModelAppRow(
 
     val openLabel = stringResource(Res.string.member_mcp_model_agent_app_open, app.app.name)
     val switchLabel = stringResource(Res.string.member_mcp_model_agent_app_switch, effectiveAgentName, app.app.name)
-    val expiredLabel = stringResource(Res.string.member_mcp_status_sign_in_expired)
+    val notConnectedLabel = stringResource(Res.string.member_mcp_model_status_not_connected)
     val warningColor = RaftTheme.colors.warningStrong
 
     val description =
@@ -297,7 +298,7 @@ internal fun MembersAgentMcpModelAppRow(
                 if (app.status == McpModelAgentAppStatus.NeedsSignIn) {
                     append(" · ")
                     withStyle(SpanStyle(color = warningColor)) {
-                        append(expiredLabel)
+                        append(notConnectedLabel)
                     }
                 }
             }

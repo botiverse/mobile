@@ -734,7 +734,9 @@ class MembersAgentMcpAppsUiTest {
 
         assertRowHasText("app-linear", "On the shared account")
         assertRowHasText("app-notion", "On my account")
-        assertRowHasText("app-github", "On Bob's account · Sign-in expired")
+        assertRowHasText("app-github", "On Bob's account · Not connected")
+        onNodeWithTag(membersAgentMcpModelRowTag("app-github"))
+            .assert((hasText("Sign-in expired", substring = true) or hasAnyDescendant(hasText("Sign-in expired", substring = true))).not())
         assertRowHasText("app-creator-off", "Turned off")
         assertRowHasText("app-admin-off", "An admin excluded Penny from this App.")
         onNodeWithTag(membersAgentMcpModelSwitchTag("app-admin-off")).assertDoesNotExist()
@@ -842,7 +844,9 @@ class MembersAgentMcpAppsUiTest {
                 .assert(hasText(expected, substring = true) or hasAnyDescendant(hasText(expected, substring = true)))
         }
 
-        assertRowHasText("app-github", "On the shared account (ops@acme.com) · Sign-in expired")
+        assertRowHasText("app-github", "On the shared account (ops@acme.com) · Not connected")
+        onNodeWithTag(membersAgentMcpModelRowTag("app-github"))
+            .assert((hasText("Sign-in expired", substring = true) or hasAnyDescendant(hasText("Sign-in expired", substring = true))).not())
         assertRowHasText("app-slack", "On a shared account named for it")
         assertRowHasText("app-layered", "Turned off")
 

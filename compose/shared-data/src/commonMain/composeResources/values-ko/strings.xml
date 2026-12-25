@@ -8277,6 +8277,7 @@
     <string name="agent_state_history_reads_meta_other">%1$s에 읽음 · 기간 %2$s – %3$s · 상태 변화 %4$d건</string>
     <string name="member_mcp_model_agent_app_uses_shared_named">지정된 공유 계정 사용</string>
     <string name="member_mcp_model_agent_app_uses_shared_label">공유 계정(%1$s) 사용</string>
+    <string name="member_mcp_model_status_not_connected">연결 안 됨</string>
     <string name="action_card_mcp_account_connect_other_server">%1$s의 멤버가 아니므로 이 서버의 App에 내 계정을 연결할 수 없어요.</string>
     <string name="action_card_mcp_account_connect_other_server_unnamed">이 카드가 속한 서버의 멤버가 아니므로 이 서버의 App에 내 계정을 연결할 수 없어요.</string>
     <string name="action_card_mcp_account_connect_switch_server">%1$s(으)로 전환한 뒤 해당 서버의 App에 계정을 연결하세요.</string>
