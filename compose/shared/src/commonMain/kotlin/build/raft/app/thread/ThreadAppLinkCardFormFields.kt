@@ -108,6 +108,18 @@ internal class ThreadAppLinkCardFormState(val form: RaftMessageCardForm) {
         return inputs to secrets
     }
 
+    /** Restores SecretInput values when a link-card form confirm kept the dialog open without sending (RFC 076 §18). */
+    fun restoreSecrets(secrets: Map<String, String>) {
+        for (field in form.fields) {
+            if (field is RaftMessageCardFormField.SecretInput) {
+                val restored = secrets[field.id] ?: continue
+                if (messageCardSecretValueFits(restored)) {
+                    values[field.id] = restored
+                }
+            }
+        }
+    }
+
     /** Clears all SecretInput values and reveal states from dialog memory. */
     fun clearSecrets() {
         for (field in form.fields) {

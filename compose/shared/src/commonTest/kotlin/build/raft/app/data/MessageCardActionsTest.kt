@@ -112,7 +112,7 @@ class MessageCardActionsTest {
         val view = AppLinkCardView("6f1c1f86-5a83-4b1e-9b1a-0d2f0e0c0a01").apply { tickets[MessageCardActingPage] = "t-1" }
         val body = messageCardReadRequestBody(view, "ja")
         assertEquals(
-            APP_LINK_CARD_READ_CAPABILITIES + listOf("card.execute.v1", "card.form.v1", "card.form.secret.v1"),
+            APP_LINK_CARD_BASE_CAPABILITIES + listOf("card.execute.v1", "card.form.v1", "card.form.secret.v1"),
             body.capabilities,
         )
         assertEquals(1, body.capabilities.count { it == "execute.toast.v1" })
