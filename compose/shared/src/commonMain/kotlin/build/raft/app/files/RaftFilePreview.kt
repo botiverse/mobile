@@ -52,6 +52,8 @@ import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.RaftSegment
 import build.raft.designsystem.components.RaftSegmentedControl
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import build.raft.designsystem.components.RaftHoverTier
@@ -6317,6 +6319,7 @@ internal fun RaftFilePreviewComposerImageEditor(
                     .weight(1f)
                     .background(Color(0xFF000000)) // raft-color: image editor stage is black in both modes
                     .clipToBounds()
+                    .raftCropSystemGestureExclusion(tool == RaftComposerImageEditorTool.Crop)
                     .raftKeepsBackSwipe(tool == RaftComposerImageEditorTool.Crop)
                     .pointerInput(payload.imageUrl, tool) {
                         // Crop gestures live on the full black stage (not clipped to the image Box)
@@ -6823,9 +6826,13 @@ internal fun RaftFilePreviewComposerImageEditor(
             }
                 }
                 if (tool == RaftComposerImageEditorTool.Crop) {
-                    // Draw the crop frame & handles as an unclipped sibling above the image Box
-                    // so edge bars, L-corners, and dark contrast outlines are never halved at the
-                    // image boundary.
+                    val cropGridAlpha by animateFloatAsState(
+                        targetValue = if (activeCropHandle != RaftCropDragHandle.None) 1f else 0f,
+                        animationSpec = tween(durationMillis = if (activeCropHandle != RaftCropDragHandle.None) 150 else 300),
+                        label = "raft_crop_grid_alpha",
+                    )
+                    // Draw the crop frame & outset L-brackets as an unclipped sibling above the
+                    // image Box so they rest cleanly on the black stage margin (or dimmed scrim).
                     Canvas(
                         modifier =
                             Modifier
@@ -6838,6 +6845,8 @@ internal fun RaftFilePreviewComposerImageEditor(
                             cropRect = transientCropRect,
                             canvasSize = Size(size.width, size.height),
                             density = editorDensity.density,
+                            gridAlpha = cropGridAlpha,
+                            activeHandle = activeCropHandle,
                         )
                     }
                 }
@@ -7954,7 +7963,7 @@ private fun raftDistanceToSegmentSquared(point: Offset, start: Offset, end: Offs
     return point.raftDistanceSquaredTo(projection)
 }
 
-internal const val RaftCropStageInsetDp = 16f
+internal const val RaftCropStageInsetDp = 24f
 internal const val RaftCropHandleHitRadiusDp = 44f
 
 internal enum class RaftCropDragHandle {
@@ -8248,6 +8257,8 @@ internal fun DrawScope.drawRaftCropOverlay(
     cropRect: RaftComposerImageCropRect,
     canvasSize: Size,
     density: Float,
+    gridAlpha: Float = 0f,
+    activeHandle: RaftCropDragHandle = RaftCropDragHandle.None,
 ) {
     if (canvasSize.width <= 0f || canvasSize.height <= 0f) return
     val rectLeft = cropRect.left * canvasSize.width
@@ -8288,97 +8299,109 @@ internal fun DrawScope.drawRaftCropOverlay(
         )
     }
 
-    val gridShadowColor = Color(0x4D000000) // raft-color: crop overlay drawn on the photo
-    val gridColor = Color(0x88FFFFFF) // raft-color: crop overlay drawn on the photo
-    val gridStroke = (1f * density).coerceAtLeast(1f)
-    val gridShadowStroke = gridStroke + (1.5f * density).coerceAtLeast(1f)
-    val oneThirdW = rectWidth / 3f
-    val twoThirdW = 2f * rectWidth / 3f
-    val oneThirdH = rectHeight / 3f
-    val twoThirdH = 2f * rectHeight / 3f
+    // Rule-of-thirds guidelines fade in only while actively dragging (TOCropViewController /
+    // Telegram-iOS / CanHub Guidelines.ON_TOUCH), keeping the photo uncluttered at rest.
+    val clampedGridAlpha = gridAlpha.coerceIn(0f, 1f)
+    if (clampedGridAlpha > 0.01f) {
+        val gridBackingColor = Color(0xFF000000).copy(alpha = 0.22f * clampedGridAlpha) // raft-color: crop overlay drawn on the photo
+        val gridColor = Color(0xFFFFFFFF).copy(alpha = 0.72f * clampedGridAlpha) // raft-color: crop overlay drawn on the photo
+        val gridStroke = (0.75f * density).coerceAtLeast(1f)
+        val gridBackingStroke = gridStroke + (1.25f * density).coerceAtLeast(1f)
+        val oneThirdW = rectWidth / 3f
+        val twoThirdW = 2f * rectWidth / 3f
+        val oneThirdH = rectHeight / 3f
+        val twoThirdH = 2f * rectHeight / 3f
 
-    fun drawGridLine(start: Offset, end: Offset) {
-        drawLine(color = gridShadowColor, start = start, end = end, strokeWidth = gridShadowStroke)
-        drawLine(color = gridColor, start = start, end = end, strokeWidth = gridStroke)
+        fun drawGridLine(start: Offset, end: Offset) {
+            drawLine(color = gridBackingColor, start = start, end = end, strokeWidth = gridBackingStroke)
+            drawLine(color = gridColor, start = start, end = end, strokeWidth = gridStroke)
+        }
+        drawGridLine(Offset(rectLeft + oneThirdW, rectTop), Offset(rectLeft + oneThirdW, rectBottom))
+        drawGridLine(Offset(rectLeft + twoThirdW, rectTop), Offset(rectLeft + twoThirdW, rectBottom))
+        drawGridLine(Offset(rectLeft, rectTop + oneThirdH), Offset(rectRight, rectTop + oneThirdH))
+        drawGridLine(Offset(rectLeft, rectTop + twoThirdH), Offset(rectRight, rectTop + twoThirdH))
     }
-    drawGridLine(Offset(rectLeft + oneThirdW, rectTop), Offset(rectLeft + oneThirdW, rectBottom))
-    drawGridLine(Offset(rectLeft + twoThirdW, rectTop), Offset(rectLeft + twoThirdW, rectBottom))
-    drawGridLine(Offset(rectLeft, rectTop + oneThirdH), Offset(rectRight, rectTop + oneThirdH))
-    drawGridLine(Offset(rectLeft, rectTop + twoThirdH), Offset(rectRight, rectTop + twoThirdH))
 
-    val borderWidth = (1.5f * density).coerceAtLeast(1f)
-    val borderOutlineWidth = borderWidth + (2f * density).coerceAtLeast(1.5f)
+    // Crisp 1dp white border outset onto the black stage margin (or dimmed scrim when cropped),
+    // matching TOCropOverlayView ({-1, -1, w+2, h+2}) so white-on-dark contrast holds even on a
+    // pure-white photo without dark outlines.
+    val handleColor = Color(0xFFFFFFFF) // raft-color: crop overlay drawn on the photo
+    val borderWidth = (1f * density).coerceAtLeast(1f)
+    val borderOutset = borderWidth / 2f
     drawRect(
-        color = Color(0x99000000), // raft-color: crop overlay drawn on the photo
-        topLeft = Offset(rectLeft, rectTop),
-        size = Size(rectWidth, rectHeight),
-        style = Stroke(width = borderOutlineWidth),
-    )
-    drawRect(
-        color = Color(0xFFFFFFFF), // raft-color: crop overlay drawn on the photo
-        topLeft = Offset(rectLeft, rectTop),
-        size = Size(rectWidth, rectHeight),
+        color = handleColor,
+        topLeft = Offset(rectLeft - borderOutset, rectTop - borderOutset),
+        size = Size(rectWidth + borderWidth, rectHeight + borderWidth),
         style = Stroke(width = borderWidth),
     )
 
+    // Highlight the active edge while dragging it (Telegram-iOS TGPhotoCropAreaView pattern).
+    val activeEdgeWidth = (2.5f * density).coerceAtLeast(2f)
+    val activeEdgeOutset = activeEdgeWidth / 2f
+    when (activeHandle) {
+        RaftCropDragHandle.Top ->
+            drawLine(
+                color = handleColor,
+                start = Offset(rectLeft, rectTop - activeEdgeOutset),
+                end = Offset(rectRight, rectTop - activeEdgeOutset),
+                strokeWidth = activeEdgeWidth,
+            )
+        RaftCropDragHandle.Bottom ->
+            drawLine(
+                color = handleColor,
+                start = Offset(rectLeft, rectBottom + activeEdgeOutset),
+                end = Offset(rectRight, rectBottom + activeEdgeOutset),
+                strokeWidth = activeEdgeWidth,
+            )
+        RaftCropDragHandle.Left ->
+            drawLine(
+                color = handleColor,
+                start = Offset(rectLeft - activeEdgeOutset, rectTop),
+                end = Offset(rectLeft - activeEdgeOutset, rectBottom),
+                strokeWidth = activeEdgeWidth,
+            )
+        RaftCropDragHandle.Right ->
+            drawLine(
+                color = handleColor,
+                start = Offset(rectRight + activeEdgeOutset, rectTop),
+                end = Offset(rectRight + activeEdgeOutset, rectBottom),
+                strokeWidth = activeEdgeWidth,
+            )
+        else -> Unit
+    }
+
+    // Pure-white 3dp x 20dp L-brackets flush outside the four corners (TOCropOverlayView /
+    // TGPhotoCropAreaView): their entire thickness sits on the black stage margin when uncropped
+    // and on the dark scrim once cropped inward.
     val maxCornerLen = (minOf(rectWidth, rectHeight) / 2f).coerceAtLeast(1f)
     val cornerLen = (20f * density).coerceIn(minOf(12f, maxCornerLen), maxCornerLen)
-    val cornerThickness = (3.5f * density).coerceAtLeast(2.5f)
-    val handleOutlineColor = Color(0xBF000000) // raft-color: crop overlay drawn on the photo
-    val handleColor = Color(0xFFFFFFFF) // raft-color: crop overlay drawn on the photo
-    val cornerOutlineStroke = Stroke(
-        width = cornerThickness + (2.5f * density).coerceAtLeast(2f),
-        cap = StrokeCap.Square,
-        join = StrokeJoin.Miter,
-    )
-    val cornerFillStroke = Stroke(
-        width = cornerThickness,
-        cap = StrokeCap.Square,
-        join = StrokeJoin.Miter,
-    )
+    val cornerThickness = (3f * density).coerceAtLeast(2.5f)
+    val cornerOutset = cornerThickness / 2f
+    val cornerStroke =
+        Stroke(
+            width = cornerThickness,
+            cap = StrokeCap.Butt,
+            join = StrokeJoin.Miter,
+        )
 
-    fun drawCornerBracket(cornerX: Float, cornerY: Float, dx: Float, dy: Float) {
+    fun drawOutsetCorner(
+        outerX: Float,
+        outerY: Float,
+        endX: Float,
+        endY: Float,
+    ) {
         val path =
             Path().apply {
-                moveTo(cornerX + dx, cornerY)
-                lineTo(cornerX, cornerY)
-                lineTo(cornerX, cornerY + dy)
+                moveTo(endX, outerY)
+                lineTo(outerX, outerY)
+                lineTo(outerX, endY)
             }
-        drawPath(path = path, color = handleOutlineColor, style = cornerOutlineStroke)
-        drawPath(path = path, color = handleColor, style = cornerFillStroke)
+        drawPath(path = path, color = handleColor, style = cornerStroke)
     }
-    drawCornerBracket(rectLeft, rectTop, cornerLen, cornerLen)
-    drawCornerBracket(rectRight, rectTop, -cornerLen, cornerLen)
-    drawCornerBracket(rectLeft, rectBottom, cornerLen, -cornerLen)
-    drawCornerBracket(rectRight, rectBottom, -cornerLen, -cornerLen)
-
-    val maxEdgeBarLen = (minOf(rectWidth, rectHeight) / 3f).coerceAtLeast(1f)
-    val edgeBarLen = (24f * density).coerceIn(minOf(12f, maxEdgeBarLen), maxEdgeBarLen)
-    val edgeBarThickness = (4f * density).coerceAtLeast(3f)
-    val edgeBarOutlineThickness = edgeBarThickness + (2.5f * density).coerceAtLeast(2f)
-    val edgeCenterX = rectLeft + rectWidth / 2f
-    val edgeCenterY = rectTop + rectHeight / 2f
-
-    fun drawEdgeBar(start: Offset, end: Offset) {
-        drawLine(
-            color = handleOutlineColor,
-            start = start,
-            end = end,
-            strokeWidth = edgeBarOutlineThickness,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = handleColor,
-            start = start,
-            end = end,
-            strokeWidth = edgeBarThickness,
-            cap = StrokeCap.Round,
-        )
-    }
-    drawEdgeBar(Offset(edgeCenterX - edgeBarLen / 2f, rectTop), Offset(edgeCenterX + edgeBarLen / 2f, rectTop))
-    drawEdgeBar(Offset(edgeCenterX - edgeBarLen / 2f, rectBottom), Offset(edgeCenterX + edgeBarLen / 2f, rectBottom))
-    drawEdgeBar(Offset(rectLeft, edgeCenterY - edgeBarLen / 2f), Offset(rectLeft, edgeCenterY + edgeBarLen / 2f))
-    drawEdgeBar(Offset(rectRight, edgeCenterY - edgeBarLen / 2f), Offset(rectRight, edgeCenterY + edgeBarLen / 2f))
+    drawOutsetCorner(rectLeft - cornerOutset, rectTop - cornerOutset, rectLeft + cornerLen, rectTop + cornerLen)
+    drawOutsetCorner(rectRight + cornerOutset, rectTop - cornerOutset, rectRight - cornerLen, rectTop + cornerLen)
+    drawOutsetCorner(rectLeft - cornerOutset, rectBottom + cornerOutset, rectLeft + cornerLen, rectBottom - cornerLen)
+    drawOutsetCorner(rectRight + cornerOutset, rectBottom + cornerOutset, rectRight - cornerLen, rectBottom - cornerLen)
 }
 
 internal data class FilePreviewLaunchPayloadTrace(
