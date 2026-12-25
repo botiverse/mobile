@@ -12,6 +12,7 @@ import build.raft.app.model.ServerId
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -201,6 +202,9 @@ sealed interface ChannelAnnouncementIntent {
     /** The read in flight per channel, by number: an older read ending after a reset leaves a newer one alone. */
     private val inFlight = mutableMapOf<ChannelAnnouncementKey, Long>()
 
+    /** Completion handle for the active read per channel; resolves to whether its answer was applied (`slock#20025`). */
+    private val inFlightDeferreds = mutableMapOf<ChannelAnnouncementKey, CompletableDeferred<Boolean>>()
+
     /** What the channel's row named when its read in flight was asked (null: nothing). */
     private val askedFor = mutableMapOf<ChannelAnnouncementKey, RaftChannelRowAnnouncement?>()
 
@@ -209,6 +213,9 @@ sealed interface ChannelAnnouncementIntent {
 
     /** When an answer was last applied ([nowMillis]). */
     private val lastReadAt = mutableMapOf<ChannelAnnouncementKey, Long>()
+
+    /** Channels whose latest read failed, including when an older answer is still held (`slock#20025`). */
+    private val lastReadFailed = mutableSetOf<ChannelAnnouncementKey>()
 
     /** The announcement each channel's row last named; absent: nothing said yet. */
     private val rowNames = mutableMapOf<ChannelAnnouncementKey, RaftChannelRowAnnouncement>()
@@ -234,6 +241,103 @@ sealed interface ChannelAnnouncementIntent {
         state.map { it.mutations[key] }.distinctUntilChanged()
 
     fun current(key: ChannelAnnouncementKey): ChannelAnnouncementSlice = sliceOf(state.value, key)
+
+    /** The announcement last named on [key]'s channel row (`channel:updated` / notice / own update), if any. */
+    fun rowAnnouncement(key: ChannelAnnouncementKey): RaftChannelRowAnnouncement? =
+        synchronized(lock) { rowNames[key] }
+
+    /**
+     * Lazy menu-open read (`botiverse/slock#20025` `artifactPin.opened`): reads [key]'s current
+     * announcement once a user opens an Artifact menu, sharing any in-flight read.
+     */
+    fun loadOnMenuOpen(key: ChannelAnnouncementKey) {
+        load(key, "artifact_pin_menu", DataRequestPriority.Visible)
+    }
+
+    /**
+     * What [key] has pinned as an action on it must know it (`botiverse/slock#20025`
+     * `currentChannelAnnouncement`): waits for any in-flight read (and any queued `dirty` follow-up),
+     * or reads fresh when unread, older than [CHANNEL_ANNOUNCEMENT_OPEN_FRESH_MILLIS], latest read
+     * failed, or the channel row names a different announcement. Returns [DataResult.Error] when a
+     * needed read fails so an unknown state is never mistaken for "nothing pinned".
+     */
+    suspend fun currentAnnouncement(key: ChannelAnnouncementKey): DataResult<ChannelAnnouncementRead> {
+        var pending: CompletableDeferred<Boolean>? = null
+        val needsRead =
+            synchronized(lock) {
+                val existing = inFlightDeferreds[key]
+                if (existing != null) {
+                    pending = existing
+                    false
+                } else {
+                    val stateNow = mutableState.value
+                    val held = key in stateNow.byChannel
+                    val heldId = stateNow.byChannel[key]?.artifactId
+                    val rowNamed = rowNames[key]
+                    !(
+                        held &&
+                            readWithinLocked(key, CHANNEL_ANNOUNCEMENT_OPEN_FRESH_MILLIS) &&
+                            key !in lastReadFailed &&
+                            (rowNamed == null || rowNamed.artifactId == heldId)
+                        )
+                }
+            }
+        if (needsRead) {
+            pending = loadAndGetDeferred(key, "artifact_pin_current", DataRequestPriority.Visible)
+        }
+        while (pending != null) {
+            val applied = pending!!.await()
+            if (!applied) {
+                return DataResult.Error(ScreenError("channel_announcement_read_failed", retryable = true))
+            }
+            pending = synchronized(lock) { inFlightDeferreds[key] }
+        }
+        val slice = current(key)
+        if (!slice.read) {
+            return DataResult.Error(ScreenError("channel_announcement_read_failed", retryable = true))
+        }
+        return DataResult.Content(ChannelAnnouncementRead(slice.announcement, slice.unavailable))
+    }
+
+    /**
+     * Sets, replaces, or removes [key]'s pinned Artifact (`botiverse/slock#20025`
+     * `setChannelAnnouncement`), returning the server's result directly for Artifact menu actions
+     * and confirmation dialogs. If a concurrent read superseded this update's generation while the
+     * epoch stayed the same, triggers one follow-up read so the store settles on server truth.
+     */
+    suspend fun setAnnouncement(
+        key: ChannelAnnouncementKey,
+        artifactId: String?,
+    ): DataResult<ChannelAnnouncementRead> {
+        val (requestId, generation, startedEpoch) =
+            synchronized(lock) {
+                nextReadId += 1
+                Triple(nextReadId, nextGeneration(key), epoch)
+            }
+        val result = repository.update(ServerId(key.serverId), ChannelId(key.channelId), artifactId)
+        return when (result) {
+            is DataResult.Content -> {
+                val applied = applyIfCurrent(key, generation, startedEpoch, result.data, recordRowName = true)
+                if (applied) {
+                    cancelWaitingReconnectIfSuperseded(key, requestId)
+                } else if (synchronized(lock) { epoch == startedEpoch }) {
+                    load(key, "update_superseded", again = true)
+                }
+                result
+            }
+            is DataResult.Error -> {
+                if (
+                    result.error.serverCode == CHANNEL_ANNOUNCEMENT_DISABLED_CODE ||
+                    result.error.code == CHANNEL_ANNOUNCEMENT_DISABLED_CODE
+                ) {
+                    load(key, "disabled_refusal", again = true)
+                }
+                logger("channel_announcement_set_failed channel=${key.channelId} code=${result.error.code} traceId=${result.error.traceId}")
+                result
+            }
+            else -> DataResult.Error(ScreenError("channel_announcement_failed", retryable = true))
+        }
+    }
 
     private fun sliceOf(current: ChannelAnnouncementState, key: ChannelAnnouncementKey): ChannelAnnouncementSlice =
         when {
@@ -284,7 +388,7 @@ sealed interface ChannelAnnouncementIntent {
                     }
                 }
             ChannelAnnouncementIntent.Reset -> {
-                val (cancelled, pendingCallbacks) =
+                val (cancelled, pendingCallbacks, pendingDeferreds) =
                     synchronized(lock) {
                         val jobs = waitingReconnects.values.map { it.job }
                         val callbacks = mutableListOf<(Boolean) -> Unit>()
@@ -295,18 +399,22 @@ sealed interface ChannelAnnouncementIntent {
                         waitingReconnects.clear()
                         inFlightCallbacks.values.forEach { callbacks += it }
                         inFlightCallbacks.clear()
+                        val deferreds = inFlightDeferreds.values.toList()
+                        inFlightDeferreds.clear()
                         epoch += 1
                         generations.clear()
                         inFlight.clear()
                         askedFor.clear()
                         dirty.clear()
                         lastReadAt.clear()
+                        lastReadFailed.clear()
                         rowNames.clear()
                         mutableState.value = ChannelAnnouncementState()
-                        jobs to callbacks
+                        Triple(jobs, callbacks, deferreds)
                     }
                 cancelled.forEach { it.cancel() }
                 pendingCallbacks.forEach { it(false) }
+                pendingDeferreds.forEach { it.complete(false) }
             }
         }
     }
@@ -504,9 +612,37 @@ sealed interface ChannelAnnouncementIntent {
         onCompleted: ((Boolean) -> Unit)? = null,
         completionCallbacks: List<(Boolean) -> Unit> = emptyList(),
     ) {
+        loadAndGetDeferred(
+            key = key,
+            reason = reason,
+            priority = priority,
+            again = again,
+            expectedEpoch = expectedEpoch,
+            onCompleted = onCompleted,
+            completionCallbacks = completionCallbacks,
+        )
+    }
+
+    private data class LoadStart(
+        val readId: Long,
+        val generation: Long,
+        val startedEpoch: Long,
+        val deferred: CompletableDeferred<Boolean>,
+    )
+
+    private fun loadAndGetDeferred(
+        key: ChannelAnnouncementKey,
+        reason: String,
+        priority: DataRequestPriority = DataRequestPriority.Background,
+        again: Boolean = false,
+        expectedEpoch: Long? = null,
+        onCompleted: ((Boolean) -> Unit)? = null,
+        completionCallbacks: List<(Boolean) -> Unit> = emptyList(),
+    ): CompletableDeferred<Boolean>? {
         val allCallbacks =
             if (onCompleted == null) completionCallbacks else completionCallbacks + onCompleted
         var rejectedEpoch = false
+        var existingDeferred: CompletableDeferred<Boolean>? = null
         val started =
             synchronized(lock) {
                 if (expectedEpoch != null && epoch != expectedEpoch) {
@@ -517,31 +653,37 @@ sealed interface ChannelAnnouncementIntent {
                     if (allCallbacks.isNotEmpty()) {
                         inFlightCallbacks.getOrPut(key) { mutableListOf() } += allCallbacks
                     }
+                    existingDeferred = inFlightDeferreds[key]
                     null
                 } else {
                     nextReadId += 1
+                    val deferred = CompletableDeferred<Boolean>()
                     inFlight[key] = nextReadId
+                    inFlightDeferreds[key] = deferred
                     askedFor[key] = rowNames[key]
                     if (allCallbacks.isNotEmpty()) {
                         inFlightCallbacks.getOrPut(key) { mutableListOf() } += allCallbacks
                     }
-                    Triple(nextReadId, nextGeneration(key), epoch)
+                    LoadStart(nextReadId, nextGeneration(key), epoch, deferred)
                 }
             }
         if (rejectedEpoch) {
             allCallbacks.forEach { it(false) }
-            return
+            return null
         }
-        val (readId, generation, startedEpoch) = started ?: return
+        val start = started ?: return existingDeferred
+        val (readId, generation, startedEpoch, deferred) = start
         scope.launch {
             var followUp = false
             var succeeded = false
+            var applied = false
             var drainedCallbacks: List<(Boolean) -> Unit> = emptyList()
             try {
                 when (val result = repository.read(ServerId(key.serverId), ChannelId(key.channelId), priority)) {
                     is DataResult.Content -> {
                         succeeded = true
-                        if (applyIfCurrent(key, generation, startedEpoch, result.data)) {
+                        applied = applyIfCurrent(key, generation, startedEpoch, result.data)
+                        if (applied) {
                             // Asked after the socket came back: the read waiting out its jitter is needless.
                             cancelWaitingReconnectIfSuperseded(key, readId)
                         }
@@ -560,15 +702,20 @@ sealed interface ChannelAnnouncementIntent {
                     // A reset since: a newer read (or none) is the channel's now.
                     if (inFlight[key] == readId) {
                         inFlight.remove(key)
+                        inFlightDeferreds.remove(key)
                         askedFor.remove(key)
                         followUp = dirty.remove(key)
                         drainedCallbacks = inFlightCallbacks.remove(key).orEmpty()
                     }
                 }
+                // Start the dirty follow-up BEFORE completing [deferred] so callers awaiting
+                // [currentAnnouncement] immediately observe the follow-up in [inFlightDeferreds].
+                if (followUp) load(key, "changed_meanwhile")
+                deferred.complete(applied)
                 drainedCallbacks.forEach { it(succeeded) }
             }
-            if (followUp) load(key, "changed_meanwhile")
         }
+        return deferred
     }
 
     private fun change(key: ChannelAnnouncementKey, artifactId: String?) {
@@ -586,9 +733,10 @@ sealed interface ChannelAnnouncementIntent {
                 when (val result = repository.update(ServerId(key.serverId), ChannelId(key.channelId), artifactId)) {
                     is DataResult.Content -> {
                         // Our own update's answer names the announcement on the row as well (web: it patches the row).
-                        if (applyIfCurrent(key, generation, startedEpoch, result.data)) {
-                            synchronized(lock) { rowNames[key] = RaftChannelRowAnnouncement(result.data.announcement?.artifactId) }
+                        if (applyIfCurrent(key, generation, startedEpoch, result.data, recordRowName = true)) {
                             cancelWaitingReconnectIfSuperseded(key, requestId)
+                        } else if (synchronized(lock) { epoch == startedEpoch }) {
+                            load(key, "update_superseded", again = true)
                         }
                         ChannelAnnouncementMutationStatus.Succeeded
                     }
@@ -655,6 +803,7 @@ sealed interface ChannelAnnouncementIntent {
     ) {
         synchronized(lock) {
             if (generations[key] != generation || epoch != startedEpoch) return
+            lastReadFailed.add(key)
             mutableState.update { state ->
                 if (key in state.byChannel || key in state.failedByChannel) {
                     state
@@ -671,10 +820,15 @@ sealed interface ChannelAnnouncementIntent {
         generation: Long,
         startedEpoch: Long,
         read: ChannelAnnouncementRead,
+        recordRowName: Boolean = false,
     ): Boolean {
         synchronized(lock) {
             if (generations[key] != generation || epoch != startedEpoch) return false
             lastReadAt[key] = nowMillis()
+            lastReadFailed.remove(key)
+            if (recordRowName) {
+                rowNames[key] = RaftChannelRowAnnouncement(read.announcement?.artifactId)
+            }
             mutableState.update { state ->
                 if (
                     key in state.byChannel &&
@@ -710,8 +864,11 @@ sealed interface ChannelAnnouncementIntent {
     private fun heldArtifactId(key: ChannelAnnouncementKey): String? = mutableState.value.byChannel[key]?.artifactId
 
     /** Whether an answer for [key] was applied within [millis]. */
-    private fun readWithin(key: ChannelAnnouncementKey, millis: Long): Boolean {
-        val at = synchronized(lock) { lastReadAt[key] } ?: return false
+    private fun readWithin(key: ChannelAnnouncementKey, millis: Long): Boolean =
+        synchronized(lock) { readWithinLocked(key, millis) }
+
+    private fun readWithinLocked(key: ChannelAnnouncementKey, millis: Long): Boolean {
+        val at = lastReadAt[key] ?: return false
         return nowMillis() - at < millis
     }
 }

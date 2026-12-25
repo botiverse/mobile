@@ -146,6 +146,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.transformLatest
 import build.raft.app.data.map
 import build.raft.app.dotColor
+import build.raft.app.localizedMemberStatusLabel
 import build.raft.app.effectiveHoldingReadiness
 import build.raft.app.fill
 import build.raft.app.isBusyThroughWorkers
@@ -1119,6 +1120,7 @@ internal fun isMembersWorkingCountAgent(
         !state.external &&
         state.blocked == null &&
         !state.paused &&
+        !state.moving &&
         (
             state.status == AgentStatus.Working ||
                 state.status == AgentStatus.Thinking ||
@@ -1436,7 +1438,13 @@ private fun MembersListRowAvatar(
         member = member,
         showStatusOverlay = showsStatus && status != null,
         statusIndicatorState = status,
-        statusDescription = runtimeRetired?.detail ?: signIn?.detail ?: attentionParts?.fullText ?: deliveryHold?.text ?: workersBusyText,
+        statusDescription =
+            runtimeRetired?.detail
+                ?: signIn?.detail
+                ?: attentionParts?.fullText
+                ?: deliveryHold?.text
+                ?: workersBusyText
+                ?: effectiveRawStatus?.takeIf { it.moving }?.localizedMemberStatusLabel(),
         memberAvatarResolver = memberAvatarResolver
     )
 }

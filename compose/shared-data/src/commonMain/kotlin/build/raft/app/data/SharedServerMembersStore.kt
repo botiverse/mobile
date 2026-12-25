@@ -533,6 +533,13 @@ data class SharedServerMemberStatus(
     val creatorUserId: String? = null,
     /** True when [status] comes from a pre-reconnect carried-over presence fact rather than a fresh post-connect event. */
     val carriedOver: Boolean = false,
+    /**
+     * Web `AgentDisplayState.moving` (botiverse/slock #19917): true when the agent is moving to
+     * another Computer or the cloud and no higher-priority live work or attention state comes first.
+     */
+    val moving: Boolean = false,
+    /** Raw authoritative `agent.moving` flag from `/agents` or `agent:migration-updated`. */
+    val agentMoving: Boolean = false,
 )
 
 /**
@@ -560,6 +567,7 @@ data class SharedServerMemberStatus(
     if (member.kind != MemberKind.Agent || member.isExternal) return null
     if (!member.managedByAppInstallId.isNullOrBlank()) return null
     if (!member.agentDeletedAt.isNullOrBlank() || member.membershipStatus == "deleted") return null
+    if (member.agentMoving) return null
     if (member.agentStatus != null) return null
     if (member.agentLifecycleStatus != "active") return null
     return SharedServerMemberStatus(
@@ -786,10 +794,33 @@ private fun MemberProfile?.toSharedServerMemberStatus(
                 workersPresenceOnly -> 1
                 else -> rawRunningWorkers
             }
+        val authoritativeMoving = authoritativeReadiness && this?.agentMoving == true
+        val liveSpawnFailureReason = presenceFact.spawnFailure?.reason?.trim()?.takeIf { it.isNotBlank() }
+        val movingDisplay =
+            isAgentMovingDisplay(
+                agentMoving = authoritativeMoving,
+                status = resolvedStatus,
+                external = this?.isExternal == true,
+                appBot = !this?.managedByAppInstallId.isNullOrBlank(),
+                deleted = !this?.agentDeletedAt.isNullOrBlank() || this?.membershipStatus == "deleted",
+                paused = memberPaused,
+                blocked = null,
+                attention = null,
+                detailKind = presenceFact.detailKind,
+                runningWorkers = resolvedRunningWorkers,
+                // slock #18636: no client-side untilMs expiry on server delivery holds.
+                deliveryHold = presenceFact.deliveryHold,
+                credentialHold = presenceFact.credentialHold,
+                raftCredentialRefused = presenceFact.raftCredentialRefused,
+                runtimeSignInNeeded =
+                    (resolvedStatus == null || resolvedStatus == AgentStatus.Offline || resolvedStatus == AgentStatus.Disconnected) &&
+                        (liveSpawnFailureReason == "runtime_login_required" || keptSpawnFailureReason == "runtime_login_required"),
+                heldByOfflineComputer = resolvedReadiness.isComputerOfflineBlocked(),
+            )
         return SharedServerMemberStatus(
             status = resolvedStatus,
             presence = presenceFact.presence,
-            statusLabel = presenceFact.statusLabel,
+            statusLabel = if (movingDisplay) MovingAgentStatusLabel else presenceFact.statusLabel,
             detailKind = presenceFact.detailKind,
             activityToolName = presenceFact.activityToolName,
             wakeCrashLoop = presenceFact.wakeCrashLoop,
@@ -801,7 +832,7 @@ private fun MemberProfile?.toSharedServerMemberStatus(
             // authoritative profile and must survive every liveness update.
             external = this?.isExternal == true,
             lastSeenAt = resolvedLastSeenAt,
-            spawnFailureReason = presenceFact.spawnFailure?.reason?.trim()?.takeIf { it.isNotBlank() },
+            spawnFailureReason = liveSpawnFailureReason,
             spawnFailure = presenceFact.spawnFailure,
             lastRuntimeErrorSpawnFailureReason = keptSpawnFailureReason,
             lastRuntimeErrorMessage = keptErrorMessage,
@@ -820,6 +851,8 @@ private fun MemberProfile?.toSharedServerMemberStatus(
                 normalizeAgentAppliedReasoningEffort(presenceFact.appliedReasoningEffort)
                     .takeUnless { resolvedStatus == AgentStatus.Offline || resolvedStatus == AgentStatus.Disconnected },
             creatorUserId = creatorUserId,
+            moving = movingDisplay,
+            agentMoving = authoritativeMoving,
         )
     }
     if (this?.kind != MemberKind.Agent) return null
@@ -837,9 +870,32 @@ private fun MemberProfile?.toSharedServerMemberStatus(
             workersPresenceOnly -> 1
             else -> rawProfileRunningWorkers
         }
+    val authoritativeMoving = authoritativeReadiness && agentMoving
+    val profileMovingDisplay =
+        isAgentMovingDisplay(
+            agentMoving = authoritativeMoving,
+            status = agentStatus,
+            external = isExternal,
+            appBot = !managedByAppInstallId.isNullOrBlank(),
+            deleted = !agentDeletedAt.isNullOrBlank() || membershipStatus == "deleted",
+            paused = memberPaused,
+            blocked = null,
+            attention = null,
+            detailKind = null,
+            runningWorkers = resolvedProfileRunningWorkers,
+            // slock #18636: no client-side untilMs expiry on server delivery holds.
+            deliveryHold = resolvedProfileDeliveryHold,
+            credentialHold = null,
+            raftCredentialRefused = false,
+            runtimeSignInNeeded =
+                (agentStatus == null || agentStatus == AgentStatus.Offline || agentStatus == AgentStatus.Disconnected) &&
+                    keptSpawnFailureReason == "runtime_login_required",
+            heldByOfflineComputer = resolvedReadiness.isComputerOfflineBlocked(),
+        )
     return SharedServerMemberStatus(
         status = agentStatus,
         presence = presence,
+        statusLabel = if (profileMovingDisplay) MovingAgentStatusLabel else null,
         runtime = agentRuntimeOrNull(),
         model = memberModel,
         external = isExternal,
@@ -862,6 +918,8 @@ private fun MemberProfile?.toSharedServerMemberStatus(
                 null
             },
         creatorUserId = creatorUserId,
+        moving = profileMovingDisplay,
+        agentMoving = authoritativeMoving,
     )
 }
 
@@ -998,6 +1056,8 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     private val presenceRefillRetryDelay: Duration = SharedServerMembersPresenceRefillRetryDelay,
     /** Clock of [agentLiveWaitFlow]: the one the parsers stamp `AgentLiveWait.receivedAtMonotonicMs` with. */
     private val liveWaitNowMillis: () -> Long = ::agentLiveWaitNowMillis,
+    /** Move-event tracker reconciling `agent:migration-updated` against overlapping `/agents` reads (slock#19917). */
+    private val movingTracker: AgentMovingTracker = AgentMovingTracker(),
 ) {
     private val mutex = Mutex()
 
@@ -2261,6 +2321,20 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                 ?.let { return it }
         }
         return if (presenceOwnerSnapshot.transport != null && presenceFact == null) {
+            val transportProfileStatus =
+                if (resolution.authoritative && member?.agentMoving == true) {
+                    member.toSharedServerMemberStatus(
+                        presenceFact = null,
+                        viewerServerId = viewerServerId,
+                        viewerIsGuest = viewerIsGuest,
+                        authoritativeReadiness = true,
+                    )?.takeIf { it.moving }
+                } else {
+                    null
+                }
+            if (transportProfileStatus != null) {
+                return transportProfileStatus
+            }
             // A native transport is live and this member has no fact at all
             // (a reconnect carries known facts over, so this is a member never
             // observed in the registry). Publish an explicit neutral resolution (rather than null,
@@ -2806,6 +2880,139 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         return removed
     }
 
+    /** Captures the current move-event watermark before starting a single-agent detail fetch (`slock#19917`). */
+    @RaftCoreInternalApi fun moveEventsSoFar(): Long = movingTracker.moveEventsSoFar()
+
+    /** Clears tracked move events on account switch, logout, or server reset. */
+    @RaftCoreInternalApi fun clearMovingTracker(serverId: ServerId? = null) {
+        movingTracker.clear(serverId?.value)
+    }
+
+    /**
+     * Records a realtime `agent:migration-updated` event in [movingTracker] and patches the stored
+     * agent row in place when [AgentMoveEventDecision.moving] is non-null. Returns `null` when the
+     * event changes nothing, or a decision with `moving == null` when an unknown move ended and the
+     * caller must re-read `GET /api/agents/:id` and settle via [applyAgentRecordMoving].
+     */
+    @RaftCoreInternalApi fun applyAgentMigrationUpdated(
+        serverId: ServerId,
+        event: build.raft.app.model.AgentMigrationUpdated,
+    ): AgentMoveEventDecision? {
+        val decision = movingTracker.takeMoveEvent(serverId.value, event) ?: return null
+        decision.moving?.let { moving ->
+            applyAgentMovingFlag(ServerId(decision.serverId), MemberId(decision.agentId), moving)
+        }
+        return decision
+    }
+
+    /**
+     * Reconciles a single-agent `GET /api/agents/:id` answer (`moving`) requested at [since]
+     * against newer `agent:migration-updated` events (`settleMove` + `withMovesSince`, slock#19917).
+     */
+    @RaftCoreInternalApi fun applyAgentRecordMoving(
+        serverId: ServerId,
+        agentId: MemberId,
+        moving: Boolean,
+        since: Long,
+    ) {
+        val serverKey = serverId.value.trim()
+        val agentKey = agentId.value.trim()
+        if (serverKey.isBlank() || agentKey.isBlank()) return
+        movingTracker.settleMove(serverKey, agentKey, moving, since)
+        val probe =
+            MemberProfile(
+                id = MemberId(agentKey),
+                displayName = "",
+                handle = "",
+                kind = MemberKind.Agent,
+                agentMoving = moving,
+            )
+        val effectiveMoving = movingTracker.withMoveSince(serverKey, probe, since).agentMoving
+        applyAgentMovingFlag(ServerId(serverKey), MemberId(agentKey), effectiveMoving)
+    }
+
+    /** Patches `agentMoving` in place across the server's directory, profile cache, and channel slices. */
+    @RaftCoreInternalApi fun applyAgentMovingFlag(
+        serverId: ServerId,
+        agentId: MemberId,
+        moving: Boolean,
+    ): Boolean {
+        val serverKey = serverId.value.trim()
+        val agentKey = agentId.value.trim()
+        if (serverKey.isBlank() || agentKey.isBlank()) return false
+        var changed = false
+        _state.update { current ->
+            var stateChanged = false
+            val existingEntry = current.entriesByServerId[serverKey]
+            val nextEntries =
+                if (existingEntry != null) {
+                    var entryChanged = false
+                    val nextMembers =
+                        existingEntry.members.map { member ->
+                            if (member.kind == MemberKind.Agent && member.id.value.trim() == agentKey && member.agentMoving != moving) {
+                                entryChanged = true
+                                member.copy(agentMoving = moving)
+                            } else {
+                                member
+                            }
+                        }
+                    if (entryChanged) {
+                        stateChanged = true
+                        current.entriesByServerId + (serverKey to existingEntry.copy(members = nextMembers))
+                    } else {
+                        current.entriesByServerId
+                    }
+                } else {
+                    current.entriesByServerId
+                }
+            val existingCache = current.profileCacheByServerId[serverKey]
+            val cachedProfile = existingCache?.get(agentKey)
+            val nextProfileCache =
+                if (existingCache != null && cachedProfile != null && cachedProfile.kind == MemberKind.Agent && cachedProfile.agentMoving != moving) {
+                    stateChanged = true
+                    current.profileCacheByServerId + (serverKey to (existingCache + (agentKey to cachedProfile.copy(agentMoving = moving))))
+                } else {
+                    current.profileCacheByServerId
+                }
+            var slicesChanged = false
+            val nextChannelSlices =
+                current.channelMemberSlices.mapValues { (scope, slice) ->
+                    if (scope.serverId != serverKey) {
+                        slice
+                    } else {
+                        var sliceChanged = false
+                        val nextSliceMembers =
+                            slice.members.map { member ->
+                                if (member.kind == MemberKind.Agent && member.id.value.trim() == agentKey && member.agentMoving != moving) {
+                                    sliceChanged = true
+                                    member.copy(agentMoving = moving)
+                                } else {
+                                    member
+                                }
+                            }
+                        if (sliceChanged) {
+                            slicesChanged = true
+                            slice.copy(members = nextSliceMembers)
+                        } else {
+                            slice
+                        }
+                    }
+                }
+            if (slicesChanged) stateChanged = true
+            if (!stateChanged) {
+                current
+            } else {
+                changed = true
+                current.copy(
+                    entriesByServerId = nextEntries,
+                    profileCacheByServerId = nextProfileCache,
+                    channelMemberSlices = if (slicesChanged) nextChannelSlices else current.channelMemberSlices,
+                )
+            }
+        }
+        return changed
+    }
+
     /**
      * Incremental sync (`GET /api/sync/changes` `server_member` / `agent` rows, each the item of its
      * list endpoint): patch the roster of [serverId] row by row instead of reloading it. [upserts]
@@ -2821,7 +3028,8 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     @RaftCoreInternalApi suspend fun applySyncedRosterRows(
         serverId: ServerId,
         upserts: List<MemberProfile>,
-        deletes: List<Pair<MemberId, MemberKind>>
+        deletes: List<Pair<MemberId, MemberKind>>,
+        movesAtRequest: Long? = null,
     ): Boolean {
         val key = serverId.value.normalizedServerMembersId() ?: return false
         val owner = processOwner(ServerId(key))
@@ -2835,7 +3043,13 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         deletes.forEach { (memberId, kind) ->
             if (removeMember(serverId = ServerId(key), memberId = memberId, memberKind = kind)) changed = true
         }
-        val accepted = upserts.filterServerRosterMembers(key).filterDeletedAgents(key)
+        val filteredAccepted = upserts.filterServerRosterMembers(key).filterDeletedAgents(key)
+        val accepted =
+            if (movesAtRequest != null) {
+                movingTracker.withMovesSince(key, filteredAccepted, movesAtRequest)
+            } else {
+                filteredAccepted
+            }
         val durableEpoch = durableStore?.epoch
         val persisted =
             if (accepted.isEmpty()) {
@@ -3311,12 +3525,17 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                         .filterServerRosterMembers(key)
                         .partition { !it.agentDeletedAt.isNullOrBlank() || it.membershipStatus.equals("deleted", ignoreCase = true) }
                 val fetched =
-                    authoritativeProfilesForPublication(
-                        key = key,
-                        profiles =
-                            rawActiveAgents
-                                .filterDeletedAgents(key)
-                                .resolveComputerLabels(entry.members.knownComputerNames())
+                    movingTracker.withMovesSince(
+                        serverId = key,
+                        members =
+                            authoritativeProfilesForPublication(
+                                key = key,
+                                profiles =
+                                    rawActiveAgents
+                                        .filterDeletedAgents(key)
+                                        .resolveComputerLabels(entry.members.knownComputerNames())
+                            ),
+                        since = loadResult.movesAtRequest,
                     )
                 applyAuthoritativeRosterPresence(
                     request = presenceRequest,
@@ -4139,14 +4358,18 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                             val snapshot =
                                 result.data.copy(
                                     members =
-                                        authoritativeProfilesForPublication(
-                                            key = normalizedKey,
-                                            profiles =
-                                                result.data.members
-                                                    .filterServerRosterMembers(normalizedKey)
-                                                    .filterDeletedAgents(normalizedKey)
+                                        movingTracker.withMovesSince(
+                                            serverId = normalizedKey,
+                                            members =
+                                                authoritativeProfilesForPublication(
+                                                    key = normalizedKey,
+                                                    profiles =
+                                                        result.data.members
+                                                            .filterServerRosterMembers(normalizedKey)
+                                                            .filterDeletedAgents(normalizedKey)
+                                                ),
+                                            since = processResult.movesAtRequest,
                                         )
-
                                 )
                             applyAuthoritativeRosterPresence(
                                 request = rosterPresenceRequestForResult,
@@ -6316,6 +6539,7 @@ private fun MemberProfile.withoutVolatileStatus(): MemberProfile =
             agentRunningWorkers = null,
             agentServiceTier = null,
             agentAppliedReasoningEffort = null,
+            agentMoving = false,
         )
     } else {
         this
@@ -6347,6 +6571,7 @@ private fun MemberProfile.mergeAuthoritativeProfile(
             agentAppliedReasoningEffort =
                 if (replaceReadiness) incoming.agentAppliedReasoningEffort
                 else incoming.agentAppliedReasoningEffort ?: agentAppliedReasoningEffort,
+            agentMoving = if (replaceReadiness) incoming.agentMoving else incoming.agentMoving || agentMoving,
             agentCreatorUserId = incoming.agentCreatorUserId ?: agentCreatorUserId,
             agentCreatorType = incoming.agentCreatorType ?: agentCreatorType,
             agentCreatorId = incoming.agentCreatorId ?: agentCreatorId,

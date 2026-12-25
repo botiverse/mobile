@@ -20,7 +20,11 @@ import build.raft.app.components.TabPager
 import build.raft.app.components.TabPagerGesturePolicy
 import build.raft.app.currentRaftTimeContextProvider
 import build.raft.app.data.AccountDescriptionUpdateResult
+import build.raft.app.agents.AgentRevealMoveEffect
+import build.raft.app.agents.AgentRevealMoveSignals
+import build.raft.app.agents.LocalAgentMigrationReadHub
 import build.raft.app.data.AgentMigrationIntent
+import build.raft.app.data.AgentMigrationReadHub
 import build.raft.app.data.AgentMigrationState
 import build.raft.app.data.AgentMigrationStore
 import build.raft.app.data.defaultNowMillis
@@ -101,6 +105,7 @@ import build.raft.app.resolve
 import build.raft.app.model.RaftWorkspaceNode
 import build.raft.app.model.RaftTimeContext
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -345,7 +350,23 @@ internal class MembersAgentMigrationBinding(
     val onInfoToast: ((String) -> Unit)? = null,
     /** Opens a target computer's detail page from the Move dialog's info card title link. */
     val onOpenComputer: ((String) -> Unit)? = null,
-)
+    /** Shell-scoped shared migration read hub (`botiverse/slock#19917`). */
+    val readHub: AgentMigrationReadHub? = null,
+) {
+    fun withStore(nextStore: AgentMigrationStore): MembersAgentMigrationBinding =
+        MembersAgentMigrationBinding(
+            store = nextStore,
+            hostedAvailable = hostedAvailable,
+            computers = computers,
+            onOpenBilling = onOpenBilling,
+            onAgentPlacementChanged = onAgentPlacementChanged,
+            computerAgents = computerAgents,
+            onOpenLog = onOpenLog,
+            onInfoToast = onInfoToast,
+            onOpenComputer = onOpenComputer,
+            readHub = readHub,
+        )
+}
 
 @Composable
 private fun membersAgentTurnStopMessages(): Map<AgentTurnStopFeedback, String> =
@@ -805,11 +826,54 @@ internal fun MembersDetailContent(
     val migrationVisible =
         migrationBinding != null && canManage && !isExternalAgent &&
             !detail?.summary?.machineId.isNullOrBlank()
+    val migrationHub = migrationBinding?.readHub ?: LocalAgentMigrationReadHub.current
+    val cleanMigrationServerId = currentServerId?.trim()?.takeIf { it.isNotEmpty() }
+    val usesSharedMigrationHub = migrationHub != null && cleanMigrationServerId != null
+    var sharedMigrationLease by remember(migrationHub, cleanMigrationServerId, member.id.value, migrationVisible) {
+        mutableStateOf<AgentMigrationReadHub.Lease?>(null)
+    }
+    DisposableEffect(migrationHub, cleanMigrationServerId, member.id.value, migrationVisible) {
+        if (!migrationVisible || migrationHub == null || cleanMigrationServerId == null) {
+            sharedMigrationLease = null
+            return@DisposableEffect onDispose {}
+        }
+        val lease = migrationHub.acquire(ServerId(cleanMigrationServerId), member.id, checkPlan = true)
+        sharedMigrationLease = lease
+        onDispose {
+            lease.release()
+            if (sharedMigrationLease === lease) sharedMigrationLease = null
+        }
+    }
+    val effectiveMigrationStore =
+        if (usesSharedMigrationHub) {
+            sharedMigrationLease?.store
+        } else {
+            migrationBinding?.store
+        }
+    val effectiveMigrationBinding =
+        remember(migrationBinding, effectiveMigrationStore) {
+            when {
+                migrationBinding == null -> null
+                effectiveMigrationStore == null || effectiveMigrationStore === migrationBinding.store -> migrationBinding
+                else -> migrationBinding.withStore(effectiveMigrationStore)
+            }
+        }
     val fallbackMigrationState = remember { MutableStateFlow(AgentMigrationState()) }
-    val migrationState by (migrationBinding?.store?.state ?: fallbackMigrationState).collectAsState()
-    MemberDetailAfterMotionDisposableEffect(member.id.value, migrationVisible, migrationBinding?.store) {
-        if (migrationVisible) migrationBinding?.store?.dispatch(AgentMigrationIntent.Watch(member.id))
-        onDispose { migrationBinding?.store?.dispatch(AgentMigrationIntent.StopWatching) }
+    val migrationState by (effectiveMigrationStore?.state ?: fallbackMigrationState).collectAsState()
+    MemberDetailAfterMotionDisposableEffect(
+        member.id.value,
+        migrationVisible,
+        migrationBinding?.store,
+        usesSharedMigrationHub,
+    ) {
+        if (migrationVisible && !usesSharedMigrationHub) {
+            migrationBinding?.store?.dispatch(AgentMigrationIntent.Watch(member.id))
+        }
+        onDispose {
+            if (!usesSharedMigrationHub) {
+                migrationBinding?.store?.dispatch(AgentMigrationIntent.StopWatching)
+            }
+        }
     }
     val scope = rememberCoroutineScope()
     val pager = LocalActivity.current.getPager() as Pager
@@ -1608,7 +1672,7 @@ internal fun MembersDetailContent(
                             activityWorkers = activityWorkers,
                             activityScreen = activityScreen,
                             migrationVisible = migrationVisible,
-                            migrationBinding = migrationBinding,
+                            migrationBinding = effectiveMigrationBinding,
                             migrationState = migrationState,
                             runtimeErrorDisplay = runtimeErrorDisplay,
                             runtimeErrorText = runtimeErrorText,
@@ -1749,6 +1813,31 @@ internal fun MembersDetailContent(
                 // editing, and (agentTabListStates) each tab's scroll position.
                 // Keyed by the order: a reorder rebuilds the pager on the selected tab's new index
                 // instead of animating across pages that now hold other tabs.
+                var revealClassicMovePending by remember(member.id.value) { mutableStateOf(false) }
+                AgentRevealMoveEffect(
+                    agentId = member.id.value,
+                    ready = migrationVisible && effectiveMigrationBinding != null && migrationState.agentId == member.id,
+                ) {
+                    selectedTabOverride = MembersAgentDetailTab.Profile
+                    revealClassicMovePending = true
+                }
+                val classicProfileStateNoticeShown =
+                    membersAgentDetailShowsProfileStateNotice(
+                        selectedTab = MembersAgentDetailTab.Profile,
+                        avatarManagementMode = initialVisualMode == MembersAgentDetailVisualMode.AvatarManagement,
+                        state = agentDetailState,
+                    )
+                val classicMigrationItemIndex =
+                    (if (initialVisualMode != MembersAgentDetailVisualMode.AvatarManagement) 1 else 0) +
+                        (if (classicProfileStateNoticeShown) 1 else 0) +
+                        1
+                LaunchedEffect(revealClassicMovePending, selectedTab, classicMigrationItemIndex) {
+                    if (!revealClassicMovePending || selectedTab != MembersAgentDetailTab.Profile) return@LaunchedEffect
+                    revealClassicMovePending = false
+                    runCatching {
+                        agentTabListStates.getValue(MembersAgentDetailTab.Profile).animateScrollToItem(classicMigrationItemIndex)
+                    }
+                }
                 key(visibleTabs) {
                 val selectedPagerIndex = membersAgentDetailPagerIndex(visibleTabs, selectedTab)
                 TabPager(
@@ -2011,7 +2100,15 @@ internal fun MembersDetailContent(
                                                     },
                                                 computerOfflineCard = computerOfflineCard,
                                                 computerRevokedNote = computerRevokedNote,
-                                                viewerIsGuest = viewerIsGuest
+                                                viewerIsGuest = viewerIsGuest,
+                                                movingServerId = currentServerId,
+                                                migrationNotice = migrationState.notice.takeIf { migrationVisible },
+                                                onRevealMove =
+                                                    if (migrationVisible && effectiveMigrationBinding != null) {
+                                                        { AgentRevealMoveSignals.requestRevealMove(member.id.value) }
+                                                    } else {
+                                                        null
+                                                    },
                                             ),
                                             machineStatusRow = machineStatusRow,
                                             timeContext = timeContext,
@@ -2075,7 +2172,7 @@ internal fun MembersDetailContent(
                             if (
                                 pageTab == MembersAgentDetailTab.Profile &&
                                 migrationVisible &&
-                                migrationBinding != null &&
+                                effectiveMigrationBinding != null &&
                                 migrationState.agentId == member.id
                             ) {
                                 item(key = "member-detail-${member.id.value}-migration") {
@@ -2085,17 +2182,17 @@ internal fun MembersDetailContent(
                                         inputs =
                                             AgentMigrationSectionInputs(
                                                 sourceMachineId = detail?.summary?.machineId,
-                                                computers = migrationBinding.computers,
-                                                hostedAvailable = migrationBinding.hostedAvailable,
+                                                computers = effectiveMigrationBinding.computers,
+                                                hostedAvailable = effectiveMigrationBinding.hostedAvailable,
                                                 proGate = raftProGateDecision(migrationState.billingPlan, defaultNowMillis()),
                                                 proGateChecking = migrationState.billingChecking,
-                                                onIntent = migrationBinding.store::dispatch,
-                                                onOpenBilling = migrationBinding.onOpenBilling,
+                                                onIntent = effectiveMigrationBinding.store::dispatch,
+                                                onOpenBilling = effectiveMigrationBinding.onOpenBilling,
                                                 onCopy = onCopyAgentIssueReference,
                                                 formatTimestamp = { value ->
                                                     build.raft.app.model.formatRaftTimestampLabel(value, timeContext).takeIf { it.isNotBlank() }
                                                 },
-                                                onAgentPlacementChanged = migrationBinding.onAgentPlacementChanged,
+                                                onAgentPlacementChanged = effectiveMigrationBinding.onAgentPlacementChanged,
                                                 agentRuntime = detail?.summary?.runtime,
                                                 placesWithoutSource =
                                                     membersMigrationPlacesWithoutSource(
@@ -2114,10 +2211,10 @@ internal fun MembersDetailContent(
                                                     liveTime?.current
                                                     defaultNowMillis()
                                                 },
-                                                computerAgents = migrationBinding.computerAgents,
-                                                onOpenMigrationLog = migrationBinding.onOpenLog,
-                                                onInfoToast = migrationBinding.onInfoToast,
-                                                onOpenComputer = migrationBinding.onOpenComputer,
+                                                computerAgents = effectiveMigrationBinding.computerAgents,
+                                                onOpenMigrationLog = effectiveMigrationBinding.onOpenLog,
+                                                onInfoToast = effectiveMigrationBinding.onInfoToast,
+                                                onOpenComputer = effectiveMigrationBinding.onOpenComputer,
                                                 pageVisibleTick = pageVisibleTick,
                                             ),
                                         // The list's own item spacing is the web section's `py-4` bottom.

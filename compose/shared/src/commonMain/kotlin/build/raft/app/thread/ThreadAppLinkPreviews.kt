@@ -146,6 +146,8 @@ internal data class ThreadArtifactLinkHost(
     val attachmentSaves: SharedArtifactAttachmentSavesStore? = null,
     /** Opens an Artifact author's native Agent or Human profile card (#proj-workspace:#523); null in fixtures. */
     val onOpenActorProfile: ((ArtifactsHomeActor) -> Unit)? = null,
+    /** Pin / Unpin an Artifact to its conversation from its card menu (`botiverse/slock#20025`); null in fixtures. */
+    val pinHost: build.raft.app.ArtifactPinHost? = null,
 )
 
 /** One message's Artifact links answered `ok`, and the hosts they were split on. */

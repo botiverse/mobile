@@ -45,6 +45,8 @@ import build.raft.app.projectionRejectingDiagnosticsLogger
 import build.raft.app.strictMemberKindOrNull
 import build.raft.app.strictMessageTypeOrNull
 import build.raft.app.strictTaskStatusOrNull
+import build.raft.app.data.isKnownAgentMigrationState
+import build.raft.app.model.AgentMigrationUpdated
 import build.raft.app.model.AgentProfile
 import build.raft.app.model.AgentCreated
 import build.raft.app.model.AgentActivitySubscribed
@@ -446,6 +448,8 @@ class RealtimeEventMapper(
                 decodeSubjectRefresh(element, RealtimeRefreshScope.Agents, eventName)
             RealtimeSocketEvents.AgentWorkersChanged ->
                 decodeOrNull(AgentWorkersChangedDto.serializer(), element)?.toDomain()
+            RealtimeSocketEvents.AgentMigrationUpdated ->
+                decodeOrNull(AgentMigrationUpdatedDto.serializer(), element)?.toDomain()
             RealtimeSocketEvents.MachineStatus,
             RealtimeSocketEvents.MachineCapabilities,
             RealtimeSocketEvents.MachineUpdated,
@@ -1699,6 +1703,28 @@ private data class AgentWorkersChangedDto(
             agentId = MemberId(cleanAgentId),
             digest = cleanDigest,
             receivedAt = cleanReceivedAt,
+        )
+    }
+}
+
+/** `agent:migration-updated` (slock#19915/#19917, `agentMigrationUpdatedPayloadSchema`). */
+@Serializable
+private data class AgentMigrationUpdatedDto(
+    val agentId: String? = null,
+    val migrationRef: String? = null,
+    val revision: Int? = null,
+    val state: String? = null,
+) {
+    fun toDomain(): AgentMigrationUpdated? {
+        val cleanAgentId = agentId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val cleanRef = migrationRef?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val cleanRevision = revision?.takeIf { it > 0 } ?: return null
+        val cleanState = state?.trim()?.takeIf { isKnownAgentMigrationState(it) } ?: return null
+        return AgentMigrationUpdated(
+            agentId = MemberId(cleanAgentId),
+            migrationRef = cleanRef,
+            revision = cleanRevision,
+            state = cleanState,
         )
     }
 }

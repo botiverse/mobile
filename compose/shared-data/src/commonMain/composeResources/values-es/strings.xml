@@ -4426,6 +4426,8 @@
     <string name="member_row_status_error">Error</string>
     <string name="member_row_status_external">Externo</string>
     <string name="member_row_status_working">Trabajando…</string>
+    <string name="activity_status_moving">Migrando</string>
+    <string name="activity_status_moving_percent">Migrando %1$s</string>
     <string name="member_row_status_thinking">Pensando…</string>
     <string name="home_dm_agent_activity_thinking">Pensando…</string>
     <string name="home_dm_agent_activity_working">Procesando…</string>
@@ -7548,6 +7550,13 @@
     <string name="send_prompt_preview_failed">No se pudieron cargar tus mensajes recientes con este agente.</string>
     <string name="send_prompt_switch_agent">Enviar a %1$s, cambiar de agente</string>
     <string name="channel_announcement_details_unavailable_joint">Otro servidor que comparte este canal desactivó la fijación, así que no puedes fijar aquí.</string>
+    <string name="channel_announcement_menu_pin">Fijar en %1$s</string>
+    <string name="channel_announcement_menu_dm_pin">Fijar en tus mensajes directos con %1$s</string>
+    <string name="channel_announcement_menu_unpin">Dejar de fijar en %1$s</string>
+    <string name="channel_announcement_menu_dm_unpin">Dejar de fijar en tus mensajes directos con %1$s</string>
+    <string name="channel_announcement_menu_pinned">Fijado en %1$s.</string>
+    <string name="channel_announcement_menu_dm_pinned">Fijado en tus mensajes directos con %1$s.</string>
+    <string name="channel_announcement_menu_failed">No se pudo cambiar el contenido fijado. Inténtalo de nuevo.</string>
     <string name="agent_create_proposed_env_vars_by">Propuestas por %1$s. Revisa cada nombre y valor, y edita o quita los que quieras antes de crear el agente.</string>
     <string name="agent_create_proposed_env_vars">Propuestas por el agente que envió esta tarjeta. Revisa cada nombre y valor, y edita o quita los que quieras antes de crear el agente.</string>
     <string name="agent_create_proposed_config_dir_by">%1$s propone este directorio de configuración para el nuevo agente. Todo lo que esté configurado allí, como servidores MCP y hooks, se ejecuta en este Computer como el nuevo agente. Solo se envía si lo marcas.</string>

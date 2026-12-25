@@ -661,6 +661,13 @@ data class MemberProfile(
     @Transient
     val agentLiveWait: AgentLiveWaitReadBack = AgentLiveWaitReadBack(),
     /**
+     * `GET /agents` / `GET /agents/:id` `moving: true` (botiverse/slock #19915/#19917): whether
+     * this agent is currently moving to another Computer or to the cloud (only sent to viewers who
+     * may read its move). Updated in place by realtime `agent:migration-updated`; cleared by
+     * `withoutVolatileStatus()` so durable caches never flash a stale Moving state.
+     */
+    val agentMoving: Boolean = false,
+    /**
      * External agents (runtime `external`) have no managed liveness. Web keeps
      * `agent.external === true || runtime === "external"` as parallel sources
      * (agentStore.ts resolveAgentDisplayState); producers fold both via
@@ -2355,6 +2362,19 @@ data class AgentWorkersChanged(
     val agentId: MemberId,
     val digest: String,
     val receivedAt: String,
+) : RealtimeEvent
+
+/**
+ * `agent:migration-updated` (botiverse/slock #19915/#19917, `agentMigrationUpdatedPayloadSchema`):
+ * pushed to members who may read [agentId]'s move (`migrateAgents` or its creator) whenever a
+ * migration transitions state or revision.
+ */
+@Serializable
+data class AgentMigrationUpdated(
+    val agentId: MemberId,
+    val migrationRef: String,
+    val revision: Int,
+    val state: String,
 ) : RealtimeEvent
 
 /**

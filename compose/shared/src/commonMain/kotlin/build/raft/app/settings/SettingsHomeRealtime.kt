@@ -97,6 +97,7 @@ internal fun RealtimeEvent.performanceMarkerName(): String =
         is build.raft.app.model.ActorUpdated -> "actor_updated"
         is build.raft.app.model.ActorInvalidated -> "actor_invalidated"
         is build.raft.app.model.AgentWorkersChanged -> "agent_workers_changed"
+        is build.raft.app.model.AgentMigrationUpdated -> "agent_migration_updated"
         is build.raft.app.model.MessageDisplayPrefsChanged -> "message_display_prefs_updated"
         is ComputerRestartDone -> "computer_restart_done"
         is build.raft.app.model.ComputerPairingChanged -> "computer_pairing_changed"
@@ -150,6 +151,7 @@ internal fun RealtimeEvent.performanceMarkerPhase(): String =
         is build.raft.app.model.RailPlacesAppsChanged,
         is build.raft.app.model.SeatJoinBlocksChanged,
         is build.raft.app.model.AgentWorkersChanged,
+        is build.raft.app.model.AgentMigrationUpdated,
         is ComputerRestartDone,
         is build.raft.app.model.ComputerPairingChanged -> "realtime_refresh_apply"
         is build.raft.app.model.RuntimeAuthUpdated,

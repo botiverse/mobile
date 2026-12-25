@@ -998,6 +998,8 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
     val serviceTier: String? = null,
     /** Live applied reasoning effort reported by the agent's active session (`appliedReasoningEffort`, slock #18001). */
     val appliedReasoningEffort: String? = null,
+    /** `GET /agents*` `moving: true` (botiverse/slock #19915/#19917): only for viewers who may read its move. */
+    val moving: Boolean = false,
     /** `modelLimits.defaultsReported`: true only when the server says so; false, null or absent is false. */
     val modelLimitsDefaultsReported: Boolean = false,
     val hostedRuntime: AgentHostedRuntimeSnapshot? = null,
@@ -1076,10 +1078,22 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
         runningWorkers = runningWorkers,
         serviceTier = serviceTier,
         appliedReasoningEffort = appliedReasoningEffort,
+        moving = moving,
         modelLimitsDefaultsReported = modelLimitsDefaultsReported,
         runningRuntime = runningRuntime,
         runningModel = runningModel
     )
+@RaftCoreInternalApi fun parseAgentMovingFromDetailBody(
+    bodyText: String,
+    expectedAgentId: String? = null,
+): Boolean? =
+    runCatching {
+        val wire = agentsApiJson.decodeFromString(AgentWireDto.serializer(), bodyText)
+        val wireId = wire.id?.trim()?.takeIf { it.isNotEmpty() } ?: return@runCatching null
+        val expected = expectedAgentId?.trim()?.takeIf { it.isNotEmpty() }
+        if (expected != null && wireId != expected) null else wire.moving
+    }.getOrNull()
+
 @RaftCoreInternalApi data class AgentCommandResult(val ok: Boolean)
 @RaftCoreInternalApi data class AgentDmPage(val itemCount: Int)
 @RaftCoreInternalApi data class AgentActivityPage(val entryCount: Int)
@@ -1400,6 +1414,8 @@ private data class AgentWireDto(
      * PATCH answer of a Built-in custom gateway agent; absent elsewhere and from older servers, null in a
      * PATCH answer with nothing to report.
      */
+    /** `GET /agents/:id` `moving: true` (botiverse/slock #19915/#19917): only for viewers who may read its move. */
+    val moving: Boolean = false,
     val modelLimits: AgentModelLimitsWireDto? = null,
     val hostedRuntime: AgentHostedRuntimeWireDto? = null
 )
@@ -1560,6 +1576,7 @@ private fun AgentWireDto.toSummary(): AgentSummary? {
         runningWorkers = parseAgentRunningWorkers(runningWorkers),
         serviceTier = parseAgentServiceTier(serviceTier),
         appliedReasoningEffort = parseAgentAppliedReasoningEffort(appliedReasoningEffort),
+        moving = moving,
         modelLimitsDefaultsReported = modelLimits?.defaultsReported == true,
         runningRuntime = currentProfile?.runtime?.trim()?.takeIf { it.isNotEmpty() },
         runningModel = currentProfile?.model?.trim()?.takeIf { it.isNotEmpty() },

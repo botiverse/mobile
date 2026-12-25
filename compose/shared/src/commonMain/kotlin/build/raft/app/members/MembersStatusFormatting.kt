@@ -178,7 +178,7 @@ internal fun membersAgentStatusLabel(
  */
 /** Labels that only name a status (the words [localizedMemberStatusLabel] translates), not an activity. */
 private val MembersCoarseAgentStatusWords =
-    setOf("online", "active", "offline", "idle", "away", "disconnected", "error", "external", "working", "thinking", "unknown")
+    setOf("online", "active", "offline", "idle", "away", "disconnected", "error", "external", "working", "thinking", "moving", "unknown")
 
 internal fun membersHeroAgentStatusLabel(
     indicatorState: RaftAgentStatusIndicatorState?,

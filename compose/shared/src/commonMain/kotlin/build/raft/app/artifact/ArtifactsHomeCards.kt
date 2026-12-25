@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -65,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.ArtifactHome
 import build.raft.app.data.ArtifactKind
+import build.raft.app.data.ArtifactSummary
 import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.isAgentLoungeSlug
 import build.raft.app.data.ArtifactSettled
@@ -458,6 +460,7 @@ internal fun ArtifactsHomeTile(
         if (menuAnchor != null) {
             ArtifactsHomeRowMenu(
                 anchor = menuAnchor!!,
+                summary = row.summary,
                 following = row.summary.following,
                 showFollow = row.summary.canToggleFollow() && onSetFollowing != null,
                 followingPending = followingPending,
@@ -587,6 +590,7 @@ internal fun ArtifactsHomeListRow(
         if (menuAnchor != null) {
             ArtifactsHomeRowMenu(
                 anchor = menuAnchor!!,
+                summary = row.summary,
                 following = row.summary.following,
                 showFollow = row.summary.canToggleFollow() && onSetFollowing != null,
                 followingPending = followingPending,
@@ -938,10 +942,11 @@ internal fun ArtifactsHomeSkeleton(
     }
 }
 
-/** Context menu on a home tile or list row (web `ArtifactHomeMenu`, slock #16357: Open, Copy link, Follow/Unfollow, Settle/Unsettle). */
+/** Context menu on a home tile or list row (web `ArtifactHomeMenu`, slock #16357 + #20025: Open, Copy link, Follow/Unfollow, Settle/Unsettle, Pin/Unpin). */
 @Composable
 private fun ArtifactsHomeRowMenu(
     anchor: IntOffset,
+    summary: ArtifactSummary,
     following: Boolean?,
     showFollow: Boolean,
     followingPending: Boolean,
@@ -955,6 +960,14 @@ private fun ArtifactsHomeRowMenu(
     onSetSettled: ((Boolean) -> Unit)?,
 ) {
     val canFollow = showFollow && following != null && onSetFollowing != null
+    val hasSettle = showSettle && onSetSettled != null
+    val pinHost = LocalArtifactPinHost.current
+    if (pinHost != null) {
+        LaunchedEffect(pinHost, summary.id) {
+            pinHost.onMenuOpened(summary)
+        }
+    }
+    val pinOffer = pinHost?.rememberOffer(summary)
     Box(Modifier.offset { anchor }.size(1.dp)) {
         RaftDropdownMenu(
             expanded = true,
@@ -1000,8 +1013,12 @@ private fun ArtifactsHomeRowMenu(
                     },
                 )
             }
-            if (showSettle && onSetSettled != null) {
+            // Web `ArtifactMenuChangeGroup` (slock #20025): Settle/Unsettle and Pin/Unpin share one
+            // separator before the change group.
+            if (hasSettle || pinOffer != null) {
                 RaftMenuSeparator()
+            }
+            if (hasSettle && onSetSettled != null) {
                 RaftMenuItem(
                     text = stringResource(if (settled) Res.string.artifacts_settled_unsettle else Res.string.artifacts_settled_settle),
                     leadingIcon = { RaftSlotIcon(if (settled) RaftLucideIconName.Undo2 else RaftLucideIconName.CircleCheck) },
@@ -1010,6 +1027,19 @@ private fun ArtifactsHomeRowMenu(
                     onClick = {
                         onDismiss()
                         onSetSettled(!settled)
+                    },
+                )
+            }
+            if (pinOffer != null && pinHost != null) {
+                RaftMenuItem(
+                    text = pinOffer.label,
+                    leadingIcon = {
+                        RaftSlotIcon(if (pinOffer.pinned) RaftLucideIconName.PinOff else RaftLucideIconName.Pin)
+                    },
+                    modifier = Modifier.testTag(ArtifactsHomeTags.HomeMenuPin),
+                    onClick = {
+                        onDismiss()
+                        pinHost.startChange(summary, unpin = pinOffer.pinned)
                     },
                 )
             }

@@ -48,7 +48,9 @@ import kotlin.time.TimeSource
      * This caller started the network flight that answered it (not a cache hit, not a join of a flight
      * that was already running): the read began after anything the caller captured before calling.
      */
-    val startedByCaller: Boolean = false
+    val startedByCaller: Boolean = false,
+    /** Monotonic move-event watermark captured before the HTTP request started (`AgentMovingTracker.moveEventsSoFar`). */
+    val movesAtRequest: Long = 0L,
 )
 
 /**
@@ -61,7 +63,9 @@ import kotlin.time.TimeSource
     @RaftCoreInternalApi val owner: ProcessServerMembersOwner,
     @RaftCoreInternalApi val generation: ProcessServerMembersGeneration,
     /** This caller started the `/agents` flight (see [ProcessServerMembersLoadResult.startedByCaller]). */
-    val startedByCaller: Boolean = false
+    val startedByCaller: Boolean = false,
+    /** Monotonic move-event watermark captured before the `/agents` HTTP request started. */
+    val movesAtRequest: Long = 0L,
 )
 
 @RaftCoreInternalApi data class ProcessServerMembersSeedResult(
@@ -102,6 +106,7 @@ import kotlin.time.TimeSource
     private val logger: (String) -> Unit = {},
     private val staleForcedFlightAge: Duration = StaleForcedFlightAge,
     private val timeSource: TimeSource.WithComparableMarks = TimeSource.Monotonic,
+    private val movingEventsSoFar: () -> Long = { 0L },
 ) {
     init {
         require(maxEntries > 0)
@@ -169,6 +174,7 @@ import kotlin.time.TimeSource
                                         owner = owner,
                                         generation = cached.generation,
                                         startedByCaller = false,
+                                        movesAtRequest = cached.movesAtRequest,
                                     )
                                 )
                             }
@@ -177,6 +183,7 @@ import kotlin.time.TimeSource
                 }
                 val token = Any()
                 val startedAt = timeSource.markNow()
+                val movesAtRequest = movingEventsSoFar()
                 val deferred =
                     scope.async(start = CoroutineStart.LAZY) {
                         try {
@@ -203,6 +210,7 @@ import kotlin.time.TimeSource
                                                 generation = generation,
                                                 startedAt = startedAt,
                                                 completedAt = timeSource.markNow(),
+                                                movesAtRequest = movesAtRequest,
                                             )
                                         while (recentAgents.size > maxEntries) {
                                             recentAgents.remove(recentAgents.keys.first())
@@ -210,7 +218,7 @@ import kotlin.time.TimeSource
                                     }
                                 }
                             }
-                            ProcessServerAgentsLoadResult(fetched, owner, generation)
+                            ProcessServerAgentsLoadResult(fetched, owner, generation, movesAtRequest = movesAtRequest)
                         } finally {
                             mutex.withLock { if (agentFlights[owner]?.token === token) agentFlights.remove(owner) }
                         }
@@ -285,9 +293,10 @@ import kotlin.time.TimeSource
                 }
                 val token = Any()
                 val generation = ownerGeneration(directoryOwner)
+                val movesAtRequest = movingEventsSoFar()
                 val deferred =
                     scope.async(start = CoroutineStart.LAZY) {
-                        produce(directoryOwner, generation, token, priority, force, reason)
+                        produce(directoryOwner, generation, token, priority, force, reason, movesAtRequest)
                     }
                 val flight = ActiveFlight(token, generation, deferred, startedAt = timeSource.markNow())
                 activeFlights[directoryOwner] = flight
@@ -307,7 +316,8 @@ import kotlin.time.TimeSource
                     terminalRevision = decision.entry.terminalRevision,
                     owner = directoryOwner,
                     generation = decision.generation,
-                    cacheHit = true
+                    cacheHit = true,
+                    movesAtRequest = decision.entry.movesAtRequest,
                 )
             is LoadDecision.Flight -> {
                 try {
@@ -426,7 +436,8 @@ import kotlin.time.TimeSource
         token: Any,
         priority: DataRequestPriority,
         force: Boolean,
-        reason: String
+        reason: String,
+        movesAtRequest: Long = 0L,
     ): ProcessServerMembersLoadResult {
         try {
             val startedAt = timeSource.markNow()
@@ -473,7 +484,8 @@ import kotlin.time.TimeSource
                             result = reduced,
                             version = version,
                             terminalRevision = terminalRevision,
-                            createdAt = timeSource.markNow()
+                            createdAt = timeSource.markNow(),
+                            movesAtRequest = movesAtRequest,
                         )
                     trimCache()
                 } else if (current && activeCurrent) {
@@ -493,7 +505,8 @@ import kotlin.time.TimeSource
                     reduceMs = reduceMs,
                     terminalRevision = terminalRevision,
                     owner = owner,
-                    generation = generation
+                    generation = generation,
+                    movesAtRequest = movesAtRequest,
                 )
             }
         } finally {
@@ -550,7 +563,8 @@ import kotlin.time.TimeSource
         val result: DataResult<MemberSnapshot>,
         val version: Long,
         val terminalRevision: Long,
-        val createdAt: TimeMark
+        val createdAt: TimeMark,
+        val movesAtRequest: Long = 0L,
     )
 
     private data class ActiveFlight(
@@ -571,6 +585,7 @@ import kotlin.time.TimeSource
         val generation: ProcessServerMembersGeneration,
         val startedAt: ComparableTimeMark,
         val completedAt: ComparableTimeMark,
+        val movesAtRequest: Long = 0L,
     )
 
     private sealed interface AgentsLoadDecision {

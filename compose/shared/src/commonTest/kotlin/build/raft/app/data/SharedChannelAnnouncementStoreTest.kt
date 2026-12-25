@@ -6,6 +6,7 @@ import build.raft.app.model.ChannelId
 import build.raft.app.model.RealtimeEvent
 import build.raft.app.model.ServerId
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -684,5 +685,100 @@ class SharedChannelAnnouncementStoreTest {
             trigger(store, ChannelAnnouncementIntent.Reconnected(key, afterDrop = true, onCompleted = { outcomes += it }))
             trigger(store, ChannelAnnouncementIntent.Close(key))
             assertEquals(listOf(true, false, true, false), outcomes, "closed page resolves waiting reconnect false")
+        }
+
+    @Test
+    fun currentAnnouncementAwaitsInFlightAndDirtyReadsAndFailsClosedOnError() =
+        runTest {
+            val api = FakeApi()
+            api.has = RULES
+            val store = store(api)
+
+            // Unread channel reads fresh and returns its announcement.
+            val initial = store.currentAnnouncement(key)
+            assertEquals(RULES, assertIs<DataResult.Content<ChannelAnnouncementRead>>(initial).data.announcement?.artifactId)
+            assertEquals(1, api.reads)
+
+            // Fresh read within 30 s with no failure and matching row returns cached without network.
+            val cached = store.currentAnnouncement(key)
+            assertEquals(RULES, assertIs<DataResult.Content<ChannelAnnouncementRead>>(cached).data.announcement?.artifactId)
+            assertEquals(1, api.reads)
+
+            // Latest read failing while an older answer is held forces currentAnnouncement to re-read (slock#20025).
+            open(store)
+            api.failing = true
+            trigger(store, ChannelAnnouncementIntent.Reconnected(key))
+            assertEquals(2, api.reads)
+            assertEquals(RULES, store.shows(), "held answer still shown")
+            val failedCurrent = store.currentAnnouncement(key)
+            assertIs<DataResult.Error>(failedCurrent, "failed read must not fall back to stale or empty")
+            assertEquals(3, api.reads)
+
+            // Recovery clears lastReadFailed and awaits a dirty follow-up read before resolving.
+            api.failing = false
+            api.gated = true
+            api.has = RULES
+            store.loadOnMenuOpen(key)
+            runCurrent()
+            assertEquals(4, api.reads)
+            api.has = OTHER
+            deliver(store, channelUpdated(OTHER))
+            val awaited = async { store.currentAnnouncement(key) }
+            runCurrent()
+            api.releaseFirst()
+            runCurrent()
+            assertEquals(5, api.reads, "dirty follow-up starts immediately")
+            api.release()
+            runCurrent()
+            assertEquals(OTHER, assertIs<DataResult.Content<ChannelAnnouncementRead>>(awaited.await()).data.announcement?.artifactId)
+        }
+
+    @Test
+    fun setAnnouncementUpdatesRowNamesAndRereadsWhenSupersededByConcurrentRead() =
+        runTest {
+            val api = FakeApi()
+            api.has = null
+            val store = store(api)
+            open(store)
+            assertEquals(1, api.reads)
+
+            // Direct set updates both store slice and rowNames.
+            val setCall = async { store.setAnnouncement(key, RULES) }
+            runCurrent()
+            api.updates.removeFirst().complete(
+                HomeNetworkResponse(
+                    code = 200,
+                    bodyText = """{"id":"ch-ops","announcement":{"artifactId":"$RULES","title":"Ops rules","version":1,"updatedAt":"2026-11-10T09:30:00.000Z","updatedBy":{"type":"user","id":"u1","name":"Martin"},"note":null,"seen":false}}""",
+                ),
+            )
+            runCurrent()
+            assertEquals(RULES, assertIs<DataResult.Content<ChannelAnnouncementRead>>(setCall.await()).data.announcement?.artifactId)
+            assertEquals(RULES, store.shows())
+            assertEquals(RULES, store.rowAnnouncement(key)?.artifactId)
+
+            // If a menu-open read starts while PATCH is in flight (superseding generation in the same epoch),
+            // setAnnouncement triggers one follow-up read so the store does not stick on an older pre-PATCH read.
+            api.gated = true
+            api.has = RULES
+            val replaceCall = async { store.setAnnouncement(key, OTHER) }
+            runCurrent()
+            store.loadOnMenuOpen(key)
+            runCurrent()
+            val readsWhileInFlight = api.reads
+            api.has = OTHER
+            api.updates.removeFirst().complete(
+                HomeNetworkResponse(
+                    code = 200,
+                    bodyText = """{"id":"ch-ops","announcement":{"artifactId":"$OTHER","title":"Ops rules","version":1,"updatedAt":"2026-11-10T09:30:00.000Z","updatedBy":{"type":"user","id":"u1","name":"Martin"},"note":null,"seen":false}}""",
+                ),
+            )
+            runCurrent()
+            replaceCall.await()
+            api.release()
+            runCurrent()
+            assertEquals(readsWhileInFlight + 1, api.reads, "superseded update triggers one follow-up read")
+            api.release()
+            runCurrent()
+            assertEquals(OTHER, store.shows())
         }
 }

@@ -619,6 +619,7 @@ internal class RaftSharedStoreProvider private constructor(
     val tasksDataStore: SharedTasksDataStore,
     val serverMembersStore: SharedServerMembersStore,
     private val processServerMembersCore: ProcessServerMembersCore,
+    private val agentMovingTracker: AgentMovingTracker,
     private val processMemberPresenceRegistry: ProcessMemberPresenceRegistry,
     val activityUnreadSummaryStore: ProcessActivityUnreadStore,
     /**
@@ -847,6 +848,7 @@ internal class RaftSharedStoreProvider private constructor(
     private val shellComputersStores = RaftShellScopedStoreCache<SharedComputersStore>()
     private val shellRuntimeAccountUsageStores = RaftShellScopedStoreCache<SharedRuntimeAccountUsageStore>()
     private val shellChannelAnnouncementStores = RaftShellScopedStoreCache<SharedChannelAnnouncementStore>()
+    private val shellAgentMigrationReadHubs = RaftShellScopedStoreCache<AgentMigrationReadHub>()
     private val shellChannelConversionStores = RaftShellScopedStoreCache<SharedChannelConversionStore>()
     private val shellMyAssistantStores = RaftShellScopedStoreCache<SharedMyAssistantStore>()
     private val shellComputersRackToolbarStores = RaftShellScopedStoreCache<RaftComputersRackToolbarStore>()
@@ -1281,6 +1283,60 @@ internal class RaftSharedStoreProvider private constructor(
         val (environmentId, accountId) = currentAccountBindingOrNull() ?: return
         val owner = sharedAgentDetailOwner(environmentId, accountId, ServerId(serverId)) ?: return
         agentDetailCache.evict(owner.agentDetailCacheKey(MemberId(agentId)))
+    }
+
+    /**
+     * Realtime `agent:migration-updated` (`botiverse/slock#19917`):
+     * - Consumes the event ONCE in the process-wide [agentMovingTracker] so multi-shell fan-out
+     *   never double-consumes or drops revisions.
+     * - Nudges any active shared [AgentMigrationReadHub] watcher for the agent.
+     * - Updates `agentMoving` across all member stores when [AgentMovingTracker.takeMoveEvent]
+     *   resolves `true`/`false`; on an unknown-ref end (`null`), re-reads `GET /api/agents/:id`
+     *   and settles via [AgentMovingTracker.settleMove] so another move already running is never
+     *   clobbered.
+     */
+    internal fun applyAgentMigrationUpdated(
+        serverId: String,
+        event: build.raft.app.model.AgentMigrationUpdated,
+    ) {
+        val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanAgentId = event.agentId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val targetServer = ServerId(cleanServerId)
+        val targetAgent = MemberId(cleanAgentId)
+        shellAgentMigrationReadHubs.entries().forEach { (_, hub) ->
+            hub.onMigrationUpdated(targetServer, targetAgent)
+        }
+        val decision = agentMovingTracker.takeMoveEvent(cleanServerId, event) ?: return
+        val resolvedMoving = decision.moving
+        if (resolvedMoving != null) {
+            allServerMembersStores().forEach { store ->
+                store.applyAgentMovingFlag(targetServer, targetAgent, resolvedMoving)
+            }
+            return
+        }
+        val since = agentMovingTracker.moveEventsSoFar()
+        val bindingBefore = currentAccountBindingOrNull()
+        threadSendScope.launch {
+            val response =
+                runCatchingPreservingCancellation {
+                    networkClient.request(
+                        priority = DataRequestPriority.Background,
+                        path = "agents/$cleanAgentId",
+                        serverIdOverride = targetServer,
+                    )
+                }.getOrNull() ?: return@launch
+            if (currentAccountBindingOrNull() != bindingBefore) return@launch
+            if (!response.isSuccessful) return@launch
+            val moving = parseAgentMovingFromDetailBody(response.bodyText.orEmpty(), expectedAgentId = cleanAgentId) ?: return@launch
+            agentMovingTracker.settleMove(cleanServerId, cleanAgentId, moving, since)
+            allServerMembersStores().forEach { store ->
+                store.applyAgentRecordMoving(targetServer, targetAgent, moving, since)
+            }
+        }
+    }
+
+    internal fun clearAgentMigrationReadHubs() {
+        shellAgentMigrationReadHubs.entries().forEach { (_, hub) -> hub.clear() }
     }
 
     private suspend fun fetchChannelAuthorityForStore(
@@ -2110,6 +2166,7 @@ internal class RaftSharedStoreProvider private constructor(
             logger = sharedInfoLogger("SlockSync", "sync_changes"),
             visibilitySnapshot = { RaftProcessNetworkRequestLifetime.coordinator.visibilitySnapshot() },
             deviceClockSnapshot = { raftDeviceMonotonicClockSnapshotOrNull() },
+            captureRosterMovesWatermark = { agentMovingTracker.moveEventsSoFar() },
         )
     }
 
@@ -2637,8 +2694,17 @@ internal class RaftSharedStoreProvider private constructor(
                 upserts: List<MemberProfile>,
                 deletes: List<Pair<MemberId, MemberKind>>
             ) {
+                applyRosterRowsWithWatermark(serverId, upserts, deletes, movesAtRequest = null)
+            }
+
+            override suspend fun applyRosterRowsWithWatermark(
+                serverId: String,
+                upserts: List<MemberProfile>,
+                deletes: List<Pair<MemberId, MemberKind>>,
+                movesAtRequest: Long?,
+            ) {
                 syncServerMembersStores(serverId).forEach { store ->
-                    store.applySyncedRosterRows(ServerId(serverId), upserts, deletes)
+                    store.applySyncedRosterRows(ServerId(serverId), upserts, deletes, movesAtRequest = movesAtRequest)
                 }
             }
 
@@ -4980,7 +5046,8 @@ internal class RaftSharedStoreProvider private constructor(
                     channelMembersOffline = channelMembersOffline,
                     actorResolve = jointActorResolve(windowNetworkClient(scope)),
                     actorResolveScope = RaftStoreThreading.newScope(),
-                    incrementalSyncCoversRoster = { serverId -> syncChangesPullAllowed(serverId.value) }
+                    incrementalSyncCoversRoster = { serverId -> syncChangesPullAllowed(serverId.value) },
+                    movingTracker = agentMovingTracker,
                 ).also { store ->
                     store.startChannelMembersFreshness(threadSendScope)
                 }
@@ -5162,6 +5229,22 @@ internal class RaftSharedStoreProvider private constructor(
     /** This scope's channel announcement store if a page made one (the Artifact viewer tells it what was seen). */
     internal fun existingChannelAnnouncementStore(scope: RaftShellStoreScope): SharedChannelAnnouncementStore? =
         shellChannelAnnouncementStores.get(scope)
+
+    /**
+     * Shared migration poll hub (`AgentMigrationReadHub`, `botiverse/slock#19917`): shares one
+     * `GET /api/agents/:id/migration` poll loop per `(serverId, agentId)` across the DM header,
+     * the profile status badge, and the profile's migration section.
+     */
+    internal fun agentMigrationReadHub(scope: RaftShellStoreScope): AgentMigrationReadHub =
+        shellAgentMigrationReadHubs.getOrPut(scope) {
+            AgentMigrationReadHub(
+                dataSourceFactory = { targetServerId ->
+                    RaftAgentControlsApi(windowNetworkClient(scope), serverIdOverride = targetServerId)
+                },
+                scope = threadSendScope,
+                isHostVisible = { isRaftHostVisible(scope.shellInstanceId) },
+            )
+        }
 
     /**
      * Channel conversions of this shell scope (SharedChannelConversionStore.kt): the conversation's
@@ -6406,6 +6489,7 @@ internal class RaftSharedStoreProvider private constructor(
         shellComputersStores.remove(scope)?.dispatch(SharedComputersIntent.Clear)
         shellRuntimeAccountUsageStores.remove(scope)?.clearSync()
         shellChannelAnnouncementStores.remove(scope)?.dispatch(ChannelAnnouncementIntent.Reset)
+        shellAgentMigrationReadHubs.remove(scope)?.clear()
         shellChannelConversionStores.remove(scope)?.dispatch(ChannelConversionIntent.Reset)
         shellMyAssistantStores.remove(scope)
         shellComputersRackToolbarStores.remove(scope)
@@ -6775,11 +6859,14 @@ internal class RaftSharedStoreProvider private constructor(
                     networkClient = networkClient,
                     logger = sharedInfoLogger("SlockServerMembers", "process_server_members_repository")
                 )
+            val agentMovingTracker = AgentMovingTracker()
+            var clearMigrationReadHubs: (() -> Unit)? = null
             val processServerMembersCore =
                 ProcessServerMembersCore(
                     fetchMembers = processServerMembersRepository::getMembers,
                     fetchAgents = processServerMembersRepository::getServerAgents,
-                    logger = sharedInfoLogger("SlockServerMembers", "process_server_members")
+                    logger = sharedInfoLogger("SlockServerMembers", "process_server_members"),
+                    movingEventsSoFar = agentMovingTracker::moveEventsSoFar,
                 )
             // task #136 locked SSOT: ONE process registry, owner-scoped keys,
             // zero per-shell mirrors. The auth binding is an OBSERVABLE ATOMIC
@@ -6922,6 +7009,9 @@ internal class RaftSharedStoreProvider private constructor(
                             {
                                 RaftShareSuggestionsHostProvider.clear("auth_session_authenticated")
                                 ProcessDiagnosticFeatureFlagOverrides.registry.clearObservations()
+                                agentMovingTracker.clear()
+                                build.raft.app.agents.AgentRevealMoveSignals.clear()
+                                clearMigrationReadHubs?.invoke()
                                 processServerMembersCore.invalidateAll(reason = "authenticated")
                                 activityUnreadSummaryStore.invalidateAll(reason = "authenticated")
                             }
@@ -6936,6 +7026,9 @@ internal class RaftSharedStoreProvider private constructor(
                                 ProcessDiagnosticFeatureFlagOverrides.registry.clearObservations()
                                 RaftFcmProbeHost.onSignedOut()
                                 RaftAuthMeSingleFlight.Process.clear()
+                                agentMovingTracker.clear()
+                                build.raft.app.agents.AgentRevealMoveSignals.clear()
+                                clearMigrationReadHubs?.invoke()
                                 processServerMembersCore.invalidateAll(reason = "cleared")
                                 activityUnreadSummaryStore.invalidateAll(reason = "cleared")
                             }
@@ -7101,6 +7194,9 @@ internal class RaftSharedStoreProvider private constructor(
                             onBindingRetiredExtra = { retired ->
                                 serverFeatureFlags.clearAll()
                                 syncCoreThreadRepliesStore.clearMemory()
+                                agentMovingTracker.clear()
+                                build.raft.app.agents.AgentRevealMoveSignals.clear()
+                                clearMigrationReadHubs?.invoke()
                                 lastRetiredAuthBindingRef.value = retired
                                 val wasClearedOnSignOut =
                                     synchronized(signOutClearedLocalDataBindingsLock) {
@@ -7182,7 +7278,8 @@ internal class RaftSharedStoreProvider private constructor(
                     channelMembersOffline = channelMembersOffline,
                     actorResolve = jointActorResolve(networkClient),
                     actorResolveScope = RaftStoreThreading.newScope(),
-                    incrementalSyncCoversRoster = { serverId -> provider.syncChangesPullAllowed(serverId.value) }
+                    incrementalSyncCoversRoster = { serverId -> provider.syncChangesPullAllowed(serverId.value) },
+                    movingTracker = agentMovingTracker,
                 )
             val foregroundReconciler =
                 SharedForegroundReconciler(
@@ -7408,6 +7505,7 @@ internal class RaftSharedStoreProvider private constructor(
                 tasksDataStore = tasksDataStore,
                 serverMembersStore = serverMembersStore,
                 processServerMembersCore = processServerMembersCore,
+                agentMovingTracker = agentMovingTracker,
                 processMemberPresenceRegistry = processMemberPresenceRegistry,
                 activityUnreadSummaryStore = activityUnreadSummaryStore,
                 afterDropCatchUpScheduler = afterDropCatchUpScheduler,
@@ -7479,6 +7577,10 @@ internal class RaftSharedStoreProvider private constructor(
                         owner.installAgentWorkersChangedSink { serverId, event ->
                             provider.agentWorkersChangedSignals.publish(serverId, event)
                         }
+                        owner.installAgentMigrationUpdatedSink { serverId, event ->
+                            provider.applyAgentMigrationUpdated(serverId, event)
+                        }
+                        clearMigrationReadHubs = { provider.clearAgentMigrationReadHubs() }
                         owner.installAgentActivitySubscribedSink { serverId, event ->
                             provider.agentActivitySubscriptions.onSubscribed(serverId, event.agentIds)
                         }

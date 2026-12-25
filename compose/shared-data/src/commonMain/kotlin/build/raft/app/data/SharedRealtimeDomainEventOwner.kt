@@ -266,6 +266,14 @@ private class RealtimeGuardedSinkRegistration(
         agentWorkersChangedSink = sink
     }
 
+    // `agent:migration-updated` (slock #19915/#19917): an agent's move started, changed state, or ended.
+    // Process entry only: updates the agent's `moving` state across rosters and kicks active migration watchers.
+    private var agentMigrationUpdatedSink: ((serverId: String, event: build.raft.app.model.AgentMigrationUpdated) -> Unit)? = null
+
+    fun installAgentMigrationUpdatedSink(sink: (serverId: String, event: build.raft.app.model.AgentMigrationUpdated) -> Unit) {
+        agentMigrationUpdatedSink = sink
+    }
+
     // `channel:authority-updated` (slock #17055): the viewer's channel role changed on one channel.
     // Process entry only: re-reads GET /api/channels/:id for held channels when revision is newer.
     private var channelAuthorityUpdatedSink: ((serverId: String, event: build.raft.app.model.ChannelAuthorityUpdated) -> Unit)? = null
@@ -571,6 +579,9 @@ private class RealtimeGuardedSinkRegistration(
             }
             if (acceptedEvent is build.raft.app.model.AgentWorkersChanged) {
                 agentWorkersChangedSink?.invoke(serverId, acceptedEvent)
+            }
+            if (acceptedEvent is build.raft.app.model.AgentMigrationUpdated) {
+                agentMigrationUpdatedSink?.invoke(serverId, acceptedEvent)
             }
             if (acceptedEvent is build.raft.app.model.ChannelAuthorityUpdated) {
                 channelAuthorityUpdatedSink?.invoke(serverId, acceptedEvent)
@@ -1396,6 +1407,8 @@ private fun RealtimeEvent.realtimeDomainKey(serverId: String): String? =
             "server:plan:$serverId:${this.serverId.value}:$plan"
         is AgentCreated ->
             "agent:created:$serverId:${agent.id.value}"
+        is build.raft.app.model.AgentMigrationUpdated ->
+            "agent:migration:$serverId:${agentId.value}:$migrationRef:$revision:$state"
         is SyncResumeResponse ->
             buildString {
                 append("sync:resume:")

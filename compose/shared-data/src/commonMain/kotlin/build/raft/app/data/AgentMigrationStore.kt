@@ -3,6 +3,8 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.model.MemberId
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -137,6 +139,7 @@ import kotlinx.coroutines.withTimeoutOrNull
     /** The app host's visibility (e.g. `isRaftHostVisible(shellInstanceId)`). */
     private val isHostVisible: () -> Boolean = { true }
 ) {
+    private val stateLock = SynchronizedObject()
     private val mutableState = MutableStateFlow(AgentMigrationState())
     val state: StateFlow<AgentMigrationState> = mutableState.asStateFlow()
 
@@ -145,14 +148,82 @@ import kotlinx.coroutines.withTimeoutOrNull
     private var eligibilityJob: Job? = null
     private var runningWorkersJob: Job? = null
     private var readGeneration = 0L
+    private var inFlightReadGeneration = 0L
     private var eligibilityGeneration = 0L
     private var runningWorkersGeneration = 0L
     private var failedReads = 0
     private var watchedActiveRef: String? = null
     private var watchedHostedSwitchRef: String? = null
     private var watching = false
+    private var pendingInitialRead = false
     private var pageVisible = true
     private var pollHeldWhileHidden = false
+
+    /** True while a `GET /api/agents/:id/migration` read is currently in flight or armed to start. */
+    val isReadInFlight: Boolean
+        get() =
+            synchronized(stateLock) {
+                pendingInitialRead || inFlightReadGeneration != 0L || readJob?.isActive == true
+            }
+
+    /**
+     * Synchronously initializes watch state (`agentId`, `watching`, `pendingInitialRead`) without
+     * launching coroutines, so [AgentMigrationReadHub] can publish an entry before calling
+     * [startPreparedWatch] outside its registry lock with zero race window.
+     */
+    internal fun prepareWatch(agentId: MemberId, checkPlan: Boolean) {
+        val jobsToCancel =
+            synchronized(stateLock) {
+                val jobs = stopWatchingLocked()
+                watching = true
+                pendingInitialRead = true
+                mutableState.value = AgentMigrationState(agentId = agentId, billingChecking = checkPlan)
+                watchedActiveRef = null
+                watchedHostedSwitchRef = null
+                jobs
+            }
+        jobsToCancel.forEach { it.cancel() }
+    }
+
+    /** Starts the initial read (and optional billing plan fetch) after [prepareWatch]. */
+    internal fun startPreparedWatch(agentId: MemberId, checkPlan: Boolean) {
+        val (stillWatching, needsInitialRead) =
+            synchronized(stateLock) {
+                val ok = watching && mutableState.value.agentId == agentId
+                ok to (ok && pendingInitialRead)
+            }
+        if (!stillWatching) return
+        if (needsInitialRead) {
+            refresh(DataRequestPriority.Visible)
+        }
+        if (checkPlan) {
+            launchBillingPlanFetch(agentId)
+        }
+    }
+
+    /** Checks the billing plan once when a later watcher joins an already-running shared watch (`checkPlan=true`). */
+    fun ensureBillingPlan() {
+        val agentId =
+            synchronized(stateLock) {
+                val current = mutableState.value
+                val id = current.agentId ?: return
+                if (current.billingPlan != null || current.billingChecking) return
+                mutableState.value = current.copy(billingChecking = true)
+                id
+            }
+        launchBillingPlanFetch(agentId)
+    }
+
+    private fun launchBillingPlanFetch(agentId: MemberId) {
+        scope.launch {
+            val plan = (guarded { dataSource.billingPlan() } as? DataResult.Content)?.data?.plan
+            synchronized(stateLock) {
+                if (mutableState.value.agentId == agentId) {
+                    updateLocked { it.copy(billingPlan = plan, billingChecking = false) }
+                }
+            }
+        }
+    }
 
     fun dispatch(intent: AgentMigrationIntent) {
         when (intent) {
@@ -174,166 +245,274 @@ import kotlinx.coroutines.withTimeoutOrNull
     }
 
     private fun update(transform: (AgentMigrationState) -> AgentMigrationState) {
+        synchronized(stateLock) {
+            updateLocked(transform)
+        }
+    }
+
+    private fun updateLocked(transform: (AgentMigrationState) -> AgentMigrationState) {
         val next = transform(mutableState.value)
         if (next != mutableState.value) mutableState.value = next
     }
 
     private fun watch(agentId: MemberId, checkPlan: Boolean) {
-        if (watching && mutableState.value.agentId == agentId) return
-        stopWatching()
-        watching = true
-        mutableState.value = AgentMigrationState(agentId = agentId, billingChecking = checkPlan)
-        watchedActiveRef = null
-        watchedHostedSwitchRef = null
+        val jobsToCancel =
+            synchronized(stateLock) {
+                if (watching && mutableState.value.agentId == agentId) return
+                val jobs = stopWatchingLocked()
+                watching = true
+                mutableState.value = AgentMigrationState(agentId = agentId, billingChecking = checkPlan)
+                watchedActiveRef = null
+                watchedHostedSwitchRef = null
+                jobs
+            }
+        jobsToCancel.forEach { it.cancel() }
         refresh(DataRequestPriority.Visible)
         if (checkPlan) {
-            scope.launch {
-                val plan = (guarded { dataSource.billingPlan() } as? DataResult.Content)?.data?.plan
-                if (mutableState.value.agentId == agentId) {
-                    update { it.copy(billingPlan = plan, billingChecking = false) }
-                }
-            }
+            launchBillingPlanFetch(agentId)
         }
     }
 
     private fun prepareStart(agentId: MemberId, checkPlan: Boolean) {
-        stopWatching()
-        mutableState.value = AgentMigrationState(agentId = agentId, loaded = true, billingChecking = checkPlan)
-        watchedActiveRef = null
-        watchedHostedSwitchRef = null
-        if (checkPlan) {
-            scope.launch {
-                val plan = (guarded { dataSource.billingPlan() } as? DataResult.Content)?.data?.plan
-                if (mutableState.value.agentId == agentId) {
-                    update { it.copy(billingPlan = plan, billingChecking = false) }
-                }
+        val jobsToCancel =
+            synchronized(stateLock) {
+                val jobs = stopWatchingLocked()
+                mutableState.value = AgentMigrationState(agentId = agentId, loaded = true, billingChecking = checkPlan)
+                watchedActiveRef = null
+                watchedHostedSwitchRef = null
+                jobs
             }
+        jobsToCancel.forEach { it.cancel() }
+        if (checkPlan) {
+            launchBillingPlanFetch(agentId)
         }
     }
 
-    private fun stopWatching() {
+    private fun stopWatchingLocked(): List<Job> {
         watching = false
+        pendingInitialRead = false
         pollHeldWhileHidden = false
         failedReads = 0
         readGeneration += 1
+        inFlightReadGeneration = 0L
         eligibilityGeneration += 1
         runningWorkersGeneration += 1
-        readJob?.cancel()
-        pollJob?.cancel()
-        eligibilityJob?.cancel()
-        runningWorkersJob?.cancel()
+        val jobs = listOfNotNull(readJob, pollJob, eligibilityJob, runningWorkersJob)
         readJob = null
         pollJob = null
         eligibilityJob = null
         runningWorkersJob = null
+        return jobs
+    }
+
+    private fun stopWatching() {
+        val jobsToCancel = synchronized(stateLock) { stopWatchingLocked() }
+        jobsToCancel.forEach { it.cancel() }
     }
 
     private fun loadRunningWorkers() {
-        val agentId = mutableState.value.agentId ?: return
-        runningWorkersJob?.cancel()
-        runningWorkersGeneration += 1
-        val generation = runningWorkersGeneration
-        // Mirror web `useMigrationRunningWorkersLine`: start fresh on each dialog open so a
-        // subsequent failed read never keeps an earlier open's warning on screen.
-        update { it.copy(runningWorkersLine = null) }
-        runningWorkersJob =
+        val (agentId, generation, previousJob) =
+            synchronized(stateLock) {
+                val id = mutableState.value.agentId ?: return
+                val old = runningWorkersJob
+                runningWorkersJob = null
+                runningWorkersGeneration += 1
+                // Mirror web `useMigrationRunningWorkersLine`: start fresh on each dialog open so a
+                // subsequent failed read never keeps an earlier open's warning on screen.
+                updateLocked { it.copy(runningWorkersLine = null) }
+                Triple(id, runningWorkersGeneration, old)
+            }
+        previousJob?.cancel()
+        val job =
             scope.launch {
                 val result = guarded { dataSource.runningWorkers(agentId) }
-                if (generation != runningWorkersGeneration || mutableState.value.agentId != agentId) return@launch
-                if (result is DataResult.Content) {
-                    val line = migrationRunningWorkersLine(agentId.value, result.data)
-                    update { it.copy(runningWorkersLine = line) }
+                synchronized(stateLock) {
+                    if (generation != runningWorkersGeneration || mutableState.value.agentId != agentId) return@synchronized
+                    if (result is DataResult.Content) {
+                        val line = migrationRunningWorkersLine(agentId.value, result.data)
+                        updateLocked { it.copy(runningWorkersLine = line) }
+                    }
                 }
             }
+        val cancelStale =
+            synchronized(stateLock) {
+                if (runningWorkersGeneration == generation) {
+                    if (job.isActive) runningWorkersJob = job
+                    false
+                } else {
+                    true
+                }
+            }
+        if (cancelStale) job.cancel()
     }
 
     private fun loadTargetEligibility() {
-        val agentId = mutableState.value.agentId ?: return
-        eligibilityJob?.cancel()
-        eligibilityGeneration += 1
-        val generation = eligibilityGeneration
-        update { it.copy(targetEligibilityLoaded = false) }
-        eligibilityJob =
+        val (agentId, generation, previousJob) =
+            synchronized(stateLock) {
+                val id = mutableState.value.agentId ?: return
+                val old = eligibilityJob
+                eligibilityJob = null
+                eligibilityGeneration += 1
+                updateLocked { it.copy(targetEligibilityLoaded = false) }
+                Triple(id, eligibilityGeneration, old)
+            }
+        previousJob?.cancel()
+        val job =
             scope.launch {
                 val result = guarded { dataSource.migrationTargets(agentId) }
-                if (generation != eligibilityGeneration || mutableState.value.agentId != agentId) return@launch
-                when (result) {
-                    is DataResult.Content ->
-                        update { it.copy(targetEligibilityLoaded = true, targetEligibility = result.data) }
-                    else ->
-                        // Keep any prior answer for this agent on transient failures (web AgentMigrationDialog).
-                        update { it.copy(targetEligibilityLoaded = true) }
+                synchronized(stateLock) {
+                    if (generation != eligibilityGeneration || mutableState.value.agentId != agentId) return@synchronized
+                    when (result) {
+                        is DataResult.Content ->
+                            updateLocked { it.copy(targetEligibilityLoaded = true, targetEligibility = result.data) }
+                        else ->
+                            // Keep any prior answer for this agent on transient failures (web AgentMigrationDialog).
+                            updateLocked { it.copy(targetEligibilityLoaded = true) }
+                    }
                 }
             }
+        val cancelStale =
+            synchronized(stateLock) {
+                if (eligibilityGeneration == generation) {
+                    if (job.isActive) eligibilityJob = job
+                    false
+                } else {
+                    true
+                }
+            }
+        if (cancelStale) job.cancel()
     }
 
     private fun setPageVisible(visible: Boolean) {
-        pageVisible = visible
-        if (!visible) return
-        // Also covers the host coming back while the page stayed "visible": the page
-        // re-sends SetPageVisible(true) on every resume tick.
-        if (watching && pollHeldWhileHidden && isHostVisible()) {
-            pollHeldWhileHidden = false
+        val shouldRefresh =
+            synchronized(stateLock) {
+                pageVisible = visible
+                if (!visible) {
+                    false
+                } else if (watching && pollHeldWhileHidden && isHostVisible()) {
+                    // Also covers the host coming back while the page stayed "visible": the page
+                    // re-sends SetPageVisible(true) on every resume tick.
+                    pollHeldWhileHidden = false
+                    true
+                } else {
+                    false
+                }
+            }
+        if (shouldRefresh) {
             refresh(DataRequestPriority.Visible)
         }
     }
 
-    private fun visibleNow(): Boolean = pageVisible && isHostVisible()
+    private fun visibleNowLocked(): Boolean = pageVisible && isHostVisible()
 
     private fun refresh(priority: DataRequestPriority) {
-        if (!watching) return
-        val agentId = mutableState.value.agentId ?: return
-        pollHeldWhileHidden = false
-        pollJob?.cancel()
-        readJob?.cancel()
-        readGeneration += 1
-        val generation = readGeneration
-        readJob =
+        val (agentId, generation, jobsToCancel) =
+            synchronized(stateLock) {
+                if (!watching) return
+                val id = mutableState.value.agentId ?: return
+                pendingInitialRead = false
+                pollHeldWhileHidden = false
+                val old = listOfNotNull(pollJob, readJob)
+                pollJob = null
+                readJob = null
+                readGeneration += 1
+                inFlightReadGeneration = readGeneration
+                Triple(id, readGeneration, old)
+            }
+        jobsToCancel.forEach { it.cancel() }
+        val job =
             scope.launch {
-                val timedResult =
-                    if (readTimeoutMs > 0L) {
-                        withTimeoutOrNull(readTimeoutMs) {
+                try {
+                    val timedResult =
+                        if (readTimeoutMs > 0L) {
+                            withTimeoutOrNull(readTimeoutMs) {
+                                guarded { dataSource.migrationStatus(agentId, priority) }
+                            } ?: DataResult.Error(ScreenError(AgentControlErrorCodes.NetworkError))
+                        } else {
                             guarded { dataSource.migrationStatus(agentId, priority) }
-                        } ?: DataResult.Error(ScreenError(AgentControlErrorCodes.NetworkError))
-                    } else {
-                        guarded { dataSource.migrationStatus(agentId, priority) }
-                    }
-                if (generation != readGeneration || !watching || mutableState.value.agentId != agentId) return@launch
-                when (timedResult) {
-                    is DataResult.Content -> {
-                        failedReads = 0
-                        applySnapshot(timedResult.data.migration?.takeIf { it.agentId == agentId.value })
-                        if (mutableState.value.notice?.isActive == true) {
-                            schedulePoll(generation, pollMs)
                         }
+                    val nextPollDelayMs: Long? =
+                        synchronized(stateLock) {
+                            if (generation != readGeneration || !watching || mutableState.value.agentId != agentId) {
+                                return@synchronized null
+                            }
+                            when (timedResult) {
+                                is DataResult.Content -> {
+                                    failedReads = 0
+                                    applySnapshotLocked(timedResult.data.migration?.takeIf { it.agentId == agentId.value })
+                                    if (mutableState.value.notice?.isActive == true) pollMs else null
+                                }
+                                else -> {
+                                    updateLocked { it.copy(loaded = true, statusError = timedResult.toMigrationActionError()) }
+                                    if (!timedResult.isRefusedMigrationStatusRead()) {
+                                        val retryDelayMs = migrationStatusRetryDelayMs(pollMs, failedReads, maxRetryMs)
+                                        failedReads += 1
+                                        retryDelayMs
+                                    } else {
+                                        null
+                                    }
+                                }
+                            }
+                        }
+                    if (nextPollDelayMs != null) {
+                        schedulePoll(generation, nextPollDelayMs)
                     }
-                    else -> {
-                        update { it.copy(loaded = true, statusError = timedResult.toMigrationActionError()) }
-                        if (!timedResult.isRefusedMigrationStatusRead()) {
-                            val retryDelayMs = migrationStatusRetryDelayMs(pollMs, failedReads, maxRetryMs)
-                            failedReads += 1
-                            schedulePoll(generation, retryDelayMs)
+                } finally {
+                    synchronized(stateLock) {
+                        if (inFlightReadGeneration == generation) {
+                            inFlightReadGeneration = 0L
+                        }
+                        if (readGeneration == generation) {
+                            readJob = null
                         }
                     }
                 }
             }
+        val cancelStale =
+            synchronized(stateLock) {
+                if (readGeneration == generation) {
+                    if (job.isActive && inFlightReadGeneration == generation) readJob = job
+                    false
+                } else {
+                    true
+                }
+            }
+        if (cancelStale) job.cancel()
     }
 
     private fun schedulePoll(generation: Long, delayMs: Long) {
-        pollJob =
+        val job =
             scope.launch {
                 delay(delayMs)
-                if (generation != readGeneration || !watching) return@launch
-                if (visibleNow()) {
+                val shouldRefresh =
+                    synchronized(stateLock) {
+                        if (generation != readGeneration || !watching) {
+                            false
+                        } else if (visibleNowLocked()) {
+                            true
+                        } else {
+                            // Hidden: hold the poll; the page's next SetPageVisible(true) reads once.
+                            pollHeldWhileHidden = true
+                            false
+                        }
+                    }
+                if (shouldRefresh) {
                     refresh(DataRequestPriority.Background)
-                } else {
-                    // Hidden: hold the poll; the page's next SetPageVisible(true) reads once.
-                    pollHeldWhileHidden = true
                 }
             }
+        val cancelStale =
+            synchronized(stateLock) {
+                if (readGeneration == generation && watching) {
+                    if (job.isActive) pollJob = job
+                    false
+                } else {
+                    true
+                }
+            }
+        if (cancelStale) job.cancel()
     }
 
-    private fun applySnapshot(notice: AgentMigrationNotice?) {
+    private fun applySnapshotLocked(notice: AgentMigrationNotice?) {
         var placementChanged = false
         if (notice != null) {
             if (
@@ -350,7 +529,7 @@ import kotlinx.coroutines.withTimeoutOrNull
                 placementChanged = true
             }
         }
-        update {
+        updateLocked {
             it.copy(
                 notice = notice,
                 loaded = true,
@@ -365,10 +544,14 @@ import kotlinx.coroutines.withTimeoutOrNull
         preflightOverride: Boolean,
         leaveOut: List<String>,
     ) {
-        val current = mutableState.value
-        val agentId = current.agentId ?: return
-        if (current.starting || current.notice?.isActive == true) return
-        update { it.copy(starting = true, startError = null, lastStartResult = null) }
+        val agentId =
+            synchronized(stateLock) {
+                val current = mutableState.value
+                val id = current.agentId ?: return
+                if (current.starting || current.notice?.isActive == true) return
+                updateLocked { it.copy(starting = true, startError = null, lastStartResult = null) }
+                id
+            }
         scope.launch {
             val result =
                 guarded {
@@ -379,71 +562,85 @@ import kotlinx.coroutines.withTimeoutOrNull
                         leaveOut = leaveOut,
                     )
                 }
-            if (mutableState.value.agentId != agentId) return@launch
-            when {
-                result is DataResult.Content && result.data.placedWithoutSource -> {
-                    val startResult =
-                        result.data.copy(
-                            targetMachineId = result.data.targetMachineId ?: (target as? AgentMigrationTarget.Computer)?.machineId
-                        )
-                    // Placed on the target at once, nothing to follow: the agent moved (web reloads agents).
-                    update {
-                        it.copy(
-                            starting = false,
-                            notReadyTargetId = null,
-                            lastStartResult = startResult,
-                            effect = AgentMigrationEffect.AgentPlacementChanged
-                        )
-                    }
-                    if (watching) refresh(DataRequestPriority.Foreground)
-                }
-                result is DataResult.Content -> {
-                    val startResult =
-                        result.data.copy(
-                            targetMachineId = result.data.targetMachineId ?: (target as? AgentMigrationTarget.Computer)?.machineId
-                        )
-                    update {
-                        it.copy(
-                            starting = false,
-                            notReadyTargetId = null,
-                            lastStartResult = startResult,
-                            effect = AgentMigrationEffect.Started
-                        )
-                    }
-                    if (watching) refresh(DataRequestPriority.Foreground)
-                }
-                result.isProPlanRequired() -> {
-                    update { it.copy(starting = false, notReadyTargetId = null, effect = AgentMigrationEffect.ProRequired) }
-                    // The plan changed under us (web reloads billing): re-read it for the gate.
-                    scope.launch {
-                        val plan = (guarded { dataSource.billingPlan() } as? DataResult.Content)?.data?.plan
-                        if (plan != null && mutableState.value.agentId == agentId) update { it.copy(billingPlan = plan) }
-                    }
-                }
-                else -> {
-                    val targetMachineId = (target as? AgentMigrationTarget.Computer)?.machineId
-                    val actionError = result.toMigrationActionError().copy(targetMachineId = targetMachineId)
-                    val refusedTargetId =
-                        if (actionError.code == AgentMigrationErrorCodes.TargetRuntimeNotReady &&
-                            actionError.targetRuntimeNotReady != null &&
-                            targetMachineId != null
-                        ) {
-                            targetMachineId
-                        } else {
-                            null
+            var shouldRefresh = false
+            var shouldReloadBilling = false
+            synchronized(stateLock) {
+                if (mutableState.value.agentId != agentId) return@synchronized
+                when {
+                    result is DataResult.Content && result.data.placedWithoutSource -> {
+                        val startResult =
+                            result.data.copy(
+                                targetMachineId = result.data.targetMachineId ?: (target as? AgentMigrationTarget.Computer)?.machineId
+                            )
+                        // Placed on the target at once, nothing to follow: the agent moved (web reloads agents).
+                        updateLocked {
+                            it.copy(
+                                starting = false,
+                                notReadyTargetId = null,
+                                lastStartResult = startResult,
+                                effect = AgentMigrationEffect.AgentPlacementChanged
+                            )
                         }
-                    update { it.copy(starting = false, startError = actionError, notReadyTargetId = refusedTargetId) }
+                        shouldRefresh = watching
+                    }
+                    result is DataResult.Content -> {
+                        val startResult =
+                            result.data.copy(
+                                targetMachineId = result.data.targetMachineId ?: (target as? AgentMigrationTarget.Computer)?.machineId
+                            )
+                        updateLocked {
+                            it.copy(
+                                starting = false,
+                                notReadyTargetId = null,
+                                lastStartResult = startResult,
+                                effect = AgentMigrationEffect.Started
+                            )
+                        }
+                        shouldRefresh = watching
+                    }
+                    result.isProPlanRequired() -> {
+                        updateLocked { it.copy(starting = false, notReadyTargetId = null, effect = AgentMigrationEffect.ProRequired) }
+                        shouldReloadBilling = true
+                    }
+                    else -> {
+                        val targetMachineId = (target as? AgentMigrationTarget.Computer)?.machineId
+                        val actionError = result.toMigrationActionError().copy(targetMachineId = targetMachineId)
+                        val refusedTargetId =
+                            if (actionError.code == AgentMigrationErrorCodes.TargetRuntimeNotReady &&
+                                actionError.targetRuntimeNotReady != null &&
+                                targetMachineId != null
+                            ) {
+                                targetMachineId
+                            } else {
+                                null
+                            }
+                        updateLocked { it.copy(starting = false, startError = actionError, notReadyTargetId = refusedTargetId) }
+                    }
+                }
+            }
+            if (shouldRefresh) refresh(DataRequestPriority.Foreground)
+            if (shouldReloadBilling) {
+                // The plan changed under us (web reloads billing): re-read it for the gate.
+                scope.launch {
+                    val plan = (guarded { dataSource.billingPlan() } as? DataResult.Content)?.data?.plan
+                    synchronized(stateLock) {
+                        if (plan != null && mutableState.value.agentId == agentId) updateLocked { it.copy(billingPlan = plan) }
+                    }
                 }
             }
         }
     }
 
     private fun cancel() {
-        val current = mutableState.value
-        val agentId = current.agentId ?: return
-        val notice = current.notice ?: return
-        if (current.canceling || !notice.canCancel()) return
-        update { it.copy(canceling = true, cancelError = null) }
+        val (agentId, notice) =
+            synchronized(stateLock) {
+                val current = mutableState.value
+                val id = current.agentId ?: return
+                val currentNotice = current.notice ?: return
+                if (current.canceling || !currentNotice.canCancel()) return
+                updateLocked { it.copy(canceling = true, cancelError = null) }
+                id to currentNotice
+            }
         scope.launch {
             var revision = notice.revision
             var attempt = 1
@@ -465,28 +662,46 @@ import kotlinx.coroutines.withTimeoutOrNull
                 failure = error
                 break
             }
-            if (mutableState.value.agentId != agentId) return@launch
-            update { it.copy(canceling = false, cancelError = failure) }
-            refresh(DataRequestPriority.Foreground)
+            val stillCurrent =
+                synchronized(stateLock) {
+                    if (mutableState.value.agentId != agentId) {
+                        false
+                    } else {
+                        updateLocked { it.copy(canceling = false, cancelError = failure) }
+                        true
+                    }
+                }
+            if (stillCurrent) refresh(DataRequestPriority.Foreground)
         }
     }
 
     private fun confirmHosted() {
-        val current = mutableState.value
-        val agentId = current.agentId ?: return
-        val notice = current.notice ?: return
-        if (current.confirming || !notice.isHostedReviewPending()) return
-        update { it.copy(confirming = true, confirmError = null) }
+        val (agentId, notice) =
+            synchronized(stateLock) {
+                val current = mutableState.value
+                val id = current.agentId ?: return
+                val currentNotice = current.notice ?: return
+                if (current.confirming || !currentNotice.isHostedReviewPending()) return
+                updateLocked { it.copy(confirming = true, confirmError = null) }
+                id to currentNotice
+            }
         scope.launch {
             val result = guarded { dataSource.confirmHostedMigration(agentId, notice.migrationRef, notice.revision) }
-            if (mutableState.value.agentId != agentId) return@launch
-            update {
-                it.copy(
-                    confirming = false,
-                    confirmError = if (result is DataResult.Content) null else result.toMigrationActionError()
-                )
-            }
-            refresh(DataRequestPriority.Foreground)
+            val stillCurrent =
+                synchronized(stateLock) {
+                    if (mutableState.value.agentId != agentId) {
+                        false
+                    } else {
+                        updateLocked {
+                            it.copy(
+                                confirming = false,
+                                confirmError = if (result is DataResult.Content) null else result.toMigrationActionError()
+                            )
+                        }
+                        true
+                    }
+                }
+            if (stillCurrent) refresh(DataRequestPriority.Foreground)
         }
     }
 
@@ -495,21 +710,32 @@ import kotlinx.coroutines.withTimeoutOrNull
      * migration; whatever it answers, what is current is read again.
      */
     private fun dismissFailed() {
-        val current = mutableState.value
-        val agentId = current.agentId ?: return
-        val notice = current.notice ?: return
-        if (current.dismissing || notice.dismissedAt != null || notice.endedComputerMigration() != AgentMigrationEnding.Failed) return
-        update { it.copy(dismissing = true, dismissError = null) }
+        val (agentId, notice) =
+            synchronized(stateLock) {
+                val current = mutableState.value
+                val id = current.agentId ?: return
+                val currentNotice = current.notice ?: return
+                if (current.dismissing || currentNotice.dismissedAt != null || currentNotice.endedComputerMigration() != AgentMigrationEnding.Failed) return
+                updateLocked { it.copy(dismissing = true, dismissError = null) }
+                id to currentNotice
+            }
         scope.launch {
             val result = guarded { dataSource.dismissMigration(agentId, notice.migrationRef, notice.revision) }
-            if (mutableState.value.agentId != agentId) return@launch
-            update {
-                it.copy(
-                    dismissing = false,
-                    dismissError = if (result is DataResult.Content) null else result.toMigrationActionError()
-                )
-            }
-            refresh(DataRequestPriority.Foreground)
+            val stillCurrent =
+                synchronized(stateLock) {
+                    if (mutableState.value.agentId != agentId) {
+                        false
+                    } else {
+                        updateLocked {
+                            it.copy(
+                                dismissing = false,
+                                dismissError = if (result is DataResult.Content) null else result.toMigrationActionError()
+                            )
+                        }
+                        true
+                    }
+                }
+            if (stillCurrent) refresh(DataRequestPriority.Foreground)
         }
     }
 

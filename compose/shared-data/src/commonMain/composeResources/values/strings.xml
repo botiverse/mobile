@@ -4643,6 +4643,8 @@
     <string name="member_row_status_error">Error</string>
     <string name="member_row_status_external">External</string>
     <string name="member_row_status_working">Working…</string>
+    <string name="activity_status_moving">Moving</string>
+    <string name="activity_status_moving_percent">Moving %1$s</string>
     <string name="member_row_status_thinking">Thinking…</string>
     <string name="home_dm_agent_activity_thinking">Thinking…</string>
     <string name="home_dm_agent_activity_working">Working…</string>
@@ -7550,6 +7552,13 @@
     <string name="send_prompt_preview_failed">Couldn't load your recent messages with this agent.</string>
     <string name="send_prompt_switch_agent">Send to %1$s, change agent</string>
     <string name="channel_announcement_details_unavailable_joint">Another server sharing this channel has turned off pinning, so you can't pin here.</string>
+    <string name="channel_announcement_menu_pin">Pin to %1$s</string>
+    <string name="channel_announcement_menu_dm_pin">Pin to DM with %1$s</string>
+    <string name="channel_announcement_menu_unpin">Unpin from %1$s</string>
+    <string name="channel_announcement_menu_dm_unpin">Unpin from DM with %1$s</string>
+    <string name="channel_announcement_menu_pinned">Pinned to %1$s.</string>
+    <string name="channel_announcement_menu_dm_pinned">Pinned to DM with %1$s.</string>
+    <string name="channel_announcement_menu_failed">Couldn’t change the pinned content. Try again.</string>
     <string name="agent_create_proposed_env_vars_by">Proposed by %1$s. Check each name and value, and edit or remove any before you create the agent.</string>
     <string name="agent_create_proposed_env_vars">Proposed by the agent that sent this card. Check each name and value, and edit or remove any before you create the agent.</string>
     <string name="agent_create_proposed_config_dir_by">%1$s proposes this config directory for the new agent. Anything configured there, such as MCP servers and hooks, runs on this Computer as the new agent. It is sent only if you tick it.</string>

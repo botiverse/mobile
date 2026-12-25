@@ -112,6 +112,11 @@ object RealtimeSocketEvents {
      * `GET /api/agents/:id/workers` again when `digest` differs from its latest read.
      */
     const val AgentWorkersChanged = GeneratedRealtimeContract.SocketEvent.AgentWorkersChanged
+    /**
+     * Agent migration status update (`slock#19915/#19917`, `agentMigrationUpdatedPayloadSchema`):
+     * `{ agentId, migrationRef, revision, state, ... }` pushed to members who may read the move.
+     */
+    const val AgentMigrationUpdated = GeneratedRealtimeContract.SocketEvent.AgentMigrationUpdated
     const val MachineStatus = GeneratedRealtimeContract.SocketEvent.MachineStatus
     const val MachineCapabilities = GeneratedRealtimeContract.SocketEvent.MachineCapabilities
     const val MachineUpdated = GeneratedRealtimeContract.SocketEvent.MachineUpdated

@@ -5304,6 +5304,7 @@ private fun SharedThreadRouteContentContent(
                 // ThreadPage receives the host's live effectiveHandoff (not null).
                 val bannerHandoff = LocalRaftForegroundBannerHandoff.current
                 messageMutationHost?.let { ThreadMessageDeleteDialog(it) }
+                LocalThreadAppLinkPreviewHost.current?.artifacts?.pinHost?.ConfirmDialog()
                 ThreadVoiceCallRecordViewerOverlay(
                     host = voiceCallRecordViewerHost,
                     timelineSlice = renderedTimelineSlice,

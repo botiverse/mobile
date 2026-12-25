@@ -56,6 +56,16 @@ import kotlinx.serialization.json.JsonPrimitive
     /** `server_member` + `agent` rows into [SharedServerMembersStore.applySyncedRosterRows]. */
     suspend fun applyRosterRows(serverId: String, upserts: List<MemberProfile>, deletes: List<Pair<MemberId, MemberKind>>)
 
+    /** Same as [applyRosterRows], carrying an optional pre-request move-event watermark (slock #19917). */
+    suspend fun applyRosterRowsWithWatermark(
+        serverId: String,
+        upserts: List<MemberProfile>,
+        deletes: List<Pair<MemberId, MemberKind>>,
+        movesAtRequest: Long?,
+    ) {
+        applyRosterRows(serverId, upserts, deletes)
+    }
+
     /** Deleted `agent` rows (`deletedAt != null` on `GET /api/sync/changes`) for deleted-agent identity/avatar. */
     suspend fun recordSyncedDeletedAgents(serverId: String, deletedAgents: List<MemberProfile>) {}
 
@@ -468,7 +478,7 @@ import kotlinx.serialization.json.JsonPrimitive
             rosterUpserts += agents.resolveComputerLabels(targets.machineNames(serverId))
         }
         if (rosterUpserts.isNotEmpty() || rosterDeletes.isNotEmpty()) {
-            targets.applyRosterRows(serverId, rosterUpserts, rosterDeletes)
+            targets.applyRosterRowsWithWatermark(serverId, rosterUpserts, rosterDeletes, plan.rosterMovesWatermark)
         }
         if (syncedDeletedAgents.isNotEmpty()) {
             targets.recordSyncedDeletedAgents(serverId, syncedDeletedAgents)

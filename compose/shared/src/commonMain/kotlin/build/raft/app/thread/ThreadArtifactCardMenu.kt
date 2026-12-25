@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
@@ -23,8 +24,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import build.raft.app.ArtifactPinHost
 import build.raft.app.RaftLucideIconName
 import build.raft.app.components.RaftSlotIcon
+import build.raft.app.data.ArtifactSummary
 import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftDropdownMenu
 import build.raft.designsystem.components.RaftMenuItem
@@ -48,13 +51,15 @@ internal object ArtifactCardMenuTags {
     const val Open = "artifact-card-menu-open"
     const val CopyLink = "artifact-card-menu-copy-link"
     const val Follow = "artifact-card-menu-follow"
+    const val Pin = "artifact-card-menu-pin"
 }
 
-/** One item of a message Artifact card's context menu, in menu order v4 (#16225) + #16357. */
+/** One item of a message Artifact card's context menu, in menu order v4 (#16225) + #16357 + #20025. */
 internal enum class ArtifactCardMenuAction {
     Open,
     CopyLink,
     Follow,
+    Pin,
 }
 
 internal data class ArtifactCardMenuItemSpec(
@@ -308,6 +313,8 @@ internal fun ArtifactCardContextMenuAnchor(
     showFollow: Boolean = false,
     followPending: Boolean = false,
     onToggleFollow: ((Boolean) -> Unit)? = null,
+    pinHost: ArtifactPinHost? = null,
+    pinSummary: ArtifactSummary? = null,
 ) {
     val placedAnchor = anchor ?: IntOffset.Zero
     Box(Modifier.offset { placedAnchor }.size(1.dp)) {
@@ -319,6 +326,17 @@ internal fun ArtifactCardContextMenuAnchor(
             offset = 0.dp,
             returnFocusTo = returnFocusTo,
         ) {
+            // Mounted ONLY while the menu is expanded (web `ArtifactMenuChangeGroup`, slock #20025):
+            // reads what is pinned once on menu open, never for closed cards in the timeline.
+            val pinOffer =
+                if (pinHost != null && pinSummary != null) {
+                    LaunchedEffect(pinHost, pinSummary.id) {
+                        pinHost.onMenuOpened(pinSummary)
+                    }
+                    pinHost.rememberOffer(pinSummary)
+                } else {
+                    null
+                }
             artifactCardMenuItems(
                 following = following,
                 showFollow = showFollow && onToggleFollow != null,
@@ -336,7 +354,22 @@ internal fun ArtifactCardContextMenuAnchor(
                             ArtifactCardMenuAction.Open -> onOpen()
                             ArtifactCardMenuAction.CopyLink -> onCopyLink()
                             ArtifactCardMenuAction.Follow -> if (following != null) onToggleFollow?.invoke(!following)
+                            ArtifactCardMenuAction.Pin -> Unit
                         }
+                    },
+                )
+            }
+            if (pinOffer != null && pinHost != null && pinSummary != null) {
+                RaftMenuSeparator()
+                RaftMenuItem(
+                    text = pinOffer.label,
+                    leadingIcon = {
+                        RaftSlotIcon(if (pinOffer.pinned) RaftLucideIconName.PinOff else RaftLucideIconName.Pin)
+                    },
+                    modifier = Modifier.testTag(ArtifactCardMenuTags.Pin),
+                    onClick = {
+                        onDismiss()
+                        pinHost.startChange(pinSummary, unpin = pinOffer.pinned)
                     },
                 )
             }

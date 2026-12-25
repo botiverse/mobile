@@ -356,9 +356,22 @@ internal fun ArtifactsHomeRoute(pageVisibleResumeTick: Int = 0, pageVisible: Boo
         }
     // A flag resolved off (or a 403) is the off state; nothing is read.
     val shown = if (!flagPending && !flagEnabled) state.copy(status = ArtifactsHomeStatus.Off, settleConfirm = null) else state
+    val artifactPinHost =
+        rememberArtifactPinHost(
+            serverId = serverId,
+            announcementStore = remember(sharedStores, storeScope) { sharedStores.channelAnnouncementStore(storeScope) },
+            channelAuthorityStore = sharedStores.channelAuthorityStore,
+            homeStore = remember(sharedStores, storeScope) { sharedStores.sharedHomeStore(storeScope) },
+            featureFlags = flags,
+            onSuccessToast = { message ->
+                bridge.toastWithIntent(message, build.raft.designsystem.components.RaftToastIntent.Success)
+            },
+            onErrorToast = { message, traceId -> bridge.errorToast(message, traceId) },
+        )
     CompositionLocalProvider(
         LocalArtifactScreenshotReader provides screenshots,
         LocalArtifactsLiveAgentNames provides liveAgentNames,
+        LocalArtifactPinHost provides artifactPinHost,
     ) {
         ArtifactsHomeSplitLayout(
             wide = wide,
@@ -431,6 +444,7 @@ internal fun ArtifactsHomeRoute(pageVisibleResumeTick: Int = 0, pageVisible: Boo
                 thumbnail = { row, dimmed -> ArtifactsHomeRowThumbnail(row, dimmed) },
                 currentArtifactId = artifactPane.currentArtifactIdOrNull().takeIf { wide },
             )
+            artifactPinHost?.ConfirmDialog()
         }
     }
 }

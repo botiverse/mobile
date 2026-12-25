@@ -1702,11 +1702,10 @@ data class AgentDetailSummary(
      * #16819; joint-channel peer is 1 or absent). Null when none or from older servers.
      */
     val runningWorkers: Int? = null,
-    /**
-     * Live service tier reported by the agent's active session (`serviceTier`, botiverse/slock
-     * #16868, e.g. `default`, `priority`, `fast`, `flex`). Null when unknown or from older servers.
-     */
+    /** Live service tier reported by the agent's active session (`serviceTier`, botiverse/slock #16868, e.g. `default`, `priority`, `fast`, `flex`). Null when unknown or from older servers. */
     val serviceTier: String? = null,
+    /** Whether the agent is moving to another Computer or to the cloud (`moving: true`, slock #19915/#19917). */
+    val moving: Boolean = false,
     /**
      * Live applied reasoning effort reported by the agent's active session (`appliedReasoningEffort`,
      * botiverse/slock #18001, e.g. `medium`, `high`). Null when unknown or from older servers.
