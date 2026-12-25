@@ -3814,96 +3814,95 @@ internal fun SharedActivityList(
                     verticalArrangement = Arrangement.spacedBy(rowLayout.rowGap),
                 ) {
                     if (showPinnedGroup) {
-                        item(key = ACTIVITY_PINNED_GROUP_ITEM_KEY, contentType = "activity_pinned_group") {
-                            ActivityPinnedGroup(
-                                pins = visiblePins,
-                                collapsed = activityPinsUiState.collapsed,
-                                onCollapsedChange = activityPinsUiState.onCollapsedChange,
-                                expanded = activityPinsUiState.expanded,
-                                onExpandedChange = activityPinsUiState.onExpandedChange,
-                                onReorder = activityPinsUiState.onReorder,
-                                onDragStarted = {
-                                    activeMenuItem = null
-                                    effectiveSwipeHost.close()
-                                },
-                                horizontalPadding = rowLayout.contentEdge,
-                                rowGap = rowLayout.rowGap,
-                            ) { pin, pinModifier, isDragging ->
-                                val item = pin.item
-                                val model =
-                                    remember(item, conversationList, selectedFilter, senderProfiles, dmPeerNames) {
-                                        item.activityConversationRowModel(
-                                            context = conversationList.context,
-                                            selectedFilter = selectedFilter,
-                                            senderProfiles = senderProfiles,
-                                            dmPeerNames = dmPeerNames,
-                                            dmPeersByPeerId = conversationList.dmPeersByPeerId,
-                                        )
+                        activityPinnedGroupItems(
+                            pins = visiblePins,
+                            collapsed = activityPinsUiState.collapsed,
+                            onCollapsedChange = activityPinsUiState.onCollapsedChange,
+                            expanded = activityPinsUiState.expanded,
+                            onExpandedChange = activityPinsUiState.onExpandedChange,
+                            onReorder = activityPinsUiState.onReorder,
+                            onDragStarted = {
+                                activeMenuItem = null
+                                effectiveSwipeHost.close()
+                            },
+                            background = RaftColor.SurfaceWhite,
+                            horizontalPadding = rowLayout.contentEdge,
+                            rowGap = rowLayout.rowGap,
+                        ) { pin, pinModifier, isDragging ->
+                            val item = pin.item
+                            val model =
+                                remember(item, conversationList, selectedFilter, senderProfiles, dmPeerNames) {
+                                    item.activityConversationRowModel(
+                                        context = conversationList.context,
+                                        selectedFilter = selectedFilter,
+                                        senderProfiles = senderProfiles,
+                                        dmPeerNames = dmPeerNames,
+                                        dmPeersByPeerId = conversationList.dmPeersByPeerId,
+                                    )
+                                }
+                            ActivityConversationListRow(
+                                item = item,
+                                model = model,
+                                divider = false,
+                                selected = selectedItemKey == item.key,
+                                menuOpen = activeMenuItem?.key == item.key,
+                                timeContext = timeContext,
+                                agentStatusResolver = conversationList.agentStatusResolver,
+                                canMarkDone = item.activityShowsDoneAction(),
+                                openGestureKey =
+                                    remember(item, renderedPresentationGeneration, renderedPresentationOwnerIdentity) {
+                                        "pinned:${item.activityOpenGestureKey(renderedPresentationGeneration, renderedPresentationOwnerIdentity)}"
+                                    },
+                                captureMenuAnchor = !listState.isScrollInProgress && !isDragging,
+                                onOpen = { if (!isDragging) openRow(item.key) },
+                                onPressed = { if (!isDragging && !pin.placeholder) prewarmPressedRow(item.key) },
+                                onOpenMenu = { anchor -> if (!isDragging) openRowMenu(item.key, anchor) },
+                                onSwipeDoneStart = if (pin.placeholder) null else ({ startSwipeDone(item.key) }),
+                                onSwipeDone = {
+                                    if (pin.placeholder) {
+                                        latestPinsUiState.onUnpinPlaceholder(item)
+                                    } else {
+                                        completePendingRowExit(item.key)
                                     }
-                                ActivityConversationListRow(
-                                    item = item,
-                                    model = model,
-                                    divider = false,
-                                    selected = selectedItemKey == item.key,
-                                    menuOpen = activeMenuItem?.key == item.key,
-                                    timeContext = timeContext,
-                                    agentStatusResolver = conversationList.agentStatusResolver,
-                                    canMarkDone = item.activityShowsDoneAction(),
-                                    openGestureKey =
-                                        remember(item, renderedPresentationGeneration, renderedPresentationOwnerIdentity) {
-                                            "pinned:${item.activityOpenGestureKey(renderedPresentationGeneration, renderedPresentationOwnerIdentity)}"
-                                        },
-                                    captureMenuAnchor = !listState.isScrollInProgress && !isDragging,
-                                    onOpen = { if (!isDragging) openRow(item.key) },
-                                    onPressed = { if (!isDragging && !pin.placeholder) prewarmPressedRow(item.key) },
-                                    onOpenMenu = { anchor -> if (!isDragging) openRowMenu(item.key, anchor) },
-                                    onSwipeDoneStart = if (pin.placeholder) null else ({ startSwipeDone(item.key) }),
-                                    onSwipeDone = {
-                                        if (pin.placeholder) {
-                                            latestPinsUiState.onUnpinPlaceholder(item)
+                                },
+                                onRowDone = {
+                                    if (pin.placeholder) {
+                                        latestPinsUiState.onUnpinPlaceholder(item)
+                                    } else {
+                                        rowDoneButton(item.key)
+                                    }
+                                },
+                                swipeEndAction = if (pin.placeholder) null else item.activitySwipeEndAction(channelMute?.mutedByChannelId.orEmpty()),
+                                onSwipeEndStart = { action -> startSwipeEndExit(item.key, action) },
+                                onSwipeEndAction = { action -> finishSwipeEnd(item.key, action) },
+                                onSwipeToggleRead = if (pin.placeholder) null else ({ swipeRowToggleRead(item.key) }),
+                                accessibilityActionIds =
+                                    activityContextMenuActionIds(
+                                        item = item,
+                                        mutedByChannelId = channelMute?.mutedByChannelId.orEmpty(),
+                                        activityPinsEnabled = activityPinsUiState.enabled,
+                                        isPinned = true,
+                                    ),
+                                onAccessibilityAction = { actionId -> accessibilityRowAction(item.key, actionId) },
+                                swipeOpenSide = effectiveSwipeHost.openRow.openSide(item.key),
+                                onSwipeOpenChange = { side ->
+                                    effectiveSwipeHost.updateOpenRow(
+                                        if (active || side == null) {
+                                            effectiveSwipeHost.openRow.change(item.key, side)
                                         } else {
-                                            completePendingRowExit(item.key)
+                                            effectiveSwipeHost.openRow.close()
                                         }
-                                    },
-                                    onRowDone = {
-                                        if (pin.placeholder) {
-                                            latestPinsUiState.onUnpinPlaceholder(item)
-                                        } else {
-                                            rowDoneButton(item.key)
-                                        }
-                                    },
-                                    swipeEndAction = if (pin.placeholder) null else item.activitySwipeEndAction(channelMute?.mutedByChannelId.orEmpty()),
-                                    onSwipeEndStart = { action -> startSwipeEndExit(item.key, action) },
-                                    onSwipeEndAction = { action -> finishSwipeEnd(item.key, action) },
-                                    onSwipeToggleRead = if (pin.placeholder) null else ({ swipeRowToggleRead(item.key) }),
-                                    accessibilityActionIds =
-                                        activityContextMenuActionIds(
-                                            item = item,
-                                            mutedByChannelId = channelMute?.mutedByChannelId.orEmpty(),
-                                            activityPinsEnabled = activityPinsUiState.enabled,
-                                            isPinned = true,
-                                        ),
-                                    onAccessibilityAction = { actionId -> accessibilityRowAction(item.key, actionId) },
-                                    swipeOpenSide = effectiveSwipeHost.openRow.openSide(item.key),
-                                    onSwipeOpenChange = { side ->
-                                        effectiveSwipeHost.updateOpenRow(
-                                            if (active || side == null) {
-                                                effectiveSwipeHost.openRow.change(item.key, side)
-                                            } else {
-                                                effectiveSwipeHost.openRow.close()
-                                            }
-                                        )
-                                    },
-                                    onSwipeOpenRowPlaced = { coords -> effectiveSwipeHost.geometry.onOpenRowPlaced(item.key, coords) },
-                                    swipeStateKey = "pinned|$renderedPresentationOwnerIdentity|${item.key}",
-                                    exiting = pendingRowExits.isCollapseExiting(item.key, renderedPresentationOwnerIdentity),
-                                    onExitCollapsed = { completePendingRowExit(item.key) },
-                                    onInFlightExitDisposed = { completePendingRowExit(item.key) },
-                                    layout = rowLayout,
-                                    inPinnedGroup = true,
-                                    modifier = pinModifier.testTag("inbox-pinned-row"),
-                                )
-                            }
+                                    )
+                                },
+                                onSwipeOpenRowPlaced = { coords -> effectiveSwipeHost.geometry.onOpenRowPlaced(item.key, coords) },
+                                swipeStateKey = "pinned|$renderedPresentationOwnerIdentity|${item.key}",
+                                exiting = pendingRowExits.isCollapseExiting(item.key, renderedPresentationOwnerIdentity),
+                                onExitCollapsed = { completePendingRowExit(item.key) },
+                                onInFlightExitDisposed = { completePendingRowExit(item.key) },
+                                layout = rowLayout,
+                                inPinnedGroup = true,
+                                modifier = pinModifier.testTag("inbox-pinned-row"),
+                            )
                         }
                     }
                     // One compact row per conversation (web ThreadsInbox `layout="list"`).
@@ -3914,7 +3913,11 @@ internal fun SharedActivityList(
                         when (entry) {
                             // On the panel's own surface, so no row shows through the stuck heading.
                             is ActivityConversationListEntry.DayHeading ->
-                                activityDayHeadingItem(entry, RaftColor.SurfaceWhite, horizontalPadding = rowLayout.contentEdge)
+                                activityDayHeadingItem(
+                                    if (showPinnedGroup && entry.first) entry.copy(first = false) else entry,
+                                    RaftColor.SurfaceWhite,
+                                    horizontalPadding = rowLayout.contentEdge,
+                                )
                             is ActivityConversationListEntry.Row -> item(key = entry.key, contentType = "activity_row") {
                                 val item = entry.item
                                 // Guarantees zero-drop even if LazyColumn disposes a collapsing row on the
@@ -5104,6 +5107,7 @@ internal fun activityListShouldRecoverVisibleContent(
     val visibleRowKeys =
         visibleItemKeys.filter {
             it != ACTIVITY_LOAD_MORE_ROW_KEY &&
+                it != ACTIVITY_PINNED_HEADING_ITEM_KEY &&
                 it != ACTIVITY_PINNED_GROUP_ITEM_KEY &&
                 !it.startsWith(ACTIVITY_DAY_GROUP_KEY_PREFIX)
         }

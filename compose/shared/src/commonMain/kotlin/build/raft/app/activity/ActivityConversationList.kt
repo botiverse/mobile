@@ -1679,26 +1679,6 @@ internal fun ActivityConversationListRow(
                                     taskStatus = model.taskStatus,
                                 )
                             }
-                            if (inPinnedGroup) {
-                                val pinnedPlaceSubtitle =
-                                    when {
-                                        item.kind == InboxItemKind.Object -> model.objectLine?.home
-                                        model.threadChannelLabelVisible ->
-                                            loungeTitle?.takeIf { model.threadChannelLabel != null && !model.taskConversation }
-                                                ?: model.threadChannelLabel
-                                        else -> null
-                                    }?.trim()?.takeIf { it.isNotEmpty() }
-                                if (pinnedPlaceSubtitle != null) {
-                                    RaftText(
-                                        text = pinnedPlaceSubtitle,
-                                        modifier = Modifier.widthIn(max = 120.dp),
-                                        style = typography.caption,
-                                        color = colors.foregroundHint,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
                         }
                         if (inPinnedGroup) {
                             ActivityConversationMarks(
@@ -1710,6 +1690,25 @@ internal fun ActivityConversationListRow(
                             )
                         } else {
                             ActivityConversationTime(item, timeContext, pointerHovering || hoverPreview)
+                        }
+                    }
+                    if (inPinnedGroup) {
+                        val pinnedPlaceSubtitle =
+                            when {
+                                item.kind == InboxItemKind.Object -> model.objectLine?.home
+                                model.threadChannelLabelVisible ->
+                                    loungeTitle?.takeIf { model.threadChannelLabel != null && !model.taskConversation }
+                                        ?: model.threadChannelLabel
+                                else -> null
+                            }?.trim()?.takeIf { it.isNotEmpty() }
+                        if (pinnedPlaceSubtitle != null) {
+                            RaftText(
+                                text = pinnedPlaceSubtitle,
+                                style = typography.caption,
+                                color = colors.foregroundHint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                     if (!inPinnedGroup) {
