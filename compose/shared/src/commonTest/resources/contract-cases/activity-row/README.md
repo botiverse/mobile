@@ -162,7 +162,7 @@ mention seq as its position.
 | `pullFailed` | none | `sync_inbox_stream_only` only: a pull gets no answer at all (network error, timeout, 5xx). |
 | `liveUnread` | `id`, `seq?`, `kind?` (`joint`), `counts?`, `mentionsViewer?`, `moves?`, `at?` | `sync_inbox_stream_only` only: a live message arrives for that row, with the predicate's verdict as on a `liveMessage` (absent: it counts, no mention, it moves the row) and its createdAt (`at`). `seq`: the message's seq as the socket event carries it; with it the message applies to the held row at once (rule 12), and a pull answer is then expected to reflect it (rule 10). `kind`: the message's conversation is one the pull excludes (joint), its row held or not: no expected seq. |
 | `ownAction` | `action` (`markRead`/`done`/`markAllRead`), `id` (not for `markAllRead`) | `sync_inbox_stream_only` only: the viewer's own action, applied at once. |
-| `ownActionAccepted` | `action`, `id` (as `ownAction`) | `sync_inbox_stream_only` only: the server accepted that action. Only for a joint row does it do anything (rule 8, totals asked for). |
+| `ownActionAccepted` | `action`, `id` (as `ownAction`) | `sync_inbox_stream_only` only: the server accepted that action. Only for a joint row, and for `markAllRead` once the server has applied it, does it do anything (rule 8, totals asked for). |
 | `ownActionFailed` | `action`, `id` (as `ownAction`) | `sync_inbox_stream_only` only: that action failed. |
 | `filteredList` | `ids` | `sync_inbox_stream_only` only: a filtered view's own list answer (its entry read or a re-read) arrives with the rows it shows. |
 | `leaveFilteredView` | none | `sync_inbox_stream_only` only: back to All. |
@@ -450,6 +450,16 @@ paging and a filtered view's own list. Shared: `reduceInboxRowsPull`
    `totalUnreadCount`, `activeUnreadCount` and every group's `unreadCount`
    to 0 and reads the rows the stream covers; excluded (joint, object) rows
    stay as they are (`stream_only_mark_all_read_zeroes_until_next_totals`).
+   **From then on no `inboxTotals` are taken** (#raft-architecture:#115): they
+   may be from before the write. Live messages still nudge. Once the server has
+   applied it (`ownActionAccepted`: after a 202, when its read mutation is
+   settled, not when the 202 came), the next row-lane pull asks for totals as
+   below, and the answer that ends an ask sent since then replaces the shown
+   ones; totals beside `totalsPending` do not
+   (`stream_only_mark_all_read_takes_no_totals_until_its_own`). An ask that ends
+   without totals, or a bootstrap, ends the wait too. A failure goes back to the
+   newest totals not taken, and then asks for totals
+   (`stream_only_mark_all_read_failed_goes_back_to_newest_totals`).
    **A joint row** is not in the stream, so its own change moves the badge with
    it (`excludedRow`, Tenny 541e4e04): when a held joint row's unread changes
    here, by a read the client knows or by its own list read,
@@ -953,3 +963,4 @@ web's loader lists the case in its own `FLAG_OFF_DIFFERS`, not here.
 | 2026-12-20 | Tenny, Scout | #raft-architecture:#67 (ff1571e2, 1deb2ef6) | changed: `stream_only_reconnect_reads_excluded_rows_alone` (the joint rows by their own list, not by id, and both kinds read whatever is held; step 8) | Stream-only: after a reconnect a client always reads the joint rows (`scope=joint`) and the object rows (`scope=artifacts`), each alone and once. It read only what it held, so a joint or object row whose first event came while it was away never showed. | app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers) |
 | 2026-12-21 | Tenny | #raft-architecture:#67 (28f7c71c) | none (timing before the `trigger` step) | Stream-only rule 2: the row-lane pull of a reconnect after a lost connection waits a uniform 0–5 s (`INBOX_STREAM_ONLY_LOST_CONNECTION_PULL_SPREAD_MS`); a pull sent meanwhile stands for it. A clean close and the foreground pull at once. Web and app use the same window. | app (follow-up #raft-architecture:#67 stage 3 consumers) |
 | 2026-12-21 | Tenny | #raft-architecture:#67 (db8da425) | none (timing before the `trigger` step) | The lost-connection spread is 0–10 s, not 0–5 s: list mode's inbox rate after a crash is the only load production is known to survive, so parity with it is the target. At 1,217 clients a 0–5 s spread averaged about 2× list mode's inbox Postgres rate. Staging slows between 40 and 70 pulls/s, and one crashed task (321 clients) is ≈64 pulls/s at 5 s and ≈32 at 10 s. A socket event or the foreground during the wait still pulls at once. | app (same window, follow-up #raft-architecture:#67 stage 3 consumers) |
+| 2026-12-24 | Tenny | #triage:#988 (2f53fc56), #raft-architecture:#115 | `stream_only_mark_all_read_takes_no_totals_until_its_own`, `stream_only_mark_all_read_failed_goes_back_to_newest_totals`; changed: `stream_only_mark_all_read_zeroes_until_next_totals` (accepted and asked for before the totals overwrite) | Stream-only: `inboxTotals` from before a Mark all read is applied are not taken. From the click until the totals asked for after it was accepted, the shown ones stay, with live messages on top; a failure goes back to the newest ones not taken. | app (knownGaps, follow-up #raft-architecture:#67 stage 3 consumers) |

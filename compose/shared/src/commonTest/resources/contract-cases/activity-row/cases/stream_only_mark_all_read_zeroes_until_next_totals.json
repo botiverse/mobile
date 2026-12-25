@@ -2,8 +2,8 @@
   "formatVersion": 1,
   "id": "stream_only_mark_all_read_zeroes_until_next_totals",
   "rule": "sync_inbox_stream_only",
-  "title": "Stream-only: Mark all read sets All's unread counts and every group's to 0 at once and reads the rows the stream covers, leaving excluded rows as they are; the next inboxTotals overwrite; a failure rolls back with no re-read",
-  "why": "Contract §6.2c (a) (Tenny daef4b18): Mark all read is an own action. totalUnreadCount, activeUnreadCount and every group's unreadCount go to 0 at once; the object row o is not in the stream (inboxRows.excludes) and is left as it is, unread, as are objectCount and objectUnreadCount. The server's next totals replace the zeros (here: o's unread still counted). A second Mark all read that fails puts the rows and the totals back exactly as they were before it, and reads nothing: with the flag on the mark-read path no longer re-reads.",
+  "title": "Stream-only: Mark all read sets All's unread counts and every group's to 0 at once and reads the rows the stream covers, leaving excluded rows as they are; once accepted, the inboxTotals it asks for overwrite; a failure rolls back with no re-read",
+  "why": "Contract §6.2c (a) (Tenny daef4b18): Mark all read is an own action. totalUnreadCount, activeUnreadCount and every group's unreadCount go to 0 at once; the object row o is not in the stream (inboxRows.excludes) and is left as it is, unread, as are objectCount and objectUnreadCount. Accepted, it asks for totals counted after it (#raft-architecture:#115), and those replace the zeros (here: c's unread, newer than it). A second Mark all read that fails puts the rows and the totals back exactly as they were before it, and reads nothing: with the flag on the mark-read path no longer re-reads.",
   "status": "agreed",
   "sources": {
     "web": [
@@ -73,6 +73,13 @@
     {
       "act": "ownAction",
       "action": "markAllRead"
+    },
+    {
+      "act": "ownActionAccepted",
+      "action": "markAllRead"
+    },
+    {
+      "act": "pullSent"
     },
     {
       "act": "pull",
@@ -185,6 +192,16 @@
     {
       "afterStep": 2,
       "session": {
+        "next": {
+          "request": "pull",
+          "afterMs": 0,
+          "totalsFrom": "now"
+        }
+      }
+    },
+    {
+      "afterStep": 4,
+      "session": {
         "totals": {
           "totalCount": 13,
           "totalUnreadCount": 1,
@@ -225,7 +242,7 @@
       }
     },
     {
-      "afterStep": 3,
+      "afterStep": 5,
       "session": {
         "totals": {
           "totalCount": 13,
