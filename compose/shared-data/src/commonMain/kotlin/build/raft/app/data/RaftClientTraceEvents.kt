@@ -1332,6 +1332,11 @@ object RaftClientTraceEvents {
         }
     }
 
+    /** #triage:#1019 (web slock #20075): what Activity still shows unread after "Mark all as read" settles. */
+    @RaftCoreInternalApi fun emitActivityReadAllSettled(serverId: String, event: ActivityReadAllSettledEvent) {
+        sender.emit(serverId, ActivityReadAllSettledTraceName, event.toTraceAttrs())
+    }
+
     /** #proj-mobile:#399 (slock #16971): canonical user-visible error record (`mobile.ui_error`). */
     @RaftCoreInternalApi fun emitUiError(serverId: String, attrs: JsonObject, traceId: String? = null) {
         sender.emit(serverId, MOBILE_UI_ERROR_EVENT_NAME, attrs, traceId = traceId)
