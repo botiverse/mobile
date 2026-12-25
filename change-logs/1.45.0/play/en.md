@@ -1,5 +1,5 @@
 New
-- 2026 Recap in Settings, full-screen Artifacts on large screens, live Agent waiting status, profile photo editing, and Claude 5.6 models
+- 2026 Recap in Settings, full-screen Artifacts on large screens, live Agent waiting status, and profile photo editing
 
 Improved
 - Clearer white-background image cropping, smoother Activity opens and text selection, streamlined 2FA options, and update reminders on all tabs

@@ -4,7 +4,6 @@
 - **Full-screen Artifacts on iPad**: Expand any Artifact to fill the whole window in desktop layout.
 - **Live Agent waiting status**: See what an agent is waiting on and for how long on its Activity page.
 - **Change your profile photo**: Update your avatar directly from your own profile.
-- **Claude 5.6 models**: Added Claude Opus 5.6 and Claude Sonnet 5.6 to the agent Claude model list.
 - **First-password security notice**: Shows a dismissible notice in notifications after you set your first password by email.
 
 ### Improved
