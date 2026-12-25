@@ -1454,6 +1454,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             is SharedActivityIntent.ChannelAccessLost -> dropRetainedRows(intent) { item ->
                 item.touchesChannel(intent.channelIds)
             }
+            is SharedActivityIntent.ChannelRenamed ->
+                applyChannelRenamed(intent.serverId, intent.channelId, intent.name)
             is SharedActivityIntent.ApplyRealtimeEvent -> {
                 if (intent.event is PerReceiverReadStateChanged) {
                     scope.launch { applyPerReceiverReadStateChanged(intent.event) }
@@ -1558,6 +1560,47 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             val next = current.withRetainedRowsDropped(matching)
             if (next !== current) reduceState(intent, next)
         }
+    }
+
+    /**
+     * Patches a renamed channel's display name across the active Activity snapshot, all cached
+     * filter views, and pinned rows (both listed and unlisted placeholders) for [serverId].
+     */
+    fun applyChannelRenamed(
+        serverId: ServerId,
+        channelId: ChannelId,
+        newName: String,
+    ) {
+        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanName = newName.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return
+        val normalizedChannelId = ChannelId(cleanChannelId)
+        val normalizedServerId = ServerId(cleanServerId)
+        synchronized(realtimeOwnerLock) {
+            val current = _state.value
+            val currentServerId = current.ownerServerId?.trim() ?: current.snapshot?.server?.id?.value?.trim()
+            if (currentServerId == cleanServerId) {
+                val nextSnapshot = current.snapshot?.withChannelRenamed(normalizedChannelId, cleanName)
+                var filtersChanged = false
+                val nextFilterSnapshots =
+                    if (current.filterSnapshots.isEmpty()) {
+                        current.filterSnapshots
+                    } else {
+                        current.filterSnapshots.mapValues { (_, snap) ->
+                            val patched = snap.withChannelRenamed(normalizedChannelId, cleanName)
+                            if (patched !== snap) filtersChanged = true
+                            patched
+                        }
+                    }
+                if (nextSnapshot !== current.snapshot || filtersChanged) {
+                    reduceState(
+                        intent = SharedActivityIntent.ChannelRenamed(normalizedServerId, normalizedChannelId, cleanName),
+                        nextState = current.copy(snapshot = nextSnapshot, filterSnapshots = nextFilterSnapshots),
+                    )
+                }
+            }
+        }
+        activityPinsStore?.applyChannelRenamed(normalizedServerId, normalizedChannelId, cleanName)
     }
 
     /** True when the realtime [event] means the current user lost access to the whole Server. */
@@ -6033,7 +6076,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 diagnosticsLogger("activity_row_position event=answer scopeId=$scopeId pa=${pa ?: "-"} result=kept")
             }
             return ActivityRowMerge(
-                current.withServedTaskWaiting(served).withServedLoungeAgent(served),
+                current.withServedTaskWaiting(served).withServedLoungeAgent(served).withServedChannelNames(served),
                 kept = true,
                 note = note,
                 reread = result.reread
@@ -6042,7 +6085,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         rowPositions.keep(scopeId, result.row)
         val shown = current.latestActivitySeq?.takeIf(::isCanonicalActivitySeq)
         val newer = shown != null && pa != null && compareActivitySeq(shown, pa) > 0
-        val from = if (newer) current.withServedTaskWaiting(served).withServedLoungeAgent(served) else base
+        val from = if (newer) current.withServedTaskWaiting(served).withServedLoungeAgent(served).withServedChannelNames(served) else base
         val extra = result.row.unreadCount != served.unreadCount || result.row.hasMention != served.hasMention
         val merged =
             from.copy(
@@ -12590,6 +12633,12 @@ sealed interface SharedActivityIntent {
      * Retained rows of those channels, their threads, or threads under them leave at once.
      */
     data class ChannelAccessLost(val channelIds: Set<String>) : SharedActivityIntent
+    /** A channel was renamed (live `channel:updated`, own rename, or sync `channel` upsert). */
+    data class ChannelRenamed(
+        val serverId: ServerId,
+        val channelId: ChannelId,
+        val name: String,
+    ) : SharedActivityIntent
     /** Workspace Artifacts: undo an object row's Done (`POST /api/objects/activity/undone`). */
     data class UndoObjectDone(val item: InboxItem) : SharedActivityIntent
     /** Workspace Artifacts: stop following the row's object (sent after its Undo toast ends). */
@@ -12696,6 +12745,7 @@ private fun SharedActivityIntent.activitySummarySource(): String =
         is SharedActivityIntent.SurfaceActive -> "surface_active"
         is SharedActivityIntent.RowOpened -> "row_opened"
         is SharedActivityIntent.ChannelAccessLost -> "channel_access_lost"
+        is SharedActivityIntent.ChannelRenamed -> "channel_renamed"
         is SharedActivityIntent.UndoObjectDone -> "undo_object_done"
         is SharedActivityIntent.UnfollowObject -> "unfollow_object"
         is SharedActivityIntent.ProjectThreadUnfollow -> "project_thread_unfollow"
@@ -12734,7 +12784,8 @@ private fun SharedActivityIntent.defaultUnreadFlipSource(): ActivityUnreadFlipSo
         is SharedActivityIntent.ApplyRealtimeSummaryEvent,
         is SharedActivityIntent.ApplyRemoteDone,
         is SharedActivityIntent.ReconcileTaskWaiting,
-        is SharedActivityIntent.ChannelAccessLost -> ActivityUnreadFlipSource.RealtimeEvent
+        is SharedActivityIntent.ChannelAccessLost,
+        is SharedActivityIntent.ChannelRenamed -> ActivityUnreadFlipSource.RealtimeEvent
         SharedActivityIntent.LoadInitial,
         SharedActivityIntent.Refresh,
         SharedActivityIntent.PullRefresh,
@@ -12804,7 +12855,8 @@ private fun SharedActivityState.showsMessage(messageId: MessageId): Boolean =
         is SharedActivityIntent.ReconcileTaskWaiting,
         is SharedActivityIntent.ApplyLocalMessageWrite,
         is SharedActivityIntent.ReportDoneTrace,
-        is SharedActivityIntent.ChannelAccessLost -> false
+        is SharedActivityIntent.ChannelAccessLost,
+        is SharedActivityIntent.ChannelRenamed -> false
     }
 
 private fun RealtimeEvent.refreshesActivity(): Boolean = affectsActivityContent()

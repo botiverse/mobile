@@ -139,9 +139,12 @@ import build.raft.app.network.sync.PartitionDenialReason
 import kotlin.concurrent.Volatile
 import kotlin.random.Random
 import kotlin.time.Duration
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -1371,6 +1374,11 @@ internal class RaftSharedStoreProvider private constructor(
 
     /** Owner/server/query-scoped LRU snapshot cache for Artifacts Home Frame-1 warm renders (#proj-mobile:#386). */
     internal val artifactsHomeSnapshotCache = ArtifactsHomeSnapshotCache()
+
+    /** Process-wide channel rename stream for mounted stores (e.g. Artifacts Home). */
+    private val _channelRenamedEvents =
+        MutableSharedFlow<ChannelRenamedEvent>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    internal val channelRenamedEvents: SharedFlow<ChannelRenamedEvent> = _channelRenamedEvents.asSharedFlow()
 
     /**
      * #proj-mobile:#638: pre-seeds the [task] snapshot in [threadPayloadStore] before pushing a
@@ -2648,6 +2656,22 @@ internal class RaftSharedStoreProvider private constructor(
                 // Home's machine notifications are built from the machine list: read it again (and
                 // drop the copy sync-on Home reloads reuse).
                 refreshHomeMachineNotifications(serverId, reason = "sync_changes")
+            }
+
+            override suspend fun applyChannelProfileRows(
+                serverId: String,
+                updates: List<RaftSyncChannelProfileUpdate>,
+            ) {
+                val targetServerId = ServerId(serverId)
+                updates.forEach { update ->
+                    applyChannelRenamed(
+                        serverId = targetServerId,
+                        channelId = update.channelId,
+                        name = update.name,
+                        description = update.description,
+                        updateDescription = update.updateDescription,
+                    )
+                }
             }
 
             override fun refreshHome(serverId: String, reason: String) {
@@ -5954,6 +5978,126 @@ internal class RaftSharedStoreProvider private constructor(
         homeActivityStoreOrNull(scope)?.dispatch(SharedActivityIntent.ChannelAccessLost(setOf(channelId.value)))
     }
 
+    /**
+     * Central process-level channel rename applier invoked from all three sources:
+     * 1) live `channel:updated` realtime events carrying `name` / `description`,
+     * 2) own mobile channel profile saves (`ChannelSettingsStore` / `ChannelSettingsPage` / `ThreadPage`),
+     * 3) incremental sync `GET /api/sync/changes` `channel` upsert rows.
+     *
+     * Updates Home, IdentityHub + StoredConversationDetails, Activity + Activity Pins,
+     * Tasks + offline lists, Artifacts Home cache + summary cache, Saved/Search + offline list,
+     * and Channel Settings cache without changing the sync capability contract.
+     */
+    internal fun applyChannelRenamed(
+        serverId: ServerId,
+        channelId: ChannelId,
+        name: String,
+        description: String? = null,
+        updateDescription: Boolean = false,
+    ) {
+        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanName = name.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedServerId = ServerId(cleanServerId)
+        val normalizedChannelId = ChannelId(cleanChannelId)
+        val oldName =
+            homeStores.entries().firstNotNullOfOrNull { (_, store) ->
+                store.snapshotFor(normalizedServerId)?.channels?.firstOrNull { it.channelId == normalizedChannelId }?.name
+            } ?: shellConversationIdentityHubs.entries().firstNotNullOfOrNull { (_, hub) ->
+                hub.resolveProjection(normalizedServerId, cleanChannelId)?.title
+            }
+        _channelRenamedEvents.tryEmit(
+            ChannelRenamedEvent(
+                serverId = normalizedServerId,
+                channelId = normalizedChannelId,
+                name = cleanName,
+                oldName = oldName,
+                description = cleanDescription,
+                updateDescription = updateDescription,
+            )
+        )
+        val homeIntent =
+            SharedHomeIntent.ChannelProfileUpdated(
+                channelId = normalizedChannelId,
+                name = cleanName,
+                description = cleanDescription,
+                serverId = normalizedServerId,
+                updateDescription = updateDescription,
+            )
+        homeStores.entries().forEach { (shellScope, store) ->
+            runOnStoreScope(homeStoreScopes.get(shellScope)) {
+                store.dispatch(homeIntent)
+            }
+        }
+        shellConversationIdentityHubs.entries().forEach { (_, hub) ->
+            hub.patchChannelProfile(
+                serverId = normalizedServerId,
+                channelId = normalizedChannelId,
+                name = cleanName,
+                description = cleanDescription,
+                updateDescription = updateDescription,
+            )
+        }
+        homeActivityStores.entries().forEach { (_, store) ->
+            store.applyChannelRenamed(normalizedServerId, normalizedChannelId, cleanName)
+        }
+        activityPinsStore.applyChannelRenamed(normalizedServerId, normalizedChannelId, cleanName)
+        tasksDataStore.applyChannelRenamed(normalizedServerId, normalizedChannelId, cleanName)
+        artifactsHomeSnapshotCache.applyChannelRenamed(normalizedServerId, normalizedChannelId, cleanName)
+        if (artifactSummaryStoreLazy.isInitialized()) {
+            artifactSummaryStore.applyChannelRenamed(normalizedServerId, normalizedChannelId, cleanName)
+        }
+        syncHomeSearchSavedStores(cleanServerId).forEach { store ->
+            store.applyChannelRenamed(normalizedServerId, normalizedChannelId, cleanName)
+        }
+        homeSavedStateCache.applyChannelRenamedInMemory(cleanServerId, normalizedChannelId, cleanName)
+        channelSettingsSnapshotCache.applyChannelRenamed(
+            serverId = normalizedServerId,
+            channelId = normalizedChannelId,
+            name = cleanName,
+            description = cleanDescription,
+            updateDescription = updateDescription,
+        )
+        val accountId = currentAccountBindingOrNull()?.second ?: authStore.readCommittedSessionSnapshot()?.user?.id
+        val environmentId = apiEnvironmentStore.current().apiBaseUrl
+        if (!accountId.isNullOrBlank()) {
+            threadSendScope.launch {
+                runCatchingPreservingCancellation {
+                    storedConversationDetails.update(
+                        owner =
+                            StoredConversationDetailOwner(
+                                environmentId = environmentId,
+                                accountId = accountId,
+                                serverId = cleanServerId,
+                            ),
+                        channelId = cleanChannelId,
+                    ) { summary ->
+                        val nextSubtitle = if (updateDescription) cleanDescription else summary.subtitle
+                        if (summary.name == cleanName && summary.subtitle == nextSubtitle) {
+                            summary
+                        } else {
+                            summary.copy(name = cleanName, subtitle = nextSubtitle)
+                        }
+                    }
+                }
+                runCatchingPreservingCancellation {
+                    homeSavedStateCache.applyChannelRenamedOnDisk(cleanServerId, accountId, normalizedChannelId, cleanName)
+                }
+                runCatchingPreservingCancellation {
+                    channelSettingsSnapshotCache.applyChannelRenamedOnDisk(
+                        accountId = accountId,
+                        serverId = normalizedServerId,
+                        channelId = normalizedChannelId,
+                        name = cleanName,
+                        description = cleanDescription,
+                        updateDescription = updateDescription,
+                    )
+                }
+            }
+        }
+    }
+
     private fun onTaskUpdatedRealtimeEvent(serverId: String, previous: TaskSummary?, task: TaskSummary) {
         homeActivityStores.entries().forEach { (shellScope, store) ->
             runOnStoreScope(homeActivityStoreScopes.get(shellScope)) {
@@ -7346,6 +7490,17 @@ internal class RaftSharedStoreProvider private constructor(
                         }
                         owner.installRemindersRealtimeSink { serverId, event ->
                             provider.agentRemindersChangedSignals.publish(serverId, event)
+                        }
+                        owner.installChannelProfileUpdatedSink { serverId, event ->
+                            val channelId = event.channelId ?: return@installChannelProfileUpdatedSink
+                            val name = event.channelName ?: return@installChannelProfileUpdatedSink
+                            provider.applyChannelRenamed(
+                                serverId = ServerId(serverId),
+                                channelId = channelId,
+                                name = name,
+                                description = event.channelDescription,
+                                updateDescription = event.channelDescriptionPresent,
+                            )
                         }
                         owner.installTaskUpdatedSink { serverId, previous, task ->
                             provider.onTaskUpdatedRealtimeEvent(serverId, previous, task)

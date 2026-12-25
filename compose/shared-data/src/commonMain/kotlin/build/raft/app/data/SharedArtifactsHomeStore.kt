@@ -2,6 +2,8 @@ package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.data.realtime.RaftRealtimeConnectionCauses
+import build.raft.app.model.ChannelId
+import build.raft.app.model.ServerId
 
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -112,6 +114,37 @@ import kotlinx.coroutines.launch
         synchronized(lock) { entries.keys.removeAll { it.serverId == cleanServer } }
     }
 
+    /** Patches cached first-page rows for [serverId] when a channel is renamed. */
+    fun applyChannelRenamed(
+        serverId: ServerId,
+        channelId: ChannelId,
+        newName: String,
+    ) {
+        val cleanServer = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanName = newName.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return
+        synchronized(lock) {
+            val iterator = entries.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (entry.key.serverId != cleanServer) continue
+                var changed = false
+                val nextRows =
+                    entry.value.rows.map { row ->
+                        val patchedSummary = row.summary.withChannelRenamed(channelId, cleanName)
+                        if (patchedSummary !== row.summary) {
+                            changed = true
+                            row.copy(summary = patchedSummary)
+                        } else {
+                            row
+                        }
+                    }
+                if (changed) {
+                    entry.setValue(entry.value.copy(rows = nextRows))
+                }
+            }
+        }
+    }
+
     fun clear() {
         synchronized(lock) { entries.clear() }
     }
@@ -132,6 +165,8 @@ import kotlinx.coroutines.launch
     private val settledSeenRepository: ArtifactsHomeSettledSeenRepository? = null,
     /** Own Follow/Unfollow events emitted from other surfaces (e.g. message cards, slock #16357). */
     private val ownFollowEvents: SharedFlow<ArtifactOwnFollowEvent>? = null,
+    /** Process-wide channel rename events so live rows and conversation choices stay current. */
+    private val channelRenamedEvents: SharedFlow<ChannelRenamedEvent>? = null,
     /** Reports a Follow/Unfollow committed here to the shared follow store so message cards sync. */
     private val onOwnFollowCommitted: (serverId: String, artifactId: String, following: Boolean) -> Unit = { _, _, _ -> },
     /** Owner/server/query-scoped LRU cache for Frame-1 warm rendering on revisit. */
@@ -170,6 +205,7 @@ import kotlinx.coroutines.launch
     private var searchJob: Job? = null
     private var legacyAuthorJob: Job? = null
     private var ownFollowObserveJob: Job? = null
+    private var channelRenamedObserveJob: Job? = null
     private var freshnessObserveJob: Job? = null
     private var pageVisible = true
     private val freshnessGate =
@@ -213,6 +249,14 @@ import kotlinx.coroutines.launch
                         if (current.serverId == event.serverId && current.rows != null) {
                             applyOwnFollow(event.artifactId, event.following)
                         }
+                    }
+                }
+        }
+        if (channelRenamedEvents != null) {
+            channelRenamedObserveJob =
+                scope.launch {
+                    channelRenamedEvents.collect { event ->
+                        applyChannelRenamed(event.serverId, event.channelId, event.name)
                     }
                 }
         }
@@ -296,6 +340,7 @@ import kotlinx.coroutines.launch
         searchJob?.cancel()
         legacyAuthorJob?.cancel()
         ownFollowObserveJob?.cancel()
+        channelRenamedObserveJob?.cancel()
         freshnessObserveJob?.cancel()
         freshnessCatchUpInFlight = false
         freshnessGate.reset()
@@ -307,6 +352,73 @@ import kotlinx.coroutines.launch
         val pendingFollow = followJobs.values.toList()
         followJobs.clear()
         pendingFollow.forEach { it.cancel() }
+    }
+
+    /**
+     * Patches the renamed channel's display name on loaded Artifact rows, retained unfollowed rows,
+     * conversation filter choices, and the first-page snapshot cache for [serverId].
+     */
+    fun applyChannelRenamed(
+        serverId: ServerId,
+        channelId: ChannelId,
+        newName: String,
+    ) {
+        val cleanServer = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanName = newName.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return
+        snapshotCache?.applyChannelRenamed(serverId, channelId, cleanName)
+        val current = mutableState.value
+        if (current.serverId != cleanServer) return
+        var changed = false
+        val nextRows =
+            current.rows?.map { row ->
+                val patchedSummary = row.summary.withChannelRenamed(channelId, cleanName)
+                if (patchedSummary !== row.summary) {
+                    changed = true
+                    row.copy(summary = patchedSummary)
+                } else {
+                    row
+                }
+            }
+        if (retainedUnfollowed.isNotEmpty()) {
+            val entries = retainedUnfollowed.entries.toList()
+            for ((id, item) in entries) {
+                val patchedSummary = item.row.summary.withChannelRenamed(channelId, cleanName)
+                if (patchedSummary !== item.row.summary) {
+                    retainedUnfollowed[id] = item.copy(row = item.row.copy(summary = patchedSummary))
+                }
+            }
+        }
+        fun List<ArtifactsHomeConversation>.patchedConversations(): List<ArtifactsHomeConversation> {
+            var convChanged = false
+            val mapped =
+                map { conv ->
+                    if (conv.id.trim() == cleanChannelId && conv.type != "dm" && conv.name != cleanName) {
+                        convChanged = true
+                        conv.copy(name = cleanName)
+                    } else {
+                        conv
+                    }
+                }
+            if (convChanged) changed = true
+            return if (convChanged) mapped else this
+        }
+        val nextChoices =
+            current.conversationChoices.let { choices ->
+                val mappedConvs = choices.conversations.patchedConversations()
+                val mappedBase = choices.baseConversations.patchedConversations()
+                if (mappedConvs === choices.conversations && mappedBase === choices.baseConversations) {
+                    choices
+                } else {
+                    choices.copy(conversations = mappedConvs, baseConversations = mappedBase)
+                }
+            }
+        if (!changed) return
+        val nextState = current.copy(rows = nextRows, conversationChoices = nextChoices)
+        mutableState.value = nextState
+        if (!nextState.extended) {
+            shownQuery?.let { query -> persistSnapshotToCache(nextState, query) }
+        }
     }
 
     private fun eligibleFreshnessServerId(): String? {

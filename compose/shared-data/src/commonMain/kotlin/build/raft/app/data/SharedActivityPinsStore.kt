@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.model.ChannelId
 import build.raft.app.model.InboxItemKind
 import build.raft.app.model.ServerId
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -656,6 +657,37 @@ import kotlinx.coroutines.launch
         }
     }
 
+    /**
+     * Patches the renamed channel's display name on every matching pinned row (both live listed
+     * items and placeholder/unlisted `place` rows) for [serverId].
+     */
+    fun applyChannelRenamed(
+        serverId: ServerId,
+        channelId: ChannelId,
+        newName: String,
+    ) {
+        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanName = newName.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return
+        synchronized(lock) {
+            val now = _state.value
+            if (now.serverId != cleanServerId || now.pins.isEmpty()) return@synchronized
+            var changed = false
+            val nextPins =
+                now.pins.map { pin ->
+                    val nextItem = pin.item.withChannelRenamed(channelId, cleanName)
+                    val nextPlace = pin.place?.withChannelRenamed(cleanChannelId, cleanName)
+                    if (nextItem === pin.item && nextPlace === pin.place) {
+                        pin
+                    } else {
+                        changed = true
+                        pin.copy(item = nextItem, place = nextPlace)
+                    }
+                }
+            if (changed) _state.value = now.copy(pins = nextPins)
+        }
+    }
+
     /** Drops stored pins and queued writes for [serverId]. */
     fun resetServer(serverId: String) {
         val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return
@@ -820,6 +852,27 @@ private fun readItemIfUnread(item: InboxItem): InboxItem =
         )
     } else {
         item
+    }
+
+private fun ActivityPinPlace.withChannelRenamed(
+    channelId: String,
+    newName: String,
+): ActivityPinPlace =
+    when (kind) {
+        "channel" ->
+            if (this.channelId?.trim() == channelId && channelType != "dm" && channelName != newName) {
+                copy(channelName = newName)
+            } else {
+                this
+            }
+        "thread",
+        "task" ->
+            if (parentChannelId?.trim() == channelId && parentChannelType != "dm" && parentChannelName != newName) {
+                copy(parentChannelName = newName)
+            } else {
+                this
+            }
+        else -> this
     }
 
 private fun unreadItemIfSupported(item: InboxItem): InboxItem =

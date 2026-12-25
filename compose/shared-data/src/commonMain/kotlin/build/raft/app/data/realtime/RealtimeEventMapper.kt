@@ -646,7 +646,23 @@ class RealtimeEventMapper(
         val base = decodeChannelRefresh(element, RealtimeRefreshScope.Home, RealtimeSocketEvents.ChannelUpdated)
         val row = element["channel"] as? JsonObject ?: return base
         val archivedAt = row["archivedAt"]
+        val channelName = stringField(row, "name")?.trim()?.takeIf { it.isNotEmpty() }
+        val descriptionElement = row["description"]
+        val descriptionPresent =
+            "description" in row &&
+                (descriptionElement is JsonNull || (descriptionElement is JsonPrimitive && descriptionElement.isString))
+        val channelDescription =
+            if (descriptionPresent) {
+                (descriptionElement as? JsonPrimitive)
+                    ?.takeIf { it.isString }
+                    ?.content
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
         return base.copy(
+            serverId = base.serverId ?: stringField(row, "serverId")?.let(::ServerId),
             channelId = base.channelId ?: stringField(row, "id")?.let(::ChannelId),
             channelArchived =
                 when {
@@ -657,6 +673,9 @@ class RealtimeEventMapper(
                 },
             channelConversion = parseRaftChannelConversionRow(row),
             channelAnnouncement = parseRaftChannelRowAnnouncement(row),
+            channelName = channelName,
+            channelDescription = channelDescription,
+            channelDescriptionPresent = descriptionPresent,
         )
     }
 

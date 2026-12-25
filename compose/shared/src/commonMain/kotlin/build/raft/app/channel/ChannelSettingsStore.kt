@@ -61,6 +61,7 @@ import build.raft.app.data.typedPinnedOrLegacy
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ChannelViewerAuthority
 import build.raft.app.model.ChannelViewerAuthorityView
+import build.raft.app.model.ServerId
 import build.raft.app.thread.ChannelProfileUpdateStatus
 import build.raft.app.thread.dispatch
 import build.raft.app.thread.key
@@ -279,6 +280,67 @@ internal class ChannelSettingsSnapshotCache(
         val cacheOwner = RaftOwnerScopedCacheOwner.from(owner) ?: return
         val resource = cacheResource(cacheOwner, route) ?: return
         cache.remove(cacheOwner, resource)
+    }
+
+    /**
+     * Patches the in-memory settings cache entries for ([serverId], [channelId]) after a remote
+     * or local channel rename so re-opening settings does not flash the old name.
+     */
+    fun applyChannelRenamed(
+        serverId: ServerId,
+        channelId: ChannelId,
+        name: String,
+        description: String? = null,
+        updateDescription: Boolean = false,
+    ) {
+        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanName = name.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
+        cache.updateWhere(
+            predicate = { owner, resource ->
+                owner.serverId == cleanServerId &&
+                    resource.serverId == cleanServerId &&
+                    resource.channelId == cleanChannelId
+            },
+            transform = { snapshot ->
+                val nextSubtitle = if (updateDescription) cleanDescription else snapshot.channel.subtitle
+                if (snapshot.channel.name == cleanName && snapshot.channel.subtitle == nextSubtitle) {
+                    snapshot
+                } else {
+                    snapshot.copy(channel = snapshot.channel.copy(name = cleanName, subtitle = nextSubtitle))
+                }
+            },
+        )
+    }
+
+    /**
+     * Patches the persisted [ChannelSettingsResourceSpec] offline record for
+     * ([accountId], [serverId], [channelId]) after a channel rename.
+     */
+    suspend fun applyChannelRenamedOnDisk(
+        accountId: String,
+        serverId: ServerId,
+        channelId: ChannelId,
+        name: String,
+        description: String? = null,
+        updateDescription: Boolean = false,
+    ) {
+        val resource = stored ?: return
+        val cleanAccountId = accountId.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanName = name.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
+        val key = resource.key(cleanAccountId, cleanServerId, cleanChannelId) ?: return
+        resource.update(key) { record ->
+            val nextSubtitle = if (updateDescription) cleanDescription else record.channel.subtitle
+            if (record.channel.name == cleanName && record.channel.subtitle == nextSubtitle) {
+                record
+            } else {
+                record.copy(channel = record.channel.copy(name = cleanName, subtitle = nextSubtitle))
+            }
+        }
     }
 
     private fun cacheResource(
@@ -670,6 +732,7 @@ internal class ChannelSettingsStore(
     initialAuthorityAccepted: Boolean,
     private val scope: CoroutineScope,
     private val channelAuthorityStore: SharedChannelAuthorityStore? = null,
+    private val onProfileUpdated: ((serverId: ServerId, channelId: ChannelId, name: String, description: String?) -> Unit)? = null,
 ) {
     private val initialSnapshot =
         if (initialAuthorityAccepted) {
@@ -1485,6 +1548,11 @@ internal class ChannelSettingsStore(
             next.toSnapshotOrNull()?.let { snapshot -> snapshotCache.put(owner, route, snapshot) }
         }
         writeThroughStored(action, next)
+        if (action == ChannelSettingsAction.Profile) {
+            next.channel?.let { updated ->
+                onProfileUpdated?.invoke(route.serverId, route.channelId, updated.name.removePrefix("#"), updated.subtitle)
+            }
+        }
     }
 
     /**
@@ -1580,7 +1648,10 @@ internal class ChannelSettingsStore(
                 effect = ChannelSettingsEffect.Failure(action, code, serverMessage, traceId, serverCode),
             )
         // The profile part was confirmed (only the Slack Bridge step failed): it writes through.
-        if (saved != null) writeThroughStored(ChannelSettingsAction.Profile, mutableState.value)
+        if (saved != null) {
+            writeThroughStored(ChannelSettingsAction.Profile, mutableState.value)
+            onProfileUpdated?.invoke(route.serverId, route.channelId, saved.name.removePrefix("#"), saved.description)
+        }
     }
 
     private fun authorityRejectedState(): ChannelSettingsState =

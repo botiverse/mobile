@@ -2228,12 +2228,20 @@ internal fun TaskSummary.taskConversationHeaderChrome(
     onDeleteTask: (() -> Unit)? = null,
     viewerUserId: String? = null,
     dmPeerName: String? = null,
+    channelNameOverride: String? = null,
 ): TaskConversationHeaderChrome {
     val followed = state.followed(conversationFollowed)
     val normalizedViewerId = viewerUserId?.trim()?.takeIf { it.isNotEmpty() }
     val kind = parseConversationKindOrNull(channelType)
     val normalizedPeer = dmPeerName?.trim()?.takeIf { it.isNotEmpty() }
-    val refName = if (kind == ConversationKind.DirectMessage) normalizedPeer ?: channelName else channelName
+    val normalizedChannelOverride =
+        channelNameOverride?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
+    val refName =
+        if (kind == ConversationKind.DirectMessage) {
+            normalizedPeer ?: channelName
+        } else {
+            normalizedChannelOverride ?: channelName
+        }
     return TaskConversationHeaderChrome(
         ref = taskNumber?.let { formatTaskConversationRef(it, refName, kind) } ?: title,
         taskNumber = taskNumber,

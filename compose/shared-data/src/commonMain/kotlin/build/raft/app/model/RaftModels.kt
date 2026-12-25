@@ -2165,6 +2165,22 @@ data class RealtimeRefreshRequired(
      * nothing about it (an id-only frame, a row without the field).
      */
     val channelAnnouncement: build.raft.app.data.RaftChannelRowAnnouncement? = null,
+    /**
+     * `channel:updated` carrying the channel's row: the channel's trimmed non-blank `name` when
+     * present. Null when the frame carried none (an id-only frame, or a row without `name`).
+     */
+    val channelName: String? = null,
+    /**
+     * `channel:updated` carrying the channel's row: the channel's trimmed `description` when
+     * [channelDescriptionPresent] is true (null when cleared to JSON `null` or blank, or when
+     * omitted from the row).
+     */
+    val channelDescription: String? = null,
+    /**
+     * True when the `channel:updated` row explicitly included a `description` field (including
+     * JSON `null` to clear a description), distinguishing "cleared" from "omitted".
+     */
+    val channelDescriptionPresent: Boolean = false,
 ) : RealtimeEvent
 
 /**

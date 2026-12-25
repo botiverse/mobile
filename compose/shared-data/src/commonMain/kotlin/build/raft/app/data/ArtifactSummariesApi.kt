@@ -5,6 +5,7 @@ import build.raft.app.RaftCoreInternalApi
 import build.raft.app.reportUnknownTypeDropped
 import build.raft.app.reportProjectionRowDropped
 import build.raft.app.strictProjectionDiagnosticsLogger
+import build.raft.app.model.ChannelId
 import build.raft.app.model.ServerId
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -314,6 +315,8 @@ sealed interface ArtifactHome {
         val joint: Boolean = false,
         /** Present when this channel is an Agent Lounge (slock #18487); all-null fields when agent row is gone. */
         val loungeAgent: ChannelLoungeAgent? = null,
+        /** Canonical channel id (`home.conversation.id`), when provided by the server. */
+        val channelId: String? = null,
     ) : ArtifactHome {
         /**
          * A shared channel the reader's server has no copy of (it left the joint): the server sends
@@ -402,6 +405,23 @@ data class ArtifactSummary(
 /** Whether the card/home context menu offers Follow / Unfollow (web `ArtifactMenuContent`, slock #16357). */
 @RaftCoreInternalApi fun ArtifactSummary.canToggleFollow(followingOverride: Boolean? = null): Boolean =
     (followingOverride ?: following) != null && readsInOwnServer()
+
+/**
+ * Patches the conversation name on [ArtifactHome.Conversation] when this Artifact lives in the
+ * renamed non-DM channel [targetChannelId]. Preserves bare name formatting (`#` is added at render time).
+ */
+@RaftCoreInternalApi fun ArtifactSummary.withChannelRenamed(
+    targetChannelId: ChannelId,
+    newName: String,
+): ArtifactSummary {
+    val conversation = home as? ArtifactHome.Conversation ?: return this
+    if (conversation.dm) return this
+    val cleanId = targetChannelId.value.trim().takeIf { it.isNotEmpty() } ?: return this
+    if (conversation.channelId?.trim() != cleanId) return this
+    val cleanName = newName.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return this
+    if (conversation.name == cleanName) return this
+    return copy(home = conversation.copy(name = cleanName))
+}
 
 /** web `ArtifactSettled` as this client shows it: who settled it, when (ISO 8601) and at which version. */
 data class ArtifactSettled(
@@ -548,6 +568,7 @@ private fun JsonElement.toArtifactSummaryOrNull(): ArtifactSummary? {
                         archived = it.archived == true,
                         joint = it.type == "joint",
                         loungeAgent = it.loungeAgent?.normalized(),
+                        channelId = it.id?.trim()?.takeIf { id -> id.isNotEmpty() },
                     )
                 } ?: run {
                     reportProjectionRowDropped("artifact_summary", "conversation_home_missing")

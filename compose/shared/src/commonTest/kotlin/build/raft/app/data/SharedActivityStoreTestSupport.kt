@@ -154,6 +154,7 @@ internal fun activityStore(
     activityReadAllTraceSink: (serverId: String, event: ActivityReadAllSettledEvent) -> Unit = { _, _ -> },
     readAllLeftoverCheckMillis: Long = ActivityReadAllLeftoverCheckMillis,
     readAllLeftoverAfterHoldMillis: Long = ActivityReadAllLeftoverAfterHoldMillis,
+    activityPinsStore: SharedActivityPinsStore? = null,
 ): SharedActivityStore =
     SharedActivityStore(
         authStore = authStore,
@@ -227,6 +228,7 @@ internal fun activityStore(
         activityReadAllTraceSink = activityReadAllTraceSink,
         readAllLeftoverCheckMillis = readAllLeftoverCheckMillis,
         readAllLeftoverAfterHoldMillis = readAllLeftoverAfterHoldMillis,
+        activityPinsStore = activityPinsStore,
     )
 
 internal class FakeInboxRepository(

@@ -336,6 +336,79 @@ import kotlinx.coroutines.flow.map
     }
 
     /**
+     * Patches a channel's display [name] (and [description] when [updateDescription] is true) in
+     * both canonical and candidate projections for ([serverId], [channelId]), then recomputes the
+     * published directory state so open headers reflect renames immediately instead of being
+     * shadowed by a stale canonical entry.
+     */
+    fun patchChannelProfile(
+        serverId: ServerId,
+        channelId: ChannelId,
+        name: String,
+        description: String? = null,
+        updateDescription: Boolean = false,
+    ): Boolean = synchronized(lock) {
+        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return@synchronized false
+        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return@synchronized false
+        val cleanName = name.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return@synchronized false
+        val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
+        var changed = false
+
+        fun SharedConversationDirectoryProjection.patched(): SharedConversationDirectoryProjection {
+            if (conversationKind == ConversationKind.DirectMessage) return this
+            val nextSubtitle = if (updateDescription) cleanDescription else subtitle
+            val nextAvatarLabel = cleanName.take(2).uppercase()
+            if (title == cleanName && subtitle == nextSubtitle && avatarLabel == nextAvatarLabel) return this
+            changed = true
+            return copy(
+                title = cleanName,
+                subtitle = nextSubtitle,
+                avatarLabel = nextAvatarLabel,
+            )
+        }
+
+        canonicalByServer[cleanServerId]?.let { rows ->
+            val existing = rows[cleanChannelId]
+            if (existing != null) {
+                val updated = existing.projection.patched()
+                if (updated !== existing.projection) {
+                    rows[cleanChannelId] = existing.copy(projection = updated)
+                }
+            }
+        }
+        candidateByServer[cleanServerId]?.let { entry ->
+            val existing = entry.state.projectionsByCanonicalId[cleanChannelId]
+            if (existing != null) {
+                val updated = existing.patched()
+                if (updated !== existing) {
+                    val nextProjections =
+                        entry.state.projectionsByCanonicalId.values.map { row ->
+                            if (row.canonicalChannelId == cleanChannelId) updated else row
+                        }
+                    candidateByServer[cleanServerId] =
+                        entry.copy(state = nextProjections.toSharedConversationDirectoryState(logger = diagnosticsLogger))
+                }
+            }
+        }
+        pendingCandidateByServer[cleanServerId]?.let { pending ->
+            val existing = pending.state.projectionsByCanonicalId[cleanChannelId]
+            if (existing != null) {
+                val updated = existing.patched()
+                if (updated !== existing) {
+                    val nextProjections =
+                        pending.state.projectionsByCanonicalId.values.map { row ->
+                            if (row.canonicalChannelId == cleanChannelId) updated else row
+                        }
+                    pendingCandidateByServer[cleanServerId] =
+                        pending.copy(state = nextProjections.toSharedConversationDirectoryState(logger = diagnosticsLogger))
+                }
+            }
+        }
+        if (changed) recompute(cleanServerId)
+        changed
+    }
+
+    /**
      * Tenny rule 2: the account was removed from (or lost) [serverId]; drop every row the hub
      * holds for it. The binding is kept: other servers' rows stay valid.
      */

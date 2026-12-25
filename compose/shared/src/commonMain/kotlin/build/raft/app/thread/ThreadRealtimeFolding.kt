@@ -307,13 +307,18 @@ internal class ThreadRealtimeFolding(
                     if (!currentPayload.followsChannelUpdate(event)) {
                         return@withLock RealtimeEventDecision(source = "none", messageCount = currentPayload.messages.size)
                     }
-                    val archived = event.channelArchived
-                        ?: return@withLock RealtimeEventDecision(
+                    val hasInlineState =
+                        event.channelArchived != null ||
+                            event.channelName != null ||
+                            event.channelDescriptionPresent
+                    if (!hasInlineState) {
+                        return@withLock RealtimeEventDecision(
                             source = "channel_updated_reload",
                             messageCount = currentPayload.messages.size,
                             reloadForChannelUpdate = true,
                         )
-                    // Held for a load in flight too: its answer may predate the archive.
+                    }
+                    // Held for a load in flight too: its answer may predate the channel update.
                     recordInFlightRealtime(
                         staleToken = eventStaleToken,
                         event = event,
@@ -321,14 +326,20 @@ internal class ThreadRealtimeFolding(
                         activeReplyParentMessageId = activeReplyParentMessageId,
                     )
                     val emitted = reducePayloadPatch(cachePayload = true) { payload ->
-                        payload.withChannelUpdateArchiveState(event)
+                        payload.withChannelUpdate(event)
                     }
+                    val source =
+                        if (event.channelName != null || event.channelDescriptionPresent) {
+                            "channel_update"
+                        } else {
+                            "channel_archive"
+                        }
                     diagnosticsLogger?.invoke(
                         "thread_channel_archive_live channelId=${event.channelId?.value.orEmpty()} " +
-                            "archived=$archived emitted=$emitted surface=${currentPayload.surfaceKind}"
+                            "archived=${event.channelArchived} renamed=${event.channelName != null} emitted=$emitted surface=${currentPayload.surfaceKind}"
                     )
                     return@withLock RealtimeEventDecision(
-                        source = "channel_archive",
+                        source = source,
                         emitted = emitted,
                         messageCount = currentPayload.messages.size,
                     )

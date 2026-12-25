@@ -1425,13 +1425,7 @@ private data class HomeNotificationAuthority(
             is SharedHomeIntent.ChannelJoined -> applyChannelJoined(intent)
             is SharedHomeIntent.ChannelMembershipEnded -> applyChannelMembershipEnded(intent)
             is SharedHomeIntent.ChannelProfileUpdated ->
-                reduceState(
-                    _state.value.withChannelProfile(
-                        channelId = intent.channelId,
-                        name = intent.name,
-                        description = intent.description
-                    )
-                )
+                applyChannelProfileUpdated(intent)
             is SharedHomeIntent.SelectServer -> {
                 selectServerAndLoad(intent.serverId)
             }
@@ -1659,28 +1653,41 @@ private data class HomeNotificationAuthority(
         }
     }
 
-    private fun SharedHomeState.withChannelProfile(
-        channelId: ChannelId,
-        name: String,
-        description: String?
-    ): SharedHomeState {
-        val current = content as? SharedHomeContentState.Content ?: return this
-        val existing = current.baseSnapshot.channels.firstOrNull { it.channelId == channelId } ?: return this
-        val updated = existing.copy(name = name, subtitle = description)
-        return copy(
-            content =
-                contentFromDurableSnapshot(
-                    snapshot =
-                        current.baseSnapshot.copy(
-                            channels = current.baseSnapshot.channels.map { row ->
-                                if (row.channelId == channelId) updated else row
-                            }
-                        ),
-                    session = current.session,
-                    contentRefreshing = false,
-                    previousContent = current
+    private fun applyChannelProfileUpdated(intent: SharedHomeIntent.ChannelProfileUpdated) {
+        val current = _state.value.content as? SharedHomeContentState.Content
+        val targetServerId = intent.serverId ?: current?.snapshot?.server?.id
+        if (current != null && (targetServerId == null || current.snapshot.server.id == targetServerId)) {
+            applyHomeSnapshotLocally(intentOverride = intent) { snapshot ->
+                snapshot.withChannelProfile(
+                    channelId = intent.channelId,
+                    name = intent.name,
+                    description = intent.description,
+                    updateDescription = intent.updateDescription,
                 )
-        )
+            }
+            return
+        }
+        if (targetServerId != null) {
+            val cached = contentByServer[targetServerId] ?: return
+            val nextSnapshot =
+                cached.snapshot.withChannelProfile(
+                    channelId = intent.channelId,
+                    name = intent.name,
+                    description = intent.description,
+                    updateDescription = intent.updateDescription,
+                )
+            val nextBase =
+                cached.baseSnapshot.withChannelProfile(
+                    channelId = intent.channelId,
+                    name = intent.name,
+                    description = intent.description,
+                    updateDescription = intent.updateDescription,
+                )
+            if (nextSnapshot != cached.snapshot || nextBase != cached.baseSnapshot) {
+                updateConversationIdentity(nextBase)
+                contentByServer[targetServerId] = cached.copy(snapshot = nextSnapshot, baseSnapshot = nextBase)
+            }
+        }
     }
 
     private suspend fun applyRealtimeEvent(serverId: ServerId, event: RealtimeEvent) {
@@ -1756,6 +1763,37 @@ private data class HomeNotificationAuthority(
                     snapshot
                 } else {
                     snapshot.withChannelAnnouncementHint(targetChannelId, hasAnnouncement)
+                }
+            }
+        }
+        if (
+            event is RealtimeRefreshRequired &&
+            event.reason == build.raft.app.data.realtime.RealtimeSocketEvents.ChannelUpdated &&
+            event.channelId != null &&
+            (event.channelName != null || event.channelDescriptionPresent)
+        ) {
+            val targetServerId = event.serverId ?: serverId
+            val targetChannelId = event.channelId
+            val persistIntent =
+                event.channelName?.let { nextName ->
+                    SharedHomeIntent.ChannelProfileUpdated(
+                        channelId = targetChannelId,
+                        name = nextName,
+                        description = event.channelDescription,
+                        serverId = targetServerId,
+                        updateDescription = event.channelDescriptionPresent,
+                    )
+                }
+            applyHomeSnapshotLocally(intentOverride = persistIntent) { snapshot ->
+                if (snapshot.server.id != targetServerId) {
+                    snapshot
+                } else {
+                    snapshot.withChannelProfile(
+                        channelId = targetChannelId,
+                        name = event.channelName,
+                        description = event.channelDescription,
+                        updateDescription = event.channelDescriptionPresent,
+                    )
                 }
             }
         }
@@ -9855,7 +9893,9 @@ sealed interface SharedHomeIntent {
     data class ChannelProfileUpdated(
         val channelId: ChannelId,
         val name: String,
-        val description: String?
+        val description: String?,
+        val serverId: ServerId? = null,
+        val updateDescription: Boolean = true,
     ) : SharedHomeIntent
     data class SetSurfaceVisible(val visible: Boolean) : SharedHomeIntent
     /**
@@ -10412,6 +10452,39 @@ private fun HomeChannelRow.withJoinedMembership(): HomeChannelRow =
             guard.serverId == server.id && channels.none { it.channelId == guard.channel.channelId }
         }
     return if (missing.isEmpty()) this else copy(channels = channels + missing.map { it.channel })
+}
+
+/**
+ * Updates `name` (and optionally `subtitle`) on the matching channel row after a live
+ * `channel:updated` event or own channel profile edit so Home and persisted identity stay current
+ * even while Home reloads are deferred.
+ */
+@RaftCoreInternalApi fun HomeSnapshot.withChannelProfile(
+    channelId: ChannelId,
+    name: String? = null,
+    description: String? = null,
+    updateDescription: Boolean = false,
+): HomeSnapshot {
+    val cleanName = name?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanName == null && !updateDescription) return this
+    var changed = false
+    val nextChannels =
+        channels.map { row ->
+            if (row.channelId != channelId) {
+                row
+            } else {
+                val nextName = cleanName ?: row.name
+                val nextSubtitle = if (updateDescription) cleanDescription else row.subtitle
+                if (nextName == row.name && nextSubtitle == row.subtitle) {
+                    row
+                } else {
+                    changed = true
+                    row.copy(name = nextName, subtitle = nextSubtitle)
+                }
+            }
+        }
+    return if (!changed) this else copy(channels = nextChannels)
 }
 
 /**

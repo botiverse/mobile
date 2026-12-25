@@ -304,6 +304,92 @@ val InboxItem.isTaskConversation: Boolean
 }
 
 /**
+ * Carries freshly served channel names onto a kept non-DM Activity row: channel renames are
+ * channel metadata rather than row position, so a row kept ahead of a served answer still adopts
+ * any non-blank `channelName` / `parentChannelName` without clobbering DM peer display names.
+ */
+@RaftCoreInternalApi fun InboxItem.withServedChannelNames(served: InboxItem): InboxItem {
+    if (kind == InboxItemKind.DirectMessage || served.kind == InboxItemKind.DirectMessage) return this
+    val isDmChannel = channelKind == ConversationKind.DirectMessage || channelType == "dm"
+    val nextChannelName =
+        if (!isDmChannel) {
+            served.channelName.trim().takeIf { it.isNotEmpty() } ?: channelName
+        } else {
+            channelName
+        }
+    val isDmParent = parentChannelKind == ConversationKind.DirectMessage || parentChannelType == "dm"
+    val nextParentChannelName =
+        if (!isDmParent) {
+            served.parentChannelName?.trim()?.takeIf { it.isNotEmpty() } ?: parentChannelName
+        } else {
+            parentChannelName
+        }
+    return if (nextChannelName != channelName || nextParentChannelName != parentChannelName) {
+        copy(channelName = nextChannelName, parentChannelName = nextParentChannelName)
+    } else {
+        this
+    }
+}
+
+/**
+ * Applies a channel rename to an [InboxItem] (Activity, Saved, Search, or pinned row), updating
+ * `channelName` on matching non-DM channel / mention-action rows and `parentChannelName` on
+ * matching non-DM child thread / task rows. Never modifies DM peer display names.
+ */
+@RaftCoreInternalApi fun InboxItem.withChannelRenamed(
+    targetChannelId: ChannelId,
+    newName: String,
+): InboxItem {
+    if (kind == InboxItemKind.DirectMessage) return this
+    val cleanId = targetChannelId.value.trim().takeIf { it.isNotEmpty() } ?: return this
+    val cleanName = newName.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return this
+    val isDmChannel = channelKind == ConversationKind.DirectMessage || channelType == "dm"
+    val matchesChannel =
+        !isDmChannel &&
+            channelId.value.trim() == cleanId &&
+            (kind == InboxItemKind.Channel ||
+                kind == InboxItemKind.MentionAction ||
+                kind == InboxItemKind.Thread)
+    val isDmParent = parentChannelKind == ConversationKind.DirectMessage || parentChannelType == "dm"
+    val matchesParent =
+        !isDmParent &&
+            parentChannelId?.value?.trim() == cleanId
+    val nextChannelName = if (matchesChannel) cleanName else channelName
+    val nextParentChannelName = if (matchesParent) cleanName else parentChannelName
+    return if (nextChannelName != channelName || nextParentChannelName != parentChannelName) {
+        copy(channelName = nextChannelName, parentChannelName = nextParentChannelName)
+    } else {
+        this
+    }
+}
+
+/** Applies a channel rename to every matching non-DM item in this [InboxSnapshot]. */
+@RaftCoreInternalApi fun InboxSnapshot.withChannelRenamed(
+    targetChannelId: ChannelId,
+    newName: String,
+): InboxSnapshot {
+    if (items.isEmpty()) return this
+    var changed = false
+    val nextItems =
+        items.map { item ->
+            val patched = item.withChannelRenamed(targetChannelId, newName)
+            if (patched !== item) changed = true
+            patched
+        }
+    return if (changed) copy(items = nextItems) else this
+}
+
+/** Process-level channel rename event broadcast to mounted stores (Artifacts Home, Tasks filter). */
+@RaftCoreInternalApi data class ChannelRenamedEvent(
+    val serverId: ServerId,
+    val channelId: ChannelId,
+    val name: String,
+    val oldName: String? = null,
+    val description: String? = null,
+    val updateDescription: Boolean = false,
+)
+
+/**
  * The frontier a Done request names, chosen exactly like web
  * `inboxStore.markDone` (botiverse/slock 1bb70cbeb, inboxStore.ts:1417-1470).
  */

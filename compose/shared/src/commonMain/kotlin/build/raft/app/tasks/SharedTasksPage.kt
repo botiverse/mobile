@@ -841,13 +841,27 @@ private fun SharedTasksLoadedBodyContent(
             addAll(tasksAvailableAssigneeFilterIds(visibleContent.assigneeOptions))
         }
     }
-    // Drop stale chip selections when the underlying option pool changes (e.g. a server
-    // refresh removed a channel that was checked in the popover).
-    LaunchedEffect(availableChannelIds) {
-        val next =
-            presentationState.reduce(
-                TasksPresentationIntent.PruneUnavailableChannels(availableChannelIds)
-            )
+    // Preserve selected channel filter across channel renames, then drop stale chip selections
+    // when the underlying option pool changes (e.g. a server refresh removed a channel).
+    var previousChannelNameById by remember(serverId) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(content.tasks, availableChannelIds) {
+        val currentChannelNameById =
+            buildMap {
+                content.tasks.forEach { task ->
+                    val cid = task.channelId?.value?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+                    val cname = task.channelName?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+                    put(cid, cname)
+                }
+            }
+        var next = presentationState
+        previousChannelNameById.forEach { (cid, oldName) ->
+            val newName = currentChannelNameById[cid]
+            if (newName != null && newName != oldName) {
+                next = next.reduce(TasksPresentationIntent.RenameChannel(oldName = oldName, newName = newName))
+            }
+        }
+        next = next.reduce(TasksPresentationIntent.PruneUnavailableChannels(availableChannelIds))
+        previousChannelNameById = currentChannelNameById
         if (next != presentationState) presentationState = next
     }
     LaunchedEffect(availableCreatorIds) {

@@ -730,6 +730,15 @@ internal fun createChannelSettingsStore(
         initialAuthorityAccepted = sharedStores.currentAuthenticatedRouteOwner(storeScope) == routeOwner,
         scope = scope,
         channelAuthorityStore = sharedStores.channelAuthorityStore,
+        onProfileUpdated = { serverId, channelId, name, description ->
+            sharedStores.applyChannelRenamed(
+                serverId = serverId,
+                channelId = channelId,
+                name = name,
+                description = description,
+                updateDescription = true,
+            )
+        },
     )
 }
 
@@ -926,12 +935,12 @@ private fun ChannelSettingsPageScreen() {
         when (val effect = settingsState.effect) {
             ChannelSettingsEffect.ProfileSaved -> {
                 settingsState.channel?.let { updated ->
-                    homeStore?.dispatch(
-                        SharedHomeIntent.ChannelProfileUpdated(
-                            channelId = updated.channelId,
-                            name = updated.name.removePrefix("#"),
-                            description = updated.subtitle,
-                        )
+                    sharedStores.applyChannelRenamed(
+                        serverId = route.serverId,
+                        channelId = updated.channelId,
+                        name = updated.name.removePrefix("#"),
+                        description = updated.subtitle,
+                        updateDescription = true,
                     )
                 }
             }

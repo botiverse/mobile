@@ -447,6 +447,7 @@ sealed interface TasksPresentationIntent {
     data object ClearChannels : TasksPresentationIntent
     data class SelectMode(val mode: TasksViewMode) : TasksPresentationIntent
     data class PruneUnavailableChannels(val availableChannels: Set<String>) : TasksPresentationIntent
+    data class RenameChannel(val oldName: String, val newName: String) : TasksPresentationIntent
     data class ToggleStatusCollapsed(val status: TaskStatus) : TasksPresentationIntent
     data class ToggleCreator(val memberId: String) : TasksPresentationIntent
     data object ClearCreators : TasksPresentationIntent
@@ -2600,6 +2601,15 @@ fun TasksPresentationState.reduce(intent: TasksPresentationIntent): TasksPresent
         is TasksPresentationIntent.SelectMode -> copy(selectedMode = intent.mode)
         is TasksPresentationIntent.PruneUnavailableChannels ->
             copy(selectedChannelNames = selectedChannelNames.filter { it in intent.availableChannels }.toSet())
+        is TasksPresentationIntent.RenameChannel -> {
+            val oldTrimmed = intent.oldName.trim().removePrefix("#").trim()
+            val newTrimmed = intent.newName.trim().removePrefix("#").trim()
+            if (oldTrimmed.isEmpty() || newTrimmed.isEmpty() || oldTrimmed == newTrimmed || oldTrimmed !in selectedChannelNames) {
+                this
+            } else {
+                copy(selectedChannelNames = (selectedChannelNames - oldTrimmed) + newTrimmed)
+            }
+        }
         is TasksPresentationIntent.ToggleStatusCollapsed ->
             copy(
                 collapsedStatuses =

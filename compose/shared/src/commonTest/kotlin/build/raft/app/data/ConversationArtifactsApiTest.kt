@@ -57,7 +57,7 @@ class ConversationArtifactsApiTest {
         assertEquals(ArtifactKind.Html, first.summary.kind)
         assertEquals(3, first.summary.latestVersion)
         assertEquals("2026-10-28T09:30:00.000Z", first.updatedAt)
-        assertEquals(ArtifactHome.Conversation("proj-workspace", dm = false), first.summary.home)
+        assertEquals(ArtifactHome.Conversation("proj-workspace", dm = false, channelId = "ch-1"), first.summary.home)
         assertEquals(ArtifactKind.Csv, page.artifacts[1].summary.kind)
     }
 
@@ -90,10 +90,10 @@ class ConversationArtifactsApiTest {
             }
             """.trimIndent()
         val (joint, orphan) = parseConversationArtifactsPage(body)!!.artifacts.map { it.summary.home as ArtifactHome.Conversation }
-        assertEquals(ArtifactHome.Conversation("partners", dm = false, joint = true), joint)
+        assertEquals(ArtifactHome.Conversation("partners", dm = false, joint = true, channelId = "ch-j"), joint)
         assertEquals(false, joint.sharedChannelWithoutCopy)
         assertEquals(true, orphan.sharedChannelWithoutCopy)
-        assertEquals(ArtifactHome.Conversation("proj-workspace", dm = false), parseConversationArtifactsPage(
+        assertEquals(ArtifactHome.Conversation("proj-workspace", dm = false, channelId = "ch-1"), parseConversationArtifactsPage(
             """{ "rows": [ { "card": ${card("pt_c", "C", "html", 1, "2026-10-28T09:00:00.000Z", channelHome)} } ], "nextCursor": null }"""
         )!!.artifacts.single().summary.home)
     }
