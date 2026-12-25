@@ -305,4 +305,133 @@ class AgentActivitySubagentsTest {
         val liveRows = assertIs<MemberPresenceUpdated>(liveEvent).activityEntries
         assertEquals("claude-haiku-4-5-20251001", liveRows.single().subagent?.model)
     }
+
+    // slock #19869 (#proj-runtime:#180): lineage title & startedAt survive 500-row eviction.
+    @Test
+    fun lineageTitleAndStartedAtSurvive500RowEvictionPreferLineageTitleAndTakeEarliestStart() {
+        val longAgo = at(0) - 12L * 60L * 60_000L
+
+        // 1. Spawn row scrolled out of the 500-entry window: lifecycle rows still carry title + startedAt.
+        val filler =
+            (1..AgentActivityLogMaxEntries).map { i ->
+                i to """{"kind":"text","text":"filler $i"}"""
+            }
+        val fullLog =
+            log(
+                *(
+                    listOf(
+                        0 to """{"kind":"tool_start","toolName":"Agent","toolInput":"Evicted spawn","callId":"toolu_orig"}""",
+                    ) + filler + listOf(
+                        510 to """{"kind":"system","title":"Subagent working","text":"","subagent":{"parentToolUseId":"toolu_orig","taskId":"sub-1","phase":"progress","title":"Market watcher","startedAt":$longAgo}}""",
+                        511 to """{"kind":"tool_start","toolName":"Bash","toolInput":"curl ...","subagent":{"parentToolUseId":"toolu_orig","taskId":"sub-1"}}""",
+                    )
+                ).toTypedArray()
+            )
+        val afterEviction = fullLog.takeLast(AgentActivityLogMaxEntries)
+        assertEquals(AgentActivityLogMaxEntries, afterEviction.size)
+        val evicted = groupAgentActivitySubagents(afterEviction)
+        assertEquals(1, evicted.size)
+        assertEquals("Market watcher", evicted[0].title)
+        assertEquals(longAgo, evicted[0].startedAtMillis)
+        assertEquals(1, evicted[0].steps)
+        assertEquals(AgentActivitySubagentState.Running, evicted[0].state)
+
+        // 2. lineage.title wins over spawn summary so the title never changes when the spawn row scrolls out;
+        //    startedAt takes the earliest of lineage.startedAt, spawn.at, and oldest loaded row.
+        val withSpawn =
+            groupAgentActivitySubagents(
+                log(
+                    0 to """{"kind":"tool_start","toolName":"Agent","toolInput":"Spawn summary","callId":"toolu_s"}""",
+                    5 to """{"kind":"system","title":"Subagent started","text":"","subagent":{"parentToolUseId":"toolu_s","taskId":"sub-2","phase":"started","title":"Canonical task title","startedAt":${at(4)}}}""",
+                )
+            )
+        assertEquals("Canonical task title", withSpawn.single().title, "lineage.title precedes spawn summary")
+        assertEquals(at(0), withSpawn.single().startedAtMillis, "earliest of spawn.at (0), lineage.startedAt (4), and oldest row (5)")
+
+        // 3. Kimi resume (same taskId under a new call) keeps startedAt and title per (call, task).
+        val kimi =
+            groupAgentActivitySubagents(
+                log(
+                    0 to """{"kind":"status","activity":"working","detail":"Subagent started","detailKind":"subagent_activity","subagent":{"parentToolUseId":"call_1","taskId":"kimi-1","phase":"started","title":"First pass","startedAt":${at(0)}}}""",
+                    5 to """{"kind":"status","activity":"working","detail":"Subagent completed","detailKind":"subagent_activity","subagent":{"parentToolUseId":"call_1","taskId":"kimi-1","phase":"notification","outcome":"done","title":"First pass","startedAt":${at(0)}}}""",
+                    30 to """{"kind":"status","activity":"working","detail":"Subagent started","detailKind":"subagent_activity","subagent":{"parentToolUseId":"call_2","taskId":"kimi-1","phase":"started","title":"Second pass","startedAt":${at(30)}}}""",
+                )
+            )
+        assertEquals(
+            listOf(
+                Triple("call_2", "Second pass", at(30)),
+                Triple("call_1", "First pass", at(0)),
+            ),
+            kimi.map { Triple(it.parentToolUseId, it.title, it.startedAtMillis) },
+        )
+
+        // 4. Backward compatibility: old daemon without title/startedAt keeps spawn summary + row timestamps.
+        val oldDaemon =
+            groupAgentActivitySubagents(
+                log(
+                    2 to """{"kind":"tool_start","toolName":"Agent","toolInput":"Legacy title","callId":"toolu_legacy"}""",
+                    3 to """{"kind":"status","activity":"working","detail":"Subagent started","detailKind":"subagent_activity","subagent":{"parentToolUseId":"toolu_legacy","taskId":"old-1","phase":"started"}}""",
+                )
+            )
+        assertEquals("Legacy title", oldDaemon.single().title)
+        assertEquals(at(2), oldDaemon.single().startedAtMillis)
+    }
+
+    @Test
+    fun subagentTitleAndStartedAtParseFromRestAndLiveFramesAndDropMalformedValuesCleanly() {
+        val startedMs = at(0) - 3_600_000L
+        val liveEvent =
+            RealtimeEventMapper().map(
+                RealtimeSocketEvents.AgentActivity,
+                """
+                {
+                  "agentId": "agent-1",
+                  "activity": "working",
+                  "entries": [
+                    {
+                      "kind": "status", "activity": "working", "detail": "Subagent working", "detailKind": "subagent_activity",
+                      "subagent": { "parentToolUseId": "toolu_live", "taskId": "task-live", "phase": "progress", "title": "  Watch\tlogs\n", "startedAt": $startedMs }
+                    },
+                    {
+                      "kind": "status", "activity": "working", "detail": "Subagent working", "detailKind": "subagent_activity",
+                      "subagent": { "parentToolUseId": "toolu_bad", "taskId": "task-bad", "phase": "progress", "title": 42, "startedAt": -1 }
+                    },
+                    {
+                      "kind": "status", "activity": "working", "detail": "Subagent working", "detailKind": "subagent_activity",
+                      "subagent": { "parentToolUseId": "toolu_bad2", "taskId": "task-bad2", "phase": "progress", "title": "   ", "startedAt": "not-a-number" }
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            )
+        val liveRows = assertIs<MemberPresenceUpdated>(liveEvent).activityEntries
+        assertEquals(3, liveRows.size)
+        assertEquals("Watch logs", liveRows[0].subagent?.title)
+        assertEquals(startedMs, liveRows[0].subagent?.startedAt)
+        assertNull(liveRows[1].subagent?.title)
+        assertNull(liveRows[1].subagent?.startedAt)
+        assertNull(liveRows[2].subagent?.title)
+        assertNull(liveRows[2].subagent?.startedAt)
+
+        // REST parser also tolerates malformed title/startedAt without dropping the activity row.
+        val restRows =
+            log(
+                0 to """{"kind":"status","activity":"working","detail":"Subagent working","detailKind":"subagent_activity","subagent":{"parentToolUseId":"toolu_r","taskId":"r-1","phase":"progress","title":true,"startedAt":"bad"}}""",
+                1 to """{"kind":"status","activity":"working","detail":"Subagent working","detailKind":"subagent_activity","subagent":{"parentToolUseId":"toolu_r2","taskId":"r-2","phase":"progress","title":"Keep me","startedAt":0}}""",
+            )
+        assertEquals(2, restRows.size)
+        assertNull(restRows[0].subagent?.title)
+        assertNull(restRows[0].subagent?.startedAt)
+        assertEquals("Keep me", restRows[1].subagent?.title)
+        assertEquals(0L, restRows[1].subagent?.startedAt)
+
+        // normalizeAgentSubagentTitle strips NUL, replaces lone surrogates, collapses Unicode whitespace, and caps at 100 chars without splitting surrogate pairs.
+        assertEquals("a b", normalizeAgentSubagentTitle("  a\u0000\t\nb  "))
+        assertEquals("中文 标题", normalizeAgentSubagentTitle("\uFEFF\u3000中文\u00A0\u3000标题\uFEFF"))
+        assertEquals("x\uFFFDy", normalizeAgentSubagentTitle("x\uD83Dy"))
+        assertNull(normalizeAgentSubagentTitle("\u0000   \uFEFF\u3000"))
+        val withTrailingEmoji = "a".repeat(98) + "\uD83D\uDE80" + "z"
+        val capped = normalizeAgentSubagentTitle(withTrailingEmoji)!!
+        assertEquals("a".repeat(98) + "…", capped, "must not leave a lone high surrogate before ellipsis")
+    }
 }

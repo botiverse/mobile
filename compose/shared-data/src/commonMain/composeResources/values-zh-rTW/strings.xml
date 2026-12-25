@@ -3251,6 +3251,7 @@
     <string name="search_sort_recent">最近</string>
     <string name="search_state_searching">正在搜尋…</string>
     <string name="search_results_count">%1$d 個結果</string>
+    <string name="search_text_cut_note">文字較長，只依前 %1$s 個字元搜尋。</string>
     <string name="search_entity_channel">頻道</string>
     <string name="search_entity_dm">私訊</string>
     <string name="search_entity_agent">Agent</string>
@@ -3612,6 +3613,8 @@
     <string name="settings_computers_bulk_model_restart_line_many">%1$d 個執行中的 Agent 將重新啟動。</string>
     <string name="settings_computers_bulk_model_idle_line_one">%1$d 個執行中的 Agent 會立即套用（執行中將立即重啟並繼續）。</string>
     <string name="settings_computers_bulk_model_idle_line_many">%1$d 個執行中的 Agent 會立即套用（執行中將立即重啟並繼續）。</string>
+    <string name="settings_computers_bulk_model_new_session_line_one">%1$d 個 Agent 會開始新的工作階段，不會記得正在進行的對話，記憶和檔案都會保留。</string>
+    <string name="settings_computers_bulk_model_new_session_line_many">%1$d 個 Agent 會開始新的工作階段，不會記得正在進行的對話，記憶和檔案都會保留。</string>
     <string name="settings_computers_bulk_model_apply_one">更換 %1$d 個 Agent</string>
     <string name="settings_computers_bulk_model_apply_many">更換 %1$d 個 Agent</string>
     <string name="settings_computers_bulk_model_applying_title_one">正在更換 %1$d 個 Agent…</string>

@@ -1,12 +1,21 @@
 package build.raft.app
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.AppLocale
+import build.raft.app.data.RaftBulkPlan
 import build.raft.app.data.SettingsComputerControlState
 import build.raft.app.data.SettingsComputerSnapshot
+import build.raft.app.data.stringDescLocaleType
+import build.raft.app.resources.StringDesc
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import org.junit.Rule
@@ -85,5 +94,75 @@ class ComputerServiceCardAndBulkCopyUiTest {
                 0,
                 onAllNodesWithText("Runtime sessions and workspace files are preserved.", substring = true).fetchSemanticsNodes().size,
             )
+        }
+
+    @Test
+    fun bulkModelReviewNoticesRenderNewSessionLineForOneManyAndZero() =
+        runRobolectricComposeUiTest {
+            val previousLocale = StringDesc.localeType
+            try {
+                StringDesc.localeType = AppLocale.English.stringDescLocaleType
+                var plan by mutableStateOf(
+                    RaftBulkPlan(rows = emptyList(), applyCount = 1, restartCount = 0, runningChangeCount = 0, newSessionCount = 1)
+                )
+                setContent {
+                    RaftDesignSystemTheme {
+                        RaftBulkModelReviewNotices(plan)
+                    }
+                }
+                waitForIdle()
+                onNodeWithTag("bulk-model-new-session-line").assertIsDisplayed()
+                onNodeWithText("1 agent starts a new session. It won't remember the conversation in progress. Its memory and files are kept.")
+                    .assertIsDisplayed()
+
+                plan = RaftBulkPlan(rows = emptyList(), applyCount = 2, restartCount = 0, runningChangeCount = 0, newSessionCount = 2)
+                waitForIdle()
+                onNodeWithText("2 agents start new sessions. They won't remember the conversations in progress. Their memory and files are kept.")
+                    .assertIsDisplayed()
+
+                plan = RaftBulkPlan(rows = emptyList(), applyCount = 1, restartCount = 0, runningChangeCount = 1, newSessionCount = 0)
+                waitForIdle()
+                assertEquals(0, onAllNodesWithTag("bulk-model-new-session-line").fetchSemanticsNodes().size)
+            } finally {
+                StringDesc.localeType = previousLocale
+            }
+        }
+
+    @Test
+    fun bulkModelReviewNoticesRenderRussianPluralForms() =
+        runRobolectricComposeUiTest {
+            val previousLocale = StringDesc.localeType
+            try {
+                // Russian CLDR one/few/many plural forms from files/plurals/ru.json (slock #19873).
+                StringDesc.localeType = AppLocale.Russian.stringDescLocaleType
+                var plan by mutableStateOf(
+                    RaftBulkPlan(rows = emptyList(), applyCount = 1, restartCount = 0, runningChangeCount = 0, newSessionCount = 1)
+                )
+                setContent {
+                    RaftDesignSystemTheme {
+                        RaftBulkModelReviewNotices(plan)
+                    }
+                }
+                waitForIdle()
+                onNodeWithText("1 агент начнёт новый сеанс и не будет помнить текущий разговор. Его память и файлы сохранятся.")
+                    .assertIsDisplayed()
+
+                plan = RaftBulkPlan(rows = emptyList(), applyCount = 21, restartCount = 0, runningChangeCount = 0, newSessionCount = 21)
+                waitForIdle()
+                onNodeWithText("21 агент начнёт новый сеанс и не будет помнить текущий разговор. Его память и файлы сохранятся.")
+                    .assertIsDisplayed()
+
+                plan = RaftBulkPlan(rows = emptyList(), applyCount = 2, restartCount = 0, runningChangeCount = 0, newSessionCount = 2)
+                waitForIdle()
+                onNodeWithText("2 агента начнут новые сеансы и не будут помнить текущие разговоры. Их память и файлы сохранятся.")
+                    .assertIsDisplayed()
+
+                plan = RaftBulkPlan(rows = emptyList(), applyCount = 5, restartCount = 0, runningChangeCount = 0, newSessionCount = 5)
+                waitForIdle()
+                onNodeWithText("5 агентов начнут новые сеансы и не будут помнить текущие разговоры. Их память и файлы сохранятся.")
+                    .assertIsDisplayed()
+            } finally {
+                StringDesc.localeType = previousLocale
+            }
         }
 }

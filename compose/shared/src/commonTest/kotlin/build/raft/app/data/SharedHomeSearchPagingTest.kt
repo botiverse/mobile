@@ -124,6 +124,64 @@ class SharedHomeSearchPagingTest {
         assertEquals(false to null, after.searchIncomplete to after.searchedThrough)
     }
 
+    // slock #19960/#19980 (`#wg-mobile-sync:#622`): overlong pasted queries send the capped prefix
+    // to the server (first page, load-more, and keep-depth refresh) while keeping the full input.
+    @Test
+    fun longPastedQuerySendsTruncatedQueryToRepositoryWhileKeepingFullInputInState() = runTest {
+        val pasted = "发布失败两次，已经回滚。".repeat(200)
+        val expectedQuery = toMessageSearchQuery(pasted)
+        val queriesSent = mutableListOf<String>()
+        val search =
+            object : SearchRepository {
+                override suspend fun search(
+                    serverId: ServerId,
+                    query: String,
+                    offset: Int,
+                    limit: Int,
+                    options: SearchQueryOptions,
+                    cursor: String?,
+                ): DataResult<SearchSnapshot> {
+                    queriesSent += query
+                    val end = minOf(offset + limit, 45)
+                    return DataResult.Content(
+                        SearchSnapshot(
+                            server = searchTestServer(serverId),
+                            query = query,
+                            items = (offset until end).map { searchHitRow("message-$it") },
+                            hasMore = end < 45,
+                            nextOffset = end,
+                        )
+                    )
+                }
+            }
+        val store =
+            SharedHomeSearchSavedStore(
+                authStore = InMemoryRaftAuthSessionStore(authSessionFixture()),
+                savedRepository = EmptySavedRepository,
+                searchRepository = search,
+                scope = backgroundScope,
+                searchDebounceMillis = 0L,
+            )
+
+        store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged(pasted))
+        runCurrent()
+        assertEquals(pasted, store.state.value.search.query, "full pasted text stays in input state")
+        assertEquals(expectedQuery, store.state.value.search.resultQuery)
+        assertEquals(listOf(expectedQuery), queriesSent)
+
+        store.dispatch(SharedHomeSearchSavedIntent.LoadMoreSearch)
+        runCurrent()
+        assertEquals(45, store.state.value.search.items.size)
+        assertEquals(listOf(expectedQuery, expectedQuery), queriesSent)
+
+        // RefreshSearch keeps loaded depth because resultQuery matches the committed truncated query.
+        queriesSent.clear()
+        store.dispatch(SharedHomeSearchSavedIntent.RefreshSearch)
+        runCurrent()
+        assertEquals(listOf(expectedQuery, expectedQuery), queriesSent)
+        assertEquals(pasted, store.state.value.search.query)
+    }
+
     /** Serves `message-0 until total` by offset/limit and records each (offset, limit) call. */
     private class PagedSearchRepository(
         private val total: Int,

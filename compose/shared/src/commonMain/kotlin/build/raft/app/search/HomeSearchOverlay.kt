@@ -37,6 +37,7 @@ import build.raft.app.data.ScreenError
 import build.raft.app.data.SharedHomeSearchPanelState
 import build.raft.app.data.SharedHomeSearchSavedIntent
 import build.raft.app.data.SharedHomeState
+import build.raft.app.data.toMessageSearchQuery
 import build.raft.app.label
 import build.raft.app.localized
 import build.raft.app.members.RaftMemberAvatarResolver
@@ -108,6 +109,8 @@ internal class HomeSearchOverlayContent(
     val expandedGroups: Set<HomeSearchEntityGroupId> = emptySet(),
     /** Core's groups couldn't all be asked: the line under "Search for" (web incomplete note). */
     val coreGroupsNote: HomeSearchCoreGroupsNote? = null,
+    /** Searched code-point count when the field's text exceeded one search address (web `SearchTextCutNote`). */
+    val textCutCount: Int? = null,
     val messages: List<HomeSearchResultGroup>,
     val messageCount: Int?,
     val searched: Boolean,
@@ -165,6 +168,7 @@ internal sealed class HomeSearchOverlayEntry(val itemKey: String, val rowKey: St
     class Exact(val result: SearchEntityResult) : HomeSearchOverlayEntry("exact:${result.key}", result.key)
     object SearchFor : HomeSearchOverlayEntry(HomeSearchOverlaySearchForKey, HomeSearchOverlaySearchForKey)
     class CoreGroupsNote(val note: HomeSearchCoreGroupsNote) : HomeSearchOverlayEntry("core-groups-note")
+    class TextCutNote(val count: Int) : HomeSearchOverlayEntry("text-cut-note")
     class EntitiesHeading(val group: HomeSearchEntityGroupView, val expanded: Boolean) : HomeSearchOverlayEntry("entities-heading:${group.id.testTag}")
     class Entity(val result: SearchEntityResult) : HomeSearchOverlayEntry("entity:${result.key}", result.key)
     class EntitiesMore(val group: HomeSearchEntityGroupView) : HomeSearchOverlayEntry("entities-more:${group.id.testTag}")
@@ -196,6 +200,7 @@ internal fun HomeSearchOverlayContent.entries(): List<HomeSearchOverlayEntry> =
         exact?.let { add(HomeSearchOverlayEntry.Exact(it)) }
         add(HomeSearchOverlayEntry.SearchFor)
         coreGroupsNote?.let { add(HomeSearchOverlayEntry.CoreGroupsNote(it)) }
+        textCutCount?.let { add(HomeSearchOverlayEntry.TextCutNote(it)) }
         entityGroups.forEach { group ->
             val expanded = group.id in expandedGroups
             add(HomeSearchOverlayEntry.EntitiesHeading(group, expanded))
@@ -257,6 +262,7 @@ internal fun HomeSearchOverlayBody(
     coreGroupsError: ScreenError? = null,
 ) {
     val entries = remember(content) { content.entries() }
+    val messageHighlightQuery = remember(query) { toMessageSearchQuery(query) }
     LazyColumn(state = listState, modifier = modifier.fillMaxWidth()) {
         items(entries, key = { it.itemKey }) { entry ->
             val selected = entry.rowKey != null && entry.rowKey == selectedKey
@@ -286,6 +292,8 @@ internal fun HomeSearchOverlayBody(
                     }
                 is HomeSearchOverlayEntry.CoreGroupsNote ->
                     HomeSearchCoreGroupsNoteLine(entry.note, coreGroupsError, onRetry = { onCoreGroupsIntent(SearchCoreGroupsIntent.Retry) })
+                is HomeSearchOverlayEntry.TextCutNote ->
+                    HomeSearchTextCutNote(entry.count)
                 is HomeSearchOverlayEntry.EntitiesHeading ->
                     RaftSearchSectionHeader(
                         entry.group.id.label(),
@@ -316,7 +324,7 @@ internal fun HomeSearchOverlayBody(
                             is HomeSearchResultGroup.Message ->
                                 SharedHomeSearchMessageResultRow(
                                     item = group.item,
-                                    query = query,
+                                    query = messageHighlightQuery,
                                     showSeparator = false,
                                     selected = selected,
                                     cacheServerId = cacheServerId,
@@ -327,7 +335,7 @@ internal fun HomeSearchOverlayBody(
                             is HomeSearchResultGroup.Thread ->
                                 SharedHomeThreadResultGroup(
                                     group = group,
-                                    query = query,
+                                    query = messageHighlightQuery,
                                     showSeparator = false,
                                     selected = selected,
                                     cacheServerId = cacheServerId,
@@ -428,6 +436,7 @@ internal fun HomeSearchOverlayPanel(
     onArtifactsIntent: (SearchArtifactsIntent) -> Unit = {},
     onOpenArtifact: (SearchArtifactHit) -> Unit = {},
     coreGroupsNote: HomeSearchCoreGroupsNote? = null,
+    textCutCount: Int? = null,
     onCoreGroupsIntent: (SearchCoreGroupsIntent) -> Unit = {},
 ) {
     val typed = state.query.isNotBlank()
@@ -470,6 +479,7 @@ internal fun HomeSearchOverlayPanel(
                 },
             expandedGroups = expandedGroups,
             coreGroupsNote = coreGroupsNote,
+            textCutCount = textCutCount,
             // Flat message rows, as the web panel: a thread hit shows "#channel · thread" on its
             // own row rather than under its thread's heading (the full page groups them).
             messages =

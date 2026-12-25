@@ -247,9 +247,10 @@ private suspend fun RaftNetworkClient.searchMessages(
     cursor: String?,
     options: SearchQueryOptions
 ): List<Pair<String, String>> {
-    val walkCursor = cursor?.takeIf { it.isNotEmpty() && searchWalkCursorApplies(query) }
+    val searchQuery = toMessageSearchQuery(query)
+    val walkCursor = cursor?.takeIf { it.isNotEmpty() && searchWalkCursorApplies(searchQuery) }
     return listOfNotNull(
-        "q" to query,
+        "q" to searchQuery,
         "limit" to limit.toString(),
         if (walkCursor != null) "cursor" to walkCursor else "offset" to offset.toString(),
         options.sort.wireValue?.let { "sort" to it },
@@ -640,8 +641,8 @@ class RealSearchRepository(
         options: SearchQueryOptions,
         cursor: String?
     ): DataResult<SearchSnapshot> {
-        val trimmedQuery = query.trim()
-        if (trimmedQuery.isBlank() && !options.hasMeaningfulFilter()) {
+        val searchQuery = toMessageSearchQuery(query)
+        if (searchQuery.isBlank() && !options.hasMeaningfulFilter()) {
             return DataResult.Empty(EmptyReason.NoSearchResults)
         }
         val context = sessionStore.serverContext(serverId) ?: return authRequired()
@@ -650,7 +651,7 @@ class RealSearchRepository(
             block = {
                 networkClient.searchMessages(
                     DataRequestPriority.Visible,
-                    trimmedQuery,
+                    searchQuery,
                     limit,
                     offset,
                     cursor,
@@ -670,24 +671,24 @@ class RealSearchRepository(
                     ?: throw IllegalStateException("Search response missing results")
                 SearchSnapshot(
                     server = context.server,
-                    query = trimmedQuery,
+                    query = searchQuery,
                     items = parsed.items,
                     totalCount = parsed.items.size,
                     hasMore = parsed.hasMore,
                     // Like the web, the next offset counts the rows the server sent; a cursor
                     // page continues from its own cursor, not from an offset.
                     nextOffset =
-                        if (cursor != null && searchWalkCursorApplies(trimmedQuery)) {
+                        if (cursor != null && searchWalkCursorApplies(searchQuery)) {
                             null
                         } else {
                             offset + parsed.rawResultCount
                         },
-                    nextCursor = parsed.nextCursor?.takeIf { searchWalkCursorApplies(trimmedQuery) },
+                    nextCursor = parsed.nextCursor?.takeIf { searchWalkCursorApplies(searchQuery) },
                     tooBroad = parsed.tooBroad,
                     relevanceFallback = parsed.relevanceFallback,
                     // Only a walk that can continue from its own cursor is incomplete here: recent,
                     // or relevance answered newest first (web readSearchContinuation, any sort).
-                    incomplete = parsed.incomplete && searchWalkCursorApplies(trimmedQuery),
+                    incomplete = parsed.incomplete && searchWalkCursorApplies(searchQuery),
                     searchedThrough = parsed.searchedThrough.takeIf { parsed.incomplete },
                 )
             }

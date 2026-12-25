@@ -700,6 +700,8 @@ private data class WireSubagentLineage(
     val parentToolUseId: String? = null,
     val subagentType: String? = null,
     val model: String? = null,
+    val title: JsonElement? = null,
+    val startedAt: JsonElement? = null,
     val taskId: String? = null,
     val phase: String? = null,
     val outcome: String? = null,
@@ -713,6 +715,8 @@ private fun WireSubagentLineage.toDomain(): AgentActivitySubagentLineage =
         taskId = taskId?.takeIf { it.isNotBlank() },
         phase = phase?.takeIf { it.isNotBlank() },
         outcome = outcome?.takeIf { it.isNotBlank() },
+        title = parseAgentSubagentLineageTitle(title),
+        startedAt = parseAgentSubagentLineageStartedAt(startedAt),
     )
 
 /**

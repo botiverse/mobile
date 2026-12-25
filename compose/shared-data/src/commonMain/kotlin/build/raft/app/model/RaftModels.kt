@@ -1799,7 +1799,17 @@ data class AgentActivitySubagentLineage(
     val model: String? = null,
     val taskId: String? = null,
     val phase: String? = null,
-    val outcome: String? = null
+    val outcome: String? = null,
+    /**
+     * Short label of what the subagent was asked (`task_started.description` only, never the
+     * prompt; capped at 100 chars; slock #19869). Preserved across 500-row activity eviction.
+     */
+    val title: String? = null,
+    /**
+     * Epoch ms when this `(parentToolUseId, taskId)` run first started (slock #19869). Preserved
+     * across 500-row activity eviction.
+     */
+    val startedAt: Long? = null,
 )
 
 @Serializable

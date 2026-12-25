@@ -1365,7 +1365,7 @@ private fun HomeSearchRouterContent(
         },
         onOpenEntity = { tapped ->
             val searchSnapshot = (searchHomeState.content as? SharedHomeContentState.Content)?.snapshot
-            val recordQuery = searchSavedState.search.query
+            val recordQuery = build.raft.app.data.toMessageSearchQuery(searchSavedState.search.query)
             val recordOpen: (SearchEntityResult, Boolean) -> Unit = { openedEntity, opened ->
                 if (opened) {
                     val entityKey = openedEntity.searchPersonalizationEntityKeyOrNull()

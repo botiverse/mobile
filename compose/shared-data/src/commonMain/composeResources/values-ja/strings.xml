@@ -3254,6 +3254,7 @@
     <string name="search_sort_recent">新しい順</string>
     <string name="search_state_searching">検索中…</string>
     <string name="search_results_count">%1$d 件の結果</string>
+    <string name="search_text_cut_note">テキストが長いため、最初の %1$s 文字だけで検索しています。</string>
     <string name="search_entity_channel">チャンネル</string>
     <string name="search_entity_dm">DM</string>
     <string name="search_entity_agent">エージェント</string>
@@ -3615,6 +3616,8 @@
     <string name="settings_computers_bulk_model_restart_line_many">実行中のエージェント %1$d 個が再起動されます。</string>
     <string name="settings_computers_bulk_model_idle_line_one">%1$d 件の実行中エージェントに即座に適用されます（実行中の場合は再起動して再開します）。</string>
     <string name="settings_computers_bulk_model_idle_line_many">%1$d 件の実行中エージェントに即座に適用されます（実行中の場合は再起動して再開します）。</string>
+    <string name="settings_computers_bulk_model_new_session_line_one">エージェント %1$d 個が新しいセッションを開始します。進行中の会話は覚えていません。記憶とファイルは保持されます。</string>
+    <string name="settings_computers_bulk_model_new_session_line_many">エージェント %1$d 個が新しいセッションを開始します。進行中の会話は覚えていません。記憶とファイルは保持されます。</string>
     <string name="settings_computers_bulk_model_apply_one">エージェント %1$d 個を変更</string>
     <string name="settings_computers_bulk_model_apply_many">エージェント %1$d 個を変更</string>
     <string name="settings_computers_bulk_model_applying_title_one">エージェント %1$d 個を変更中…</string>

@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,6 +37,7 @@ import build.raft.app.data.DataResult
 import build.raft.app.data.MemberRepository
 import build.raft.app.data.RaftAgentsApiClient
 import build.raft.app.data.RaftBulkModelTarget
+import build.raft.app.data.RaftBulkPlan
 import build.raft.app.data.RaftBulkPlanAgent
 import build.raft.app.data.RaftBulkPlanRow
 import build.raft.app.data.RaftBulkSkipReason
@@ -638,6 +640,7 @@ internal fun RaftComputerBulkChangeModelDialog(
     onFinished: (RaftComputerBulkReceipt) -> Unit,
     serverId: String? = null,
     machineId: String? = null,
+    modelChangeDropsSession: Boolean = false,
 ) {
     val runtimeIds = remember(computerRuntimes) { computerRuntimes.filter(::isRaftBulkModelSelectableRuntime) }
     val retry = request.retry
@@ -675,6 +678,7 @@ internal fun RaftComputerBulkChangeModelDialog(
             planRaftBulkModelChange(
                 agents.map { agent -> RaftBulkPlanAgent(agent, running(agent.id), retry?.unfinished?.get(agent.id)) },
                 it,
+                modelChangeDropsSession = modelChangeDropsSession,
             )
         }
     val agentById = remember(agents) { agents.associateBy { it.id } }
@@ -874,30 +878,7 @@ internal fun RaftComputerBulkChangeModelDialog(
                         )
                     }
                 }
-                if (plan0.runningChangeCount > 0) {
-                    val n = plan0.runningChangeCount
-                    RaftText(
-                        if (n == 1) {
-                            stringResource(Res.string.settings_computers_bulk_model_idle_line_one, n)
-                        } else {
-                            stringResource(Res.string.settings_computers_bulk_model_idle_line_many, n)
-                        },
-                        style = RaftTheme.typography.footnote,
-                        color = RaftTheme.colors.foregroundMuted,
-                    )
-                }
-                if (plan0.restartCount > 0) {
-                    val n = plan0.restartCount
-                    RaftText(
-                        if (n == 1) {
-                            stringResource(Res.string.settings_computers_bulk_model_restart_line_one, n)
-                        } else {
-                            stringResource(Res.string.settings_computers_bulk_model_restart_line_many, n)
-                        },
-                        style = RaftTheme.typography.footnote,
-                        color = RaftTheme.colors.foregroundMuted,
-                    )
-                }
+                RaftBulkModelReviewNotices(plan0)
             }
             RaftBulkModelStep.Applying ->
                 Column {
@@ -907,6 +888,48 @@ internal fun RaftComputerBulkChangeModelDialog(
                     }
                 }
         }
+    }
+}
+
+/** Review-step summary notices below the per-agent rows (web `BulkChangeModelDialog`, slock #19873). */
+@Composable
+internal fun RaftBulkModelReviewNotices(plan: RaftBulkPlan) {
+    if (plan.runningChangeCount > 0) {
+        val n = plan.runningChangeCount
+        RaftText(
+            if (n == 1) {
+                stringResource(Res.string.settings_computers_bulk_model_idle_line_one, n)
+            } else {
+                stringResource(Res.string.settings_computers_bulk_model_idle_line_many, n)
+            },
+            style = RaftTheme.typography.footnote,
+            color = RaftTheme.colors.foregroundMuted,
+        )
+    }
+    if (plan.restartCount > 0) {
+        val n = plan.restartCount
+        RaftText(
+            if (n == 1) {
+                stringResource(Res.string.settings_computers_bulk_model_restart_line_one, n)
+            } else {
+                stringResource(Res.string.settings_computers_bulk_model_restart_line_many, n)
+            },
+            style = RaftTheme.typography.footnote,
+            color = RaftTheme.colors.foregroundMuted,
+        )
+    }
+    if (plan.newSessionCount > 0) {
+        val n = plan.newSessionCount
+        RaftText(
+            if (n == 1) {
+                stringResource(Res.string.settings_computers_bulk_model_new_session_line_one, n)
+            } else {
+                stringResource(Res.string.settings_computers_bulk_model_new_session_line_many, n)
+            },
+            style = RaftTheme.typography.footnote,
+            color = RaftTheme.colors.foreground,
+            modifier = Modifier.testTag("bulk-model-new-session-line"),
+        )
     }
 }
 

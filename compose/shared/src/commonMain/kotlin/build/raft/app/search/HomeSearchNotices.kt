@@ -1,6 +1,7 @@
 package build.raft.app
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -8,11 +9,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedHomeState
+import build.raft.app.data.formatAgentUsageCount
+import build.raft.app.format.RaftFormatLocale
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.formatRaftTimestampLabel
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
@@ -83,6 +87,34 @@ internal fun HomeSearchHistoryWindowBanner(
         // Inset by a wrapper, as the web's `px-(--column-margin)`.
         modifier = modifier.raftSafeAreaHorizontalPadding().padding(horizontal = 20.dp, vertical = 4.dp),
     )
+}
+
+internal const val HomeSearchTextCutNoteTag = "search-text-cut"
+
+/**
+ * The summary's next line when the field's text is too long for one message search (web
+ * `SearchTextCutNote`, slock #19960/#19980): the field keeps the whole text while only its
+ * beginning (up to 6,000 URL-encoded bytes on a word/path/URL/Han boundary) is searched.
+ */
+@Composable
+internal fun HomeSearchTextCutNote(
+    charCount: Int,
+    modifier: Modifier = Modifier,
+) {
+    val locale = RaftFormatLocale.forLanguageTag(rememberRaftUiLocaleTag())
+    Box(
+        modifier
+            .fillMaxWidth()
+            .raftSafeAreaHorizontalPadding()
+            .padding(start = RaftSearchMetrics.Inset, top = 2.dp, end = RaftSearchMetrics.Inset)
+            .testTag(HomeSearchTextCutNoteTag),
+    ) {
+        RaftText(
+            text = stringResource(Res.string.search_text_cut_note, formatAgentUsageCount(charCount.toLong(), locale)),
+            style = RaftTheme.typography.footnote,
+            color = RaftColor.ForegroundHint,
+        )
+    }
 }
 
 /**

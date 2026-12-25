@@ -352,7 +352,7 @@ private const val SearchDebounceMillis = 250L
                         search =
                             _state.value.search.copy(
                                 query = intent.query,
-                                querySearchPending = intent.query.trim().isNotBlank()
+                                querySearchPending = toMessageSearchQuery(intent.query).isNotBlank()
                             )
                     )
                 scheduleSearchRefresh()
@@ -1436,10 +1436,11 @@ private const val SearchDebounceMillis = 250L
                             afterIso = bounds.afterIso,
                             beforeIso = bounds.beforeIso
                         )
+                    val committedQuery = toMessageSearchQuery(previous.query)
                     val fetchPage: SearchPageFetcher = { page, limit ->
                         searchRepository.search(
                             serverId = serverId,
-                            query = previous.query,
+                            query = committedQuery,
                             offset = page.offset,
                             limit = limit,
                             options = options,
@@ -1452,7 +1453,7 @@ private const val SearchDebounceMillis = 250L
                         if (nextPage == null) {
                             loadSearchSnapshotToDepth(
                                 depth =
-                                    if (keepLoadedDepth && previous.resultQuery == previous.query.trim()) {
+                                    if (keepLoadedDepth && previous.resultQuery == committedQuery) {
                                         previous.items.size
                                     } else {
                                         0
@@ -1473,7 +1474,6 @@ private const val SearchDebounceMillis = 250L
                         )
                         adoptSearchServerOwner(latestOwner, reload = true)
                     } else if (isActiveSearchRequest(requestToken)) {
-                        val trimmedQuery = previous.query.trim()
                         val durationMs = startedAt.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
                         val perfResult = normalizeGlobalSearchPerfResult(result.searchDiagnosticsResult())
                         val perfMeasurement =
@@ -1483,17 +1483,17 @@ private const val SearchDebounceMillis = 250L
                                 networkMs = networkMs,
                                 refresh = refresh,
                                 result = perfResult,
-                                queryLength = trimmedQuery.length,
+                                queryLength = committedQuery.length,
                             )
                         applySearchResult(
                             result = result,
                             append = !refresh,
-                            byCursor = nextPage?.cursor != null && searchWalkCursorApplies(trimmedQuery),
-                            resultQuery = trimmedQuery,
+                            byCursor = nextPage?.cursor != null && searchWalkCursorApplies(committedQuery),
+                            resultQuery = committedQuery,
                             perfMeasurement = perfMeasurement,
                         )
                         diagnosticsLogger(
-                            "store_load domain=search ${previous.query.searchQueryDiagnostics()} refresh=$refresh append=${!refresh} " +
+                            "store_load domain=search ${committedQuery.searchQueryDiagnostics()} refresh=$refresh append=${!refresh} " +
                                 "result=${result.searchDiagnosticsResult()} durationMs=$durationMs"
                         )
                         perfLogger(
@@ -1502,12 +1502,12 @@ private const val SearchDebounceMillis = 250L
                                 networkMs = networkMs,
                                 refresh = refresh,
                                 result = perfResult,
-                                queryLength = trimmedQuery.length,
+                                queryLength = committedQuery.length,
                             )
                         )
                     } else {
                         diagnosticsLogger(
-                            "store_load domain=search ${previous.query.searchQueryDiagnostics()} refresh=$refresh append=${!refresh} result=stale_request " +
+                            "store_load domain=search ${committedQuery.searchQueryDiagnostics()} refresh=$refresh append=${!refresh} result=stale_request " +
                                 "durationMs=${startedAt.elapsedNow().inWholeMilliseconds}"
                         )
                     }
@@ -1526,7 +1526,7 @@ private const val SearchDebounceMillis = 250L
                             networkMs = durationMs,
                             refresh = refresh,
                             result = "exception",
-                            queryLength = previous.query.trim().length,
+                            queryLength = toMessageSearchQuery(previous.query).length,
                         )
                     )
                 }
@@ -2628,7 +2628,7 @@ data class SharedHomeSearchPanelState(
 private fun SharedHomeSearchPanelState.keepsEndedList(): Boolean = nextPageRestartsSearch && items.isNotEmpty()
 
 @RaftCoreInternalApi fun SharedHomeSearchPanelState.hasMessageSearchIntent(): Boolean =
-    query.trim().isNotBlank() ||
+    toMessageSearchQuery(query).isNotBlank() ||
         myMessagesOnly ||
         !selectedSenderId.isNullOrBlank() ||
         selectedScopes.isNotEmpty() ||

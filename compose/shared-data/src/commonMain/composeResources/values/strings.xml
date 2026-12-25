@@ -3255,6 +3255,7 @@
     <string name="search_sort_recent">Recent</string>
     <string name="search_state_searching">SEARCHING…</string>
     <string name="search_results_count">%1$d results</string>
+    <string name="search_text_cut_note">This text is long, so only its first %1$s characters are searched.</string>
     <string name="search_entity_channel">Channel</string>
     <string name="search_entity_dm">DM</string>
     <string name="search_entity_agent">Agent</string>
@@ -3616,6 +3617,8 @@
     <string name="settings_computers_bulk_model_restart_line_many">%1$d running agents will restart.</string>
     <string name="settings_computers_bulk_model_idle_line_one">%1$d running agent applies immediately (restarting if busy).</string>
     <string name="settings_computers_bulk_model_idle_line_many">%1$d running agents apply immediately (restarting if busy).</string>
+    <string name="settings_computers_bulk_model_new_session_line_one">%1$d agent starts a new session. It won't remember the conversation in progress. Its memory and files are kept.</string>
+    <string name="settings_computers_bulk_model_new_session_line_many">%1$d agents start new sessions. They won't remember the conversations in progress. Their memory and files are kept.</string>
     <string name="settings_computers_bulk_model_apply_one">Change %1$d agent</string>
     <string name="settings_computers_bulk_model_apply_many">Change %1$d agents</string>
     <string name="settings_computers_bulk_model_applying_title_one">Changing %1$d agent…</string>

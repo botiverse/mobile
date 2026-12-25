@@ -1,6 +1,8 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.raftCompareComputerVersions
+import build.raft.app.raftNormalizeComputerReleaseVersion
 
 import build.raft.app.model.REASONING_EFFORT_RUNTIMES
 import build.raft.app.model.isReasoningEffortOfferedOnRuntime
@@ -65,7 +67,32 @@ data class RaftBulkPlan(
     val restartCount: Int,
     /** Running agents among the changes, restarted now or switching when next idle. */
     val runningChangeCount: Int,
+    /** Changed agents, running or stopped, whose current session the server drops (slock #19873). */
+    val newSessionCount: Int = 0,
 )
+
+/**
+ * The first Computer that advertises `constructed-init:v1` (slock#15682 / #19873). Clients are not
+ * told a Computer's capabilities, so this only words the review step; the server decides from the
+ * capability itself (`PATCH /agents/:id`).
+ */
+private const val MODEL_CHANGE_NEW_SESSION_MIN_COMPUTER_VERSION = "1.25.9"
+
+/**
+ * Whether a model change here starts a new session on runtimes other than Codex (web
+ * `modelChangeStartsNewSession`, slock #19873). The server keeps the session when the Computer is
+ * offline or older; an unknown version says nothing.
+ */
+fun raftBulkModelChangeStartsNewSession(
+    online: Boolean,
+    computerVersion: String?,
+    daemonVersion: String?,
+): Boolean {
+    if (!online) return false
+    val raw = computerVersion?.trim()?.takeIf { it.isNotEmpty() } ?: daemonVersion?.trim()?.takeIf { it.isNotEmpty() }
+    val version = raftNormalizeComputerReleaseVersion(raw) ?: return false
+    return raftCompareComputerVersions(version, MODEL_CHANGE_NEW_SESSION_MIN_COMPUTER_VERSION) >= 0
+}
 
 data class RaftBulkPlanAgent(
     val agent: SettingsComputerAgentSnapshot,
@@ -94,8 +121,18 @@ fun raftBulkAgentHasOnlyRebuildableSettings(agent: SettingsComputerAgentSnapshot
 private fun SettingsComputerAgentSnapshot.matches(target: RaftBulkModelTarget): Boolean =
     runtime == target.runtime && model == target.model && reasoningEffort == target.reasoningEffort
 
-/** [restartNow] (default false): running agents apply immediately (stopping silently if idle, or restarting immediately if busy). */
-fun planRaftBulkModelChange(agents: List<RaftBulkPlanAgent>, target: RaftBulkModelTarget, restartNow: Boolean = false): RaftBulkPlan {
+/**
+ * [restartNow] (default false): running agents apply immediately (stopping silently if idle, or
+ * restarting immediately if busy).
+ * [modelChangeDropsSession] (default false): [raftBulkModelChangeStartsNewSession] of the agents'
+ * Computer.
+ */
+fun planRaftBulkModelChange(
+    agents: List<RaftBulkPlanAgent>,
+    target: RaftBulkModelTarget,
+    restartNow: Boolean = false,
+    modelChangeDropsSession: Boolean = false,
+): RaftBulkPlan {
     val rows =
         agents.map { input ->
             val agent = input.agent
@@ -108,11 +145,21 @@ fun planRaftBulkModelChange(agents: List<RaftBulkPlanAgent>, target: RaftBulkMod
         }
     val running = agents.filter { it.running }.map { it.agent.id }.toSet()
     val applying = rows.filter { it !is RaftBulkPlanRow.Skip }
+    // Same rule as the server (slock #19873): a runtime change always drops the session, a model
+    // change on Codex always, elsewhere only on a Computer that supports it. A reasoning-only
+    // change keeps it.
+    val modelDropsSession = target.runtime == "codex" || modelChangeDropsSession
+    val newModelIds = agents.filter { it.agent.model != target.model }.map { it.agent.id }.toSet()
     return RaftBulkPlan(
         rows = rows,
         applyCount = applying.size,
         restartCount = applying.count { it is RaftBulkPlanRow.RestartOnly || (it is RaftBulkPlanRow.Change && it.restarts) },
         runningChangeCount = applying.count { it is RaftBulkPlanRow.Change && it.agentId in running },
+        newSessionCount =
+            rows.count { row ->
+                row is RaftBulkPlanRow.Change &&
+                    (row.runtimeChanges || (modelDropsSession && row.agentId in newModelIds))
+            },
     )
 }
 
