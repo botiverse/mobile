@@ -2000,13 +2000,19 @@ internal fun ActivityConversationLeading(
     val flipped = model.leadingThreadBadge && model.dmPeer == null && !model.threadInDirectMessage
     val threadBadge: (@Composable () -> Unit)? =
         if (flipped) {
-            {
-                RaftInboxItemLeadingBadge {
-                    if (model.lounge != null) {
-                        // Agent Lounge v0: a thread in a Lounge wears the Lounge mark as its place badge.
-                        RaftContentLucideIcon(AgentLoungeIcon, size = RaftInboxItemLeadingDefaults.BadgeIcon)
-                    } else {
-                        HomeSidebarChannelGlyph(model.channelSymbol, size = RaftInboxItemLeadingDefaults.BadgeIcon)
+            if (compact) {
+                // #proj-chat:#78 (Kirby): compact pinned rows already name their channel/lounge on
+                // line 2, so omit the duplicate place corner badge on the small tile (matches web).
+                null
+            } else {
+                {
+                    RaftInboxItemLeadingBadge {
+                        if (model.lounge != null) {
+                            // Agent Lounge v0: a thread in a Lounge wears the Lounge mark as its place badge.
+                            RaftContentLucideIcon(AgentLoungeIcon, size = RaftInboxItemLeadingDefaults.BadgeIcon)
+                        } else {
+                            HomeSidebarChannelGlyph(model.channelSymbol, size = RaftInboxItemLeadingDefaults.BadgeIcon)
+                        }
                     }
                 }
             }
