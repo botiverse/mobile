@@ -32,6 +32,7 @@ import build.raft.app.model.TaskSummary
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -150,6 +151,7 @@ private suspend fun RaftNetworkClient.channelThreads(
     limit: Int? = null,
     parentMessageIds: List<MessageId>? = null,
     serverIdOverride: ServerId? = null,
+    parseDispatcher: CoroutineDispatcher,
 ): HomeNetworkResponse {
     val batches =
         parentMessageIds
@@ -167,7 +169,7 @@ private suspend fun RaftNetworkClient.channelThreads(
         val response = channelThreadsRequest(priority, channelId, limit, batch, serverIdOverride)
         if (!response.isSuccessful) return response
         val record =
-            withContext(RaftJsonParseDispatcher) {
+            withContext(parseDispatcher) {
                 response.bodyText?.let { body ->
                     runCatching { conversationRepositoryJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
                 }
@@ -337,6 +339,12 @@ class RealConversationRepository private constructor(
     private val directSessionAuthority: RaftExpectedAuthBinding? = null,
     private val channelAuthorityStore: SharedChannelAuthorityStore? = null,
     private val onThreadUnfollowed: ((ServerId, ChannelId) -> Unit)? = null,
+    /**
+     * Where conversation response bodies are decoded. Production keeps them off the store/caller
+     * thread on [RaftJsonParseDispatcher]; virtual-time tests may pass an inline test dispatcher
+     * so `withTimeoutOrNull` join budgets do not race off-scheduler parse threads.
+     */
+    private val parseDispatcher: CoroutineDispatcher = RaftJsonParseDispatcher,
 ) : ConversationRepository, ProgressiveConversationAttachmentUploader {
     private fun resolvedChannelAuthorityStore(): SharedChannelAuthorityStore? =
         channelAuthorityStore ?: RaftDataStoreRegistry.currentOrNull()?.channelAuthorityStore
@@ -381,6 +389,7 @@ class RealConversationRepository private constructor(
         warningLogger: (String) -> Unit = projectionRejectingDiagnosticsLogger,
         routeEnvironmentIdProvider: (() -> String?)? = null,
         onThreadUnfollowed: ((ServerId, ChannelId) -> Unit)? = null,
+        parseDispatcher: CoroutineDispatcher = RaftJsonParseDispatcher,
     ) : this(
         sessionStore = sessionStore,
         networkClient = networkClient,
@@ -390,6 +399,7 @@ class RealConversationRepository private constructor(
         directSessionAuthority = null,
         channelAuthorityStore = null,
         onThreadUnfollowed = onThreadUnfollowed,
+        parseDispatcher = parseDispatcher,
     )
 
     @RaftCoreInternalApi
@@ -401,6 +411,7 @@ class RealConversationRepository private constructor(
         routeEnvironmentIdProvider: (() -> String?)? = null,
         channelAuthorityStore: SharedChannelAuthorityStore?,
         onThreadUnfollowed: ((ServerId, ChannelId) -> Unit)? = null,
+        parseDispatcher: CoroutineDispatcher = RaftJsonParseDispatcher,
     ) : this(
         sessionStore = sessionStore,
         networkClient = networkClient,
@@ -410,6 +421,7 @@ class RealConversationRepository private constructor(
         directSessionAuthority = null,
         channelAuthorityStore = channelAuthorityStore,
         onThreadUnfollowed = onThreadUnfollowed,
+        parseDispatcher = parseDispatcher,
     )
 
     /**
@@ -443,6 +455,7 @@ class RealConversationRepository private constructor(
             directSessionAuthority = expectedAuthority,
             channelAuthorityStore = channelAuthorityStore,
             onThreadUnfollowed = onThreadUnfollowed,
+            parseDispatcher = parseDispatcher,
         )
     }
 
@@ -964,6 +977,7 @@ class RealConversationRepository private constructor(
                             channelId = ChannelId(threadId.value),
                             parentMessageIds = visibleParentMessageIds,
                             serverIdOverride = context.server.id,
+                            parseDispatcher = parseDispatcher,
                         )
                     },
                     emptyWhen = { false },
@@ -1552,6 +1566,7 @@ class RealConversationRepository private constructor(
                     channelId,
                     limit,
                     serverIdOverride = context.server.id,
+                    parseDispatcher = parseDispatcher,
                 )
             },
             emptyWhen = { it.threads.isEmpty() },
@@ -2160,6 +2175,7 @@ class RealConversationRepository private constructor(
                                 channelId = ChannelId(threadId.value),
                                 parentMessageIds = visibleParentMessageIds,
                                 serverIdOverride = context.server.id,
+                                parseDispatcher = parseDispatcher,
                             )
                         },
                         emptyWhen = { false },
@@ -2417,6 +2433,7 @@ class RealConversationRepository private constructor(
             diagnosticsLogger = warningLogger,
             bodyEventFields = bodyEventFields,
             markStale = markStale,
+            parseDispatcher = parseDispatcher,
             mapper = mapper
         )
 
@@ -3123,6 +3140,7 @@ private suspend fun <T> executeConversationWithDiagnostics(
     bodyEventFields: ((String) -> String)? = null,
     /** Task #164: tags a body the server served from its remembered copy (`X-Raft-Stale`); always Content. */
     markStale: ((T, RaftStaleReason, Long?, Long?) -> T)? = null,
+    parseDispatcher: CoroutineDispatcher,
     mapper: (String) -> T
 ): DataResult<T> {
     var statusCode: Int? = null
@@ -3134,6 +3152,8 @@ private suspend fun <T> executeConversationWithDiagnostics(
         if (body.isBlank()) return DataResult.Empty(emptyReason)
         val sourceLabel = source ?: "conversation"
         val responseBytes = body.encodeToByteArray().size
+        val parseDispatcherLabel =
+            if (parseDispatcher === RaftJsonParseDispatcher) RAFT_JSON_PARSE_DISPATCHER_LABEL else parseDispatcher.toString()
         diagnosticsLogger(
             "conversation_network_body_received source=$sourceLabel code=${response.code} " +
                 "responseBytes=$responseBytes hasBody=${response.bodyText != null}" +
@@ -3142,10 +3162,10 @@ private suspend fun <T> executeConversationWithDiagnostics(
         val parseStartedAt = TimeSource.Monotonic.markNow()
         diagnosticsLogger(
             "conversation_parse_start source=$sourceLabel responseBytes=$responseBytes " +
-                "dispatcher=$RAFT_JSON_PARSE_DISPATCHER_LABEL"
+                "dispatcher=$parseDispatcherLabel"
         )
         val result =
-            withContext(RaftJsonParseDispatcher) {
+            withContext(parseDispatcher) {
                 mapper(body)
             }
         val staleReason = markStale?.let { response.raftStaleReason() }
@@ -3161,7 +3181,7 @@ private suspend fun <T> executeConversationWithDiagnostics(
         diagnosticsLogger(
             "conversation_parse_result source=$sourceLabel result=${dataResult.conversationDiagnosticsResult()} " +
                 "durationMs=${parseStartedAt.elapsedNow().inWholeMilliseconds} " +
-                "dispatcher=$RAFT_JSON_PARSE_DISPATCHER_LABEL"
+                "dispatcher=$parseDispatcherLabel"
         )
         dataResult
     } catch (cancellation: kotlinx.coroutines.CancellationException) {

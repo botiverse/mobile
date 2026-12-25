@@ -143,7 +143,12 @@ class InboxFetchReasonHeaderTest {
     @Test
     fun followedThreadsRequestsSendCallerReasonAndOmitHeaderWhenUnlabelled() = runTest {
         val network = RecordingFollowedThreadsClient()
-        val repository = RealConversationRepository(InMemoryRaftAuthSessionStore(sampleSession()), network)
+        val repository =
+            RealConversationRepository(
+                sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                networkClient = network,
+                parseDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
 
         repository.getFollowedThreads(ServerId("server-1"))
         withInboxFetchReason(InboxFetchReason.Initial) {
