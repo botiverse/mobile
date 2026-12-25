@@ -3331,6 +3331,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         when (write) {
             is SyncCoreViewerStateWrite.MarkedUnread -> {
                 if (write.source == SyncCoreViewerWriteSource.Activity) return
+                forgetUnreadClearedForScopeLocked(write.channelId.value)
                 readAllSettledTrace.noteMarkedUnread(
                     owner = ActivityOverlayOwner(ownerServer, ownerUser),
                     scopeId = write.channelId.value,
