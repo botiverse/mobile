@@ -65,8 +65,13 @@ import kotlinx.serialization.json.JsonObject
 @RaftCoreInternalApi const val APP_LINK_CARD_FORM_CAPABILITY = "button.form.v1"
 @RaftCoreInternalApi const val APP_LINK_CARD_SECRET_INPUT_CAPABILITY = "button.form.secret.v1"
 
-/** Declared on message link-card reads (never includes `card.execute.v1` / `card.form.*`). */
-@RaftCoreInternalApi val APP_LINK_CARD_READ_CAPABILITIES: List<String> = APP_LINK_CARD_BASE_CAPABILITIES
+/** Declared on message link-card reads (14 items; never includes `card.execute.v1` / `card.form.*`). */
+@RaftCoreInternalApi val APP_LINK_CARD_READ_CAPABILITIES: List<String> =
+    APP_LINK_CARD_BASE_CAPABILITIES +
+        listOf(
+            APP_LINK_CARD_FORM_CAPABILITY,
+            APP_LINK_CARD_SECRET_INPUT_CAPABILITY,
+        )
 
 /**
  * `card.changed.v1` (botiverse/slock shared `LINK_CARD_CHANGED_CAPABILITY`; docs/development/app-link-previews.md
