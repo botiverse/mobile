@@ -162,6 +162,17 @@ internal data class InboxTotalsAsk(
     val acting: List<String>,
 )
 
+/**
+ * Stream-only (§6.2): Mark all read, until the totals counted after it are here. Meanwhile no other
+ * `inboxTotals` are taken: they may be from before the write.
+ */
+internal data class InboxReadAllTotals(
+    val writes: Int,
+    val saved: Boolean,
+    val asked: Boolean,
+    val passed: Boolean,
+)
+
 /** slock `OwnActionBefore`; [hasTotals] false = its `totals` absent (totals that arrived since are newer). */
 internal data class InboxOwnActionBefore(val rows: Map<String, InboxPullRow?>, val hasTotals: Boolean, val totals: ActivityRowInboxTotals?)
 
@@ -206,6 +217,8 @@ internal data class InboxPullState(
     val filteredView: InboxFilteredView?,
     val expected: Map<String, InboxPullExpected>,
     val totalsAsk: InboxTotalsAsk,
+    /** null: no Mark all read is waiting for its totals. */
+    val readAll: InboxReadAllTotals?,
     /** Pulls have had no answer since the last one answered `ok` (slock `InboxPullBackoff`). null: none failed. */
     val pullBackoff: InboxPullBackoff?,
     /** Stream-only (§6.1), on [nowMs]: a held answer said not to pull before this. null: none since the last `ok` answer. */
@@ -252,7 +265,7 @@ internal fun initialInboxPullState(
         streamOnly = streamOnly ?: false, awaitingSyncCursor = false, loadedThrough = loadedThrough, received = received ?: emptyList(),
         ownActions = emptyMap(), nowMs = 0, filteredView = null, expected = emptyMap(),
         logCursor = logCursor, rowLaneSeq = null, removed = emptyMap(), removedAtRequest = null, local = emptyMap(), takenBack = emptyMap(),
-        totalsAsk = noTotalsAsk(null), pullBackoff = null, heldUntilMs = null,
+        totalsAsk = noTotalsAsk(null), readAll = null, pullBackoff = null, heldUntilMs = null,
     )
 
 private fun InboxTotalsAsk.notAsked() = copy(asked = null, sent = false, repeatAtMs = 0, repeats = 0)
@@ -336,6 +349,10 @@ private fun answeredAsk(ask: InboxTotalsAsk, nowMs: Long, pending: ActivityRowTo
     return ask.copy(asked = pending.from, sent = false, repeatAtMs = nowMs + pending.retryAfterMs)
 }
 
+/** Mark all read's wait after an answer, or a failed pull, that left the ask as [ask]: over once the ask made after it is. */
+private fun readAllAfter(state: InboxPullState, ask: InboxTotalsAsk): InboxReadAllTotals? =
+    if (state.readAll?.asked == true && state.totalsAsk.sent && ask.asked == null) null else state.readAll
+
 private fun reduceEvent(state: InboxPullState, event: InboxPullEvent): InboxPullResult =
     when (event) {
         is InboxPullEvent.Pull -> applyPull(state, event.answer)
@@ -361,14 +378,23 @@ private fun reduceEvent(state: InboxPullState, event: InboxPullEvent): InboxPull
                         repeats = if (totalsFrom == "now") 0 else ask.repeats + 1,
                         startedAtMs = if (ask.asked == null) state.nowMs else ask.startedAtMs,
                     )
-                InboxPullResult(state.copy(totalsAsk = sentAsk), none())
+                val readAll =
+                    if (state.readAll != null && totalsFrom == "now" && state.readAll.writes == 0) {
+                        state.readAll.copy(asked = true)
+                    } else {
+                        state.readAll
+                    }
+                InboxPullResult(state.copy(totalsAsk = sentAsk, readAll = readAll), none())
             }
         }
         InboxPullEvent.PullFailed -> {
             // The ask it carried is sent again as it was; not past its last repeat.
             var failed = state
             val ask = failed.totalsAsk
-            if (ask.sent) failed = failed.copy(totalsAsk = if (ask.repeats >= InboxTotalsAskRepeats) ask.notAsked() else ask.copy(sent = false))
+            if (ask.sent) {
+                val nextAsk = if (ask.repeats >= InboxTotalsAskRepeats) ask.notAsked() else ask.copy(sent = false)
+                failed = failed.copy(totalsAsk = nextAsk, readAll = readAllAfter(failed, nextAsk))
+            }
             // §6.0, §6.2c (d): no answer at all (a held one counts) for the held bound, from the first failed pull on, is
             // rows_unavailable: keep showing the rows and bootstrap with the §2 backoff.
             if (!inboxStreamOnly(failed)) {
@@ -399,33 +425,43 @@ private fun reduceEvent(state: InboxPullState, event: InboxPullEvent): InboxPull
         is InboxPullEvent.LogPull -> applyLogPull(state, event)
         is InboxPullEvent.OwnAction -> InboxPullResult(applyOwnAction(state, event.action, event.id), none())
         is InboxPullEvent.OwnActionAccepted -> {
-            val ask = state.totalsAsk
-            if (event.id == null || event.id !in ask.acting) {
-                InboxPullResult(state, none())
+            if (event.action == ActivityRowOwnAction.MarkAllRead) {
+                InboxPullResult(if (inboxStreamOnly(state)) readAllSettled(state, accepted = true) else state, none())
             } else {
-                InboxPullResult(state.copy(totalsAsk = ask.copy(due = true, acting = ask.acting.filter { it != event.id })), none())
+                val ask = state.totalsAsk
+                if (event.id == null || event.id !in ask.acting) {
+                    InboxPullResult(state, none())
+                } else {
+                    InboxPullResult(state.copy(totalsAsk = ask.copy(due = true, acting = ask.acting.filter { it != event.id })), none())
+                }
             }
         }
         is InboxPullEvent.OwnActionFailed -> {
             val key = ownActionKey(event.action, event.id)
             val before = state.ownActions[key]
+            val current =
+                if (event.action == ActivityRowOwnAction.MarkAllRead) {
+                    readAllSettled(state, accepted = false)
+                } else {
+                    state
+                }
             if (before == null) {
-                InboxPullResult(state, none())
+                InboxPullResult(current, none())
             } else {
-                val ownActions = state.ownActions - key
-                val rows = state.rows.toMutableMap()
+                val ownActions = current.ownActions - key
+                val rows = current.rows.toMutableMap()
                 for ((id, row) in before.rows) {
                     if (row != null) rows[id] = row else rows.remove(id)
                 }
                 // What a rolled back row still shows of the client's own: the live messages on it.
-                val local = state.local.toMutableMap()
+                val local = current.local.toMutableMap()
                 for (id in before.rows.keys) {
                     if (rows[id]?.delivered != null) local.getOrPut(id) { InboxRowLocal.Moved } else local.remove(id)
                 }
-                val totalsAsk = state.totalsAsk.copy(acting = state.totalsAsk.acting.filter { it != event.id })
+                val totalsAsk = current.totalsAsk.copy(acting = current.totalsAsk.acting.filter { it != event.id })
                 InboxPullResult(
-                    state.copy(
-                        rows = rows, local = local, totals = if (before.hasTotals) before.totals else state.totals,
+                    current.copy(
+                        rows = rows, local = local, totals = if (before.hasTotals) before.totals else current.totals,
                         ownActions = ownActions, totalsAsk = totalsAsk,
                     ),
                     none(),
@@ -446,7 +482,7 @@ private fun applyPull(state: InboxPullState, answer: InboxPullAnswer): InboxPull
         val listed =
             state.copy(
                 mode = "list", cursor = answer.cursor, excludes = emptyList(), streamOnly = streamOnly, awaitingSyncCursor = false,
-                filteredView = null, totalsAsk = noTotalsAsk(state.totalsAsk.startedAtMs),
+                filteredView = null, totalsAsk = noTotalsAsk(state.totalsAsk.startedAtMs), readAll = null,
             )
         // Stream-only and the rows turned off: back to list mode at once, with one first-window read (a bootstrap).
         if (wasStreamOnly) return InboxPullResult(listed, snapshotNext(listed, 0))
@@ -455,16 +491,17 @@ private fun applyPull(state: InboxPullState, answer: InboxPullAnswer): InboxPull
     // Held: nothing was read. Keep the cursor the client held; ask again, read no list. Stream-only turned off: list mode.
     if (served == ActivityRowInboxRowsState.Held) {
         val afterMs = answer.retryAfterMs ?: InboxRowsDefaultRetryMs
+        val totalsAsk = answeredAsk(state.totalsAsk, state.nowMs, answer.totalsPending)
         val held =
             state.copy(
-                streamOnly = streamOnly, totalsAsk = answeredAsk(state.totalsAsk, state.nowMs, answer.totalsPending),
+                streamOnly = streamOnly, totalsAsk = totalsAsk, readAll = readAllAfter(state, totalsAsk),
                 // The server answers, and says when to pull; the next failure still takes the next step.
                 pullBackoff = state.pullBackoff?.copy(retryAtMs = state.nowMs, silentSinceMs = null),
                 heldUntilMs = state.nowMs + afterMs,
             )
         if (wasStreamOnly && !streamOnly) {
             return InboxPullResult(
-                held.copy(awaitingSyncCursor = false, filteredView = null, totalsAsk = noTotalsAsk(state.totalsAsk.startedAtMs)),
+                held.copy(awaitingSyncCursor = false, filteredView = null, totalsAsk = noTotalsAsk(state.totalsAsk.startedAtMs), readAll = null),
                 snapshotNext(held, 0),
             )
         }
@@ -485,14 +522,20 @@ private fun applyPull(state: InboxPullState, answer: InboxPullAnswer): InboxPull
     val excludes = answer.inboxRows?.excludes ?: emptyList()
     if (!answer.historyCutoff.isNullOrEmpty()) rows = dropOlderThan(rows, answer.historyCutoff)
     val ids = changes.map { it.id }
+    val totalsAsk = answeredAsk(state.totalsAsk, state.nowMs, answer.totalsPending)
+    val readAll = readAllAfter(state, totalsAsk)
+    // Totals as they came (newer than the cursor is fine); none, or while Mark all read waits for its own: keep the
+    // client's. What was taken also replaces what a pending own action would roll back: the rows the stream brought,
+    // and the totals.
+    val totals = if (readAll == null) answer.inboxTotals else null
     val read =
         state.copy(
-            cursor = answer.cursor, rows = rows, excludes = excludes, totals = answer.inboxTotals ?: state.totals, streamOnly = streamOnly,
+            cursor = answer.cursor, rows = rows, excludes = excludes, totals = totals ?: state.totals, streamOnly = streamOnly,
             received = if (wasStreamOnly) withIds(state.received, ids) else state.received,
-            ownActions = supersedeOwnActions(state.ownActions, ids, answer.inboxTotals != null),
+            ownActions = supersedeOwnActions(state.ownActions, ids, totals != null),
             filteredView = if (wasStreamOnly) followFilteredView(state, changes) else state.filteredView,
             rowLaneSeq = rowLaneSeq, removed = removed, local = applied.local, takenBack = applied.takenBack,
-            totalsAsk = answeredAsk(state.totalsAsk, state.nowMs, answer.totalsPending),
+            totalsAsk = totalsAsk, readAll = readAll,
             // Pulls are answered again: the next failure starts at the first step.
             pullBackoff = null, heldUntilMs = null,
         )
@@ -507,14 +550,24 @@ private fun applyPull(state: InboxPullState, answer: InboxPullAnswer): InboxPull
             } else {
                 read.copy(
                     awaitingSyncCursor = false, filteredView = null, expected = emptyMap(), removed = emptyMap(), local = emptyMap(),
-                    takenBack = emptyMap(), totalsAsk = noTotalsAsk(state.totalsAsk.startedAtMs),
+                    takenBack = emptyMap(), totalsAsk = noTotalsAsk(state.totalsAsk.startedAtMs), readAll = null,
                 )
             }
         return InboxPullResult(switched, snapshotNext(switched, 0))
     }
     // §6.5 (15). A reset bootstraps, reading the rows and totals afresh: what the client expected starts over.
-    val followed = if (answer.inboxReset != null) Followed(read.copy(expected = emptyMap()), null, emptyList()) else followExpected(read, answer)
-    val next = followed.state
+    val followed =
+        if (answer.inboxReset != null) {
+            Followed(read.copy(expected = emptyMap()), null, emptyList())
+        } else {
+            followExpected(read, answer, tookTotals = totals != null)
+        }
+    val next =
+        if (totals == null && answer.inboxTotals != null) {
+            passTotals(followed.state, answer.inboxTotals)
+        } else {
+            followed.state
+        }
     val said = applied.checks + followed.takenBack
     fun withChecks(result: InboxPullResult) = if (said.isNotEmpty()) result.copy(checks = said) else result
     if (answer.inboxReset != null) {
@@ -671,7 +724,7 @@ private fun expectLive(state: InboxPullState, id: String, seq: String, nudge: In
 private class Followed(val state: InboxPullState, val repullMs: Long?, val takenBack: List<InboxRowCheck>)
 
 /** §6.5 (15), on a stream-only `ok` answer: which expected seqs it reflects, the repulls, the take-back. */
-private fun followExpected(next: InboxPullState, answer: InboxPullAnswer): Followed {
+private fun followExpected(next: InboxPullState, answer: InboxPullAnswer, tookTotals: Boolean): Followed {
     if (!inboxStreamOnly(next)) return Followed(next, null, emptyList())
     val expected = LinkedHashMap<String, InboxPullExpected>()
     val rows = next.rows.toMutableMap()
@@ -708,8 +761,48 @@ private fun followExpected(next: InboxPullState, answer: InboxPullAnswer): Follo
     }
     val followed = next.copy(expected = expected, rows = rows, local = local, takenBack = takenSeqs)
     // Totals the answer brought never had the nudges: put back the ones still waiting. Kept ones lose those taken back.
-    val waiting = expected.values.sumOf { it.nudges } + rows.values.sumOf { liveNudges(it) }
-    return Followed(nudgeTotals(followed, if (answer.inboxTotals != null) waiting else -withdrawn), repullMs, takenBack)
+    return Followed(nudgeTotals(followed, if (tookTotals) waitingNudges(followed) else -withdrawn), repullMs, takenBack)
+}
+
+/** The live messages in the badge that no answer has yet. */
+private fun waitingNudges(state: InboxPullState): Int =
+    state.expected.values.sumOf { it.nudges } + state.rows.values.sumOf { liveNudges(it) }
+
+/**
+ * Totals that came while Mark all read waits for its own (`readAll`): not shown. Until one is accepted they are what a
+ * failure goes back to, with the live messages they do not have.
+ */
+private fun passTotals(state: InboxPullState, totals: ActivityRowInboxTotals): InboxPullState {
+    val readAll = state.readAll ?: return state
+    val key = ownActionKey(ActivityRowOwnAction.MarkAllRead, null)
+    val before = state.ownActions[key]
+    val nextOwnActions =
+        if (before != null && !readAll.saved) {
+            state.ownActions +
+                (
+                    key to
+                        before.copy(
+                            hasTotals = true,
+                            totals = totals.copy(totalUnreadCount = totals.totalUnreadCount + waitingNudges(state)),
+                        )
+                    )
+        } else {
+            state.ownActions
+        }
+    return state.copy(readAll = readAll.copy(passed = true), ownActions = nextOwnActions)
+}
+
+/**
+ * One Mark all read was accepted, or failed. Once none is out and one was accepted, its totals are asked for; if all
+ * failed, `inboxTotals` are taken again, and asked for if any were not taken meanwhile. A bootstrap in between ended
+ * the wait: an accepted one still asks.
+ */
+private fun readAllSettled(state: InboxPullState, accepted: Boolean): InboxPullState {
+    val readAll = state.readAll ?: return if (accepted) askTotals(state) else state
+    val left = readAll.copy(writes = max(0, readAll.writes - 1), saved = readAll.saved || accepted)
+    if (left.writes > 0) return state.copy(readAll = left)
+    if (left.saved) return askTotals(state.copy(readAll = left))
+    return if (readAll.passed) askTotals(state.copy(readAll = null)) else state.copy(readAll = null)
 }
 
 /** The row as its last answer left it, with the reads known since. */
@@ -824,7 +917,7 @@ private fun applySnapshot(state: InboxPullState, snapshot: InboxPullEvent.Snapsh
         read =
             read.copy(
                 received = snapshot.rows.map { it.id }, loadedThrough = pagesEnd(null, snapshot.rows, snapshot.hasMore),
-                ownActions = emptyMap(), expected = emptyMap(), local = emptyMap(), takenBack = emptyMap(),
+                ownActions = emptyMap(), readAll = null, expected = emptyMap(), local = emptyMap(), takenBack = emptyMap(),
                 // An ask still waiting goes on: the window may have been read before the change. The answer to a pull sent before it is dropped.
                 totalsAsk = state.totalsAsk.copy(sent = false),
             )
@@ -903,8 +996,20 @@ private fun applyOwnAction(state: InboxPullState, action: ActivityRowOwnAction, 
         val expected = state.expected.mapValues { (_, waiting) -> waiting.copy(nudges = 0) }
         val totals =
             state.totals?.let { shown -> shown.copy(totalUnreadCount = 0, activeUnreadCount = 0, groups = shown.groups.map { it.copy(unreadCount = 0) }) }
+        // Totals from before the write would bring the old unread back: none are taken until it is accepted and its own came.
+        val readAll =
+            if (inboxStreamOnly(state)) {
+                InboxReadAllTotals(
+                    writes = (state.readAll?.writes ?: 0) + 1,
+                    saved = state.readAll?.saved ?: false,
+                    asked = false,
+                    passed = state.readAll != null,
+                )
+            } else {
+                null
+            }
         return state.copy(
-            rows = rows, totals = totals, expected = expected, local = local,
+            rows = rows, totals = totals, expected = expected, local = local, readAll = readAll,
             ownActions = state.ownActions + (key to InboxOwnActionBefore(before, hasTotals = true, totals = state.totals)),
         )
     }
