@@ -27,6 +27,7 @@ import build.raft.app.data.messageCardFormFieldMax
 import build.raft.app.data.messageCardFormInputs
 import build.raft.app.data.messageCardFormProblems
 import build.raft.app.data.messageCardFormSecrets
+import build.raft.app.data.messageCardSanitizeSecretInput
 import build.raft.app.data.messageCardSecretValueFits
 import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftField
@@ -73,15 +74,23 @@ internal class ThreadAppLinkCardFormState(val form: RaftMessageCardForm) {
     }
 
     /**
-     * Handles an edit/paste on a SecretInput: refuses any candidate exceeding 4096 UTF-8 bytes
-     * whole (never silently truncating) and surfaces the byte-limit error immediately.
+     * Handles an edit/paste on a SecretInput:
+     * - strips trailing line breaks (common when copying a key);
+     * - refuses any candidate that still contains a line break whole (leaving existing text untouched
+     *   and surfacing [RaftMessageCardFormProblem.OneLine]);
+     * - refuses any candidate exceeding 4096 UTF-8 bytes whole (never silently truncating).
      */
     fun updateSecret(fieldId: String, next: String) {
-        if (!messageCardSecretValueFits(next)) {
+        val sanitized = messageCardSanitizeSecretInput(next)
+        if (sanitized == null) {
+            problems[fieldId] = RaftMessageCardFormProblem.OneLine
+            return
+        }
+        if (!messageCardSecretValueFits(sanitized)) {
             problems[fieldId] = RaftMessageCardFormProblem.TooLong
             return
         }
-        values[fieldId] = next
+        values[fieldId] = sanitized
         problems.remove(fieldId)
     }
 

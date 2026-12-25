@@ -23,9 +23,11 @@ import build.raft.app.data.messageCardFormProblem
 import build.raft.app.data.messageCardFormProblems
 import build.raft.app.data.messageCardFormSecrets
 import build.raft.app.data.messageCardFormSubmissionFits
+import build.raft.app.data.messageCardSanitizeSecretInput
 import build.raft.app.data.messageCardSecretInsertFits
 import build.raft.app.data.messageCardSecretValueFits
 import build.raft.app.thread.ThreadAppLinkCardActionHost
+import build.raft.app.thread.ThreadAppLinkCardFormState
 import build.raft.app.thread.ThreadAppLinkCardPress
 import build.raft.app.thread.button
 import build.raft.app.thread.key
@@ -390,5 +392,40 @@ class ThreadAppLinkCardFormPressTest {
         assertEquals(1, recorder.executes.size)
         assertNull(recorder.executes.single().inputs)
         assertNotNull(recorder.executes.single().sealedInputs)
+    }
+
+    @Test
+    fun secretInputStripsTrailingNewlinesAndRejectsInternalLineBreaksWhole() {
+        val secretField = RaftMessageCardFormField.SecretInput("value", "Value", required = true)
+        assertEquals("sk-abc", messageCardSanitizeSecretInput("sk-abc"))
+        assertEquals("sk-abc", messageCardSanitizeSecretInput("sk-abc\n"))
+        assertEquals("sk-abc", messageCardSanitizeSecretInput("sk-abc\r\n\n"))
+        assertEquals("sk-abc", messageCardSanitizeSecretInput("sk-abc\u2028"))
+        assertNull(messageCardSanitizeSecretInput("line1\nline2"))
+        assertNull(messageCardSanitizeSecretInput("line1\r\nline2\r\n"))
+        assertNull(messageCardSanitizeSecretInput("\nline1"))
+        assertNull(messageCardSanitizeSecretInput("line1\u2028line2"))
+        assertEquals(RaftMessageCardFormProblem.OneLine, messageCardFormProblem(secretField, "line1\nline2"))
+
+        val state = ThreadAppLinkCardFormState(secretForm)
+        state.updateSecret("value", "sk-initial\r\n")
+        assertEquals("sk-initial", state.values["value"])
+        assertNull(state.problems["value"])
+
+        // Pasting multiline text must leave the existing value untouched and show OneLine.
+        state.updateSecret("value", "first-line\nsecond-line\n")
+        assertEquals("sk-initial", state.values["value"])
+        assertEquals(RaftMessageCardFormProblem.OneLine, state.problems["value"])
+
+        // Leading newline is also rejected without altering existing text.
+        state.updateSecret("value", "\nsk-other")
+        assertEquals("sk-initial", state.values["value"])
+        assertEquals(RaftMessageCardFormProblem.OneLine, state.problems["value"])
+
+        // Max-length secret with a trailing newline still fits after stripping the trailing newline.
+        val maxKey = "k".repeat(4096)
+        state.updateSecret("value", "$maxKey\r\n")
+        assertEquals(maxKey, state.values["value"])
+        assertNull(state.problems["value"])
     }
 }
