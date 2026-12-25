@@ -37,10 +37,13 @@ import build.raft.designsystem.components.LocalRaftTooltipPreview
 import build.raft.designsystem.components.RaftAgentStateChip
 import build.raft.designsystem.components.RaftAgentTag
 import build.raft.designsystem.components.RaftAvatar
+import build.raft.designsystem.components.RaftAvatarAttentionLight
 import build.raft.designsystem.components.RaftAvatarBadgeBox
+import build.raft.designsystem.components.RaftAvatarBadgePosition
 import build.raft.designsystem.components.RaftAvatarEmpty
 import build.raft.designsystem.components.RaftAvatarGroup
 import build.raft.designsystem.components.RaftAvatarGroupCount
+import build.raft.designsystem.components.RaftAvatarOriginBox
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftAvatarTrigger
 import build.raft.designsystem.components.RaftAvatarType
@@ -598,6 +601,32 @@ fun AvatarGallery() {
                 RaftAvatar(RaftAvatarType.Agent, RaftAvatarSize.Sm)
                 RaftAvatar(RaftAvatarType.Human, RaftAvatarSize.Sm, initials = "B")
                 RaftAvatarGroupCount("+3", RaftAvatarSize.Sm)
+            }
+        }
+    }
+}
+
+/**
+ * raft-ui 0.120.10 `AvatarOrigin` (another server's mark, top-left) at every size, without and with
+ * a logo, over the presence light; then `AvatarBadge` `position="top-right"`, the unread dot.
+ */
+@VCase("ds.avatar-origin.gallery")
+@Composable
+fun AvatarOriginGallery() {
+    val logo: @Composable (@Composable () -> Unit) -> Unit = { Box(Modifier.fillMaxSize().background(RaftUiPalette.selected)) }
+    Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.Bottom) {
+        RaftAvatarSize.entries.forEach { size ->
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                RaftAvatarOriginBox(size, initial = "P") { RaftAvatar(RaftAvatarType.Human, size, initials = "A") }
+                RaftAvatarOriginBox(size, initial = "P", logo = logo) {
+                    RaftAvatar(RaftAvatarType.Agent, size, presence = RaftPresence.Online)
+                }
+                RaftAvatarBadgeBox(
+                    size = size,
+                    badge = { RaftAvatarAttentionLight(size, cutout = RaftTheme.surfaceColor) },
+                    position = RaftAvatarBadgePosition.TopRight,
+                ) { RaftAvatar(RaftAvatarType.Server, size, initials = "S") }
+                Caption(size.name)
             }
         }
     }

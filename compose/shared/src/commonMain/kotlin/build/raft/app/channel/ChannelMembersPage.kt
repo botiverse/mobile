@@ -38,6 +38,7 @@ import build.raft.app.components.rememberRaftDesignSystemEditor
 import build.raft.app.data.RaftAvatarCacheSubject
 import build.raft.app.members.RaftAvatarWithOriginCorner
 import build.raft.app.model.MemberServerRef
+import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftBadgeVariant
@@ -209,7 +210,7 @@ internal fun ChannelMembersRow(
         subtitle = if (subtitleContent != null) null else subtitle?.takeIf { it.isNotBlank() },
         subtitleContent = subtitleContent,
         leading = {
-            RaftAvatarWithOriginCorner(servers = avatarOriginServers, avatarEdge = ChannelMembersAvatarSize) {
+            RaftAvatarWithOriginCorner(servers = avatarOriginServers, size = RaftAvatarSize.Md) {
                 RaftAvatarWithStatus(
                     statusColor = statusColor,
                     avatarSize = ChannelMembersAvatarSize,

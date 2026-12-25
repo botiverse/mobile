@@ -556,7 +556,7 @@ fun RaftMobileNavServerPopoverItem(
 
 private enum class HoldOutcome { Tap, Hold, Cancelled }
 
-/** The avatar with the attention dot centred on its top-right corner (AvatarBadge `offset={["100%", 0]}`). */
+/** The avatar with the attention dot on its top-right corner (AvatarBadge `position="top-right"`). */
 @Composable
 private fun RaftMobileNavServerAvatar(
     size: Dp,
@@ -568,8 +568,8 @@ private fun RaftMobileNavServerAvatar(
     Box(Modifier.size(size)) {
         Box(Modifier.size(size).clearAndSetSemantics { }, contentAlignment = Alignment.Center) { avatar(size) }
         if (attention) {
-            val edge = RaftAvatarSize.Sm.badgeEdge
-            Box(Modifier.align(Alignment.TopEnd).offset(x = edge / 2, y = -edge / 2)) {
+            val overhang = RaftAvatarSize.Sm.badgeOverhang
+            Box(Modifier.align(Alignment.TopEnd).offset(x = overhang, y = -overhang)) {
                 RaftAvatarAttentionLight(RaftAvatarSize.Sm, cutout = cutout, contentDescription = attentionDescription)
             }
         }

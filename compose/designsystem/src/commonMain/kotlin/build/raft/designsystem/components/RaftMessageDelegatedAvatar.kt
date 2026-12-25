@@ -24,10 +24,19 @@ import build.raft.designsystem.tokens.RaftOpacity
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
 
+/** raft-ui `AvatarBadge` `position`: the corner of the avatar a badge sits on. */
+enum class RaftAvatarBadgePosition {
+    /** The status corner: the presence light, an assistant's face, a thread badge. */
+    BottomRight,
+
+    /** The attention corner: one dot for something unread or waiting ([RaftAvatarAttentionLight]). */
+    TopRight,
+}
+
 /**
  * raft-ui `AvatarBadge` with a sticker of the caller's (`render`): [badge] sits in the
- * corner the presence light takes on an avatar of [size] — bottom-right, overhanging the
- * outer edge by [RaftAvatarSize.badgeOverhang] (raft-ui `-right-1 -bottom-1` on `md`,
+ * corner [position] names on an avatar of [size] — the presence light's bottom-right by default,
+ * or the top-right — overhanging the outer edges by [RaftAvatarSize.badgeOverhang] (raft-ui `-right-1 -bottom-1` on `md`,
  * measured inside the 1.5dp ink border). [avatar] decides the box's size; the badge takes
  * no layout space.
  */
@@ -36,14 +45,16 @@ fun RaftAvatarBadgeBox(
     size: RaftAvatarSize,
     badge: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    position: RaftAvatarBadgePosition = RaftAvatarBadgePosition.BottomRight,
     avatar: @Composable BoxScope.() -> Unit,
 ) {
+    val top = position == RaftAvatarBadgePosition.TopRight
     Box(modifier) {
         avatar()
         Box(
             Modifier
-                .align(Alignment.BottomEnd)
-                .offset(x = size.badgeOverhang, y = size.badgeOverhang),
+                .align(if (top) Alignment.TopEnd else Alignment.BottomEnd)
+                .offset(x = size.badgeOverhang, y = if (top) -size.badgeOverhang else size.badgeOverhang),
         ) { badge() }
     }
 }
