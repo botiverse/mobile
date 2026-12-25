@@ -899,7 +899,7 @@ class DirectAttachmentUploadNetworkContractTest {
             AttachmentUploadPartUrl(
                 partNumber = 1,
                 url = PresignedUrl,
-                headers = emptyMap(),
+                headers = mapOf("Content-Length" to "3"),
             )
         val rotatedPartResp =
             networkClient.boundTo(operation.authority).putAttachmentUploadPartBytes(
