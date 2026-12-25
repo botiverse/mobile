@@ -110,16 +110,17 @@ class LinkCardFormSupportTest {
     @Test
     fun `capability lists stay split and within the 16-capability server cap`() {
         assertEquals(12, APP_LINK_CARD_BASE_CAPABILITIES.size)
+        assertEquals(14, APP_LINK_CARD_READ_CAPABILITIES.size)
+        assertTrue(APP_LINK_CARD_READ_CAPABILITIES.size <= 16)
+        assertTrue(APP_LINK_CARD_FORM_CAPABILITY in APP_LINK_CARD_READ_CAPABILITIES)
+        assertTrue(APP_LINK_CARD_SECRET_INPUT_CAPABILITY in APP_LINK_CARD_READ_CAPABILITIES)
+        assertFalse("card.execute.v1" in APP_LINK_CARD_READ_CAPABILITIES)
+        assertFalse("card.form.v1" in APP_LINK_CARD_READ_CAPABILITIES)
+        assertFalse("card.form.secret.v1" in APP_LINK_CARD_READ_CAPABILITIES)
         assertEquals(15, MESSAGE_CARD_READ_CAPABILITIES.size)
         assertTrue(MESSAGE_CARD_READ_CAPABILITIES.size <= 16)
         assertFalse(APP_LINK_CARD_FORM_CAPABILITY in MESSAGE_CARD_READ_CAPABILITIES)
         assertFalse(APP_LINK_CARD_SECRET_INPUT_CAPABILITY in MESSAGE_CARD_READ_CAPABILITIES)
-        assertFalse("card.execute.v1" in APP_LINK_CARD_READ_CAPABILITIES)
-        assertFalse("card.form.v1" in APP_LINK_CARD_READ_CAPABILITIES)
-        assertFalse("card.form.secret.v1" in APP_LINK_CARD_READ_CAPABILITIES)
-        val linkWithForms = APP_LINK_CARD_BASE_CAPABILITIES + listOf(APP_LINK_CARD_FORM_CAPABILITY, APP_LINK_CARD_SECRET_INPUT_CAPABILITY)
-        assertEquals(14, linkWithForms.size)
-        assertTrue(linkWithForms.size <= 16)
     }
 
     @Test
