@@ -214,7 +214,8 @@ class SharedActivityPinsStoreTest {
         assertEquals("channel:ch-quiet", rows[1].key)
         assertTrue(rows[1].placeholder)
         assertEquals(InboxItemKind.Channel, rows[1].item.kind)
-        assertEquals(ConversationKind.PrivateChannel, rows[1].item.channelKind)
+        assertEquals(ConversationKind.Channel, rows[1].item.channelKind)
+        assertEquals("private", rows[1].item.channelType)
         assertEquals("ops-quiet", rows[1].item.channelName)
         assertEquals(0, rows[1].item.unreadCount)
 
@@ -340,7 +341,7 @@ class SharedActivityPinsStoreTest {
         runCurrent()
         assertEquals(listOf("channel:ch-2", "channel:ch-1"), store.state.value.pins.map { it.key })
 
-        val readJob = launch { store.loadNow("srv-1", background = true) }
+        val readJob = launch { store.loadNow("srv-1", priority = DataRequestPriority.Background) }
         runCurrent()
 
         // Stale read completes while write is still in flight -> must be dropped!
@@ -541,9 +542,10 @@ class SharedActivityPinsStoreTest {
         assertEquals(InboxFilter.Pinned, filterRepo.read("srv-1", activityPinsEnabled = false))
         assertEquals(InboxFilter.All, filterRepo.read("srv-1", activityPinsEnabled = true))
         assertEquals(
-            ActivityFilterChoice.Filter(InboxFilter.All),
+            ActivityFilterChoice.Inbox(InboxFilter.All),
             shownActivityFilterChoice(
-                choice = ActivityFilterChoice.Filter(InboxFilter.Pinned),
+                inboxFilter = InboxFilter.Pinned,
+                toAnswerChosen = false,
                 toAnswerEnabled = false,
                 activityPinsEnabled = true,
             ),
@@ -559,9 +561,9 @@ class SharedActivityPinsStoreTest {
                 loadRef = { DataResult.Empty(EmptyReason.NoTasks) },
                 follow = {
                     followNetworkCalls += 1
-                    DataResult.Content(ThreadActionResult(threadChannelId = it, followed = true))
+                    DataResult.Content(ThreadActionResult(threadChannelId = it, changed = true))
                 },
-                unfollow = { DataResult.Content(ThreadActionResult(threadChannelId = it, followed = false)) },
+                unfollow = { DataResult.Content(ThreadActionResult(threadChannelId = it, changed = true)) },
                 scopeOverride = backgroundScope,
             )
         val ref =
@@ -575,6 +577,7 @@ class SharedActivityPinsStoreTest {
                 id = TaskId("t-1"),
                 title = "Pin task",
                 status = TaskStatus.InProgress,
+                updatedAtLabel = "",
                 conversationFollowed = false,
             )
         vm.seed(ref, task)

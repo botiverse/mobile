@@ -686,6 +686,7 @@ class SharedInboxPanelTest {
                     item = activityItem(key = "channel:c$idx", unreadCount = if (idx == 6) 3 else 0).copy(
                         markedUnread = idx == 7
                     ),
+                    placeholder = false,
                 )
             }
         assertEquals(5, shownActivityPins(pins, collapsed = false, expanded = false).size)

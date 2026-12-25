@@ -1932,13 +1932,22 @@ class SharedServerFeatureFlagsTest {
         viaEvaluate.prefetch(server)
         assertTrue(viaEvaluate.isActivityPinsEnabled(server))
 
-        val overrides = DiagnosticFeatureFlagOverrideRegistry()
-        val withOverrides = SharedServerFeatureFlags(FakeApi(ok("""{"evaluations":[]}""")), diagnosticOverrides = overrides)
-        withOverrides.prefetch(server)
-        assertFalse(withOverrides.isActivityPinsEnabled(server))
-        overrides.setOverride(ACTIVITY_PINS_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn, server)
-        assertTrue(withOverrides.isActivityPinsEnabled(server))
-        overrides.setOverride(ACTIVITY_PINS_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff, server)
-        assertFalse(withOverrides.isActivityPinsEnabled(server))
+        var now = 1_000L
+        val registry =
+            DiagnosticFeatureFlagOverrideRegistry(
+                nowMillis = { now },
+                readStateController = ReadStateV1DiagnosticOverrideController { now },
+            )
+        val scope = DiagnosticFeatureFlagScope("https://api.example", "acct-1", server.value)
+        assertTrue(ACTIVITY_PINS_FEATURE_FLAG_KEY in registry.supportedKeys)
+        registry.configureEntitlement(true)
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(ACTIVITY_PINS_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn),
+        )
+        assertTrue(registry.decide(ACTIVITY_PINS_FEATURE_FLAG_KEY, false, scope).finalEffective)
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(ACTIVITY_PINS_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff),
+        )
+        assertFalse(registry.decide(ACTIVITY_PINS_FEATURE_FLAG_KEY, true, scope).finalEffective)
     }
 }
