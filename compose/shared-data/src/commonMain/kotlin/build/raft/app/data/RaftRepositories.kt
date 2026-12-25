@@ -565,9 +565,12 @@ interface MemberRepository {
         agentId: MemberId
     ): DataResult<AgentDetailSnapshot>
     /**
-     * [getAgentDetail] limited to what the viewer may read ([AgentDetailReadScope]): a Guest's
-     * [AgentDetailReadScope.PublicProfile] asks `GET /agents/:id` only, never the private sections
-     * the server refuses it (`agent_directory_guest_forbidden`).
+     * [getAgentDetail] limited to what the viewer may read ([AgentDetailReadScope]):
+     * - [AgentDetailReadScope.PublicProfile]: `GET /agents/:id` only (Guest).
+     * - [AgentDetailReadScope.PrivateIfCreator]: read `GET /agents/:id` first and fetch private
+     *   sections only when the summary proves human creator authority (fail-closed for non-admin
+     *   members or unknown roles).
+     * - [AgentDetailReadScope.Full]: read summary and private sections in parallel (owner/admin).
      */
     suspend fun getAgentDetail(
         priority: DataRequestPriority,

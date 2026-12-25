@@ -522,7 +522,8 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
                 summary = summary.toAgentDetailSummary(),
                 directMessages = emptyList(),
                 reminders = emptyList(),
-                activity = emptyList()
+                activity = emptyList(),
+                privateSectionsOmitted = true,
             )
         }
 

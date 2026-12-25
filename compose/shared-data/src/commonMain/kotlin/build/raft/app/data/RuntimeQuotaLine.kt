@@ -289,7 +289,7 @@ private fun RuntimeAccountUsageWindow.toSegment(kind: RuntimeQuotaWindowKind?, a
 @RaftCoreInternalApi fun runtimeAccountUsageViewerFor(session: StoredAuthSession?): RuntimeAccountUsageViewer? {
     val current = session ?: return null
     val serverId = current.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
-    val role = serverId?.let { id -> current.servers.firstOrNull { it.id == id }?.role?.trim() }
+    val role = serverId?.let { id -> current.servers.firstOrNull { it.id == id }?.role?.trim()?.lowercase() }
     return RuntimeAccountUsageViewer(
         currentUserId = current.user.id,
         canEditMachines = role == "owner" || role == "admin"

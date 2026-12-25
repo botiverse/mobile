@@ -364,25 +364,37 @@ import kotlinx.coroutines.flow.update
                     current.agentId == intent.agentId &&
                     current.acceptsDetailResult(intent.owner, intent.profileGeneration)
                 ) {
+                    val stripPrivateSections = intent.detail.privateSectionsOmitted && !intent.fromCache
                     val base =
-                        if (intent.serverId != null && current.detailServerId != intent.serverId) {
+                        if (stripPrivateSections || (intent.serverId != null && current.detailServerId != intent.serverId)) {
                             current.withoutCachedAgentActivity(intent.agentId)
                         } else {
                             current
                         }
                     val incoming =
-                        base.detail
-                            ?.takeIf {
-                                it.agentId == intent.agentId &&
-                                    (intent.serverId == null || base.detailServerId == intent.serverId)
+                        if (stripPrivateSections) {
+                            intent.detail
+                        } else {
+                            base.detail
+                                ?.takeIf {
+                                    it.agentId == intent.agentId &&
+                                        (intent.serverId == null || base.detailServerId == intent.serverId)
+                                }
+                                ?.let { intent.detail.withExistingAgentDetailSections(it) }
+                                ?: intent.detail
+                        }
+                    val mergedDetail =
+                        base.mergeSequencedActivityIntoDetail(
+                            agentId = intent.agentId,
+                            incoming = incoming,
+                            preserveSequencedActivity = intent.preserveSequencedActivity
+                        ).let { merged ->
+                            if (stripPrivateSections) {
+                                merged.copy(activity = emptyList())
+                            } else {
+                                merged.withCachedAgentActivity(base.agentActivityLogs[intent.agentId])
                             }
-                            ?.let { intent.detail.withExistingAgentDetailSections(it) }
-                            ?: intent.detail
-                    val mergedDetail = base.mergeSequencedActivityIntoDetail(
-                        agentId = intent.agentId,
-                        incoming = incoming,
-                        preserveSequencedActivity = intent.preserveSequencedActivity
-                    ).withCachedAgentActivity(base.agentActivityLogs[intent.agentId])
+                        }
                     val projection =
                         base.runtimeConfigProjection?.takeIf {
                             it.owner == intent.owner &&
@@ -390,7 +402,12 @@ import kotlinx.coroutines.flow.update
                                 it.profileGeneration >= intent.profileGeneration
                         }
                     val detail = projection?.let { mergedDetail.withRuntimeConfigProjection(it.config) } ?: mergedDetail
-                    val nextActivityLogs = base.agentActivityLogs.withAgentActivityLog(intent.agentId, detail.activity)
+                    val nextActivityLogs =
+                        if (stripPrivateSections) {
+                            base.agentActivityLogs
+                        } else {
+                            base.agentActivityLogs.withAgentActivityLog(intent.agentId, detail.activity)
+                        }
                     base.copy(
                         detail = detail,
                         detailOwner = intent.owner,

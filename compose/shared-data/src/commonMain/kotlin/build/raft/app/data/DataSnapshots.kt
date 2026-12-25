@@ -1408,6 +1408,13 @@ data class AgentDetailSnapshot(
      * botiverse/slock `#19463`/`#19465`). Null on seeded/offline snapshots until loaded.
      */
     val remindersSnapshot: AgentReminderSnapshot? = null,
+    /**
+     * True when the repository deliberately omitted private agent sections (Guest public profile
+     * or non-creator member without `canInspectAgentPrivateSurfaces`). Signals
+     * [SharedAgentDetailStore] to clear any previously cached private sections on demotion instead
+     * of preserving them across `SetDetail`.
+     */
+    val privateSectionsOmitted: Boolean = false,
 )
 
 /**

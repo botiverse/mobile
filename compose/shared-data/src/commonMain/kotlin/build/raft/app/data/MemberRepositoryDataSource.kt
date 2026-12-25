@@ -1109,21 +1109,119 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
         priority: DataRequestPriority,
         agentId: MemberId,
         scope: AgentDetailReadScope
-    ): DataResult<AgentDetailSnapshot> =
-        when (scope) {
-            AgentDetailReadScope.Full -> getAgentDetail(priority, agentId)
+    ): DataResult<AgentDetailSnapshot> {
+        val context = currentContext() ?: return authRequired()
+        // Never widen beyond either the caller's requested scope or the live session's current
+        // role (e.g. a demotion to member or guest): fail closed to prevent 403 bursts.
+        val effectiveScope =
+            when {
+                scope == AgentDetailReadScope.PublicProfile || isGuestServerRole(context.server.role) ->
+                    AgentDetailReadScope.PublicProfile
+                scope == AgentDetailReadScope.PrivateIfCreator || !serverRoleCanEditAgents(context.server.role) ->
+                    AgentDetailReadScope.PrivateIfCreator
+                else -> AgentDetailReadScope.Full
+            }
+        return when (effectiveScope) {
             AgentDetailReadScope.PublicProfile -> {
                 // A Guest: the public profile only (web AgentDetailPanel `isBoundedPublicProjection`).
                 // Every private section is a 403 `agent_directory_guest_forbidden` for it.
-                currentContext()?.let { agentsApiClient.publicAgentDetail(agentId) } ?: authRequired()
+                agentsApiClient.publicAgentDetail(agentId)
             }
+            AgentDetailReadScope.PrivateIfCreator ->
+                getAgentDetailCreatorGated(priority, agentId, context)
+            AgentDetailReadScope.Full ->
+                getAgentDetailFull(priority, agentId)
         }
+    }
 
     override suspend fun getAgentDetail(
         priority: DataRequestPriority,
         agentId: MemberId
+    ): DataResult<AgentDetailSnapshot> {
+        val context = currentContext() ?: return authRequired()
+        return getAgentDetail(priority, agentId, agentDetailReadScopeFor(context.server.role))
+    }
+
+    private suspend fun getAgentDetailCreatorGated(
+        priority: DataRequestPriority,
+        agentId: MemberId,
+        context: SharedNetworkServerContext,
     ): DataResult<AgentDetailSnapshot> = coroutineScope {
-        currentContext() ?: return@coroutineScope authRequired()
+        val summary = agentsApiClient.agent(agentId)
+        val summaryContent =
+            when (summary) {
+                is DataResult.Content -> summary.data
+                is DataResult.NoPermission -> return@coroutineScope summary
+                is DataResult.Error -> return@coroutineScope summary
+                is DataResult.Empty -> return@coroutineScope summary
+            }
+        // Re-check live session after `GET /agents/:id` suspends so an account/server switch or
+        // demotion to guest during the RTT never fires private requests under the wrong context.
+        val liveContext = currentContext() ?: return@coroutineScope authRequired()
+        val sameLiveViewer =
+            liveContext.session.user.id == context.session.user.id &&
+                liveContext.server.id == context.server.id &&
+                !isGuestServerRole(liveContext.server.role)
+        // Mirror slock `canInspectAgentPrivateSurfaces`: non-owner/non-admin viewers may read
+        // private sections only when the canonical summary proves human creator authority.
+        // Unknown or missing creator metadata stays fail-closed (no private calls).
+        val canInspectPrivate =
+            sameLiveViewer &&
+                canInspectAgentPrivateSurfaces(
+                    serverRole = null,
+                    currentUserId = liveContext.session.user.id,
+                    creatorType = summaryContent.creatorType,
+                    creatorId = summaryContent.creatorId,
+                    profileProjection = summaryContent.profileProjection,
+                )
+        if (!canInspectPrivate) {
+            return@coroutineScope DataResult.Content(
+                AgentDetailSnapshot(
+                    agentId = agentId,
+                    summary = summaryContent.toAgentDetailSummary(),
+                    directMessages = emptyList(),
+                    reminders = emptyList(),
+                    activity = emptyList(),
+                    privateSectionsOmitted = true,
+                )
+            )
+        }
+        val directMessagesRequest = async { getAgentDirectMessages(priority, agentId) }
+        val channelsRequest = async { getAgentChannels(priority, agentId) }
+        val remindersRequest = async { getAgentReminders(priority, agentId) }
+        val activityLogRequest = async { getAgentActivityLog(priority, agentId) }
+        val appLoginsRequest = async {
+            getAgentAppLogins(priority, agentId).toAgentDetailAppLogins(agentId)
+        }
+        val externalStatusRequest =
+            summaryContent
+                .takeIf { it.isExternal }
+                ?.let { async { agentsApiClient.agentExternalStatus(agentId).contentOrNull() } }
+        val skillsRequest =
+            summaryContent
+                .takeIf { !it.machineId.isNullOrBlank() }
+                ?.let { async { getAgentSkills(priority, agentId) } }
+        assembleAgentDetailSnapshot(
+            agentId = agentId,
+            summary = summary,
+            directMessages = directMessagesRequest.await(),
+            channels = channelsRequest.await(),
+            reminders = remindersRequest.await(),
+            activity = mergeAgentActivity(
+                agentId = agentId,
+                logResult = activityLogRequest.await(),
+                summary = summaryContent,
+            ),
+            externalStatus = externalStatusRequest?.await(),
+            skills = skillsRequest?.await(),
+            appLogins = appLoginsRequest.await(),
+        )
+    }
+
+    private suspend fun getAgentDetailFull(
+        priority: DataRequestPriority,
+        agentId: MemberId
+    ): DataResult<AgentDetailSnapshot> = coroutineScope {
         val summaryRequest = async { agentsApiClient.agent(agentId) }
         val directMessagesRequest = async { getAgentDirectMessages(priority, agentId) }
         val channelsRequest = async { getAgentChannels(priority, agentId) }
@@ -1152,17 +1250,34 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
             privateSummary
                 ?.takeIf { !it.machineId.isNullOrBlank() }
                 ?.let { async { getAgentSkills(priority, agentId) } }
-        val directMessages = directMessagesRequest.await()
-        val channels = channelsRequest.await()
-        val reminders = remindersRequest.await()
-        val activity = mergeAgentActivity(
+        assembleAgentDetailSnapshot(
             agentId = agentId,
-            logResult = activityLogRequest.await(),
-            summary = summaryContent
+            summary = summary,
+            directMessages = directMessagesRequest.await(),
+            channels = channelsRequest.await(),
+            reminders = remindersRequest.await(),
+            activity = mergeAgentActivity(
+                agentId = agentId,
+                logResult = activityLogRequest.await(),
+                summary = summaryContent,
+            ),
+            externalStatus = externalStatusRequest?.await(),
+            skills = skillsRequest?.await(),
+            appLogins = appLoginsRequest.await(),
         )
-        val externalStatus = externalStatusRequest?.await()
-        val skills = skillsRequest?.await()
-        val appLogins = appLoginsRequest.await()
+    }
+
+    private fun assembleAgentDetailSnapshot(
+        agentId: MemberId,
+        summary: DataResult<AgentSummary>,
+        directMessages: DataResult<AgentDmSnapshot>,
+        channels: DataResult<AgentChannelSnapshot>,
+        reminders: DataResult<AgentReminderSnapshot>,
+        activity: DataResult<AgentActivitySnapshot>,
+        externalStatus: ExternalAgentStatusSnapshot?,
+        skills: DataResult<AgentSkillsSnapshot>?,
+        appLogins: AgentAppLoginSnapshot,
+    ): DataResult<AgentDetailSnapshot> {
         val remindersSnapshot =
             when (reminders) {
                 is DataResult.Content -> reminders.data
@@ -1180,7 +1295,7 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
                         loadState = AgentRemindersLoadState.Loaded,
                     )
             }
-        when {
+        return when {
             summary is DataResult.Content ->
                 DataResult.Content(
                     AgentDetailSnapshot(

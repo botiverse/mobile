@@ -2,6 +2,8 @@ package build.raft.app
 
 import build.raft.app.data.AuthSessionClearReason
 import build.raft.app.data.AuthSessionEvent
+import build.raft.app.data.ComputerStatus
+import build.raft.app.data.ComputerSummary
 import build.raft.app.data.HomeNetworkResponse
 import build.raft.app.data.RuntimeAccountUsageAccount
 import build.raft.app.data.RuntimeAccountUsageHealth
@@ -9,14 +11,20 @@ import build.raft.app.data.RuntimeAccountUsageLoad
 import build.raft.app.data.RuntimeAccountUsageProvider
 import build.raft.app.data.RuntimeAccountUsageRead
 import build.raft.app.data.RuntimeAccountUsageSnapshot
+import build.raft.app.data.RuntimeAccountUsageViewer
 import build.raft.app.data.RuntimeAccountUsageWindow
 import build.raft.app.data.RuntimeAccountUsageWindowStatus
+import build.raft.app.data.SettingsComputerCreatorSnapshot
 import build.raft.app.data.SharedComputersOwner
+import build.raft.app.data.SharedComputersServerSlice
+import build.raft.app.data.SharedComputersState
 import build.raft.app.data.SharedRuntimeAccountUsageStore
 import build.raft.app.members.MembersRuntimeAccountUsageAccess
 import build.raft.app.members.MembersRuntimeAccountUsageOwnerTracker
 import build.raft.app.members.changesRuntimeAccountUsageOwner
 import build.raft.app.members.clearsRuntimeAccountUsageOwnerImmediately
+import build.raft.app.members.membersAgentRuntimeUsageCanViewMachine
+import build.raft.app.members.membersAgentRuntimeUsageKey
 import build.raft.app.members.membersRuntimeAccountUsageKey
 import build.raft.app.members.membersRuntimeUsageStatusVariant
 import build.raft.app.members.offersRuntimeAccountUsage
@@ -225,6 +233,137 @@ class MembersAgentRuntimeUsageTest {
         )
         assertEquals(listOf("refresh", "clear", "clear"), actions)
     }
+
+    @Test
+    fun agentRuntimeUsageChipKeyFailsClosedWithoutMachineUsageAuthority() {
+        val memberViewer = RuntimeAccountUsageViewer(currentUserId = "user-1", canEditMachines = false)
+        val adminViewer = RuntimeAccountUsageViewer(currentUserId = "user-1", canEditMachines = true)
+
+        // Unknown viewer fails closed even with owner + server + machine.
+        val noViewer = MembersRuntimeAccountUsageAccess(store = store, owner = owner, serverId = "s1", viewer = null)
+        assertFalse(membersAgentRuntimeUsageCanViewMachine(noViewer, "m1"))
+        assertNull(membersAgentRuntimeUsageKey(noViewer, "claude", "m1"))
+
+        // Owner/admin (canEditMachines) is allowed even before computersState finishes loading.
+        val adminAccess = MembersRuntimeAccountUsageAccess(store = store, owner = owner, serverId = "s1", viewer = adminViewer)
+        assertTrue(membersAgentRuntimeUsageCanViewMachine(adminAccess, "m1"))
+        assertEquals(RuntimeAccountUsageProvider.Claude, membersAgentRuntimeUsageKey(adminAccess, "claude", "m1")?.provider)
+        assertNull(membersAgentRuntimeUsageKey(adminAccess, "builtin", "m1"))
+
+        // Plain member without loaded machine slice fails closed (no 403 probe).
+        val memberAccess = MembersRuntimeAccountUsageAccess(store = store, owner = owner, serverId = "s1", viewer = memberViewer)
+        assertFalse(membersAgentRuntimeUsageCanViewMachine(memberAccess, "m1", computersState = null))
+        assertNull(membersAgentRuntimeUsageKey(memberAccess, "claude", "m1", computersState = null))
+
+        // Plain member on someone else's Computer is refused (no 403 probe).
+        val otherMachine = sampleMachine(id = "m1", attachedByCurrentUser = false, creatorUserId = "user-other")
+        val otherState = computersState("s1", otherMachine)
+        assertFalse(membersAgentRuntimeUsageCanViewMachine(memberAccess, "m1", computersState = otherState))
+        assertNull(membersAgentRuntimeUsageKey(memberAccess, "claude", "m1", computersState = otherState))
+
+        // Plain member who attached the Computer is allowed.
+        val attachedState = computersState("s1", sampleMachine(id = "m1", attachedByCurrentUser = true, creatorUserId = "user-other"))
+        assertTrue(membersAgentRuntimeUsageCanViewMachine(memberAccess, "m1", computersState = attachedState))
+        assertEquals("m1", membersAgentRuntimeUsageKey(memberAccess, "claude", "m1", computersState = attachedState)?.machineId)
+
+        // Legacy registrant (`machines.userId` / `creatorUserId`) without live Computer attachment
+        // (`attachedByCurrentUser == false` and `creator == null`) is refused by slock with 403
+        // and must fail closed.
+        val registrantOnlyState = computersState("s1", sampleMachine(id = "m1", attachedByCurrentUser = false, creatorUserId = "user-1"))
+        assertFalse(membersAgentRuntimeUsageCanViewMachine(memberAccess, "m1", computersState = registrantOnlyState))
+        assertNull(membersAgentRuntimeUsageKey(memberAccess, "codex", "m1", computersState = registrantOnlyState))
+
+        // Adopted Computer: another user is the live attacher (`creator.id`), even though `creatorUserId` is me.
+        val adoptedByOtherState =
+            computersState(
+                "s1",
+                sampleMachine(
+                    id = "m1",
+                    attachedByCurrentUser = false,
+                    creatorUserId = "user-1",
+                    creator = SettingsComputerCreatorSnapshot(id = "user-other", name = "u2", displayName = "U2", avatarUrl = null),
+                ),
+            )
+        assertFalse(membersAgentRuntimeUsageCanViewMachine(memberAccess, "m1", computersState = adoptedByOtherState))
+        assertNull(membersAgentRuntimeUsageKey(memberAccess, "claude", "m1", computersState = adoptedByOtherState))
+
+        // Live Computer attacher identified via `creator.id` is allowed even when `creatorUserId` is someone else.
+        val creatorSnapshotState =
+            computersState(
+                "s1",
+                sampleMachine(
+                    id = "m1",
+                    attachedByCurrentUser = false,
+                    creatorUserId = "user-other",
+                    creator = SettingsComputerCreatorSnapshot(id = "user-1", name = "u1", displayName = "U1", avatarUrl = null),
+                ),
+            )
+        assertTrue(membersAgentRuntimeUsageCanViewMachine(memberAccess, "m1", computersState = creatorSnapshotState))
+        assertEquals("m1", membersAgentRuntimeUsageKey(memberAccess, "codex", "m1", computersState = creatorSnapshotState)?.machineId)
+
+        // Account-switch race: stale computersState belonging to Account A must never authorize Account B.
+        val staleOwnerState =
+            SharedComputersState(
+                owner = owner.copy(accountId = "user-prev", sessionGeneration = "gen-prev"),
+                serverSlices = attachedState.serverSlices,
+            )
+        assertFalse(membersAgentRuntimeUsageCanViewMachine(memberAccess, "m1", computersState = staleOwnerState))
+        assertNull(membersAgentRuntimeUsageKey(memberAccess, "claude", "m1", computersState = staleOwnerState))
+
+        // Explicit test override takes precedence in both directions.
+        val deniedOverride =
+            MembersRuntimeAccountUsageAccess(
+                store = store,
+                owner = owner,
+                serverId = "s1",
+                viewer = adminViewer,
+                canViewMachine = { _, _ -> false },
+            )
+        assertFalse(membersAgentRuntimeUsageCanViewMachine(deniedOverride, "m1"))
+        assertNull(membersAgentRuntimeUsageKey(deniedOverride, "claude", "m1"))
+
+        val allowedOverride =
+            MembersRuntimeAccountUsageAccess(
+                store = store,
+                owner = owner,
+                serverId = "s1",
+                viewer = null,
+                canViewMachine = { server, machine -> server == "s1" && machine == "m1" },
+            )
+        assertTrue(membersAgentRuntimeUsageCanViewMachine(allowedOverride, "m1"))
+        assertEquals("m1", membersAgentRuntimeUsageKey(allowedOverride, "claude", "m1")?.machineId)
+    }
+
+    private fun computersState(serverId: String, vararg machines: ComputerSummary): SharedComputersState =
+        SharedComputersState(
+            serverSlices = mapOf(serverId to SharedComputersServerSlice(machines = machines.toList()))
+        )
+
+    private fun sampleMachine(
+        id: String,
+        attachedByCurrentUser: Boolean,
+        creatorUserId: String?,
+        creator: SettingsComputerCreatorSnapshot? = null,
+    ): ComputerSummary =
+        ComputerSummary(
+            id = id,
+            name = "Mac mini",
+            status = ComputerStatus.Online,
+            statusVersion = 1L,
+            apiKeyPrefix = null,
+            runtimes = listOf("claude", "codex"),
+            daemonVersion = "1.0.0",
+            computerVersion = "1.0.0",
+            isComputer = true,
+            hostname = "mac-mini",
+            os = "darwin",
+            description = null,
+            lastHeartbeat = null,
+            createdAt = null,
+            creatorUserId = creatorUserId,
+            attachedByCurrentUser = attachedByCurrentUser,
+            creator = creator,
+        )
 
     private class UsageOkApi : RaftComputersApi {
         override suspend fun runtimeAccountUsage(serverId: ServerId, machineId: String, provider: String): HomeNetworkResponse =
