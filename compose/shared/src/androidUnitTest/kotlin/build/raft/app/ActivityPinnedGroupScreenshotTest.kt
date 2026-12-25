@@ -167,11 +167,11 @@ private fun ActivityPinnedGroupVisualContent() {
         )
     val pins =
         listOf(
-            ActivityPinRow(key = pinnedTask.key, item = pinnedTask),
-            ActivityPinRow(key = pinnedThreadLaunch.key, item = pinnedThreadLaunch),
-            ActivityPinRow(key = pinnedThreadCustomers.key, item = pinnedThreadCustomers),
-            ActivityPinRow(key = pinnedChannelRelease.key, item = pinnedChannelRelease),
-            ActivityPinRow(key = pinnedChannelAlerts.key, item = pinnedChannelAlerts),
+            ActivityPinRow(key = pinnedTask.key, item = pinnedTask, placeholder = false),
+            ActivityPinRow(key = pinnedThreadLaunch.key, item = pinnedThreadLaunch, placeholder = false),
+            ActivityPinRow(key = pinnedThreadCustomers.key, item = pinnedThreadCustomers, placeholder = false),
+            ActivityPinRow(key = pinnedChannelRelease.key, item = pinnedChannelRelease, placeholder = false),
+            ActivityPinRow(key = pinnedChannelAlerts.key, item = pinnedChannelAlerts, placeholder = false),
         )
     val todayRow =
         InboxItem(
