@@ -8631,4 +8631,16 @@
     <string name="agent_reminder_runs_when_date_at">%1$s %2$s</string>
     <string name="agent_reminder_runs_duration_days_one">%1$d 天</string>
     <string name="agent_reminder_runs_duration_days_other">%1$d 天</string>
+    <string name="activity_pins_heading">已置顶</string>
+    <string name="activity_pins_pin">在动态中置顶</string>
+    <string name="activity_pins_unpin">取消动态置顶</string>
+    <string name="activity_pins_more">再显示 %1$d 条</string>
+    <string name="activity_pins_fewer">收起</string>
+    <string name="activity_pins_unread">%1$d 条未读</string>
+    <string name="activity_pins_pinned_toast">已在动态中置顶</string>
+    <string name="activity_pins_unpinned_toast">已取消动态置顶</string>
+    <string name="activity_pins_full">最多置顶 %1$d 项，请先取消一项。</string>
+    <string name="activity_pins_pin_failed">置顶失败，请重试。</string>
+    <string name="activity_pins_unpin_failed">取消置顶失败，请重试。</string>
+    <string name="activity_pins_move_failed">移动失败，请重试。</string>
 </resources>

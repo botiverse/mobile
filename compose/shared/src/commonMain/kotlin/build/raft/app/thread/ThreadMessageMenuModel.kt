@@ -429,6 +429,7 @@ internal fun RaftThreadMessageItem.withThreadReplyFacts(metadata: ThreadReplyMet
 internal const val MARK_THREAD_UNREAD_ACTION = "markThreadUnread"
 internal const val FOLLOW_THREAD_ACTION = "followMessageThread"
 internal const val UNFOLLOW_THREAD_ACTION = "unfollowMessageThread"
+internal const val NOTE_THREAD_FOLLOWED_LOCALLY_ACTION = "noteThreadFollowedLocally"
 
 /** raft-ui `FollowThreadIcon` / `UnfollowThreadIcon`, as web MessageItem's menu draws them. */
 internal fun threadFollowMenuIcon(isFollowed: Boolean): RaftLucideIconName =

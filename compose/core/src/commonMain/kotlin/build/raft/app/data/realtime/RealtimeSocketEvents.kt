@@ -159,6 +159,13 @@ object RealtimeSocketEvents {
      */
     const val ActivityDoneUpdated = GeneratedRealtimeContract.SocketEvent.ActivityDoneUpdated
     /**
+     * `activity_pins:updated` (`#proj-chat:#78`, botiverse/slock `packages/shared/src/activityPins.ts`):
+     * the person's Activity pins on `serverId` changed (pinned, unpinned, reordered, or unpinned by
+     * Done / Unfollow) on one of their devices. Sent to their own `user:<id>` room after commit;
+     * carries `{ serverId }` only (clients refetch `GET /api/activity/pins`).
+     */
+    const val ActivityPinsUpdated = GeneratedRealtimeContract.SocketEvent.ActivityPinsUpdated
+    /**
      * `to-answer:changed` (botiverse/slock #17252 / #17261, `packages/shared/src/toAnswer.ts`,
      * `docs/contracts/to-answer.md`): sent to the `user:<id>:server:<id>` room of each person who
      * may list an action card when one is posted (`opened`) or stops waiting (`ended`). No card
@@ -285,7 +292,7 @@ object RealtimeSocketEvents {
         // server's socket is open: the app shows other workspaces' notifications too (contract §4.5).
         // notification_prefs:updated is applied by its payload serverId too (levels, the badge's
         // server levels); a channel mute names a channel id the other server's Home does not hold.
-        setOf(AppearanceUpdated, NotificationPush, NotificationRetract, NotificationPrefsUpdated)
+        setOf(AppearanceUpdated, NotificationPush, NotificationRetract, NotificationPrefsUpdated, ActivityPinsUpdated)
 
     /**
      * Every server event the transports subscribe to: exactly the contract's `serverWireEvents`

@@ -2205,6 +2205,8 @@ internal data class TaskConversationHeaderChrome(
     val onToggleHeadFloat: () -> Unit,
     val onViewInChannel: () -> Unit,
     val onToggleFollow: () -> Unit,
+    /** Local-only follow note (server auto-follow on Activity pin) with no Follow POST. */
+    val onNoteFollowedLocally: (() -> Unit)? = null,
     /** Delete task (the ⋯ menu's last row); null for a reader who may not delete it. */
     val onDeleteTask: (() -> Unit)? = null,
     /**
@@ -2221,6 +2223,7 @@ internal fun TaskSummary.taskConversationHeaderChrome(
     onToggleHeadFloat: () -> Unit,
     onViewInChannel: () -> Unit,
     onToggleFollow: (currentlyFollowed: Boolean) -> Unit,
+    onNoteFollowedLocally: (() -> Unit)? = null,
     serverId: String? = null,
     onDeleteTask: (() -> Unit)? = null,
     viewerUserId: String? = null,
@@ -2252,6 +2255,7 @@ internal fun TaskSummary.taskConversationHeaderChrome(
         onToggleHeadFloat = onToggleHeadFloat,
         onViewInChannel = onViewInChannel,
         onToggleFollow = { followed?.let(onToggleFollow) },
+        onNoteFollowedLocally = onNoteFollowedLocally,
         onDeleteTask = onDeleteTask,
         readOnlyReason = readOnlyReason,
     )

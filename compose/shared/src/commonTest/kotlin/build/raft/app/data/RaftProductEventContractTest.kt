@@ -67,7 +67,7 @@ class RaftProductEventContractTest {
             listOf(
                 "search", "open_menu", "open_details", "open_lounge", "start_call",
                 "close_details", "open_profile", "open_dm", "expand", "restore", "scroll_to_start", "view_in_channel",
-                "open_followers", "open_timeline", "mark_unread", "follow", "unfollow", "move_left", "move_right", "close",
+                "open_followers", "open_timeline", "mark_unread", "follow", "unfollow", "pin", "unpin", "move_left", "move_right", "close",
                 "remove_follower", "open_announcement", "copy_link", "open_announcement_settings",
                 "copy_name", "open_members",
             )
@@ -84,7 +84,7 @@ class RaftProductEventContractTest {
         val SidebarActionSurfaces = listOf("row_menu", "section_header", "section_menu", "surface_menu")
         val SidebarRowKinds = listOf("channel", "dm", "agent_dm", "lounge")
         val ActivityActions =
-            listOf("open_menu", "mark_read", "mark_unread", "done", "follow", "unfollow", "mute", "unmute", "unfollow_artifact")
+            listOf("open_menu", "mark_read", "mark_unread", "done", "follow", "unfollow", "mute", "unmute", "unfollow_artifact", "pin", "unpin")
         val ActivityActionSurfaces = listOf("row_menu", "row_button")
     }
 

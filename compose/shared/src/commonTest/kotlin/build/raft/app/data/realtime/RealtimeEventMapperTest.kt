@@ -3,6 +3,7 @@ package build.raft.app.data.realtime
 import build.raft.app.data.SettingsServerSidebarPinnedItem
 import build.raft.app.data.TaskWireDto
 import build.raft.app.data.toTaskSummary
+import build.raft.app.model.ActivityPinsUpdated
 import build.raft.app.model.AgentActivitySubscribed
 import build.raft.app.model.ChannelAuthorityUpdated
 import build.raft.app.model.ProductFeedbackUnreadUpdated
@@ -1844,5 +1845,20 @@ class RealtimeEventMapperTest {
                 mapper.map(RealtimeSocketEvents.Heartbeat, """{"seq":120,"scopeSeqs":["ch-1"]}""")
             )
         assertNull(nonObjectScopes.scopeSeqs)
+    }
+
+    @Test
+    fun activityPinsUpdatedMapsServerIdAndIsUserScopedServerEvent() {
+        assertTrue(RealtimeSocketEvents.ActivityPinsUpdated in RealtimeSocketEvents.ServerWireEvents)
+        assertTrue(RealtimeSocketEvents.ActivityPinsUpdated in RealtimeSocketEvents.UserScopedServerEvents)
+
+        val mapper = RealtimeEventMapper()
+        val mapped =
+            assertIs<ActivityPinsUpdated>(
+                mapper.map(RealtimeSocketEvents.ActivityPinsUpdated, """{"serverId":"srv-42"}""")
+            )
+        assertEquals("srv-42", mapped.serverId.value)
+        assertNull(mapper.map(RealtimeSocketEvents.ActivityPinsUpdated, """{"serverId":"   "}"""))
+        assertNull(mapper.map(RealtimeSocketEvents.ActivityPinsUpdated, """{}"""))
     }
 }

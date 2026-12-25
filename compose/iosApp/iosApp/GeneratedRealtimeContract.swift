@@ -110,6 +110,7 @@ enum GeneratedRealtimeContract {
         static let feedbackReportSessionRecord = "feedback_report:session_record"
         static let activityChanged = "activity:changed"
         static let activityDoneUpdated = "activity_done:updated"
+        static let activityPinsUpdated = "activity_pins:updated"
         static let toAnswerChanged = "to-answer:changed"
         static let announcementNew = "announcement:new"
         static let reminderFired = "reminder:fired"
@@ -192,6 +193,7 @@ enum GeneratedRealtimeContract {
             SocketEvent.feedbackReportSessionRecord,
             SocketEvent.activityChanged,
             SocketEvent.activityDoneUpdated,
+            SocketEvent.activityPinsUpdated,
             SocketEvent.toAnswerChanged,
             SocketEvent.announcementNew,
             SocketEvent.reminderFired,

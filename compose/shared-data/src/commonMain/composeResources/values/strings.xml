@@ -8632,4 +8632,16 @@
     <string name="agent_reminder_runs_when_date_at">%1$s at %2$s</string>
     <string name="agent_reminder_runs_duration_days_one">%1$d day</string>
     <string name="agent_reminder_runs_duration_days_other">%1$d days</string>
+    <string name="activity_pins_heading">Pinned</string>
+    <string name="activity_pins_pin">Pin in Activity</string>
+    <string name="activity_pins_unpin">Unpin from Activity</string>
+    <string name="activity_pins_more">Show %1$d more</string>
+    <string name="activity_pins_fewer">Show fewer</string>
+    <string name="activity_pins_unread">%1$d unread</string>
+    <string name="activity_pins_pinned_toast">Pinned in Activity</string>
+    <string name="activity_pins_unpinned_toast">Unpinned from Activity</string>
+    <string name="activity_pins_full">You can pin up to %1$d items. Unpin one first.</string>
+    <string name="activity_pins_pin_failed">Couldn't pin it. Try again.</string>
+    <string name="activity_pins_unpin_failed">Couldn't unpin it. Try again.</string>
+    <string name="activity_pins_move_failed">Couldn't move it. Try again.</string>
 </resources>

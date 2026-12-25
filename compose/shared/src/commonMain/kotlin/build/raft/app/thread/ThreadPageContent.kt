@@ -20,8 +20,15 @@ import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.raftToastAvoid
+import build.raft.app.base.Utils
+import build.raft.app.data.ACTIVITY_PINS_FEATURE_FLAG_KEY
+import build.raft.app.data.ACTIVITY_PINS_MAX
+import build.raft.app.data.PinActivityOutcome
+import build.raft.app.data.RaftSharedStoreRegistry
+import build.raft.app.data.SharedActivityIntent
 import build.raft.app.data.ThreadFindIntent
 import build.raft.app.data.RaftProductEvents
+import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
 import build.raft.app.components.RaftUiBanner
 import build.raft.app.components.RaftUiBannerSize
 import build.raft.app.components.RaftUiBannerStatus
@@ -35,6 +42,7 @@ import build.raft.app.data.ForwardMessageTargetRepository
 import build.raft.app.data.RaftEventBus
 import build.raft.app.data.DataResult
 import build.raft.app.data.map
+import build.raft.app.get
 import build.raft.app.iconName
 import build.raft.app.messages
 import build.raft.app.data.SharedMembersChannelSuggestionSlice
@@ -1277,6 +1285,110 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                         serverId = forwardServerId?.value,
                         allowUpdating = !renderEarlyLoadingShell && payload.status != "loading",
                     )
+                // #proj-chat:#78: Pin in Activity / Unpin from Activity in open reply-thread and
+                // task-conversation ⋯ menus (web ThreadOverflowMenu + useThreadPinCommand).
+                val isTaskConversationSurface = payload.isTaskConversationSurface()
+                val supportsThreadActivityPin = isTaskConversationSurface || isReplyThread
+                val pinServerId = forwardServerId?.takeIf { supportsThreadActivityPin }
+                val pinThreadChannelId =
+                    if (!supportsThreadActivityPin) {
+                        null
+                    } else if (isTaskConversationSurface) {
+                        payload.resolveThreadRouteIdentity().timelineChannelId
+                            ?: payload.streamChannelId?.trim()?.takeIf { it.isNotBlank() }
+                            ?: payload.sourceThreadId?.trim()?.takeIf { it.isNotBlank() }
+                    } else {
+                        originReplyMetadata?.threadChannelId?.trim()?.takeIf { it.isNotBlank() }
+                            ?: payload.resolveThreadRouteIdentity().timelineChannelId
+                    }
+                val pinPager = LocalActivity.current.getPager() as Pager
+                val pinBridge = remember(pinPager) { Utils.bridgeModule(pinPager.pagerId) }
+                val pinSharedStores = remember(pinBridge) { RaftSharedStoreRegistry.get(pinBridge) }
+                val pinFlagRevision by pinSharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
+                val pinOverrideRevision by
+                    ProcessDiagnosticFeatureFlagOverrides.registry
+                        .revisionFor(ACTIVITY_PINS_FEATURE_FLAG_KEY)
+                        .collectAsState()
+                val activityPinsEnabled =
+                    remember(pinSharedStores, pinServerId, pinFlagRevision, pinOverrideRevision) {
+                        pinServerId != null && pinSharedStores.serverFeatureFlags.isActivityPinsEnabled(pinServerId)
+                    }
+                val activityPinsState by pinSharedStores.activityPinsStore.state.collectAsState()
+                LaunchedEffect(activityPinsEnabled, pinServerId) {
+                    if (activityPinsEnabled && pinServerId != null) {
+                        pinSharedStores.activityPinsStore.ensureLoaded(pinServerId.value)
+                    }
+                }
+                val canShowActivityPin =
+                    activityPinsEnabled &&
+                        pinServerId != null &&
+                        pinThreadChannelId != null &&
+                        activityPinsState.serverId == pinServerId.value &&
+                        activityPinsState.loaded
+                val headerActivityPinned: Boolean? =
+                    if (canShowActivityPin && pinThreadChannelId != null) {
+                        activityPinsState.isThreadPinned(pinThreadChannelId)
+                    } else {
+                        null
+                    }
+                val pinnedToastLabel = stringResource(Res.string.activity_pins_pinned_toast)
+                val unpinnedToastLabel = stringResource(Res.string.activity_pins_unpinned_toast)
+                val pinsFullToastLabel = stringResource(Res.string.activity_pins_full, ACTIVITY_PINS_MAX)
+                val pinFailedToastLabel = stringResource(Res.string.activity_pins_pin_failed)
+                val unpinFailedToastLabel = stringResource(Res.string.activity_pins_unpin_failed)
+                val onToggleHeaderActivityPin: (() -> Unit)? =
+                    if (canShowActivityPin && pinServerId != null && pinThreadChannelId != null) {
+                        val pinnedNow = headerActivityPinned == true
+                        val parentMessageId =
+                            if (isTaskConversationSurface) null
+                            else timelineSlice.originMessage?.id ?: payload.parentMessageId
+                        val taskFollowedBeforePin = data.taskConversationChrome?.followed == true
+                        val onNoteTaskFollowedLocally = data.taskConversationChrome?.onNoteFollowedLocally
+                        {
+                            shareExportScope.launch {
+                                if (pinnedNow) {
+                                    val unpinned =
+                                        pinSharedStores.activityPinsStore.unpinThread(
+                                            serverId = pinServerId.value,
+                                            threadChannelId = pinThreadChannelId,
+                                        )
+                                    pinBridge.toast(if (unpinned) unpinnedToastLabel else unpinFailedToastLabel)
+                                } else {
+                                    when (
+                                        pinSharedStores.activityPinsStore.pinThread(
+                                            serverId = pinServerId.value,
+                                            threadChannelId = pinThreadChannelId,
+                                        )
+                                    ) {
+                                        PinActivityOutcome.Pinned -> {
+                                            // Server auto-follows an unfollowed thread/task on pin;
+                                            // mirror locally with zero separate Follow POST.
+                                            if (isTaskConversationSurface) {
+                                                if (!taskFollowedBeforePin) {
+                                                    onNoteTaskFollowedLocally?.invoke()
+                                                    pinSharedStores.homeActivityStoreOrNull(adaptiveStoreScope)?.dispatch(
+                                                        SharedActivityIntent.NoteThreadFollowedLocally(pinThreadChannelId)
+                                                    )
+                                                }
+                                            } else {
+                                                onThreadEvent(
+                                                    NOTE_THREAD_FOLLOWED_LOCALLY_ACTION,
+                                                    parentMessageId,
+                                                    pinThreadChannelId,
+                                                    null,
+                                                )
+                                            }
+                                            pinBridge.toast(pinnedToastLabel)
+                                        }
+                                        PinActivityOutcome.Full -> pinBridge.toast(pinsFullToastLabel)
+                                        PinActivityOutcome.Failed -> pinBridge.toast(pinFailedToastLabel)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        null
+                    }
                 ThreadPageHeader(
                     onOpenTimeline =
                         threadOutline?.openTimelineAction(
@@ -1388,6 +1500,8 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                         markUnreadThreadChannelId?.let { threadChannelId ->
                             { onThreadEvent(MARK_THREAD_UNREAD_ACTION, null, threadChannelId, null) }
                         },
+                    activityPinned = headerActivityPinned,
+                    onToggleActivityPin = onToggleHeaderActivityPin,
                     sideCardToggles =
                         if (sideCardsEnabled) {
                             ThreadHeaderSideCardToggles(

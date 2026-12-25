@@ -8630,4 +8630,16 @@
     <string name="agent_reminder_runs_when_date_at">%1$s в %2$s</string>
     <string name="agent_reminder_runs_duration_days_one">%1$d день</string>
     <string name="agent_reminder_runs_duration_days_other">%1$d дня</string>
+    <string name="activity_pins_heading">Закреплённые</string>
+    <string name="activity_pins_pin">Закрепить в Активности</string>
+    <string name="activity_pins_unpin">Открепить в Активности</string>
+    <string name="activity_pins_more">Показать ещё %1$d</string>
+    <string name="activity_pins_fewer">Свернуть</string>
+    <string name="activity_pins_unread">Непрочитанных: %1$d</string>
+    <string name="activity_pins_pinned_toast">Закреплено в Активности</string>
+    <string name="activity_pins_unpinned_toast">Откреплено в Активности</string>
+    <string name="activity_pins_full">Можно закрепить не больше %1$d. Сначала открепите что-нибудь.</string>
+    <string name="activity_pins_pin_failed">Не удалось закрепить. Попробуйте ещё раз.</string>
+    <string name="activity_pins_unpin_failed">Не удалось открепить. Попробуйте ещё раз.</string>
+    <string name="activity_pins_move_failed">Не удалось переместить. Попробуйте ещё раз.</string>
 </resources>

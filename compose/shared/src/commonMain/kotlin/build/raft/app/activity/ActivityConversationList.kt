@@ -1259,8 +1259,14 @@ internal fun ActivityMemberFace(
 /** The avatar / tile inside raft-ui's 36dp `InboxItemLeading` slot is the 35dp md step. */
 private val ConversationLeadingAvatar = 35.dp
 
+/** Compact pinned row leading avatar/tile (27dp sm step inside the 35dp leading slot). */
+private val ConversationCompactLeadingAvatar = 27.dp
+
 /** The glyph inside the 35dp channel / DM tile. */
 private val ConversationTileGlyph = 18.dp
+
+/** The glyph inside the 27dp compact pinned channel / DM tile. */
+private val ConversationCompactTileGlyph = 14.dp
 
 /** `before:left-16`: the hairline starts where the text column starts. */
 private val ConversationDividerStart = 64.dp
@@ -1459,6 +1465,8 @@ internal fun ActivityConversationListRow(
     accessibilityActionIds: List<String> = emptyList(),
     onAccessibilityAction: (actionId: String) -> Unit = {},
     layout: ActivityRowLayout = activityRowLayout,
+    /** Drawn inside Activity's Pinned group: compact 1-line row without timestamp, latest preview, or reply tiers. */
+    inPinnedGroup: Boolean = false,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -1586,6 +1594,13 @@ internal fun ActivityConversationListRow(
                     .raftSafeAreaHorizontalPadding(),
             contentAlignment = Alignment.CenterStart,
         ) {
+            val effectiveMinHeight =
+                if (inPinnedGroup) {
+                    if (RaftTheme.pointerInput == RaftPointerInput.Fine) 0.dp else 44.dp
+                } else {
+                    layout.minHeight
+                }
+            val effectivePadY = if (inPinnedGroup) 6.dp else layout.padY
             Row(
                 modifier =
                     Modifier
@@ -1610,24 +1625,25 @@ internal fun ActivityConversationListRow(
                             }
                             if (accessibilityActions.isNotEmpty()) customActions = accessibilityActions
                         }
-                        .heightIn(min = layout.minHeight)
-                        .padding(start = layout.contentPadX, end = layout.contentPadX + doneRoom, top = layout.padY, bottom = layout.padY),
+                        .heightIn(min = effectiveMinHeight)
+                        .padding(start = layout.contentPadX, end = layout.contentPadX + doneRoom, top = effectivePadY, bottom = effectivePadY),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.Top,
+                verticalAlignment = if (inPinnedGroup) Alignment.CenterVertically else Alignment.Top,
             ) {
                 ActivityConversationLeading(
                     model = model,
                     fallbackLabel = item.channelName,
                     agentStatusResolver = agentStatusResolver,
+                    compact = inPinnedGroup,
                     modifier =
                         when {
-                            layout.leadingTopPadding > 0.dp -> Modifier.padding(top = layout.leadingTopPadding)
+                            !inPinnedGroup && layout.leadingTopPadding > 0.dp -> Modifier.padding(top = layout.leadingTopPadding)
                             else -> Modifier
                         },
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    // Line 1: title (+ task badge) and, at its end, the time (raft-ui InboxItem: the
-                    // timestamp sits beside the title only, so it never narrows the excerpt below).
+                    // Line 1: title (+ task badge) and, at its end, either the compact pinned marks
+                    // (no timestamp/preview) or the time (ordinary Activity rows).
                     Row(
                         modifier = Modifier.height(titleLine),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1663,9 +1679,40 @@ internal fun ActivityConversationListRow(
                                     taskStatus = model.taskStatus,
                                 )
                             }
+                            if (inPinnedGroup) {
+                                val pinnedPlaceSubtitle =
+                                    when {
+                                        item.kind == InboxItemKind.Object -> model.objectLine?.home
+                                        model.threadChannelLabelVisible ->
+                                            loungeTitle?.takeIf { model.threadChannelLabel != null && !model.taskConversation }
+                                                ?: model.threadChannelLabel
+                                        else -> null
+                                    }?.trim()?.takeIf { it.isNotEmpty() }
+                                if (pinnedPlaceSubtitle != null) {
+                                    RaftText(
+                                        text = pinnedPlaceSubtitle,
+                                        modifier = Modifier.widthIn(max = 120.dp),
+                                        style = typography.caption,
+                                        color = colors.foregroundHint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
-                        ActivityConversationTime(item, timeContext, pointerHovering || hoverPreview)
+                        if (inPinnedGroup) {
+                            ActivityConversationMarks(
+                                model = model,
+                                marksHeight = titleLine,
+                                taskStatusPixelOnly = layout.twoLinePreview,
+                                taskWaitingPixelOnly = narrowRow,
+                                timeContext = timeContext,
+                            )
+                        } else {
+                            ActivityConversationTime(item, timeContext, pointerHovering || hoverPreview)
+                        }
                     }
+                    if (!inPinnedGroup) {
                     // One AnnotatedString for "#channel · [face] Sender: preview" so the line truncates as a
                     // whole like web's InboxItemBody: a long channel name ellipsizes the line instead of
                     // starving the preview to zero width. The sender face rides inline as a placeholder.
@@ -1786,6 +1833,7 @@ internal fun ActivityConversationListRow(
                     )
                     model.replyTiers?.let { replyTiers ->
                         ActivityReplyTiers(replyTiers = replyTiers, timeContext = timeContext)
+                    }
                     }
                 }
             }
@@ -1940,8 +1988,13 @@ internal fun ActivityConversationLeading(
     fallbackLabel: String,
     agentStatusResolver: RaftAgentStatusResolver,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val colors = RaftTheme.colors
+    val avatarSize = if (compact) ConversationCompactLeadingAvatar else ConversationLeadingAvatar
+    val tileSize = if (compact) RaftIconTileSize.Sm else RaftIconTileSize.Md
+    val tileGlyphSize = if (compact) ConversationCompactTileGlyph else ConversationTileGlyph
+    val statusDotSize = if (compact) 8.dp else 9.dp
     // Draft (cindyz, icon flip): a thread or task in a channel leads with the thread / task mark in the
     // tile and the channel's glyph in the corner badge. A thread in a DM keeps its peer's face with the
     // thread badge (DM rows unchanged).
@@ -1987,7 +2040,7 @@ internal fun ActivityConversationLeading(
                 avatarWireValue = lounge.avatarWireValue,
                 label = lounge.agentName,
                 cacheServerId = null,
-                avatarSize = ConversationLeadingAvatar,
+                avatarSize = avatarSize,
             )
         } else if (peer != null) {
             val label = peer.displayName ?: fallbackLabel
@@ -2006,8 +2059,8 @@ internal fun ActivityConversationLeading(
                 }
             RaftAvatarWithStatus(
                 statusColor = status?.color,
-                avatarSize = ConversationLeadingAvatar,
-                statusSize = 9.dp,
+                avatarSize = avatarSize,
+                statusSize = statusDotSize,
             ) {
                 ActivityMemberFace(
                     identity =
@@ -2017,25 +2070,25 @@ internal fun ActivityConversationLeading(
                             label = label,
                             senderId = peer.peerId,
                         ),
-                    avatarSize = ConversationLeadingAvatar,
+                    avatarSize = avatarSize,
                 )
             }
         } else {
             // A channel is a place, not a face: the neutral tile at the avatar's 35dp step, with the
             // channel's own glyph as the Home sidebar draws it. A DM (or a thread in one) whose peer is
             // not loaded yet shows the DM glyph in the tile's ink (web `DirectMessageIcon`), never `#`.
-            RaftIconTile(size = RaftIconTileSize.Md) {
+            RaftIconTile(size = tileSize) {
                 val objectIcon = model.objectIcon
                 if (flipped && model.taskConversation) {
-                    RaftLucideIcon(RaftLucideIconName.ListTodo, Modifier.size(ConversationTileGlyph), color = raftArgbHex(colors.foregroundMuted))
+                    RaftLucideIcon(RaftLucideIconName.ListTodo, Modifier.size(tileGlyphSize), color = raftArgbHex(colors.foregroundMuted))
                 } else if (flipped) {
-                    RaftConversationKindIcon(RaftConversationKindGlyph.Thread, size = ConversationTileGlyph)
+                    RaftConversationKindIcon(RaftConversationKindGlyph.Thread, size = tileGlyphSize)
                 } else if (model.leadingKind == ActivityConversationLeadingKind.Object && objectIcon != null) {
-                    RaftLucideIcon(objectIcon, Modifier.size(ConversationTileGlyph), color = raftArgbHex(colors.foregroundMuted))
+                    RaftLucideIcon(objectIcon, Modifier.size(tileGlyphSize), color = raftArgbHex(colors.foregroundMuted))
                 } else if (model.leadingKind == ActivityConversationLeadingKind.DirectMessage || model.threadInDirectMessage) {
-                    RaftConversationKindIcon(RaftConversationKindGlyph.DirectMessage, size = ConversationTileGlyph)
+                    RaftConversationKindIcon(RaftConversationKindGlyph.DirectMessage, size = tileGlyphSize)
                 } else {
-                    HomeSidebarChannelGlyph(model.channelSymbol, size = ConversationTileGlyph)
+                    HomeSidebarChannelGlyph(model.channelSymbol, size = tileGlyphSize)
                 }
             }
         }

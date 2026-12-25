@@ -8630,4 +8630,16 @@
     <string name="agent_reminder_runs_when_date_at">%1$s %2$s</string>
     <string name="agent_reminder_runs_duration_days_one">%1$d일</string>
     <string name="agent_reminder_runs_duration_days_other">%1$d일</string>
+    <string name="activity_pins_heading">고정됨</string>
+    <string name="activity_pins_pin">활동에 고정</string>
+    <string name="activity_pins_unpin">활동에서 고정 해제</string>
+    <string name="activity_pins_more">%1$d개 더 보기</string>
+    <string name="activity_pins_fewer">접기</string>
+    <string name="activity_pins_unread">읽지 않음 %1$d개</string>
+    <string name="activity_pins_pinned_toast">활동에 고정했어요</string>
+    <string name="activity_pins_unpinned_toast">활동에서 고정 해제했어요</string>
+    <string name="activity_pins_full">최대 %1$d개까지 고정할 수 있어요. 먼저 하나를 해제해 주세요.</string>
+    <string name="activity_pins_pin_failed">고정하지 못했어요. 다시 시도해 주세요.</string>
+    <string name="activity_pins_unpin_failed">고정을 해제하지 못했어요. 다시 시도해 주세요.</string>
+    <string name="activity_pins_move_failed">옮기지 못했어요. 다시 시도해 주세요.</string>
 </resources>

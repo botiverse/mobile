@@ -661,6 +661,16 @@ const val REMINDER_RUNS_FEATURE_FLAG_KEY: String = "reminder_runs_v0"
  */
 const val AGENT_DM_POLICY_FEATURE_FLAG_KEY: String = "agent_dm_policy_v0"
 
+/**
+ * Activity Pins (`#proj-chat:#78`, botiverse/slock `#19946`/`#19949`/`#19967`/`#19970`,
+ * `ACTIVITY_PINS_FLAG_KEY`): per server, default OFF (unresolved or missing evaluates false;
+ * non-last-known). When ON, Activity shows a collapsible, reorderable Pinned group on top of All
+ * backed by `/api/activity/pins` and `activity_pins:updated`, hides the legacy `Pinned` filter,
+ * and offers `Pin in Activity` / `Unpin from Activity` in Activity row menus and open thread/task
+ * `⋯` menus.
+ */
+const val ACTIVITY_PINS_FEATURE_FLAG_KEY: String = "activity_pins_v0"
+
 val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY,
     MOBILE_THREAD_PAGE_SIZE_FEATURE_FLAG_KEY,
@@ -771,6 +781,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     SERVER_DELETE_REFUND_FEATURE_FLAG_KEY,
     // 2026 year-in-review Settings re-entry row (#wg-mobile-sync:#612, default OFF).
     RECAP_2026_FEATURE_FLAG_KEY,
+    // Activity Pins (#proj-chat:#78, botiverse/slock #19946/#19949/#19967/#19970, default OFF).
+    ACTIVITY_PINS_FEATURE_FLAG_KEY,
 )
 
 /**
@@ -1565,6 +1577,14 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isToAnswerListEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, TO_ANSWER_LIST_FEATURE_FLAG_KEY)
+
+    /**
+     * Activity Pins gate (`#proj-chat:#78`, botiverse/slock `ACTIVITY_PINS_FLAG_KEY`,
+     * `#19946`/`#19949`/`#19967`/`#19970`): per server, default OFF (unresolved or missing
+     * evaluates false).
+     */
+    fun isActivityPinsEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, ACTIVITY_PINS_FEATURE_FLAG_KEY)
 
     /**
      * Activity 1-line latest reply preview under channel/DM rows (`#wg-mobile-sync:#556`,

@@ -128,6 +128,7 @@ object GeneratedRealtimeContract {
         const val FeedbackReportSessionRecord = "feedback_report:session_record"
         const val ActivityChanged = "activity:changed"
         const val ActivityDoneUpdated = "activity_done:updated"
+        const val ActivityPinsUpdated = "activity_pins:updated"
         const val ToAnswerChanged = "to-answer:changed"
         const val AnnouncementNew = "announcement:new"
         const val ReminderFired = "reminder:fired"
@@ -210,6 +211,7 @@ object GeneratedRealtimeContract {
             FeedbackReportSessionRecord,
             ActivityChanged,
             ActivityDoneUpdated,
+            ActivityPinsUpdated,
             ToAnswerChanged,
             AnnouncementNew,
             ReminderFired,

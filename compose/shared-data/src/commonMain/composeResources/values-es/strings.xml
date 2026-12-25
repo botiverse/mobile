@@ -8630,4 +8630,16 @@
     <string name="agent_reminder_runs_when_date_at">%1$s a las %2$s</string>
     <string name="agent_reminder_runs_duration_days_one">%1$d día</string>
     <string name="agent_reminder_runs_duration_days_other">%1$d días</string>
+    <string name="activity_pins_heading">Fijados</string>
+    <string name="activity_pins_pin">Fijar en Actividad</string>
+    <string name="activity_pins_unpin">Dejar de fijar en Actividad</string>
+    <string name="activity_pins_more">Mostrar %1$d más</string>
+    <string name="activity_pins_fewer">Mostrar menos</string>
+    <string name="activity_pins_unread">%1$d sin leer</string>
+    <string name="activity_pins_pinned_toast">Fijado en Actividad</string>
+    <string name="activity_pins_unpinned_toast">Ya no está fijado en Actividad</string>
+    <string name="activity_pins_full">Puedes fijar hasta %1$d elementos. Primero deja de fijar uno.</string>
+    <string name="activity_pins_pin_failed">No se pudo fijar. Inténtalo de nuevo.</string>
+    <string name="activity_pins_unpin_failed">No se pudo dejar de fijar. Inténtalo de nuevo.</string>
+    <string name="activity_pins_move_failed">No se pudo mover. Inténtalo de nuevo.</string>
 </resources>
