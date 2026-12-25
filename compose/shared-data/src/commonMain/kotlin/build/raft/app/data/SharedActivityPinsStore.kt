@@ -8,6 +8,7 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -517,17 +518,15 @@ import kotlinx.coroutines.launch
                         }
                     nextPins.mapNotNull { activityPinRefOf(it.item) }
                 }
-            scope.launch {
-                enqueueWrite(cleanServerId) {
-                    val pinResult = repository.pin(ServerId(cleanServerId), ref)
-                    if (pinResult !is DataResult.Content && pinResult !is DataResult.Empty) {
-                        return@enqueueWrite pinResult
-                    }
-                    if (originalIndex > 0 && orderRefs.size > 1) {
-                        repository.reorder(ServerId(cleanServerId), orderRefs)
-                    } else {
-                        pinResult
-                    }
+            enqueueWriteAsync(cleanServerId) {
+                val pinResult = repository.pin(ServerId(cleanServerId), ref)
+                if (pinResult !is DataResult.Content && pinResult !is DataResult.Empty) {
+                    return@enqueueWriteAsync pinResult
+                }
+                if (originalIndex > 0 && orderRefs.size > 1) {
+                    repository.reorder(ServerId(cleanServerId), orderRefs)
+                } else {
+                    pinResult
                 }
             }
         }
@@ -575,16 +574,16 @@ import kotlinx.coroutines.launch
     }
 
     /**
-     * Applies a local Mark as read / unread to a pinned row's copy immediately. Returns a refetch
-     * callback if a pin changed (to call if the write fails or settles), else null.
+     * Applies a local Mark as read / unread to a pinned row's copy immediately. Returns a rollback
+     * callback (restoring the previous pin item and requesting a refetch) if a pin changed, else null.
      */
     fun applyLocalRead(serverId: String?, itemKey: String, read: Boolean): (() -> Unit)? {
         val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val changed =
+        val previousItem =
             synchronized(lock) {
                 val now = _state.value
-                if (now.serverId != cleanServerId || now.pins.isEmpty()) return@synchronized false
-                var patched = false
+                if (now.serverId != cleanServerId || now.pins.isEmpty()) return@synchronized null
+                var prior: InboxItem? = null
                 val nextPins =
                     now.pins.map { pin ->
                         if (pin.key != itemKey) return@map pin
@@ -597,38 +596,64 @@ import kotlinx.coroutines.launch
                         if (nextItem === pin.item) {
                             pin
                         } else {
-                            patched = true
+                            prior = pin.item
                             pin.copy(item = nextItem)
                         }
                     }
-                if (patched) _state.value = now.copy(pins = nextPins)
-                patched
+                if (prior != null) _state.value = now.copy(pins = nextPins)
+                prior
+            } ?: return null
+        return {
+            synchronized(lock) {
+                val now = _state.value
+                if (now.serverId == cleanServerId && now.pins.any { it.key == itemKey }) {
+                    _state.value =
+                        now.copy(
+                            pins = now.pins.map { pin -> if (pin.key == itemKey) pin.copy(item = previousItem) else pin }
+                        )
+                }
             }
-        return if (changed) ({ requestRefetch(cleanServerId) }) else null
+            requestRefetch(cleanServerId)
+        }
     }
 
     /** Applies Mark all read to every unread pinned row copy for [serverId]. */
     fun applyMarkAllRead(serverId: String?): (() -> Unit)? {
         val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val changed =
+        val previousByKey =
             synchronized(lock) {
                 val now = _state.value
-                if (now.serverId != cleanServerId || now.pins.isEmpty()) return@synchronized false
-                var patched = false
+                if (now.serverId != cleanServerId || now.pins.isEmpty()) return@synchronized null
+                val changed = mutableMapOf<String, InboxItem>()
                 val nextPins =
                     now.pins.map { pin ->
                         val nextItem = readItemIfUnread(pin.item)
                         if (nextItem === pin.item) {
                             pin
                         } else {
-                            patched = true
+                            changed[pin.key] = pin.item
                             pin.copy(item = nextItem)
                         }
                     }
-                if (patched) _state.value = now.copy(pins = nextPins)
-                patched
+                if (changed.isNotEmpty()) _state.value = now.copy(pins = nextPins)
+                changed.takeIf { it.isNotEmpty() }
+            } ?: return null
+        return {
+            synchronized(lock) {
+                val now = _state.value
+                if (now.serverId == cleanServerId && now.pins.isNotEmpty()) {
+                    _state.value =
+                        now.copy(
+                            pins =
+                                now.pins.map { pin ->
+                                    val prior = previousByKey[pin.key]
+                                    if (prior != null) pin.copy(item = prior) else pin
+                                }
+                        )
+                }
             }
-        return if (changed) ({ requestRefetch(cleanServerId) }) else null
+            requestRefetch(cleanServerId)
+        }
     }
 
     /** Drops stored pins and queued writes for [serverId]. */
@@ -682,7 +707,12 @@ import kotlinx.coroutines.launch
     private suspend fun enqueueWrite(
         serverId: String,
         send: suspend () -> DataResult<Unit>,
-    ): DataResult<Unit> {
+    ): DataResult<Unit> = enqueueWriteAsync(serverId, send).await()
+
+    private fun enqueueWriteAsync(
+        serverId: String,
+        send: suspend () -> DataResult<Unit>,
+    ): Deferred<DataResult<Unit>> {
         val deferred = CompletableDeferred<DataResult<Unit>>()
         synchronized(lock) {
             val writes = writesOfLocked(serverId)
@@ -722,7 +752,7 @@ import kotlinx.coroutines.launch
                 }
             writes.queueTail = writeJob
         }
-        return deferred.await()
+        return deferred
     }
 }
 

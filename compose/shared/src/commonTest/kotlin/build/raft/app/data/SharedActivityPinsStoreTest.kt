@@ -169,8 +169,8 @@ class SharedActivityPinsStoreTest {
                   "place": {
                     "kind": "channel",
                     "channelId": "ch-quiet",
-                    "channelType": "private",
-                    "title": "ops-quiet"
+                    "channelName": "ops-quiet",
+                    "channelType": "private"
                   }
                 },
                 {
@@ -181,8 +181,7 @@ class SharedActivityPinsStoreTest {
                   "item": null,
                   "place": {
                     "kind": "task",
-                    "channelId": "th-task",
-                    "channelType": "task_conversation",
+                    "threadChannelId": "th-task",
                     "title": "Ship Activity Pins",
                     "parentChannelId": "ch-proj",
                     "parentChannelName": "proj-chat",
@@ -478,7 +477,7 @@ class SharedActivityPinsStoreTest {
 
         // Undo re-inserts at index 1 and sends PUT pin + PUT order (since index > 0).
         restore()
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(listOf("channel:ch-1", obj.key, "channel:ch-3"), store.state.value.pins.map { it.key })
         assertEquals(listOf(ServerId("srv-1") to ActivityPinRef("artifact", "art-1")), repo.pinCalls)
         assertEquals(1, repo.reorderCalls.size)
