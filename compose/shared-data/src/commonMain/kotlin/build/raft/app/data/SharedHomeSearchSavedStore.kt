@@ -239,8 +239,7 @@ private const val SearchDebounceMillis = 250L
         val current = _state.value
         val matchesSaved =
             savedOwner?.serverId?.value == cleanServerId ||
-                savedSyncOwner?.serverId?.value == cleanServerId ||
-                current.saved.server?.id?.value == cleanServerId
+                savedSyncOwner?.serverId?.value == cleanServerId
         var savedChanged = false
         val nextSaved =
             if (matchesSaved && current.saved.items.isNotEmpty()) {
