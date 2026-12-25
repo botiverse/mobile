@@ -2,6 +2,7 @@
 type: fixed
 area: apps
 platforms: [android, ios, desktop]
+pull_request: 7192
 rollout: flag
 flag: mcp_account_model
 ---
