@@ -151,6 +151,9 @@ internal fun activityStore(
     pendingReadAllPollDelayMillis: Long = 1_000L,
     pendingReadAllMaxPolls: Int = 45,
     readAllPostWriteCatchUpMillis: Long = localMutationHoldMillis,
+    activityReadAllTraceSink: (serverId: String, event: ActivityReadAllSettledEvent) -> Unit = { _, _ -> },
+    readAllLeftoverCheckMillis: Long = ActivityReadAllLeftoverCheckMillis,
+    readAllLeftoverAfterHoldMillis: Long = ActivityReadAllLeftoverAfterHoldMillis,
 ): SharedActivityStore =
     SharedActivityStore(
         authStore = authStore,
@@ -221,6 +224,9 @@ internal fun activityStore(
         pendingReadAllPollDelayMillis = pendingReadAllPollDelayMillis,
         pendingReadAllMaxPolls = pendingReadAllMaxPolls,
         readAllPostWriteCatchUpMillis = readAllPostWriteCatchUpMillis,
+        activityReadAllTraceSink = activityReadAllTraceSink,
+        readAllLeftoverCheckMillis = readAllLeftoverCheckMillis,
+        readAllLeftoverAfterHoldMillis = readAllLeftoverAfterHoldMillis,
     )
 
 internal class FakeInboxRepository(

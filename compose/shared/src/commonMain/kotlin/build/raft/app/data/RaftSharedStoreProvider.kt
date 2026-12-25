@@ -5909,6 +5909,7 @@ internal class RaftSharedStoreProvider private constructor(
                 inPlaceCheckSink = RaftClientTraceEvents::emitInPlaceCheck,
                 listRowLoweredSink = RaftClientTraceEvents::emitListRowLowered,
                 activityDoneTraceSink = RaftClientTraceEvents::emitActivityDoneTrace,
+                activityReadAllTraceSink = RaftClientTraceEvents::emitActivityReadAllSettled,
                 jointRemoteReadSink = RaftClientTraceEvents::emitJointRemoteRead,
                 listRecoverySink = RaftClientTraceEvents::emitListRecovery,
                 listRecoverySampleRate = { serverId ->

@@ -663,6 +663,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private val pendingReadAllMaxPolls: Int = 45,
     /** Post-write catch-up window (same 90 s cap as single-row read hold) to suppress pre-read-all totals while RisingWave catches up (`#triage:#988`). */
     private val readAllPostWriteCatchUpMillis: Long = localMutationHoldMillis,
+    /**
+     * `#triage:#1019` (web `slock #20075`): where `slock.activity.read_all_settled` events go
+     * ([RaftClientTraceEvents.emitActivityReadAllSettled] in the app). Must only queue and never throw.
+     */
+    private val activityReadAllTraceSink: (serverId: String, event: ActivityReadAllSettledEvent) -> Unit = { _, _ -> },
+    /** Delay after a Mark all as read write is applied before judging leftover unread (`#triage:#1019`); injectable for virtual time. */
+    private val readAllLeftoverCheckMillis: Long = ActivityReadAllLeftoverCheckMillis,
+    /** Extra grace after the read-all total hold expires before judging (`#triage:#1019`); injectable for virtual time. */
+    private val readAllLeftoverAfterHoldMillis: Long = ActivityReadAllLeftoverAfterHoldMillis,
 ) {
     private val _state = raftStoreState(SharedActivityState(), "SharedActivityStore")
     val state: StateFlow<SharedActivityState> = _state.asStateFlow()
@@ -725,6 +734,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val generation: Long,
         val pending: Boolean,
         val expiresAtMillis: Long,
+        val keptServerAnswer: Boolean = false,
     )
     private val readAllTotalHoldLock = SynchronizedObject()
     private val readAllTotalHolds = HashMap<ActivityOverlayOwner, ReadAllTotalHold>()
@@ -743,6 +753,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     generation = generation,
                     pending = pending,
                     expiresAtMillis = nowMillis() + ttlMillis.coerceAtLeast(1L),
+                    keptServerAnswer = false,
                 )
             generation
         }
@@ -763,8 +774,21 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     existing.copy(
                         pending = false,
                         expiresAtMillis = nowMillis() + readAllPostWriteCatchUpMillis,
+                        keptServerAnswer = false,
                     )
             }
+        }
+    }
+
+    private fun markReadAllTotalHoldKeptServerAnswer(
+        owner: ActivityOverlayOwner?,
+        generation: Long,
+    ) {
+        if (owner == null || generation == 0L) return
+        synchronized(readAllTotalHoldLock) {
+            val existing = readAllTotalHolds[owner] ?: return
+            if (existing.generation != generation || existing.keptServerAnswer) return
+            readAllTotalHolds[owner] = existing.copy(keptServerAnswer = true)
         }
     }
 
@@ -793,6 +817,26 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
         }
     }
+
+    /** `#triage:#1019` (web `slock #20075`): one `slock.activity.read_all_settled` event per Mark all as read press. */
+    private val readAllSettledTrace =
+        ActivityReadAllSettledTracker(
+            scope = scope,
+            nowMillis = nowMillis,
+            readScreen = { _state.value },
+            activeHoldExpiryToWaitMillis = { owner, holdGeneration ->
+                val hold = activeReadAllTotalHold(owner)
+                if (hold != null && hold.generation == holdGeneration && (hold.pending || hold.keptServerAnswer)) {
+                    hold.expiresAtMillis
+                } else {
+                    null
+                }
+            },
+            checkDelayMillis = readAllLeftoverCheckMillis,
+            afterHoldDelayMillis = readAllLeftoverAfterHoldMillis,
+            timerContext = localReadAckHoldContext,
+            sink = activityReadAllTraceSink,
+        )
     /** `inbox_row_position_v1`: `local_read` lowerings waiting for this client's read ack (slock #15197). */
     private val localReadAckHold =
         ActivityLocalReadAckHold(
@@ -1864,6 +1908,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         clearReplyPrewarmState()
         // The shell scope is released (sign-out closes it) or the store is reset: send what is held.
         localReadAckHold.flush(ActivityListRowHeldEnd.Signout)
+        readAllSettledTrace.onOwnerChangedOrReset()
     }
 
     /**
@@ -2548,6 +2593,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
         if (!switched) return
         localReadAckHold.flush(ActivityListRowHeldEnd.ServerSwitch)
+        readAllSettledTrace.onOwnerChangedOrReset()
         diagnosticsLogger(
             "store_load domain=activity phase=server_selected serverId=$serverId " +
                 "warmHit=$warmHit cached=${_state.value.snapshot != null}"
@@ -3285,6 +3331,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         when (write) {
             is SyncCoreViewerStateWrite.MarkedUnread -> {
                 if (write.source == SyncCoreViewerWriteSource.Activity) return
+                forgetUnreadClearedForScopeLocked(write.channelId.value)
+                readAllSettledTrace.noteMarkedUnread(
+                    owner = ActivityOverlayOwner(ownerServer, ownerUser),
+                    scopeId = write.channelId.value,
+                )
                 val snapshot = current.snapshot ?: return
                 val floorUnread = write.unreadCount.coerceAtLeast(1)
                 var delta = 0
@@ -7398,6 +7449,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         // the inbox read on the store scope (a superseded load does not cancel the
                         // shared members flight); on a server switch it took 11s and held the new
                         // server's rows behind the old server's cached ones.
+                        if (ownerChangedForLoad) {
+                            readAllSettledTrace.onOwnerChangedOrReset()
+                        }
+                        val readAllTraceTarget =
+                            if (refresh && filter == InboxFilter.All) {
+                                readAllSettledTrace.captureRequestTarget(serverId = serverId.value, userId = userId)
+                            } else {
+                                null
+                            }
                         val senderProfilesLoad = scope.async { loadSenderProfiles(serverId) }
                         val result =
                             if (refresh) {
@@ -7471,6 +7531,22 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                             result.data.staleReason == null &&
                                             result.data.hasMore
                                     val answeredSnapshot = (result as? DataResult.Content)?.data
+                                    if (readAllTraceTarget != null) {
+                                        when {
+                                            answeredSnapshot != null && answeredSnapshot.staleReason == null ->
+                                                readAllSettledTrace.recordServerAnswer(
+                                                    target = readAllTraceTarget,
+                                                    totalUnreadCount = answeredSnapshot.totalUnreadCount,
+                                                    items = answeredSnapshot.items,
+                                                )
+                                            result is DataResult.Empty ->
+                                                readAllSettledTrace.recordServerAnswer(
+                                                    target = readAllTraceTarget,
+                                                    totalUnreadCount = 0,
+                                                    items = emptyList(),
+                                                )
+                                        }
+                                    }
                                     keptShownOverStale =
                                         withAnsweredRowsForFlips(answeredSnapshot?.items.orEmpty(), answeredSnapshot?.inboxBackend) {
                                             applyLoadResult(
@@ -8290,6 +8366,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 // a pre-write server total flashes a bogus remainder (e.g. 16 unread while
                                 // the Unread list is empty). Keep the local total (0 + any live post-tap
                                 // increments) until the write is terminal and caught up.
+                                markReadAllTotalHoldKeptServerAnswer(owner, readAllHold.generation)
                                 current.totalUnreadCount
                             }
                             else -> {
@@ -8804,6 +8881,19 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 pendingReadAllPollDelayMillis.coerceAtLeast(0L) * pendingReadAllMaxPolls.coerceAtLeast(1) + 15_000L,
             )
         val readAllHoldGeneration = armReadAllTotalHold(overlayOwner, pending = true, ttlMillis = pendingHoldTtl)
+        val traceServerId =
+            previous.ownerServerId?.trim()?.takeIf { it.isNotBlank() }
+                ?: snapshot.server.id.value.trim().takeIf { it.isNotBlank() }
+        val readAllTracePress =
+            traceServerId?.let { sid ->
+                readAllSettledTrace.beginPress(
+                    serverId = sid,
+                    owner = overlayOwner,
+                    items = snapshot.items,
+                    selectedFilter = previous.selectedFilter,
+                    holdGeneration = readAllHoldGeneration,
+                )
+            }
         reduceState(
             SharedActivityIntent.MarkAllRead,
             previous.copy(snapshot = updatedSnapshot, errorCode = null, retainedReadRowKeys = retainedReadRowKeys)
@@ -8811,6 +8901,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         activityPinsStore?.applyMarkAllRead(previous.ownerServerId ?: snapshot.server.id.value)
         scope.launch {
             var readAllHoldSettled = false
+            var readAllTraceSettled = false
             try {
                 withOverlaySettlement(readOverlay, overlayOwner, readGenerations) {
                     val serverId = currentServerId()
@@ -8819,6 +8910,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         ?: DataResult.NoPermission(PermissionBlocker(code = "server_missing"))
                     val pendingMutation = (result as? DataResult.Content)?.data?.pendingMutation
                     if (pendingMutation != null && serverId != null) {
+                        readAllSettledTrace.markPending(readAllTracePress)
                         // `#triage:#988`: `202` means the global read-all was admitted but has not
                         // finished applying on Postgres yet. Wait for `GET /api/read-mutations/frontier`
                         // to report terminal before refreshing unread totals / badge counts.
@@ -8834,6 +8926,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         }
                         readAllHoldSettled = true
                         if (stillSameOwner) {
+                            readAllSettledTrace.onWriteApplied(readAllTracePress, wasPending = true)
+                            readAllTraceSettled = true
                             onUnreadCountsChanged()
                             load(
                                 refresh = true,
@@ -8842,6 +8936,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 intent = SharedActivityIntent.Refresh,
                                 fetchReason = InboxFetchReason.Manual,
                             )
+                        } else {
+                            readAllSettledTrace.onWriteAbandoned(readAllTracePress)
+                            readAllTraceSettled = true
                         }
                         return@withOverlaySettlement
                     }
@@ -8882,6 +8979,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         }
                         transitionReadAllTotalHoldToCatchUp(overlayOwner, readAllHoldGeneration)
                         readAllHoldSettled = true
+                        val stillSameOwner = serverId != null && currentServerId() == serverId && overlayOwner(_state.value) == overlayOwner
+                        if (stillSameOwner) {
+                            readAllSettledTrace.onWriteApplied(readAllTracePress, wasPending = false)
+                        } else {
+                            readAllSettledTrace.onWriteAbandoned(readAllTracePress)
+                        }
+                        readAllTraceSettled = true
                         onUnreadCountsChanged()
                         // Web refreshes in the background after a successful read-all
                         // (slock 1bb70cbeb, inboxStore.ts:1405-1408); the read hold keeps a
@@ -8890,15 +8994,32 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     } else {
                         clearReadAllTotalHold(overlayOwner, readAllHoldGeneration)
                         readAllHoldSettled = true
+                        readAllSettledTrace.onWriteFailed(readAllTracePress)
+                        readAllTraceSettled = true
                         ownActivityRequests.forget(clientRequestId)
                         readOverlay.forgetAll(overlayOwner, readGenerations)
                         onUnreadCountsChanged()
                         refreshAfterFailure(previous, "activity_mark_all_read_failed")
                     }
                 }
+            } catch (cancellation: CancellationException) {
+                if (!readAllTraceSettled) {
+                    readAllSettledTrace.onWriteAbandoned(readAllTracePress)
+                    readAllTraceSettled = true
+                }
+                throw cancellation
+            } catch (error: Throwable) {
+                if (!readAllTraceSettled) {
+                    readAllSettledTrace.onWriteFailed(readAllTracePress)
+                    readAllTraceSettled = true
+                }
+                throw error
             } finally {
                 if (!readAllHoldSettled) {
                     clearReadAllTotalHold(overlayOwner, readAllHoldGeneration)
+                }
+                if (!readAllTraceSettled) {
+                    readAllSettledTrace.onWriteAbandoned(readAllTracePress)
                 }
             }
         }
@@ -10553,6 +10674,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         item.activityRowScopeId()?.let { scopeId ->
             foldLedgerRead(scopeId)
             rowPositions.forgetRead(scopeId)
+            readAllSettledTrace.noteMarkedUnread(overlayOwner(previous), scopeId)
         }
         val updatedItems =
             snapshot.items.map { existing ->
