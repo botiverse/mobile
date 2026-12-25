@@ -43,12 +43,30 @@ import kotlinx.serialization.json.JsonObject
  * App's own toast, web `linkCardExecute.tsx`, slock #13978), and `card.changed.v1`
  * ([APP_LINK_CARD_CHANGED_CAPABILITY]).
  */
-@RaftCoreInternalApi val APP_LINK_CARD_READ_CAPABILITIES: List<String> =
+/**
+ * Shared base capabilities declared by both link-card reads and card-message reads (12 names).
+ * A server before RFC 076 §18 refuses a read declaring more than 16 capabilities with HTTP 400, so
+ * link-card reads ([APP_LINK_CARD_READ_CAPABILITIES]) and card-message reads
+ * ([MESSAGE_CARD_READ_CAPABILITIES]) extend this base independently and never combine
+ * `button.form.*` with `card.execute.v1` / `card.form.*`.
+ */
+@RaftCoreInternalApi val APP_LINK_CARD_BASE_CAPABILITIES: List<String> =
     listOf(
         "card.v2", "inline.v1", "inline.tone.v2", "button.v1", "confirm.v1", "undo.v1", "block.v1", "preview.v3",
         APP_LINK_UNREVIEWED_APP_CAPABILITY, APP_LINK_BADGE_COLOR_CAPABILITY, EXECUTE_TOAST_CAPABILITY,
         APP_LINK_CARD_CHANGED_CAPABILITY,
     )
+
+/**
+ * `button.form.v1` / `button.form.secret.v1` (RFC 076 §18, `LINK_CARD_FORM_CAPABILITY` /
+ * `LINK_CARD_SECRET_INPUT_CAPABILITY`): form dialog and device-side SecretInput sealing on a link
+ * card's execute buttons. Declared only on link-card reads once staging/prod `link_card_forms` is ready.
+ */
+@RaftCoreInternalApi const val APP_LINK_CARD_FORM_CAPABILITY = "button.form.v1"
+@RaftCoreInternalApi const val APP_LINK_CARD_SECRET_INPUT_CAPABILITY = "button.form.secret.v1"
+
+/** Declared on message link-card reads (never includes `card.execute.v1` / `card.form.*`). */
+@RaftCoreInternalApi val APP_LINK_CARD_READ_CAPABILITIES: List<String> = APP_LINK_CARD_BASE_CAPABILITIES
 
 /**
  * `card.changed.v1` (botiverse/slock shared `LINK_CARD_CHANGED_CAPABILITY`; docs/development/app-link-previews.md
@@ -312,14 +330,19 @@ private fun readLinkCardButtonAction(raw: JsonElement?, origin: String): RaftLin
         "read" -> if (obj.hasOnlyKeys(setOf("kind"))) RaftLinkCardButtonAction.Read else null
         "execute" -> {
             val actionId = obj["action_id"].cardString()?.takeIf(LINK_CARD_ACTION_ID::matches) ?: return null
-            when {
-                obj.keys == setOf("kind", "action_id", "confirm") ->
-                    if (obj["confirm"].cardString() == "prepare") RaftLinkCardButtonAction.Execute(actionId, confirm = true) else null
-                obj.keys == setOf("kind", "action_id", "undoWindowMs") -> {
-                    val window = obj["undoWindowMs"].cardSafeInteger()?.takeIf { it in 1000..10000 } ?: return null
-                    RaftLinkCardButtonAction.Execute(actionId, confirm = false, undoWindowMs = window)
-                }
-                else -> null
+            val hasConfirm = "confirm" in obj
+            val hasUndo = "undoWindowMs" in obj
+            if (hasConfirm == hasUndo) return null
+            if (hasConfirm) {
+                if (!obj.hasOnlyKeys(setOf("kind", "action_id", "confirm", "form"))) return null
+                if (obj["confirm"].cardString() != "prepare") return null
+                val form = if ("form" in obj) readMessageCardForm(obj["form"], allowSecret = true) ?: return null else null
+                RaftLinkCardButtonAction.Execute(actionId, confirm = true, form = form)
+            } else {
+                if (!obj.hasOnlyKeys(setOf("kind", "action_id", "undoWindowMs", "form"))) return null
+                val window = obj["undoWindowMs"].cardSafeInteger()?.takeIf { it in 1000..10000 } ?: return null
+                val form = if ("form" in obj) readMessageCardForm(obj["form"], allowSecret = false) ?: return null else null
+                RaftLinkCardButtonAction.Execute(actionId, confirm = false, undoWindowMs = window, form = form)
             }
         }
         else -> null
@@ -415,14 +438,15 @@ private fun readLinkCardReadItem(raw: JsonElement): LinkCardReadItem? {
         }
         "v1" -> {
             if (!obj.hasOnlyKeys(setOf("kind", "url", "app", "preview"))) return null
-            val app = readLinkCardReadApp(obj["app"]) ?: return null
+            val app = readLinkCardReadApp(obj["app"])?.app ?: return null
             val preview = obj["preview"] as? JsonObject ?: return null
             val content = readAppLinkPreviewContent(preview, APP_LINK_PREVIEW_CONTENT_KEYS) ?: return null
             LinkCardReadItem.V1(url, AppLinkResult.Card(url = url, app = app, title = content.first, card = content.second))
         }
         "v2", "v3" -> {
             if (obj.keys != setOf("kind", "url", "app", "preview", "ticket", "actions")) return null
-            val app = readLinkCardReadApp(obj["app"]) ?: return null
+            val readApp = readLinkCardReadApp(obj["app"]) ?: return null
+            val app = readApp.app
             val ticket =
                 when (val value = obj["ticket"]) {
                     is JsonNull -> null
@@ -431,27 +455,44 @@ private fun readLinkCardReadItem(raw: JsonElement): LinkCardReadItem? {
             val actions = obj["actions"] as? JsonArray ?: return null
             if (actions.size > APP_LINK_CARD_V2_MAX_BUTTONS) return null
             val handles = LinkedHashMap<String, String>()
+            val handleExps = LinkedHashMap<String, Long>()
             for (action in actions) {
                 val entry = action as? JsonObject ?: return null
-                if (entry.keys != setOf("action_id", "handle")) return null
+                if (!entry.hasOnlyKeys(setOf("action_id", "handle", "handle_exp"))) return null
+                if ("action_id" !in entry || "handle" !in entry) return null
                 val actionId = entry["action_id"].cardString()?.takeIf(LINK_CARD_ACTION_ID::matches) ?: return null
                 handles[actionId] = entry["handle"].cardString()?.takeIf { it.length in 1..4096 } ?: return null
+                if ("handle_exp" in entry) {
+                    val exp = entry["handle_exp"].cardSafeInteger()?.takeIf { it > 0L } ?: return null
+                    handleExps[actionId] = exp
+                }
             }
             val preview = obj["preview"] as? JsonObject ?: return null
-            if (obj["kind"].cardString() == "v3") return readLinkCardV3Preview(url, app, ticket, preview, handles)
+            if (obj["kind"].cardString() == "v3") return readLinkCardV3Preview(url, readApp, ticket, preview, handles, handleExps)
             if (!preview["version"].isJsonNumberLiteral(2.0)) return null
             when (preview["display"].cardString()) {
                 "card" -> {
                     val keys = setOf("version", "display", "title", "card_revision", "business_revision", "card", "inline")
                     if (!preview.hasOnlyKeys(keys)) return null
                     val title = preview["title"].cardString()?.takeIf { isCardText(it, 1, 160) } ?: return null
-                    if (preview["card_revision"].cardString()?.length !in 1..512) return null
+                    val cardRevision = preview["card_revision"].cardString()?.takeIf { it.length in 1..512 } ?: return null
                     val businessRevision = preview["business_revision"].cardString()?.takeIf { it.length in 1..512 } ?: return null
                     val card = parseRaftAppLinkCardV2(preview["card"] ?: return null, appLinkHrefOrigin(url)) ?: return null
                     val inline = if ("inline" in preview) readAppLinkInline(preview["inline"]) ?: return null else null
                     // The handles and the revision are the chip card's buttons' (web `appLinkResultOfItem`).
                     val result =
-                        AppLinkResult.Card(url = url, app = app, title = title, cardV2 = card, inline = inline, handles = handles, businessRevision = businessRevision)
+                        AppLinkResult.Card(
+                            url = url,
+                            app = app,
+                            title = title,
+                            cardV2 = card,
+                            inline = inline,
+                            handles = handles,
+                            cardRevision = cardRevision,
+                            businessRevision = businessRevision,
+                            sealsTo = linkCardSealsTo(card, readApp, handleExps, cardRevision),
+                            forms = linkCardForms(card),
+                        )
                     LinkCardReadItem.Card(url, result, ticket)
                 }
                 // The link stays plain: `link` is no item, as on the web, and a version 2 connect_account is not drawn
@@ -463,15 +504,24 @@ private fun readLinkCardReadItem(raw: JsonElement): LinkCardReadItem? {
     }
 }
 
+private class ParsedLinkCardReadApp(
+    val app: AppLinkApp,
+    val encryptionKey: RaftAppCardEncryptionKey?,
+    val clientKey: String?,
+)
+
+private val LINK_CARD_READ_APP_KEYS = setOf("id", "name", "icon", "reviewed", "encryption_key", "client_key")
+
 /**
- * `app` of an item (strict `{ id, name, icon }` plus an optional `reviewed`, `LinkCardReadApp`).
- * `reviewed` never drops the card (the web's strict `app` once dropped every unreviewed card, slock
- * #13956). Raft sends it only as `false` (RFC 076 section 17); fail-safe, any value present reads as
- * unreviewed (`reviewed = false`: Raft's confirmation first), and only its absence as reviewed.
+ * `app` of an item (strict `{ id, name, icon, reviewed?, encryption_key?, client_key? }`,
+ * `LinkCardReadApp`). `reviewed` never drops the card (the web's strict `app` once dropped every
+ * unreviewed card, slock #13956): any value present reads as unreviewed (`reviewed = false`).
+ * `encryption_key` and `client_key` are present only when a button carries a SecretInput (RFC 076 §18).
  */
-private fun readLinkCardReadApp(raw: JsonElement?): AppLinkApp? {
+private fun readLinkCardReadApp(raw: JsonElement?): ParsedLinkCardReadApp? {
     val obj = raw as? JsonObject ?: return null
-    if (obj.keys != setOf("id", "name", "icon") && obj.keys != setOf("id", "name", "icon", "reviewed")) return null
+    if (!obj.hasOnlyKeys(LINK_CARD_READ_APP_KEYS)) return null
+    if ("id" !in obj || "name" !in obj || "icon" !in obj) return null
     val reviewed = if ("reviewed" in obj) false else null
     if (obj["id"].cardString()?.length !in 1..200) return null
     val name = obj["name"].cardString()?.takeIf { it.length <= 300 } ?: return null
@@ -480,7 +530,54 @@ private fun readLinkCardReadApp(raw: JsonElement?): AppLinkApp? {
             is JsonNull -> null
             else -> value.cardString()?.takeIf { it.length <= APP_LINK_PREVIEW_URL_MAX_LENGTH } ?: return null
         }
-    return AppLinkApp(name = name, icon = icon, reviewed = reviewed)
+    val encryptionKey =
+        if ("encryption_key" in obj) {
+            readAppCardEncryptionKey(obj["encryption_key"]) ?: return null
+        } else {
+            null
+        }
+    val clientKey =
+        if ("client_key" in obj) {
+            obj["client_key"].cardString()?.takeIf { it.length in 1..200 } ?: return null
+        } else {
+            null
+        }
+    return ParsedLinkCardReadApp(
+        app = AppLinkApp(name = name, icon = icon, reviewed = reviewed),
+        encryptionKey = encryptionKey,
+        clientKey = clientKey,
+    )
+}
+
+/** Per-action [RaftLinkCardSealTo] targets for a link card's SecretInput execute buttons (RFC 076 §18). */
+private fun linkCardSealsTo(
+    card: RaftAppLinkCardV2,
+    readApp: ParsedLinkCardReadApp,
+    handleExps: Map<String, Long>,
+    cardRevision: String,
+): Map<String, RaftLinkCardSealTo> {
+    val key = readApp.encryptionKey ?: return emptyMap()
+    val clientKey = readApp.clientKey ?: return emptyMap()
+    val targets = LinkedHashMap<String, RaftLinkCardSealTo>()
+    for (element in card.elements.values) {
+        val button = element as? RaftLinkCardV2Element.Button ?: continue
+        val action = button.action as? RaftLinkCardButtonAction.Execute ?: continue
+        if (!action.hasSecretInput || !action.confirm) continue
+        val handleExp = handleExps[action.actionId] ?: continue
+        targets[action.actionId] = RaftLinkCardSealTo(key = key, clientKey = clientKey, handleExp = handleExp, revision = cardRevision)
+    }
+    return targets
+}
+
+/** Per-action forms carried by a link card's execute buttons (RFC 076 §18). */
+private fun linkCardForms(card: RaftAppLinkCardV2): Map<String, RaftMessageCardForm> {
+    val forms = LinkedHashMap<String, RaftMessageCardForm>()
+    for (element in card.elements.values) {
+        val button = element as? RaftLinkCardV2Element.Button ?: continue
+        val action = button.action as? RaftLinkCardButtonAction.Execute ?: continue
+        action.form?.let { forms[action.actionId] = it }
+    }
+    return forms
 }
 
 /** `linkCardInlineSchema`; a badge tone this client does not know reads neutral. */
@@ -523,7 +620,15 @@ private val APP_LINK_V3_ITEM_TYPE = Regex("^[a-z0-9._]{1,32}$")
  *  - `connect_account`: [AppLinkResult.Card.connectUrl];
  *  - nothing known (`[]`): no result, the author's plain link.
  */
-private fun readLinkCardV3Preview(url: String, app: AppLinkApp, ticket: String?, preview: JsonObject, handles: Map<String, String> = emptyMap()): LinkCardReadItem? {
+private fun readLinkCardV3Preview(
+    url: String,
+    readApp: ParsedLinkCardReadApp,
+    ticket: String?,
+    preview: JsonObject,
+    handles: Map<String, String> = emptyMap(),
+    handleExps: Map<String, Long> = emptyMap(),
+): LinkCardReadItem? {
+    val app = readApp.app
     if (!preview["version"].isJsonNumberLiteral(3.0)) return null
     if (!preview.hasOnlyKeys(setOf("version", "title", "items"))) return null
     if ("title" in preview && preview["title"].cardString()?.let { isCardText(it, 1, 160) } != true) return null
@@ -575,6 +680,9 @@ private fun readLinkCardV3Preview(url: String, app: AppLinkApp, ticket: String?,
                 block = AppLinkBlockCard(blockOrHover.title, blockOrHover.card, blockOrHover.businessRevision),
                 chip = chipLabel != null,
                 handles = handles,
+                cardRevision = blockOrHover.cardRevision,
+                sealsTo = linkCardSealsTo(blockOrHover.card, readApp, handleExps, blockOrHover.cardRevision),
+                forms = linkCardForms(blockOrHover.card),
             )
         } else {
             AppLinkResult.Card(
@@ -584,14 +692,23 @@ private fun readLinkCardV3Preview(url: String, app: AppLinkApp, ticket: String?,
                 cardV2 = blockOrHover.card,
                 inline = chipLabel,
                 handles = handles,
+                cardRevision = blockOrHover.cardRevision,
                 businessRevision = blockOrHover.businessRevision,
+                sealsTo = linkCardSealsTo(blockOrHover.card, readApp, handleExps, blockOrHover.cardRevision),
+                forms = linkCardForms(blockOrHover.card),
             )
         }
     return LinkCardReadItem.Card(url, result, ticket)
 }
 
 /** A version 3 `card` item: [block] false is `hover`. */
-private class AppLinkV3Card(val block: Boolean, val title: String, val card: RaftAppLinkCardV2, val businessRevision: String)
+private class AppLinkV3Card(
+    val block: Boolean,
+    val title: String,
+    val card: RaftAppLinkCardV2,
+    val cardRevision: String,
+    val businessRevision: String,
+)
 
 private fun readAppLinkV3Card(item: JsonObject, origin: String): AppLinkV3Card? {
     if (!item.hasOnlyKeys(setOf("type", "placement", "title", "card_revision", "business_revision", "card"))) return null
@@ -602,10 +719,10 @@ private fun readAppLinkV3Card(item: JsonObject, origin: String): AppLinkV3Card? 
             else -> return null
         }
     val title = item["title"].cardString()?.takeIf { isCardText(it, 1, 160) } ?: return null
-    if (item["card_revision"].cardString()?.length !in 1..512) return null
+    val cardRevision = item["card_revision"].cardString()?.takeIf { it.length in 1..512 } ?: return null
     val businessRevision = item["business_revision"].cardString()?.takeIf { it.length in 1..512 } ?: return null
     val card = parseRaftAppLinkCardV2(item["card"] ?: return null, origin) ?: return null
-    return AppLinkV3Card(block, title, card, businessRevision)
+    return AppLinkV3Card(block, title, card, cardRevision, businessRevision)
 }
 
 /** A JSON number equal to [value] (zod `z.literal(2)`). */

@@ -27,6 +27,7 @@ import build.raft.app.data.APP_LINK_HANDLE_FRESH_MILLIS
 import build.raft.app.data.AppLinkActionResult
 import build.raft.app.data.AppLinkExecuted
 import build.raft.app.data.AppLinkOperationStatus
+import build.raft.app.data.LINK_CARD_SEAL_MIN_LEFT_MS
 import build.raft.app.data.RaftAppCardEncryptionKey
 import build.raft.app.data.RaftLinkCardOperationHint
 import build.raft.app.data.AppLinkPrepared
@@ -40,6 +41,7 @@ import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.RaftSealedInputsBinding
 import build.raft.app.data.RaftSealedInputsBindingInputs
 import build.raft.app.data.appLinkClientRequestId
+import build.raft.app.data.hasSecretInput
 import build.raft.app.data.sealInputs
 import build.raft.app.data.sealedInputsBinding
 import build.raft.app.fill
@@ -321,6 +323,14 @@ internal class ThreadAppLinkCardPress(
     private var stopped = false
     private var confirming by mutableStateOf<PendingConfirmation?>(null)
 
+    /** What a link-card form's confirmation dialog opened with (RFC 076 §18 `OpenedLinkCardForm`). */
+    internal data class OpenedLinkCardForm(
+        val card: AppLinkResult.Card,
+        val action: RaftLinkCardButtonAction.Execute,
+        val descriptionWords: String,
+        val askedAtMillis: Long,
+    )
+
     /**
      * Raft's confirmation on screen: [prepared] is the App's description of a `confirm: "prepare"`
      * button; null for an undo-window button of an unreviewed App or with a TextInput [form], asked
@@ -337,8 +347,17 @@ internal class ThreadAppLinkCardPress(
         val form: RaftMessageCardForm? = null,
         val sealTo: RaftLinkCardSealTo? = null,
         val executing: Boolean = false,
+        val openedLinkForm: OpenedLinkCardForm? = null,
+        val descriptionChanged: Boolean = false,
     ) {
-        fun withExecuting(value: Boolean): PendingConfirmation =
+        fun copy(
+            handle: String = this.handle,
+            prepared: AppLinkPrepared? = this.prepared,
+            sealTo: RaftLinkCardSealTo? = this.sealTo,
+            executing: Boolean = this.executing,
+            openedLinkForm: OpenedLinkCardForm? = this.openedLinkForm,
+            descriptionChanged: Boolean = this.descriptionChanged,
+        ): PendingConfirmation =
             PendingConfirmation(
                 actionId = actionId,
                 handle = handle,
@@ -349,8 +368,12 @@ internal class ThreadAppLinkCardPress(
                 undoWindowMs = undoWindowMs,
                 form = form,
                 sealTo = sealTo,
-                executing = value,
+                executing = executing,
+                openedLinkForm = openedLinkForm,
+                descriptionChanged = descriptionChanged,
             )
+
+        fun withExecuting(value: Boolean): PendingConfirmation = copy(executing = value)
     }
 
     /** The confirmation waiting on the person, or null. */
@@ -377,10 +400,13 @@ internal class ThreadAppLinkCardPress(
     /**
      * Confirm: a prepared action runs now (sealing SecretInput values after fail-closed re-read when
      * [secrets] is non-null); an undo-window button starts its Undo window with any TextInput [inputs].
+     * For a link card's form (RFC 076 §18), [onKeepOpen] is invoked with [secrets] before clearing them
+     * whenever the dialog stays open without sending (transient read/prepare failure or changed description).
      */
     internal fun confirm(
         inputs: Map<String, String>? = null,
         secrets: MutableMap<String, String>? = null,
+        onKeepOpen: ((Map<String, String>) -> Unit)? = null,
     ) {
         val pending = confirming ?: return
         if (pending.executing) return
@@ -419,6 +445,14 @@ internal class ThreadAppLinkCardPress(
             }
             return
         }
+        val openedLinkForm = pending.openedLinkForm
+        if (openedLinkForm != null) {
+            confirming = pending.copy(executing = true, descriptionChanged = false)
+            scope.launch {
+                confirmLinkCardForm(host, pending, openedLinkForm, inputs, secrets, onKeepOpen)
+            }
+            return
+        }
         if (secrets == null) {
             confirming = null
             running = pending.actionId
@@ -435,6 +469,131 @@ internal class ThreadAppLinkCardPress(
             confirming = null
             run(host, pending.actionId, pending.handle, pending.prepared, pending.requestId, inputs, sealedInputs = sealed)
         }
+    }
+
+    /**
+     * Confirming a form on a link card's button (RFC 076 §18 `checkLinkCardForm` + `keepOpen`):
+     * re-reads the link card, verifies revisions / action / seal target match what the dialog opened
+     * with, silently re-prepares if the handle or confirmation ran out (keeping inputs if the App's
+     * description changed or on transient network/429/5xx failure), then seals once and executes.
+     */
+    private suspend fun confirmLinkCardForm(
+        host: ThreadAppLinkCardActionHost,
+        pending: PendingConfirmation,
+        opened: OpenedLinkCardForm,
+        inputs: Map<String, String>?,
+        secrets: MutableMap<String, String>?,
+        onKeepOpen: ((Map<String, String>) -> Unit)?,
+    ) {
+        fun stayOpen(next: PendingConfirmation) {
+            confirming = next
+            if (secrets != null) {
+                onKeepOpen?.invoke(secrets)
+                secrets.clear()
+            }
+        }
+
+        fun closeAndClear() {
+            confirming = null
+            secrets?.clear()
+        }
+
+        val read = pressReread(host)
+        if (!read) {
+            host.toastWithIntent(refreshFailedText, RaftToastIntent.Warning)
+            stayOpen(pending.copy(executing = false, descriptionChanged = false))
+            return
+        }
+        val fresh = host.held?.invoke(card.url)
+        val matchedButton = fresh?.sameExecuteButton(opened.action)
+        val freshHandle = fresh?.handles?.get(pending.actionId)
+        val freshSealTo = fresh?.sealsTo?.get(pending.actionId)
+        val sealMatches = sameOptionalSealTarget(freshSealTo, pending.sealTo)
+        if (
+            fresh == null ||
+            matchedButton == null ||
+            freshHandle == null ||
+            fresh.claimedRevision.isEmpty() ||
+            fresh.cardRevision != opened.card.cardRevision ||
+            fresh.claimedRevision != opened.card.claimedRevision ||
+            matchedButton.action != opened.action ||
+            !sealMatches
+        ) {
+            host.toastWithIntent(sealStaleText, RaftToastIntent.Warning)
+            closeAndClear()
+            return
+        }
+
+        var execHandle = pending.handle
+        var execPrepared = pending.prepared!!
+        var execSealTo = pending.sealTo
+
+        if (linkCardFormRanOut(opened, pending.sealTo, host.nowMillis())) {
+            val againAskedAt = host.nowMillis()
+            when (val again = host.prepare(freshHandle, fresh.claimedRevision)) {
+                is AppLinkActionResult.Ok -> {
+                    val renewed = again.value
+                    if (renewed.descriptionWords != opened.descriptionWords) {
+                        val updatedOpened =
+                            opened.copy(
+                                card = fresh,
+                                descriptionWords = renewed.descriptionWords,
+                                askedAtMillis = againAskedAt,
+                            )
+                        stayOpen(
+                            pending.copy(
+                                handle = freshHandle,
+                                prepared = renewed,
+                                sealTo = freshSealTo,
+                                executing = false,
+                                openedLinkForm = updatedOpened,
+                                descriptionChanged = true,
+                            ),
+                        )
+                        return
+                    }
+                    execHandle = freshHandle
+                    execPrepared = renewed
+                    execSealTo = freshSealTo
+                }
+                is AppLinkActionResult.Failed -> {
+                    if (again.refused) {
+                        host.toastWithIntent(stateHintText("refused") ?: failedText, RaftToastIntent.Warning)
+                        closeAndClear()
+                        return
+                    }
+                    if (again.httpStatus == 404 || again.httpStatus == 409 || again.httpStatus == 410 || again.outOfDate) {
+                        closeAndClear()
+                        failure(host, again)
+                        return
+                    }
+                    host.errorToast(again.message ?: failedText, again.traceId)
+                    stayOpen(pending.copy(executing = false, descriptionChanged = false))
+                    return
+                }
+            }
+        }
+
+        val sealed =
+            if (secrets != null) {
+                sealReadLinkCardSecrets(
+                    host = host,
+                    actionId = pending.actionId,
+                    handle = execHandle,
+                    prepared = execPrepared,
+                    requestId = pending.requestId,
+                    sealTo = execSealTo,
+                    secrets = secrets,
+                )
+            } else {
+                null
+            }
+        if (secrets != null && sealed == null) {
+            confirming = null
+            return
+        }
+        confirming = null
+        run(host, pending.actionId, execHandle, execPrepared, pending.requestId, inputs, sealedInputs = sealed)
     }
 
     /**
@@ -465,6 +624,36 @@ internal class ThreadAppLinkCardPress(
                 host.toastWithIntent(sealStaleText, RaftToastIntent.Warning)
                 return null
             }
+            sealReadLinkCardSecrets(host, pending.actionId, pending.handle, prepared, pending.requestId, sealTo, secrets)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            // Do not retain or log error details: they may reflect form inputs.
+            host.toastWithIntent(failedText, RaftToastIntent.Warning)
+            null
+        } finally {
+            secrets.clear()
+        }
+    }
+
+    /**
+     * Device-side sealing alone (`sealReadLinkCardSecrets` in `linkCardSeal.ts`), for a target the
+     * caller has already re-read and verified. Always clears [secrets] in `finally`.
+     */
+    private fun sealReadLinkCardSecrets(
+        host: ThreadAppLinkCardActionHost,
+        actionId: String,
+        handle: String,
+        prepared: AppLinkPrepared,
+        requestId: String,
+        sealTo: RaftLinkCardSealTo?,
+        secrets: MutableMap<String, String>,
+    ): String? {
+        return try {
+            if (sealTo == null) {
+                host.toastWithIntent(sealStaleText, RaftToastIntent.Warning)
+                return null
+            }
             val viewerKey = host.viewerKey
             val colon = viewerKey?.indexOf(':') ?: -1
             if (viewerKey == null || colon <= 0 || colon >= viewerKey.length - 1) {
@@ -474,14 +663,14 @@ internal class ThreadAppLinkCardPress(
             val binding =
                 sealedInputsBinding(
                     RaftSealedInputsBindingInputs(
-                        handle = pending.handle,
+                        handle = handle,
                         serverId = viewerKey.substring(colon + 1),
                         userId = viewerKey.substring(0, colon),
                         appClientKey = sealTo.clientKey,
-                        actionId = pending.actionId,
+                        actionId = actionId,
                         preparedId = prepared.preparedActionId,
                         preparedDigest = prepared.preparedDigest,
-                        clientRequestId = pending.requestId,
+                        clientRequestId = requestId,
                         handleExp = sealTo.handleExp,
                     ),
                 )
@@ -585,11 +774,12 @@ internal class ThreadAppLinkCardPress(
             false
         }
 
-    /** The button for [button], or null where it cannot be pressed (no handle, none of Raft's sending: not drawn). */
+    /** The button for [button], or null where it cannot be pressed (no handle, or SecretInput without seal material: not drawn). */
     fun button(button: RaftLinkCardV2Element.Button, action: RaftLinkCardButtonAction.Execute): RaftPreviewCardButton? {
         if (actions == null) return null
         val handle = card.handles[action.actionId]
-        if (handle == null && button.disabledReason == null) return null
+        val sealMissing = action.hasSecretInput && (!action.confirm || card.sealsTo[action.actionId] == null)
+        if ((handle == null || sealMissing) && button.disabledReason == null) return null
         val id = action.actionId
         val counting = undoing == id
         return RaftPreviewCardButton(
@@ -682,10 +872,23 @@ internal class ThreadAppLinkCardPress(
         val form = action.form
         if (action.confirm) {
             running = id
+            val openedCard = card
+            val askedAtMillis = host.nowMillis()
             scope.launch {
                 try {
-                    when (val prepared = host.prepare(handle, card.claimedRevision)) {
-                        is AppLinkActionResult.Ok ->
+                    when (val prepared = host.prepare(handle, openedCard.claimedRevision)) {
+                        is AppLinkActionResult.Ok -> {
+                            val openedLinkForm =
+                                if (form != null && openedCard.cardRevision != null) {
+                                    OpenedLinkCardForm(
+                                        card = openedCard,
+                                        action = action,
+                                        descriptionWords = prepared.value.descriptionWords,
+                                        askedAtMillis = askedAtMillis,
+                                    )
+                                } else {
+                                    null
+                                }
                             confirming =
                                 PendingConfirmation(
                                     actionId = id,
@@ -695,9 +898,17 @@ internal class ThreadAppLinkCardPress(
                                     label = label,
                                     unreviewed = unreviewed,
                                     form = form,
-                                    sealTo = card.sealsTo[id],
+                                    sealTo = openedCard.sealsTo[id],
+                                    openedLinkForm = openedLinkForm,
                                 )
-                        is AppLinkActionResult.Failed -> failure(host, prepared)
+                        }
+                        is AppLinkActionResult.Failed -> {
+                            if (prepared.refused) {
+                                host.toastWithIntent(stateHintText("refused") ?: failedText, RaftToastIntent.Warning)
+                            } else {
+                                failure(host, prepared)
+                            }
+                        }
                     }
                 } finally {
                     running = null
@@ -889,6 +1100,11 @@ internal class ThreadAppLinkCardPress(
         val app = card.app
         val form = pending.form
         val formState = form?.let { rememberThreadAppLinkCardFormState(pending.requestId, it) }
+        val mountedState = remember(pending.requestId) { mutableStateOf(true) }
+        DisposableEffect(pending.requestId) {
+            mountedState.value = true
+            onDispose { mountedState.value = false }
+        }
         val attribution = appLinkConfirmAttribution(unreviewed = pending.unreviewed, hasDescription = description != null)
         val title =
             description?.title
@@ -910,7 +1126,17 @@ internal class ThreadAppLinkCardPress(
                         if (secrets != null && pending.prepared == null) {
                             secrets.clear()
                         } else {
-                            confirm(inputs = inputs, secrets = secrets)
+                            confirm(
+                                inputs = inputs,
+                                secrets = secrets,
+                                onKeepOpen = { retained ->
+                                    if (mountedState.value) {
+                                        formState.restoreSecrets(retained)
+                                    } else {
+                                        dismissConfirmation()
+                                    }
+                                },
+                            )
                         }
                     }
                 }
@@ -941,6 +1167,14 @@ internal class ThreadAppLinkCardPress(
                 )
             },
             content = {
+                if (pending.descriptionChanged) {
+                    RaftBanner(
+                        description = stringResource(Res.string.thread_link_preview_action_form_described),
+                        status = RaftBannerStatus.Warning,
+                        modifier = Modifier.testTag(AppLinkConfirmChangedBannerTestTag),
+                        size = RaftBannerSize.Sm,
+                    )
+                }
                 if (attribution != null) {
                     Row(
                         modifier = Modifier.testTag(attribution.testTag),
@@ -1006,9 +1240,40 @@ internal class ThreadAppLinkCardPress(
 
         /** A press's re-read gives up after this long (web `LINK_CARD_PRESS_READ_MS`). */
         const val PressReadTimeoutMs = 30_000L
+
+        /** Raft keeps a confirmation at most 5 minutes (RFC 076 §6.2 `PREPARED_FOR_MS`). */
+        const val PreparedForMillis = 5 * 60_000L
+
+        /** Raft signs a handle for at most 10 minutes (`HANDLE_FOR_MS`). */
+        const val HandleForMillis = 10 * 60_000L
         val StatusPollStepsMs = listOf(1000L, 2000L, 5000L, 15_000L, 30_000L)
         val RereadWaitsMs = listOf(2000L, 5000L, 15_000L)
     }
+}
+
+private fun AppLinkResult.Card.sameExecuteButton(action: RaftLinkCardButtonAction.Execute): RaftLinkCardV2Element.Button? {
+    val elements = (block?.card ?: cardV2)?.elements ?: return null
+    return elements.values.firstOrNull { element ->
+        val button = element as? RaftLinkCardV2Element.Button ?: return@firstOrNull false
+        if (button.disabledReason != null) return@firstOrNull false
+        val candidate = button.action as? RaftLinkCardButtonAction.Execute ?: return@firstOrNull false
+        candidate.actionId == action.actionId && candidate.confirm == action.confirm
+    } as? RaftLinkCardV2Element.Button
+}
+
+private fun sameOptionalSealTarget(a: RaftLinkCardSealTo?, b: RaftLinkCardSealTo?): Boolean =
+    if (a == null || b == null) a == b else a.sameTarget(b)
+
+private fun linkCardFormRanOut(
+    opened: ThreadAppLinkCardPress.OpenedLinkCardForm,
+    sealTo: RaftLinkCardSealTo?,
+    nowMillis: Long,
+): Boolean {
+    val preparedUntil = opened.askedAtMillis + 5 * 60_000L
+    val handleUntil = (opened.card.readAtMillis ?: 0L) + 10 * 60_000L
+    val expUntil = sealTo?.let { it.handleExp * 1000L } ?: Long.MAX_VALUE
+    val until = minOf(preparedUntil, handleUntil, expUntil)
+    return nowMillis >= until - LINK_CARD_SEAL_MIN_LEFT_MS
 }
 
 /** Localized Raft hint for an operation [state] (web `STATE_HINTS` in `linkCardToasts.ts`). */
@@ -1045,6 +1310,9 @@ internal const val AppLinkConfirmDialogTestTag = "link-card-confirm"
 
 /** Warning banner shown above form fields for an unreviewed App in [ThreadAppLinkCardPress.Confirmation]. */
 internal const val AppLinkConfirmUnreviewedBannerTestTag = "link-card-confirm-unreviewed-banner"
+
+/** Warning banner shown when a link-card form re-prepared with a changed description (RFC 076 §18). */
+internal const val AppLinkConfirmChangedBannerTestTag = "link-card-confirm-changed"
 
 /**
  * The App attribution row shown before an App's own prepared-action copy in [ThreadAppLinkCardPress.Confirmation]

@@ -4,6 +4,7 @@ import build.raft.app.RaftCoreInternalApi
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -61,7 +62,17 @@ data class AppLinkActionDescription(
     val cancelLabel: String,
 )
 
-data class AppLinkPrepared(val preparedActionId: String, val preparedDigest: String, val description: AppLinkActionDescription)
+data class AppLinkPrepared(
+    val preparedActionId: String,
+    val preparedDigest: String,
+    val description: AppLinkActionDescription,
+    /**
+     * Canonical representation of the App's description excluding `prepared_action_id` and `read_at`
+     * (RFC 076 §18 `words` in `linkCardFormConfirm.ts`), used to tell whether a re-prepared
+     * confirmation says the same words as the one on screen.
+     */
+    val descriptionWords: String = canonicalAppLinkActionDescriptionWords(description),
+)
 
 /** What a prepare or an execute came to. */
 sealed interface AppLinkActionResult<out T> {
@@ -70,13 +81,17 @@ sealed interface AppLinkActionResult<out T> {
     /**
      * Refused or failed: [message] is the server's own words (it never carries the App's), [outOfDate]
      * for 410 (the card or its confirmation is stale: read it again), [code] the server's code,
-     * [traceId] this failed response's `X-Trace-Id` (null for local/unanswered failures).
+     * [traceId] this failed response's `X-Trace-Id` (null for local/unanswered failures),
+     * [httpStatus] the HTTP response status (null when unanswered), and [refused] true when the
+     * App refused a prepare (`{ status: "refused" }`).
      */
     data class Failed(
         val message: String?,
         val code: String?,
         val outOfDate: Boolean,
         val traceId: String? = null,
+        val httpStatus: Int? = null,
+        val refused: Boolean = false,
     ) : AppLinkActionResult<Nothing>
 }
 
@@ -147,8 +162,18 @@ private val AppLinkTerminalStates = setOf("done", "refused", "failed_not_sent", 
     val responseTraceId = if (status == 0) null else traceId
     val obj = answerObject(bodyText)
     if (status !in 200..299) return failed(status, obj, responseTraceId)
-    val unreadable = AppLinkActionResult.Failed(null, null, outOfDate = false, traceId = responseTraceId)
+    val unreadable = AppLinkActionResult.Failed(null, null, outOfDate = false, traceId = responseTraceId, httpStatus = status)
     if (obj == null) return unreadable
+    if (obj.string("status") == "refused") {
+        return AppLinkActionResult.Failed(
+            message = obj.string("error"),
+            code = obj.string("code") ?: "refused",
+            outOfDate = false,
+            traceId = responseTraceId,
+            httpStatus = status,
+            refused = true,
+        )
+    }
     val description = obj["description"] as? JsonObject ?: return unreadable
     val id = obj.string("prepared_action_id") ?: return unreadable
     val digest = obj.string("prepared_digest") ?: return unreadable
@@ -162,9 +187,9 @@ private val AppLinkTerminalStates = setOf("done", "refused", "failed_not_sent", 
             val value = entry.string("value") ?: return@mapNotNull null
             label to value
         }
-    return AppLinkActionResult.Ok(
-        AppLinkPrepared(id, digest, AppLinkActionDescription(title, description.string("body"), rows, description.string("fine_print"), confirm, cancel)),
-    )
+    val parsedDescription = AppLinkActionDescription(title, description.string("body"), rows, description.string("fine_print"), confirm, cancel)
+    val words = canonicalJsonWithoutKeys(description, setOf("prepared_action_id", "read_at"))
+    return AppLinkActionResult.Ok(AppLinkPrepared(id, digest, parsedDescription, descriptionWords = words))
 }
 
 @RaftCoreInternalApi fun parseAppLinkExecuteAnswer(
@@ -175,7 +200,7 @@ private val AppLinkTerminalStates = setOf("done", "refused", "failed_not_sent", 
     val responseTraceId = if (status == 0) null else traceId
     val obj = answerObject(bodyText)
     if (status !in 200..299) return failed(status, obj, responseTraceId)
-    val unreadable = AppLinkActionResult.Failed(null, null, outOfDate = false, traceId = responseTraceId)
+    val unreadable = AppLinkActionResult.Failed(null, null, outOfDate = false, traceId = responseTraceId, httpStatus = status)
     if (obj == null) return unreadable
     val operation = obj.string("operation_id") ?: return unreadable
     val state = obj.string("state") ?: return unreadable
@@ -185,7 +210,47 @@ private val AppLinkTerminalStates = setOf("done", "refused", "failed_not_sent", 
 }
 
 private fun failed(status: Int, obj: JsonObject?, traceId: String?): AppLinkActionResult.Failed =
-    AppLinkActionResult.Failed(obj?.string("error"), obj?.string("code"), outOfDate = status == 410, traceId = traceId)
+    AppLinkActionResult.Failed(
+        message = obj?.string("error"),
+        code = obj?.string("code"),
+        outOfDate = status == 410,
+        traceId = traceId,
+        httpStatus = status.takeIf { it > 0 },
+    )
+
+private fun canonicalAppLinkActionDescriptionWords(description: AppLinkActionDescription): String =
+    buildString {
+        append(Json.encodeToString(String.serializer(), description.title))
+        append('|')
+        append(description.body?.let { Json.encodeToString(String.serializer(), it) } ?: "null")
+        append('|')
+        append(description.finePrint?.let { Json.encodeToString(String.serializer(), it) } ?: "null")
+        append('|')
+        append(Json.encodeToString(String.serializer(), description.confirmLabel))
+        append('|')
+        append(Json.encodeToString(String.serializer(), description.cancelLabel))
+        append("|[")
+        description.rows.forEachIndexed { index, (label, value) ->
+            if (index > 0) append(',')
+            append(Json.encodeToString(String.serializer(), label))
+            append(':')
+            append(Json.encodeToString(String.serializer(), value))
+        }
+        append(']')
+    }
+
+private fun canonicalJsonWithoutKeys(obj: JsonObject, excluded: Set<String>): String =
+    canonicalJsonElement(JsonObject(obj.filterKeys { it !in excluded }))
+
+private fun canonicalJsonElement(element: JsonElement): String =
+    when (element) {
+        is JsonObject ->
+            element.entries.sortedBy { it.key }.joinToString(prefix = "{", postfix = "}", separator = ",") { (k, v) ->
+                "${Json.encodeToString(String.serializer(), k)}:${canonicalJsonElement(v)}"
+            }
+        is JsonArray -> element.joinToString(prefix = "[", postfix = "]", separator = ",") { canonicalJsonElement(it) }
+        else -> element.toString()
+    }
 
 private fun answerObject(bodyText: String?): JsonObject? =
     bodyText?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() } as? JsonObject

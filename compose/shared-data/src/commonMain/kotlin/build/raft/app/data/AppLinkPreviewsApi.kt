@@ -134,6 +134,12 @@ sealed interface AppLinkResult {
          */
         val readAtMillis: Long? = null,
         /**
+         * The `card_revision` of a v2/v3 link card (RFC 076 §18), compared when confirming a form
+         * on a link card's button. Null for v1 previews and App-sent card messages (which keep
+         * RFC 086 §5.7's fail-closed rule).
+         */
+        val cardRevision: String? = null,
+        /**
          * The `business_revision` of the chip's card ([cardV2], a version 2 card or a version 3 `hover`
          * one): what preparing one of its buttons claims. A block card's is [AppLinkBlockCard.businessRevision].
          */

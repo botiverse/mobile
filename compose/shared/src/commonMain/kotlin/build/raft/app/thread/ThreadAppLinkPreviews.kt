@@ -363,6 +363,10 @@ internal fun ThreadAppLinkPreviewScope(
                     errorToast = host.errorToast,
                     status = { operationId -> host.store.operationStatus(host.serverId, operationId) },
                     operationHints = RaftLinkCardOperationHints.forServer(host.serverId),
+                    executeWithForm = { handle, requestId, prepared, inputs, sealedInputs ->
+                        host.store.executeAction(host.serverId, handle, requestId, prepared, inputs = inputs, sealedInputs = sealedInputs)
+                    },
+                    viewerKey = host.viewerKey,
                 )
             }
         }

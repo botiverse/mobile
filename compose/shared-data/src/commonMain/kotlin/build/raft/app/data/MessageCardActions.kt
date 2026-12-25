@@ -46,11 +46,12 @@ import kotlinx.serialization.json.JsonObject
 @RaftCoreInternalApi const val EXECUTE_TOAST_CAPABILITY = "execute.toast.v1"
 
 /**
- * What a card message read declares: the link card read's list (`unreviewed_app.v1` and `execute.toast.v1`
- * included) plus `card.execute.v1`, `card.form.v1`, and `card.form.secret.v1`, in the web's exact order.
+ * What a card message read declares: the shared 12-item base list ([APP_LINK_CARD_BASE_CAPABILITIES],
+ * never `button.form.*`) plus `card.execute.v1`, `card.form.v1`, and `card.form.secret.v1` (15 items,
+ * staying within pre-RFC-076-§18 servers' 16-capability cap).
  */
 @RaftCoreInternalApi val MESSAGE_CARD_READ_CAPABILITIES: List<String> =
-    APP_LINK_CARD_READ_CAPABILITIES +
+    APP_LINK_CARD_BASE_CAPABILITIES +
         listOf(
             MESSAGE_CARD_EXECUTE_CAPABILITY,
             MESSAGE_CARD_FORM_CAPABILITY,

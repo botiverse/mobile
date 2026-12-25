@@ -5787,6 +5787,7 @@
     <string name="thread_link_preview_action_form_too_long">Не больше %1$d символов.</string>
     <string name="thread_link_preview_action_form_too_many_bytes">Не больше %1$d байт. Некоторые символы занимают больше одного байта.</string>
     <string name="thread_link_preview_action_form_seal_stale">Ничего не отправлено: форма устарела. Нажмите кнопку ещё раз и введите значение заново.</string>
+    <string name="thread_link_preview_action_form_described">Сведения ниже изменились, пока форма была открыта. Ничего не отправлено. Проверьте их и подтвердите ещё раз.</string>
     <string name="thread_link_preview_action_working">Выполнение…</string>
     <string name="thread_link_preview_action_state_sent">Отправлено. Ожидаем ответа приложения.</string>
     <string name="thread_link_preview_action_state_accepted">Принято. Приложение завершает действие.</string>
