@@ -716,6 +716,13 @@ class SharedInboxPanelTest {
                 onAll = false,
             ).map { it.key },
         )
+        assertFalse(
+            activityListShouldRecoverVisibleContent(
+                firstVisibleItemIndex = 1,
+                visibleItemKeys = listOf(ACTIVITY_PINNED_HEADING_ITEM_KEY, ACTIVITY_PINNED_GROUP_ITEM_KEY),
+                currentItemKeys = listOf("channel:c9"),
+            )
+        )
     }
 
     internal fun activityItem(

@@ -1,5 +1,7 @@
 package build.raft.app
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -16,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -48,6 +52,7 @@ import kotlin.math.abs
 /** Pins shown before the "Show N more" toggle (web `ACTIVITY_PINS_SHOWN`). */
 internal const val ACTIVITY_PINS_SHOWN: Int = 5
 
+internal const val ACTIVITY_PINNED_HEADING_ITEM_KEY: String = "activity_pinned_heading"
 internal const val ACTIVITY_PINNED_GROUP_ITEM_KEY: String = "activity_pinned_group"
 
 internal const val ActivityPinsGroupTag: String = "inbox-pins"
@@ -143,6 +148,54 @@ internal fun InboxItem.canPinInActivity(): Boolean = activityPinRefOf(this) != n
 /**
  * Collapsible, drag-reorderable Pinned group rendered at the top of Activity's `All` list
  * (web `ActivityPinnedGroup.tsx` + `ActivityPinnedRows.tsx`, `#proj-chat:#78`).
+ *
+ * Uses a sticky header for `"Pinned <count> ▾"` (matching [activityDayHeadingItem]) and a single
+ * reorderable item for the rows below it so scrolling pins stick at the top without breaking
+ * drag-reorder geometry.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+internal fun LazyListScope.activityPinnedGroupItems(
+    pins: List<ActivityPinRow>,
+    collapsed: Boolean,
+    onCollapsedChange: (Boolean) -> Unit,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onReorder: (List<String>) -> Unit,
+    onDragStarted: () -> Unit = {},
+    background: Color,
+    horizontalPadding: Dp,
+    rowGap: Dp,
+    rowContent: @Composable (pin: ActivityPinRow, rowModifier: Modifier, dragging: Boolean) -> Unit,
+) {
+    if (pins.isEmpty()) return
+    stickyHeader(key = ACTIVITY_PINNED_HEADING_ITEM_KEY, contentType = "activity_pinned_heading") {
+        ActivityPinnedHeading(
+            pins = pins,
+            collapsed = collapsed,
+            onCollapsedChange = onCollapsedChange,
+            expanded = expanded,
+            background = background,
+            horizontalPadding = horizontalPadding,
+        )
+    }
+    if (!collapsed) {
+        item(key = ACTIVITY_PINNED_GROUP_ITEM_KEY, contentType = "activity_pinned_group") {
+            ActivityPinnedRows(
+                pins = pins,
+                expanded = expanded,
+                onExpandedChange = onExpandedChange,
+                onReorder = onReorder,
+                onDragStarted = onDragStarted,
+                horizontalPadding = horizontalPadding,
+                rowGap = rowGap,
+                rowContent = rowContent,
+            )
+        }
+    }
+}
+
+/**
+ * Standalone composable version of the Pinned group for non-LazyColumn hosts and screenshot tests.
  */
 @Composable
 internal fun ActivityPinnedGroup(
@@ -153,17 +206,138 @@ internal fun ActivityPinnedGroup(
     onExpandedChange: (Boolean) -> Unit,
     onReorder: (List<String>) -> Unit,
     onDragStarted: () -> Unit = {},
+    background: Color = RaftTheme.colors.layerCanvas,
     horizontalPadding: Dp,
     rowGap: Dp,
     modifier: Modifier = Modifier,
     rowContent: @Composable (pin: ActivityPinRow, rowModifier: Modifier, dragging: Boolean) -> Unit,
 ) {
     if (pins.isEmpty()) return
+    Column(
+        modifier = modifier.fillMaxWidth().testTag(ActivityPinsGroupTag),
+        verticalArrangement = Arrangement.spacedBy(rowGap),
+    ) {
+        ActivityPinnedHeading(
+            pins = pins,
+            collapsed = collapsed,
+            onCollapsedChange = onCollapsedChange,
+            expanded = expanded,
+            background = background,
+            horizontalPadding = horizontalPadding,
+        )
+        if (!collapsed) {
+            ActivityPinnedRows(
+                pins = pins,
+                expanded = expanded,
+                onExpandedChange = onExpandedChange,
+                onReorder = onReorder,
+                onDragStarted = onDragStarted,
+                horizontalPadding = horizontalPadding,
+                rowGap = rowGap,
+                rowContent = rowContent,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ActivityPinnedHeading(
+    pins: List<ActivityPinRow>,
+    collapsed: Boolean,
+    onCollapsedChange: (Boolean) -> Unit,
+    expanded: Boolean,
+    background: Color,
+    horizontalPadding: Dp,
+    modifier: Modifier = Modifier,
+) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val shownPins = remember(pins, collapsed, expanded) { shownActivityPins(pins, collapsed, expanded) }
     val hiddenSummary = remember(pins, shownPins.size) { hiddenActivityPinsUnreadSummary(pins, shownPins.size) }
     val headingLabel = stringResource(Res.string.activity_pins_heading)
+    val expandedStateLabel = stringResource(Res.string.common_state_expanded)
+    val collapsedStateLabel = stringResource(Res.string.common_state_collapsed)
+    val unreadAria =
+        if (hiddenSummary.unreadCount > 0) {
+            stringResource(Res.string.activity_pins_unread, hiddenSummary.unreadCount)
+        } else {
+            null
+        }
+    val markedUnreadAria = stringResource(Res.string.home_sidebar_marked_unread)
+    val headingMinHeight = if (RaftTheme.pointerInput == RaftPointerInput.Fine) 28.dp else 36.dp
+
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(bottom = 2.dp)
+                .background(background)
+                .raftSafeAreaHorizontalPadding()
+                .padding(horizontal = horizontalPadding, vertical = 4.dp)
+                .testTag(ActivityPinsHeadingTag)
+                .semantics { heading() },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .heightIn(min = headingMinHeight)
+                    .raftClickable(
+                        onClick = { onCollapsedChange(!collapsed) },
+                        role = Role.Button,
+                        shape = RoundedCornerShape(RaftRadius.Chip),
+                        tier = RaftHoverTier.Subtle,
+                    )
+                    .padding(end = 6.dp)
+                    .testTag(ActivityPinsToggleTag)
+                    .semantics {
+                        stateDescription = if (collapsed) collapsedStateLabel else expandedStateLabel
+                    },
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RaftText(
+                text = headingLabel,
+                style = typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.foregroundMuted,
+                maxLines = 1,
+            )
+            RaftText(
+                text = pins.size.toString(),
+                style = typography.monoMeta.copy(fontFeatureSettings = "tnum"),
+                color = colors.foregroundHint,
+                maxLines = 1,
+            )
+            RaftLucideIcon(
+                name = RaftLucideIconName.ChevronDown,
+                modifier = Modifier.size(14.dp).rotate(if (collapsed) -90f else 0f),
+                color = raftArgbHex(colors.foregroundHint),
+            )
+            if (collapsed) {
+                ActivityPinsHiddenUnreadBadge(
+                    unreadCount = hiddenSummary.unreadCount,
+                    unreadAria = unreadAria,
+                    hasMarkedUnread = hiddenSummary.hasMarkedUnread,
+                    markedUnreadAria = markedUnreadAria,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivityPinnedRows(
+    pins: List<ActivityPinRow>,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onReorder: (List<String>) -> Unit,
+    onDragStarted: () -> Unit,
+    horizontalPadding: Dp,
+    rowGap: Dp,
+    rowContent: @Composable (pin: ActivityPinRow, rowModifier: Modifier, dragging: Boolean) -> Unit,
+) {
+    val shownPins = remember(pins, expanded) { shownActivityPins(pins, collapsed = false, expanded = expanded) }
+    val hiddenSummary = remember(pins, shownPins.size) { hiddenActivityPinsUnreadSummary(pins, shownPins.size) }
     val unreadAria =
         if (hiddenSummary.unreadCount > 0) {
             stringResource(Res.string.activity_pins_unread, hiddenSummary.unreadCount)
@@ -173,151 +347,91 @@ internal fun ActivityPinnedGroup(
     val markedUnreadAria = stringResource(Res.string.home_sidebar_marked_unread)
     val moveUpLabel = stringResource(Res.string.server_panel_move_up)
     val moveDownLabel = stringResource(Res.string.server_panel_move_down)
-    val headingMinHeight = if (RaftTheme.pointerInput == RaftPointerInput.Fine) 28.dp else 36.dp
 
     Column(
-        modifier = modifier.fillMaxWidth().testTag(ActivityPinsGroupTag),
+        modifier = Modifier.fillMaxWidth().testTag(ActivityPinsGroupTag),
         verticalArrangement = Arrangement.spacedBy(rowGap),
     ) {
-        // Collapsible "Pinned <count> ▾" heading with collapsed unread count / dot.
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .raftSafeAreaHorizontalPadding()
-                    .padding(horizontal = horizontalPadding, vertical = 4.dp)
-                    .testTag(ActivityPinsHeadingTag)
-                    .semantics { heading() },
-            verticalAlignment = Alignment.CenterVertically,
+        val reorderEnabled = shownPins.size >= 2
+        val shownKeys = remember(shownPins) { shownPins.map { it.key } }
+        val pinsByKey = remember(shownPins) { shownPins.associateBy { it.key } }
+        val reorderState = rememberRaftReorderState(order = shownKeys, gap = rowGap, clampToEnds = true)
+        // Keep the long-press context menu open on a stationary 500ms hold; only actual drag
+        // movement (past 1px or swapping a slot) dismisses the menu and enters drag-reorder mode.
+        val orderAtLiftRef = remember { arrayOfNulls<List<String>>(1) }
+        if (!reorderState.dragging) {
+            orderAtLiftRef[0] = null
+        } else if (orderAtLiftRef[0] == null) {
+            orderAtLiftRef[0] = reorderState.order
+        }
+        val dragMoved =
+            isActivityPinDragActive(
+                dragging = reorderState.dragging,
+                liftedOffset = reorderState.liftedOffset,
+                order = reorderState.order,
+                orderAtLift = orderAtLiftRef[0],
+            )
+        LaunchedEffect(dragMoved) {
+            if (dragMoved) {
+                onDragStarted()
+            }
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(rowGap),
         ) {
+            reorderState.order.forEach { pinKey ->
+                val pin = pinsByKey[pinKey] ?: return@forEach
+                androidx.compose.runtime.key(pinKey) {
+                    val reorderModifier =
+                        if (reorderEnabled) {
+                            Modifier.raftReorderableItem(
+                                state = reorderState,
+                                key = pinKey,
+                                onOrderChange = onReorder,
+                                moveUpLabel = moveUpLabel,
+                                moveDownLabel = moveDownLabel,
+                                dragDistance = RaftReorderDefaults.DragDistance,
+                                liftedRadius = RaftRadius.Control,
+                            )
+                        } else {
+                            Modifier
+                        }
+                    rowContent(pin, reorderModifier, dragMoved)
+                }
+            }
+        }
+        if (pins.size > ACTIVITY_PINS_SHOWN) {
+            val moreText =
+                if (expanded) {
+                    stringResource(Res.string.activity_pins_fewer)
+                } else {
+                    stringResource(Res.string.activity_pins_more, pins.size - shownPins.size)
+                }
             Row(
                 modifier =
                     Modifier
-                        .heightIn(min = headingMinHeight)
-                        .raftClickable(
-                            onClick = { onCollapsedChange(!collapsed) },
-                            role = Role.Button,
-                            shape = RoundedCornerShape(RaftRadius.Chip),
-                            tier = RaftHoverTier.Subtle,
-                        )
-                        .padding(end = 6.dp)
-                        .testTag(ActivityPinsToggleTag)
-                        .semantics {
-                            stateDescription = if (collapsed) "collapsed" else "expanded"
-                        },
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .fillMaxWidth()
+                        .raftSafeAreaHorizontalPadding()
+                        // Align start with the row title column (margin + 35dp leading + 12dp gap).
+                        .padding(start = horizontalPadding + 47.dp, end = horizontalPadding, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                RaftText(
-                    text = headingLabel,
-                    style = typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.foregroundMuted,
-                    maxLines = 1,
+                RaftButton(
+                    text = moreText,
+                    onClick = { onExpandedChange(!expanded) },
+                    variant = RaftButtonVariant.Ghost,
+                    size = RaftButtonSize.Md,
+                    modifier = Modifier.testTag(ActivityPinsMoreTag),
                 )
-                RaftText(
-                    text = pins.size.toString(),
-                    style = typography.monoMeta.copy(fontFeatureSettings = "tnum"),
-                    color = colors.foregroundHint,
-                    maxLines = 1,
-                )
-                RaftLucideIcon(
-                    name = RaftLucideIconName.ChevronDown,
-                    modifier = Modifier.size(14.dp).rotate(if (collapsed) -90f else 0f),
-                    color = raftArgbHex(colors.foregroundHint),
-                )
-                if (collapsed) {
+                if (!expanded) {
                     ActivityPinsHiddenUnreadBadge(
                         unreadCount = hiddenSummary.unreadCount,
                         unreadAria = unreadAria,
                         hasMarkedUnread = hiddenSummary.hasMarkedUnread,
                         markedUnreadAria = markedUnreadAria,
                     )
-                }
-            }
-        }
-
-        if (!collapsed) {
-            val reorderEnabled = shownPins.size >= 2
-            val shownKeys = remember(shownPins) { shownPins.map { it.key } }
-            val pinsByKey = remember(shownPins) { shownPins.associateBy { it.key } }
-            val reorderState = rememberRaftReorderState(order = shownKeys, gap = rowGap, clampToEnds = true)
-            // Keep the long-press context menu open on a stationary 500ms hold; only actual drag
-            // movement (past 1px or swapping a slot) dismisses the menu and enters drag-reorder mode.
-            val orderAtLiftRef = remember { arrayOfNulls<List<String>>(1) }
-            if (!reorderState.dragging) {
-                orderAtLiftRef[0] = null
-            } else if (orderAtLiftRef[0] == null) {
-                orderAtLiftRef[0] = reorderState.order
-            }
-            val dragMoved =
-                isActivityPinDragActive(
-                    dragging = reorderState.dragging,
-                    liftedOffset = reorderState.liftedOffset,
-                    order = reorderState.order,
-                    orderAtLift = orderAtLiftRef[0],
-                )
-            LaunchedEffect(dragMoved) {
-                if (dragMoved) {
-                    onDragStarted()
-                }
-            }
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(rowGap),
-            ) {
-                reorderState.order.forEach { pinKey ->
-                    val pin = pinsByKey[pinKey] ?: return@forEach
-                    androidx.compose.runtime.key(pinKey) {
-                        val reorderModifier =
-                            if (reorderEnabled) {
-                                Modifier.raftReorderableItem(
-                                    state = reorderState,
-                                    key = pinKey,
-                                    onOrderChange = onReorder,
-                                    moveUpLabel = moveUpLabel,
-                                    moveDownLabel = moveDownLabel,
-                                    dragDistance = RaftReorderDefaults.DragDistance,
-                                    liftedRadius = RaftRadius.Control,
-                                )
-                            } else {
-                                Modifier
-                            }
-                        rowContent(pin, reorderModifier, dragMoved)
-                    }
-                }
-            }
-            if (pins.size > ACTIVITY_PINS_SHOWN) {
-                val moreText =
-                    if (expanded) {
-                        stringResource(Res.string.activity_pins_fewer)
-                    } else {
-                        stringResource(Res.string.activity_pins_more, pins.size - shownPins.size)
-                    }
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .raftSafeAreaHorizontalPadding()
-                            // Align start with the row title column (margin + 35dp leading + 12dp gap).
-                            .padding(start = horizontalPadding + 47.dp, end = horizontalPadding, top = 2.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    RaftButton(
-                        text = moreText,
-                        onClick = { onExpandedChange(!expanded) },
-                        variant = RaftButtonVariant.Ghost,
-                        size = RaftButtonSize.Md,
-                        modifier = Modifier.testTag(ActivityPinsMoreTag),
-                    )
-                    if (!expanded) {
-                        ActivityPinsHiddenUnreadBadge(
-                            unreadCount = hiddenSummary.unreadCount,
-                            unreadAria = unreadAria,
-                            hasMarkedUnread = hiddenSummary.hasMarkedUnread,
-                            markedUnreadAria = markedUnreadAria,
-                        )
-                    }
                 }
             }
         }
