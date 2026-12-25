@@ -48,7 +48,27 @@ import build.raft.app.data.ArtifactFacts
 import build.raft.app.data.ArtifactHome
 import build.raft.app.data.ArtifactKind
 import build.raft.app.data.ArtifactSummary
+import build.raft.app.data.ChannelAnnouncementKey
+import build.raft.app.data.ChannelAnnouncementRepository
+import build.raft.app.data.DataRequestPriority
+import build.raft.app.data.HomeChannelRow
+import build.raft.app.data.HomeNetworkResponse
+import build.raft.app.data.HomeSnapshot
+import build.raft.app.data.RaftChannelAnnouncementApi
+import build.raft.app.data.SharedChannelAnnouncementStore
+import build.raft.app.data.SharedChannelAuthorityStore
 import build.raft.app.data.stringDescLocaleType
+import build.raft.app.model.ChannelCapabilities
+import build.raft.app.model.ChannelId
+import build.raft.app.model.ChannelViewerAuthority
+import build.raft.app.model.ConversationKind
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
+import build.raft.app.model.ServerId
+import build.raft.app.model.ServerSummary
+import build.raft.app.model.ThreadId
+import kotlinx.coroutines.flow.MutableStateFlow
 import build.raft.app.resources.StringDesc
 import build.raft.app.thread.ArtifactCardMenuTags
 import build.raft.app.thread.ArtifactDeletedCard
@@ -449,6 +469,153 @@ class ThreadArtifactCardMenuUiTest {
         rightClick(ArtifactCardMenuTags.Card)
         onNodeWithTag(ArtifactCardMenuTags.Menu).assertIsDisplayed()
         onNodeWithTag(ArtifactCardMenuTags.Follow).assertDoesNotExist()
+    }
+
+    @Test
+    fun messageCardMenuOffersLazyPinReplaceAndProtectsUnpinAgainstMeanwhileReplace() = runRobolectricComposeUiTest {
+        var pinnedId: String? = null
+        var pinnedTitle = "Earlier pin"
+        var readCalls = 0
+        var failReads = false
+        val updateCalls = mutableListOf<String?>()
+        val api =
+            object : RaftChannelAnnouncementApi {
+                override suspend fun read(serverId: ServerId, channelId: ChannelId, priority: DataRequestPriority): HomeNetworkResponse {
+                    readCalls += 1
+                    if (failReads) return HomeNetworkResponse(code = 500, bodyText = null)
+                    val body =
+                        if (pinnedId == null) {
+                            """{"announcement":null}"""
+                        } else {
+                            """{"announcement":{"artifactId":"$pinnedId","title":"$pinnedTitle","version":1,"updatedAt":"2026-12-25T09:00:00.000Z","updatedBy":{"type":"user","id":"u1","name":"Lagoon"},"note":null,"seen":true}}"""
+                        }
+                    return HomeNetworkResponse(code = 200, bodyText = body)
+                }
+
+                override suspend fun update(serverId: ServerId, channelId: ChannelId, artifactId: String?): HomeNetworkResponse {
+                    updateCalls += artifactId
+                    pinnedId = artifactId
+                    val body =
+                        if (artifactId == null) {
+                            """{"id":"${channelId.value}","announcement":null}"""
+                        } else {
+                            """{"id":"${channelId.value}","announcement":{"artifactId":"$artifactId","title":"Q3 revenue report","version":1,"updatedAt":"2026-12-25T09:05:00.000Z","updatedBy":{"type":"user","id":"u1","name":"Lagoon"},"note":null,"seen":true}}"""
+                        }
+                    return HomeNetworkResponse(code = 200, bodyText = body)
+                }
+            }
+        val authorityStore = SharedChannelAuthorityStore()
+        authorityStore.writeSingleAnswer(
+            authorityStore.captureRequestToken("srv-1"),
+            ChannelId("ch-ws"),
+            ChannelViewerAuthority(role = "admin", capabilities = ChannelCapabilities(editChannelMetadata = true), revision = 1L),
+        )
+        val snapshot =
+            HomeSnapshot(
+                server = ServerSummary(ServerId("srv-1"), "Raft"),
+                currentMember = MemberProfile(id = MemberId("u1"), displayName = "Lagoon", handle = "lagoon", kind = MemberKind.Human),
+                channels =
+                    listOf(
+                        HomeChannelRow(
+                            threadId = ThreadId("ch-ws"),
+                            channelId = ChannelId("ch-ws"),
+                            channelType = "channel",
+                            kind = ConversationKind.Channel,
+                            name = "proj-workspace",
+                        ),
+                    ),
+                directMessages = emptyList(),
+                unreadTotal = 0,
+            )
+        val cardWithChannel = summary.copy(home = ArtifactHome.Conversation(name = "proj-workspace", dm = false, channelId = "ch-ws"))
+        val successToasts = mutableListOf<String>()
+        val errorToasts = mutableListOf<String>()
+        lateinit var announcementStore: SharedChannelAnnouncementStore
+        setContent {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            announcementStore = remember(api) { SharedChannelAnnouncementStore(ChannelAnnouncementRepository(api), scope) }
+            val strings = rememberArtifactPinLocalizedStrings()
+            val pinHost =
+                remember(announcementStore) {
+                    RaftArtifactPinHost(
+                        serverId = "srv-1",
+                        announcementStore = announcementStore,
+                        channelAuthorityStore = authorityStore,
+                        homeStateFlow = null,
+                        fallbackHomeSnapshot = MutableStateFlow(snapshot),
+                        workspaceArtifactsEnabled = { true },
+                        featureFlagRevisionFlow = null,
+                        scope = scope,
+                        stringsProvider = { strings },
+                        onSuccessToast = { successToasts += it },
+                        onErrorToast = { msg, _ -> errorToasts += msg },
+                    )
+                }
+            RaftDesignSystemTheme {
+                Box(Modifier.fillMaxSize().background(RaftColor.Canvas).padding(24.dp)) {
+                    Box(Modifier.width(440.dp)) {
+                        ArtifactMessageCard(
+                            summary = cardWithChannel,
+                            onOpen = {},
+                            onCopyLink = {},
+                            pinHost = pinHost,
+                        )
+                    }
+                    pinHost.ConfirmDialog()
+                }
+            }
+        }
+        waitForIdle()
+
+        // Closed card performs zero reads.
+        assertEquals(0, readCalls)
+
+        // Open menu -> reads once, offers "Pin to #proj-workspace".
+        rightClick(ArtifactCardMenuTags.Card)
+        onNodeWithTag(ArtifactCardMenuTags.Pin).assertIsDisplayed()
+        onNodeWithText("Pin to #proj-workspace").assertIsDisplayed()
+        assertEquals(1, readCalls)
+
+        // Click Pin -> pins immediately with success toast.
+        onNodeWithTag(ArtifactCardMenuTags.Pin).performClick()
+        waitForIdle()
+        assertEquals(listOf<String?>(cardWithChannel.id), updateCalls)
+        assertEquals(listOf("Pinned to #proj-workspace."), successToasts)
+
+        // Reopen menu -> offers "Unpin from #proj-workspace", opens Unpin confirm dialog with single `#proj-workspace`.
+        rightClick(ArtifactCardMenuTags.Card)
+        onNodeWithText("Unpin from #proj-workspace").assertIsDisplayed()
+        onNodeWithTag(ArtifactCardMenuTags.Pin).performClick()
+        waitForIdle()
+        val unpinDialogBody =
+            onNodeWithText("#proj-workspace", substring = true)
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.Text]
+                .joinToString("") { it.text }
+        kotlin.test.assertFalse("##proj-workspace" in unpinDialogBody, "unpin dialog must not render double hash: $unpinDialogBody")
+        onNodeWithTag(ChannelAnnouncementTestTags.RemoveConfirm).assertIsDisplayed()
+
+        // Another Artifact gets pinned while Unpin confirm dialog is open: confirming must NOT clear it!
+        pinnedId = "pt_someone_else"
+        pinnedTitle = "Other doc"
+        announcementStore.loadOnMenuOpen(ChannelAnnouncementKey("srv-1", "ch-ws"))
+        waitForIdle()
+        onNodeWithTag(ChannelAnnouncementTestTags.RemoveConfirm).performClick()
+        waitForIdle()
+        onNodeWithTag(ChannelAnnouncementTestTags.RemoveConfirm).assertDoesNotExist()
+        assertEquals(listOf<String?>(cardWithChannel.id), updateCalls, "must not unpin another artifact pinned meanwhile")
+
+        // If reading current state fails when Pin is pressed, show error toast and never PATCH.
+        failReads = true
+        announcementStore.loadOnMenuOpen(ChannelAnnouncementKey("srv-1", "ch-ws"))
+        waitForIdle()
+        rightClick(ArtifactCardMenuTags.Card)
+        onNodeWithText("Pin to #proj-workspace").assertIsDisplayed()
+        onNodeWithTag(ArtifactCardMenuTags.Pin).performClick()
+        waitForIdle()
+        assertEquals(listOf<String?>(cardWithChannel.id), updateCalls, "read failure must never assume empty and PATCH")
+        assertEquals(1, errorToasts.size)
     }
 
     private companion object {

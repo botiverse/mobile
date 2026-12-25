@@ -1043,10 +1043,24 @@ internal fun ThreadPageHeader(
                             RaftAppBotBadge(identity = dmAppBot, botName = localizedHeaderTitle)
                         } else {
                             dmAgentActivity?.let {
+                                val dmAgentId = headerDisplay.dmAgentActivityMemberId()
+                                val dmAgentServerId =
+                                    headerDisplay.dmPeerIdentity?.sourceServerId?.value
+                                        ?: LocalThreadViewerServerId.current
+                                val openAgentMove: (() -> Unit)? =
+                                    headerDisplay.dmPeerIdentity?.let { identity ->
+                                        {
+                                            build.raft.app.agents.AgentRevealMoveSignals.requestRevealMove(identity.memberId.value)
+                                            onOpenMemberProfile(identity)
+                                        }
+                                    }
                                 ThreadDmAgentActivity(
                                     state = it,
                                     agentName = localizedHeaderTitle,
                                     onOpenComputer = onOpenComputer,
+                                    serverId = dmAgentServerId,
+                                    agentId = dmAgentId,
+                                    onOpenAgentMove = openAgentMove,
                                     modifier = Modifier.layoutId(ThreadHeaderYieldingSlot)
                                 )
                             }
@@ -2207,10 +2221,13 @@ private fun ThreadHeaderInlineTitleRow(
 }
 
 @Composable
-private fun ThreadDmAgentActivity(
+internal fun ThreadDmAgentActivity(
     state: RaftAgentStatusIndicatorState,
     agentName: String? = null,
     onOpenComputer: ((String) -> Unit)? = null,
+    serverId: String? = null,
+    agentId: String? = null,
+    onOpenAgentMove: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     // Web ChatPanel AgentDMStatus (#10446): stuck on one tool call reads as that, in the
@@ -2409,6 +2426,56 @@ private fun ThreadDmAgentActivity(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.testTag(AgentDeliveryHoldTestTags.DmHeaderStatus)
             )
+        }
+        return
+    }
+    // Web AgentDMStatus + AgentMovingStatusLink (botiverse/slock #19917): on its way to another
+    // computer, reads "Moving" / "Moving 43%" as a strong link opening the profile's migration section.
+    if (effectiveState.moving && toolStuck == null) {
+        val movingText =
+            build.raft.app.agents.rememberAgentMovingText(
+                serverId = serverId,
+                agentId = agentId,
+                moving = true,
+            )
+        Row(
+            modifier =
+                modifier
+                    .widthIn(max = ThreadHeaderDmAgentActivityMaxWidth)
+                    .semantics { contentDescription = movingText },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs)
+        ) {
+            RaftStatusIndicator(
+                color = RaftColor.BrandYellow,
+                size = ThreadHeaderDmAgentActivityDotSize,
+            )
+            if (onOpenAgentMove != null) {
+                RaftTextLink(
+                    text = movingText,
+                    onClick = onOpenAgentMove,
+                    variant = RaftTextLinkVariant.Strong,
+                    style = RaftTheme.typography.monoMeta,
+                    maxLines = 1,
+                    modifier =
+                        Modifier
+                            .weight(1f, fill = false)
+                            .testTag(build.raft.app.agents.AgentMovingTestTags.DmHeaderMoving),
+                )
+            } else {
+                Text(
+                    text = movingText,
+                    style =
+                        RaftType.Caption.copy(
+                            color = RaftColor.ForegroundHint,
+                            fontFamily = RaftMonoFamily
+                        ),
+                    color = RaftColor.ForegroundHint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag(build.raft.app.agents.AgentMovingTestTags.DmHeaderMoving)
+                )
+            }
         }
         return
     }

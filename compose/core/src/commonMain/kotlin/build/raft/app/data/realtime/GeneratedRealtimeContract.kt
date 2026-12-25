@@ -99,6 +99,7 @@ object GeneratedRealtimeContract {
         const val AgentUpdated = "agent:updated"
         const val AgentDeleted = "agent:deleted"
         const val AgentWorkersChanged = "agent:workers:changed"
+        const val AgentMigrationUpdated = "agent:migration-updated"
         const val MachineStatus = "machine:status"
         const val MachineCapabilities = "machine:capabilities"
         const val MachineUpdated = "machine:updated"
@@ -182,6 +183,7 @@ object GeneratedRealtimeContract {
             AgentUpdated,
             AgentDeleted,
             AgentWorkersChanged,
+            AgentMigrationUpdated,
             MachineStatus,
             MachineCapabilities,
             MachineUpdated,

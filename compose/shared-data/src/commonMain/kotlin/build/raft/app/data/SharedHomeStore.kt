@@ -10351,6 +10351,8 @@ private fun RealtimeEvent.homeRealtimeDirtyReason(): String =
         // Never dirties Home (updatesHomeSnapshot is false); named for the diagnostics only.
         is build.raft.app.model.AgentWorkersChanged -> "agent_workers_changed"
         // Never dirties Home (updatesHomeSnapshot is false); named for the diagnostics only.
+        is build.raft.app.model.AgentMigrationUpdated -> "agent_migration_updated"
+        // Never dirties Home (updatesHomeSnapshot is false); named for the diagnostics only.
         is build.raft.app.model.MessageDisplayPrefsChanged -> "message_display_prefs_updated"
         // Never dirties Home (updatesHomeSnapshot is false); named for the diagnostics only.
         is build.raft.app.model.AgentActivitySubscribed -> "agent_activity_subscribed"

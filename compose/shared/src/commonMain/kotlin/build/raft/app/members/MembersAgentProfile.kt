@@ -3,7 +3,14 @@ package build.raft.app.members
 import androidx.compose.ui.platform.testTag
 import build.raft.designsystem.components.raftTouchTarget
 import build.raft.designsystem.components.RaftTextFieldDefaults
+import build.raft.app.agents.AgentMovingProfileBadge
+import build.raft.app.agents.rememberAgentMovingText
 import build.raft.app.data.AgentBlockedState
+import build.raft.app.data.AgentMigrationNotice
+import build.raft.app.data.MovingAgentStatusLabel
+import build.raft.app.data.isAgentMovingDisplay
+import build.raft.app.data.isComputerOfflineBlocked
+import build.raft.app.data.normalizedAgentRuntimeStatus
 import build.raft.app.assistant.AssistantProfilePausedNotice
 import build.raft.app.assistant.AssistantOwnerSection
 import build.raft.app.badgeVariant
@@ -61,6 +68,7 @@ import build.raft.app.membersAgentRuntimeSignInNeeded
 import build.raft.app.membersAgentStatusDetailKind
 import build.raft.app.membersAgentStatusSpawnFailure
 import build.raft.app.membersAgentToolStuck
+import build.raft.app.raftAgentManagedStatusColor
 import build.raft.app.data.SharedAgentDetailActions
 import build.raft.app.data.SharedAgentDetailIntent
 import build.raft.app.data.SharedAgentDetailState
@@ -557,6 +565,9 @@ internal fun MembersAgentProfileHeader(
     computerRevokedNote: MembersAgentComputerRevokedNoteState? = null,
     /** True when the viewer is a Guest on the server (slock #17190): Workers render as presence-only. */
     viewerIsGuest: Boolean = false,
+    movingServerId: String? = null,
+    migrationNotice: AgentMigrationNotice? = null,
+    onRevealMove: (() -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -721,6 +732,9 @@ internal fun MembersAgentProfileHeader(
                         onOpenComputer = onOpenComputer,
                         computerRevokedNote = computerRevokedNote,
                         viewerIsGuest = viewerIsGuest,
+                        movingServerId = movingServerId,
+                        migrationNotice = migrationNotice,
+                        onRevealMove = onRevealMove,
                     )
                 }
             }
@@ -755,20 +769,90 @@ internal fun MembersAgentProfileStatus(
     partGap: Dp = itemTop,
     computerRevokedNote: MembersAgentComputerRevokedNoteState? = null,
     viewerIsGuest: Boolean = false,
+    movingServerId: String? = null,
+    migrationNotice: AgentMigrationNotice? = null,
+    onRevealMove: (() -> Unit)? = null,
 ) {
     val appBot = !member.managedByAppInstallId.isNullOrBlank()
     // Web AgentDisplayState.blocked (botiverse/slock #13575): held agents say why, not their activity.
     val blocked = (agentStatusIndicatorState ?: agentStatusObservedState)?.blocked?.takeIf { !appBot }
     val external = member.isExternal || summary?.isExternal == true || agentStatusIndicatorState?.external == true
-    // Web AgentStatusBadge (#proj-raft-computer:#68): server-composed readiness (already trimmed per viewer)
-    // takes precedence over ordinary idle/online activity when the agent is held (e.g. quota_exhausted / rate_limited).
+    val paused = !member.assistantPausedAt.isNullOrBlank()
+    val rawMovingFlag =
+        !appBot &&
+            !external &&
+            !paused &&
+            (
+                (agentStatusIndicatorState ?: agentStatusObservedState)?.agentMoving == true ||
+                    (agentStatusIndicatorState ?: agentStatusObservedState)?.moving == true ||
+                    summary?.moving == true
+            )
+    val resolvedReadiness = (agentStatusIndicatorState ?: agentStatusObservedState)?.readiness ?: member.agentReadiness
+    val resolvedProfileStatus =
+        (agentStatusIndicatorState ?: agentStatusObservedState)?.status
+            ?: summary?.let { normalizedAgentRuntimeStatus(activity = it.activity, lifecycleStatus = it.status) }
+    val resolvedProfileDetailKind =
+        membersAgentStatusDetailKind(
+            indicator = agentStatusIndicatorState,
+            summaryStatus = summary?.status,
+            summaryActivity = summary?.activity,
+            summaryDetailKind = summary?.activityDetailKind,
+        )
+    // Web AgentStatusBadge (#proj-raft-computer:#68, #19917): blocked readiness (including
+    // `computer_offline` and `computer_feature_too_old`) always takes precedence over Moving;
+    // transient `waiting` readiness yields to Moving only when no higher-priority profile state
+    // (work, holds, credential/sign-in errors, Workers, paused wakes) applies.
+    val preliminaryMoving =
+        isAgentMovingDisplay(
+            agentMoving = rawMovingFlag,
+            status = resolvedProfileStatus,
+            external = external,
+            appBot = appBot,
+            deleted = !member.agentDeletedAt.isNullOrBlank() || member.membershipStatus == "deleted",
+            paused = paused,
+            blocked = blocked,
+            attention = (agentStatusIndicatorState ?: agentStatusObservedState)?.attention,
+            detailKind = resolvedProfileDetailKind,
+            runningWorkers =
+                (agentStatusIndicatorState ?: agentStatusObservedState)?.runningWorkers
+                    ?: summary?.runningWorkers,
+            deliveryHold =
+                if (agentStatusIndicatorState?.status != null) {
+                    agentStatusIndicatorState.deliveryHold
+                } else {
+                    summary?.deliveryHold
+                },
+            credentialHold =
+                if (agentStatusIndicatorState?.status != null) {
+                    agentStatusIndicatorState.credentialHold
+                } else {
+                    summary?.credentialHold
+                },
+            raftCredentialRefused =
+                if (agentStatusIndicatorState?.status != null) {
+                    agentStatusIndicatorState.raftCredentialRefused
+                } else {
+                    summary?.raftCredentialRefused == true
+                },
+            runtimeSignInNeeded =
+                membersAgentRuntimeSignInNeeded(
+                    indicator = agentStatusIndicatorState,
+                    summary = summary,
+                    external = external,
+                    blocked = blocked,
+                    liveSpawnFailureReason = spawnFailure?.spawnFailure?.reason ?: agentStatusIndicatorState?.spawnFailureReason,
+                    paused = paused,
+                ),
+            heldByOfflineComputer = resolvedReadiness.isComputerOfflineBlocked(),
+        )
     val holdingReadiness =
         effectiveHoldingReadiness(
-            readiness = (agentStatusIndicatorState ?: agentStatusObservedState)?.readiness ?: member.agentReadiness,
+            readiness = resolvedReadiness,
             blocked = blocked,
             external = external,
-            paused = !member.assistantPausedAt.isNullOrBlank(),
+            paused = paused,
             appBot = appBot,
+            moving = preliminaryMoving && resolvedReadiness?.state != "blocked",
         )
     if (holdingReadiness != null && holdingReadiness.isComputerFeatureTooOldBlocked()) {
         AgentComputerFeatureBlockedSection(
@@ -1023,8 +1107,45 @@ internal fun MembersAgentProfileStatus(
             null
         }
     val errorLight = baseErrorLight || startFailureAttention != null
+    // Web AgentStatusBadge (`botiverse/slock#19917`): show "Moving" / "Moving 43%" on the busy
+    // light (with no Retry/Start action beside it) only after confirming no higher-priority state
+    // from live presence OR `GET /agents/:id` summary (blocked, retired, sign-in needed, holds,
+    // running Workers, start failure, active work, or paused wakes) applies.
+    val effectiveMoving =
+        preliminaryMoving &&
+            blocked == null &&
+            runtimeRetired == null &&
+            runtimeSignIn == null &&
+            deliveryHoldView == null &&
+            credentialReason == null &&
+            !raftCredentialRefused &&
+            workersBusy == null &&
+            startFailureAttention == null
+    if (effectiveMoving) {
+        val movingText =
+            rememberAgentMovingText(
+                serverId = movingServerId,
+                agentId = member.id.value,
+                moving = true,
+                noticeOverride = migrationNotice,
+            )
+        AgentMovingProfileBadge(
+            text = movingText,
+            onRevealMove = onRevealMove.takeIf { showActivityDetail },
+            itemTop = itemTop,
+        )
+        return
+    }
+    val nonMovingIndicator =
+        effectiveIndicator
+            ?.takeUnless { it.moving && it.status == null }
+            ?.let { ind ->
+                val restoredLabel =
+                    ind.label.takeUnless { it == MovingAgentStatusLabel } ?: ind.status?.label.orEmpty()
+                ind.copy(label = restoredLabel, moving = false)
+            }
     val rawStatusLabel = membersHeroAgentStatusLabel(
-        indicatorState = effectiveIndicator,
+        indicatorState = nonMovingIndicator,
         summaryStatus = summary?.status,
         summaryActivity = summary?.activity,
         summaryActivityDetail = summary?.activityDetail,
@@ -1067,7 +1188,7 @@ internal fun MembersAgentProfileStatus(
             startFailureAttention.short
         } else {
             effectiveIndicator
-                ?.copy(label = rawStatusLabel, runningWorkers = null)
+                ?.copy(label = rawStatusLabel, runningWorkers = null, moving = false)
                 ?.localizedMemberStatusLabel()
                 ?: rawStatusLabel
         }
@@ -1079,7 +1200,8 @@ internal fun MembersAgentProfileStatus(
     // something authoritative arrives (task #253/#256).
     // An App Bot renders no presence (web: always-offline on a signal that does
     // not apply to it).
-    val chipStatus = if (errorLight) AgentStatus.Error else effectiveObserved?.status
+    val summaryFallbackStatus = if (effectiveObserved?.status == null && effectiveObserved?.moving == true) resolvedProfileStatus else null
+    val chipStatus = if (errorLight) AgentStatus.Error else effectiveObserved?.status ?: summaryFallbackStatus
     val chipVariant =
         when {
             errorLight -> AgentStatus.Error.membersStatusBadgeVariant()
@@ -1090,6 +1212,8 @@ internal fun MembersAgentProfileStatus(
         when {
             errorLight -> RaftColor.AccentOrange
             workersBusy != null -> RaftColor.BrandYellow
+            effectiveObserved?.moving == true && chipStatus != null ->
+                raftAgentManagedStatusColor(chipStatus, chipStatus.presence)
             else -> effectiveObserved?.color
         }
     val statusChip: @Composable (Modifier, (() -> Unit)?) -> Unit = { chipModifier, onChipClick ->
@@ -1378,6 +1502,12 @@ internal class MembersAgentLifecycleInputs(
     val viewerIsGuest: Boolean = false,
     /** Optimistic pause state set right after a server owner/admin pauses this assistant. */
     val assistantPausedLocally: Boolean = false,
+    /** Server ID for shared migration progress lookup while moving (`slock#19917`). */
+    val movingServerId: String? = null,
+    /** Current migration notice from the profile's own migration section (avoids duplicate reads). */
+    val migrationNotice: AgentMigrationNotice? = null,
+    /** Reveals/scrolls to the profile's migration section when tapping the "Moving" status badge. */
+    val onRevealMove: (() -> Unit)? = null,
 )
 
 /**
@@ -2523,6 +2653,9 @@ private fun MembersAgentProfileIdentity(
                 showStatus = recentActivity == null,
                 computerRevokedNote = lifecycle.computerRevokedNote,
                 viewerIsGuest = lifecycle.viewerIsGuest,
+                movingServerId = lifecycle.movingServerId,
+                migrationNotice = lifecycle.migrationNotice,
+                onRevealMove = lifecycle.onRevealMove,
             )
             lifecycle.computerOfflineCard?.let { offlineCard ->
                 // Web AgentDetailPanel: `<div className="px-5 pb-4"><AgentComputerOfflineCard /></div>`,
@@ -2571,6 +2704,9 @@ private fun MembersAgentProfileIdentity(
                             // Web AgentStatusBadge `flex flex-col gap-1`.
                             partGap = MembersAgentStatusPartGap,
                             computerRevokedNote = lifecycle.computerRevokedNote,
+                            movingServerId = lifecycle.movingServerId,
+                            migrationNotice = lifecycle.migrationNotice,
+                            onRevealMove = lifecycle.onRevealMove,
                         )
                     }
                     Spacer(Modifier.height(MembersProfileSectionPaddingY))

@@ -10479,7 +10479,13 @@ private fun DirectMessageAvatar(
                 deliveryHold != null -> RaftColor.AccentOrange
                 else -> effectiveStatus?.color
             },
-        statusDescription = runtimeRetired?.detail ?: signIn?.detail ?: attentionParts?.fullText ?: deliveryHold?.text ?: workersBusyText,
+        statusDescription =
+            runtimeRetired?.detail
+                ?: signIn?.detail
+                ?: attentionParts?.fullText
+                ?: deliveryHold?.text
+                ?: workersBusyText
+                ?: effectiveStatus?.takeIf { it.moving }?.localizedMemberStatusLabel(),
         avatarSize = ChannelAvatarSize,
     ) {
         RaftAppAvatar(
@@ -10502,7 +10508,7 @@ private fun DirectMessageAvatar(
  * selected row. One line with an ellipsis.
  */
 @Composable
-private fun DirectMessageAgentMeta(
+internal fun DirectMessageAgentMeta(
     agentMemberId: String?,
     agentStatusResolver: RaftAgentStatusResolver,
     selected: Boolean,
@@ -10631,6 +10637,20 @@ private fun DirectMessageAgentMeta(
                 modifier
                     .testTag(AgentRunningWorkersTestTags.SidebarShort)
                     .semantics { contentDescription = fullText },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        return
+    }
+    // Web SidebarAgentMeta (botiverse/slock #19917): on its way to another computer, the word
+    // replaces the runtime; while a two-pass move copies ahead and the agent still works, `moving`
+    // stays false so its live activity shows below.
+    if (agentMemberId != null && effectiveStatus?.external != true && effectiveStatus?.moving == true) {
+        Text(
+            stringResource(Res.string.activity_status_moving),
+            style = RaftType.Footnote,
+            color = if (selected) RaftColor.StickerInk else RaftColor.TextMuted,
+            modifier = modifier.testTag(build.raft.app.agents.AgentMovingTestTags.SidebarMoving),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

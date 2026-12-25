@@ -65,8 +65,9 @@ internal fun effectiveHoldingReadiness(
     external: Boolean,
     paused: Boolean,
     appBot: Boolean = false,
+    moving: Boolean = false,
 ): AgentReadiness? =
-    readiness?.takeIf { !appBot && !external && !paused && blocked == null && it.holds() }
+    readiness?.takeIf { !appBot && !external && !paused && !(moving && it.state != "blocked") && blocked == null && it.holds() }
 
 internal fun effectiveHoldingReadiness(
     state: RaftAgentStatusIndicatorState?,
@@ -78,6 +79,7 @@ internal fun effectiveHoldingReadiness(
         external = state?.external == true,
         paused = state?.paused == true,
         appBot = appBot,
+        moving = state?.moving == true,
     )
 
 internal fun AgentReadinessLight.dotColor(): Color =

@@ -236,6 +236,8 @@ private data class WireAgent(
     val appliedReasoningEffort: JsonElement? = null,
     /** `GET /agents` `liveWait` (botiverse/slock #19834): parsed via [parseAgentLiveWait]. */
     val liveWait: JsonElement? = null,
+    /** `GET /agents` `moving: true` (botiverse/slock #19915/#19917): only for viewers who may read the move. */
+    val moving: Boolean = false,
     val activityDetailKind: String? = null,
 )
 
@@ -1394,6 +1396,7 @@ private fun WireAgent.toMemberProfile(): MemberProfile {
             AgentLiveWaitReadBack(
                 parseAgentLiveWait(liveWait, activity = resolvedActivity, detailKind = activityDetailKind)
             ),
+        agentMoving = moving,
         membershipStatus = if (deletedAt.isNullOrBlank()) null else "deleted",
         agentDeletedAt = deletedAt?.takeIf { it.isNotBlank() },
         lastSeenAt = lastSeenAt?.takeIf { it.isNotBlank() },

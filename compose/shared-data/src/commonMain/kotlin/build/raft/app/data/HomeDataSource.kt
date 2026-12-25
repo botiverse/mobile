@@ -408,6 +408,8 @@ class SharedHomeDataSource(
         is build.raft.app.model.ActorInvalidated -> false
         // Worker v1 nudge: only an open Agent Detail › Workers panel refreshes on it; no Home row.
         is build.raft.app.model.AgentWorkersChanged -> false
+        // Agent migration state push: tracked in AgentMovingTracker + members stores; no Home reload.
+        is build.raft.app.model.AgentMigrationUpdated -> false
         // Viewer channel authority change: handled by single-channel GET /channels/:id refresh in SharedChannelAuthorityStore.
         is build.raft.app.model.ChannelAuthorityUpdated -> false
         // "Collapse long messages" of one conversation (RaftMessageDisplayPrefsStore); no Home row.

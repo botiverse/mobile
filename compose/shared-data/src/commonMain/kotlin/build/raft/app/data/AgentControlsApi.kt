@@ -238,7 +238,8 @@ private val agentControlsRequestJson = Json { explicitNulls = false }
 
 /** The one shared request boundary for the agent remote controls. */
 @RaftCoreInternalApi class RaftAgentControlsApi(
-    private val networkClient: RaftNetworkClient
+    private val networkClient: RaftNetworkClient,
+    private val serverIdOverride: build.raft.app.model.ServerId? = null,
 ) : ChannelSosDataSource, AgentMigrationDataSource {
     override suspend fun stopAll(channelId: ChannelId): DataResult<ChannelStopAllAgentsResult> =
         send(
@@ -512,7 +513,8 @@ private val agentControlsRequestJson = Json { explicitNulls = false }
                 path = path,
                 method = method,
                 query = query,
-                bodyText = bodyText
+                bodyText = bodyText,
+                serverIdOverride = serverIdOverride,
             )
             if (!response.isSuccessful) {
                 agentControlsErrorResult(response)

@@ -13,6 +13,7 @@ import build.raft.app.model.knownCapabilities
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -189,6 +190,7 @@ private val channelAuthorityJson = Json {
     private val lock = SynchronizedObject()
     private val storedByChannel = linkedMapOf<ChannelAuthorityKey, StoredAuthority>()
     private val firstReads = mutableMapOf<ChannelAuthorityKey, Long>()
+    private val firstReadDeferreds = mutableMapOf<ChannelAuthorityKey, CompletableDeferred<ChannelViewerAuthority?>>()
     private val changeReads = mutableMapOf<ChannelAuthorityKey, InFlightChangeRead>()
     private val serverEpochs = mutableMapOf<String, Long>()
     private var globalEpoch: Long = 0L
@@ -363,21 +365,60 @@ private val channelAuthorityJson = Json {
         val coroutineScope = scope ?: return false
         val fetcher = fetchChannelAuthority ?: return false
         val key = channelAuthorityKeyOrNull(serverId, channelId) ?: return false
-        val (readId, requestToken) =
+        return startFirstRead(key, coroutineScope, fetcher) != null
+    }
+
+    /**
+     * Ensures viewer authority for `(serverId, channelId)` is loaded, awaiting any already in-flight
+     * first read (`botiverse/slock#20025` `channelAuthorityFetch.ts` `requestChannelAuthority`).
+     * Returns immediately when already stored; never throws.
+     */
+    suspend fun ensureChannelAuthority(serverId: String, channelId: String): ChannelViewerAuthority? {
+        val key = channelAuthorityKeyOrNull(serverId, channelId) ?: return null
+        val existing =
+            synchronized(lock) {
+                storedByChannel[key]?.authority
+            }
+        if (existing != null) return existing
+        val coroutineScope = scope ?: return null
+        val fetcher = fetchChannelAuthority ?: return null
+        val deferred =
+            synchronized(lock) {
+                storedByChannel[key]?.authority?.let { return it }
+                firstReadDeferreds[key]
+            } ?: startFirstRead(key, coroutineScope, fetcher)
+                ?: synchronized(lock) { storedByChannel[key]?.authority }?.let { return it }
+                ?: synchronized(lock) { firstReadDeferreds[key] }
+                ?: return null
+        return deferred.await()
+    }
+
+    private fun startFirstRead(
+        key: ChannelAuthorityKey,
+        coroutineScope: CoroutineScope,
+        fetcher: suspend (serverId: String, channelId: String) -> ChannelViewerAuthority?,
+    ): CompletableDeferred<ChannelViewerAuthority?>? {
+        val started =
             synchronized(lock) {
                 if (key in firstReads || key in storedByChannel) {
                     null
                 } else {
                     val id = ++nextReadId
+                    val deferred = CompletableDeferred<ChannelViewerAuthority?>()
                     firstReads[key] = id
-                    id to captureRequestTokenLocked(key.serverId)
+                    firstReadDeferreds[key] = deferred
+                    Triple(id, captureRequestTokenLocked(key.serverId), deferred)
                 }
-            } ?: return false
+            } ?: return null
+        val (readId, requestToken, deferred) = started
         coroutineScope.launch {
+            var resolved: ChannelViewerAuthority? = null
+            var accepted = false
             try {
                 val authority = fetcher(key.serverId, key.channelId)
+                resolved = authority
                 if (authority != null) {
-                    val accepted = writeSingleAnswer(requestToken, ChannelId(key.channelId), authority)
+                    accepted = writeSingleAnswer(requestToken, ChannelId(key.channelId), authority)
                     if (accepted) {
                         onAuthorityRefreshed?.invoke(key.serverId, key.channelId, authority)
                     }
@@ -394,11 +435,13 @@ private val channelAuthorityJson = Json {
                     // Only free this read's own slot: after a server reset a newer read may hold it (Kirby, #17055).
                     if (firstReads[key] == readId) {
                         firstReads.remove(key)
+                        firstReadDeferreds.remove(key)
                     }
                 }
+                deferred.complete(if (accepted) resolved else authorityOf(key.serverId, key.channelId))
             }
         }
-        return true
+        return deferred
     }
 
     /**
@@ -478,23 +521,28 @@ private val channelAuthorityJson = Json {
      */
     fun resetServer(serverId: String) {
         val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return
-        synchronized(lock) {
-            serverEpochs[cleanServerId] = (serverEpochs[cleanServerId] ?: 0L) + 1L
-            var removed = false
-            val storedIter = storedByChannel.entries.iterator()
-            while (storedIter.hasNext()) {
-                if (storedIter.next().key.serverId == cleanServerId) {
-                    storedIter.remove()
-                    removed = true
+        val cancelledDeferreds =
+            synchronized(lock) {
+                serverEpochs[cleanServerId] = (serverEpochs[cleanServerId] ?: 0L) + 1L
+                var removed = false
+                val storedIter = storedByChannel.entries.iterator()
+                while (storedIter.hasNext()) {
+                    if (storedIter.next().key.serverId == cleanServerId) {
+                        storedIter.remove()
+                        removed = true
+                    }
                 }
+                firstReads.keys.removeAll { it.serverId == cleanServerId }
+                val deferreds = firstReadDeferreds.entries.filter { it.key.serverId == cleanServerId }.map { it.value }
+                firstReadDeferreds.keys.removeAll { it.serverId == cleanServerId }
+                changeReads.keys.removeAll { it.serverId == cleanServerId }
+                if (removed) {
+                    val next = mutableState.value.byChannel.filterKeys { it.serverId != cleanServerId }
+                    mutableState.value = ChannelAuthorityStoreState(byChannel = next)
+                }
+                deferreds
             }
-            firstReads.keys.removeAll { it.serverId == cleanServerId }
-            changeReads.keys.removeAll { it.serverId == cleanServerId }
-            if (removed) {
-                val next = mutableState.value.byChannel.filterKeys { it.serverId != cleanServerId }
-                mutableState.value = ChannelAuthorityStoreState(byChannel = next)
-            }
-        }
+        cancelledDeferreds.forEach { it.complete(null) }
     }
 
     /**
@@ -502,15 +550,20 @@ private val channelAuthorityJson = Json {
      * epoch (sign-out, account switch, or environment switch).
      */
     fun clear() {
-        synchronized(lock) {
-            globalEpoch += 1L
-            storedByChannel.clear()
-            firstReads.clear()
-            changeReads.clear()
-            serverEpochs.clear()
-            if (mutableState.value.byChannel.isNotEmpty()) {
-                mutableState.value = ChannelAuthorityStoreState()
+        val cancelledDeferreds =
+            synchronized(lock) {
+                globalEpoch += 1L
+                storedByChannel.clear()
+                firstReads.clear()
+                val deferreds = firstReadDeferreds.values.toList()
+                firstReadDeferreds.clear()
+                changeReads.clear()
+                serverEpochs.clear()
+                if (mutableState.value.byChannel.isNotEmpty()) {
+                    mutableState.value = ChannelAuthorityStoreState()
+                }
+                deferreds
             }
-        }
+        cancelledDeferreds.forEach { it.complete(null) }
     }
 }

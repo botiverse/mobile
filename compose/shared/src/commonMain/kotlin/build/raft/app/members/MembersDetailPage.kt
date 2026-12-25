@@ -1,6 +1,7 @@
 package build.raft.app.members
 
 import build.raft.app.data.isFor
+import build.raft.app.agents.LocalAgentMigrationReadHub
 import build.raft.app.assistant.AssistantOwnerScope
 import build.raft.app.assistant.LocalAssistantOwnerScope
 import build.raft.app.resources.*
@@ -420,6 +421,7 @@ private fun rememberMemberDetailRouteProvider(
             agentActivityOverviewCache = sharedStores.agentActivityOverviewCache,
             messageContextPageSink = sharedStores.messageContextPageSink(storeScope),
             agentControlsApi = agentControlsApi,
+            agentMigrationReadHub = sharedStores.agentMigrationReadHub(storeScope),
             managedMcpConnectApiClient = managedMcpConnectApiClient,
             agentDetailCache = sharedStores.agentDetailCache,
             agentUpdatedSignals = sharedStores.agentUpdatedSignals,
@@ -1248,6 +1250,7 @@ internal fun MemberDetailPageContent(
         LocalRaftArtifactOpenStoreScope provides provider.storeScope,
         LocalRaftLinkNavigator provides linkNavigator,
         LocalRaftProfileAvatarSaver provides profileAvatarSaver,
+        LocalAgentMigrationReadHub provides provider.agentMigrationReadHub,
     ) {
         Box(Modifier.fillMaxSize()) {
         when (val current = routeState) {
@@ -1717,6 +1720,7 @@ internal fun MemberDetailPageContent(
                                                 )
                                             }
                                         },
+                                        readHub = provider.agentMigrationReadHub,
                                     )
                                 },
                             appAccess =

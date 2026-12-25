@@ -226,6 +226,7 @@ internal object ArtifactsHomeTags {
     const val HomeMenuCopyLink = "artifacts-home-menu-copy-link"
     const val HomeMenuFollow = "artifacts-home-menu-follow"
     const val HomeMenuSettle = "artifacts-home-menu-settle"
+    const val HomeMenuPin = "artifacts-home-menu-pin"
     const val SettleOpenCommentsDialog = "artifact-settle-open-comments-dialog"
     const val SettleOpenCommentsError = "artifact-settle-open-comments-error"
     const val SettleOpenCommentsResolveAll = "artifact-settle-resolve-all"

@@ -347,6 +347,17 @@ private val AGENT_MIGRATION_STATE_INFO: Map<String, AgentMigrationStateInfo> =
 @RaftCoreInternalApi val AgentMigrationNotice.phase: AgentMigrationPhase?
     get() = AGENT_MIGRATION_STATE_INFO[state]?.phase
 
+/** Whether [state] is one of the shared `AGENT_MIGRATION_STATES` enum values. */
+@RaftCoreInternalApi fun isKnownAgentMigrationState(state: String): Boolean =
+    state in AGENT_MIGRATION_STATE_INFO
+
+/**
+ * Web `isMovingMigrationState` (slock#19917): active and not being canceled (its deliveries go on
+ * as before from there). Matches the server's `moving` field state for state.
+ */
+@RaftCoreInternalApi fun isMovingMigrationState(state: String): Boolean =
+    AGENT_MIGRATION_STATE_INFO[state]?.cancellable == true
+
 @RaftCoreInternalApi val AgentMigrationNotice.isActive: Boolean get() = phase == AgentMigrationPhase.Active
 @RaftCoreInternalApi val AgentMigrationNotice.isCompleted: Boolean get() = phase == AgentMigrationPhase.Completed
 @RaftCoreInternalApi val AgentMigrationNotice.isFailed: Boolean get() = phase == AgentMigrationPhase.Failed

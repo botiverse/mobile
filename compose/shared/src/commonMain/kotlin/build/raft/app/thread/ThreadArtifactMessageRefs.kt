@@ -77,6 +77,8 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.ArtifactCardExcerpt
 import build.raft.app.ArtifactCardExcerptDefaultLines
 import build.raft.app.ArtifactHomeInline
+import build.raft.app.ArtifactPinHost
+import build.raft.app.LocalArtifactPinHost
 import build.raft.app.withoutLeadingTitle
 import build.raft.app.RaftArtifactViewerHeader
 import build.raft.app.RaftArtifactViewerOpening
@@ -401,6 +403,7 @@ internal fun ThreadArtifactMessageRefs(
                     artifacts.summaries.refresh(host.serverId, ArtifactLinkTarget(artifactId))
                 },
                 isPageVisible = artifacts.isPageVisible,
+                pinHost = artifacts.pinHost,
             )
         }
     }
@@ -424,6 +427,7 @@ internal fun ThreadArtifactMessageRefsContent(
     onRereadLatest: ((String) -> Unit)? = null,
     isPageVisible: () -> Boolean = { true },
     maxExcerptLines: Int = ArtifactCardExcerptDefaultLines,
+    pinHost: ArtifactPinHost? = null,
 ) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when (view) {
@@ -448,6 +452,7 @@ internal fun ThreadArtifactMessageRefsContent(
                                     onRereadLatest = onRereadLatest,
                                     isPageVisible = isPageVisible,
                                     maxExcerptLines = maxExcerptLines,
+                                    pinHost = pinHost,
                                 )
                             is ThreadArtifactMessageRef.Deleted -> ArtifactDeletedCard(ref.deleted)
                         }
@@ -1215,6 +1220,7 @@ internal fun ArtifactMessageCard(
     onRereadLatest: ((String) -> Unit)? = null,
     isPageVisible: () -> Boolean = { true },
     maxExcerptLines: Int = ArtifactCardExcerptDefaultLines,
+    pinHost: ArtifactPinHost? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -1379,6 +1385,7 @@ internal fun ArtifactMessageCard(
         }
         if (!preview) {
             val effectiveFollowing = followingOverride ?: summary.following
+            val effectivePinHost = pinHost ?: LocalArtifactPinHost.current
             ArtifactCardContextMenuAnchor(
                 anchor = menuAnchor,
                 returnFocusTo = cardFocusRequester,
@@ -1389,6 +1396,8 @@ internal fun ArtifactMessageCard(
                 showFollow = summary.canToggleFollow(effectiveFollowing) && onToggleFollow != null,
                 followPending = followPending,
                 onToggleFollow = onToggleFollow,
+                pinHost = effectivePinHost,
+                pinSummary = summary,
             )
         }
     }

@@ -131,6 +131,8 @@ import kotlin.time.TimeSource
     val savedReset: RaftSyncSavedReset? = null,
     /** Whether an unknown `saved_message` op requested a Saved snapshot reload. */
     val savedResnapshotRequested: Boolean = false,
+    /** Optional [AgentMovingTracker.moveEventsSoFar] captured before the `/api/sync/changes` fetch. */
+    val rosterMovesWatermark: Long? = null,
 ) {
     val isEmpty: Boolean
         get() =
@@ -146,6 +148,7 @@ import kotlin.time.TimeSource
 
 @RaftCoreInternalApi fun List<RaftSyncChange>.toSyncApplyPlan(
     savedReset: RaftSyncSavedReset? = null,
+    rosterMovesWatermark: Long? = null,
 ): RaftSyncApplyPlan {
     // entity -> id -> row (upsert) or null (delete), newest last.
     val rows = LinkedHashMap<RaftSyncRowEntity, LinkedHashMap<String, JsonObject?>>()
@@ -294,6 +297,7 @@ import kotlin.time.TimeSource
         savedMessageChanges = savedMessageRows.values.sortedBy { it.seq },
         savedReset = if (serverScopeRemoved) null else savedReset,
         savedResnapshotRequested = savedResnapshotRequested,
+        rosterMovesWatermark = rosterMovesWatermark,
     )
 }
 
@@ -498,6 +502,7 @@ import kotlin.time.TimeSource
     private val outerTimeoutMillis: Long = requestTimeoutMillis,
     private val visibilitySnapshot: () -> RaftProcessVisibilitySnapshot? = { null },
     private val deviceClockSnapshot: () -> RaftDeviceMonotonicClockSnapshot? = { null },
+    private val captureRosterMovesWatermark: () -> Long? = { null },
 ) {
     /** Per-pull preemption coordination, guarded by [lock]. */
     private class PullPreemptionState {
@@ -1097,6 +1102,7 @@ import kotlin.time.TimeSource
                 }
             }
             if (pages >= maxPagesPerPull) return synced(truncated = true)
+            val rosterMovesWatermark = captureRosterMovesWatermark()
             val page =
                 when (val fetch = fetch(serverId, since = cursor)) {
                     is RaftSyncChangesFetch.Page -> fetch.page
@@ -1142,7 +1148,7 @@ import kotlin.time.TimeSource
                 changes += page.changes.size
                 page.ignoredEntities.forEach { (entity, count) -> ignored[entity] = (ignored[entity] ?: 0) + count }
                 page.savedReset?.let { savedResetReason = it.reason }
-                val plan = page.changes.toSyncApplyPlan(savedReset = page.savedReset)
+                val plan = page.changes.toSyncApplyPlan(savedReset = page.savedReset, rosterMovesWatermark = rosterMovesWatermark)
                 inboxRowsReceived += page.changes.count { it is RaftSyncInboxRowChange }
                 if (!plan.isEmpty) {
                     val applied = sink.applyPage(scope, plan)

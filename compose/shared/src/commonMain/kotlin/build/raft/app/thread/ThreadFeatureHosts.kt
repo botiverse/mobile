@@ -328,8 +328,21 @@ internal fun rememberThreadFeatureHosts(
     val currentArtifactThread by rememberUpdatedState(renderedThread)
     val currentArtifactTimelineSlice by rememberUpdatedState(renderedTimelineSlice)
     val currentArtifactMembersStore by rememberUpdatedState(serverMembersStore)
+    val artifactPinHost =
+        build.raft.app.rememberArtifactPinHost(
+            serverId = currentServerId,
+            announcementStore = remember(sharedStores, storeScope) { sharedStores.channelAnnouncementStore(storeScope) },
+            channelAuthorityStore = sharedStores.channelAuthorityStore,
+            homeStore = remember(sharedStores, storeScope) { sharedStores.sharedHomeStore(storeScope) },
+            featureFlags = sharedStores.serverFeatureFlags,
+            onSuccessToast = { message ->
+                bridge.toastWithIntent(message, build.raft.designsystem.components.RaftToastIntent.Success)
+            },
+            onErrorToast = { message, traceId -> bridge.errorToast(message, traceId) },
+            conversationKey = appLinkPreviewConversationId,
+        )
     val appLinkPreviewHost =
-        remember(sharedStores, appLinkPreviewViewerId, currentServerId, appLinkPreviewConversationId) {
+        remember(sharedStores, appLinkPreviewViewerId, currentServerId, appLinkPreviewConversationId, artifactPinHost) {
             val viewerId = appLinkPreviewViewerId
             val serverId = currentServerId
             if (viewerId == null || serverId == null) {
@@ -373,6 +386,7 @@ internal fun rememberThreadFeatureHosts(
                                     }
                                 }
                             },
+                            pinHost = artifactPinHost,
                         ),
                     // The batched link-card read (App link cards v2).
                     batchedRead = true,
@@ -703,6 +717,8 @@ internal fun rememberThreadProvidedValues(
             LocalRaftBridgeSyncAudience provides rememberRaftBridgeSyncAudienceState(sharedHomeStore.homeStateForPage()),
             LocalRaftMemberPreviewCardSource provides memberPreviewCardSource,
             LocalThreadAppLinkPreviewHost provides appLinkPreviewHost,
+            build.raft.app.agents.LocalAgentMigrationReadHub provides
+                remember(sharedStores, storeScope) { sharedStores.agentMigrationReadHub(storeScope) },
             LocalRaftProfileDescriptionArtifacts provides rememberThreadProfileDescriptionArtifactHost(appLinkPreviewHost),
             // The conversation its Artifacts (cards, links, Files) are opened from (`hostConversation`).
             // From values this lambda already captures (see the JVM-limit note below).

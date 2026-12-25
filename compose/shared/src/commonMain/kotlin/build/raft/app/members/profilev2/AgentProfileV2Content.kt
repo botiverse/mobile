@@ -27,6 +27,8 @@ import build.raft.app.AgentMigrationSection
 import build.raft.app.AgentMigrationSectionController
 import build.raft.app.AgentMigrationSectionInputs
 import build.raft.app.AgentRuntimeErrorDisplay
+import build.raft.app.agents.AgentRevealMoveEffect
+import build.raft.app.agents.AgentRevealMoveSignals
 import build.raft.app.MemberDetailAccessMode
 import build.raft.app.MembersAgentLifecycleAction
 import build.raft.app.MembersExternalAgentConnectionCard
@@ -405,6 +407,7 @@ internal fun AgentProfileV2Content(
     var openRunsOnRow by remember(member.id.value) {
         mutableStateOf(readRememberedAgentProfileV2OpenRow())
     }
+    var revealMovePending by remember(member.id.value) { mutableStateOf(false) }
     val migrationController = remember(member.id.value) { AgentMigrationSectionController() }
 
     val usageShown =
@@ -421,6 +424,21 @@ internal fun AgentProfileV2Content(
         )
 
     val showRunsOn = !inputs.isBoundedPublicProjection && !inputs.deleted && !inputs.managedByApp
+    val showMigrationInRunsOn =
+        showRunsOn &&
+            inputs.migrationVisible &&
+            inputs.migrationBinding != null &&
+            inputs.migrationState.agentId == member.id
+    AgentRevealMoveEffect(
+        agentId = member.id.value,
+        ready = showMigrationInRunsOn,
+    ) {
+        pushedPage = null
+        pushedReminderId = null
+        openRunsOnRow = AgentProfileV2ExpandingRow.Computer
+        writeRememberedAgentProfileV2OpenRow(AgentProfileV2ExpandingRow.Computer)
+        revealMovePending = true
+    }
     val agentMachineId = summary?.machineId ?: member.membersComputerId
     val resolvedComputer =
         remember(agentMachineId, inputs.offlineComputerInputs.machines) {
@@ -465,6 +483,8 @@ internal fun AgentProfileV2Content(
                     openRunsOnRow = AgentProfileV2ExpandingRow.Computer
                     writeRememberedAgentProfileV2OpenRow(AgentProfileV2ExpandingRow.Computer)
                 },
+                revealMovePending = revealMovePending,
+                onRevealMoveConsumed = { revealMovePending = false },
                 migrationController = migrationController,
                 usageShown = usageShown,
                 usage7dValue = usage7dValue,
@@ -562,6 +582,8 @@ private fun ColumnScope.AgentProfileV2RootPage(
     openRunsOnRow: AgentProfileV2ExpandingRow?,
     onToggleRunsOnRow: (AgentProfileV2ExpandingRow) -> Unit,
     onExpandComputerRow: () -> Unit,
+    revealMovePending: Boolean,
+    onRevealMoveConsumed: () -> Unit,
     migrationController: AgentMigrationSectionController,
     usageShown: Boolean,
     usage7dValue: String?,
@@ -632,6 +654,7 @@ private fun ColumnScope.AgentProfileV2RootPage(
             !inputs.deleted &&
             !inputs.isExternalAgent &&
             !computerOffline &&
+            (inputs.agentStatusIndicatorState ?: inputs.agentStatusObservedState)?.moving != true &&
             primaryAction == MembersAgentLifecycleAction.Start
     val showMigrationInRunsOn =
         showRunsOn &&
@@ -707,6 +730,27 @@ private fun ColumnScope.AgentProfileV2RootPage(
         )
     }
 
+    val showStateNoticeBlock =
+        membersAgentDetailShowsProfileStateNotice(
+            selectedTab = MembersAgentDetailTab.Profile,
+            avatarManagementMode = inputs.presentation.initialVisualMode == MembersAgentDetailVisualMode.AvatarManagement,
+            state = inputs.agentDetailState,
+        )
+    val showDescriptionBlock =
+        !description.isNullOrBlank() || (canEdit && !inputs.managedByApp)
+    val rowsItemIndex =
+        1 +
+            (if (showStateNoticeBlock) 1 else 0) +
+            (if (showDescriptionBlock) 1 else 0) +
+            (if (!inputs.deleted && !inputs.managedByApp) 2 else 0) +
+            (if (inputs.deleted && inputs.canViewPrivate) 1 else 0) +
+            (if (!inputs.deleted && !inputs.isBoundedPublicProjection && !inputs.managedByApp) 1 else 0)
+    LaunchedEffect(revealMovePending, rowsItemIndex) {
+        if (!revealMovePending) return@LaunchedEffect
+        onRevealMoveConsumed()
+        runCatching { rootListState.animateScrollToItem(rowsItemIndex) }
+    }
+
     LazyColumn(
         state = rootListState,
         modifier =
@@ -739,13 +783,7 @@ private fun ColumnScope.AgentProfileV2RootPage(
             }
         }
 
-        if (
-            membersAgentDetailShowsProfileStateNotice(
-                selectedTab = MembersAgentDetailTab.Profile,
-                avatarManagementMode = inputs.presentation.initialVisualMode == MembersAgentDetailVisualMode.AvatarManagement,
-                state = inputs.agentDetailState,
-            )
-        ) {
+        if (showStateNoticeBlock) {
             item(key = "agent-v2-${member.id.value}-state-notice") {
                 MembersAgentDetailStateNotice(
                     state = inputs.agentDetailState,
@@ -754,8 +792,6 @@ private fun ColumnScope.AgentProfileV2RootPage(
             }
         }
 
-        val showDescriptionBlock =
-            !description.isNullOrBlank() || (canEdit && !inputs.managedByApp)
         if (showDescriptionBlock) {
             item(key = "agent-v2-${member.id.value}-description") {
                 AgentProfileV2Description(
@@ -811,6 +847,14 @@ private fun ColumnScope.AgentProfileV2RootPage(
                             onOpenComputer = inputs.actions.onOpenComputer,
                             itemTop = 0.dp,
                             computerRevokedNote = inputs.computerRevokedNote,
+                            movingServerId = inputs.currentServerId,
+                            migrationNotice = inputs.migrationState.notice.takeIf { showMigrationInRunsOn },
+                            onRevealMove =
+                                if (showMigrationInRunsOn) {
+                                    { AgentRevealMoveSignals.requestRevealMove(member.id.value) }
+                                } else {
+                                    null
+                                },
                         )
                     }
                     if (AgentProfileV2Page.Activity in visiblePages && inputs.activityWorkers != null) {

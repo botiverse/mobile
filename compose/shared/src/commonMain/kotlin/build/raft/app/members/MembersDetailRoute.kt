@@ -479,6 +479,7 @@ internal class MemberDetailRouteProvider(
     val agentActivityOverviewCache: build.raft.app.data.AgentActivityOverviewSnapshotCache? = null,
     val messageContextPageSink: build.raft.app.data.RaftMessageContextPageSink? = null,
     val agentControlsApi: RaftAgentControlsApi? = null,
+    val agentMigrationReadHub: build.raft.app.data.AgentMigrationReadHub? = null,
     val managedMcpConnectApiClient: build.raft.app.data.RaftManagedMcpConnectApiClient? = null,
     /** Data-layer plan step 5: last canonical agent details, keyed by account + server + agent. */
     val agentDetailCache: build.raft.app.data.RaftAgentDetailCache? = null,
@@ -845,6 +846,7 @@ internal class MemberDetailRouteProvider(
         val loadPlan = memberDetailLoadPlan(hasCachedDetail = hasCachedDetail)
         val presenceRequest =
             serverMembersStore.beginAgentDetailPresenceProjection(server.id, selectedId)
+        val movesAtRequest = serverMembersStore.moveEventsSoFar()
         val cacheTicket = agentDetailCache?.ticket()
         // Guest reads `GET /agents/:id` only (`PublicProfile`); non-owner/non-admin members read
         // `GET /agents/:id` first and fetch private sections only when the summary proves creator
@@ -878,6 +880,14 @@ internal class MemberDetailRouteProvider(
             if (detailResult.isAgentDetailAccessLost()) memberDetailLoadPlan(hasCachedDetail = false) else loadPlan
         return when (detailResult) {
             is DataResult.Content -> {
+                detailResult.data.summary?.let { summary ->
+                    serverMembersStore.applyAgentRecordMoving(
+                        serverId = server.id,
+                        agentId = selectedId,
+                        moving = summary.moving,
+                        since = movesAtRequest,
+                    )
+                }
                 agentDetailStore.dispatch(
                     SharedAgentDetailIntent.SelectMember(selectedId, owner, profileGeneration)
                 )

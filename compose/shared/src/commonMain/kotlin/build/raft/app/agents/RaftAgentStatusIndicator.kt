@@ -8,7 +8,10 @@ import build.raft.app.data.AgentBlockedState
 import build.raft.app.data.statusLabelRes
 import build.raft.app.data.AgentRuntimeErrorCode
 import build.raft.app.data.LikelyOnlineAgentStatusLabel
+import build.raft.app.data.MovingAgentStatusLabel
 import build.raft.app.data.NeutralAgentStatusLabel
+import build.raft.app.data.isAgentMovingDisplay
+import build.raft.app.data.isComputerOfflineBlocked
 import build.raft.app.data.SharedServerMemberStatus
 import build.raft.app.data.SharedServerMemberStatusSnapshot
 import build.raft.app.data.truncateAgentToolLabel
@@ -127,6 +130,13 @@ internal data class RaftAgentStatusIndicatorState(
     val creatorUserId: String? = null,
     /** True when [status] comes from a carried-over pre-reconnect presence fact (not a fresh live event). */
     val carriedOver: Boolean = false,
+    /**
+     * Web `AgentDisplayState.moving` (botiverse/slock #19917): true when the agent is moving to
+     * another Computer or the cloud and no higher-priority live work or attention state comes first.
+     */
+    val moving: Boolean = false,
+    /** Raw authoritative `agent.moving` flag from `/agents` or `agent:migration-updated`. */
+    val agentMoving: Boolean = false,
 )
 
 /** React parity: external agents caption as "External" (agentStore.ts resolveAgentDisplayState). */
@@ -314,6 +324,7 @@ internal fun rememberRaftAgentStatusIndicatorState(
                     effectiveBase.attention != null -> RaftColor.AccentOrange
                     activeHold != null -> RaftColor.AccentOrange
                     effectiveBase.busyThroughWorkers(nowMs = nowForHold) != null -> RaftColor.BrandYellow
+                    effectiveBase.moving -> RaftColor.BrandYellow
                     else ->
                         raftAgentManagedStatusColor(
                             status = effectiveBase.status,
@@ -335,6 +346,7 @@ internal fun RaftAgentStatusIndicatorState.hasKnownPresenceDot(): Boolean =
     status != null ||
         external ||
         likelyOnline ||
+        moving ||
         lastSeenAt != null ||
         blocked != null ||
         attention != null ||
@@ -349,8 +361,8 @@ internal fun RaftAgentStatusIndicatorState?.knownPresenceDotOrNull(): RaftAgentS
  */
 internal fun RaftAgentStatusIndicatorState.withoutActivityDetail(): RaftAgentStatusIndicatorState =
     copy(
-        // A held or attention agent's words are its status, not an activity detail (web lists show them too).
-        label = if (external || likelyOnline || blocked != null || attention != null) label else status?.label ?: label,
+        // A held, attention, or moving agent's words are its status, not an activity detail (web lists show them too).
+        label = if (external || likelyOnline || blocked != null || attention != null || moving) label else status?.label ?: label,
         detailKind = null,
         activityToolName = null,
         wakeCrashLoop = null,
@@ -397,6 +409,8 @@ internal fun SharedServerMemberStatus.toRaftAgentStatusIndicatorState(
             appliedReasoningEffort = appliedReasoningEffort,
             creatorUserId = creatorUserId,
             carriedOver = carriedOver,
+            moving = moving,
+            agentMoving = agentMoving,
         )
     // Web resolveAgentDisplayState (#17124): blocked readiness (except computer_offline) or an
     // offline non-stopped agent with a non-retryable stored failed start always paints the error light.
@@ -422,13 +436,19 @@ internal fun SharedServerMemberStatus.toRaftAgentStatusIndicatorState(
             } else {
                 null
             }
+    val nonMovingLabel =
+        base.label.takeUnless { it == MovingAgentStatusLabel }
+            ?: status?.label
+            ?: presence.name
     if (resolvedAttention != null) {
         return when (resolvedAttention) {
             is AgentAttention.Readiness ->
                 base.copy(
                     status = AgentStatus.Error,
                     color = RaftColor.AccentOrange,
+                    label = nonMovingLabel,
                     likelyOnline = false,
+                    moving = false,
                     attention = resolvedAttention,
                 )
             is AgentAttention.StartFailure ->
@@ -436,31 +456,59 @@ internal fun SharedServerMemberStatus.toRaftAgentStatusIndicatorState(
                     status = AgentStatus.Error,
                     color = RaftColor.AccentOrange,
                     likelyOnline = false,
+                    moving = false,
                     detailKind = base.detailKind ?: AgentActivityDetailKindRuntimeUnavailable,
                     spawnFailureReason = resolvedAttention.spawnFailure.reason,
                     spawnFailure = resolvedAttention.spawnFailure,
                     label =
-                        base.label.takeIf { it.isNotBlank() && !it.equals("Offline", ignoreCase = true) }
+                        nonMovingLabel.takeIf { it.isNotBlank() && !it.equals("Offline", ignoreCase = true) }
                             ?: base.lastRuntimeErrorMessage?.takeIf { it.isNotBlank() }
                             ?: AgentStatus.Error.label,
                     attention = resolvedAttention,
                 )
         }
     }
-    // Web AgentActivityDot (botiverse/slock #16333, #16819): a held agent paints the error light on
-    // every avatar and in the @mention list while its hold is active; otherwise an online agent
-    // whose Workers are working paints the busy yellow light.
+    // Web AgentActivityDot (botiverse/slock #16333, #16819, #19917): a held agent paints the error
+    // light on every avatar and in the @mention list while its hold is active; otherwise an online
+    // agent whose Workers are working, or an agent moving to another computer, paints the busy yellow light.
     val nowMs = nowEpochMillis ?: defaultNowMillis()
     val activeHold =
         if (deliveryHold != null) {
-            base.activeDeliveryHold(nowMs = nowMs)
+            base.copy(moving = false).activeDeliveryHold(nowMs = nowMs)
         } else {
             null
         }
-    return when {
-        activeHold != null -> base.copy(color = RaftColor.AccentOrange)
-        base.busyThroughWorkers(nowMs = nowMs) != null -> base.copy(color = RaftColor.BrandYellow)
-        else -> base
+    if (activeHold != null) return base.copy(color = RaftColor.AccentOrange, label = nonMovingLabel, moving = false)
+    if (base.busyThroughWorkers(nowMs = nowMs) != null) return base.copy(color = RaftColor.BrandYellow, label = nonMovingLabel, moving = false)
+    val movingActive =
+        isAgentMovingDisplay(
+            agentMoving = base.agentMoving || base.moving,
+            status = base.status,
+            external = base.external,
+            appBot = false,
+            deleted = false,
+            paused = base.paused,
+            blocked = base.blocked,
+            attention = null,
+            detailKind = base.detailKind,
+            runningWorkers = base.runningWorkers,
+            deliveryHold = activeHold,
+            credentialHold = base.credentialHold,
+            raftCredentialRefused = base.raftCredentialRefused,
+            runtimeSignInNeeded =
+                (base.status == null || base.status == AgentStatus.Offline || base.status == AgentStatus.Disconnected) &&
+                    (base.spawnFailureReason == RuntimeLoginRequiredSpawnFailure || base.lastRuntimeErrorSpawnFailureReason == RuntimeLoginRequiredSpawnFailure),
+            heldByOfflineComputer = base.readiness.isComputerOfflineBlocked(),
+        )
+    return if (movingActive) {
+        base.copy(
+            color = RaftColor.BrandYellow,
+            label = MovingAgentStatusLabel,
+            likelyOnline = false,
+            moving = true,
+        )
+    } else {
+        base.copy(label = nonMovingLabel, moving = false)
     }
 }
 
@@ -785,11 +833,12 @@ internal fun RaftAgentStatusIndicatorState.localizedMemberStatusLabel(
     if (likelyOnline && label == LikelyOnlineAgentStatusLabel) {
         return stringResource(Res.string.member_row_status_likely_online)
     }
-    // Web formatAgentDisplayStateText (#16819): online with running Workers reads
+    // Web formatAgentDisplayStateText (#16819, #19917): online with running Workers reads
     // "Working through a Worker" / "Working through N Workers" (or "Working through Workers"
-    // for another server's agent in a joint channel).
+    // for another server's agent in a joint channel); moving reads "Moving".
     val nowMs = currentRaftTimeContextProvider?.current?.nowEpochMillis ?: defaultNowMillis()
     busyThroughWorkers(nowMs = nowMs)?.let { return it.localizedText() }
+    if (moving) return stringResource(Res.string.activity_status_moving)
     return when (label.trim().lowercase()) {
         "online", "active" -> stringResource(Res.string.member_row_status_online)
         "offline" -> stringResource(Res.string.member_row_status_offline)
@@ -799,6 +848,7 @@ internal fun RaftAgentStatusIndicatorState.localizedMemberStatusLabel(
         "external" -> stringResource(Res.string.member_row_status_external)
         "working" -> stringResource(Res.string.member_row_status_working)
         "thinking" -> stringResource(Res.string.member_row_status_thinking)
+        "moving" -> stringResource(Res.string.activity_status_moving)
         else -> label
     }
 }
