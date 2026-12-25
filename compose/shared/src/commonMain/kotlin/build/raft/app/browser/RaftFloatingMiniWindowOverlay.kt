@@ -1294,21 +1294,27 @@ private fun RaftMiniWindowAppWebBody(
                 },
                 onNavigationStateChange = { nextState ->
                     val nextUrl = nextState.url.trim()
-                    if (
-                        nextUrl.isNotEmpty() &&
-                        raftInAppBrowserShouldRouteNavigation(
+                    when (
+                        classifyRaftInAppBrowserObservedNavigation(
                             candidateUrl = nextUrl,
                             activeWebBaseUrl = activeWebBaseUrl,
                             appStoreBillingRules = appStoreBillingRules,
                             useEphemeralStore = useEphemeralStore,
                             activeApiBaseUrl = activeApiBaseUrl,
+                            nativeSignInEnabled = signInHost.flagEnabled,
+                            allowLoopback = RaftCmpRouter.isDebugBuild,
                         )
                     ) {
-                        if (nextState.isLoading) controller.stop()
-                        if (!handleAppStoreRestrictedPurchase(nextUrl, closeOnBlock = true)) {
-                            routeRaftHostOut(nextUrl)
+                        RaftInAppBrowserObservedNavAction.IgnoreSignInAuthorize -> return@RaftWebView
+                        RaftInAppBrowserObservedNavAction.Deflect -> {
+                            bridge.logWarn("mini_window_state_deflected")
+                            if (nextState.isLoading) controller.stop()
+                            if (!handleAppStoreRestrictedPurchase(nextUrl, closeOnBlock = true)) {
+                                routeRaftHostOut(nextUrl)
+                            }
+                            return@RaftWebView
                         }
-                        return@RaftWebView
+                        RaftInAppBrowserObservedNavAction.Accept -> Unit
                     }
                     navigationState = nextState
                     if (nextUrl.isNotEmpty()) {

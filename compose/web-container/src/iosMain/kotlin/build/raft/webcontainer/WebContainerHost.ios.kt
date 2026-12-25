@@ -839,6 +839,12 @@ internal class WebContainerIosHost(
     private var pendingHostLoadUrl: String? = null
     private var pendingHostLoadIsReissue: Boolean = false
     private var hostCancelledUrl: String? = null
+    /**
+     * Last URL cancelled by `InterceptedByHost` or `Block`, retained past `didFail` until the next
+     * real navigation starts so post-cancel WKWebView KVO emissions never leak the cancelled URL
+     * (e.g. a caught Raft OAuth authorize URL) into `onNavigationStateChange` (#proj-mobile:#761).
+     */
+    private var suppressedCancelledUrl: String? = null
     private var committedDocumentUrl: String = ""
     private var provisionalNavInFlight: Boolean = false
 
@@ -1233,6 +1239,7 @@ internal class WebContainerIosHost(
         pendingHostLoadUrl = null
         pendingHostLoadIsReissue = false
         hostCancelledUrl = null
+        suppressedCancelledUrl = null
         committedDocumentUrl = ""
         provisionalNavInFlight = false
         downloadCancelledUrl = null
@@ -1662,7 +1669,12 @@ internal class WebContainerIosHost(
     private fun syncObservedState(view: WKWebView) {
         val previousUrl = currentUrl
         val observedUrl = view.URL?.absoluteString
-        val isHostCancelled = observedUrl != null && observedUrl == hostCancelledUrl
+        val isHostCancelled =
+            shouldSuppressIosHostCancelledObservedUrl(
+                observedUrl = observedUrl,
+                hostCancelledUrl = hostCancelledUrl,
+                suppressedCancelledUrl = suppressedCancelledUrl,
+            )
         if (!isHostCancelled && !shouldIgnoreWarmSpareBlankNavigation(usingSpare, observedUrl, config?.url.orEmpty())) {
             currentUrl = observedUrl ?: currentUrl
         }
@@ -1734,6 +1746,7 @@ internal class WebContainerIosHost(
                 pendingHostLoadUrl = resolvedTarget
                 pendingHostLoadIsReissue = false
                 hostCancelledUrl = null
+                suppressedCancelledUrl = null
                 provisionalNavInFlight = true
                 view.loadRequest(buildRequest(nsUrl, cfg.cacheEnabled, decision.headerName to decision.headerValue))
             }
@@ -1748,6 +1761,7 @@ internal class WebContainerIosHost(
                 pendingHostLoadUrl = resolvedTarget
                 pendingHostLoadIsReissue = false
                 hostCancelledUrl = null
+                suppressedCancelledUrl = null
                 provisionalNavInFlight = true
                 view.loadRequest(buildRequest(nsUrl, cfg.cacheEnabled, null))
             }
@@ -1775,6 +1789,7 @@ internal class WebContainerIosHost(
             WebContainerCommand.GoBack ->
                 if (canGoBack(view)) {
                     hostCancelledUrl = null
+                    suppressedCancelledUrl = null
                     provisionalNavInFlight = true
                     val budget = cfg.navigationPolicy.requestHeaderRule?.maxSameOriginReissues ?: 0
                     chainState.startChain(carriesHeader = false, reissueBudget = budget, starter = WebNavigationStarter.BackForward)
@@ -1783,6 +1798,7 @@ internal class WebContainerIosHost(
             WebContainerCommand.GoForward ->
                 if (view.canGoForward) {
                     hostCancelledUrl = null
+                    suppressedCancelledUrl = null
                     provisionalNavInFlight = true
                     val budget = cfg.navigationPolicy.requestHeaderRule?.maxSameOriginReissues ?: 0
                     chainState.startChain(carriesHeader = false, reissueBudget = budget, starter = WebNavigationStarter.BackForward)
@@ -1790,6 +1806,7 @@ internal class WebContainerIosHost(
                 }
             WebContainerCommand.Reload -> {
                 hostCancelledUrl = null
+                suppressedCancelledUrl = null
                 provisionalNavInFlight = true
                 mainFrameLoadFailed = false
                 val budget = cfg.navigationPolicy.requestHeaderRule?.maxSameOriginReissues ?: 0
@@ -1833,6 +1850,7 @@ internal class WebContainerIosHost(
                         pendingHostLoadUrl = resolvedTarget
                         pendingHostLoadIsReissue = false
                         hostCancelledUrl = null
+                        suppressedCancelledUrl = null
                         provisionalNavInFlight = true
                         view.loadRequest(buildRequest(nsUrl, cfg.cacheEnabled, null))
                     }
@@ -1840,6 +1858,7 @@ internal class WebContainerIosHost(
                         pendingHostLoadUrl = resolvedTarget
                         pendingHostLoadIsReissue = false
                         hostCancelledUrl = null
+                        suppressedCancelledUrl = null
                         provisionalNavInFlight = true
                         view.loadRequest(buildRequest(nsUrl, cfg.cacheEnabled, decision.headerName to decision.headerValue))
                     }
@@ -1847,6 +1866,7 @@ internal class WebContainerIosHost(
                         pendingHostLoadUrl = resolvedTarget
                         pendingHostLoadIsReissue = false
                         hostCancelledUrl = null
+                        suppressedCancelledUrl = null
                         provisionalNavInFlight = true
                         view.loadRequest(buildRequest(nsUrl, cfg.cacheEnabled, null))
                     }
@@ -2030,6 +2050,7 @@ internal class WebContainerIosHost(
         if (isPendingHostLoad) {
             pendingHostLoadUrl = null
             pendingHostLoadIsReissue = false
+            suppressedCancelledUrl = null
             provisionalNavInFlight = true
             return WKNavigationActionPolicy.WKNavigationActionPolicyAllow
         }
@@ -2082,11 +2103,13 @@ internal class WebContainerIosHost(
         return when (decision) {
             WebNavigationDecision.Allow -> {
                 hostCancelledUrl = null
+                suppressedCancelledUrl = null
                 provisionalNavInFlight = true
                 WKNavigationActionPolicy.WKNavigationActionPolicyAllow
             }
             is WebNavigationDecision.InterceptedByHost -> {
                 hostCancelledUrl = targetUrl
+                suppressedCancelledUrl = targetUrl
                 provisionalNavInFlight = false
                 currentLoading = false
                 if (loadGeneration > 0) {
@@ -2097,12 +2120,14 @@ internal class WebContainerIosHost(
             }
             is WebNavigationDecision.Block -> {
                 hostCancelledUrl = targetUrl
+                suppressedCancelledUrl = targetUrl
                 provisionalNavInFlight = false
                 notifyNavigationBlocked(decision.url, decision.reason, isUserGesture = isUserClickOrForm)
                 WKNavigationActionPolicy.WKNavigationActionPolicyCancel
             }
             is WebNavigationDecision.ReissueWithHeader -> {
                 hostCancelledUrl = targetUrl
+                suppressedCancelledUrl = null
                 chainState.recordHop(targetUrl)
                 provisionalNavInFlight = true
                 action.request.URL?.let { nsUrl ->
@@ -2126,6 +2151,7 @@ internal class WebContainerIosHost(
             }
             is WebNavigationDecision.ReissueWithoutHeader -> {
                 hostCancelledUrl = targetUrl
+                suppressedCancelledUrl = null
                 chainState.recordHop(targetUrl)
                 provisionalNavInFlight = true
                 action.request.URL?.let { nsUrl ->
@@ -2146,8 +2172,17 @@ internal class WebContainerIosHost(
     internal fun didStartProvisional(source: WKWebView) {
         if (disposed || !isSameObjCObject(source, webView)) return
         val provisionalUrl = source.URL?.absoluteString
-        if (provisionalUrl != null && provisionalUrl == hostCancelledUrl) return
+        if (
+            shouldSuppressIosHostCancelledObservedUrl(
+                observedUrl = provisionalUrl,
+                hostCancelledUrl = hostCancelledUrl,
+                suppressedCancelledUrl = suppressedCancelledUrl,
+            )
+        ) {
+            return
+        }
         if (shouldIgnoreWarmSpareBlankNavigation(usingSpare, provisionalUrl, config?.url.orEmpty())) return
+        suppressedCancelledUrl = null
         provisionalNavInFlight = true
         downloadCancelledUrl = null
         resetSampledSafeAreaColors()
@@ -2171,6 +2206,7 @@ internal class WebContainerIosHost(
         spareCommitted = true
         provisionalNavInFlight = false
         hostCancelledUrl = null
+        suppressedCancelledUrl = null
         downloadCancelledUrl = null
         currentUrl = source.URL?.absoluteString ?: currentUrl
         committedDocumentUrl = currentUrl
@@ -2195,6 +2231,7 @@ internal class WebContainerIosHost(
         spareCommitted = true
         provisionalNavInFlight = false
         hostCancelledUrl = null
+        suppressedCancelledUrl = null
         downloadCancelledUrl = null
         currentUrl = source.URL?.absoluteString ?: currentUrl
         currentTitle = source.title ?: currentTitle
@@ -2310,6 +2347,7 @@ internal class WebContainerIosHost(
             return
         }
         provisionalNavInFlight = false
+        suppressedCancelledUrl = null
         mainFrameLoadFailed = true
         lastSuccessfulUrl = ""
         currentLoading = false
@@ -3058,4 +3096,18 @@ internal fun buildWebContainerIosRequest(
         request.setValue(header.second, forHTTPHeaderField = header.first)
     }
     return request
+}
+
+/**
+ * Returns `true` when [observedUrl] reported by `WKWebView` KVO or `didStartProvisionalNavigation`
+ * belongs to a navigation intentionally cancelled by the host ([hostCancelledUrl] before `didFail`,
+ * or [suppressedCancelledUrl] after `didFail` until the next real navigation starts).
+ */
+internal fun shouldSuppressIosHostCancelledObservedUrl(
+    observedUrl: String?,
+    hostCancelledUrl: String?,
+    suppressedCancelledUrl: String?,
+): Boolean {
+    if (observedUrl.isNullOrEmpty()) return false
+    return observedUrl == hostCancelledUrl || observedUrl == suppressedCancelledUrl
 }

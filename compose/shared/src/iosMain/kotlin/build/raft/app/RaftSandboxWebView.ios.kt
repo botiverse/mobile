@@ -1046,10 +1046,14 @@ internal class RaftIosSandboxWebView(
         val view = webView ?: return
         if (!raftIsSameObjCObject(source, view)) return
         val previousUrl = currentURL
-        currentURL = view.URL?.absoluteString ?: currentURL
+        val observedUrl = view.URL?.absoluteString
+        val isHostCancelled = observedUrl != null && observedUrl == hostCancelledUrl
+        if (!isHostCancelled) {
+            currentURL = observedUrl ?: currentURL
+        }
         currentTitle = view.title ?: ""
         currentProgress = (view.estimatedProgress * 100.0 + 0.5).toInt().coerceIn(0, 100)
-        currentLoading = view.loading
+        currentLoading = if (isHostCancelled) false else view.loading
         if (pageFinished && restoringViewport == null && pendingViewportRestore == null) {
             lastViewportSample = sampleViewport(view)
         }
@@ -1588,6 +1592,8 @@ internal class RaftIosSandboxWebView(
 
     internal fun didStartProvisional(source: WKWebView) {
         if (!raftIsSameObjCObject(source, webView)) return
+        val provisionalUrl = source.URL?.absoluteString
+        if (provisionalUrl != null && provisionalUrl == hostCancelledUrl) return
         resetSampledSafeAreaColors()
         jsDialogTracker.cancelActive()
         audioPermissionController.cancelAll("main_frame_navigation")

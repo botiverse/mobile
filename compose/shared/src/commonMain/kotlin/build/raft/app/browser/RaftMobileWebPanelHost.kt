@@ -644,36 +644,42 @@ internal fun RaftMobileWebPanelBrowserBody(
                         },
                         onNavigationStateChange = { nextState ->
                             val nextUrl = nextState.url.trim()
-                            if (
-                                nextUrl.isNotEmpty() &&
-                                raftInAppBrowserShouldRouteNavigation(
+                            when (
+                                classifyRaftInAppBrowserObservedNavigation(
                                     candidateUrl = nextUrl,
                                     activeWebBaseUrl = activeWebBaseUrl,
                                     appStoreBillingRules = appStoreBillingRules,
                                     useEphemeralStore = useEphemeralStore,
                                     activeApiBaseUrl = activeApiBaseUrl,
+                                    nativeSignInEnabled = !isOutboundChild && signInHost.flagEnabled,
+                                    allowLoopback = RaftCmpRouter.isDebugBuild,
                                 )
                             ) {
-                                val navigationKey = "${nextState.loadGeneration}|$nextUrl"
-                                if (lastDeflectedNavigationKey != navigationKey) {
-                                    lastDeflectedNavigationKey = navigationKey
-                                    if (nextState.isLoading) {
-                                        controller.stop()
-                                    }
-                                    if (!deflectedPurchase) {
-                                        val isRestrictedPurchase =
-                                            handleAppStoreRestrictedPurchase(nextUrl, closeCurrentPage = true)
-                                        if (isRestrictedPurchase) {
-                                            deflectedPurchase = true
-                                        } else {
-                                            if (entryContext == null && appStoreBillingRules) {
+                                RaftInAppBrowserObservedNavAction.IgnoreSignInAuthorize -> return@RaftWebView
+                                RaftInAppBrowserObservedNavAction.Deflect -> {
+                                    val navigationKey = "${nextState.loadGeneration}|$nextUrl"
+                                    if (lastDeflectedNavigationKey != navigationKey) {
+                                        lastDeflectedNavigationKey = navigationKey
+                                        bridge.logWarn("in_app_browser_state_deflected")
+                                        if (nextState.isLoading) {
+                                            controller.stop()
+                                        }
+                                        if (!deflectedPurchase) {
+                                            val isRestrictedPurchase =
+                                                handleAppStoreRestrictedPurchase(nextUrl, closeCurrentPage = true)
+                                            if (isRestrictedPurchase) {
                                                 deflectedPurchase = true
+                                            } else {
+                                                if (entryContext == null && appStoreBillingRules) {
+                                                    deflectedPurchase = true
+                                                }
+                                                routeRaftHostOut(nextUrl, closeOnHandoff = true)
                                             }
-                                            routeRaftHostOut(nextUrl, closeOnHandoff = true)
                                         }
                                     }
+                                    return@RaftWebView
                                 }
-                                return@RaftWebView
+                                RaftInAppBrowserObservedNavAction.Accept -> Unit
                             }
                             navigationState = nextState
                             if (nextUrl.isNotEmpty()) {
