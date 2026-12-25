@@ -61,6 +61,7 @@ class AgentActivityLocalizedCopyTest {
     fun knownToolsUseTheirTranslatedLogLabel() {
         assertEquals(Res.string.member_activity_log_tool_bash, agentToolLogLabelRes("Bash"))
         assertEquals(Res.string.member_activity_log_tool_bash, agentToolLogLabelRes("command_execution"))
+        assertEquals(Res.string.member_activity_log_tool_bash, agentToolLogLabelRes("run_command"))
         assertEquals(Res.string.member_activity_log_tool_read_file, agentToolLogLabelRes("Read"))
         assertEquals(Res.string.member_activity_log_tool_check_messages, agentToolLogLabelRes("mcp__chat__check_messages"))
         assertEquals(Res.string.member_activity_log_tool_check_messages, agentToolLogLabelRes("receive_message"))

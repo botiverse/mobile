@@ -569,6 +569,12 @@ data class StoredAuthUser(
      */
     val composerSendKey: String? = null,
     /**
+     * `GET /api/auth/me` only (`botiverse/slock #19958` `services/userService.ts`): ISO timestamp
+     * of account creation, used for time-bounded features like 2026 Recap entry gating. Omitted
+     * from profile/avatar updates.
+     */
+    val createdAt: String? = null,
+    /**
      * `GET /api/auth/me` and password `POST /api/auth/login` only (`botiverse/slock #19756`
      * `services/firstPassword.ts`): ISO timestamp when the account's first password was recently
      * set, or null when nothing should be shown. Omitted from profile/avatar updates.

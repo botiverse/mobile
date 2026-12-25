@@ -3,8 +3,8 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 
 // The Activity log's name for a tool call, ported from botiverse/slock
-// 853c6998bcef45df5c25e63b1035e2388608721d packages/shared/src/toolDisplay.ts
-// (`TOOL_DISPLAY_METADATA[...].logLabel`, `KNOWN_TOOL_ALIASES`, `getToolLogLabel`,
+// packages/shared/src/toolDisplay.ts (synced through #19850 4e5ad7ae:
+// `TOOL_DISPLAY_METADATA[...].logLabel`, `KNOWN_TOOL_ALIASES`, `getToolLogLabel`,
 // `shouldHideToolStartInActivityLog`). Since slock #13446 / #13461 the daemon names every OAR
 // runtime's commands, file reads and edits, and searches by OAR's `classifyTool` (`bash`,
 // `read_file`, `edit_file`, `grep`), so these labels read the same on every runtime.
@@ -63,6 +63,7 @@ private val AgentToolAliases: Map<String, String> =
             "shell" to "bash",
             "Shell" to "bash",
             "command_execution" to "bash",
+            "run_command" to "bash",
             "run_shell_command" to "bash",
             "run_terminal_command" to "bash",
             "Glob" to "glob",

@@ -641,11 +641,13 @@ class AgentWorkerTimelineStoreTest {
         assertEquals(AgentWorkerTimelineChipState.Working, agentWorkerTimelineChipState(isLive = true, reason = null))
         assertEquals(AgentWorkerTimelineChipState.Ended, agentWorkerTimelineChipState(isLive = false, reason = null))
         assertEquals(AgentWorkerTimelineChipState.Finished, agentWorkerTimelineChipState(isLive = false, reason = AgentWorkerEndReason.Done))
+        assertEquals(AgentWorkerTimelineChipState.Unfinished, agentWorkerTimelineChipState(isLive = false, reason = AgentWorkerEndReason.CouldNotFinish))
         assertEquals(AgentWorkerTimelineChipState.Error, agentWorkerTimelineChipState(isLive = false, reason = AgentWorkerEndReason.TurnFailed))
         assertEquals(AgentWorkerTimelineChipState.Error, agentWorkerTimelineChipState(isLive = false, reason = AgentWorkerEndReason.StartFailed))
         assertEquals(AgentWorkerTimelineChipState.Error, agentWorkerTimelineChipState(isLive = false, reason = AgentWorkerEndReason.Exited))
         assertEquals(AgentWorkerTimelineChipState.Stopped, agentWorkerTimelineChipState(isLive = false, reason = AgentWorkerEndReason.StoppedByPerson))
         assertEquals(AgentWorkerTimelineChipState.Stopped, agentWorkerTimelineChipState(isLive = false, reason = AgentWorkerEndReason.WaitingOn))
+        assertEquals(AgentWorkerTimelineChipState.Stopped, agentWorkerTimelineChipState(isLive = false, reason = AgentWorkerEndReason.Other))
 
         assertEquals("ended:pending", agentWorkerTimelineRefreshKey(live = null, ended = null))
         assertEquals(
@@ -674,6 +676,69 @@ class AgentWorkerTimelineStoreTest {
                 ended = null,
             )
         assertTrue(keyOneHolding != keyTwoHoldings)
+    }
+
+    @Test
+    fun couldNotFinishAndUnknownWireReasonsParseWithoutDroppingEndedEvents() {
+        assertEquals(AgentWorkerEndReason.CouldNotFinish, AgentWorkerEndReason.fromWire("could_not_finish"))
+        assertNull(AgentWorkerEndReason.fromWire("future_reason"))
+        assertNull(AgentWorkerEndReason.fromWire("other"))
+        assertEquals(AgentWorkerEndReason.CouldNotFinish, AgentWorkerEndReason.fromWireOrOther("could_not_finish"))
+        assertEquals(AgentWorkerEndReason.Other, AgentWorkerEndReason.fromWireOrOther("future_reason"))
+        assertEquals(AgentWorkerEndReason.Other, AgentWorkerEndReason.fromWireOrOther("other"))
+        assertNull(AgentWorkerEndReason.fromWireOrOther(null))
+        assertNull(AgentWorkerEndReason.fromWireOrOther("   "))
+
+        val recentBody =
+            """
+            {
+              "workers": [
+                {
+                  "launchId": "worker-w4-fail",
+                  "worker": "w4",
+                  "startedAt": "2026-12-25T08:00:00.000Z",
+                  "endedAt": "2026-12-25T08:47:00.000Z",
+                  "reason": "could_not_finish",
+                  "handedBack": 1,
+                  "noteFirstLine": "Stuck on CI secrets."
+                },
+                {
+                  "launchId": "worker-w5-future",
+                  "worker": "w5",
+                  "startedAt": "2026-12-25T09:00:00.000Z",
+                  "endedAt": "2026-12-25T09:10:00.000Z",
+                  "reason": "future_server_reason",
+                  "handedBack": 0
+                }
+              ]
+            }
+            """.trimIndent()
+        val recent = requireNotNull(parseSharedAgentRecentWorkers(recentBody))
+        assertEquals(2, recent.size)
+        assertEquals(AgentWorkerEndReason.CouldNotFinish, recent[0].reason)
+        assertEquals(AgentWorkerEndReason.Other, recent[1].reason)
+
+        val timelineBody =
+            """
+            {
+              "launchId": "worker-w4-fail",
+              "events": [
+                {"seq": 1, "kind": "ended", "data": {"reason": "could_not_finish", "handedBack": 1, "durationMs": 2820000, "note": "Stuck on CI secrets."}, "occurredAt": "2026-12-25T08:47:00.000Z"},
+                {"seq": 2, "kind": "ended", "data": {"reason": "future_server_reason", "handedBack": 0, "durationMs": 600000}, "occurredAt": "2026-12-25T08:48:00.000Z"},
+                {"seq": 3, "kind": "ended", "data": {"reason": "   ", "handedBack": 0, "durationMs": 60000}, "occurredAt": "2026-12-25T08:49:00.000Z"}
+              ]
+            }
+            """.trimIndent()
+        val timeline = requireNotNull(parseSharedAgentWorkerTimeline(timelineBody))
+        assertEquals(2, timeline.events.size, "known and future non-blank end reasons are kept; blank reason is dropped")
+        val projected = projectAgentWorkerTimelineEvents(timeline.events)
+        assertEquals(2, projected.size)
+        val couldNotFinish = assertIs<AgentWorkerTimelineEventData.Ended>(projected[0].data)
+        assertEquals(AgentWorkerEndReason.CouldNotFinish, couldNotFinish.reason)
+        assertEquals(AgentWorkerTimelineVariant.Warning, projected[0].variant)
+        val unknown = assertIs<AgentWorkerTimelineEventData.Ended>(projected[1].data)
+        assertEquals(AgentWorkerEndReason.Other, unknown.reason)
+        assertEquals(AgentWorkerTimelineVariant.Default, projected[1].variant)
     }
 
     @Test

@@ -242,6 +242,7 @@ class AgentActivitySubagentsTest {
             mapOf(
                 "bash" to "Running command",
                 "Bash" to "Running command",
+                "run_command" to "Running command",
                 "read_file" to "Reading file",
                 "edit_file" to "Editing file",
                 "grep" to "Searching code",

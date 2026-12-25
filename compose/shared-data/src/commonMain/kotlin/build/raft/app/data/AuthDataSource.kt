@@ -600,9 +600,10 @@ class SharedAuthDataSource(
             }
         var mergedUser: StoredAuthUser? = null
         sessionStore.updateMetadata(expectedAccountId = current.user.id) { latest ->
-            // POST /api/auth/me/complete-profile omits firstPasswordSetAt; preserve what /auth/me or password login told us (slock #19756).
+            // POST /api/auth/me/complete-profile omits createdAt and firstPasswordSetAt; preserve what /auth/me or password login told us (slock #19756, #19958).
             val nextUser =
                 updatedUser.copy(
+                    createdAt = updatedUser.createdAt ?: latest.user.createdAt,
                     firstPasswordSetAt = updatedUser.firstPasswordSetAt ?: latest.user.firstPasswordSetAt,
                 )
             mergedUser = nextUser

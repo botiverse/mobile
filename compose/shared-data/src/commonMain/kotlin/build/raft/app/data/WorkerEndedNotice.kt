@@ -50,6 +50,7 @@ enum class WorkerEndedNoticeEndReason(val wire: String) {
     DaemonShutdown("daemon_shutdown"),
     StartFailed("start_failed"),
     Done("done"),
+    CouldNotFinish("could_not_finish"),
     WaitingOn("waiting_on"),
     StoppedBy("stopped_by"),
     StoppedByPerson("stopped_by_person"),
@@ -323,6 +324,7 @@ private fun englishWorkerEndedReason(
         WorkerEndedNoticeEndReason.ParentRestarted -> "$parentMention restarted"
         WorkerEndedNoticeEndReason.DaemonShutdown -> "the Computer shut down"
         WorkerEndedNoticeEndReason.StartFailed -> "it couldn't start"
+        WorkerEndedNoticeEndReason.CouldNotFinish -> "it couldn't finish"
         WorkerEndedNoticeEndReason.Done,
         WorkerEndedNoticeEndReason.WaitingOn,
         WorkerEndedNoticeEndReason.Exited,
@@ -350,6 +352,8 @@ fun workerEndedNoticeEnglish(notice: WorkerEndedNotice): String {
                 when (notice.reason) {
                     WorkerEndedNoticeEndReason.Done ->
                         "Worker ${notice.worker} of $parent finished (ran $duration): $noteText"
+                    WorkerEndedNoticeEndReason.CouldNotFinish ->
+                        "Worker ${notice.worker} of $parent could not finish (ran $duration): $noteText"
                     WorkerEndedNoticeEndReason.WaitingOn ->
                         "Worker ${notice.worker} of $parent paused, waiting on ${notice.waitingOn?.let { "@$it" } ?: "someone else"} (ran $duration): $noteText"
                     else ->

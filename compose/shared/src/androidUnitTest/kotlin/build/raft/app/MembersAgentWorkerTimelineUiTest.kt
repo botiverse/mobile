@@ -685,6 +685,116 @@ class MembersAgentWorkerTimelineUiTest {
         }
 
     @Test
+    fun timelineDetailRendersCouldNotFinishStateAndUnknownReasonFallback() =
+        runRobolectricComposeUiTest {
+            val open = AgentWorkerOpenTimeline(launchId = "worker-w4-fail", worker = "w4", objectRef = "#eng:#7")
+            val couldNotFinishEvents =
+                listOf(
+                    AgentWorkerTimelineEvent(
+                        seq = 1,
+                        kind = AgentWorkerEventKind.Ended,
+                        occurredAt = "2026-12-25T08:31:00.000Z",
+                        data =
+                            AgentWorkerTimelineEventData.Ended(
+                                reason = AgentWorkerEndReason.CouldNotFinish,
+                                note = "Stuck on CI secrets.",
+                                handedBack = 0,
+                                durationMs = 31 * 60_000L,
+                            ),
+                    ),
+                )
+            setContent {
+                TimelineTestShell {
+                    MembersAgentWorkerTimelineDetail(
+                        agentId = agentId,
+                        open = open,
+                        parentHandle = "tenny",
+                        live = null,
+                        ended = null,
+                        timelineState =
+                            AgentWorkerTimelineState(
+                                agentId = agentId,
+                                open = open,
+                                status = AgentWorkerTimelineLoadStatus.Loaded,
+                                events = couldNotFinishEvents,
+                            ),
+                        nowMillis = nowMillis,
+                        stale = false,
+                        canStop = false,
+                        computerOffline = false,
+                        stoppingWorker = null,
+                        timeContext = timeContext,
+                        horizontalInset = 16.dp,
+                        onBack = {},
+                        onRefresh = {},
+                        onWorkersIntent = {},
+                        onOpenMessage = {},
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            waitForIdle()
+            onNodeWithText("Not finished").assertIsDisplayed()
+            onNodeWithText("Could not finish · ran 31m").assertIsDisplayed()
+            onNodeWithText("Stuck on CI secrets.").assertIsDisplayed()
+            onNodeWithText("it couldn't finish").assertIsDisplayed()
+        }
+
+    @Test
+    fun timelineDetailRendersUnknownEndReasonFallbackNeutrally() =
+        runRobolectricComposeUiTest {
+            val open = AgentWorkerOpenTimeline(launchId = "worker-w5-future", worker = "w5", objectRef = "#eng:#7")
+            val unknownEvents =
+                listOf(
+                    AgentWorkerTimelineEvent(
+                        seq = 1,
+                        kind = AgentWorkerEventKind.Ended,
+                        occurredAt = "2026-12-25T08:31:00.000Z",
+                        data =
+                            AgentWorkerTimelineEventData.Ended(
+                                reason = AgentWorkerEndReason.Other,
+                                handedBack = 0,
+                                durationMs = 15 * 60_000L,
+                            ),
+                    ),
+                )
+            setContent {
+                TimelineTestShell {
+                    MembersAgentWorkerTimelineDetail(
+                        agentId = agentId,
+                        open = open,
+                        parentHandle = "tenny",
+                        live = null,
+                        ended = null,
+                        timelineState =
+                            AgentWorkerTimelineState(
+                                agentId = agentId,
+                                open = open,
+                                status = AgentWorkerTimelineLoadStatus.Loaded,
+                                events = unknownEvents,
+                            ),
+                        nowMillis = nowMillis,
+                        stale = false,
+                        canStop = false,
+                        computerOffline = false,
+                        stoppingWorker = null,
+                        timeContext = timeContext,
+                        horizontalInset = 16.dp,
+                        onBack = {},
+                        onRefresh = {},
+                        onWorkersIntent = {},
+                        onOpenMessage = {},
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            waitForIdle()
+            onNodeWithText("Stopped").assertIsDisplayed()
+            onNodeWithText("Stopped (it ended) · ran 15m").assertIsDisplayed()
+            onNodeWithText("it ended").assertIsDisplayed()
+        }
+
+    @Test
     fun flagOffKeepsLegacySubagentsWithoutRecentWorkersOrTimeline() =
         runRobolectricComposeUiTest {
             val detail =

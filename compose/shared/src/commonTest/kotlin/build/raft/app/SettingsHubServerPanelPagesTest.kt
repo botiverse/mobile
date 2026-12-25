@@ -5,6 +5,7 @@ import build.raft.app.data.RECAP_2026_FEATURE_FLAG_KEY
 import build.raft.app.data.RaftFeatureFlagsApi
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.model.ServerId
+import build.raft.app.settings.RECAP_2026_ACCOUNT_CUTOFF_MS
 import build.raft.app.settings.SettingsDestinationAccount
 import build.raft.app.settings.SettingsDestinationAppAuthorizations
 import build.raft.app.settings.SettingsDestinationComputers
@@ -12,12 +13,14 @@ import build.raft.app.settings.SettingsDestinationConnectedApps
 import build.raft.app.settings.SettingsDestinationRecap2026
 import build.raft.app.settings.SettingsDestinationStorage
 import build.raft.app.settings.SettingsWidePick
+import build.raft.app.settings.isRecap2026EntryEligible
 import build.raft.app.settings.settingsHomeRowKeys
 import build.raft.app.settings.settingsRecap2026Enabled
 import build.raft.app.settings.settingsWidePick
 import build.raft.app.shell.RaftAppDestination
 import build.raft.app.shell.RaftServerMenuEntry
 import build.raft.app.shell.raftServerMenuEntriesFor
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -92,5 +95,46 @@ class SettingsHubServerPanelPagesTest {
         assertFalse(settingsRecap2026Enabled(flags, ""))
         assertFalse(settingsRecap2026Enabled(flags, "srv-1"))
         assertEquals("recap_2026_v0", RECAP_2026_FEATURE_FLAG_KEY)
+    }
+
+    @Test
+    fun recap2026EntryGateHidesForAccountsCreatedOnOrAfterCutoffAndFallsBackWhenAbsent() = runTest {
+        assertEquals(1_798_070_400_000L, RECAP_2026_ACCOUNT_CUTOFF_MS)
+
+        // Flag OFF hides regardless of createdAt.
+        assertFalse(isRecap2026EntryEligible(flagEnabled = false, userCreatedAt = null))
+        assertFalse(isRecap2026EntryEligible(flagEnabled = false, userCreatedAt = "2026-01-01T00:00:00.000Z"))
+        assertFalse(isRecap2026EntryEligible(flagEnabled = false, userCreatedAt = "2026-12-24T00:00:00.000Z"))
+
+        // Flag ON: absent, blank, or unparseable createdAt falls back to the flag alone.
+        assertTrue(isRecap2026EntryEligible(flagEnabled = true, userCreatedAt = null))
+        assertTrue(isRecap2026EntryEligible(flagEnabled = true, userCreatedAt = ""))
+        assertTrue(isRecap2026EntryEligible(flagEnabled = true, userCreatedAt = "   "))
+        assertTrue(isRecap2026EntryEligible(flagEnabled = true, userCreatedAt = "not-a-timestamp"))
+
+        // Flag ON: strictly before 2026-12-24T00:00:00Z is eligible; at or after cutoff is hidden.
+        assertTrue(isRecap2026EntryEligible(flagEnabled = true, userCreatedAt = "2026-12-23T23:59:59.999Z"))
+        assertTrue(isRecap2026EntryEligible(flagEnabled = true, userCreatedAt = "2026-12-24T07:59:59+08:00"))
+        assertFalse(isRecap2026EntryEligible(flagEnabled = true, userCreatedAt = "2026-12-24T00:00:00.000Z"))
+        assertFalse(isRecap2026EntryEligible(flagEnabled = true, userCreatedAt = "2026-12-24T00:00:00Z"))
+        assertFalse(isRecap2026EntryEligible(flagEnabled = true, userCreatedAt = "2026-12-24T08:00:00+08:00"))
+        assertFalse(isRecap2026EntryEligible(flagEnabled = true, userCreatedAt = "2026-12-25T16:00:00.000Z"))
+
+        val flags =
+            SharedServerFeatureFlags(
+                api =
+                    object : RaftFeatureFlagsApi {
+                        override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse =
+                            HomeNetworkResponse(
+                                code = 200,
+                                bodyText = """{"evaluations":[{"key":"recap_2026_v0","enabled":true,"reason":"default"}]}""",
+                            )
+                    }
+            )
+        flags.prefetch(ServerId("srv-1"))
+        assertTrue(settingsRecap2026Enabled(flags, "srv-1", userCreatedAt = null))
+        assertTrue(settingsRecap2026Enabled(flags, "srv-1", userCreatedAt = "2026-12-23T23:59:59.999Z"))
+        assertFalse(settingsRecap2026Enabled(flags, "srv-1", userCreatedAt = "2026-12-24T00:00:00.000Z"))
+        assertFalse(settingsRecap2026Enabled(flags, "srv-1", userCreatedAt = "2026-12-25T00:00:00.000Z"))
     }
 }

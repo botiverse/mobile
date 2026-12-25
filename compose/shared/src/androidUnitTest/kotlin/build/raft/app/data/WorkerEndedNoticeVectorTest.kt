@@ -17,8 +17,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Runs every case of the vendored shared worker-ended.v1 vector (botiverse/slock d4a7b9eb,
- * #19399, `packages/shared/src/workerEndedNotice.v1.vector.json`, pinned by
+ * Runs every case of the vendored shared worker-ended.v1 vector (botiverse/slock 625b6d51,
+ * #19399 / #19954, `packages/shared/src/workerEndedNotice.v1.vector.json`, pinned by
  * scripts/check_worker_ended_notice_v1_vector.sh and verified by SHA-256 directly below) through
  * the App's reader ([readWorkerEndedNotice]), English record formatter ([workerEndedNoticeEnglish])
  * and the path a row takes from the wire to the timeline (`actionMetadata` ->
@@ -218,6 +218,6 @@ class WorkerEndedNoticeVectorTest {
     private fun JsonObject.string(key: String): String = getValue(key).jsonPrimitive.content
 
     private companion object {
-        const val EXPECTED_VECTOR_SHA256 = "38a3ac6ff290e08f09d13b4aef92d379844740e35d48843fa3f362eca81e2255"
+        const val EXPECTED_VECTOR_SHA256 = "4cbce28732599a67f2748d403f247cbfa3d33bd5b408e776c7cc084c7a91b99a"
     }
 }
