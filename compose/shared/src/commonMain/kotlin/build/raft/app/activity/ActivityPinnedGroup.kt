@@ -220,7 +220,7 @@ internal fun ActivityPinnedGroup(
                     maxLines = 1,
                 )
                 RaftLucideIcon(
-                    icon = RaftLucideIconName.ChevronDown,
+                    name = RaftLucideIconName.ChevronDown,
                     modifier = Modifier.size(14.dp).rotate(if (collapsed) -90f else 0f),
                     color = raftArgbHex(colors.foregroundHint),
                 )
@@ -291,7 +291,7 @@ internal fun ActivityPinnedGroup(
                         text = moreText,
                         onClick = { onExpandedChange(!expanded) },
                         variant = RaftButtonVariant.Ghost,
-                        size = RaftButtonSize.Sm,
+                        size = RaftButtonSize.Md,
                         modifier = Modifier.testTag(ActivityPinsMoreTag),
                     )
                     if (!expanded) {

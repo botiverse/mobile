@@ -278,6 +278,7 @@
     "object:watch": "Live pings for an open Artifact page (slock #15598, client emits object:watch/unwatch, server sends object:changed). The app shows Artifacts in a WebView of the web viewer; the native app has no consumer yet."
   },
   "acknowledgedUnemittedServerWireEvents": {
+    "announcementNew": "Removed from slock staging after announcement realtime retired; kept subscribed on mobile for backward compatibility with older servers and SettingsHomePageRealtimeTest.",
     "computerUpgradeProgress": "No literal server emit site on slock staging (web still lists it; RFC 033 streams it from the Computer). Kept until the server team confirms it is gone.",
     "daemonStatus": "No literal server emit site on slock staging (web socketBridge still lists it). Kept until the server team confirms it is gone."
   }

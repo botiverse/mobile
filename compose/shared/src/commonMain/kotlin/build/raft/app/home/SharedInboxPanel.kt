@@ -3136,7 +3136,7 @@ internal fun SharedActivityList(
                 swipeDoneUndo.pending?.item?.key?.let(::add)
                 addAll(swipeDoneUndo.sentDone.keys)
                 addAll(pendingRowExits.exitingByKey.keys)
-                addAll(committedUnfollowState.hiddenKeys)
+                addAll(committedUnfollowState.committedKeys)
             }
         }
     val visiblePins =

@@ -42,6 +42,7 @@ import build.raft.app.data.ForwardMessageTargetRepository
 import build.raft.app.data.RaftEventBus
 import build.raft.app.data.DataResult
 import build.raft.app.data.map
+import build.raft.app.get
 import build.raft.app.iconName
 import build.raft.app.messages
 import build.raft.app.data.SharedMembersChannelSuggestionSlice
@@ -1303,7 +1304,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                 val pinPager = LocalActivity.current.getPager() as Pager
                 val pinBridge = remember(pinPager) { Utils.bridgeModule(pinPager.pagerId) }
                 val pinSharedStores = remember(pinBridge) { RaftSharedStoreRegistry.get(pinBridge) }
-                val pinFlagRevision by pinSharedStores.serverFeatureFlags.revision.collectAsState()
+                val pinFlagRevision by pinSharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
                 val pinOverrideRevision by
                     ProcessDiagnosticFeatureFlagOverrides.registry
                         .revisionFor(ACTIVITY_PINS_FEATURE_FLAG_KEY)
