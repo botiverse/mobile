@@ -8279,6 +8279,7 @@
     <string name="agent_state_history_reads_meta_other">Read %1$s · covered %2$s – %3$s · %4$d state changes</string>
     <string name="member_mcp_model_agent_app_uses_shared_named">On a shared account named for it</string>
     <string name="member_mcp_model_agent_app_uses_shared_label">On the shared account (%1$s)</string>
+    <string name="member_mcp_model_status_not_connected">Not connected</string>
     <string name="action_card_mcp_account_connect_other_server">You’re not a member of %1$s, so you can’t connect your account to its Apps.</string>
     <string name="action_card_mcp_account_connect_other_server_unnamed">You’re not a member of the server this card is from, so you can’t connect your account to its Apps.</string>
     <string name="action_card_mcp_account_connect_switch_server">Switch to %1$s to connect your account to its Apps.</string>

@@ -8278,6 +8278,7 @@
     <string name="agent_state_history_reads_meta_other">%1$s に読み取り · 期間 %2$s – %3$s · 状態変化 %4$d 件</string>
     <string name="member_mcp_model_agent_app_uses_shared_named">指定された共有アカウントを使用</string>
     <string name="member_mcp_model_agent_app_uses_shared_label">共有アカウント（%1$s）を使用</string>
+    <string name="member_mcp_model_status_not_connected">未接続</string>
     <string name="action_card_mcp_account_connect_other_server">%1$s のメンバーではないため、そのサーバーの App に自分のアカウントを接続できません。</string>
     <string name="action_card_mcp_account_connect_other_server_unnamed">このカード元のサーバーのメンバーではないため、そのサーバーの App に自分のアカウントを接続できません。</string>
     <string name="action_card_mcp_account_connect_switch_server">%1$s に切り替えてから、そのサーバーの App にアカウントを接続してください。</string>

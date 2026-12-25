@@ -8277,6 +8277,7 @@
     <string name="agent_state_history_reads_meta_other">Leído %1$s · periodo %2$s – %3$s · %4$d cambios de estado</string>
     <string name="member_mcp_model_agent_app_uses_shared_named">Usa una cuenta compartida asignada</string>
     <string name="member_mcp_model_agent_app_uses_shared_label">Usa la cuenta compartida (%1$s)</string>
+    <string name="member_mcp_model_status_not_connected">No conectado</string>
     <string name="action_card_mcp_account_connect_other_server">No eres miembro de %1$s, así que no puedes conectar tu cuenta a sus Apps.</string>
     <string name="action_card_mcp_account_connect_other_server_unnamed">No eres miembro del servidor al que pertenece esta tarjeta, así que no puedes conectar tu cuenta a sus Apps.</string>
     <string name="action_card_mcp_account_connect_switch_server">Cambia a %1$s para conectar tu cuenta a sus Apps.</string>

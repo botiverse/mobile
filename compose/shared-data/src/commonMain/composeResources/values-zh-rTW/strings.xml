@@ -8277,6 +8277,7 @@
     <string name="agent_state_history_reads_meta_other">%1$s 讀取 · 時段 %2$s – %3$s · %4$d 次狀態變化</string>
     <string name="member_mcp_model_agent_app_uses_shared_named">用共用帳號（指定給它的）</string>
     <string name="member_mcp_model_agent_app_uses_shared_label">用共用帳號（%1$s）</string>
+    <string name="member_mcp_model_status_not_connected">未連接</string>
     <string name="action_card_mcp_account_connect_other_server">你不是 %1$s 的成員，不能將自己的帳號連接到它的 App。</string>
     <string name="action_card_mcp_account_connect_other_server_unnamed">你不是這張卡片所在伺服器的成員，不能將自己的帳號連接到它的 App。</string>
     <string name="action_card_mcp_account_connect_switch_server">切換到 %1$s 後，再將你的帳號連接到它的 App。</string>
