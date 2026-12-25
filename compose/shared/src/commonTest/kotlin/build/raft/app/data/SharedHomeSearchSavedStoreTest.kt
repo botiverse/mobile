@@ -473,8 +473,9 @@ class SharedHomeSearchSavedStoreTest {
         store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged(" do not "))
 
         assertEquals(" do not ", store.state.value.search.query)
-        assertEquals(" do not ", search.query)
-        assertEquals(listOf(" do not "), search.calls.map { it.query })
+        assertEquals("do not", search.query)
+        assertEquals(listOf("do not"), search.calls.map { it.query })
+        assertEquals("do not", store.state.value.search.resultQuery)
         assertEquals(true, diagnostics.any { it.contains("domain=search") && it.contains("queryLen=6") && it.contains("queryWords=2") })
         assertEquals(false, diagnostics.any { it.contains("do not") })
         scope.cancel()
