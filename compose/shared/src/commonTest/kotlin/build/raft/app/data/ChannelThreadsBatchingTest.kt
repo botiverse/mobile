@@ -1,9 +1,17 @@
 package build.raft.app.data
 
+import build.raft.app.RaftCoreInternalApi
 import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
 import build.raft.app.model.ThreadId
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -14,6 +22,7 @@ import kotlin.test.assertTrue
  * `GET /channels/:id/threads` carries the parent ids in the address, and production answers 414 above
  * about 8 KB (#proj-mobile:#749): a conversation with 200+ loaded messages must ask in batches.
  */
+@OptIn(ExperimentalCoroutinesApi::class, RaftCoreInternalApi::class)
 class ChannelThreadsBatchingTest {
 
     @Test
@@ -60,8 +69,52 @@ class ChannelThreadsBatchingTest {
         assertTrue(snapshot.threads.isEmpty())
     }
 
-    private fun repository(network: RaftNetworkClient) =
-        RealConversationRepository(InMemoryRaftAuthSessionStore(sampleSession()), network)
+    @Test
+    fun aFailedBatchDoesNotRaceVirtualTimeJoinBudgetWithParseDispatcher() = runTest {
+        val parseDispatcher = CountingDispatcher(StandardTestDispatcher(testScheduler))
+        val network = ThreadsClient(failFromBatch = 2)
+        val repo =
+            repository(network, parseDispatcher = parseDispatcher).apply {
+                followedSummariesJoinBudgetMillis = 1L
+            }
+
+        val result =
+            repo.getThreadReplySummaries(
+                ThreadId("channel-1"),
+                parentIds(CHANNEL_THREADS_PARENT_IDS_PER_REQUEST * 3),
+            )
+
+        assertEquals(2, network.batches.size)
+        val snapshot = assertIs<DataResult.Content<ThreadReplySummariesSnapshot>>(result).data
+        assertFalse(snapshot.channelSummariesAuthoritative)
+        assertTrue(snapshot.threads.isEmpty())
+        // Batch 1 record decode in `channelThreads` + followed-threads body decode in `executeConversation`.
+        assertEquals(2, parseDispatcher.dispatches)
+    }
+
+    private fun TestScope.repository(
+        network: RaftNetworkClient,
+        parseDispatcher: CoroutineDispatcher = UnconfinedTestDispatcher(testScheduler),
+    ) =
+        RealConversationRepository(
+            sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+            networkClient = network,
+            parseDispatcher = parseDispatcher,
+        )
+
+    private class CountingDispatcher(
+        private val delegate: CoroutineDispatcher,
+    ) : CoroutineDispatcher() {
+        var dispatches: Int = 0
+            private set
+
+        override fun isDispatchNeeded(context: CoroutineContext): Boolean = true
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            dispatches += 1
+            delegate.dispatch(context, block)
+        }
+    }
 
     private fun parentIds(count: Int): List<MessageId> =
         (1..count).map { MessageId("00000000-0000-4000-8000-" + it.toString().padStart(12, '0')) }
