@@ -438,7 +438,7 @@ class SharedActivityReadAllSettledTraceTest {
                 )
             store.dispatch(SharedActivityIntent.LoadInitial)
             runCurrent()
-            store.dispatch(SharedActivityIntent.SelectFilter(InboxFilter.Unread))
+            store.dispatch(SharedActivityIntent.SetFilter(InboxFilter.Unread))
             runCurrent()
             store.dispatch(SharedActivityIntent.MarkAllRead)
             runCurrent()
@@ -455,7 +455,7 @@ class SharedActivityReadAllSettledTraceTest {
             val captured = mutableListOf<CapturedSettled>()
             val staleAfter =
                 snapshot(listOf(row.copy(unreadCount = 0)), totalCount = 1, totalUnreadCount = 0)
-                    .copy(staleReason = "rw_stale")
+                    .copy(staleReason = RaftStaleReason.RwUnreachable)
             val store =
                 activityStore(
                     scope = backgroundScope,
