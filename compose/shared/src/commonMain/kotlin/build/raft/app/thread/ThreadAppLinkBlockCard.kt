@@ -59,8 +59,9 @@ import coil3.compose.AsyncImagePainter
  * the item), the card's elements as the hover card draws them, and the buttons: the App's
  * buttons in its order, its first two on the row whatever they do (an action pressed by touch,
  * with Raft's confirmation or an Undo window, or Refresh: [ThreadAppLinkCardPress]) and the rest
- * in the More menu, where a link to the item and Raft's Open Link always go (the title opens the
- * item; web `linkCardRowLayout`). On a phone
+ * in the More menu, where frameless links to the item and Raft's fallback Open Link go (the title
+ * opens the item; the App's first bordered link to the item goes last on the row when the row has
+ * room and no other bordered button, web `linkCardRowLayout` / `slock#20013`). On a phone
  * it takes the message's width; a wide window caps it at 400dp, as the web does
  * ([threadAppLinkBlockCardMaxWidth]).
  */
@@ -176,9 +177,10 @@ internal fun RaftAppLinkCardV2.blockCardButtons(
             )
         }
     val goesToTheLink = buttonsInOrder().any { (it.action as? RaftLinkCardButtonAction.Navigate)?.url == url }
-    // Raft's fallback Open Link stays in the ⋯ menu (frameless = true so it is never promoted into
-    // the action row like an App's own bordered navigate-to-item button, slock#20013).
-    return if (goesToTheLink) app else app + openLink.copy(opensItem = true, frameless = true)
+    // Raft's fallback Open Link is marked fromApp = false so it stays in ⋯ on block/popover cards
+    // (never promoted as an App bordered open button, slock#20013) while keeping its border on
+    // desktop hover cards where linkTakesEmptyRow = true.
+    return if (goesToTheLink) app else app + openLink.copy(opensItem = true, fromApp = false)
 }
 
 /** The card's Buttons in the App's order: depth first from the root, a Stack's children as listed. */

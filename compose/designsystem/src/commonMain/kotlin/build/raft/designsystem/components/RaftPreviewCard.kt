@@ -801,7 +801,12 @@ enum class RaftPreviewCardButtonKind {
  * - [enabled] false: disabled without a reason of the app's (the card is busy; say so elsewhere).
  * - [loading]: this button's work is running.
  * - [opensItem]: a link to the item the card is about (Stamp's Open in Stamp, Raft's Open Link): a
- *   block card's title already opens it, so it is in the More menu ([raftAppLinkCardButtonLayout]).
+ *   block card's title already opens it, so it goes in the More menu except for the App's first
+ *   bordered (`!frameless && fromApp`) one when the row has room and no other bordered button
+ *   ([raftAppLinkCardButtonLayout], `slock#20013`).
+ * - [fromApp]: true for buttons sent by the App itself; false for Raft's synthetic fallback Open
+ *   Link so it never gets promoted into a block/popover row while keeping its border on desktop
+ *   hover cards (`linkTakesEmptyRow = true`).
  * - [loadingLabel]: the name of the spinner while [loading] (raft-ui Button `loadingLabel`; the
  *   web's App link card says "Working…"); null: the theme's [RaftStrings.loading][build.raft.designsystem.theme.RaftStrings.loading].
  */
@@ -817,6 +822,7 @@ data class RaftPreviewCardButton(
     val loading: Boolean = false,
     val opensItem: Boolean = false,
     val loadingLabel: String? = null,
+    val fromApp: Boolean = true,
 )
 
 /** An item card's buttons as [raftPreviewCardButtonLayout] places them: [row] left to right, then [more], the More menu's, top to bottom. */
@@ -840,6 +846,7 @@ fun <T> raftPreviewCardButtonLayout(
     frameless: (T) -> Boolean,
     linkTakesEmptyRow: Boolean = true,
     opensItem: (T) -> Boolean = { false },
+    fromApp: (T) -> Boolean = { true },
 ): RaftPreviewCardButtonLayout<T> {
     val executes = buttons.indices.filter { kind(buttons[it]) == RaftPreviewCardButtonKind.Execute }
     val picked =
@@ -854,7 +861,7 @@ fun <T> raftPreviewCardButtonLayout(
             emptyList()
         }).toMutableList()
     if (!linkTakesEmptyRow && picked.size < RaftPreviewCardDefaults.ItemRowButtons && picked.none { !frameless(buttons[it]) }) {
-        buttons.indices.firstOrNull { !frameless(buttons[it]) && opensItem(buttons[it]) }?.let(picked::add)
+        buttons.indices.firstOrNull { !frameless(buttons[it]) && opensItem(buttons[it]) && fromApp(buttons[it]) }?.let(picked::add)
     }
     val row = picked.filter { frameless(buttons[it]) } + picked.filterNot { frameless(buttons[it]) }
     val inRow = picked.toSet()
@@ -869,16 +876,16 @@ fun <T> raftPreviewCardButtonLayout(
  * botiverse/slock#20013 `linkCardRowLayout.ts`): the row takes the app's first
  * [RaftPreviewCardDefaults.ItemRowButtons] buttons whatever they do (an action, Refresh, a link),
  * except links to the item itself ([RaftPreviewCardButton.opensItem]), which go in the menu since
- * the card's title opens it. A bordered (`!frameless`) link to the item is how an App marks opening
- * the item as the card's main action (e.g. Vault's "Add the key in Vault"): the first one goes in
- * the row last when no other button there is bordered and the row has a free place (Kirby,
- * #proj-apps:#178). In the row frameless buttons come first and the bordered one last; everything
- * else is in the More menu in the app's order.
+ * the card's title opens it. A bordered (`!frameless && fromApp`) link to the item is how an App
+ * marks opening the item as the card's main action (e.g. Vault's "Add the key in Vault"): the first
+ * one goes in the row last when no other button there is bordered and the row has a free place
+ * (Kirby, #proj-apps:#178). In the row frameless buttons come first and the bordered one last;
+ * everything else is in the More menu in the app's order.
  */
 fun raftAppLinkCardButtonLayout(buttons: List<RaftPreviewCardButton>): RaftPreviewCardButtonLayout<RaftPreviewCardButton> {
     val picked = buttons.indices.filterNot { buttons[it].opensItem }.take(RaftPreviewCardDefaults.ItemRowButtons).toMutableList()
     if (picked.size < RaftPreviewCardDefaults.ItemRowButtons && picked.none { !buttons[it].frameless }) {
-        buttons.indices.firstOrNull { !buttons[it].frameless && buttons[it].opensItem }?.let(picked::add)
+        buttons.indices.firstOrNull { !buttons[it].frameless && buttons[it].opensItem && buttons[it].fromApp }?.let(picked::add)
     }
     val row = picked.filter { buttons[it].frameless } + picked.filterNot { buttons[it].frameless }
     val inRow = picked.toSet()
@@ -899,6 +906,7 @@ fun raftPreviewCardButtonLayout(
         frameless = { it.frameless },
         linkTakesEmptyRow = linkTakesEmptyRow,
         opensItem = { it.opensItem },
+        fromApp = { it.fromApp },
     )
 
 /**

@@ -10,6 +10,7 @@ import build.raft.app.thread.blockCardButtons
 import build.raft.designsystem.components.RaftPreviewCardButton
 import build.raft.designsystem.components.RaftPreviewCardButtonKind
 import build.raft.designsystem.components.raftAppLinkCardButtonLayout
+import build.raft.designsystem.components.raftPreviewCardButtonLayout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -94,5 +95,12 @@ class ThreadAppLinkBlockCardButtonsTest {
         val refreshLayout = raftAppLinkCardButtonLayout(refreshButtons)
         assertEquals(listOf("Refresh"), refreshLayout.row.map { it.label })
         assertEquals(listOf("Open Link"), refreshLayout.more.map { it.label })
+
+        // Desktop hover cards (linkTakesEmptyRow = true) still keep Raft's fallback Open Link
+        // bordered (frameless == false) in the row when the card has only Refresh.
+        val hoverLayout = raftPreviewCardButtonLayout(refreshButtons, linkTakesEmptyRow = true)
+        assertEquals(listOf("Open Link"), hoverLayout.row.map { it.label })
+        assertFalse(hoverLayout.row.single().frameless)
+        assertEquals(listOf("Refresh"), hoverLayout.more.map { it.label })
     }
 }

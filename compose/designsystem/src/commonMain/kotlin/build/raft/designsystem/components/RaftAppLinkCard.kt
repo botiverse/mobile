@@ -198,9 +198,10 @@ fun RaftAppLinkCardMeta(
  * The App's buttons at the card's bottom end ([raftAppLinkCardButtonLayout], web `LinkCardActions`
  * with `placement="block"`): the App's first two buttons on the row whatever they do (an action,
  * Refresh, a link), the frameless ones first and the bordered one last, and a More menu (⋯) to
- * their left for the rest in the App's order. The title opens the item, so a link to it
- * ([RaftPreviewCardButton.opensItem], Raft's Open Link included) is always in the menu and never
- * takes the row's place.
+ * their left for the rest in the App's order. The title opens the item, so frameless links to it
+ * ([RaftPreviewCardButton.opensItem]) and Raft's fallback Open Link (`fromApp = false`) go in the
+ * menu; the App's first bordered link to the item goes last on the row when the row has room and
+ * no other bordered button (`slock#20013`).
  */
 @Composable
 fun RaftAppLinkCardActions(
