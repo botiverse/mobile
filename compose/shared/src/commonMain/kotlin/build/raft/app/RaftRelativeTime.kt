@@ -131,10 +131,17 @@ internal fun raftRelativeTimestampLabel(
     value: String?,
     timeContext: RaftTimeContext? = null,
     clampFuture: Boolean = false,
+    clampFutureSkewMinutes: Int = 0,
 ): String {
     val effectiveContext = currentRaftTimeContext(timeContext)
     val resolved = resolveRaftRelativeTimeLabel(value, effectiveContext)
-    return when (val label = if (clampFuture) resolved.clampedFutureToNow() else resolved) {
+    val label =
+        when {
+            clampFuture -> resolved.clampedFutureToNow()
+            clampFutureSkewMinutes > 0 -> resolved.clampedSmallFutureSkewToNow(clampFutureSkewMinutes)
+            else -> resolved
+        }
+    return when (label) {
         RaftRelativeTimeLabel.Empty -> ""
         RaftRelativeTimeLabel.Unknown -> {
             val fmt = if (effectiveContext != null) effectiveContext.timeFormat else RaftTimeFormatRuntime.observe()
@@ -551,6 +558,22 @@ internal fun raftLocalizedMediumDateTime(iso: String, timeContext: RaftTimeConte
  */
 internal fun RaftRelativeTimeLabel.clampedFutureToNow(): RaftRelativeTimeLabel =
     if (this is RaftRelativeTimeLabel.Relative && value > 0) {
+        RaftRelativeTimeLabel.Relative(0, RaftRelativeTimeUnit.Minute)
+    } else {
+        this
+    }
+
+/**
+ * Card-body `RelativeTime` elements may carry intentional future deadlines (e.g. "in 7 days"),
+ * while still clamping tiny future clock skew (<= 2 minutes ahead of the device clock) to
+ * "this minute" so an event that just happened never reads as "in 1 minute" (#proj-mobile:#762).
+ */
+internal const val RAFT_CARD_FUTURE_SKEW_CLAMP_MINUTES: Int = 2
+
+internal fun RaftRelativeTimeLabel.clampedSmallFutureSkewToNow(
+    maxFutureMinutes: Int = RAFT_CARD_FUTURE_SKEW_CLAMP_MINUTES,
+): RaftRelativeTimeLabel =
+    if (this is RaftRelativeTimeLabel.Relative && unit == RaftRelativeTimeUnit.Minute && value in 1..maxFutureMinutes) {
         RaftRelativeTimeLabel.Relative(0, RaftRelativeTimeUnit.Minute)
     } else {
         this
