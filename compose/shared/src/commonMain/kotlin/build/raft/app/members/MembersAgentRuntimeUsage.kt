@@ -12,6 +12,7 @@ import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftCard
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -20,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.compositionLocalOf
 import build.raft.app.data.AuthSessionEvent
+import build.raft.app.data.ComputerSummary
 import build.raft.app.data.SharedComputersState
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.RuntimeAccountUsageAccount
@@ -28,7 +30,9 @@ import build.raft.app.data.RuntimeAccountUsageLoad
 import build.raft.app.data.RuntimeAccountUsageProvider
 import build.raft.app.data.RuntimeAccountUsageRead
 import build.raft.app.data.RuntimeAccountUsageViewer
+import build.raft.app.data.canViewMachineRuntimeAccountUsage
 import build.raft.app.data.needsUsageAttention
+import build.raft.app.data.selectComputerServerSlice
 import build.raft.app.data.SharedComputersOwner
 import build.raft.app.data.SharedRuntimeAccountUsageStore
 import build.raft.app.model.RaftTimeContext
@@ -160,6 +164,64 @@ internal fun membersRuntimeAccountUsageKey(
     return RuntimeAccountUsageKey(owner = owner, serverId = serverId, machineId = cleanMachineId, provider = provider)
 }
 
+/**
+ * Fail-closed machine usage visibility check for [MembersAgentRuntimeUsageChip] (mirrors web
+ * `machineRuntimeUsageVisibility.ts` and slock `computerControlAuthorization.ts`):
+ * - Returns `false` when [access], server id, or machine id is missing.
+ * - Honors explicit [MembersRuntimeAccountUsageAccess.canViewMachine] override when provided.
+ * - Fails closed (`false`) when [MembersRuntimeAccountUsageAccess.viewer] is null.
+ * - Grants access immediately when `viewer.canEditMachines` (`owner` / `admin`).
+ * - Otherwise requires a live machine record in [computersState] (matching `access.owner` so an
+ *   in-flight account switch never trusts the previous account's `attachedByCurrentUser`) or
+ *   [computer] proving the viewer is the live Computer attacher (`attachedByCurrentUser` or
+ *   `creator?.id`; never legacy `machines.userId` / `creatorUserId`, which slock refuses 403).
+ */
+internal fun membersAgentRuntimeUsageCanViewMachine(
+    access: MembersRuntimeAccountUsageAccess?,
+    machineId: String?,
+    computersState: SharedComputersState? = null,
+    computer: ComputerSummary? = null,
+): Boolean {
+    val cleanServerId = access?.serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val cleanMachineId = machineId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    access.canViewMachine?.let { override -> return override(cleanServerId, cleanMachineId) }
+    val viewer = access.viewer ?: return false
+    if (viewer.canEditMachines) return true
+    val resolvedMachine =
+        computer
+            ?: computersState
+                ?.takeIf { state ->
+                    val stateOwner = state.owner
+                    stateOwner == null || access.owner == null || stateOwner == access.owner
+                }
+                ?.selectComputerServerSlice(cleanServerId)
+                ?.machines
+                ?.firstOrNull { it.id == cleanMachineId }
+            ?: return false
+    return canViewMachineRuntimeAccountUsage(
+        attachedByCurrentUser = resolvedMachine.attachedByCurrentUser,
+        creatorId = resolvedMachine.creator?.id,
+        currentUserId = viewer.currentUserId,
+        canEditMachines = false,
+    )
+}
+
+/**
+ * The read subject for [MembersAgentRuntimeUsageChip]: fail-closed behind
+ * [membersAgentRuntimeUsageCanViewMachine] so non-admin viewers who did not attach or create the
+ * agent's Computer never issue 403 `runtime-account-usage` probes.
+ */
+internal fun membersAgentRuntimeUsageKey(
+    access: MembersRuntimeAccountUsageAccess?,
+    runtimeId: String?,
+    machineId: String?,
+    computersState: SharedComputersState? = null,
+    computer: ComputerSummary? = null,
+): RuntimeAccountUsageKey? {
+    if (!membersAgentRuntimeUsageCanViewMachine(access, machineId, computersState, computer)) return null
+    return membersRuntimeAccountUsageKey(access, runtimeId, machineId)
+}
+
 /** Coarse, data-free label of a load for diagnostics. */
 internal fun RuntimeAccountUsageLoad?.diagnosticsLabel(): String =
     when (this) {
@@ -218,8 +280,9 @@ internal fun membersRuntimeUsageStatusVariant(
 
 /**
  * Runtime chip of the agent's Runtime Config section. For runtimes that report account usage
- * (Claude, Codex, Kimi, Grok) it reads usage once while this section is composed, and becomes
- * tappable unless the server answers 403; tapping opens a read-only usage card.
+ * (Claude, Codex, Kimi, Grok) it reads usage only when the viewer satisfies fail-closed
+ * [canViewMachineRuntimeAccountUsage] (via [membersAgentRuntimeUsageKey]), and becomes tappable
+ * unless the server answers 403; tapping opens a read-only usage card.
  *
  * The read is keyed by identity/server/Computer/provider: a change of any of them resets the
  * local state and cancels the previous read, so an old response can never be shown for the new
@@ -232,7 +295,28 @@ internal fun MembersAgentRuntimeUsageChip(
     machineId: String?
 ) {
     val access = LocalMembersRuntimeAccountUsageAccess.current
-    val key = membersRuntimeAccountUsageKey(access, runtimeId, machineId)
+    val cleanServerId = access?.serverId?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanMachineId = machineId?.trim()?.takeIf { it.isNotEmpty() }
+    // Collect computers state only for non-admin viewers without an explicit override, so Computer
+    // heartbeats never recompose the chip for admins or unsupported runtimes.
+    val needsMachineLookup =
+        access != null &&
+            access.owner != null &&
+            cleanServerId != null &&
+            cleanMachineId != null &&
+            RuntimeAccountUsageProvider.forRuntime(runtimeId) != null &&
+            access.canViewMachine == null &&
+            access.viewer != null &&
+            !access.viewer.canEditMachines
+    val computersState =
+        if (needsMachineLookup) access.computersStateFlow?.collectAsState()?.value else null
+    val key =
+        membersAgentRuntimeUsageKey(
+            access = access,
+            runtimeId = runtimeId,
+            machineId = machineId,
+            computersState = computersState,
+        )
     val scope = rememberCoroutineScope()
     val nowMillis = rememberRuntimeUsageNowMillis()
     // The Computer page's controller: the same read, refresh and follow-ups as its chips.

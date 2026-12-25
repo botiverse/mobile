@@ -82,10 +82,10 @@ class MembersRuntimeEditorSessionTest {
         assertEquals(MembersRuntimeEditorDialog.None, dialog(steady().copy(canManage = false)))
     }
 
-    private fun agentDetail(creatorId: String?, deletedAt: String? = null) =
+    private fun agentDetail(creatorId: String?, deletedAt: String? = null, creatorType: String? = "user") =
         AgentDetailSnapshot(
             agentId = MemberId("agent-1"),
-            summary = AgentDetailSummary(id = "agent-1", name = "Agent One", creatorId = creatorId, deletedAt = deletedAt),
+            summary = AgentDetailSummary(id = "agent-1", name = "Agent One", creatorType = creatorType, creatorId = creatorId, deletedAt = deletedAt),
             directMessages = emptyList(),
             reminders = emptyList(),
             activity = emptyList()

@@ -2335,16 +2335,21 @@ internal fun MembersAgentProfileTab(
                 }
             }
 
-            // Web AgentDetailPanel profile tab: Info and Runtime config are followed by Skills,
-            // then Agent migration and Actions (both their own items of the detail list, see
-            // MembersDetailContent). It has no "Created agents" section (that list lives on a
-            // person's profile, HumanDetailPanel), so the agent profile does not render one either.
-            MembersAgentSkillsSectionHost(
-                agentId = member.id,
-                detail = detail,
-                agentsApiClient = agentsApiClient,
-                sharedAgentDetailStore = sharedAgentDetailStore,
-            )
+            // Web AgentDetailPanel profile tab (AgentDetailPanel.tsx): Skills are private runtime
+            // capabilities (gated on canViewPrivateAgentSurfaces && !deleted && !managedByAppInstallId),
+            // followed by Agent migration and Actions. Never mount Skills for non-creator members,
+            // Guests, archived agents, or app-managed bots (avoids 403 /agents/:id/skills probes).
+            val managedByApp =
+                !member.managedByAppInstallId.isNullOrBlank() ||
+                    !summary?.managedByAppInstallId.isNullOrBlank()
+            if (canManage && !deleted && !managedByApp) {
+                MembersAgentSkillsSectionHost(
+                    agentId = member.id,
+                    detail = detail,
+                    agentsApiClient = agentsApiClient,
+                    sharedAgentDetailStore = sharedAgentDetailStore,
+                )
+            }
         }
     }
 }

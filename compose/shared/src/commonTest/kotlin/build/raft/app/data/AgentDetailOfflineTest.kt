@@ -78,9 +78,13 @@ class AgentDetailOfflineTest {
         assertFalse(memberReplay.server.permissions.canManageSettings)
         val memberRoute = MemberDetailRouteState.Agent(server = memberReplay.server, currentUserId = memberReplay.currentUserId)
         assertFalse(memberRoute.viewerSeesPrivateAgentSurfaces(memberReplay.detail))
-        // ... and the agent's creator does, whatever their role.
-        val created = memberReplay.detail.copy(summary = memberReplay.detail.summary?.copy(creatorId = "user-1"))
+        // ... and the agent's human creator does, whatever their role (non-user or missing creator/viewer fails closed).
+        val created = memberReplay.detail.copy(summary = memberReplay.detail.summary?.copy(creatorType = "user", creatorId = "user-1"))
         assertTrue(memberRoute.viewerSeesPrivateAgentSurfaces(created))
+        val agentCreated = memberReplay.detail.copy(summary = memberReplay.detail.summary?.copy(creatorType = "agent", creatorId = "user-1"))
+        assertFalse(memberRoute.viewerSeesPrivateAgentSurfaces(agentCreated))
+        val anonymousRoute = MemberDetailRouteState.Agent(server = memberReplay.server, currentUserId = null)
+        assertFalse(anonymousRoute.viewerSeesPrivateAgentSurfaces(memberReplay.detail))
     }
 
     @Test

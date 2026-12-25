@@ -57,7 +57,10 @@ import build.raft.app.dispatchMemberDetailLookup
 import build.raft.app.isConversationAccessLost
 import build.raft.app.memberDetailAccessMode
 import build.raft.app.data.agentDetailCacheKey
+import build.raft.app.data.canInspectAgentPrivateSurfaces
 import build.raft.app.data.canManageAgentAppAccess
+import build.raft.app.data.isChannelSummaryProjection
+import build.raft.app.data.isGuestServerRole
 import build.raft.app.model.ChannelId
 import build.raft.app.model.RuntimeConfig
 import build.raft.app.model.MemberId
@@ -132,7 +135,16 @@ internal fun memberDetailStatusResolverServerId(
  */
 internal fun MemberDetailRouteState.Agent.viewerSeesPrivateAgentSurfaces(detail: AgentDetailSnapshot?): Boolean =
     accessMode.allowsPrivateAgentSurfaces &&
-        (server.permissions.canManageSettings || detail?.summary?.creatorId == currentUserId)
+        !isGuestServerRole(server.role) &&
+        !isChannelSummaryProjection(detail?.summary?.profileProjection) &&
+        (server.permissions.canManageSettings ||
+            canInspectAgentPrivateSurfaces(
+                serverRole = server.role,
+                currentUserId = currentUserId,
+                creatorType = detail?.summary?.creatorType,
+                creatorId = detail?.summary?.creatorId,
+                profileProjection = detail?.summary?.profileProjection,
+            ))
 
 /**
  * Web AgentDetailPanel `canManageAgentAccess` (botiverse/slock 5828cdce3e): who sees the Apps tab's
@@ -834,8 +846,9 @@ internal class MemberDetailRouteProvider(
         val presenceRequest =
             serverMembersStore.beginAgentDetailPresenceProjection(server.id, selectedId)
         val cacheTicket = agentDetailCache?.ticket()
-        // A Guest reads the public profile only: the private sections are 403
-        // `agent_directory_guest_forbidden` for it, and its page shows none of them (Profile tab only).
+        // Guest reads `GET /agents/:id` only (`PublicProfile`); non-owner/non-admin members read
+        // `GET /agents/:id` first and fetch private sections only when the summary proves creator
+        // authority (`PrivateIfCreator`), avoiding 403 `insufficient_role` bursts.
         val detailResult =
             memberRepository.getAgentDetail(loadPlan.priority, selectedId, agentDetailReadScopeFor(server.role))
         // Tenny rule 1: the answer is the requesting account's data for this agent even when the

@@ -137,7 +137,7 @@ class AgentTurnStopStoreTest {
         fun detail(creatorId: String) =
             AgentDetailSnapshot(
                 agentId = agentId,
-                summary = AgentDetailSummary(id = agentId.value, name = "Agent", creatorId = creatorId),
+                summary = AgentDetailSummary(id = agentId.value, name = "Agent", creatorType = "user", creatorId = creatorId),
                 directMessages = emptyList(),
                 reminders = emptyList(),
                 activity = emptyList()

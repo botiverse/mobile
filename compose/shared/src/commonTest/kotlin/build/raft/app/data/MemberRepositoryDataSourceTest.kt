@@ -603,6 +603,181 @@ class MemberRepositoryDataSourceTest {
     }
 
     @Test
+    fun nonCreatorMemberAgentDetailSkipsAllPrivateSections() = runBlocking {
+        val memberSession = sampleSessionWithRole("member")
+        val network =
+            FakeMemberNetworkClient().apply {
+                agentSummaryResponse =
+                    HomeNetworkResponse(
+                        code = 200,
+                        bodyText =
+                            """
+                            {
+                              "id":"agent-1",
+                              "name":"noel",
+                              "displayName":"Noel Bot",
+                              "status":"active",
+                              "runtime":"codex",
+                              "machineId":"machine-1",
+                              "creatorType":"user",
+                              "creatorId":"user-other"
+                            }
+                            """.trimIndent(),
+                    )
+            }
+        val repository = RealMemberRepository(sampleStore(memberSession), network)
+
+        val detail =
+            assertIs<DataResult.Content<AgentDetailSnapshot>>(
+                repository.getAgentDetail(DataRequestPriority.Visible, MemberId("agent-1"))
+            ).data
+
+        assertEquals("agent-1", detail.summary?.id)
+        assertTrue(detail.privateSectionsOmitted)
+        assertTrue(detail.directMessages.isEmpty())
+        assertTrue(detail.channels.isEmpty())
+        assertTrue(detail.reminders.isEmpty())
+        assertTrue(detail.activity.isEmpty())
+        assertEquals(listOf("GET agents/agent-1"), network.requests.map { "${it.method} ${it.path}" })
+    }
+
+    @Test
+    fun memberAgentDetailSkipsPrivateCallsWhenSessionSwitchesOrDemotesMidRequest() = runBlocking {
+        val store = sampleStore(sampleSessionWithRole("member"))
+        val gate = CompletableDeferred<Unit>()
+        val network =
+            FakeMemberNetworkClient().apply {
+                detailRequestGate = gate
+                agentSummaryResponse =
+                    HomeNetworkResponse(
+                        code = 200,
+                        bodyText = """{"id":"agent-1","name":"noel","status":"active","machineId":"machine-1","creatorType":"user","creatorId":"user-1"}""",
+                    )
+            }
+        val repository = RealMemberRepository(store, network)
+        val job = async { repository.getAgentDetail(DataRequestPriority.Visible, MemberId("agent-1")) }
+        network.firstDetailRequestStarted.await()
+        // Viewer is demoted to guest while GET /agents/agent-1 is in flight.
+        store.saveSession(sampleSessionWithRole("guest"))
+        gate.complete(Unit)
+
+        val detail = assertIs<DataResult.Content<AgentDetailSnapshot>>(job.await()).data
+        assertTrue(detail.privateSectionsOmitted)
+        assertEquals(listOf("GET agents/agent-1"), network.requests.map { "${it.method} ${it.path}" })
+    }
+
+    @Test
+    fun memberAgentDetailFailsClosedWhenCreatorIsUnknownOrNotAUser() = runBlocking {
+        val memberSession = sampleSessionWithRole("member")
+        val cases =
+            listOf(
+                """{"id":"agent-1","name":"noel","status":"active","machineId":"machine-1"}""",
+                """{"id":"agent-1","name":"noel","status":"active","machineId":"machine-1","creatorType":null,"creatorId":"user-1"}""",
+                """{"id":"agent-1","name":"noel","status":"active","machineId":"machine-1","creatorType":"user","creatorId":null}""",
+                """{"id":"agent-1","name":"noel","status":"active","machineId":"machine-1","creatorType":"agent","creatorId":"user-1"}""",
+            )
+        for (body in cases) {
+            val network =
+                FakeMemberNetworkClient().apply {
+                    agentSummaryResponse = HomeNetworkResponse(code = 200, bodyText = body)
+                }
+            val repository = RealMemberRepository(sampleStore(memberSession), network)
+            assertIs<DataResult.Content<AgentDetailSnapshot>>(
+                repository.getAgentDetail(DataRequestPriority.Visible, MemberId("agent-1"))
+            )
+            assertEquals(listOf("GET agents/agent-1"), network.requests.map { "${it.method} ${it.path}" }, "body=$body")
+        }
+    }
+
+    @Test
+    fun creatorMemberAgentDetailReadsSummaryFirstThenPrivateSections() = runBlocking {
+        val memberSession = sampleSessionWithRole("member")
+        val network =
+            FakeMemberNetworkClient().apply {
+                agentSummaryResponse =
+                    HomeNetworkResponse(
+                        code = 200,
+                        bodyText =
+                            """
+                            {
+                              "id":"agent-1",
+                              "name":"noel",
+                              "displayName":"Noel Bot",
+                              "status":"active",
+                              "runtime":"codex",
+                              "machineId":"machine-1",
+                              "creatorType":"user",
+                              "creatorId":"user-1"
+                            }
+                            """.trimIndent(),
+                    )
+            }
+        val repository = RealMemberRepository(sampleStore(memberSession), network)
+
+        val detail =
+            assertIs<DataResult.Content<AgentDetailSnapshot>>(
+                repository.getAgentDetail(DataRequestPriority.Visible, MemberId("agent-1"), AgentDetailReadScope.PrivateIfCreator)
+            ).data
+
+        assertEquals("agent-1", detail.summary?.id)
+        assertEquals("GET agents/agent-1", "${network.requests.first().method} ${network.requests.first().path}")
+        assertTrue(network.requests.any { it.matches("GET", "agents/agent-1/agent-dms") })
+        assertTrue(network.requests.any { it.matches("GET", "agents/agent-1/channels") })
+        assertTrue(network.requests.any { it.matches("GET", "reminders") })
+        assertTrue(network.requests.any { it.matches("GET", "agents/agent-1/activity-log") })
+        assertTrue(network.requests.any { it.matches("GET", "agents/agent-1/skills") })
+        assertTrue(network.requests.any { it.matches("GET", "integrations/agents/agent-1") })
+        assertTrue(detail.directMessages.isNotEmpty())
+        assertTrue(detail.channels.isNotEmpty())
+        assertTrue(detail.reminders.isNotEmpty())
+        assertTrue(detail.skills.groups.isNotEmpty())
+    }
+
+    @Test
+    fun demotedLiveSessionAndUnknownRoleNeverWidenAgentDetailScope() = runBlocking {
+        // Stale caller passes Full after live session role was demoted to member (non-creator).
+        val memberNetwork =
+            FakeMemberNetworkClient().apply {
+                agentSummaryResponse =
+                    HomeNetworkResponse(
+                        code = 200,
+                        bodyText = """{"id":"agent-1","name":"noel","status":"active","machineId":"machine-1","creatorType":"user","creatorId":"user-other"}""",
+                    )
+            }
+        assertIs<DataResult.Content<AgentDetailSnapshot>>(
+            RealMemberRepository(sampleStore(sampleSessionWithRole("member")), memberNetwork)
+                .getAgentDetail(DataRequestPriority.Visible, MemberId("agent-1"), AgentDetailReadScope.Full)
+        )
+        assertEquals(listOf("GET agents/agent-1"), memberNetwork.requests.map { "${it.method} ${it.path}" })
+
+        // Demoted to guest: never fetches private sections even if creatorId matches.
+        val guestNetwork =
+            FakeMemberNetworkClient().apply {
+                agentSummaryResponse =
+                    HomeNetworkResponse(
+                        code = 200,
+                        bodyText = """{"id":"agent-1","name":"noel","status":"active","machineId":"machine-1","creatorType":"user","creatorId":"user-1"}""",
+                    )
+            }
+        assertIs<DataResult.Content<AgentDetailSnapshot>>(
+            RealMemberRepository(sampleStore(sampleSessionWithRole("guest")), guestNetwork)
+                .getAgentDetail(DataRequestPriority.Visible, MemberId("agent-1"), AgentDetailReadScope.Full)
+        )
+        assertEquals(listOf("GET agents/agent-1"), guestNetwork.requests.map { "${it.method} ${it.path}" })
+
+        // Unknown/null role with missing creator fails closed, and summary failure fires 0 private calls.
+        val unknownRoleNetwork =
+            FakeMemberNetworkClient().apply {
+                agentSummaryResponse = HomeNetworkResponse(code = 503, bodyText = """{"error":"unavailable"}""")
+            }
+        assertIs<DataResult.Error>(
+            RealMemberRepository(sampleStore(sampleSessionWithRole(null)), unknownRoleNetwork)
+                .getAgentDetail(DataRequestPriority.Visible, MemberId("agent-1"))
+        )
+        assertEquals(listOf("GET agents/agent-1"), unknownRoleNetwork.requests.map { "${it.method} ${it.path}" })
+    }
+
+    @Test
     fun channelSummaryAnswerAsksNoSummaryGatedPrivateSection() = runBlocking {
         // A Guest whose role was not known up front: once the answer is the bounded public
         // projection, skills / external-status (both 403 for a Guest) are not asked.
@@ -1364,6 +1539,11 @@ class MemberRepositoryDataSourceTest {
 
     private fun sampleStore(session: StoredAuthSession = sampleSession()): RaftAuthSessionStore =
         InMemoryRaftAuthSessionStore(session)
+
+    private fun sampleSessionWithRole(role: String?): StoredAuthSession =
+        sampleSession().let { base ->
+            base.copy(servers = base.servers.map { it.copy(role = role) })
+        }
 
     private fun sampleSession(): StoredAuthSession =
         StoredAuthSession(

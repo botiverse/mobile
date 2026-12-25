@@ -20,6 +20,9 @@ import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.AgentDetailSummary
 import build.raft.app.data.AgentResetMode
 import build.raft.app.data.AgentProfileUpdateRequest
+import build.raft.app.data.canInspectAgentPrivateSurfaces
+import build.raft.app.data.isChannelSummaryProjection
+import build.raft.app.data.isGuestServerRole
 import build.raft.app.data.DataResult
 import build.raft.app.data.ScreenError
 import build.raft.app.data.SharedCreateAgentFormStore
@@ -1081,15 +1084,25 @@ internal data class MembersRuntimeEditorLiveFacts(
 
 internal enum class MembersRuntimeEditorDialog { None, FormV2 }
 
-/** The agent-detail route's manage right: private surfaces plus server admin or agent creator. */
+/** The agent-detail route's manage right: private surfaces plus server admin or human agent creator. */
 internal fun membersRouteCanManageAgent(
     allowsPrivateAgentSurfaces: Boolean,
     canManageSettings: Boolean,
     currentUserId: String?,
-    detail: AgentDetailSnapshot?
+    detail: AgentDetailSnapshot?,
+    serverRole: String? = null,
 ): Boolean =
     allowsPrivateAgentSurfaces &&
-        (canManageSettings || detail?.summary?.creatorId == currentUserId)
+        !isGuestServerRole(serverRole) &&
+        !isChannelSummaryProjection(detail?.summary?.profileProjection) &&
+        (canManageSettings ||
+            canInspectAgentPrivateSurfaces(
+                serverRole = serverRole,
+                currentUserId = currentUserId,
+                creatorType = detail?.summary?.creatorType,
+                creatorId = detail?.summary?.creatorId,
+                profileProjection = detail?.summary?.profileProjection,
+            ))
 
 /**
  * Manage right for an already open runtime editor. While a detail refresh is in flight or failed

@@ -1115,29 +1115,77 @@ internal fun MemberDetailPageContent(
     MemberDetailAfterMotionEffect(runtimeAccountUsageOwnerTracker, activeServerId, pageVisibleTick) {
         runtimeAccountUsageOwnerTracker.refresh()
     }
-    // Live identity boundary: a sign-out / account / environment change clears a usage card that
-    // was already loaded for the previous identity, even while this page stays composed.
-    LaunchedEffect(runtimeAccountUsageOwnerTracker, provider.authStore) {
-        (provider.authStore as? build.raft.app.data.RaftAuthSessionEventSource)
-            ?.authSessionEvents
-            ?.collect { event -> runtimeAccountUsageOwnerTracker.onAuthSessionEvent(event) }
-    }
     val runtimeAccountUsageOwner by runtimeAccountUsageOwnerTracker.owner.collectAsState()
-    // Who is looking, for the pickers' quota lines (web canViewMachineRuntimeAccountUsage).
-    var runtimeAccountUsageViewer by remember(runtimeAccountUsageOwner, activeServerId) {
+    // Store `(owner, serverId, viewer)` in a single `MutableState` keyed identically to the
+    // `authSessionEvents` collector so role updates (`BindingMetadataChanged`) never write to an
+    // abandoned `MutableState`, and cross-server / account switches fail closed immediately.
+    var runtimeAccountUsageViewerState by remember(runtimeAccountUsageOwnerTracker, provider.authStore) {
         mutableStateOf(
-            if (runtimeAccountUsageOwner == null) {
-                null
-            } else {
-                build.raft.app.data.runtimeAccountUsageViewerFor(provider.currentCommittedAuthSessionSnapshot())
+            runtimeAccountUsageOwner?.let { initialOwner ->
+                val session = provider.currentCommittedAuthSessionSnapshot()
+                val sessionServerId = session?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
+                if (session != null && session.user.id == initialOwner.accountId && sessionServerId == activeServerId) {
+                    Triple(initialOwner, sessionServerId, build.raft.app.data.runtimeAccountUsageViewerFor(session))
+                } else {
+                    null
+                }
             }
         )
     }
-    MemberDetailAfterMotionEffect(runtimeAccountUsageOwner, activeServerId) {
-        runtimeAccountUsageViewer =
-            if (runtimeAccountUsageOwner == null) null
-            else build.raft.app.data.runtimeAccountUsageViewerFor(provider.authStore.readSession())
+    // Live identity & role boundary: sign-out / account / environment changes clear immediately;
+    // role changes (BindingMetadataChanged) re-read viewer in place even when owner and
+    // activeServerId stay equal, so demotion stops 403 runtime-account-usage probes immediately.
+    LaunchedEffect(runtimeAccountUsageOwnerTracker, provider.authStore) {
+        suspend fun reloadViewer() {
+            val currentOwner = runtimeAccountUsageOwnerTracker.owner.value
+            if (currentOwner == null) {
+                runtimeAccountUsageViewerState = null
+                return
+            }
+            val session = provider.authStore.readSession()
+            val sessionServerId = session?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
+            runtimeAccountUsageViewerState =
+                if (session != null && session.user.id == currentOwner.accountId && sessionServerId != null) {
+                    Triple(currentOwner, sessionServerId, build.raft.app.data.runtimeAccountUsageViewerFor(session))
+                } else {
+                    null
+                }
+        }
+        (provider.authStore as? build.raft.app.data.RaftAuthSessionEventSource)
+            ?.authSessionEvents
+            ?.collect { event ->
+                if (event.clearsRuntimeAccountUsageOwnerImmediately()) {
+                    runtimeAccountUsageViewerState = null
+                }
+                runtimeAccountUsageOwnerTracker.onAuthSessionEvent(event)
+                if (event.changesRuntimeAccountUsageOwner()) {
+                    reloadViewer()
+                }
+            }
     }
+    MemberDetailAfterMotionEffect(runtimeAccountUsageOwner, activeServerId, pageVisibleTick) {
+        val currentOwner = runtimeAccountUsageOwner
+        if (currentOwner == null) {
+            runtimeAccountUsageViewerState = null
+        } else {
+            val session = provider.authStore.readSession()
+            val sessionServerId = session?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
+            runtimeAccountUsageViewerState =
+                if (session != null && session.user.id == currentOwner.accountId && sessionServerId != null) {
+                    Triple(currentOwner, sessionServerId, build.raft.app.data.runtimeAccountUsageViewerFor(session))
+                } else {
+                    null
+                }
+        }
+    }
+    val runtimeAccountUsageViewer =
+        runtimeAccountUsageViewerState
+            ?.takeIf { (storedOwner, storedServerId, _) ->
+                runtimeAccountUsageOwner != null &&
+                    storedOwner == runtimeAccountUsageOwner &&
+                    storedServerId == activeServerId
+            }
+            ?.third
     // Task #137: read-only runtime account usage for the agent's Runtime Config chip. Only
     // routes that allow private agent surfaces get a server id; the server still decides
     // access (403 hides the entry).
@@ -1528,10 +1576,7 @@ internal fun MemberDetailPageContent(
                             ),
                         )
                     }
-                    val overviewAllowed =
-                        current.accessMode.allowsPrivateAgentSurfaces &&
-                            (current.server.permissions.canManageSettings ||
-                                selectedAgentDetail?.summary?.creatorId == current.currentUserId)
+                    val overviewAllowed = current.viewerSeesPrivateAgentSurfaces(selectedAgentDetail)
                     val nowSentPreviewsBinding =
                         if (overviewAllowed) {
                             rememberMembersAgentNowSentPreviewsBinding(
@@ -1783,7 +1828,8 @@ internal fun MemberDetailPageContent(
                                 allowsPrivateAgentSurfaces = current.accessMode.allowsPrivateAgentSurfaces,
                                 canManageSettings = current.server.permissions.canManageSettings,
                                 currentUserId = current.currentUserId,
-                                detail = detail
+                                detail = detail,
+                                serverRole = current.server.role,
                             )
                         },
                         machineStatusRow = machineStatusRow,

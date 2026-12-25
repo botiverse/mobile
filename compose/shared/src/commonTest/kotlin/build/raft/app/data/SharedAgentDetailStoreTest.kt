@@ -931,4 +931,92 @@ class SharedAgentDetailStoreTest {
         )
         assertNull(s.state.value.detail?.summary?.appliedReasoningEffort)
     }
+
+    @Test
+    fun setDetailWithPrivateSectionsOmittedClearsStaleCachedPrivateSectionsOnDemotion() {
+        val store = SharedAgentDetailStore()
+        val serverId = ServerId("server-1")
+        val owner = SharedAgentDetailOwner("https://api.example", "user-1", serverId)
+        store.dispatch(SharedAgentDetailIntent.SelectMember(testMemberId, owner, profileGeneration = 1L))
+
+        val cachedAdminDetail =
+            AgentDetailSnapshot(
+                agentId = testMemberId,
+                summary = AgentDetailSummary(id = testMemberId.value, name = "Atlas", creatorType = "user", creatorId = "user-other"),
+                directMessages = listOf(AgentDmSummary(id = "dm-1", peerId = "u1", peerName = "Ada")),
+                channels = listOf(AgentChannelSummary(id = "ch-1", name = "general")),
+                reminders = listOf(AgentReminderSummary(id = "rem-1", title = "ping", fireAt = "2026-12-25T10:00:00Z")),
+                remindersSnapshot =
+                    AgentReminderSnapshot(
+                        agentId = testMemberId,
+                        reminders = listOf(AgentReminderSummary(id = "rem-1", title = "ping", fireAt = "2026-12-25T10:00:00Z")),
+                        loadState = AgentRemindersLoadState.Loaded,
+                    ),
+                activity = listOf(AgentActivityEntry(id = "act-1", type = "status", title = "Status", body = "Running secret job")),
+                skills =
+                    AgentSkillsSnapshot(
+                        agentId = testMemberId,
+                        state = AgentSkillsState.Ok,
+                        groups = listOf(AgentSkillGroup(title = "Workspace", count = 1, paths = emptyList())),
+                    ),
+                appLogins =
+                    AgentAppLoginSnapshot(
+                        agentId = testMemberId,
+                        loadState = AgentAppLoginLoadState.Content,
+                        items =
+                            listOf(
+                                AgentAppLoginItem(
+                                    id = "grant-1",
+                                    type = AgentAppLoginType.Active,
+                                    clientId = "vault",
+                                    clientName = "Vault",
+                                )
+                            ),
+                    ),
+            )
+        store.dispatch(
+            SharedAgentDetailIntent.SetDetail(
+                agentId = testMemberId,
+                detail = cachedAdminDetail,
+                serverId = serverId,
+                owner = owner,
+                profileGeneration = 1L,
+                fromCache = true,
+            )
+        )
+        assertEquals(1, store.state.value.detail?.skills?.groups?.size)
+        assertEquals(1, store.state.value.detail?.channels?.size)
+
+        // Viewer was demoted to non-creator member: live refresh omits private sections.
+        val demotedRefresh =
+            AgentDetailSnapshot(
+                agentId = testMemberId,
+                summary = AgentDetailSummary(id = testMemberId.value, name = "Atlas", creatorType = "user", creatorId = "user-other"),
+                directMessages = emptyList(),
+                reminders = emptyList(),
+                activity = emptyList(),
+                privateSectionsOmitted = true,
+            )
+        store.dispatch(
+            SharedAgentDetailIntent.SetDetail(
+                agentId = testMemberId,
+                detail = demotedRefresh,
+                serverId = serverId,
+                owner = owner,
+                profileGeneration = 1L,
+                fromCache = false,
+            )
+        )
+
+        val live = store.state.value.detail
+        assertEquals(true, live?.privateSectionsOmitted)
+        assertTrue(live?.directMessages.orEmpty().isEmpty())
+        assertTrue(live?.channels.orEmpty().isEmpty())
+        assertTrue(live?.reminders.orEmpty().isEmpty())
+        assertNull(live?.remindersSnapshot)
+        assertTrue(live?.activity.orEmpty().isEmpty())
+        assertTrue(live?.skills?.groups.orEmpty().isEmpty())
+        assertTrue(live?.appLogins?.items.orEmpty().isEmpty())
+        assertNull(store.state.value.agentActivityLogs[testMemberId])
+    }
 }
