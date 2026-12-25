@@ -3,7 +3,9 @@ package build.raft.app
 import build.raft.app.SharedThreadStoreTest.Companion.basePayload
 import build.raft.app.SharedThreadStoreTest.Companion.conversationSummary
 import build.raft.app.SharedThreadStoreTest.Companion.emptyMessagesResponse
+import build.raft.app.SharedThreadStoreTest.Companion.message
 import build.raft.app.SharedThreadStoreTest.Companion.messagesResponse
+import build.raft.app.SharedThreadStoreTest.Companion.replyConversation
 import build.raft.app.SharedThreadStoreTest.Companion.sampleSession
 import build.raft.app.SharedThreadStoreTest.Companion.threadSnapshot
 import build.raft.app.SharedThreadStoreTest.FakeThreadApi
@@ -22,9 +24,18 @@ import build.raft.app.data.DataResult
 import build.raft.app.data.InMemoryRaftAuthSessionStore
 import build.raft.app.data.PermissionBlocker
 import build.raft.app.data.ScreenError
+import build.raft.app.data.SharedConversationIdentityAuthority
+import build.raft.app.data.SharedConversationIdentityHub
 import build.raft.app.data.StoredAuthUser
 import build.raft.app.data.ThreadReplyCacheIdentitySnapshot
 import build.raft.app.data.ThreadSnapshot
+import build.raft.app.data.toCanonicalConversationDirectoryProjection
+import build.raft.app.model.ChannelId
+import build.raft.app.model.ConversationKind
+import build.raft.app.model.ConversationSummary
+import build.raft.app.model.MessageId
+import build.raft.app.model.ServerId
+import build.raft.app.model.ThreadId
 import build.raft.app.thread.RaftThreadMemberItem
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.RaftThreadSettingsAction
@@ -577,5 +588,686 @@ class SharedThreadStoreStartAndOwnerSwitchTest {
         assertFalse(error.payload.joined)
         assertFalse(error.payload.canSend)
         assertFalse(error.payload.composer.enabled)
+    }
+
+    @Test
+    fun repositoryFocusedOpenSurvivesTransparentTokenRotationWithoutStaleDropOrFallback() = runTest {
+        val scopeJob = SupervisorJob()
+        val scope = CoroutineScope(scopeJob + StandardTestDispatcher(testScheduler))
+        val payloadStore = SharedThreadPayloadStore(scope, prewarmStartIntervalMillis = 0L)
+        val ownerSession =
+            sampleSession().copy(
+                user = StoredAuthUser(id = "u-a", email = "a@example.test", displayName = "Owner A"),
+                accessToken = "access-127",
+                refreshToken = "refresh-127",
+            )
+        var identity =
+            ThreadReplyCacheIdentitySnapshot(
+                session = ownerSession,
+                environmentId = "https://prod.example.test",
+                principalId = "u-a",
+                serverId = "server-1",
+                authGeneration = 127L,
+                selectionGeneration = 1L,
+                bindingGeneration = 1L,
+            )
+        val canonicalDetail =
+            conversationSummary("task-conv-1").copy(
+                kind = ConversationKind.Task,
+                channelType = RaftTaskConversationChannelKind,
+                name = "Task #392",
+                membershipKnown = true,
+            )
+        val focusedSnapshot =
+            threadSnapshot(
+                threadId = "task-conv-1",
+                id = "m-anchor",
+                body = "notification anchor message",
+                conversation = canonicalDetail,
+            ).copy(
+                canonicalConversationDetail = canonicalDetail,
+                highlightedMessageId = MessageId("m-anchor"),
+            )
+        val repository =
+            FakeConversationRepository(
+                messageContextResultsById = mapOf(MessageId("m-anchor") to DataResult.Content(focusedSnapshot)),
+                threadResult = DataResult.Content(threadSnapshot(threadId = "task-conv-1", body = "fallback body")),
+            )
+        val contextStarted = CompletableDeferred<Unit>()
+        val releaseContext = CompletableDeferred<Unit>()
+        repository.messageContextStartedById[MessageId("m-anchor")] = contextStarted
+        repository.releaseMessageContextById[MessageId("m-anchor")] = releaseContext
+
+        val publishedDetails = mutableListOf<Pair<ReplyCacheProvenance, ConversationSummary>>()
+        val diagnostics = ConcurrentTestLogBuffer()
+        val dataSource =
+            SharedThreadDataSource(
+                threadParseDispatcher = backgroundScope.testDispatcher(),
+                messageStore = SharedThreadMessageStore(scope = backgroundScope),
+                networkApi = FakeThreadApi(failChannelMessages = true),
+                sessionStore = InMemoryRaftAuthSessionStore(ownerSession),
+                conversationRepository = repository,
+                cacheEnvironmentIdProvider = { "https://prod.example.test" },
+                replyCacheIdentityAuthority = { identity },
+                payloadStore = payloadStore,
+                canonicalConversationIdentityPublisher = { provenance, detail ->
+                    publishedDetails += provenance to detail
+                    true
+                },
+                diagnosticsLogger = diagnostics::add,
+            )
+        val ownerBefore = requireNotNull(dataSource.captureReplyCacheProducerContext()).provenance
+        val store =
+            SharedThreadStore(
+                dataSource = dataSource,
+                scope = scope,
+                diagnosticsLogger = diagnostics::add,
+            )
+        val route =
+            basePayload().copy(
+                instanceId = "shared-shell-thread-task-conv-1",
+                sourceThreadId = "task-conv-1",
+                streamChannelId = "task-conv-1",
+                channelKind = RaftTaskConversationChannelKind,
+                focusedMessageId = "m-anchor",
+                focusedMessageRequestNonce = 1,
+            )
+
+        try {
+            store.dispatch(SharedThreadIntent.Start(route))
+            withTimeout(5_000) { contextStarted.await() }
+
+            // Same account/server/binding: mirrors `auth_refresh_successor_commit` (`identityChanged=false`).
+            identity =
+                identity.copy(
+                    session = ownerSession.copy(accessToken = "access-128", refreshToken = "refresh-128"),
+                    authGeneration = 128L,
+                )
+            val ownerAfter = requireNotNull(dataSource.captureReplyCacheProducerContext()).provenance
+            releaseContext.complete(Unit)
+
+            withTimeout(5_000) {
+                while (store.state.value.payload.status != "content") {
+                    delay(10)
+                }
+            }
+
+            assertEquals("notification anchor message", store.state.value.payload.messages.single().body)
+            assertTrue(repository.getThreadRequests.isEmpty(), "focused context succeeded; no channel fallback")
+            assertEquals(1, publishedDetails.size)
+            assertEquals(
+                127L,
+                publishedDetails.single().first.authGeneration,
+                "must preserve true request authGeneration so hub ordering rejects slower stale details",
+            )
+            assertEquals("task-conv-1", publishedDetails.single().second.channelId?.value)
+            assertFalse(diagnostics.any { it.contains("conversation_directory_canonical_publish_failed") })
+            assertFalse(diagnostics.any { it.contains("reason=stale_producer") })
+            assertFalse(diagnostics.any { it.contains("reason=owner_changed") })
+            assertEquals(ownerBefore.threadPayloadOwnerScopeId, ownerAfter.threadPayloadOwnerScopeId)
+            val cached =
+                payloadStore.get(
+                    "server-1",
+                    "task-conv-1",
+                    environmentId = ownerAfter.environmentId,
+                    principalId = ownerAfter.principalId,
+                    ownerScopeId = ownerAfter.threadPayloadOwnerScopeId.orEmpty(),
+                )
+            assertEquals("notification anchor message", cached?.messages?.single()?.body)
+        } finally {
+            releaseContext.complete(Unit)
+            scopeJob.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun preRotationCanonicalDetailDoesNotOverwriteNewerPostRotationDetailInHub() = runTest {
+        val scopeJob = SupervisorJob()
+        val scope = CoroutineScope(scopeJob + StandardTestDispatcher(testScheduler))
+        val ownerSession =
+            sampleSession().copy(
+                user = StoredAuthUser(id = "u-a", email = "a@example.test", displayName = "Owner A"),
+                accessToken = "access-127",
+                refreshToken = "refresh-127",
+            )
+        var identity =
+            ThreadReplyCacheIdentitySnapshot(
+                session = ownerSession,
+                environmentId = "https://prod.example.test",
+                principalId = "u-a",
+                serverId = "server-1",
+                authGeneration = 127L,
+                selectionGeneration = 1L,
+                bindingGeneration = 1L,
+            )
+        val staleDetail = conversationSummary("channel-1").copy(name = "before-rename", membershipKnown = true)
+        val freshDetail = conversationSummary("channel-1").copy(name = "after-rename", membershipKnown = true)
+        val repository =
+            FakeConversationRepository(
+                threadResult =
+                    DataResult.Content(
+                        threadSnapshot(
+                            threadId = "channel-1",
+                            body = "pre-rotation message",
+                            conversation = staleDetail,
+                        ).copy(canonicalConversationDetail = staleDetail)
+                    )
+            )
+        repository.getThreadStarted = CompletableDeferred()
+        repository.releaseGetThread = CompletableDeferred()
+        val hub = SharedConversationIdentityHub()
+        val publishedGenerations = mutableListOf<Long>()
+        val dataSource =
+            SharedThreadDataSource(
+                threadParseDispatcher = backgroundScope.testDispatcher(),
+                messageStore = SharedThreadMessageStore(scope = backgroundScope),
+                networkApi = FakeThreadApi(failChannelMessages = true),
+                sessionStore = InMemoryRaftAuthSessionStore(ownerSession),
+                conversationRepository = repository,
+                cacheEnvironmentIdProvider = { "https://prod.example.test" },
+                replyCacheIdentityAuthority = { identity },
+                payloadStore = SharedThreadPayloadStore(scope, prewarmStartIntervalMillis = 0L),
+                canonicalConversationIdentityPublisher = { provenance, detail ->
+                    publishedGenerations += provenance.authGeneration
+                    val projection =
+                        requireNotNull(detail.toCanonicalConversationDirectoryProjection(ServerId(provenance.serverId)))
+                    hub.publishCanonical(
+                        authority =
+                            SharedConversationIdentityAuthority(
+                                environmentId = provenance.environmentId,
+                                accountId = provenance.principalId,
+                                serverId = provenance.serverId,
+                                authGeneration = provenance.authGeneration,
+                                selectionGeneration = provenance.selectionGeneration,
+                            ),
+                        projection = projection,
+                    )
+                },
+            )
+        requireNotNull(dataSource.captureReplyCacheProducerContext())
+        val store = SharedThreadStore(dataSource = dataSource, scope = scope)
+
+        try {
+            store.dispatch(SharedThreadIntent.Start(basePayload()))
+            withTimeout(5_000) { repository.getThreadStarted!!.await() }
+
+            identity =
+                identity.copy(
+                    session = ownerSession.copy(accessToken = "access-128", refreshToken = "refresh-128"),
+                    authGeneration = 128L,
+                )
+            requireNotNull(dataSource.captureReplyCacheProducerContext())
+            // A newer post-rotation detail lands in the hub before the slower 127 response returns.
+            assertTrue(
+                hub.publishCanonical(
+                    authority =
+                        SharedConversationIdentityAuthority(
+                            environmentId = "https://prod.example.test",
+                            accountId = "u-a",
+                            serverId = "server-1",
+                            authGeneration = 128L,
+                            selectionGeneration = 1L,
+                        ),
+                    projection = requireNotNull(freshDetail.toCanonicalConversationDirectoryProjection(ServerId("server-1"))),
+                )
+            )
+            repository.releaseGetThread!!.complete(Unit)
+
+            withTimeout(5_000) {
+                while (store.state.value.payload.status != "content") {
+                    delay(10)
+                }
+            }
+            assertEquals("pre-rotation message", store.state.value.payload.messages.single().body)
+            assertEquals(listOf(127L), publishedGenerations)
+            assertEquals(
+                "after-rename",
+                hub.resolveProjection(ServerId("server-1"), "channel-1")?.title,
+                "slower pre-rotation detail (127) must not overwrite newer post-rotation detail (128)",
+            )
+        } finally {
+            repository.releaseGetThread?.complete(Unit)
+            scopeJob.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun repositoryLatestOpenSurvivesTransparentTokenRotation() = runTest {
+        val scopeJob = SupervisorJob()
+        val scope = CoroutineScope(scopeJob + StandardTestDispatcher(testScheduler))
+        val payloadStore = SharedThreadPayloadStore(scope, prewarmStartIntervalMillis = 0L)
+        val ownerSession =
+            sampleSession().copy(
+                user = StoredAuthUser(id = "u-a", email = "a@example.test", displayName = "Owner A"),
+                accessToken = "access-1",
+                refreshToken = "refresh-1",
+            )
+        var identity =
+            ThreadReplyCacheIdentitySnapshot(
+                session = ownerSession,
+                environmentId = "https://prod.example.test",
+                principalId = "u-a",
+                serverId = "server-1",
+                authGeneration = 1L,
+                selectionGeneration = 1L,
+                bindingGeneration = 1L,
+            )
+        val canonicalDetail = conversationSummary("channel-1").copy(membershipKnown = true)
+        val repository =
+            FakeConversationRepository(
+                threadResult =
+                    DataResult.Content(
+                        threadSnapshot(
+                            threadId = "channel-1",
+                            body = "latest repo body",
+                            conversation = canonicalDetail,
+                        ).copy(canonicalConversationDetail = canonicalDetail)
+                    )
+            )
+        repository.getThreadStarted = CompletableDeferred()
+        repository.releaseGetThread = CompletableDeferred()
+        val hub = SharedConversationIdentityHub()
+        val publishedDetails = mutableListOf<ReplyCacheProvenance>()
+        val diagnostics = ConcurrentTestLogBuffer()
+        val dataSource =
+            SharedThreadDataSource(
+                threadParseDispatcher = backgroundScope.testDispatcher(),
+                messageStore = SharedThreadMessageStore(scope = backgroundScope),
+                networkApi = FakeThreadApi(failChannelMessages = true),
+                sessionStore = InMemoryRaftAuthSessionStore(ownerSession),
+                conversationRepository = repository,
+                cacheEnvironmentIdProvider = { "https://prod.example.test" },
+                replyCacheIdentityAuthority = { identity },
+                payloadStore = payloadStore,
+                canonicalConversationIdentityPublisher = { provenance, detail ->
+                    publishedDetails += provenance
+                    val projection =
+                        requireNotNull(detail.toCanonicalConversationDirectoryProjection(ServerId(provenance.serverId)))
+                    hub.publishCanonical(
+                        authority =
+                            SharedConversationIdentityAuthority(
+                                environmentId = provenance.environmentId,
+                                accountId = provenance.principalId,
+                                serverId = provenance.serverId,
+                                authGeneration = provenance.authGeneration,
+                                selectionGeneration = provenance.selectionGeneration,
+                            ),
+                        projection = projection,
+                    )
+                },
+                diagnosticsLogger = diagnostics::add,
+            )
+        requireNotNull(dataSource.captureReplyCacheProducerContext())
+        val store = SharedThreadStore(dataSource = dataSource, scope = scope, diagnosticsLogger = diagnostics::add)
+
+        try {
+            store.dispatch(SharedThreadIntent.Start(basePayload()))
+            withTimeout(5_000) { repository.getThreadStarted!!.await() }
+
+            identity =
+                identity.copy(
+                    session = ownerSession.copy(accessToken = "access-2", refreshToken = "refresh-2"),
+                    authGeneration = 2L,
+                )
+            requireNotNull(dataSource.captureReplyCacheProducerContext())
+            repository.releaseGetThread!!.complete(Unit)
+
+            withTimeout(5_000) {
+                while (store.state.value.payload.status != "content") {
+                    delay(10)
+                }
+            }
+            assertEquals("latest repo body", store.state.value.payload.messages.single().body)
+            assertEquals(listOf(1L), publishedDetails.map { it.authGeneration })
+            assertEquals("general", hub.resolveProjection(ServerId("server-1"), "channel-1")?.title)
+            assertFalse(diagnostics.any { it.contains("reason=stale_producer") })
+            assertFalse(diagnostics.any { it.contains("reason=owner_changed") })
+        } finally {
+            repository.releaseGetThread?.complete(Unit)
+            scopeJob.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun repositoryUnresolvedReplyOpenSurvivesTransparentTokenRotation() = runTest {
+        val scopeJob = SupervisorJob()
+        val scope = CoroutineScope(scopeJob + StandardTestDispatcher(testScheduler))
+        val payloadStore = SharedThreadPayloadStore(scope, prewarmStartIntervalMillis = 0L)
+        val ownerSession =
+            sampleSession().copy(
+                user = StoredAuthUser(id = "u-a", email = "a@example.test", displayName = "Owner A"),
+                accessToken = "access-1",
+                refreshToken = "refresh-1",
+            )
+        var identity =
+            ThreadReplyCacheIdentitySnapshot(
+                session = ownerSession,
+                environmentId = "https://prod.example.test",
+                principalId = "u-a",
+                serverId = "server-1",
+                authGeneration = 1L,
+                selectionGeneration = 1L,
+                bindingGeneration = 1L,
+            )
+        val parentMsg = message(threadId = "channel-1", id = "m1", seq = 1, body = "parent body")
+        val replyMsg = message(threadId = "thread-m1", id = "reply-1", seq = 2, body = "reply body")
+        val parentContextStarted = CompletableDeferred<Unit>()
+        val releaseParentContext = CompletableDeferred<Unit>()
+        val repository =
+            FakeConversationRepository(
+                threadResultsById =
+                    mapOf(
+                        ThreadId("thread-m1") to
+                            DataResult.Content(
+                                threadSnapshot(
+                                    threadId = "thread-m1",
+                                    messages = listOf(replyMsg),
+                                    // Leave parentMessage null so resolveReplyParentMessageFromStore must hydrate across rotation.
+                                    parentMessage = null,
+                                    conversation = replyConversation(),
+                                )
+                            )
+                    ),
+                messageContextResultsById =
+                    mapOf(
+                        MessageId("m1") to
+                            DataResult.Content(
+                                threadSnapshot(
+                                    threadId = "channel-1",
+                                    messages = listOf(parentMsg),
+                                    parentMessage = parentMsg,
+                                )
+                            )
+                    ),
+            )
+        repository.getReplyThreadStarted = CompletableDeferred()
+        repository.releaseGetReplyThread = CompletableDeferred()
+        repository.messageContextStartedById[MessageId("m1")] = parentContextStarted
+        repository.releaseMessageContextById[MessageId("m1")] = releaseParentContext
+        val dataSource =
+            SharedThreadDataSource(
+                threadParseDispatcher = backgroundScope.testDispatcher(),
+                messageStore = SharedThreadMessageStore(scope = backgroundScope),
+                networkApi = FakeThreadApi(failChannelMessages = true),
+                sessionStore = InMemoryRaftAuthSessionStore(ownerSession),
+                conversationRepository = repository,
+                cacheEnvironmentIdProvider = { "https://prod.example.test" },
+                replyCacheIdentityAuthority = { identity },
+                payloadStore = payloadStore,
+            )
+        requireNotNull(dataSource.captureReplyCacheProducerContext())
+        val store = SharedThreadStore(dataSource = dataSource, scope = scope)
+
+        try {
+            store.dispatch(SharedThreadIntent.Start(unresolvedReplyPayload(parentMessageId = "m1")))
+            withTimeout(5_000) {
+                repository.getReplyThreadStarted!!.await()
+                parentContextStarted.await()
+            }
+
+            identity =
+                identity.copy(
+                    session = ownerSession.copy(accessToken = "access-2", refreshToken = "refresh-2"),
+                    authGeneration = 2L,
+                )
+            requireNotNull(dataSource.captureReplyCacheProducerContext())
+            repository.releaseGetReplyThread!!.complete(Unit)
+            releaseParentContext.complete(Unit)
+
+            withTimeout(5_000) {
+                while (
+                    store.state.value.payload.status != "content" ||
+                    store.state.value.payload.originMessage?.body != "parent body"
+                ) {
+                    delay(10)
+                }
+            }
+            assertEquals("reply body", store.state.value.payload.messages.single().body)
+            assertEquals("parent body", store.state.value.payload.originMessage?.body)
+            assertEquals("thread-m1", store.state.value.payload.streamChannelId)
+            assertTrue(MessageId("m1") in repository.getMessageContextRequests)
+        } finally {
+            repository.releaseGetReplyThread?.complete(Unit)
+            releaseParentContext.complete(Unit)
+            scopeJob.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun repositoryUnresolvedReplyZeroBindingAccessTokenChangeFailsClosed() = runTest {
+        val scopeJob = SupervisorJob()
+        val scope = CoroutineScope(scopeJob + StandardTestDispatcher(testScheduler))
+        val payloadStore = SharedThreadPayloadStore(scope, prewarmStartIntervalMillis = 0L)
+        val ownerSession =
+            sampleSession().copy(
+                user = StoredAuthUser(id = "u-a", email = "a@example.test", displayName = "Owner A"),
+                accessToken = "access-1",
+                refreshToken = "refresh-1",
+            )
+        var identity =
+            ThreadReplyCacheIdentitySnapshot(
+                session = ownerSession,
+                environmentId = "https://prod.example.test",
+                principalId = "u-a",
+                serverId = "server-1",
+                authGeneration = 1L,
+                selectionGeneration = 1L,
+                bindingGeneration = 0L,
+            )
+        val replyMsg = message(threadId = "thread-m1", id = "reply-1", seq = 2, body = "reply body")
+        val repository =
+            FakeConversationRepository(
+                threadResultsById =
+                    mapOf(
+                        ThreadId("thread-m1") to
+                            DataResult.Content(
+                                threadSnapshot(
+                                    threadId = "thread-m1",
+                                    messages = listOf(replyMsg),
+                                    conversation = replyConversation(),
+                                )
+                            )
+                    ),
+            )
+        repository.getReplyThreadStarted = CompletableDeferred()
+        repository.releaseGetReplyThread = CompletableDeferred()
+        val dataSource =
+            SharedThreadDataSource(
+                threadParseDispatcher = backgroundScope.testDispatcher(),
+                messageStore = SharedThreadMessageStore(scope = backgroundScope),
+                networkApi = FakeThreadApi(failChannelMessages = true),
+                sessionStore = InMemoryRaftAuthSessionStore(ownerSession),
+                conversationRepository = repository,
+                cacheEnvironmentIdProvider = { "https://prod.example.test" },
+                replyCacheIdentityAuthority = { identity },
+                payloadStore = payloadStore,
+            )
+        requireNotNull(dataSource.captureReplyCacheProducerContext())
+        val store = SharedThreadStore(dataSource = dataSource, scope = scope)
+
+        try {
+            store.dispatch(SharedThreadIntent.Start(unresolvedReplyPayload(parentMessageId = "m1")))
+            withTimeout(5_000) { repository.getReplyThreadStarted!!.await() }
+
+            // Same authGeneration, bindingGeneration=0L, different accessToken: must fail closed on authBinding mismatch.
+            identity =
+                identity.copy(
+                    session = ownerSession.copy(accessToken = "access-2", refreshToken = "refresh-2"),
+                )
+            repository.releaseGetReplyThread!!.complete(Unit)
+
+            withTimeout(5_000) {
+                while (store.state.value.payload.status != "error") {
+                    delay(10)
+                }
+            }
+            assertEquals("thread_reply_access_authority_changed", store.state.value.payload.errorCode)
+            assertTrue(store.state.value.payload.messages.isEmpty())
+        } finally {
+            repository.releaseGetReplyThread?.complete(Unit)
+            scopeJob.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun repositoryFocusedOpenOwnerOrServerSwitchFailsClosedAndSkipsChannelFallback() = runTest {
+        val cases =
+            listOf(
+                "account_and_binding_switch" to
+                    ThreadReplyCacheIdentitySnapshot(
+                        session =
+                            sampleSession().copy(
+                                user = StoredAuthUser(id = "u-b", email = "b@example.test", displayName = "Owner B"),
+                                accessToken = "access-b",
+                                refreshToken = "refresh-b",
+                            ),
+                        environmentId = "https://prod.example.test",
+                        principalId = "u-b",
+                        serverId = "server-1",
+                        authGeneration = 2L,
+                        selectionGeneration = 1L,
+                        bindingGeneration = 2L,
+                    ),
+                "server_selection_switch" to
+                    ThreadReplyCacheIdentitySnapshot(
+                        session =
+                            sampleSession().copy(
+                                user = StoredAuthUser(id = "u-a", email = "a@example.test", displayName = "Owner A"),
+                                accessToken = "access-a",
+                                refreshToken = "refresh-a",
+                                selectedServerId = "server-2",
+                            ),
+                        environmentId = "https://prod.example.test",
+                        principalId = "u-a",
+                        serverId = "server-2",
+                        authGeneration = 1L,
+                        selectionGeneration = 2L,
+                        bindingGeneration = 1L,
+                    ),
+                "same_account_relogin_binding_change" to
+                    ThreadReplyCacheIdentitySnapshot(
+                        session =
+                            sampleSession().copy(
+                                user = StoredAuthUser(id = "u-a", email = "a@example.test", displayName = "Owner A"),
+                                accessToken = "access-relogin",
+                                refreshToken = "refresh-relogin",
+                            ),
+                        environmentId = "https://prod.example.test",
+                        principalId = "u-a",
+                        serverId = "server-1",
+                        authGeneration = 2L,
+                        selectionGeneration = 1L,
+                        bindingGeneration = 2L,
+                    ),
+                "environment_switch" to
+                    ThreadReplyCacheIdentitySnapshot(
+                        session =
+                            sampleSession().copy(
+                                user = StoredAuthUser(id = "u-a", email = "a@example.test", displayName = "Owner A"),
+                                accessToken = "access-staging",
+                                refreshToken = "refresh-staging",
+                            ),
+                        environmentId = "https://staging.example.test",
+                        principalId = "u-a",
+                        serverId = "server-1",
+                        authGeneration = 2L,
+                        selectionGeneration = 1L,
+                        bindingGeneration = 1L,
+                    ),
+            )
+        cases.forEach { (label, switchedIdentity) ->
+            val scopeJob = SupervisorJob()
+            val scope = CoroutineScope(scopeJob + StandardTestDispatcher(testScheduler))
+            val payloadStore = SharedThreadPayloadStore(scope, prewarmStartIntervalMillis = 0L)
+            val ownerASession =
+                sampleSession().copy(
+                    user = StoredAuthUser(id = "u-a", email = "a@example.test", displayName = "Owner A"),
+                    accessToken = "access-a",
+                    refreshToken = "refresh-a",
+                )
+            var identity =
+                ThreadReplyCacheIdentitySnapshot(
+                    session = ownerASession,
+                    environmentId = "https://prod.example.test",
+                    principalId = "u-a",
+                    serverId = "server-1",
+                    authGeneration = 1L,
+                    selectionGeneration = 1L,
+                    bindingGeneration = 1L,
+                )
+            val canonicalDetail = conversationSummary("channel-1").copy(membershipKnown = true)
+            val focusedSnapshot =
+                threadSnapshot(
+                    threadId = "channel-1",
+                    id = "m-anchor",
+                    body = "owner-a anchor body",
+                    conversation = canonicalDetail,
+                ).copy(canonicalConversationDetail = canonicalDetail)
+            val repository =
+                FakeConversationRepository(
+                    messageContextResultsById = mapOf(MessageId("m-anchor") to DataResult.Content(focusedSnapshot)),
+                    threadResult = DataResult.Content(threadSnapshot(threadId = "channel-1", body = "fallback body")),
+                )
+            val contextStarted = CompletableDeferred<Unit>()
+            val releaseContext = CompletableDeferred<Unit>()
+            repository.messageContextStartedById[MessageId("m-anchor")] = contextStarted
+            repository.releaseMessageContextById[MessageId("m-anchor")] = releaseContext
+            var canonicalPublished = 0
+            val diagnostics = ConcurrentTestLogBuffer()
+            val dataSource =
+                SharedThreadDataSource(
+                    threadParseDispatcher = backgroundScope.testDispatcher(),
+                    messageStore = SharedThreadMessageStore(scope = backgroundScope),
+                    networkApi = FakeThreadApi(failChannelMessages = true),
+                    sessionStore = InMemoryRaftAuthSessionStore(ownerASession),
+                    conversationRepository = repository,
+                    cacheEnvironmentIdProvider = { "https://prod.example.test" },
+                    replyCacheIdentityAuthority = { identity },
+                    payloadStore = payloadStore,
+                    canonicalConversationIdentityPublisher = { _, _ ->
+                        canonicalPublished += 1
+                        true
+                    },
+                    diagnosticsLogger = diagnostics::add,
+                )
+            requireNotNull(dataSource.captureReplyCacheProducerContext())
+            val store = SharedThreadStore(dataSource = dataSource, scope = scope, diagnosticsLogger = diagnostics::add)
+            val route = basePayload().copy(focusedMessageId = "m-anchor", focusedMessageRequestNonce = 1)
+
+            try {
+                store.dispatch(SharedThreadIntent.Start(route))
+                withTimeout(5_000) { contextStarted.await() }
+                identity = switchedIdentity
+                val switchedProvenance = requireNotNull(dataSource.captureReplyCacheProducerContext()).provenance
+                releaseContext.complete(Unit)
+
+                withTimeout(5_000) {
+                    while (!diagnostics.any { it.contains("reason=owner_changed") }) {
+                        delay(5)
+                    }
+                }
+                assertEquals("loading", store.state.value.payload.status, label)
+                assertTrue(store.state.value.payload.messages.isEmpty(), label)
+                assertTrue(
+                    repository.getThreadRequests.isEmpty(),
+                    "$label: stale focused context must short-circuit without issuing channel fallback",
+                )
+                assertEquals(0, canonicalPublished, label)
+                assertTrue(diagnostics.any { it.contains("reason=stale_producer") }, label)
+                assertNull(
+                    payloadStore.get(
+                        switchedProvenance.serverId,
+                        "channel-1",
+                        environmentId = switchedProvenance.environmentId,
+                        principalId = switchedProvenance.principalId,
+                        ownerScopeId = switchedProvenance.threadPayloadOwnerScopeId.orEmpty(),
+                    ),
+                    label,
+                )
+            } finally {
+                releaseContext.complete(Unit)
+                scopeJob.cancelAndJoin()
+            }
+        }
     }
 }

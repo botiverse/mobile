@@ -72,7 +72,9 @@ internal class ThreadReplyCountProjection(
             return null
         }
         return synchronized(replyCacheProvenanceLock) {
-            if (replyCacheProvenance.value != expectedProvenance) return@synchronized null
+            if (replyCacheProvenance.value?.isCurrentOrSuccessorForLocalSend(expectedProvenance) != true) {
+                return@synchronized null
+            }
             if (!commit()) return@synchronized false
             if (facts.isNotEmpty()) {
                 payloadCache.recordReplyCountFacts(
@@ -139,7 +141,7 @@ internal class ThreadReplyCountProjection(
             }
         val facts = summaryFacts + zeroFacts
         return synchronized(replyCacheProvenanceLock) {
-            if (replyCacheProvenance.value != expectedProvenance) {
+            if (replyCacheProvenance.value?.isCurrentOrSuccessorForLocalSend(expectedProvenance) != true) {
                 return@synchronized AuthoritativeReplyCountFactsOutcome(provenanceCurrent = false)
             }
             val superseded =
@@ -174,7 +176,7 @@ internal class ThreadReplyCountProjection(
     ) {
         val provenance = currentReplyCacheProvenance() ?: return
         synchronized(replyCacheProvenanceLock) {
-            if (replyCacheProvenance.value != provenance) return@synchronized
+            if (replyCacheProvenance.value?.isCurrentOrSuccessorForLocalSend(provenance) != true) return@synchronized
             payloadCache.recordReplyCountFacts(
                 serverId = provenance.serverId,
                 threadId = threadId,
@@ -230,7 +232,9 @@ internal class ThreadReplyCountProjection(
         var acceptedWindow: ThreadRepliesAcceptedProjection? = null
         val patched =
             synchronized(replyCacheProvenanceLock) {
-                if (replyCacheProvenance.value != provenance) return@synchronized false
+                if (replyCacheProvenance.value?.isCurrentOrSuccessorForLocalSend(provenance) != true) {
+                    return@synchronized false
+                }
                 payloadCache.recordReplyCountFacts(
                     serverId = provenance.serverId,
                     threadId = parentScopeId,

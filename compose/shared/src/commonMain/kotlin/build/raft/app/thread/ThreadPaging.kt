@@ -458,9 +458,9 @@ internal class ThreadPaging(
         }
         val heldFacts = dataSource.refreshHeldFactsMergeFor(context.provenance.serverId)
         var applied = false
-        dataSource.withCurrentReplyCacheProvenance(context.provenance) {
+        dataSource.withCurrentReplyCacheProvenanceForLocalSend(context.provenance) {
             if (visiblePayloadOwnerScopeId != expectedOwnerScopeId) {
-                return@withCurrentReplyCacheProvenance
+                return@withCurrentReplyCacheProvenanceForLocalSend
             }
             reducePayloadPatch { currentPayload ->
                 applied = false
@@ -582,9 +582,9 @@ internal class ThreadPaging(
         val heldFacts = dataSource.refreshHeldFactsMergeFor(context.provenance.serverId)
         var applied = false
         var committedForCache: RaftThreadScreenPayload? = null
-        dataSource.withCurrentReplyCacheProvenance(context.provenance) {
+        dataSource.withCurrentReplyCacheProvenanceForLocalSend(context.provenance) {
             if (visiblePayloadOwnerScopeId != expectedOwnerScopeId) {
-                return@withCurrentReplyCacheProvenance
+                return@withCurrentReplyCacheProvenanceForLocalSend
             }
             reducePayloadPatch(cachePayload = false) { currentPayload ->
                 applied = false

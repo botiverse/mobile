@@ -135,7 +135,7 @@ internal class ThreadLocalReplyPreviewHydrator(
         unifiedMessageStoreEnabled: Boolean = dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId),
         isStillCurrent: () -> Boolean = { true },
     ): LocalReplyPreviewHydrationResult? {
-        if (!isStillCurrent() || !dataSource.isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isStillCurrent() || !dataSource.isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         if (routePayload.surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
             return LocalReplyPreviewHydrationResult(payload = slice)
         }
@@ -209,7 +209,7 @@ internal class ThreadLocalReplyPreviewHydrator(
             } else {
                 emptyMap()
             }
-        if (!isStillCurrent() || !dataSource.isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isStillCurrent() || !dataSource.isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         val withSeeded = preparedSlice.withSeededReplyWindows(projections)
         val withReplies =
             if (unifiedMessageStoreEnabled && withSeeded.hasReplyEnrichmentCandidates()) {
@@ -217,7 +217,7 @@ internal class ThreadLocalReplyPreviewHydrator(
             } else {
                 withSeeded
             }
-        if (!isStillCurrent() || !dataSource.isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isStillCurrent() || !dataSource.isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         val synthesizedFromLocalChildThreadIds =
             if (withReplies === withSeeded) {
                 emptySet()
@@ -267,7 +267,7 @@ internal class ThreadLocalReplyPreviewHydrator(
         unifiedMessageStoreEnabled: Boolean = dataSource.isUnifiedMessageStoreEnabledFor(context.provenance.serverId),
         isStillCurrent: () -> Boolean = { true },
     ): LocalPageReplyPreviewHydrationResult? {
-        if (!isStillCurrent() || !dataSource.isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (!isStillCurrent() || !dataSource.isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) return null
         if (routePayload.surfaceKind == RaftThreadSurfaceKind.ReplyThread || messages.isEmpty()) {
             return LocalPageReplyPreviewHydrationResult(messages = messages)
         }

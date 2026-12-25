@@ -73,9 +73,6 @@ internal class ThreadPayloadFetch(
     private val seedAuthorProfiles: (serverId: String?, payload: RaftThreadScreenPayload, source: String) -> Unit,
     private val heldFactsMergeFor: (serverId: String?) -> ThreadHeldFactsMerge = { ThreadHeldFactsMerge.Legacy },
 ) {
-    private fun isCurrentReplyCacheProvenance(expected: ReplyCacheProvenance): Boolean =
-        provenanceOwner.isCurrentReplyCacheProvenance(expected)
-
     private fun isCurrentReplyCacheProvenanceForLocalSend(expected: ReplyCacheProvenance): Boolean =
         provenanceOwner.isCurrentReplyCacheProvenanceForLocalSend(expected)
 
@@ -328,7 +325,10 @@ internal class ThreadPayloadFetch(
                 val joined = payloadCache.joinOrConsumePrewarmWithOutcome(serverId, threadId, payloadOwnerScopeId)
                 when (val warmed = joined.result?.takeUnlessWarmedConversationMisses(resolvedBasePayload)) {
                     is DataResult.Content -> {
-                        if (!cacheReplyThreadResolution(resolutionScope.provenance, warmed.data)) {
+                        val cacheProvenance =
+                            currentReplyCacheProvenanceForLocalSend(resolutionScope.provenance)
+                                ?: return staleReplyCacheProvenanceResult()
+                        if (!cacheReplyThreadResolution(cacheProvenance, warmed.data)) {
                             return staleReplyCacheProvenanceResult()
                         }
                         logReuse(joined.outcome.diagnosticsName, "prewarm_content")
@@ -625,7 +625,7 @@ internal class ThreadPayloadFetch(
         ingestSyncCoreDirectly: Boolean = true,
         onSummaries: (ThreadReplySummariesSnapshot, TimeSource.Monotonic.ValueTimeMark) -> Unit = { _, _ -> },
     ): DataResult<RaftThreadScreenPayload> {
-        if (expectedContext != null && !isCurrentReplyCacheProvenance(expectedContext.provenance)) {
+        if (expectedContext != null && !isCurrentReplyCacheProvenanceForLocalSend(expectedContext.provenance)) {
             return staleReplyCacheProvenanceResult()
         }
         if (conversationRepository == null) return DataResult.Content(basePayload)
@@ -634,7 +634,7 @@ internal class ThreadPayloadFetch(
         }
         val context = expectedContext ?: captureReplyCacheProducerContext()
             ?: return authSessionRequiredResult()
-        if (!isCurrentReplyCacheProvenance(context.provenance)) {
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) {
             return staleReplyCacheProvenanceResult()
         }
         val resolvedThreadId =
@@ -661,13 +661,13 @@ internal class ThreadPayloadFetch(
                 threadId = ThreadId(resolvedThreadId),
                 parentMessageIds = parentMessageIds
             )
-        if (!isCurrentReplyCacheProvenance(context.provenance)) {
+        if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) {
             return staleReplyCacheProvenanceResult()
         }
         return when (result) {
             is DataResult.Content -> {
                 onSummaries(result.data, summariesRequestedAt)
-                if (!isCurrentReplyCacheProvenance(context.provenance)) {
+                if (!isCurrentReplyCacheProvenanceForLocalSend(context.provenance)) {
                     staleReplyCacheProvenanceResult()
                 } else {
                     if (
@@ -731,7 +731,7 @@ internal class ThreadPayloadFetch(
         parentMessageIds: List<String>,
         fetchReason: InboxFetchReason = InboxFetchReason.Manual,
     ): DataResult<ThreadTargetedReplySummariesResult> {
-        if (!isCurrentReplyCacheProvenance(expectedContext.provenance)) {
+        if (!isCurrentReplyCacheProvenanceForLocalSend(expectedContext.provenance)) {
             return staleReplyCacheProvenanceResult()
         }
         val repository = conversationRepository ?: return DataResult.Empty(EmptyReason.NoInboxItems)
@@ -765,7 +765,7 @@ internal class ThreadPayloadFetch(
                     parentMessageIds = cleanParentIds.map(::MessageId),
                 )
             }
-        if (!isCurrentReplyCacheProvenance(expectedContext.provenance)) {
+        if (!isCurrentReplyCacheProvenanceForLocalSend(expectedContext.provenance)) {
             return staleReplyCacheProvenanceResult()
         }
         return when (result) {

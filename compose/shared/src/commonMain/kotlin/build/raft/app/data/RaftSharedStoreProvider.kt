@@ -26,6 +26,8 @@ import build.raft.app.ChannelSettingsResourceSpec
 import build.raft.app.KeyValuePixelAvatarStore
 import build.raft.app.ProcessAttachmentAuthScopes
 import build.raft.app.ReplyCacheProvenance
+import build.raft.app.isCurrentOrSuccessorForLocalSend
+import build.raft.app.replyCacheOwnerScopeId
 import build.raft.app.thread.SharedThreadMessageStore
 import build.raft.app.thread.SharedThreadPayloadStore
 import build.raft.app.sharedThreadTimelineOwnerScopeId
@@ -4413,40 +4415,17 @@ internal class RaftSharedStoreProvider private constructor(
         detail: build.raft.app.model.ConversationSummary,
     ): Boolean {
         val current = captureThreadReplyCacheIdentity(scope) ?: return false
-        if (
-            current.environmentId != provenance.environmentId ||
-            current.principalId != provenance.principalId ||
-            current.serverId != provenance.serverId ||
-            current.authGeneration != provenance.authGeneration ||
-            current.selectionGeneration != provenance.selectionGeneration
-        ) {
+        if (!canPublishCanonicalConversationIdentity(current, provenance)) {
             sharedWarnLogger("SlockConversationDirectory", "conversation_directory_canonical_drop")(
                 "reason=authority_changed serverId=${provenance.serverId}"
             )
             return false
         }
-        val serverId = ServerId(provenance.serverId)
-        // Agent Lounge v0: a Lounge loaded by id (GET /channels/:id) is known from here on, though no
-        // channel list holds it.
-        if (!detail.loungeAgentId.isNullOrBlank()) {
-            RaftAgentLounges.bindAccount(provenance.principalId)
-            RaftAgentLounges.rememberRow(provenance.serverId, detail.toHomeChannelRow())
-        }
-        val projection = detail.toCanonicalConversationDirectoryProjection(serverId) ?: return false
-        val published =
-            conversationIdentityHub(scope).publishCanonical(
-                authority =
-                    SharedConversationIdentityAuthority(
-                        environmentId = provenance.environmentId,
-                        accountId = provenance.principalId,
-                        serverId = provenance.serverId,
-                        authGeneration = provenance.authGeneration,
-                        selectionGeneration = provenance.selectionGeneration,
-                    ),
-                projection = projection,
-            )
-        // The thread data source stores the accepted detail (fenced from its request's start).
-        return published
+        return publishCanonicalConversationIdentityToHub(
+            hub = conversationIdentityHub(scope),
+            provenance = provenance,
+            detail = detail,
+        )
     }
 
     /**
@@ -7835,3 +7814,56 @@ internal fun syncCorePrefetchClearSignals(binding: Flow<Any?>, serverId: Flow<St
                 seenInitial = true
             }
     }
+
+/**
+ * Hands a693db83: canonical conversation detail admission matches
+ * [ReplyCacheProvenance.isCurrentOrSuccessorForLocalSend], tolerating a transparent same-binding
+ * token rotation while rejecting account, environment, server-selection, binding, or zero-binding
+ * authority mismatches.
+ */
+internal fun canPublishCanonicalConversationIdentity(
+    current: ThreadReplyCacheIdentitySnapshot,
+    provenance: ReplyCacheProvenance,
+): Boolean {
+    if (provenance.replyCacheOwnerScopeId == null) return false
+    val currentProvenance =
+        ReplyCacheProvenance(
+            environmentId = current.environmentId,
+            principalId = current.principalId,
+            serverId = current.serverId,
+            generation = provenance.generation,
+            authGeneration = current.authGeneration,
+            selectionGeneration = current.selectionGeneration,
+            bindingGeneration = current.bindingGeneration,
+        )
+    return currentProvenance.isCurrentOrSuccessorForLocalSend(provenance)
+}
+
+internal fun publishCanonicalConversationIdentityToHub(
+    hub: SharedConversationIdentityHub,
+    provenance: ReplyCacheProvenance,
+    detail: build.raft.app.model.ConversationSummary,
+): Boolean {
+    val serverId = ServerId(provenance.serverId)
+    val projection = detail.toCanonicalConversationDirectoryProjection(serverId) ?: return false
+    val published =
+        hub.publishCanonical(
+            authority =
+                SharedConversationIdentityAuthority(
+                    environmentId = provenance.environmentId,
+                    accountId = provenance.principalId,
+                    serverId = provenance.serverId,
+                    authGeneration = provenance.authGeneration,
+                    selectionGeneration = provenance.selectionGeneration,
+                ),
+            projection = projection,
+        )
+    // Agent Lounge v0: record into RaftAgentLounges only when the hub accepted this canonical
+    // detail, so a slower pre-rotation response cannot overwrite newer Lounge metadata.
+    if (published && !detail.loungeAgentId.isNullOrBlank()) {
+        RaftAgentLounges.bindAccount(provenance.principalId)
+        RaftAgentLounges.rememberRow(provenance.serverId, detail.toHomeChannelRow())
+    }
+    // The thread data source stores the accepted detail (fenced from its request's start).
+    return published
+}

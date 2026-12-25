@@ -547,7 +547,7 @@ internal class ThreadRealtimeGapRecovery(
                         }
                     }
                     if (localContext != null) {
-                        dataSource.withCurrentReplyCacheProvenance(localContext.provenance) {
+                        dataSource.withCurrentReplyCacheProvenanceForLocalSend(localContext.provenance) {
                             if (visiblePayloadOwnerScopeId == expectedOwnerScopeId) {
                                 commitLocalNewerPatch()
                             }

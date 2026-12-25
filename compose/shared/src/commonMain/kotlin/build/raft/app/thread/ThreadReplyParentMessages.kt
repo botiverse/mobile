@@ -9,6 +9,7 @@ import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
 import build.raft.app.data.ThreadSnapshot
 import build.raft.app.get
+import build.raft.app.isCurrentOrSuccessorForLocalSend
 import build.raft.app.messages
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
@@ -46,8 +47,8 @@ internal class ThreadReplyParentMessages(
     private val replyCacheProvenanceLock: SynchronizedObject get() = provenanceOwner.replyCacheProvenanceLock
     private val replyCacheProvenance: StateFlow<ReplyCacheProvenance?> get() = provenanceOwner.replyCacheProvenanceState
 
-    private fun isCurrentReplyCacheProvenance(expected: ReplyCacheProvenance): Boolean =
-        provenanceOwner.isCurrentReplyCacheProvenance(expected)
+    private fun isCurrentReplyCacheProvenanceForLocalSend(expected: ReplyCacheProvenance): Boolean =
+        provenanceOwner.isCurrentReplyCacheProvenanceForLocalSend(expected)
 
     private fun cacheReplyThreadResolution(
         namespaceId: String?,
@@ -80,9 +81,11 @@ internal class ThreadReplyParentMessages(
             basePayload.parentMessageId?.takeIf { it.isNotBlank() }
                 ?: basePayload.originParentMessageId?.takeIf { it.isNotBlank() }
                 ?: return basePayload
-        if (!isCurrentReplyCacheProvenance(context.provenance)) return basePayload
+        val currentProvenance =
+            provenanceOwner.currentReplyCacheProvenanceForLocalSend(context.provenance)
+                ?: return basePayload
         val session = context.session
-        val messageStoreScopeId = context.provenance.messageStoreScopeId ?: return basePayload
+        val messageStoreScopeId = currentProvenance.messageStoreScopeId ?: return basePayload
         val parent =
             getCachedReplyParentMessage(
                 messageStoreScopeId = messageStoreScopeId,
@@ -114,7 +117,10 @@ internal class ThreadReplyParentMessages(
         val replyResolutionScope =
             readReplyResolutionScope()
                 ?: return SharedThreadOriginResolution.Error("thread_parent_context_session_missing")
-        if (expectedProvenance != null && replyResolutionScope.provenance != expectedProvenance) {
+        if (
+            expectedProvenance != null &&
+            !replyResolutionScope.provenance.isCurrentOrSuccessorForLocalSend(expectedProvenance)
+        ) {
             return SharedThreadOriginResolution.Error("thread_reply_cache_provenance_stale")
         }
         val session = replyResolutionScope.session
@@ -133,7 +139,7 @@ internal class ThreadReplyParentMessages(
             SharedThreadMessageResolution.Missing -> SharedThreadOriginResolution.Missing
             is SharedThreadMessageResolution.Error -> SharedThreadOriginResolution.Error(resolution.code, resolution.hiddenTarget)
         }
-        return if (isCurrentReplyCacheProvenance(replyResolutionScope.provenance)) {
+        return if (isCurrentReplyCacheProvenanceForLocalSend(replyResolutionScope.provenance)) {
             selected
         } else {
             SharedThreadOriginResolution.Error("thread_reply_cache_provenance_stale")
@@ -169,10 +175,13 @@ internal class ThreadReplyParentMessages(
             }
         val accepted =
             synchronized(replyCacheProvenanceLock) {
-                if (replyCacheProvenance.value != provenance) return@synchronized false
+                val current =
+                    replyCacheProvenance.value
+                        ?.takeIf { it.isCurrentOrSuccessorForLocalSend(provenance) }
+                        ?: return@synchronized false
                 threadChannelId?.takeIf { it.isNotBlank() }?.let { resolvedThreadChannelId ->
                     cacheReplyThreadResolution(
-                        namespaceId = provenance.namespaceId,
+                        namespaceId = current.namespaceId,
                         parentChannelId = channelId.value,
                         parentMessageId = parentMessage.id,
                         threadChannelId = resolvedThreadChannelId
@@ -180,8 +189,8 @@ internal class ThreadReplyParentMessages(
                 }
                 projectedParent?.let { parent ->
                     val scopeId =
-                        provenance.messageStoreScopeId
-                            ?: provenance.serverId.takeIf { messageStore == null && it.isNotBlank() }
+                        current.messageStoreScopeId
+                            ?: current.serverId.takeIf { messageStore == null && it.isNotBlank() }
                             ?: return@synchronized false
                     val knownReplyCount =
                         maxOf(

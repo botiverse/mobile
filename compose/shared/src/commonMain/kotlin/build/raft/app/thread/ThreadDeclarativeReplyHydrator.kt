@@ -5,6 +5,7 @@ package build.raft.app.thread
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ReplyCacheProvenance
 import build.raft.app.ReplyCacheProvenanceStaleCode
+import build.raft.app.isCurrentOrSuccessorForLocalSend
 import build.raft.app.data.DataResult
 import build.raft.app.data.InboxFetchReason
 import build.raft.app.data.ProcessRaftHostNetworkState
@@ -91,7 +92,14 @@ internal class ThreadDeclarativeReplyHydrator(
     private data class PageBinding(
         val provenance: ReplyCacheProvenance,
         val page: ThreadRepliesPageIdentity,
-    )
+    ) {
+        fun sameTransparentSessionAs(other: PageBinding): Boolean =
+            page == other.page &&
+                (
+                    provenance.isCurrentOrSuccessorForLocalSend(other.provenance) ||
+                        other.provenance.isCurrentOrSuccessorForLocalSend(provenance)
+                    )
+    }
 
     private data class BackoffState(
         val consecutiveFailures: Int,
@@ -294,6 +302,7 @@ internal class ThreadDeclarativeReplyHydrator(
 
             val jobsToCancel = mutableListOf<Job>()
             var capturedEpoch = 0L
+            var effectiveBinding = desiredBinding
             var launchNeeded = false
             val lock2Status =
                 synchronized(lock) {
@@ -301,16 +310,22 @@ internal class ThreadDeclarativeReplyHydrator(
                     if (check != SeqlockCheck.Clean) {
                         check
                     } else {
-                        if (activeBinding != desiredBinding) {
+                        val currentActive = activeBinding
+                        if (currentActive != null && currentActive.sameTransparentSessionAs(desiredBinding)) {
+                            // Preserve activeBinding across transparent token rotations so an in-flight
+                            // drain loop or wake timer is neither cancelled nor loses backoff/local-check state.
+                            effectiveBinding = currentActive
+                        } else {
                             epoch += 1L
                             val preservedUnreadTarget =
                                 unreadJumpTargetId?.takeIf { targetId ->
-                                    activeBinding == null &&
+                                    currentActive == null &&
                                         payload.messages.any { it.id == targetId && !it.hasLocalSendState() }
                                 }
                             resetBindingStateLocked()
                             unreadJumpTargetId = preservedUnreadTarget
                             activeBinding = desiredBinding
+                            effectiveBinding = desiredBinding
                             jobsToCancel += takeActiveJobsLocked()
                         }
                         reconcileUnreadJumpTargetLocked(payload, projections)
@@ -335,15 +350,16 @@ internal class ThreadDeclarativeReplyHydrator(
             }
             if (!launchNeeded) return
             val workerEpoch = capturedEpoch
+            val bindingForWorker = effectiveBinding
 
             val newWorker =
                 scope.launch(start = CoroutineStart.LAZY) {
                     try {
-                        runDrainLoop(desiredBinding, workerEpoch)
+                        runDrainLoop(bindingForWorker, workerEpoch)
                     } finally {
                         val shouldRestart =
                             synchronized(lock) {
-                                if (epoch == workerEpoch && activeBinding == desiredBinding) {
+                                if (epoch == workerEpoch && activeBinding == bindingForWorker) {
                                     workerJob = null
                                     val restart = pendingEvaluation && !cleared && hydrationDeferDepth == 0
                                     pendingEvaluation = false
@@ -362,7 +378,7 @@ internal class ThreadDeclarativeReplyHydrator(
                 }
             val lock3Status =
                 synchronized(lock) {
-                    val check = checkSeqlockLocked(deferEpochAtEntry, desiredBinding, workerEpoch)
+                    val check = checkSeqlockLocked(deferEpochAtEntry, bindingForWorker, workerEpoch)
                     if (check == SeqlockCheck.Clean) {
                         if (workerJob?.isActive != true) {
                             workerJob = newWorker
@@ -585,7 +601,7 @@ internal class ThreadDeclarativeReplyHydrator(
         binding: PageBinding,
     ): Boolean {
         if (!dataSource.hasThreadRepliesSyncStore) return false
-        if (!dataSource.isCurrentReplyCacheProvenance(binding.provenance)) return false
+        if (!dataSource.isCurrentReplyCacheProvenanceForLocalSend(binding.provenance)) return false
         if (!dataSource.isThreadRepliesSyncCoreEnabledFor(binding.provenance.serverId)) return false
         if (!RaftThreadSurfaceKind.allowsReplyInThread(payload.surfaceKind, payload.channelKind)) return false
         return captureThreadRepliesPageIdentity(payload, binding.provenance) == binding.page
@@ -807,7 +823,7 @@ internal class ThreadDeclarativeReplyHydrator(
 
             val producerContext =
                 dataSource.captureReplyCacheProducerContext()
-                    ?.takeIf { it.provenance == binding.provenance }
+                    ?.takeIf { it.provenance.isCurrentOrSuccessorForLocalSend(binding.provenance) }
                     ?: return
             val inFlightStatus =
                 synchronized(lock) {
@@ -918,7 +934,7 @@ internal class ThreadDeclarativeReplyHydrator(
     ): Boolean {
         val producerContext =
             dataSource.captureReplyCacheProducerContext()
-                ?.takeIf { it.provenance == binding.provenance }
+                ?.takeIf { it.provenance.isCurrentOrSuccessorForLocalSend(binding.provenance) }
                 ?: return false
         val candidateIds = candidates.map { it.parentMessageId }
         val expectedById = candidates.associate { it.parentMessageId to it.expectedReplyCount }
@@ -1355,8 +1371,8 @@ internal class ThreadDeclarativeReplyHydrator(
                 }
                 .toMap()
         val cacheThreadId = routePayload.cacheThreadId()
-        dataSource.withCurrentReplyCacheProvenance(binding.provenance) {
-            if (!isBindingCurrent(binding, bindingEpoch)) return@withCurrentReplyCacheProvenance
+        dataSource.withCurrentReplyCacheProvenanceForLocalSend(binding.provenance) {
+            if (!isBindingCurrent(binding, bindingEpoch)) return@withCurrentReplyCacheProvenanceForLocalSend
             reducePayloadPatch(false) { applyingPayload ->
                 if (
                     !isBindingCurrent(binding, bindingEpoch) ||
