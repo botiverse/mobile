@@ -1176,4 +1176,88 @@ class RaftMobileWebPanelStateTest {
         assertEquals("https://stamp.build/pulls/42", afterDrop.loadedBaseUrl)
         assertTrue(evictedKeepAliveKeys.isEmpty())
     }
+
+    @Test
+    fun observedNavigationIgnoresSignInAuthorizeUrlsWhenNativeSignInEnabled() {
+        val stagingWeb = "https://raft-app-staging.botiverse.dev"
+        val stagingApi = "https://api-aws-staging.botiverse.dev/api/"
+        val authorizeUrl =
+            "https://api-aws-staging.botiverse.dev/api/oauth/authorize?client_id=vault-staging-rehearsal&redirect_uri=https%3A%2F%2Fvault-app-staging.botiverse.workers.dev%2Fcallback&state=abc"
+        val scopedAuthorizeUrl =
+            "https://api-aws-staging.botiverse.dev/oidc/qa-wa-1ilac/api/oauth/authorize?client_id=vault-staging-rehearsal&redirect_uri=https%3A%2F%2Fvault-app-staging.botiverse.workers.dev%2Fcallback"
+        val setupUrl =
+            "https://raft-app-staging.botiverse.dev/login-with-raft/setup?client_id=vault-staging-rehearsal&return_to=https%3A%2F%2Fvault-app-staging.botiverse.workers.dev%2Fcallback"
+
+        // Native sign-in enabled: transient authorize / setup URLs observed from WKWebView KVO must NOT deflect to Safari.
+        for (signInUrl in listOf(authorizeUrl, scopedAuthorizeUrl, setupUrl)) {
+            assertEquals(
+                RaftInAppBrowserObservedNavAction.IgnoreSignInAuthorize,
+                classifyRaftInAppBrowserObservedNavigation(
+                    candidateUrl = signInUrl,
+                    activeWebBaseUrl = stagingWeb,
+                    appStoreBillingRules = true,
+                    useEphemeralStore = false,
+                    activeApiBaseUrl = stagingApi,
+                    nativeSignInEnabled = true,
+                    appHosts = emptySet(),
+                ),
+            )
+        }
+
+        // Native sign-in disabled (e.g. outbound unauthenticated child): still deflects off Raft host.
+        assertEquals(
+            RaftInAppBrowserObservedNavAction.Deflect,
+            classifyRaftInAppBrowserObservedNavigation(
+                candidateUrl = authorizeUrl,
+                activeWebBaseUrl = stagingWeb,
+                appStoreBillingRules = true,
+                useEphemeralStore = false,
+                activeApiBaseUrl = stagingApi,
+                nativeSignInEnabled = false,
+                appHosts = emptySet(),
+            ),
+        )
+
+        // Ordinary non-sign-in Raft host URLs still deflect even when native sign-in is enabled.
+        assertEquals(
+            RaftInAppBrowserObservedNavAction.Deflect,
+            classifyRaftInAppBrowserObservedNavigation(
+                candidateUrl = "https://raft-app-staging.botiverse.dev/s/qa-wa-1ilac/c/wa-main",
+                activeWebBaseUrl = stagingWeb,
+                appStoreBillingRules = true,
+                useEphemeralStore = false,
+                activeApiBaseUrl = stagingApi,
+                nativeSignInEnabled = true,
+                appHosts = emptySet(),
+            ),
+        )
+
+        // App Store billing/purchase URLs always deflect.
+        assertEquals(
+            RaftInAppBrowserObservedNavAction.Deflect,
+            classifyRaftInAppBrowserObservedNavigation(
+                candidateUrl = "https://raft-app-staging.botiverse.dev/settings/billing",
+                activeWebBaseUrl = stagingWeb,
+                appStoreBillingRules = true,
+                useEphemeralStore = false,
+                activeApiBaseUrl = stagingApi,
+                nativeSignInEnabled = true,
+                appHosts = emptySet(),
+            ),
+        )
+
+        // Third-party App URLs accept normally.
+        assertEquals(
+            RaftInAppBrowserObservedNavAction.Accept,
+            classifyRaftInAppBrowserObservedNavigation(
+                candidateUrl = "https://vault-app-staging.botiverse.workers.dev/key-requests?request=1",
+                activeWebBaseUrl = stagingWeb,
+                appStoreBillingRules = true,
+                useEphemeralStore = false,
+                activeApiBaseUrl = stagingApi,
+                nativeSignInEnabled = true,
+                appHosts = emptySet(),
+            ),
+        )
+    }
 }

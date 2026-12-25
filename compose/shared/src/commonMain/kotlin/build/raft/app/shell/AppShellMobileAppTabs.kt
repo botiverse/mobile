@@ -58,7 +58,9 @@ import build.raft.app.RaftWebViewLoadState
 import build.raft.app.RaftWebViewLoadWatchdog
 import build.raft.app.RaftWebViewNavigationState
 import build.raft.app.base.BridgeModule
+import build.raft.app.RaftInAppBrowserObservedNavAction
 import build.raft.app.classifyRaftExternalAppLaunch
+import build.raft.app.classifyRaftInAppBrowserObservedNavigation
 import build.raft.app.cmp.RaftCmpRouter
 import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.raftPlatformName
@@ -1828,25 +1830,31 @@ private fun AppShellMobileAppTabWebView(
                         },
                         onNavigationStateChange = { nextState ->
                             val nextUrl = nextState.url.trim()
-                            if (
-                                nextUrl.isNotEmpty() &&
-                                raftInAppBrowserShouldRouteNavigation(
+                            when (
+                                classifyRaftInAppBrowserObservedNavigation(
                                     candidateUrl = nextUrl,
                                     activeWebBaseUrl = activeWebBaseUrl,
                                     appStoreBillingRules = appStoreBillingRules,
                                     useEphemeralStore = useEphemeralStore,
                                     activeApiBaseUrl = activeApiBaseUrl,
+                                    nativeSignInEnabled = signInHost.flagEnabled,
+                                    allowLoopback = RaftCmpRouter.isDebugBuild,
                                 )
                             ) {
-                                val navigationKey = "${nextState.loadGeneration}|$nextUrl"
-                                if (lastDeflectedNavigationKey != navigationKey) {
-                                    lastDeflectedNavigationKey = navigationKey
-                                    if (nextState.isLoading) webController.stop()
-                                    if (!handleAppStoreRestrictedPurchase(nextUrl)) {
-                                        routeRaftHostOut(nextUrl)
+                                RaftInAppBrowserObservedNavAction.IgnoreSignInAuthorize -> return@RaftWebView
+                                RaftInAppBrowserObservedNavAction.Deflect -> {
+                                    val navigationKey = "${nextState.loadGeneration}|$nextUrl"
+                                    if (lastDeflectedNavigationKey != navigationKey) {
+                                        lastDeflectedNavigationKey = navigationKey
+                                        bridge.logWarn("mobile_app_tab_state_deflected")
+                                        if (nextState.isLoading) webController.stop()
+                                        if (!handleAppStoreRestrictedPurchase(nextUrl)) {
+                                            routeRaftHostOut(nextUrl)
+                                        }
                                     }
+                                    return@RaftWebView
                                 }
-                                return@RaftWebView
+                                RaftInAppBrowserObservedNavAction.Accept -> Unit
                             }
                             val guardedLoad = loadWatchdog
                             if (

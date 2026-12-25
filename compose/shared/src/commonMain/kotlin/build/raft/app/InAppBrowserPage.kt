@@ -132,6 +132,72 @@ internal fun raftInAppBrowserShouldRouteNavigation(
     return !useEphemeralStore && raftInAppBrowserIsRaftHost(candidateUrl, activeWebBaseUrl, activeApiBaseUrl, appHosts)
 }
 
+/** Action for a URL observed via `onNavigationStateChange` in a mobile in-app browser host. */
+internal enum class RaftInAppBrowserObservedNavAction {
+    /** Normal page navigation state update. */
+    Accept,
+
+    /**
+     * Transient Raft OAuth authorize / setup URL while native "Log in with Raft" is enabled on this
+     * surface: ignore without deflecting to the system browser or overwriting visible state.
+     */
+    IgnoreSignInAuthorize,
+
+    /** Disallowed billing/purchase URL or non-sign-in Raft host URL: stop load and deflect out. */
+    Deflect,
+}
+
+/**
+ * Classifies a URL observed from WebView navigation state (`onNavigationStateChange`).
+ *
+ * Unlike `routesMainFrameNavigation` (which runs *after* `catchesMainFrameNavigation`), observed
+ * state updates (such as iOS `WKWebView` KVO `URL` notifications after a cancelled redirect) can
+ * transiently report a caught Raft OAuth authorize URL. When [nativeSignInEnabled] is `true`, such
+ * URLs return [RaftInAppBrowserObservedNavAction.IgnoreSignInAuthorize] so the host never opens
+ * `SFSafariViewController` over the active native sign-in flow (`#proj-mobile:#761`) or leaks the
+ * WebView's CSRF-bound OAuth `state` into the system browser (`#6605`).
+ */
+internal fun classifyRaftInAppBrowserObservedNavigation(
+    candidateUrl: String,
+    activeWebBaseUrl: String?,
+    appStoreBillingRules: Boolean = raftPlatformFollowsAppStoreBillingRules(),
+    useEphemeralStore: Boolean = false,
+    activeApiBaseUrl: String? = null,
+    nativeSignInEnabled: Boolean = false,
+    allowLoopback: Boolean = false,
+    appHosts: Set<String> = RaftClientConfigAppHosts.current,
+): RaftInAppBrowserObservedNavAction {
+    val trimmed = candidateUrl.trim()
+    if (trimmed.isEmpty()) return RaftInAppBrowserObservedNavAction.Accept
+    if (raftInAppBrowserShouldBlockUrl(trimmed, activeWebBaseUrl, appStoreBillingRules = appStoreBillingRules, appHosts = appHosts)) {
+        return RaftInAppBrowserObservedNavAction.Deflect
+    }
+    if (
+        !raftInAppBrowserShouldRouteNavigation(
+            candidateUrl = trimmed,
+            activeWebBaseUrl = activeWebBaseUrl,
+            appStoreBillingRules = appStoreBillingRules,
+            useEphemeralStore = useEphemeralStore,
+            activeApiBaseUrl = activeApiBaseUrl,
+            appHosts = appHosts,
+        )
+    ) {
+        return RaftInAppBrowserObservedNavAction.Accept
+    }
+    if (
+        nativeSignInEnabled &&
+        isRaftBrowserSignInAuthorizeUrl(
+            url = trimmed,
+            authorizeOrigin = activeApiBaseUrl?.let { raftAuthorizeOrigin(it, allowLoopback = allowLoopback) },
+            setupOrigin = activeWebBaseUrl?.let { raftAuthorizeOrigin(it, allowLoopback = allowLoopback) },
+            raftHosts = raftBrowserRaftHosts(activeWebBaseUrl, activeApiBaseUrl, appHosts),
+        )
+    ) {
+        return RaftInAppBrowserObservedNavAction.IgnoreSignInAuthorize
+    }
+    return RaftInAppBrowserObservedNavAction.Deflect
+}
+
 @Page(RAFT_IN_APP_BROWSER_PAGE, supportInLocal = true)
 internal class ComposeRaftInAppBrowserPage : build.raft.app.base.BasePager() {
     override fun willInit() {
