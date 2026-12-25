@@ -117,7 +117,7 @@ private fun blockTree(url: String) =
                 "open" to
                     RaftLinkCardV2Element.Button(
                         "Open in Stamp",
-                        RaftLinkCardButtonVariant.Default,
+                        RaftLinkCardButtonVariant.Ghost,
                         RaftLinkCardButtonAction.Navigate(url),
                     ),
             ),
