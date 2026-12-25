@@ -4,6 +4,10 @@ import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.model.AgentActivitySubagentLineage
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.longOrNull
 
 // The Activity tab's Sub-agents view, folded from the activity the page already holds. Ported
 // from botiverse/slock 853c6998bcef45df5c25e63b1035e2388608721d
@@ -52,6 +56,83 @@ import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
     /** Its own rows, oldest first, without the lineage marker (the view is already this sub-agent's). */
     val items: List<AgentActivityEntry> = emptyList(),
 )
+
+/** Shared `SUBAGENT_TITLE_MAX_CHARS` (slock #19869). */
+@RaftCoreInternalApi const val AGENT_SUBAGENT_TITLE_MAX_CHARS: Int = 100
+
+/**
+ * Shared `normalizeSubagentTitle` (slock #19869): strip NUL, replace lone UTF-16 surrogates with
+ * U+FFFD, collapse whitespace, trim, and cap at [AGENT_SUBAGENT_TITLE_MAX_CHARS] UTF-16 code units
+ * without splitting a surrogate pair. Returns null for null or blank text.
+ */
+@RaftCoreInternalApi fun normalizeAgentSubagentTitle(value: String?): String? {
+    if (value == null) return null
+    val cleaned =
+        buildString(value.length) {
+            var i = 0
+            var pendingSpace = false
+            while (i < value.length) {
+                val ch = value[i]
+                when {
+                    ch == '\u0000' -> i += 1
+                    isSearchWhitespaceCodePoint(ch.code) -> {
+                        if (isNotEmpty()) pendingSpace = true
+                        i += 1
+                    }
+                    ch.isHighSurrogate() -> {
+                        if (pendingSpace) {
+                            append(' ')
+                            pendingSpace = false
+                        }
+                        if (i + 1 < value.length && value[i + 1].isLowSurrogate()) {
+                            append(ch)
+                            append(value[i + 1])
+                            i += 2
+                        } else {
+                            append('\uFFFD')
+                            i += 1
+                        }
+                    }
+                    ch.isLowSurrogate() -> {
+                        if (pendingSpace) {
+                            append(' ')
+                            pendingSpace = false
+                        }
+                        append('\uFFFD')
+                        i += 1
+                    }
+                    else -> {
+                        if (pendingSpace) {
+                            append(' ')
+                            pendingSpace = false
+                        }
+                        append(ch)
+                        i += 1
+                    }
+                }
+            }
+        }
+    if (cleaned.isEmpty()) return null
+    if (cleaned.length <= AGENT_SUBAGENT_TITLE_MAX_CHARS) return cleaned
+    var cutEnd = AGENT_SUBAGENT_TITLE_MAX_CHARS - 1
+    if (cutEnd > 0 && cleaned[cutEnd - 1].isHighSurrogate()) {
+        cutEnd -= 1
+    }
+    return "${cleaned.substring(0, cutEnd)}…"
+}
+
+/** Parses a wire `subagent.title` JSON field, dropping non-strings or blank text cleanly. */
+@RaftCoreInternalApi fun parseAgentSubagentLineageTitle(element: JsonElement?): String? =
+    normalizeAgentSubagentTitle((element as? JsonPrimitive)?.takeIf { it.isString }?.content)
+
+/** Parses a wire `subagent.startedAt` JSON number (finite epoch ms >= 0), dropping malformed values. */
+@RaftCoreInternalApi fun parseAgentSubagentLineageStartedAt(element: JsonElement?): Long? {
+    val primitive = (element as? JsonPrimitive)?.takeIf { !it.isString } ?: return null
+    primitive.longOrNull?.let { return it.takeIf { value -> value >= 0L } }
+    val asDouble = primitive.doubleOrNull ?: return null
+    if (!asDouble.isFinite() || asDouble < 0.0 || asDouble > Long.MAX_VALUE.toDouble()) return null
+    return asDouble.toLong()
+}
 
 private const val SubagentKeySeparator = '\u0000'
 
@@ -131,10 +212,14 @@ private fun AgentActivityEntry.subagentLifecycle(lineage: AgentActivitySubagentL
                 startedAtMillis = at,
                 lastAtMillis = at,
             )
+        val lineageTitle = normalizeAgentSubagentTitle(lineage.title)
+        val lineageStartedAt = lineage.startedAt?.takeIf { it >= 0L }
         group = group.copy(
             parentToolUseId = group.parentToolUseId ?: lineage.parentToolUseId,
             subagentType = group.subagentType ?: lineage.subagentType,
             model = lineage.model ?: group.model,
+            title = group.title ?: lineageTitle,
+            startedAtMillis = if (lineageStartedAt != null) minOf(group.startedAtMillis, lineageStartedAt) else group.startedAtMillis,
             taskId = group.taskId ?: lineage.taskId,
             lastAtMillis = at,
         )
@@ -166,7 +251,7 @@ private fun AgentActivityEntry.subagentLifecycle(lineage: AgentActivitySubagentL
             val spawn = done.parentToolUseId?.let(spawnSummaries::get)
             if (spawn != null) {
                 done = done.copy(
-                    title = agentActivitySubagentTitleFromSpawn(spawn.first),
+                    title = done.title ?: agentActivitySubagentTitleFromSpawn(spawn.first),
                     startedAtMillis = minOf(done.startedAtMillis, spawn.second),
                 )
             }

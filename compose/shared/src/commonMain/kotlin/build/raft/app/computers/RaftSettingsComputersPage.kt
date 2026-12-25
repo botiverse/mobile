@@ -4319,6 +4319,12 @@ private fun RaftComputerDetailBody(
                     },
                     serverId = serverId,
                     machineId = machineId,
+                    modelChangeDropsSession =
+                        build.raft.app.data.raftBulkModelChangeStartsNewSession(
+                            online = snapshot.computer.online,
+                            computerVersion = snapshot.computer.computerVersion,
+                            daemonVersion = snapshot.computer.daemonVersion,
+                        ),
                 )
             }
         }

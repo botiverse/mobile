@@ -3251,6 +3251,7 @@
     <string name="search_sort_recent">Сначала новые</string>
     <string name="search_state_searching">Поиск…</string>
     <string name="search_results_count">Результатов: %1$d</string>
+    <string name="search_text_cut_note">Текст длинный, поэтому поиск идёт только по его началу (символов: %1$s).</string>
     <string name="search_entity_channel">Канал</string>
     <string name="search_entity_dm">Личный чат</string>
     <string name="search_entity_agent">Агент</string>
@@ -3612,6 +3613,8 @@
     <string name="settings_computers_bulk_model_restart_line_many">%1$d работающих агентов будут перезапущены.</string>
     <string name="settings_computers_bulk_model_idle_line_one">%1$d работающий агент применит сразу (с перезапуском, если занят).</string>
     <string name="settings_computers_bulk_model_idle_line_many">%1$d работающих агентов применят сразу (с перезапуском, если заняты).</string>
+    <string name="settings_computers_bulk_model_new_session_line_one">%1$d агент начнёт новый сеанс и не будет помнить текущий разговор. Его память и файлы сохранятся.</string>
+    <string name="settings_computers_bulk_model_new_session_line_many">%1$d агентов начнут новые сеансы и не будут помнить текущие разговоры. Их память и файлы сохранятся.</string>
     <string name="settings_computers_bulk_model_apply_one">Применить к %1$d агенту</string>
     <string name="settings_computers_bulk_model_apply_many">Применить к %1$d агентам</string>
     <string name="settings_computers_bulk_model_applying_title_one">Применение к %1$d агенту…</string>

@@ -55,6 +55,8 @@ import build.raft.app.data.SearchCoreGroupsIntent
 import build.raft.app.data.SearchCoreGroupsState
 import build.raft.app.data.SharedHomeSearchSavedIntent
 import build.raft.app.data.hasMessageSearchIntent
+import build.raft.app.data.messageSearchCutCharCount
+import build.raft.app.data.toMessageSearchQuery
 import build.raft.app.data.InboxItem
 import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberProfile
@@ -135,6 +137,7 @@ import build.raft.app.HomeSearchLoadMoreFailedBanner
 import build.raft.app.HomeSearchOverlayChrome
 import build.raft.app.HomeSearchOverlayPanel
 import build.raft.app.HomeSearchReturnHighlight
+import build.raft.app.HomeSearchTextCutNote
 import build.raft.app.LocalRaftAppShellNetworkOffline
 import build.raft.app.members.LocalRaftMemberAppBotResolver
 import build.raft.app.RaftAgentStatusResolver
@@ -565,6 +568,17 @@ internal fun SharedHomeSearchPanel(
     var activePinMenu by remember { mutableStateOf<SharedHomeSearchPinMenuState?>(null) }
     var historyEditing by remember(initialHistoryEditing) { mutableStateOf(initialHistoryEditing) }
     val searchEditor = remember { SharedHomeSearchEditorOwner(state.query) }
+    val searchTextCutCount =
+        remember(state.query, searchEditor.value.composition) {
+            messageSearchCutCharCount(
+                query = state.query,
+                isComposing = searchEditor.value.composition != null,
+            )
+        }
+    val messageHighlightQuery =
+        remember(state.resultQuery, state.query) {
+            state.resultQuery ?: toMessageSearchQuery(state.query)
+        }
     // The field owns its text, so a store-side reset has to be pushed into it: switching server
     // empties the query in the store (search is per server), and the box must visibly empty too.
     var searchEditorServerId by remember { mutableStateOf(state.serverId) }
@@ -855,6 +869,7 @@ internal fun SharedHomeSearchPanel(
                     homeState = homeState,
                     entityGroups = entityGroups,
                     coreGroupsNote = coreGroupsNote,
+                    textCutCount = searchTextCutCount,
                     onCoreGroupsIntent = onCoreGroupsIntent,
                     frequentEntityResults = frequentEntityResults,
                     groupedResults = groupedResults,
@@ -944,6 +959,11 @@ internal fun SharedHomeSearchPanel(
                                         (initialMessageSearchError != null && !hasSearchRows) ||
                                         (computerSearchEligible && computerDirectory.initialLoadError != null && !hasSearchRows)
                                     )
+                        val textCutNote: @Composable () -> Unit = {
+                            if (searchTextCutCount != null && !searchFailed) {
+                                HomeSearchTextCutNote(searchTextCutCount)
+                            }
+                        }
                         val historyNotice: @Composable () -> Unit = {
                             if (historyWindowDays != null && !searchFailed) {
                                 HomeSearchHistoryWindowBanner(days = historyWindowDays, onUpgrade = onHistoryUpgrade)
@@ -959,6 +979,7 @@ internal fun SharedHomeSearchPanel(
                             historyNotice()
                         } else if ((state.loading || entityGroups.pending || (computerSearchEligible && computerDirectory.initialLoadInFlight)) && !hasSearchRows) {
                             Column(Modifier.fillParentMaxSize()) {
+                                textCutNote()
                                 historyNotice()
                                 RaftCenteredLoading(modifier = Modifier.fillMaxWidth().weight(1f))
                             }
@@ -980,6 +1001,7 @@ internal fun SharedHomeSearchPanel(
                                 }
                             )
                         } else if (!state.searched && projectedItems.isEmpty() && entityGroups.isEmpty && !artifactsShown) {
+                            textCutNote()
                             historyNotice()
                             SharedHomeSearchEmptyState(
                                 title = stringResource(Res.string.search_empty_title),
@@ -993,6 +1015,7 @@ internal fun SharedHomeSearchPanel(
                                 incompleteNote != null
                         ) {
                             // web SearchNoResultsState `searchIncomplete`: not "no results" yet.
+                            textCutNote()
                             historyNotice()
                             HomeSearchIncompleteEmptyState(
                                 note = incompleteNote,
@@ -1007,11 +1030,12 @@ internal fun SharedHomeSearchPanel(
                                 !artifactsShown
                         ) {
                             val trimmedQuery = state.query.trim()
-                            historyNotice()
                             // web SearchNoResultsState `onlyLoadedEntities`: core's channels and
                             // people couldn't be searched, so the line says why and the title says
                             // only the loaded ones were.
                             coreGroupsNote?.let { HomeSearchCoreGroupsNoteLine(it, entityGroups.error, retryCoreGroups) }
+                            textCutNote()
+                            historyNotice()
                             SharedHomeSearchEmptyState(
                                 title =
                                     if (coreGroupsNote != null) {
@@ -1039,6 +1063,7 @@ internal fun SharedHomeSearchPanel(
                             )
                             // web SearchEntityResultsIncompleteNote: the summary's second line.
                             coreGroupsNote?.let { HomeSearchCoreGroupsNoteLine(it, entityGroups.error, retryCoreGroups) }
+                            textCutNote()
                             historyNotice()
                         }
                         }
@@ -1250,7 +1275,7 @@ internal fun SharedHomeSearchPanel(
                                     ) {
                                     SharedHomeSearchMessageResultRow(
                                         item = group.item,
-                                        query = state.query,
+                                        query = messageHighlightQuery,
                                         showSeparator = groupIndex > 0,
                                         selected = selected,
                                         cacheServerId = cacheServerId,
@@ -1275,7 +1300,7 @@ internal fun SharedHomeSearchPanel(
                                     ) {
                                     SharedHomeThreadResultGroup(
                                         group = group,
-                                        query = state.query,
+                                        query = messageHighlightQuery,
                                         showSeparator = groupIndex > 0,
                                         selected = selected,
                                         cacheServerId = cacheServerId,

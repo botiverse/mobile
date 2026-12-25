@@ -439,4 +439,75 @@ class SettingsComputerBulkAgentsTest {
             )
         assertFalse("loadLocalPlugins" in leaveOpenCode, "non-OpenCode target must omit loadLocalPlugins: $leaveOpenCode")
     }
+
+    // slock #19873 (`bulkChangeModelPlan.test.ts`): newSessionCount follows the server rule.
+    @Test
+    fun bulkModelChangeNewSessionCountFollowsServerRules() {
+        fun planAgent(
+            id: String = "a-1",
+            runtime: String = "codex",
+            model: String = "gpt-5.4",
+            reasoningEffort: String? = null,
+            running: Boolean = false,
+            external: Boolean = false,
+            phase: RaftBulkUnfinishedPhase? = null,
+        ) =
+            RaftBulkPlanAgent(
+                agent =
+                    SettingsComputerAgentSnapshot(
+                        id = id,
+                        name = id,
+                        runtime = runtime,
+                        model = model,
+                        reasoningEffort = reasoningEffort,
+                        external = external,
+                    ),
+                running = running,
+                phase = phase,
+            )
+
+        fun count(agent: RaftBulkPlanAgent, target: RaftBulkModelTarget, drops: Boolean): Int =
+            planRaftBulkModelChange(listOf(agent), target, modelChangeDropsSession = drops).newSessionCount
+
+        val toClaudeSonnet = RaftBulkModelTarget(runtime = "claude", model = "sonnet", reasoningEffort = null)
+        val toCodex = RaftBulkModelTarget(runtime = "codex", model = "gpt-5", reasoningEffort = null)
+        val claudeOpus = planAgent(runtime = "claude", model = "opus")
+
+        for (drops in listOf(false, true)) {
+            assertEquals(1, count(planAgent(), toClaudeSonnet, drops), "runtime change (drops=$drops)")
+            assertEquals(1, count(planAgent(running = false), toCodex, drops), "Codex model change even stopped (drops=$drops)")
+            assertEquals(
+                0,
+                count(planAgent(model = "gpt-5"), toCodex.copy(reasoningEffort = "high"), drops),
+                "Codex reasoning only (drops=$drops)",
+            )
+            assertEquals(
+                0,
+                count(planAgent(runtime = "claude", model = "sonnet"), toClaudeSonnet.copy(reasoningEffort = "high"), drops),
+                "Claude reasoning only (drops=$drops)",
+            )
+            assertEquals(0, count(planAgent(runtime = "claude", model = "sonnet"), toClaudeSonnet, drops), "no change (drops=$drops)")
+            assertEquals(0, count(planAgent(external = true), toClaudeSonnet, drops), "skipped custom/external (drops=$drops)")
+            assertEquals(
+                0,
+                count(planAgent(runtime = "claude", model = "sonnet", phase = RaftBulkUnfinishedPhase.RestartPending), toClaudeSonnet, drops),
+                "restart-only retry (drops=$drops)",
+            )
+        }
+        assertEquals(1, count(claudeOpus, toClaudeSonnet, true), "non-Codex model change on >= 1.25.9 online Computer")
+        assertEquals(0, count(claudeOpus, toClaudeSonnet, false), "non-Codex model change on older/offline Computer")
+    }
+
+    @Test
+    fun modelChangeStartsNewSessionRequiresOnlineComputerAtLeast1259() {
+        assertFalse(raftBulkModelChangeStartsNewSession(online = true, computerVersion = "1.25.8", daemonVersion = null))
+        assertTrue(raftBulkModelChangeStartsNewSession(online = true, computerVersion = "1.25.9", daemonVersion = null))
+        assertTrue(raftBulkModelChangeStartsNewSession(online = true, computerVersion = "1.25.9-rc.1", daemonVersion = null))
+        assertTrue(raftBulkModelChangeStartsNewSession(online = true, computerVersion = "1.77.2", daemonVersion = null))
+        assertTrue(raftBulkModelChangeStartsNewSession(online = true, computerVersion = null, daemonVersion = "1.77.0"))
+        assertTrue(raftBulkModelChangeStartsNewSession(online = true, computerVersion = "", daemonVersion = "1.77.0"))
+        assertFalse(raftBulkModelChangeStartsNewSession(online = true, computerVersion = null, daemonVersion = null))
+        assertFalse(raftBulkModelChangeStartsNewSession(online = true, computerVersion = "dev", daemonVersion = "1.77.0"))
+        assertFalse(raftBulkModelChangeStartsNewSession(online = false, computerVersion = "1.77.2", daemonVersion = null))
+    }
 }

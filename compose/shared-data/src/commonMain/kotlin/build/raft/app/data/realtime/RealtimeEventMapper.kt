@@ -33,6 +33,8 @@ import build.raft.app.data.parseAgentDeliveryHold
 import build.raft.app.data.parseAgentDeliveryHoldLogEvent
 import build.raft.app.data.parseAgentRunningWorkers
 import build.raft.app.data.parseAgentServiceTier
+import build.raft.app.data.parseAgentSubagentLineageStartedAt
+import build.raft.app.data.parseAgentSubagentLineageTitle
 import build.raft.app.data.StickerRef
 import build.raft.app.data.validatedOrNull
 import build.raft.app.data.parseRaftCredentialRefused
@@ -2721,7 +2723,7 @@ private fun JsonObject.subagentType(): String? =
 private fun JsonObject.hasSubagentLineage(): Boolean =
     this["subagent"] is JsonObject
 
-/** slock `SubagentLineage.subagent`: the bounded ids and tokens a sub-agent's row carries. */
+/** slock `SubagentLineage.subagent`: the bounded ids, tokens, optional title and start time a sub-agent's row carries. */
 private fun JsonObject.subagentLineage(): AgentActivitySubagentLineage? {
     val lineage = this["subagent"] as? JsonObject ?: return null
     fun field(key: String) = lineage.stringValue(key)?.takeIf { it.isNotBlank() }
@@ -2731,7 +2733,9 @@ private fun JsonObject.subagentLineage(): AgentActivitySubagentLineage? {
         model = field("model"),
         taskId = field("taskId"),
         phase = field("phase"),
-        outcome = field("outcome")
+        outcome = field("outcome"),
+        title = parseAgentSubagentLineageTitle(lineage["title"]),
+        startedAt = parseAgentSubagentLineageStartedAt(lineage["startedAt"]),
     )
 }
 
