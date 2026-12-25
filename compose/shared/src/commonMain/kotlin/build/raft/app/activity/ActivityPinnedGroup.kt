@@ -43,6 +43,7 @@ import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
+import kotlin.math.abs
 
 /** Pins shown before the "Show N more" toggle (web `ACTIVITY_PINS_SHOWN`). */
 internal const val ACTIVITY_PINS_SHOWN: Int = 5
@@ -240,8 +241,23 @@ internal fun ActivityPinnedGroup(
             val shownKeys = remember(shownPins) { shownPins.map { it.key } }
             val pinsByKey = remember(shownPins) { shownPins.associateBy { it.key } }
             val reorderState = rememberRaftReorderState(order = shownKeys, gap = rowGap, clampToEnds = true)
-            LaunchedEffect(reorderState.dragging) {
-                if (reorderState.dragging) {
+            // Keep the long-press context menu open on a stationary 500ms hold; only actual drag
+            // movement (past 1px or swapping a slot) dismisses the menu and enters drag-reorder mode.
+            val orderAtLiftRef = remember { arrayOfNulls<List<String>>(1) }
+            if (!reorderState.dragging) {
+                orderAtLiftRef[0] = null
+            } else if (orderAtLiftRef[0] == null) {
+                orderAtLiftRef[0] = reorderState.order
+            }
+            val dragMoved =
+                isActivityPinDragActive(
+                    dragging = reorderState.dragging,
+                    liftedOffset = reorderState.liftedOffset,
+                    order = reorderState.order,
+                    orderAtLift = orderAtLiftRef[0],
+                )
+            LaunchedEffect(dragMoved) {
+                if (dragMoved) {
                     onDragStarted()
                 }
             }
@@ -266,7 +282,7 @@ internal fun ActivityPinnedGroup(
                             } else {
                                 Modifier
                             }
-                        rowContent(pin, reorderModifier, reorderState.dragging)
+                        rowContent(pin, reorderModifier, dragMoved)
                     }
                 }
             }
@@ -330,3 +346,16 @@ private fun ActivityPinsHiddenUnreadBadge(
             }
     }
 }
+
+/**
+ * Whether a lifted pinned row has actually started moving (past 1px or swapped a slot), rather
+ * than merely lifting on a stationary 500ms hold. Keeps the long-press context menu open until the
+ * finger drags.
+ */
+internal fun isActivityPinDragActive(
+    dragging: Boolean,
+    liftedOffset: Float,
+    order: List<String>,
+    orderAtLift: List<String>?,
+): Boolean =
+    dragging && (abs(liftedOffset) > 1f || (orderAtLift != null && order != orderAtLift))

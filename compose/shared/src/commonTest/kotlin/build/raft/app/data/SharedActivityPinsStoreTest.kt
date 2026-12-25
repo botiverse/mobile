@@ -17,6 +17,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import build.raft.app.isActivityPinDragActive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -586,5 +587,16 @@ class SharedActivityPinsStoreTest {
         assertEquals(true, vm.state.value.followed(task.conversationFollowed))
         assertEquals(true, vm.state.value.lastSeenTask?.conversationFollowed)
         assertEquals(0, followNetworkCalls)
+    }
+
+    @Test
+    fun stationaryHoldDoesNotActivatePinDragUntilMovementOrSwap() {
+        val initial = listOf("a", "b")
+        assertFalse(isActivityPinDragActive(dragging = false, liftedOffset = 0f, order = initial, orderAtLift = null))
+        assertFalse(isActivityPinDragActive(dragging = true, liftedOffset = 0f, order = initial, orderAtLift = initial))
+        assertFalse(isActivityPinDragActive(dragging = true, liftedOffset = 0.5f, order = initial, orderAtLift = initial))
+        assertTrue(isActivityPinDragActive(dragging = true, liftedOffset = 2f, order = initial, orderAtLift = initial))
+        assertTrue(isActivityPinDragActive(dragging = true, liftedOffset = -2f, order = initial, orderAtLift = initial))
+        assertTrue(isActivityPinDragActive(dragging = true, liftedOffset = 0f, order = listOf("b", "a"), orderAtLift = initial))
     }
 }
