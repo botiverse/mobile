@@ -201,6 +201,25 @@ internal fun raftComposerImageViewToCanvas(
 }
 
 /**
+ * Converts a pointer drag delta in stage pixels into unrotated canvas pixels under [turns] and
+ * [zoom] (the linear part of [raftComposerImageViewToCanvas]).
+ */
+internal fun raftComposerImageViewDeltaToCanvas(
+    delta: Offset,
+    turns: Int,
+    zoom: Float = 1f,
+): Offset {
+    val safeZoom = if (zoom == 0f) 1f else zoom
+    val scaled = delta / safeZoom
+    return when (raftComposerImageNormalizeQuarterTurns(turns)) {
+        1 -> Offset(scaled.y, -scaled.x)
+        2 -> Offset(-scaled.x, -scaled.y)
+        3 -> Offset(-scaled.y, scaled.x)
+        else -> scaled
+    }
+}
+
+/**
  * Applies one pinch/pan step: zoom by [zoomChange] about [centroid] (stage coordinates, relative to
  * the stage centre's origin like [RaftComposerImageViewTransform.pan]) then move by [panChange].
  * The zoom stays within [RaftComposerImageViewTransform.MinZoom]..MaxZoom and the pan keeps the

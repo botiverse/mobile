@@ -171,4 +171,38 @@ class RaftComposerImageEditorTransformTest {
         assertNull(raftComposerImageEditorShortcut(z, command = false, shift = false))
         assertNull(raftComposerImageEditorShortcut(androidx.compose.ui.input.key.Key.A, command = true, shift = false))
     }
+
+    @Test
+    fun viewDeltaToCanvasMatchesViewToCanvasAcrossAllRotations() {
+        val canvas = Size(400f, 300f)
+        val stage = Size(500f, 800f)
+        val start = Offset(260f, 540f)
+        val delta = Offset(18f, -42f)
+
+        for (turns in 0..3) {
+            for (zoom in listOf(1f, 2f)) {
+                val view = RaftComposerImageViewTransform(zoom = zoom, pan = Offset(10f, -15f))
+                val c0 = raftComposerImageViewToCanvas(start, canvas, stage, turns, view)
+                val c1 = raftComposerImageViewToCanvas(start + delta, canvas, stage, turns, view)
+                val mapped = raftComposerImageViewDeltaToCanvas(delta, turns, zoom)
+                assertNear(c1 - c0, mapped, "turns=$turns zoom=$zoom")
+            }
+        }
+
+        // End-to-end bottom handle drag from the black stage margin below an uncropped portrait image:
+        // stage 400x700, inset 16px => canvas 368x668 centred at (200, 350), bottom at y=684.
+        val portraitStage = Size(400f, 700f)
+        val portraitCanvas = Size(368f, 668f)
+        val downInBottomMargin = Offset(200f, 694f) // 10px below photo bottom, inside stage margin
+        val canvasDown = raftComposerImageViewToCanvas(downInBottomMargin, portraitCanvas, portraitStage, 0)
+        val handle = raftCropDetectHandle(canvasDown, RaftComposerImageCropRect.Uncropped, portraitCanvas, hitRadius = 44f)
+        assertEquals(RaftCropDragHandle.Bottom, handle)
+        val dragged = raftCropApplyDrag(
+            handle = handle,
+            cropRect = RaftComposerImageCropRect.Uncropped,
+            dragAmount = raftComposerImageViewDeltaToCanvas(Offset(0f, -100f), turns = 0),
+            canvasSize = portraitCanvas,
+        )
+        assertTrue(dragged.bottom < 0.9f, "dragging up from bottom margin must raise crop bottom: $dragged")
+    }
 }
