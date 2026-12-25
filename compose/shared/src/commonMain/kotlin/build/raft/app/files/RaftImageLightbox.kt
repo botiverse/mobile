@@ -3,6 +3,12 @@ package build.raft.app
 import build.raft.designsystem.components.LocalRaftBarButtons
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
+import build.raft.app.data.AuthenticatedRouteOwner
+import build.raft.app.data.DataRequestPriority
+import build.raft.app.data.ThreadApiResult
+import build.raft.app.data.ThreadAttachmentOpenTarget
+import build.raft.app.data.defaultNowMillis
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.resources.*
 import build.raft.app.shell.LocalRaftHorizontalSafeAreaBleed
 import build.raft.app.shell.raftBleedHorizontalSafeArea
@@ -29,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,6 +84,7 @@ import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftTheme
 import coil3.compose.AsyncImagePainter
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import net.engawapg.lib.zoomable.MouseWheelZoom
 import net.engawapg.lib.zoomable.ScrollGesturePropagation
@@ -117,6 +125,8 @@ internal data class RaftImageLightboxItem(
     val timeLabel: String = "",
     /** Inline image URL already displayed in the message list when [attachment.thumbnailUrl] is absent (#proj-mobile:#293). */
     val inlinePlaceholderUrl: String? = null,
+    /** True only when [inlinePlaceholderUrl] is a server `rasterPreviewUrl` (prevents poisoning the immutable raster Coil cache key). */
+    val inlinePlaceholderUsesRasterCacheKey: Boolean = false,
     /** Play the full image if it is an animated GIF / WebP even when its type and name don't say so (an announcement's picture). */
     val mayBeAnimated: Boolean = false,
 )
@@ -249,6 +259,124 @@ internal fun raftImageLightboxStagePadding(width: Dp, height: Dp, top: Dp, botto
     return PaddingValues(start = side, end = side, top = top + extra, bottom = bottom + extra)
 }
 
+/** MIME essence: lowercased, parameters stripped (web `normalizeImageMimeType`). */
+internal fun normalizeImageMimeType(mimeType: String?): String =
+    mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+
+private val HeicImageMimeTypes =
+    setOf("image/heic", "image/heif", "image/heic-sequence", "image/heif-sequence")
+
+internal fun isSvgImageMimeType(mimeType: String?, fileName: String = ""): Boolean {
+    val normalized = normalizeImageMimeType(mimeType)
+    if (normalized == "image/svg+xml") return true
+    if (normalized.isEmpty() || normalized == "application/octet-stream") {
+        return fileName.trim().lowercase().endsWith(".svg")
+    }
+    return false
+}
+
+internal fun isHeicImageMimeType(mimeType: String?, fileName: String = ""): Boolean {
+    val normalized = normalizeImageMimeType(mimeType)
+    if (normalized in HeicImageMimeTypes) return true
+    if (normalized.isEmpty() || normalized == "application/octet-stream") {
+        val lower = fileName.trim().lowercase()
+        return lower.endsWith(".heic") || lower.endsWith(".heif")
+    }
+    return false
+}
+
+/**
+ * SVG and HEIC never fall back to raw `entry.url` in image surfaces (web `ImageLightbox.tsx` /
+ * `slock#19947`): SVG uses server-rendered `rasterPreviewUrl` (up to 2048 px) or `thumbnailUrl`,
+ * and HEIC uses its rasterized thumbnail.
+ */
+internal fun isRasterOnlyImagePreview(mimeType: String?, fileName: String = ""): Boolean =
+    isSvgImageMimeType(mimeType, fileName) || isHeicImageMimeType(mimeType, fileName)
+
+/**
+ * Picks the safe full-screen preview URL from a resolved attachment URL bundle (web
+ * `pickAttachmentPreviewUrl`, `slock#19947`):
+ * - For SVG / HEIC (`rasterOnly = true`): prefers `rasterPreviewUrl`, then `thumbnailUrl`; NEVER
+ *   falls back to raw `target.url`.
+ * - For normal raster images: returns the original `target.url`.
+ */
+internal fun pickAttachmentLightboxPreviewUrl(
+    target: ThreadAttachmentOpenTarget?,
+    rasterOnly: Boolean,
+    preferRasterPreview: Boolean = true,
+): String? {
+    if (target == null) return null
+    val raster = target.rasterPreviewUrl?.trim()?.takeIf { it.isNotEmpty() }
+    val thumb = target.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() }
+    if (rasterOnly) {
+        return if (preferRasterPreview) raster ?: thumb else thumb ?: raster
+    }
+    return target.url.trim().takeIf { it.isNotEmpty() }
+}
+
+/** Web `slock#19947`: a cached entry past `expiresAt` is refreshed, never placed over a good thumbnail. */
+internal fun isAttachmentOpenTargetExpired(
+    target: ThreadAttachmentOpenTarget?,
+    nowEpochMillis: Long,
+): Boolean {
+    val expiresAt = target?.expiresAt?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val parsed = parseRaftTimestampEpochMillisOrNull(expiresAt) ?: return false
+    return parsed <= nowEpochMillis
+}
+
+/**
+ * Shared lightbox URL-bundle resolver: serves fresh cached `{ url, expiresAt, thumbnailUrl,
+ * rasterPreviewUrl }` entries, invalidates and re-fetches when `forceRefresh` is true or when the
+ * cached entry has expired, and caches refreshed bundles under the owner's inline key.
+ */
+internal suspend fun resolveAttachmentLightboxTarget(
+    owner: AuthenticatedRouteOwner?,
+    attachmentId: String,
+    forceRefresh: Boolean,
+    priority: DataRequestPriority,
+    fetchUrl: suspend (DataRequestPriority, String) -> ThreadApiResult<ThreadAttachmentOpenTarget>,
+    onFailure: (ThreadApiResult.Failure) -> Unit = {},
+    cache: RaftFilePreviewAttachmentUrlCache = raftFilePreviewAttachmentUrlCache(),
+    nowEpochMillis: () -> Long = ::defaultNowMillis,
+): ThreadAttachmentOpenTarget? {
+    val cleanId = attachmentId.trim()
+    if (cleanId.isEmpty()) return null
+    val cacheKey = owner?.let { RaftFilePreviewAttachmentUrlCacheKey(it, cleanId, "inline") }
+    if (forceRefresh && cacheKey != null) {
+        cache.invalidate(cacheKey)
+    } else if (cacheKey != null) {
+        val cached = cache.getTarget(cacheKey)
+        if (cached != null && !isAttachmentOpenTargetExpired(cached, nowEpochMillis())) {
+            return cached
+        }
+        if (cached != null) {
+            cache.invalidate(cacheKey)
+        }
+    }
+    return when (val response = fetchUrl(priority, cleanId)) {
+        is ThreadApiResult.Success -> {
+            val normalized =
+                response.data.copy(
+                    url = response.data.url.trim(),
+                    thumbnailUrl = response.data.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
+                    rasterPreviewUrl = response.data.rasterPreviewUrl?.trim()?.takeIf { it.isNotEmpty() },
+                )
+            if (cacheKey != null) {
+                cache.putTarget(
+                    key = cacheKey,
+                    target = normalized,
+                    expiresAtEpochMillis = parseRaftTimestampEpochMillisOrNull(normalized.expiresAt),
+                )
+            }
+            normalized
+        }
+        is ThreadApiResult.Failure -> {
+            onFailure(response)
+            null
+        }
+    }
+}
+
 /** The lightbox in its own full-window layer ([Modal]); Back and Escape close it there too. */
 @Composable
 internal fun RaftImageLightbox(
@@ -265,6 +393,13 @@ internal fun RaftImageLightbox(
     onSaveToPhotos: ((RaftThreadAttachmentItem) -> Unit)? = null,
     /** Optional labeled top-bar action (e.g. "Change" on an editable profile avatar). */
     primaryAction: RaftImageLightboxPrimaryAction? = null,
+    /**
+     * Full attachment URL bundle resolver (`{ url, expiresAt, thumbnailUrl, rasterPreviewUrl }`)
+     * supporting SVG large raster upgrade, expired-entry re-fetch, and guarded error refresh
+     * (web `slock#19947`).
+     */
+    resolveTarget: (suspend (attachmentId: String, forceRefresh: Boolean) -> ThreadAttachmentOpenTarget?)? = null,
+    nowEpochMillis: () -> Long = ::defaultNowMillis,
 ) {
     // The window's top safe area, read in the page (the lightbox covers the whole window).
     val topSafeArea = raftWindowTopSafeAreaPadding()
@@ -281,6 +416,8 @@ internal fun RaftImageLightbox(
             onFullUrlError = onFullUrlError,
             onSaveToPhotos = onSaveToPhotos,
             primaryAction = primaryAction,
+            resolveTarget = resolveTarget,
+            nowEpochMillis = nowEpochMillis,
         )
     }
 }
@@ -309,34 +446,168 @@ internal fun RaftImageLightboxContent(
      */
     onSaveToPhotos: ((RaftThreadAttachmentItem) -> Unit)? = null,
     primaryAction: RaftImageLightboxPrimaryAction? = null,
-    pageImage: @Composable (item: RaftImageLightboxItem, fullUrl: String?, onContentSize: (Size) -> Unit) -> Unit =
-        { item, fullUrl, onContentSize ->
-            RaftImageLightboxRemoteImage(
-                item = item,
-                fullUrl = fullUrl,
-                onContentSize = onContentSize,
-                onFullUrlError = onFullUrlError?.let { handler -> { failed -> handler(item.attachment.id, failed) } },
-            )
-        }
+    resolveTarget: (suspend (attachmentId: String, forceRefresh: Boolean) -> ThreadAttachmentOpenTarget?)? = null,
+    nowEpochMillis: () -> Long = ::defaultNowMillis,
+    pageImageWithError: (@Composable (
+        item: RaftImageLightboxItem,
+        fullUrl: String?,
+        onContentSize: (Size) -> Unit,
+        onImageError: (String) -> Unit,
+    ) -> Unit)? = null,
+    pageImage: (@Composable (item: RaftImageLightboxItem, fullUrl: String?, onContentSize: (Size) -> Unit) -> Unit)? = null,
 ) {
     val items = request.items
     if (items.isEmpty()) return
     val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val currentOnFullUrlError by rememberUpdatedState(onFullUrlError)
+    val currentNowEpochMillis by rememberUpdatedState(nowEpochMillis)
     val pagerState = rememberPagerState(initialPage = request.index.coerceIn(0, items.lastIndex)) { items.size }
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     // Full-size URLs, resolved for the shown page and its neighbours (signed, short-lived: never
     // persisted, only kept while the lightbox is open).
     val fullUrls = remember(items) { mutableStateMapOf<String, String>() }
+    val fullUrlUsesRasterCacheKey = remember(items) { mutableStateMapOf<String, Boolean>() }
+    val resolutionFailedIds = remember(items) { mutableStateMapOf<String, Boolean>() }
+    val initialResolutionAttempted = remember(items) { mutableSetOf<String>() }
+    val refetchedIds = remember(items) { mutableSetOf<String>() }
+    val pendingRetryOnRevisit = remember(items) { mutableSetOf<String>() }
+    val refreshingIds = remember(items) { mutableStateMapOf<String, Boolean>() }
+    val refreshAttempts = remember(items) { mutableStateMapOf<String, Int>() }
     val currentResolve by rememberUpdatedState(resolveFullUrl)
+    val currentResolveTarget by rememberUpdatedState(resolveTarget)
+
+    fun handleImageError(item: RaftImageLightboxItem, failedUrl: String) {
+        val targetId = item.attachment.id
+        currentOnFullUrlError?.invoke(targetId, failedUrl)
+        val resolver = currentResolveTarget ?: return
+        // An offscreen neighbour page failing while another image is shown defers its retry until
+        // visited rather than issuing and discarding a wasted refresh request.
+        val currentShownId = items.getOrNull(pagerState.currentPage)?.attachment?.id
+        if (currentShownId != targetId) {
+            pendingRetryOnRevisit.add(targetId)
+            return
+        }
+        if (!refetchedIds.add(targetId)) return
+        refreshingIds[targetId] = true
+        val rasterOnly = isRasterOnlyImagePreview(item.attachment.mimeType, item.attachment.name)
+        scope.launch {
+            try {
+                val entry = resolver(targetId, true)
+                // Paged on or closed meanwhile: the answer is not for the image shown now, which
+                // keeps its one retry when paged back to (web `slock#19947` / `#triage:#989`).
+                val shownId = items.getOrNull(pagerState.currentPage)?.attachment?.id
+                if (!isActive || shownId != targetId) {
+                    refetchedIds.remove(targetId)
+                    pendingRetryOnRevisit.add(targetId)
+                    return@launch
+                }
+                val nextUrl =
+                    pickAttachmentLightboxPreviewUrl(entry, rasterOnly = rasterOnly, preferRasterPreview = true)
+                if (nextUrl != null && nextUrl != failedUrl) {
+                    fullUrls[targetId] = nextUrl
+                    fullUrlUsesRasterCacheKey[targetId] =
+                        rasterOnly && nextUrl == entry?.rasterPreviewUrl?.trim()
+                    resolutionFailedIds.remove(targetId)
+                    refreshAttempts[targetId] = (refreshAttempts[targetId] ?: 0) + 1
+                }
+            } finally {
+                refreshingIds.remove(targetId)
+            }
+        }
+    }
+
     LaunchedEffect(pagerState, items) {
         snapshotFlow { pagerState.currentPage }.collect { page ->
+            val shownId = items.getOrNull(page)?.attachment?.id
+            if (shownId != null && pendingRetryOnRevisit.remove(shownId)) {
+                refreshAttempts[shownId] = (refreshAttempts[shownId] ?: 0) + 1
+            }
             listOf(page, page + 1, page - 1)
                 .filter { it in items.indices }
-                .map { items[it].attachment.id }
-                .filterNot { fullUrls.containsKey(it) }
-                .forEach { id ->
-                    launch { currentResolve(id)?.trim()?.takeIf { it.isNotBlank() }?.let { fullUrls[id] = it } }
+                .forEach { idx ->
+                    val item = items[idx]
+                    val id = item.attachment.id
+                    val isSvg = isSvgImageMimeType(item.attachment.mimeType, item.attachment.name)
+                    val isRasterOnly = isRasterOnlyImagePreview(item.attachment.mimeType, item.attachment.name)
+                    val existingRaster = item.attachment.rasterPreviewUrl?.trim()?.takeIf { it.isNotEmpty() }
+                    val existingThumb = item.attachment.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() }
+                    if (isRasterOnly) {
+                        if (existingRaster != null) {
+                            if (initialResolutionAttempted.add(id)) {
+                                fullUrls[id] = existingRaster
+                                fullUrlUsesRasterCacheKey[id] = true
+                            }
+                            return@forEach
+                        }
+                        if (existingThumb != null) {
+                            // HEIC has only its thumbnail on the server: ask nothing (web `slock#19947`).
+                            if (!isSvg) return@forEach
+                            // An SVG message row carries only its 320 px thumbnail: show it at once,
+                            // then ask for the server's large raster (up to 2048 px) without ever
+                            // putting an expired URL or raw SVG over the thumbnail.
+                            val resolver = currentResolveTarget ?: return@forEach
+                            if (!initialResolutionAttempted.add(id)) return@forEach
+                            launch {
+                                val held = resolver(id, false)
+                                val expired = isAttachmentOpenTargetExpired(held, currentNowEpochMillis())
+                                val entry = if (expired && isActive) resolver(id, true) else held
+                                val largeRaster = entry?.rasterPreviewUrl?.trim()?.takeIf { it.isNotEmpty() }
+                                if (largeRaster != null && isActive && !fullUrls.containsKey(id)) {
+                                    fullUrls[id] = largeRaster
+                                    fullUrlUsesRasterCacheKey[id] = true
+                                }
+                            }
+                            return@forEach
+                        }
+                        // Raster-only image without an inline thumbnail/raster on the row: resolve
+                        // a safe raster URL from the server, never raw SVG/HEIC.
+                        val resolver = currentResolveTarget
+                        if (!initialResolutionAttempted.add(id)) return@forEach
+                        if (resolver == null) {
+                            resolutionFailedIds[id] = true
+                            return@forEach
+                        }
+                        launch {
+                            val held = resolver(id, false)
+                            val expired = isAttachmentOpenTargetExpired(held, currentNowEpochMillis())
+                            val entry = if (expired && isActive) resolver(id, true) else held
+                            val safeUrl =
+                                pickAttachmentLightboxPreviewUrl(entry, rasterOnly = true, preferRasterPreview = true)
+                            if (isActive && !fullUrls.containsKey(id)) {
+                                if (safeUrl != null) {
+                                    fullUrls[id] = safeUrl
+                                    fullUrlUsesRasterCacheKey[id] = safeUrl == entry?.rasterPreviewUrl?.trim()
+                                    resolutionFailedIds.remove(id)
+                                } else {
+                                    resolutionFailedIds[id] = true
+                                }
+                            }
+                        }
+                        return@forEach
+                    }
+                    if (fullUrls.containsKey(id) || !initialResolutionAttempted.add(id)) return@forEach
+                    launch {
+                        val resolver = currentResolveTarget
+                        val resolvedUrl =
+                            if (resolver != null) {
+                                val held = resolver(id, false)
+                                val expired = isAttachmentOpenTargetExpired(held, currentNowEpochMillis())
+                                val entry = if (expired && isActive) resolver(id, true) else held
+                                entry?.url?.trim()?.takeIf { it.isNotBlank() }
+                            } else {
+                                currentResolve(id)?.trim()?.takeIf { it.isNotBlank() }
+                            }
+                        if (isActive && !fullUrls.containsKey(id)) {
+                            if (resolvedUrl != null) {
+                                fullUrls[id] = resolvedUrl
+                                fullUrlUsesRasterCacheKey[id] = false
+                                resolutionFailedIds.remove(id)
+                            } else {
+                                resolutionFailedIds[id] = true
+                            }
+                        }
+                    }
                 }
         }
     }
@@ -429,13 +700,35 @@ internal fun RaftImageLightboxContent(
                 beyondViewportPageCount = 1,
                 key = { items[it].attachment.id }
             ) { page ->
+                val pageItem = items[page]
+                val pageId = pageItem.attachment.id
                 RaftImageLightboxPage(
-                    item = items[page],
-                    fullUrl = fullUrls[items[page].attachment.id],
+                    item = pageItem,
+                    fullUrl = fullUrls[pageId],
                     selected = pagerState.settledPage == page,
                     onTapOutsideImage = { currentOnDismiss() },
                     onShownZoom = { zoom -> shownZoom.value = zoom },
-                    pageImage = pageImage
+                    pageImage = { item, fullUrl, onContentSize ->
+                        when {
+                            pageImageWithError != null ->
+                                pageImageWithError(item, fullUrl, onContentSize) { failedUrl ->
+                                    handleImageError(item, failedUrl)
+                                }
+                            pageImage != null ->
+                                pageImage(item, fullUrl, onContentSize)
+                            else ->
+                                RaftImageLightboxRemoteImage(
+                                    item = item,
+                                    fullUrl = fullUrl,
+                                    onContentSize = onContentSize,
+                                    fullUrlUsesRasterPreviewCacheKey = fullUrlUsesRasterCacheKey[item.attachment.id] == true,
+                                    refreshAttempt = refreshAttempts[item.attachment.id] ?: 0,
+                                    refreshing = refreshingIds[item.attachment.id] == true,
+                                    resolutionFailed = resolutionFailedIds[item.attachment.id] == true,
+                                    onFullUrlError = { failed -> handleImageError(item, failed) },
+                                )
+                        }
+                    },
                 )
             }
             RaftImageLightboxTopBar(
@@ -541,57 +834,89 @@ private fun RaftImageLightboxRemoteImage(
     item: RaftImageLightboxItem,
     fullUrl: String?,
     onContentSize: (Size) -> Unit,
+    fullUrlUsesRasterPreviewCacheKey: Boolean = false,
+    refreshAttempt: Int = 0,
+    refreshing: Boolean = false,
+    resolutionFailed: Boolean = false,
     onFullUrlError: ((String) -> Unit)? = null,
 ) {
+    val isRasterOnly = isRasterOnlyImagePreview(item.attachment.mimeType, item.attachment.name)
     val explicitThumbnail = item.attachment.thumbnailUrl?.trim()?.takeIf { it.isNotBlank() }
     val inlinePlaceholder = item.inlinePlaceholderUrl?.trim()?.takeIf { it.isNotBlank() }
     val thumbnail = explicitThumbnail ?: inlinePlaceholder
     val originalCacheKey = build.raft.app.image.raftAttachmentOriginalImageCacheKey(item.attachment.id)
+    val rasterPreviewCacheKey = build.raft.app.image.raftAttachmentRasterPreviewImageCacheKey(item.attachment.id)
+    val thumbnailOnlyCacheKey = build.raft.app.image.raftAttachmentThumbnailImageCacheKey(item.attachment.id)
+    val fullCacheKey =
+        when {
+            fullUrlUsesRasterPreviewCacheKey -> rasterPreviewCacheKey
+            isRasterOnly -> thumbnailOnlyCacheKey
+            else -> originalCacheKey
+        }
     val thumbnailCacheKey =
         when {
-            explicitThumbnail != null -> build.raft.app.image.raftAttachmentThumbnailImageCacheKey(item.attachment.id)
-            inlinePlaceholder != null -> originalCacheKey
+            explicitThumbnail != null -> thumbnailOnlyCacheKey
+            inlinePlaceholder != null ->
+                when {
+                    !isRasterOnly -> originalCacheKey
+                    item.inlinePlaceholderUsesRasterCacheKey -> rasterPreviewCacheKey
+                    else -> null
+                }
             else -> null
         }
-    var fullLoaded by remember(fullUrl) { mutableStateOf(false) }
-    var thumbnailFailed by remember(thumbnail) { mutableStateOf(false) }
-    var fullFailed by remember(fullUrl) { mutableStateOf(false) }
+    var fullLoaded by remember(fullUrl, refreshAttempt) { mutableStateOf(false) }
+    var thumbnailFailed by remember(thumbnail, refreshAttempt) { mutableStateOf(false) }
+    var fullFailed by remember(fullUrl, refreshAttempt) { mutableStateOf(false) }
     fun report(state: AsyncImagePainter.State) {
         val image = (state as? AsyncImagePainter.State.Success)?.result?.image ?: return
         onContentSize(Size(image.width.toFloat(), image.height.toFloat()))
     }
     if (thumbnail != null && !fullLoaded) {
-        RaftCachedImage(
-            source = thumbnail,
-            contentDescription = item.attachment.name,
-            contentScale = ContentScale.Fit,
-            cacheKey = thumbnailCacheKey,
-            modifier = Modifier.fillMaxSize(),
-            onImageStateChange = { state ->
-                report(state)
-                if (state is AsyncImagePainter.State.Error) thumbnailFailed = true
-            }
-        )
+        key(thumbnail, refreshAttempt) {
+            RaftCachedImage(
+                source = thumbnail,
+                contentDescription = item.attachment.name,
+                contentScale = ContentScale.Fit,
+                cacheKey = thumbnailCacheKey,
+                modifier = Modifier.fillMaxSize(),
+                onImageStateChange = { state ->
+                    report(state)
+                    if (state is AsyncImagePainter.State.Error) {
+                        thumbnailFailed = true
+                        if (fullUrl == null) {
+                            onFullUrlError?.invoke(thumbnail)
+                        }
+                    }
+                }
+            )
+        }
     }
     if (fullUrl != null) {
-        RaftCachedImage(
-            source = fullUrl,
-            contentDescription = item.attachment.name,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize(),
-            animated = item.mayBeAnimated || build.raft.app.image.raftImageMayBeAnimated(item.attachment.mimeType, item.attachment.name),
-            cacheKey = originalCacheKey,
-            onImageStateChange = { state ->
-                report(state)
-                if (state is AsyncImagePainter.State.Success) fullLoaded = true
-                if (state is AsyncImagePainter.State.Error) {
-                    fullFailed = true
-                    onFullUrlError?.invoke(fullUrl)
+        key(fullUrl, refreshAttempt) {
+            RaftCachedImage(
+                source = fullUrl,
+                contentDescription = item.attachment.name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+                animated = !isRasterOnly && (item.mayBeAnimated || build.raft.app.image.raftImageMayBeAnimated(item.attachment.mimeType, item.attachment.name)),
+                cacheKey = fullCacheKey,
+                onImageStateChange = { state ->
+                    report(state)
+                    if (state is AsyncImagePainter.State.Success) fullLoaded = true
+                    if (state is AsyncImagePainter.State.Error) {
+                        fullFailed = true
+                        onFullUrlError?.invoke(fullUrl)
+                    }
                 }
-            }
-        )
+            )
+        }
     }
-    val failed = fullFailed && (thumbnail == null || thumbnailFailed)
+    val failed =
+        !refreshing &&
+            (
+                (fullFailed && (thumbnail == null || thumbnailFailed)) ||
+                    (fullUrl == null && (resolutionFailed && (thumbnail == null || thumbnailFailed) || (thumbnail != null && thumbnailFailed)))
+                )
     if (failed) {
         RaftText(
             text = stringResource(Res.string.thread_image_preview_unavailable),

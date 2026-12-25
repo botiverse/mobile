@@ -70,6 +70,8 @@ import build.raft.app.RaftFilePreviewInitialDownloadProgress
 import build.raft.app.RaftFilePreviewPayload
 import build.raft.app.RaftImageLightboxItem
 import build.raft.app.RaftImageLightboxRequest
+import build.raft.app.isRasterOnlyImagePreview
+import build.raft.app.pickAttachmentLightboxPreviewUrl
 import build.raft.app.RaftSavedDownloadOpenTarget
 import build.raft.app.RaftThreadComposerPayload
 import build.raft.app.RaftViewerImageEditOpener
@@ -710,13 +712,19 @@ internal class ThreadRouteAttachmentActions(
     private fun currentInlineImageUrlsFor(attachments: Collection<RaftThreadAttachmentItem>): Map<String, String> {
         val owner = routeOwnerProvider()?.normalizedOrNull()
         val urlCache = raftFilePreviewAttachmentUrlCache()
-        val resolved = inlineImageFallbackState.resolvedUrls
         return buildMap {
             attachments.forEach { item ->
                 val id = item.id.trim()
                 if (id.isEmpty()) return@forEach
-                val cached = owner?.let { urlCache.get(RaftFilePreviewAttachmentUrlCacheKey(it, id, "inline")) }
-                val inlineUrl = cached ?: resolved[id]
+                val rasterOnly = isRasterOnlyImagePreview(item.mimeType, item.name)
+                val cachedTarget = owner?.let { urlCache.getTarget(RaftFilePreviewAttachmentUrlCacheKey(it, id, "inline")) }
+                val target = cachedTarget ?: inlineImageFallbackState.resolvedTarget(id)
+                val inlineUrl =
+                    pickAttachmentLightboxPreviewUrl(
+                        target = target,
+                        rasterOnly = rasterOnly,
+                        preferRasterPreview = true,
+                    )
                 if (!inlineUrl.isNullOrBlank()) put(id, inlineUrl)
             }
         }

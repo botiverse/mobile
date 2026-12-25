@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.model.MemberId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -661,5 +662,185 @@ class AgentMigrationStoreTest {
         runCurrent()
         assertNull(store.state.value.runningWorkersLine)
         assertNull(store.state.value.startError)
+    }
+
+    @Test
+    fun firstStatusReadFailureRetriesAfterTwoSecondsAndRecoversActiveMove() = runTest {
+        val network = ScriptedAgentControlsNetworkClient()
+        network.respond("GET", statusPath, 503, """{"error":"temporary outage"}""")
+        network.respond("GET", statusPath, 200, notice("ready"))
+        val store = AgentMigrationStore(RaftAgentControlsApi(network), backgroundScope)
+
+        store.dispatch(AgentMigrationIntent.Watch(agentId, checkPlan = false))
+        runCurrent()
+        assertNull(store.state.value.notice)
+        assertEquals("http_503", store.state.value.statusError?.code)
+        assertEquals(1, network.requests.count { it.path == statusPath })
+
+        advanceTimeBy(AgentMigrationStore.AGENT_MIGRATION_POLL_MS - 1L)
+        runCurrent()
+        assertEquals(1, network.requests.count { it.path == statusPath })
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals("ready", store.state.value.notice?.state)
+        assertNull(store.state.value.statusError)
+    }
+
+    @Test
+    fun refusedStatusRead403Or404IsNotRetriedEvenWithCustomServerCode() = runTest {
+        val refusedResponses =
+            listOf(
+                403 to """{"error":"Forbidden"}""",
+                403 to """{"error":"Forbidden","code":"AGENT_MIGRATION_FORBIDDEN"}""",
+                404 to """{"error":"Not found"}""",
+                404 to """{"error":"Not found","code":"AGENT_NOT_FOUND"}""",
+                401 to """{"error":"Unauthorized"}""",
+            )
+        for ((code, body) in refusedResponses) {
+            val network = ScriptedAgentControlsNetworkClient()
+            network.respond("GET", statusPath, code, body)
+            val store = AgentMigrationStore(RaftAgentControlsApi(network), backgroundScope)
+
+            store.dispatch(AgentMigrationIntent.Watch(agentId, checkPlan = false))
+            runCurrent()
+            assertEquals(1, network.requests.count { it.path == statusPath }, "initial read for HTTP $code")
+
+            advanceTimeBy(60_000L)
+            runCurrent()
+            assertEquals(1, network.requests.count { it.path == statusPath }, "HTTP $code must not be retried")
+            store.dispatch(AgentMigrationIntent.StopWatching)
+        }
+    }
+
+    @Test
+    fun failedReadsAfterIdleSnapshotRetryWithExponentialBackoffUpTo30sAndResetOnAnswer() = runTest {
+        val network = ScriptedAgentControlsNetworkClient()
+        // Initial read says no migration running.
+        network.respond("GET", statusPath, 200, """{"migration":null}""")
+        // Later event-triggered Refresh fails 6 times in a row, then recovers.
+        repeat(6) { network.respond("GET", statusPath, 500, """{"error":"temporary"}""") }
+        network.respond("GET", statusPath, 200, """{"migration":null}""")
+        // Subsequent failure starts backoff over at 2s.
+        network.respond("GET", statusPath, 500, """{"error":"temporary again"}""")
+        network.respond("GET", statusPath, 200, """{"migration":null}""")
+
+        val store = AgentMigrationStore(RaftAgentControlsApi(network), backgroundScope)
+        store.dispatch(AgentMigrationIntent.Watch(agentId, checkPlan = false))
+        runCurrent()
+        assertEquals(1, network.requests.count { it.path == statusPath })
+
+        // Refresh fails -> schedules backoff 2s, 4s, 8s, 16s, 30s, 30s.
+        store.dispatch(AgentMigrationIntent.Refresh)
+        runCurrent()
+        assertEquals(2, network.requests.count { it.path == statusPath })
+
+        val expectedWaits = listOf(2_000L, 4_000L, 8_000L, 16_000L, 30_000L, 30_000L)
+        expectedWaits.forEachIndexed { idx, waitMs ->
+            val countBefore = network.requests.count { it.path == statusPath }
+            advanceTimeBy(waitMs - 1L)
+            runCurrent()
+            assertEquals(countBefore, network.requests.count { it.path == statusPath }, "step $idx must wait full ${waitMs}ms")
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(countBefore + 1, network.requests.count { it.path == statusPath }, "step $idx fires at ${waitMs}ms")
+        }
+        assertNull(store.state.value.statusError, "7th attempt answered and cleared error")
+
+        // Backoff resets after an answer: next failure retries in 2s, not 30s.
+        val countAfterRecovery = network.requests.count { it.path == statusPath }
+        store.dispatch(AgentMigrationIntent.Refresh)
+        runCurrent()
+        assertEquals(countAfterRecovery + 1, network.requests.count { it.path == statusPath })
+        advanceTimeBy(2_000L)
+        runCurrent()
+        assertEquals(countAfterRecovery + 2, network.requests.count { it.path == statusPath })
+        assertNull(store.state.value.statusError)
+    }
+
+    @Test
+    fun unansweredStatusReadTimesOutAfter15sAndRetriesAndStopWatchingCancelsInFlight() = runTest {
+        val neverAnswers = CompletableDeferred<DataResult<AgentMigrationStatusSnapshot>>()
+        val secondHang = CompletableDeferred<DataResult<AgentMigrationStatusSnapshot>>()
+        var calls = 0
+        var cancelledCount = 0
+        val hangingDataSource =
+            object : AgentMigrationDataSource {
+                override suspend fun migrationStatus(
+                    agentId: MemberId,
+                    priority: DataRequestPriority,
+                ): DataResult<AgentMigrationStatusSnapshot> {
+                    calls += 1
+                    return when (calls) {
+                        1 ->
+                            try {
+                                neverAnswers.await()
+                            } catch (cancellation: kotlinx.coroutines.CancellationException) {
+                                cancelledCount += 1
+                                throw cancellation
+                            }
+                        2 -> DataResult.Content(parseSharedAgentMigrationStatus(notice("ready"))!!)
+                        else ->
+                            try {
+                                secondHang.await()
+                            } catch (cancellation: kotlinx.coroutines.CancellationException) {
+                                cancelledCount += 1
+                                throw cancellation
+                            }
+                    }
+                }
+
+                override suspend fun startMigration(
+                    agentId: MemberId,
+                    target: AgentMigrationTarget,
+                    preflightOverride: Boolean,
+                    leaveOut: List<String>,
+                ) = DataResult.Error(ScreenError("unused"))
+
+                override suspend fun cancelMigration(agentId: MemberId, migrationRef: String, expectedRevision: Int) =
+                    DataResult.Error(ScreenError("unused"))
+
+                override suspend fun confirmHostedMigration(agentId: MemberId, migrationRef: String, expectedRevision: Int) =
+                    DataResult.Error(ScreenError("unused"))
+
+                override suspend fun dismissMigration(agentId: MemberId, migrationRef: String, expectedRevision: Int) =
+                    DataResult.Error(ScreenError("unused"))
+
+                override suspend fun billingPlan() = DataResult.Error(ScreenError("unused"))
+            }
+
+        val store = AgentMigrationStore(hangingDataSource, backgroundScope)
+        store.dispatch(AgentMigrationIntent.Watch(agentId, checkPlan = false))
+        runCurrent()
+        assertEquals(1, calls)
+
+        // Just before 15s read timeout: still waiting.
+        advanceTimeBy(AgentMigrationStore.AGENT_MIGRATION_READ_TIMEOUT_MS - 1L)
+        runCurrent()
+        assertNull(store.state.value.statusError)
+
+        // At 15s: read times out, cancels in-flight call, reports error, schedules 2s retry.
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(1, cancelledCount)
+        assertEquals(AgentControlErrorCodes.NetworkError, store.state.value.statusError?.code)
+
+        // 2s later: retry runs and recovers active migration.
+        advanceTimeBy(AgentMigrationStore.AGENT_MIGRATION_POLL_MS)
+        runCurrent()
+        assertEquals(2, calls)
+        assertEquals("ready", store.state.value.notice?.state)
+        assertNull(store.state.value.statusError)
+
+        // Next poll starts call #3 which hangs; StopWatching cancels that in-flight read immediately and stops polling.
+        advanceTimeBy(AgentMigrationStore.AGENT_MIGRATION_POLL_MS)
+        runCurrent()
+        assertEquals(3, calls)
+        store.dispatch(AgentMigrationIntent.StopWatching)
+        runCurrent()
+        assertEquals(2, cancelledCount, "StopWatching must cancel an actively suspended migration status read")
+        advanceTimeBy(30_000L)
+        runCurrent()
+        assertEquals(3, calls)
     }
 }

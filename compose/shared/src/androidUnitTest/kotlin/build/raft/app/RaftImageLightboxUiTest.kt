@@ -22,11 +22,13 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.raft.app.data.ThreadAttachmentOpenTarget
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.formatRaftTimestampLabel
 import build.raft.app.model.raftEpochDayForDate
 import build.raft.app.thread.RaftThreadAttachmentItem
 import build.raft.app.thread.key
+import kotlinx.coroutines.CompletableDeferred
 import build.raft.designsystem.components.LocalRaftFrameInsets
 import build.raft.designsystem.components.LocalRaftWindowTitleBar
 import build.raft.designsystem.components.RaftFrameInsets
@@ -243,6 +245,268 @@ class RaftImageLightboxUiTest {
             onNodeWithTagContentDescription("Close").performMouseInput { click(center) }
             mainClock.advanceTimeBy(500)
             assertEquals(1, calls.dismissed)
+        }
+
+    /** slock #19947: an SVG opens on its 320px thumbnail, then upgrades to the server's large rasterPreviewUrl. */
+    @Test
+    fun svgOpensOnThumbnailThenUpgradesToServerRasterPreview() =
+        runRobolectricComposeUiTest {
+            build.raft.app.data.RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
+            val answer = CompletableDeferred<ThreadAttachmentOpenTarget?>()
+            val requested = mutableListOf<Pair<String, Boolean>>()
+            val shownById = mutableMapOf<String, String?>()
+            val svgItem =
+                RaftImageLightboxItem(
+                    RaftThreadAttachmentItem(
+                        id = "tiger.svg",
+                        name = "tiger.svg",
+                        mimeType = "image/svg+xml",
+                        thumbnailUrl = "/thumb/tiger.svg.webp",
+                    )
+                )
+            setContent {
+                RaftImageLightboxContent(
+                    request = RaftImageLightboxRequest(listOf(svgItem), 0),
+                    resolveFullUrl = { null },
+                    resolveTarget = { id, force ->
+                        requested += id to force
+                        answer.await()
+                    },
+                    onDismiss = {},
+                    onDownload = null,
+                    onOpenWith = null,
+                    pageImageWithError = { item, fullUrl, onContentSize, _ ->
+                        shownById[item.attachment.id] = fullUrl ?: item.attachment.thumbnailUrl
+                        LightboxFixtureImage(item, onContentSize)
+                    },
+                )
+            }
+            mainClock.advanceTimeBy(500)
+            assertEquals("/thumb/tiger.svg.webp", shownById["tiger.svg"])
+            assertEquals(listOf("tiger.svg" to false), requested)
+
+            answer.complete(
+                ThreadAttachmentOpenTarget(
+                    url = "/raw/tiger.svg",
+                    expiresAt = "2999-01-01T00:00:00.000Z",
+                    rasterPreviewUrl = "/large/tiger.webp",
+                )
+            )
+            mainClock.advanceTimeBy(500)
+            assertEquals("/large/tiger.webp", shownById["tiger.svg"])
+        }
+
+    /** slock #19947: SVG without a server rasterPreviewUrl keeps its thumbnail and never renders the raw SVG. */
+    @Test
+    fun svgKeepsThumbnailWhenServerHasNoRasterPreviewNeverRawSvg() =
+        runRobolectricComposeUiTest {
+            build.raft.app.data.RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
+            val shownById = mutableMapOf<String, String?>()
+            val svgItem =
+                RaftImageLightboxItem(
+                    RaftThreadAttachmentItem(
+                        id = "plain.svg",
+                        name = "plain.svg",
+                        mimeType = "image/svg+xml",
+                        thumbnailUrl = "/thumb/plain.svg.webp",
+                    )
+                )
+            setContent {
+                RaftImageLightboxContent(
+                    request = RaftImageLightboxRequest(listOf(svgItem), 0),
+                    resolveFullUrl = { null },
+                    resolveTarget = { _, _ -> ThreadAttachmentOpenTarget(url = "/raw/plain.svg", expiresAt = null) },
+                    onDismiss = {},
+                    onDownload = null,
+                    onOpenWith = null,
+                    pageImageWithError = { item, fullUrl, onContentSize, _ ->
+                        shownById[item.attachment.id] = fullUrl ?: item.attachment.thumbnailUrl
+                        LightboxFixtureImage(item, onContentSize)
+                    },
+                )
+            }
+            mainClock.advanceTimeBy(500)
+            assertEquals("/thumb/plain.svg.webp", shownById["plain.svg"])
+        }
+
+    /** slock #19947: an expired cached SVG rasterPreviewUrl is refreshed before showing, never shown expired. */
+    @Test
+    fun svgRefreshesExpiredCachedRasterPreviewWithoutShowingExpiredUrl() =
+        runRobolectricComposeUiTest {
+            build.raft.app.data.RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
+            val seen = mutableListOf<String?>()
+            val calls = mutableListOf<Boolean>()
+            val svgItem =
+                RaftImageLightboxItem(
+                    RaftThreadAttachmentItem(
+                        id = "old.svg",
+                        name = "old.svg",
+                        mimeType = "image/svg+xml",
+                        thumbnailUrl = "/thumb/old.svg.webp",
+                    )
+                )
+            setContent {
+                RaftImageLightboxContent(
+                    request = RaftImageLightboxRequest(listOf(svgItem), 0),
+                    resolveFullUrl = { null },
+                    resolveTarget = { _, forceRefresh ->
+                        calls += forceRefresh
+                        if (!forceRefresh) {
+                            ThreadAttachmentOpenTarget(
+                                url = "/raw/old.svg",
+                                expiresAt = "2020-01-01T00:00:00.000Z",
+                                rasterPreviewUrl = "/large/expired.webp",
+                            )
+                        } else {
+                            ThreadAttachmentOpenTarget(
+                                url = "/raw/old.svg",
+                                expiresAt = "2999-01-01T00:00:00.000Z",
+                                rasterPreviewUrl = "/large/fresh.webp",
+                            )
+                        }
+                    },
+                    onDismiss = {},
+                    onDownload = null,
+                    onOpenWith = null,
+                    pageImageWithError = { item, fullUrl, onContentSize, _ ->
+                        seen += (fullUrl ?: item.attachment.thumbnailUrl)
+                        LightboxFixtureImage(item, onContentSize)
+                    },
+                )
+            }
+            mainClock.advanceTimeBy(500)
+            assertEquals(listOf(false, true), calls)
+            assertEquals("/large/fresh.webp", seen.last())
+            assertTrue("/large/expired.webp" !in seen, "expired rasterPreviewUrl must never be placed over thumbnail: $seen")
+        }
+
+    /** slock #19947: a failed image's late refresh does not land on the image paged to, and paging back keeps its one retry. */
+    @Test
+    fun failedImageLateRefreshDoesNotLandOnPagedToImageAndKeepsRetryOnRevisit() =
+        runRobolectricComposeUiTest {
+            build.raft.app.data.RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
+            val firstRefresh = CompletableDeferred<ThreadAttachmentOpenTarget?>()
+            val secondRefresh = CompletableDeferred<ThreadAttachmentOpenTarget?>()
+            val refreshCalls = mutableListOf<String>()
+            val shownById = mutableMapOf<String, String?>()
+            val errorTriggers = mutableMapOf<String, (String) -> Unit>()
+            val items =
+                listOf(
+                    RaftImageLightboxItem(
+                        RaftThreadAttachmentItem(
+                            id = "first.svg",
+                            name = "first.svg",
+                            mimeType = "image/svg+xml",
+                            rasterPreviewUrl = "/large/gone.webp",
+                        )
+                    ),
+                    RaftImageLightboxItem(
+                        RaftThreadAttachmentItem(
+                            id = "photo.heic",
+                            name = "photo.heic",
+                            mimeType = "image/heic",
+                            thumbnailUrl = "/thumb/photo.heic.webp",
+                        )
+                    ),
+                )
+            setContent {
+                RaftImageLightboxContent(
+                    request = RaftImageLightboxRequest(items, 0),
+                    resolveFullUrl = { null },
+                    resolveTarget = { id, force ->
+                        if (force) {
+                            refreshCalls += id
+                            if (refreshCalls.size == 1) firstRefresh.await() else secondRefresh.await()
+                        } else {
+                            null
+                        }
+                    },
+                    onDismiss = {},
+                    onDownload = null,
+                    onOpenWith = null,
+                    pageImageWithError = { item, fullUrl, onContentSize, onImageError ->
+                        shownById[item.attachment.id] = fullUrl ?: item.attachment.thumbnailUrl
+                        errorTriggers[item.attachment.id] = onImageError
+                        LightboxFixtureImage(item, onContentSize)
+                    },
+                )
+            }
+            mainClock.advanceTimeBy(500)
+            assertEquals("/large/gone.webp", shownById["first.svg"])
+            assertEquals("/thumb/photo.heic.webp", shownById["photo.heic"])
+
+            // Trigger load error on first.svg, then immediately page to photo.heic before refresh returns.
+            errorTriggers.getValue("first.svg").invoke("/large/gone.webp")
+            press(Key.DirectionRight)
+            assertEquals(listOf("first.svg"), refreshCalls)
+
+            // Late refresh finishes while user is on photo.heic: must NOT update photo.heic or first.svg.
+            firstRefresh.complete(
+                ThreadAttachmentOpenTarget(
+                    url = "/raw/first.svg",
+                    expiresAt = "2999-01-01T00:00:00.000Z",
+                    rasterPreviewUrl = "/large/first-late.webp",
+                )
+            )
+            mainClock.advanceTimeBy(500)
+            assertEquals("/thumb/photo.heic.webp", shownById["photo.heic"])
+            assertEquals("/large/gone.webp", shownById["first.svg"], "dropped late refresh must not mutate off-screen page")
+
+            // Paging back to first.svg keeps its one retry: a subsequent error triggers a fresh fetch.
+            press(Key.DirectionLeft)
+            errorTriggers.getValue("first.svg").invoke("/large/gone.webp")
+            mainClock.advanceTimeBy(500)
+            assertEquals(listOf("first.svg", "first.svg"), refreshCalls)
+            secondRefresh.complete(
+                ThreadAttachmentOpenTarget(
+                    url = "/raw/first.svg",
+                    expiresAt = "2999-01-01T00:00:00.000Z",
+                    rasterPreviewUrl = "/large/first-fresh.webp",
+                )
+            )
+            mainClock.advanceTimeBy(500)
+            assertEquals("/large/first-fresh.webp", shownById["first.svg"])
+        }
+
+    /** slock #19947: a HEIC carrying its thumbnail asks nothing from `/attachments/urls`. */
+    @Test
+    fun heicWithThumbnailDoesNotRequestAttachmentUrls() =
+        runRobolectricComposeUiTest {
+            build.raft.app.data.RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
+            var resolveCalls = 0
+            val shownById = mutableMapOf<String, String?>()
+            val heicItem =
+                RaftImageLightboxItem(
+                    RaftThreadAttachmentItem(
+                        id = "photo.heic",
+                        name = "photo.heic",
+                        mimeType = "image/heic",
+                        thumbnailUrl = "/thumb/photo.heic.webp",
+                    )
+                )
+            setContent {
+                RaftImageLightboxContent(
+                    request = RaftImageLightboxRequest(listOf(heicItem), 0),
+                    resolveFullUrl = {
+                        resolveCalls += 1
+                        "/raw/photo.heic"
+                    },
+                    resolveTarget = { _, _ ->
+                        resolveCalls += 1
+                        ThreadAttachmentOpenTarget(url = "/raw/photo.heic", expiresAt = null)
+                    },
+                    onDismiss = {},
+                    onDownload = null,
+                    onOpenWith = null,
+                    pageImageWithError = { item, fullUrl, onContentSize, _ ->
+                        shownById[item.attachment.id] = fullUrl ?: item.attachment.thumbnailUrl
+                        LightboxFixtureImage(item, onContentSize)
+                    },
+                )
+            }
+            mainClock.advanceTimeBy(500)
+            assertEquals("/thumb/photo.heic.webp", shownById["photo.heic"])
+            assertEquals(0, resolveCalls)
         }
 
     private fun ComposeUiTest.onNodeWithTagContentDescription(label: String) =

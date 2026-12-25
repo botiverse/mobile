@@ -6,6 +6,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -46,15 +48,17 @@ enum class RaftStepStatus { Wait, Process, Finish, Error }
 
 /**
  * One step of [RaftSteps]: its [title] (a short noun phrase), an optional [description] under
- * it, and an optional [icon] that replaces the number of a step that is waiting or in
- * progress (raft-ui `Step icon`), drawn in the marker's ink ([LocalRaftContentColor]) at
- * most 14dp: a [RaftSpinner] for a step that is running now.
+ * it, an optional [icon] that replaces the number of a step that is waiting or in progress
+ * (raft-ui `Step icon`), drawn in the marker's ink ([LocalRaftContentColor]) at most 14dp: a
+ * [RaftSpinner] for a step that is running now, and an optional [titleTrailing] rendered inline
+ * beside [title] (e.g. a running migration step's percent or packed size).
  */
 @Immutable
 class RaftStep(
     val title: String,
     val description: String? = null,
     val icon: (@Composable () -> Unit)? = null,
+    val titleTrailing: (@Composable () -> Unit)? = null,
 )
 
 /** Metrics of [RaftSteps] (raft-ui 0.24 `steps.css`). */
@@ -162,6 +166,7 @@ fun RaftSteps(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RaftStepRow(
     step: RaftStep,
@@ -183,11 +188,26 @@ private fun RaftStepRow(
                 RaftStepMarker(step, index, look, status)
                 // `padding-top: (20 - 18) / 2`: the title's first line is centred on the marker.
                 Column(Modifier.weight(1f).padding(top = (indicator - 18.dp) / 2)) {
-                    RaftText(
-                        step.title,
-                        style = typography.footnote.copy(fontWeight = FontWeight.SemiBold),
-                        color = look.title,
-                    )
+                    if (step.titleTrailing == null) {
+                        RaftText(
+                            step.title,
+                            style = typography.footnote.copy(fontWeight = FontWeight.SemiBold),
+                            color = look.title,
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RaftText(
+                                step.title,
+                                style = typography.footnote.copy(fontWeight = FontWeight.SemiBold),
+                                color = look.title,
+                            )
+                            step.titleTrailing.invoke()
+                        }
+                    }
                     if (step.description != null) {
                         RaftText(
                             step.description,

@@ -19,6 +19,7 @@ import build.raft.app.AgentContextViewRequest
 import build.raft.app.RaftFilePreviewAttachmentUrlCacheKey
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.raftFilePreviewAttachmentUrlCache
+import build.raft.app.resolveAttachmentLightboxTarget
 import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.SecondFactorStepUpDialog
 import build.raft.app.SharedThreadComposerDraftViewModel
@@ -293,27 +294,28 @@ internal fun ThreadRouteDialogs(
                         ?.withQuotedAttachmentComment(comment)
             },
             resolveCommentImageFullUrl = resolveUrl@{ attachmentId ->
-                val cleanId = attachmentId.trim()
-                if (cleanId.isEmpty()) return@resolveUrl null
-                val owner = RaftSharedStoreRegistry.get(bridge).currentAuthenticatedRouteOwner(storeScope)?.normalizedOrNull()
-                val cacheKey = owner?.let { RaftFilePreviewAttachmentUrlCacheKey(it, cleanId, "inline") }
-                cacheKey?.let(raftFilePreviewAttachmentUrlCache()::get)?.let { return@resolveUrl it }
-                when (val response = dataSource.attachmentUrl(DataRequestPriority.Foreground, cleanId, disposition = "inline")) {
-                    is ThreadApiResult.Success -> {
-                        if (cacheKey != null) {
-                            raftFilePreviewAttachmentUrlCache().putTarget(
-                                key = cacheKey,
-                                target = response.data,
-                                expiresAtEpochMillis = parseRaftTimestampEpochMillisOrNull(response.data.expiresAt),
-                            )
-                        }
-                        response.data.url
-                    }
-                    is ThreadApiResult.Failure -> {
-                        bridge.log("thread_comment_image_lightbox status=url_failed attachmentId=${cleanId.take(8)} code=${response.code}")
-                        null
-                    }
-                }
+                resolveAttachmentLightboxTarget(
+                    owner = RaftSharedStoreRegistry.get(bridge).currentAuthenticatedRouteOwner(storeScope)?.normalizedOrNull(),
+                    attachmentId = attachmentId,
+                    forceRefresh = false,
+                    priority = DataRequestPriority.Foreground,
+                    fetchUrl = { priority, cleanId -> dataSource.attachmentUrl(priority, cleanId, disposition = "inline") },
+                    onFailure = { response ->
+                        bridge.log("thread_comment_image_lightbox status=url_failed attachmentId=${attachmentId.trim().take(8)} code=${response.code}")
+                    },
+                )?.url
+            },
+            resolveCommentImageTarget = { attachmentId, forceRefresh ->
+                resolveAttachmentLightboxTarget(
+                    owner = RaftSharedStoreRegistry.get(bridge).currentAuthenticatedRouteOwner(storeScope)?.normalizedOrNull(),
+                    attachmentId = attachmentId,
+                    forceRefresh = forceRefresh,
+                    priority = DataRequestPriority.Foreground,
+                    fetchUrl = { priority, cleanId -> dataSource.attachmentUrl(priority, cleanId, disposition = "inline") },
+                    onFailure = { response ->
+                        bridge.log("thread_comment_image_lightbox status=url_failed attachmentId=${attachmentId.trim().take(8)} code=${response.code}")
+                    },
+                )
             },
             onCommentImageFullUrlError = { attachmentId, failedUrl ->
                 val owner = RaftSharedStoreRegistry.get(bridge).currentAuthenticatedRouteOwner(storeScope)?.normalizedOrNull()

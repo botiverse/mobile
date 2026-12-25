@@ -111,7 +111,6 @@ import build.raft.app.data.SharedHomeShellIntent
 import build.raft.app.data.SharedHomeShellStore
 import build.raft.app.data.RealtimeGuardedDomainEventSinks
 import build.raft.app.data.RaftSharedStoreProvider
-import build.raft.app.data.AgentProfileRefreshCoalescer
 import build.raft.app.data.isAgentCreatedRefresh
 import build.raft.app.data.isAgentProfileUpdate
 import build.raft.app.data.RaftShellStoreScope
@@ -2191,26 +2190,6 @@ internal fun AppShellRealtimeSinkAndNetworkEffects(
     var activeAppShellCanonicalFinalSinks by activeAppShellCanonicalFinalSinksState
     val latestReadySession by latestReadySessionState
     var membersAgentDetailRefreshKey by membersAgentDetailRefreshKeyState
-    val agentProfileRefreshCoalescer = remember(appShellCoroutineScope, appShellServerMembersStore) {
-        AgentProfileRefreshCoalescer(
-            scope = appShellCoroutineScope,
-            jitterMillis = {
-                kotlin.random.Random.nextLong(
-                    0L,
-                    AgentProfileRefreshCoalescer.DEFAULT_MAX_JITTER_MILLIS + 1L,
-                )
-            },
-        ) { serverId, notStartedBefore ->
-            appShellServerMembersStore.refreshAgents(
-                serverId = build.raft.app.model.ServerId(serverId),
-                reason = "realtime_${build.raft.app.data.realtime.RealtimeSocketEvents.AgentUpdated}",
-                notStartedBefore = notStartedBefore,
-            )
-        }
-    }
-    DisposableEffect(agentProfileRefreshCoalescer) {
-        onDispose { agentProfileRefreshCoalescer.cancelAll() }
-    }
     DisposableEffect(
         appShellRealtimeDomainEventOwner,
         homeShellStore,
@@ -2238,13 +2217,11 @@ internal fun AppShellRealtimeSinkAndNetworkEffects(
                     // Server-membership/profile mutations must invalidate the in-session
                     // roster cache; otherwise updated fields (e.g. avatarUrl) stay stale
                     // until process restart. Agents/Machines scopes already refresh through
-                    // their own projections (and `machine:status` triggers a coalesced
-                    // `/agents` recovery at the process realtime owner level), so only
-                    // ServerMembers pays for a full roster refetch — except agent:updated
-                    // (a profile edit, e.g. a new avatar), which re-reads only the agents,
-                    // as web re-reads /api/agents.
+                    // their own projections, and `machine:status`, `agent:updated`, and
+                    // `agent:created` share one 15 s `/agents` broadcast limiter per server
+                    // in `RaftSharedStoreProvider` (web `slock#20050` / `#triage:#888`).
                     if (event.isAgentProfileUpdate() || event.isAgentCreatedRefresh()) {
-                        agentProfileRefreshCoalescer.request(serverId)
+                        sharedStores.onAgentListBroadcastRealtimeEvent(serverId, event.reason)
                         // An open agent Profile shows `GET /agents/:id`, not the roster: it re-reads too.
                         if (event.isAgentProfileUpdate()) {
                             event.updatedAgentIdOrNull()?.let { agentId ->

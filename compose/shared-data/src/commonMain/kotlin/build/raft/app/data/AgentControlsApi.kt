@@ -158,7 +158,8 @@ private data class AgentSubagentInterruptResponseDto(
             serverMessage = serverMessage,
             serverCode = serverCode,
             serverFields = serverFields,
-            traceId = response.traceId
+            traceId = response.traceId,
+            httpStatus = response.code,
         )
     )
 }

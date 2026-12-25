@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @RaftCoreInternalApi interface AgentMigrationDataSource {
     suspend fun migrationStatus(agentId: MemberId, priority: DataRequestPriority): DataResult<AgentMigrationStatusSnapshot>
@@ -113,10 +114,14 @@ import kotlinx.coroutines.launch
 
 /**
  * Migration status and actions for the agent detail page. Mirrors web
- * `createAgentMigrationRealtimeSync`: one read on open, then a 2s poll while
+ * `createAgentMigrationRealtimeSync` (slock#19914): one read on open, then a 2s poll while
  * the latest migration is active (stops when it ends); reads are
- * single-flight with the latest request winning. Actions re-read after they
- * land. Cancel retries on a stale revision like web `AgentMigrationCancelDialog`.
+ * single-flight with the latest request winning. A read without an answer is
+ * given up after [readTimeoutMs] (15 s), and any failed read (other than a
+ * 401/403/404 refusal) is retried with exponential backoff (`pollMs`, `2×`,
+ * `4×`, ..., up to [maxRetryMs] = 30 s) until one is answered, whatever
+ * started it. Actions re-read after they land. Cancel retries on a stale
+ * revision like web `AgentMigrationCancelDialog`.
  *
  * The poll only runs while the page and the app host are visible
  * ([isHostVisible], [AgentMigrationIntent.SetPageVisible]); a poll due while
@@ -127,6 +132,8 @@ import kotlinx.coroutines.launch
     private val dataSource: AgentMigrationDataSource,
     private val scope: CoroutineScope,
     private val pollMs: Long = AGENT_MIGRATION_POLL_MS,
+    private val readTimeoutMs: Long = AGENT_MIGRATION_READ_TIMEOUT_MS,
+    private val maxRetryMs: Long = AGENT_MIGRATION_MAX_RETRY_MS,
     /** The app host's visibility (e.g. `isRaftHostVisible(shellInstanceId)`). */
     private val isHostVisible: () -> Boolean = { true }
 ) {
@@ -140,6 +147,7 @@ import kotlinx.coroutines.launch
     private var readGeneration = 0L
     private var eligibilityGeneration = 0L
     private var runningWorkersGeneration = 0L
+    private var failedReads = 0
     private var watchedActiveRef: String? = null
     private var watchedHostedSwitchRef: String? = null
     private var watching = false
@@ -206,6 +214,7 @@ import kotlinx.coroutines.launch
     private fun stopWatching() {
         watching = false
         pollHeldWhileHidden = false
+        failedReads = 0
         readGeneration += 1
         eligibilityGeneration += 1
         runningWorkersGeneration += 1
@@ -281,21 +290,39 @@ import kotlinx.coroutines.launch
         val generation = readGeneration
         readJob =
             scope.launch {
-                val result = guarded { dataSource.migrationStatus(agentId, priority) }
-                if (generation != readGeneration || mutableState.value.agentId != agentId) return@launch
-                when (result) {
-                    is DataResult.Content -> applySnapshot(result.data.migration?.takeIf { it.agentId == agentId.value })
-                    else -> update { it.copy(loaded = true, statusError = result.toMigrationActionError()) }
+                val timedResult =
+                    if (readTimeoutMs > 0L) {
+                        withTimeoutOrNull(readTimeoutMs) {
+                            guarded { dataSource.migrationStatus(agentId, priority) }
+                        } ?: DataResult.Error(ScreenError(AgentControlErrorCodes.NetworkError))
+                    } else {
+                        guarded { dataSource.migrationStatus(agentId, priority) }
+                    }
+                if (generation != readGeneration || !watching || mutableState.value.agentId != agentId) return@launch
+                when (timedResult) {
+                    is DataResult.Content -> {
+                        failedReads = 0
+                        applySnapshot(timedResult.data.migration?.takeIf { it.agentId == agentId.value })
+                        if (mutableState.value.notice?.isActive == true) {
+                            schedulePoll(generation, pollMs)
+                        }
+                    }
+                    else -> {
+                        update { it.copy(loaded = true, statusError = timedResult.toMigrationActionError()) }
+                        if (!timedResult.isRefusedMigrationStatusRead()) {
+                            val retryDelayMs = migrationStatusRetryDelayMs(pollMs, failedReads, maxRetryMs)
+                            failedReads += 1
+                            schedulePoll(generation, retryDelayMs)
+                        }
+                    }
                 }
-                val active = mutableState.value.notice?.isActive == true
-                if (active) schedulePoll(generation)
             }
     }
 
-    private fun schedulePoll(generation: Long) {
+    private fun schedulePoll(generation: Long, delayMs: Long) {
         pollJob =
             scope.launch {
-                delay(pollMs)
+                delay(delayMs)
                 if (generation != readGeneration || !watching) return@launch
                 if (visibleNow()) {
                     refresh(DataRequestPriority.Background)
@@ -497,9 +524,43 @@ import kotlinx.coroutines.launch
 
     companion object {
         const val AGENT_MIGRATION_POLL_MS = 2_000L
+        /** A migration status read with no answer is given up after 15 s (web `slock#19914`). */
+        const val AGENT_MIGRATION_READ_TIMEOUT_MS = 15_000L
+        /** Longest wait before a failed migration status read is repeated (web `slock#19914`). */
+        const val AGENT_MIGRATION_MAX_RETRY_MS = 30_000L
         private const val MAX_CANCEL_ATTEMPTS = 3
     }
 }
+
+/**
+ * Exponential backoff for failed migration status reads: `pollMs`, `2 * pollMs`, ..., capped at
+ * [maxRetryMs] (web `slock#19914` `Math.min(pollMs * 2 ** failedReads++, MAX_RETRY_MS)`).
+ */
+internal fun migrationStatusRetryDelayMs(pollMs: Long, failedReads: Int, maxRetryMs: Long): Long {
+    val base = pollMs.coerceAtLeast(1L)
+    val cap = maxOf(base, maxRetryMs)
+    var delay = base
+    val steps = failedReads.coerceAtLeast(0)
+    for (i in 0 until steps) {
+        if (delay >= cap) return cap
+        delay = if (delay > cap / 2L) cap else delay * 2L
+    }
+    return minOf(delay, cap)
+}
+
+/** No such agent, or not for this person to see: asking again gives the same answer (web `slock#19914`). */
+private fun DataResult<*>.isRefusedMigrationStatusRead(): Boolean =
+    when (this) {
+        is DataResult.NoPermission -> true
+        is DataResult.Error ->
+            error.httpStatus == 401 ||
+                error.httpStatus == 403 ||
+                error.httpStatus == 404 ||
+                error.code == "http_401" ||
+                error.code == "http_403" ||
+                error.code == "http_404"
+        else -> false
+    }
 
 private fun DataResult<*>.isProPlanRequired(): Boolean =
     this is DataResult.Error && error.serverCode == AgentMigrationErrorCodes.ProPlanRequired

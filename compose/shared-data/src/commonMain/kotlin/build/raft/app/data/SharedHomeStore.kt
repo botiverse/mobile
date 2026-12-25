@@ -86,6 +86,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.time.ComparableTimeMark
+import kotlin.time.TimeSource
 
 @RaftCoreInternalApi enum class SharedConversationIdentitySupplementSource(val precedence: Int) {
     Activity(10),
@@ -117,6 +119,13 @@ private data class HomeNotificationAuthority(
             0L,
             ComputersLiveRefreshCoordinator.DEFAULT_REALTIME_MAX_JITTER_MILLIS + 1L,
         )
+
+/**
+ * At most one realtime broadcast `Machines` notification re-read per Home store in this long;
+ * events arriving during cooldown fold into one trailing re-read (web `slock#20050` /
+ * `#triage:#888`, matching `ComputersLiveRefreshCoordinator.DEFAULT_MIN_REFRESH_INTERVAL_MILLIS`).
+ */
+@RaftCoreInternalApi const val DEFAULT_REALTIME_MACHINE_NOTIFICATION_MIN_INTERVAL_MILLIS = 15_000L
 
 @RaftCoreInternalApi class SharedHomeStore(
     private val authStore: RaftAuthSessionStore,
@@ -302,6 +311,16 @@ private data class HomeNotificationAuthority(
      */
     private val realtimeMachineNotificationDelayMillis: () -> Long = { 0L },
     /**
+     * Minimum interval between throttled realtime `RealtimeRefreshScope.Machines` notification
+     * re-reads (web `slock#20050` / `#triage:#888`, `BROADCAST_REREAD_MIN_INTERVAL_MS = 15_000`).
+     * Interactive upgrade pushes bypass this interval; reconnect bursts fold into at most one
+     * `/machines` notification refresh every 15 s.
+     */
+    private val realtimeMachineNotificationMinIntervalMillis: Long =
+        DEFAULT_REALTIME_MACHINE_NOTIFICATION_MIN_INTERVAL_MILLIS,
+    /** Monotonic clock for [realtimeMachineNotificationMinIntervalMillis]; injectable for virtual time. */
+    private val realtimeMachineNotificationTimeSource: TimeSource.WithComparableMarks = TimeSource.Monotonic,
+    /**
      * Re-reads `GET /servers` on an explicit user Home pull-to-refresh / retry when the cached
      * session still marks the active server as a guest, so a guest promoted to member recovers
      * even if `server:member-updated` was missed (#proj-mobile:#750). Never called on background
@@ -381,6 +400,8 @@ private data class HomeNotificationAuthority(
     private var pendingRealtimeMachineNotificationsJob: Job? = null
     private var activeRealtimeMachineNotificationsJob: Job? = null
     private var pendingMachineNotificationsOnVisible: Boolean = false
+    private var pendingMachineNotificationsBypassCooldownOnVisible: Boolean = false
+    private var lastRealtimeMachineNotificationsStartedAt: ComparableTimeMark? = null
     private val contentByServer = linkedMapOf<ServerId, SharedHomeContentState.Content>()
     private val serverDrawerLoadJobs = linkedMapOf<ServerId, Job>()
     private val serverDrawerRequestGenerations = linkedMapOf<ServerId, Long>()
@@ -2451,6 +2472,22 @@ private data class HomeNotificationAuthority(
             is RealtimeRefreshRequired -> {
                 if (event.scope == RealtimeRefreshScope.Announcements) {
                     Unit
+                } else if (event.scope == RealtimeRefreshScope.Machines) {
+                    // Mirror web `slock#20050` `onVisibilityChange`: mark machine notifications owed
+                    // while Home is hidden so returning inside the 15 s cooldown still waits out
+                    // the remaining cooldown without triggering a full Home reload.
+                    val bypassCooldown = !isThrottledRealtimeMachineNotificationReason(event.reason)
+                    val cancelledPending =
+                        synchronized(notificationOwnerLock) {
+                            pendingMachineNotificationsOnVisible = true
+                            if (bypassCooldown) {
+                                pendingMachineNotificationsBypassCooldownOnVisible = true
+                            }
+                            val pendingJob = pendingRealtimeMachineNotificationsJob
+                            pendingRealtimeMachineNotificationsJob = null
+                            pendingJob
+                        }
+                    cancelledPending?.cancel()
                 } else if (event.updatesHomeSnapshot()) {
                     hiddenHomeSnapshotDirty = true
                     hiddenHomeSnapshotDirtySeq += 1L
@@ -4966,7 +5003,7 @@ private data class HomeNotificationAuthority(
     }
 
     private fun isThrottledRealtimeMachineNotificationReason(reason: String?): Boolean {
-        val normalized = reason?.trim().orEmpty()
+        val normalized = reason?.trim().orEmpty().removePrefix("realtime_")
         return normalized != "sync_changes" &&
             normalized != build.raft.app.data.realtime.RealtimeSocketEvents.ComputerUpgradeProgress &&
             normalized != build.raft.app.data.realtime.RealtimeSocketEvents.ComputerUpgradeDone &&
@@ -4977,6 +5014,17 @@ private data class HomeNotificationAuthority(
 
     private fun scheduleRealtimeMachineNotificationsRefresh(reason: String?) {
         launchRealtimeMachineNotificationsRefresh(throttled = isThrottledRealtimeMachineNotificationReason(reason))
+    }
+
+    private fun remainingRealtimeMachineNotificationCooldownMillisLocked(): Long {
+        if (realtimeMachineNotificationMinIntervalMillis <= 0L) return 0L
+        val lastStarted = lastRealtimeMachineNotificationsStartedAt ?: return 0L
+        val elapsedMillis =
+            (realtimeMachineNotificationTimeSource.markNow() - lastStarted)
+                .inWholeMilliseconds
+                .coerceAtLeast(0L)
+        return (realtimeMachineNotificationMinIntervalMillis - elapsedMillis)
+            .coerceIn(0L, realtimeMachineNotificationMinIntervalMillis)
     }
 
     private fun launchRealtimeMachineNotificationsRefresh(throttled: Boolean) {
@@ -4992,8 +5040,11 @@ private data class HomeNotificationAuthority(
                         toCancel = existingPending
                         pendingRealtimeMachineNotificationsJob = null
                     }
-                    val delayMillis =
+                    val remainingCooldownMillis =
+                        if (throttled) remainingRealtimeMachineNotificationCooldownMillisLocked() else 0L
+                    val baseDelayMillis =
                         if (throttled) realtimeMachineNotificationDelayMillis().coerceAtLeast(0L) else 0L
+                    val delayMillis = maxOf(baseDelayMillis, remainingCooldownMillis)
                     lateinit var scheduled: Job
                     scheduled =
                         scope.launch(start = CoroutineStart.LAZY) {
@@ -5009,6 +5060,10 @@ private data class HomeNotificationAuthority(
                                             if (homeSurfaceVisible) {
                                                 activeRealtimeMachineNotificationsJob = scheduled
                                                 promotedToActive = true
+                                                if (realtimeMachineNotificationMinIntervalMillis > 0L) {
+                                                    lastRealtimeMachineNotificationsStartedAt =
+                                                        realtimeMachineNotificationTimeSource.markNow()
+                                                }
                                                 true
                                             } else {
                                                 pendingMachineNotificationsOnVisible = true
@@ -5044,25 +5099,34 @@ private data class HomeNotificationAuthority(
     }
 
     private fun flushPendingMachineNotificationsIfVisible() {
-        val shouldRefresh =
+        val throttledFlush =
             synchronized(notificationOwnerLock) {
                 if (homeSurfaceVisible && pendingMachineNotificationsOnVisible && pendingRealtimeMachineNotificationsJob?.isPendingOrActive() != true) {
                     pendingMachineNotificationsOnVisible = false
-                    true
+                    val bypassCooldown = pendingMachineNotificationsBypassCooldownOnVisible
+                    pendingMachineNotificationsBypassCooldownOnVisible = false
+                    // Mirror web `slock#20050` `onVisibilityChange`: if still inside the 15s broadcast
+                    // cooldown (and no interactive upgrade bypassed it), schedule after remaining cooldown.
+                    !bypassCooldown && remainingRealtimeMachineNotificationCooldownMillisLocked() > 0L
                 } else {
-                    false
+                    null
                 }
-            }
-        if (shouldRefresh) {
-            launchRealtimeMachineNotificationsRefresh(throttled = false)
-        }
+            } ?: return
+        launchRealtimeMachineNotificationsRefresh(throttled = throttledFlush)
     }
 
-    private fun cancelRealtimeMachineNotificationsLocked(includeActive: Boolean): List<Job> {
+    private fun cancelRealtimeMachineNotificationsLocked(
+        includeActive: Boolean,
+        resetCooldown: Boolean = includeActive,
+    ): List<Job> {
         pendingMachineNotificationsOnVisible = false
+        pendingMachineNotificationsBypassCooldownOnVisible = false
         val jobs = mutableListOf<Job>()
         pendingRealtimeMachineNotificationsJob?.let(jobs::add)
         pendingRealtimeMachineNotificationsJob = null
+        if (resetCooldown) {
+            lastRealtimeMachineNotificationsStartedAt = null
+        }
         if (includeActive) {
             activeRealtimeMachineNotificationsJob?.let(jobs::add)
             activeRealtimeMachineNotificationsJob = null
@@ -5133,11 +5197,16 @@ private data class HomeNotificationAuthority(
         val jobsToCancel =
             synchronized(notificationOwnerLock) {
                 notificationRequestGeneration += 1L
-                val cancelled = cancelRealtimeMachineNotificationsLocked(includeActive = true)
                 val currentServerId =
                     (_state.value.content as? SharedHomeContentState.Content)?.snapshot?.server?.id?.value
                 val authority = session.notificationAuthority(targetServerId)
-                if (currentServerId != authority.serverId || !authority.canManageMachines) {
+                val authorityChanged = currentServerId != authority.serverId || !authority.canManageMachines
+                val cancelled =
+                    cancelRealtimeMachineNotificationsLocked(
+                        includeActive = true,
+                        resetCooldown = authorityChanged,
+                    )
+                if (authorityChanged) {
                     val retained = _state.value.notifications.filterNot { it.id.isMachineHomeNotificationId() }
                     if (retained != _state.value.notifications) {
                         reduceState(_state.value.copy(notifications = retained))
