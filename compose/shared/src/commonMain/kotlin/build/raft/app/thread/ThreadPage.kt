@@ -301,6 +301,7 @@ import build.raft.app.RaftFilePreviewCompressedImageResult
 import build.raft.app.shell.RaftForegroundMessageBanner
 import build.raft.app.RaftImageLightbox
 import build.raft.app.RaftImageLightboxRequest
+import build.raft.app.resolveAttachmentLightboxTarget
 import build.raft.app.RaftInputFocusDismissHost
 import build.raft.app.shell.RaftLinkNavigator
 import build.raft.app.RaftTaskConversationChannelKind
@@ -4156,25 +4157,28 @@ private fun SharedThreadRouteContentContent(
             RaftImageLightbox(
                 request = request,
                 resolveFullUrl = { attachmentId ->
-                    val owner = sharedStores.currentAuthenticatedRouteOwner(storeScope)?.normalizedOrNull()
-                    val cacheKey = owner?.let { RaftFilePreviewAttachmentUrlCacheKey(it, attachmentId.trim(), "inline") }
-                    cacheKey?.let(raftFilePreviewAttachmentUrlCache()::get)?.let { return@RaftImageLightbox it }
-                    when (val response = dataSource.attachmentUrl(DataRequestPriority.Visible, attachmentId, disposition = "inline")) {
-                        is ThreadApiResult.Success -> {
-                            if (cacheKey != null) {
-                                raftFilePreviewAttachmentUrlCache().putTarget(
-                                    key = cacheKey,
-                                    target = response.data,
-                                    expiresAtEpochMillis = parseRaftTimestampEpochMillisOrNull(response.data.expiresAt),
-                                )
-                            }
-                            response.data.url
-                        }
-                        is ThreadApiResult.Failure -> {
+                    resolveAttachmentLightboxTarget(
+                        owner = sharedStores.currentAuthenticatedRouteOwner(storeScope)?.normalizedOrNull(),
+                        attachmentId = attachmentId,
+                        forceRefresh = false,
+                        priority = DataRequestPriority.Visible,
+                        fetchUrl = { priority, id -> dataSource.attachmentUrl(priority, id, disposition = "inline") },
+                        onFailure = { response ->
                             bridge.log("thread_image_lightbox status=url_failed attachmentId=${attachmentId.take(8)} code=${response.code}")
-                            null
-                        }
-                    }
+                        },
+                    )?.url
+                },
+                resolveTarget = { attachmentId, forceRefresh ->
+                    resolveAttachmentLightboxTarget(
+                        owner = sharedStores.currentAuthenticatedRouteOwner(storeScope)?.normalizedOrNull(),
+                        attachmentId = attachmentId,
+                        forceRefresh = forceRefresh,
+                        priority = DataRequestPriority.Visible,
+                        fetchUrl = { priority, id -> dataSource.attachmentUrl(priority, id, disposition = "inline") },
+                        onFailure = { response ->
+                            bridge.log("thread_image_lightbox status=url_failed attachmentId=${attachmentId.take(8)} code=${response.code}")
+                        },
+                    )
                 },
                 onFullUrlError = { attachmentId, failedUrl ->
                     val owner = sharedStores.currentAuthenticatedRouteOwner(storeScope)?.normalizedOrNull()

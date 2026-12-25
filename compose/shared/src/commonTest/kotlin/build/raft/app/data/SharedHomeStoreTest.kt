@@ -1174,6 +1174,8 @@ class SharedHomeStoreTest {
                         delayDraws += 1
                         4_200L
                     },
+                    realtimeMachineNotificationMinIntervalMillis = DEFAULT_REALTIME_MACHINE_NOTIFICATION_MIN_INTERVAL_MILLIS,
+                    realtimeMachineNotificationTimeSource = testScheduler.timeSource,
                 )
             store.accept(SharedHomeIntent.Start)
             runCurrent()
@@ -1223,11 +1225,11 @@ class SharedHomeStoreTest {
             runCurrent()
             assertEquals(2, delayDraws, "interactive upgrade must not draw broadcast jitter")
             assertEquals(3, computersApi.calls.size, "interactive upgrade bypasses waiting jitter")
-            advanceTimeBy(5_000L)
+            advanceTimeBy(15_000L)
             runCurrent()
             assertEquals(3, computersApi.calls.size, "cancelled jittered job must not double-fire")
 
-            // 3. Hiding Home mid-jitter cancels the timer (no hidden /machines fetch) and returning flushes lightweight notification read.
+            // 3. Hiding Home mid-jitter cancels the timer (no hidden /machines fetch) and returning after cooldown flushes immediately.
             store.accept(
                 SharedHomeIntent.ApplyRealtimeEvent(
                     serverId = "server-1",
@@ -1243,8 +1245,115 @@ class SharedHomeStoreTest {
 
             store.accept(SharedHomeIntent.SetSurfaceVisible(true))
             runCurrent()
-            assertEquals(4, computersApi.calls.size, "returning to Home flushes deferred machine notifications")
+            assertEquals(4, computersApi.calls.size, "returning to Home after cooldown flushes deferred machine notifications")
             assertEquals(homeCallsAfterStart, api.calls.count { it == "channels:server-1" }, "deferred machine notifications must not force a full Home reload")
+
+            // 4. Hiding Home mid-cooldown defers the pending refresh; returning while STILL inside the 15s cooldown
+            // waits the remaining cooldown instead of firing immediately (slock#20050).
+            store.accept(
+                SharedHomeIntent.ApplyRealtimeEvent(
+                    serverId = "server-1",
+                    event = RealtimeRefreshRequired(RealtimeRefreshScope.Machines, reason = "machine:updated", serverId = ServerId("server-1")),
+                )
+            )
+            runCurrent()
+            store.accept(SharedHomeIntent.SetSurfaceVisible(false))
+            advanceTimeBy(5_000L)
+            runCurrent()
+            store.accept(SharedHomeIntent.SetSurfaceVisible(true))
+            runCurrent()
+            assertEquals(4, computersApi.calls.size, "still within 15s cooldown on return")
+            advanceTimeBy(9_999L)
+            runCurrent()
+            assertEquals(4, computersApi.calls.size, "1 ms before cooldown elapses")
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(5, computersApi.calls.size, "trailing read fires once 15s cooldown completes")
+
+            // 5. Machine broadcast arriving while Home is ALREADY hidden also respects the 15s cooldown on return
+            // without forcing a full Home reload (slock#20050 onVisibilityChange).
+            store.accept(SharedHomeIntent.SetSurfaceVisible(false))
+            store.accept(
+                SharedHomeIntent.ApplyRealtimeEvent(
+                    serverId = "server-1",
+                    event = RealtimeRefreshRequired(RealtimeRefreshScope.Machines, reason = "machine:updated", serverId = ServerId("server-1")),
+                )
+            )
+            advanceTimeBy(5_000L)
+            runCurrent()
+            assertEquals(5, computersApi.calls.size, "hidden: no read")
+            store.accept(SharedHomeIntent.SetSurfaceVisible(true))
+            runCurrent()
+            assertEquals(5, computersApi.calls.size, "returning within 15s cooldown must wait remaining 10s")
+            assertEquals(homeCallsAfterStart, api.calls.count { it == "channels:server-1" }, "hidden machine broadcast must not force a full Home reload")
+            advanceTimeBy(9_999L)
+            runCurrent()
+            assertEquals(5, computersApi.calls.size)
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(6, computersApi.calls.size, "hidden machine broadcast fires once 15s cooldown completes")
+            scope.cancel()
+        }
+
+    @Test
+    fun realtimeMachineReconnectStormPacesHomeMachineReadsToAtMostOncePerFifteenSeconds() =
+        runTest {
+            val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+            val api = RecordingHomeApi()
+            val computersApi = RecordingComputersApi()
+            val store =
+                SharedHomeStore(
+                    authStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                    dataSource =
+                        source(
+                            api = api,
+                            computersApi = computersApi,
+                            serverMembersStore = SharedServerMembersStore(EmptyMemberRepository, incrementalSyncCoversRoster = { true }),
+                        ),
+                    scope = scope,
+                    realtimeMachineNotificationDelayMillis = { 1_500L },
+                    realtimeMachineNotificationMinIntervalMillis = DEFAULT_REALTIME_MACHINE_NOTIFICATION_MIN_INTERVAL_MILLIS,
+                    realtimeMachineNotificationTimeSource = testScheduler.timeSource,
+                )
+            store.accept(SharedHomeIntent.Start)
+            runCurrent()
+            assertEquals(1, computersApi.calls.size)
+            val readsBeforeStorm = computersApi.calls.size
+
+            // Mirror slock#20050 (#triage:#888): 4 minutes, every 6 s a Computer comes back
+            // (`machine:status`), followed 2 s later by its readiness report (`machine:updated`).
+            for (second in 0 until 240) {
+                if (second % 6 == 0) {
+                    store.accept(
+                        SharedHomeIntent.ApplyRealtimeEvent(
+                            serverId = "server-1",
+                            event = RealtimeRefreshRequired(RealtimeRefreshScope.Machines, reason = "machine:status", serverId = ServerId("server-1")),
+                        )
+                    )
+                }
+                if (second % 6 == 2) {
+                    store.accept(
+                        SharedHomeIntent.ApplyRealtimeEvent(
+                            serverId = "server-1",
+                            event = RealtimeRefreshRequired(RealtimeRefreshScope.Machines, reason = "machine:updated", serverId = ServerId("server-1")),
+                        )
+                    )
+                }
+                advanceTimeBy(1_000L)
+                runCurrent()
+            }
+            advanceTimeBy(20_000L)
+            runCurrent()
+
+            val stormReads = computersApi.calls.size - readsBeforeStorm
+            val cap = 1 + 240 / 15
+            assertTrue(stormReads in 8..cap, "4-minute reconnect storm must stay in 8..$cap /machines reads, got $stormReads")
+
+            // Quiet period afterwards triggers nothing more.
+            val settled = computersApi.calls.size
+            advanceTimeBy(60_000L)
+            runCurrent()
+            assertEquals(settled, computersApi.calls.size)
             scope.cancel()
         }
 

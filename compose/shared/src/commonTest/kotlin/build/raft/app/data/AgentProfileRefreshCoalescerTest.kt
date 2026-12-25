@@ -36,7 +36,12 @@ class AgentProfileRefreshCoalescerTest {
     @Test
     fun anUpdateAfterTheReadStartedSchedulesAnotherRead() = runTest {
         val reads = mutableListOf<String>()
-        val coalescer = AgentProfileRefreshCoalescer(backgroundScope, windowMillis = 1_500) { reads += it }
+        val coalescer =
+            AgentProfileRefreshCoalescer(
+                scope = backgroundScope,
+                windowMillis = 1_500,
+                minRefreshIntervalMillis = 0L,
+            ) { reads += it }
 
         coalescer.request("s1")
         advanceTimeBy(1_501)
@@ -197,6 +202,7 @@ class AgentProfileRefreshCoalescerTest {
             AgentProfileRefreshCoalescer(
                 scope = backgroundScope,
                 windowMillis = 1_500L,
+                minRefreshIntervalMillis = 0L,
                 jitterMillis = {
                     jitterDraws += 1
                     jitterValues.removeFirst()
@@ -260,5 +266,41 @@ class AgentProfileRefreshCoalescerTest {
         assertEquals("s1", observed.single().first)
         assertTrue(observed.single().second >= atSecond, "joined event must advance notStartedBefore")
         assertTrue(observed.single().second > beforeFirst)
+    }
+
+    @Test
+    fun reconnectBurstRespectsFifteenSecondMinRefreshIntervalPerServer() = runTest {
+        val startedAt = mutableListOf<Pair<String, Long>>()
+        val coalescer =
+            AgentProfileRefreshCoalescer(
+                scope = backgroundScope,
+                windowMillis = 1_500L,
+                minRefreshIntervalMillis = AgentProfileRefreshCoalescer.DEFAULT_MIN_REFRESH_INTERVAL_MILLIS,
+                jitterMillis = { 0L },
+                timeSource = testScheduler.timeSource,
+            ) { serverId, _ ->
+                startedAt += serverId to testScheduler.currentTime
+            }
+
+        // 4 minutes: an agent:updated broadcast every 6 s (slock#20050 / #triage:#888).
+        for (second in 0 until 240) {
+            if (second % 6 == 0) coalescer.request("s1")
+            advanceTimeBy(1_000L)
+            runCurrent()
+        }
+        advanceTimeBy(20_000L)
+        runCurrent()
+
+        val s1Times = startedAt.filter { it.first == "s1" }.map { it.second }
+        assertTrue(s1Times.size in 8..17, "4-minute storm must stay <= 17 reads, got ${s1Times.size}: $s1Times")
+        s1Times.zipWithNext().forEach { (prev, next) ->
+            assertTrue(next - prev >= 15_000L, "reads must be >= 15 s apart: $s1Times")
+        }
+
+        // Another server is isolated from s1's cooldown.
+        coalescer.request("s2")
+        advanceTimeBy(1_500L)
+        runCurrent()
+        assertEquals(1, startedAt.count { it.first == "s2" })
     }
 }

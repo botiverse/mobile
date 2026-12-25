@@ -64,23 +64,41 @@ internal suspend fun fetchAttachmentUrlWithRetry(
  */
 internal fun RaftFilePreviewPayload.withImageUrlResult(
     result: ThreadApiResult<ThreadAttachmentOpenTarget>,
-    expiresAtSink: ((String?) -> Unit)? = null
+    targetSink: ((ThreadAttachmentOpenTarget) -> Unit)? = null,
+    expiresAtSink: ((String?) -> Unit)? = null,
 ): RaftFilePreviewPayload {
+    val rasterOnly = isRasterOnlyImagePreview(externalMimeType, externalFileName.ifBlank { name })
     val remoteImageUrl =
         when (result) {
             is ThreadApiResult.Success -> {
                 expiresAtSink?.invoke(result.data.expiresAt)
-                result.data.url.takeIf { it.isNotBlank() }
+                targetSink?.invoke(result.data)
+                pickAttachmentLightboxPreviewUrl(result.data, rasterOnly = rasterOnly, preferRasterPreview = true)
             }
             is ThreadApiResult.Failure -> null
         }
     val thumbnailUrl = currentImageThumbnailUrl() ?: imageUrl?.trim()?.takeIf { it.isNotBlank() }
     val resolvedImageUrl = remoteImageUrl ?: thumbnailUrl
+    val resolvedIsRasterPreview =
+        when {
+            !rasterOnly -> false
+            remoteImageUrl != null && result is ThreadApiResult.Success ->
+                remoteImageUrl == result.data.rasterPreviewUrl?.trim()
+            else -> imageUrlIsRasterPreview && resolvedImageUrl == imageUrl
+        }
+    // For SVG/HEIC, a successful server answer without `rasterPreviewUrl` legitimately keeps the
+    // existing thumbnail rather than flagging a load failure or falling back to raw SVG (slock#19947).
+    val fullLoadFailed =
+        remoteImageUrl == null &&
+            resolvedImageUrl != null &&
+            !(rasterOnly && result is ThreadApiResult.Success)
     return copy(
         kind = "image",
         titleDesc = Res.string.file_preview_image.desc(),
         imageUrl = resolvedImageUrl,
-        imageFullLoadFailed = remoteImageUrl == null && resolvedImageUrl != null,
+        imageUrlIsRasterPreview = resolvedIsRasterPreview,
+        forceRefreshImageUrl = false,
+        imageFullLoadFailed = fullLoadFailed,
         message = "",
         messageDesc =
             if (resolvedImageUrl == null) {
@@ -92,11 +110,12 @@ internal fun RaftFilePreviewPayload.withImageUrlResult(
     )
 }
 
-/** Retry from the failed state: back to the loading page, still showing the thumbnail. */
+/** Retry from the failed state: back to the loading page, still showing the thumbnail, forcing a fresh URL fetch. */
 internal fun RaftFilePreviewPayload.withImageFullLoadRetry(): RaftFilePreviewPayload =
     copy(
         kind = "loading",
         requestedKind = "image",
+        forceRefreshImageUrl = true,
         imageFullLoadFailed = false,
         message = "",
         messageDesc = null,

@@ -1500,6 +1500,7 @@ internal class RaftFilePreviewAttachmentUrlCache(
     private data class CachedEntry(
         val target: ThreadAttachmentOpenTarget,
         val expiresAtMark: TimeMark,
+        val effectiveExpiresAtEpochMillis: Long? = null,
     )
 
     private val lock = SynchronizedObject()
@@ -1514,7 +1515,10 @@ internal class RaftFilePreviewAttachmentUrlCache(
             synchronized(lock) {
                 entries[key] ?: return null
             }
-        return if (!entry.expiresAtMark.hasPassedNow()) entry.target else null
+        val wallClockExpired =
+            entry.effectiveExpiresAtEpochMillis != null &&
+                currentEpochMillis() >= entry.effectiveExpiresAtEpochMillis
+        return if (!entry.expiresAtMark.hasPassedNow() && !wallClockExpired) entry.target else null
     }
 
     /**
@@ -1571,8 +1575,15 @@ internal class RaftFilePreviewAttachmentUrlCache(
                 fallbackTtlMillis ?: return
             }
         if (lifetimeMillis <= 0) return
+        val effectiveExpiresAtEpochMillis =
+            expiresAtEpochMillis?.let { it - expirySafetyMarginMillis.coerceAtLeast(0L) }
         synchronized(lock) {
-            entries[key] = CachedEntry(normalized, timeSource.markNow().plus(lifetimeMillis.milliseconds))
+            entries[key] =
+                CachedEntry(
+                    target = normalized,
+                    expiresAtMark = timeSource.markNow().plus(lifetimeMillis.milliseconds),
+                    effectiveExpiresAtEpochMillis = effectiveExpiresAtEpochMillis,
+                )
             while (entries.size > maxEntries) {
                 val oldest = entries.keys.firstOrNull() ?: break
                 entries.remove(oldest)
@@ -1725,6 +1736,31 @@ private suspend fun RaftFilePreviewRemoteOperationScope.loadPreview(
         payload.kind == "loading" &&
         payload.requestedKind == "image"
     ) {
+        val previewFileName = payload.externalFileName.ifBlank { payload.name }
+        val isSvg = isSvgImageMimeType(payload.externalMimeType, previewFileName)
+        val isRasterOnly = isRasterOnlyImagePreview(payload.externalMimeType, previewFileName)
+        val forceRefresh = payload.forceRefreshImageUrl
+        if (isRasterOnly && !forceRefresh) {
+            val existingRaster = payload.currentRasterPreviewUrl()
+            val existingThumb = payload.currentExplicitImageThumbnailUrl()
+            // Already carrying a server large raster preview (up to 2048 px), or HEIC with its
+            // rasterized thumbnail: open directly without re-asking `/attachments/:id/url` (slock#19947).
+            val readyRasterUrl = existingRaster ?: if (!isSvg) existingThumb else null
+            if (readyRasterUrl != null) {
+                return DataResult.Content(
+                    payload.copy(
+                        kind = "image",
+                        titleDesc = Res.string.file_preview_image.desc(),
+                        imageUrl = readyRasterUrl,
+                        imageUrlIsRasterPreview = existingRaster != null,
+                        forceRefreshImageUrl = false,
+                        message = "",
+                        messageDesc = null,
+                        error = null
+                    )
+                )
+            }
+        }
         val cacheKey =
             owner.normalizedOrNull()?.let { normalizedOwner ->
                 RaftFilePreviewAttachmentUrlCacheKey(
@@ -1733,10 +1769,35 @@ private suspend fun RaftFilePreviewRemoteOperationScope.loadPreview(
                     disposition = "inline"
                 )
             }
+        if (forceRefresh && cacheKey != null) {
+            raftFilePreviewAttachmentUrlCache().invalidate(cacheKey)
+        }
+        val cachedTarget =
+            if (forceRefresh) {
+                null
+            } else {
+                cacheKey?.takeIf { it.attachmentId.isNotBlank() }
+                    ?.let(raftFilePreviewAttachmentUrlCache()::getTarget)
+            }
+        val cachedTargetValid =
+            cachedTarget != null &&
+                !isAttachmentOpenTargetExpired(cachedTarget, raftFilePreviewAttachmentUrlCache().currentEpochMillis())
+        if (cachedTarget != null && !cachedTargetValid && cacheKey != null) {
+            raftFilePreviewAttachmentUrlCache().invalidate(cacheKey)
+        }
         val cachedUrl =
-            cacheKey?.takeIf { it.attachmentId.isNotBlank() }
-                ?.let(raftFilePreviewAttachmentUrlCache()::get)
+            if (cachedTargetValid) {
+                pickAttachmentLightboxPreviewUrl(
+                    target = cachedTarget,
+                    rasterOnly = isRasterOnly,
+                    preferRasterPreview = true,
+                ) ?: if (isRasterOnly) payload.currentExplicitImageThumbnailUrl() else null
+            } else {
+                null
+            }
         if (cachedUrl != null) {
+            val cachedIsRasterPreview =
+                isRasterOnly && cachedUrl == cachedTarget?.rasterPreviewUrl?.trim()
             diagnosticsLogger(
                 "attachment_url cache=hit attachment=${payload.attachmentId.take(8)}"
             )
@@ -1745,6 +1806,8 @@ private suspend fun RaftFilePreviewRemoteOperationScope.loadPreview(
                     kind = "image",
                     titleDesc = Res.string.file_preview_image.desc(),
                     imageUrl = cachedUrl,
+                    imageUrlIsRasterPreview = cachedIsRasterPreview,
+                    forceRefreshImageUrl = false,
                     message = "",
                     messageDesc = null,
                     error = null
@@ -1752,6 +1815,7 @@ private suspend fun RaftFilePreviewRemoteOperationScope.loadPreview(
             )
         }
         var resolvedExpiresAt: String? = null
+        var resolvedTarget: ThreadAttachmentOpenTarget? = null
         val result =
             run { networkClient ->
                 DataResult.Content(
@@ -1761,6 +1825,7 @@ private suspend fun RaftFilePreviewRemoteOperationScope.loadPreview(
                         priority = priority,
                         truncatedPreviewHint = truncatedPreviewHint,
                         expiresAtSink = { resolvedExpiresAt = it },
+                        targetSink = { resolvedTarget = it },
                         diagnosticsLogger = diagnosticsLogger
                     )
                 )
@@ -1768,9 +1833,11 @@ private suspend fun RaftFilePreviewRemoteOperationScope.loadPreview(
         val resolved = (result as? DataResult.Content)?.data
         // A failed load keeps the thumbnail as imageUrl: never cache that as the signed URL.
         if (cacheKey != null && resolved?.kind == "image" && !resolved.imageFullLoadFailed && !resolved.imageUrl.isNullOrBlank()) {
-            raftFilePreviewAttachmentUrlCache().put(
+            val targetToStore =
+                resolvedTarget ?: ThreadAttachmentOpenTarget(url = resolved.imageUrl.orEmpty(), expiresAt = resolvedExpiresAt)
+            raftFilePreviewAttachmentUrlCache().putTarget(
                 key = cacheKey,
-                url = resolved.imageUrl.orEmpty(),
+                target = targetToStore,
                 expiresAtEpochMillis = parseRaftTimestampEpochMillisOrNull(resolvedExpiresAt)
             )
             diagnosticsLogger(
@@ -1834,6 +1901,12 @@ internal data class RaftFilePreviewPayload(
      * preview starts on the inline image instead of a blank loading screen.
      */
     val inlinePlaceholderUrl: String? = null,
+    /** Server-rendered large raster preview URL (up to 2048 px) for `image/svg+xml` (slock#19947). */
+    val rasterPreviewUrl: String? = null,
+    /** True only when [imageUrl] came from a server `rasterPreviewUrl` (guides immutable Coil cache keying). */
+    val imageUrlIsRasterPreview: Boolean = false,
+    /** Set by retry after an expired signed URL fails to decode; skips inline/cache shortcuts to re-sign. */
+    val forceRefreshImageUrl: Boolean = false,
     /** True when the full-size URL could not be loaded and [imageUrl] is only the thumbnail on screen. */
     val imageFullLoadFailed: Boolean = false,
     /** task #351: serialized [RaftFilePreviewXlsxCarrier] payload for the xlsx preview panel. */
@@ -1913,7 +1986,9 @@ internal data class RaftFilePreviewGalleryImage(
     val mimeType: String = "",
     val sizeLabel: String = "",
     val thumbnailUrl: String? = null,
+    val rasterPreviewUrl: String? = null,
     val inlineUrl: String? = null,
+    val inlineUrlIsRasterPreview: Boolean = false,
     val composerImageFileRef: String = "",
     val composerImagePreviewUri: String = "",
     val composerImageSizeBytes: Long? = null,
@@ -5113,10 +5188,20 @@ private fun RaftFilePreviewStandalonePageContent() {
                     )
                 },
                 resolveCommentImageFullUrl = { attachmentId ->
-                    resolveRaftFilePreviewCommentImageFullUrl(
+                    resolveRaftFilePreviewCommentImageTarget(
                         operationScope = remoteOperationScope?.takeIf { remoteAuthorityCurrent },
                         owner = sharedStores.currentAuthenticatedRouteOwner(storeScope)?.normalizedOrNull(),
                         attachmentId = attachmentId,
+                        forceRefresh = false,
+                        log = bridge::log,
+                    )?.url
+                },
+                resolveCommentImageTarget = { attachmentId, forceRefresh ->
+                    resolveRaftFilePreviewCommentImageTarget(
+                        operationScope = remoteOperationScope?.takeIf { remoteAuthorityCurrent },
+                        owner = sharedStores.currentAuthenticatedRouteOwner(storeScope)?.normalizedOrNull(),
+                        attachmentId = attachmentId,
+                        forceRefresh = forceRefresh,
                         log = bridge::log,
                     )
                 },
@@ -5174,39 +5259,30 @@ private suspend fun fetchRaftFilePreviewCommentImageUrls(
     return (authorityResult as? DataResult.Content)?.data ?: ThreadApiResult.Failure(code = 401)
 }
 
-private suspend fun resolveRaftFilePreviewCommentImageFullUrl(
+private suspend fun resolveRaftFilePreviewCommentImageTarget(
     operationScope: RaftFilePreviewRemoteOperationScope?,
     owner: AuthenticatedRouteOwner?,
     attachmentId: String,
+    forceRefresh: Boolean,
     log: (String) -> Unit,
-): String? {
-    val cleanId = attachmentId.trim()
-    if (cleanId.isEmpty()) return null
-    val cacheKey = owner?.let { RaftFilePreviewAttachmentUrlCacheKey(it, cleanId, "inline") }
-    cacheKey?.let(raftFilePreviewAttachmentUrlCache()::get)?.let { return it }
-    val scope = operationScope ?: return null
-    val authorityResult =
-        scope.runThreadApi(diagnosticsLogger = { message -> log("file_preview_comment_lightbox_api $message") }) { threadApi ->
-            threadApi.attachmentUrl(DataRequestPriority.Foreground, cleanId, disposition = "inline")
-        }
-    return when (val response = (authorityResult as? DataResult.Content)?.data) {
-        is ThreadApiResult.Success -> {
-            if (cacheKey != null) {
-                raftFilePreviewAttachmentUrlCache().putTarget(
-                    key = cacheKey,
-                    target = response.data,
-                    expiresAtEpochMillis = parseRaftTimestampEpochMillisOrNull(response.data.expiresAt),
-                )
-            }
-            response.data.url
-        }
-        is ThreadApiResult.Failure -> {
-            log("file_preview_comment_lightbox status=url_failed attachmentId=${cleanId.take(8)} code=${response.code}")
-            null
-        }
-        null -> null
-    }
-}
+): ThreadAttachmentOpenTarget? =
+    resolveAttachmentLightboxTarget(
+        owner = owner,
+        attachmentId = attachmentId,
+        forceRefresh = forceRefresh,
+        priority = DataRequestPriority.Foreground,
+        fetchUrl = { priority, cleanId ->
+            val scope = operationScope ?: return@resolveAttachmentLightboxTarget ThreadApiResult.Failure(code = 401)
+            val authorityResult =
+                scope.runThreadApi(diagnosticsLogger = { message -> log("file_preview_comment_lightbox_api $message") }) { threadApi ->
+                    threadApi.attachmentUrl(priority, cleanId, disposition = "inline")
+                }
+            (authorityResult as? DataResult.Content)?.data ?: ThreadApiResult.Failure(code = 401)
+        },
+        onFailure = { response ->
+            log("file_preview_comment_lightbox status=url_failed attachmentId=${attachmentId.trim().take(8)} code=${response.code}")
+        },
+    )
 
 /**
  * The attachment comments sheet under the preview: the web phone sheet's panel
@@ -5229,6 +5305,7 @@ internal fun RaftFilePreviewAttachmentCommentsPanel(
     routeOwnerProvider: () -> AuthenticatedRouteOwner? = { null },
     fetchCommentImageUrls: (suspend (List<String>) -> ThreadApiResult<Map<String, ThreadAttachmentOpenTarget>>)? = null,
     resolveCommentImageFullUrl: (suspend (String) -> String?)? = null,
+    resolveCommentImageTarget: (suspend (attachmentId: String, forceRefresh: Boolean) -> ThreadAttachmentOpenTarget?)? = null,
     invalidateCommentImageUrl: ((attachmentId: String, failedUrl: String) -> Unit)? = null,
     logger: (String) -> Unit = {},
     modifier: Modifier =
@@ -5240,6 +5317,7 @@ internal fun RaftFilePreviewAttachmentCommentsPanel(
     val currentRouteOwnerProvider by rememberUpdatedState(routeOwnerProvider)
     val currentFetchCommentImageUrls by rememberUpdatedState(fetchCommentImageUrls)
     val currentResolveCommentImageFullUrl by rememberUpdatedState(resolveCommentImageFullUrl)
+    val currentResolveCommentImageTarget by rememberUpdatedState(resolveCommentImageTarget)
     val currentInvalidateCommentImageUrl by rememberUpdatedState(invalidateCommentImageUrl)
     val currentLogger by rememberUpdatedState(logger)
     val hasFetchCommentImageUrls = fetchCommentImageUrls != null
@@ -5300,8 +5378,19 @@ internal fun RaftFilePreviewAttachmentCommentsPanel(
                         images = images,
                         index = index,
                         inlineImageUrlLookup = { id ->
-                            effectiveFallbackHost?.peekCachedUrl?.invoke(id)
-                                ?: effectiveFallbackHost?.state?.resolvedUrls?.get(id)
+                            val image = images.firstOrNull { it.id == id }
+                            val rasterOnly = image != null && isRasterOnlyImagePreview(image.mimeType, image.name)
+                            val target =
+                                effectiveFallbackHost?.peekCachedTarget?.invoke(id)
+                                    ?: effectiveFallbackHost?.state?.resolvedTarget(id)
+                            if (target != null) {
+                                pickAttachmentLightboxPreviewUrl(target, rasterOnly = rasterOnly, preferRasterPreview = true)
+                            } else if (!rasterOnly) {
+                                effectiveFallbackHost?.peekCachedUrl?.invoke(id)
+                                    ?: effectiveFallbackHost?.state?.resolvedUrls?.get(id)
+                            } else {
+                                null
+                            }
                         },
                     )
             },
@@ -5316,6 +5405,18 @@ internal fun RaftFilePreviewAttachmentCommentsPanel(
                     ?: effectiveFallbackHost?.peekCachedUrl?.invoke(attachmentId)
                     ?: effectiveFallbackHost?.state?.resolvedUrls?.get(attachmentId)
             },
+            resolveTarget =
+                currentResolveCommentImageTarget?.let { resolveTarget ->
+                    { attachmentId, forceRefresh ->
+                        resolveTarget(attachmentId, forceRefresh)
+                            ?: if (!forceRefresh) {
+                                effectiveFallbackHost?.peekCachedTarget?.invoke(attachmentId)
+                                    ?: effectiveFallbackHost?.state?.resolvedTarget(attachmentId)
+                            } else {
+                                null
+                            }
+                    }
+                },
             onFullUrlError = { attachmentId, failedUrl ->
                 currentInvalidateCommentImageUrl?.invoke(attachmentId, failedUrl)
             },
@@ -8936,9 +9037,15 @@ internal fun RaftThreadAttachmentItem.toThreadAttachmentLazyPreviewPayload(
         } else {
             null
         }
+    val cleanRasterPreview = rasterPreviewUrl?.trim()?.takeIf { it.isNotBlank() }
+    val rasterOnly = kind == "image" && isRasterOnlyImagePreview(mimeType, name)
     val initialImageUrl =
         if (kind == "image") {
-            thumbnailUrl?.trim()?.takeIf { it.isNotBlank() } ?: inlinePlaceholder
+            if (rasterOnly) {
+                cleanRasterPreview ?: thumbnailUrl?.trim()?.takeIf { it.isNotBlank() } ?: inlinePlaceholder
+            } else {
+                thumbnailUrl?.trim()?.takeIf { it.isNotBlank() } ?: inlinePlaceholder
+            }
         } else {
             null
         }
@@ -8959,6 +9066,8 @@ internal fun RaftThreadAttachmentItem.toThreadAttachmentLazyPreviewPayload(
         meta = genericAttachmentMetaLine(),
         imageUrl = initialImageUrl,
         inlinePlaceholderUrl = inlinePlaceholder,
+        rasterPreviewUrl = cleanRasterPreview,
+        imageUrlIsRasterPreview = rasterOnly && cleanRasterPreview != null && initialImageUrl == cleanRasterPreview,
         messageDesc = Res.string.common_loading.desc(),
         externalFileName = name.ifBlank { "attachment-${id.take(8)}" },
         externalMimeType = mimeType,
@@ -9049,6 +9158,7 @@ internal suspend fun RaftFilePreviewPayload.loadThreadAttachmentPreview(
     priority: DataRequestPriority,
     truncatedPreviewHint: String,
     expiresAtSink: ((String?) -> Unit)? = null,
+    targetSink: ((ThreadAttachmentOpenTarget) -> Unit)? = null,
     diagnosticsLogger: (String) -> Unit = {}
 ): RaftFilePreviewPayload? {
     if (source != RaftFilePreviewSourceThreadAttachment || attachmentId.isBlank() || kind != "loading") return null
@@ -9112,7 +9222,7 @@ internal suspend fun RaftFilePreviewPayload.loadThreadAttachmentPreview(
             )
         wantsMarkdown -> loadThreadMarkdownAttachmentPreview(threadApi, networkClient, priority, truncatedPreviewHint)
         wantsXlsx -> loadThreadXlsxAttachmentPreview(networkClient)
-        wantsImage -> loadThreadImageAttachmentPreview(threadApi, priority, expiresAtSink, diagnosticsLogger)
+        wantsImage -> loadThreadImageAttachmentPreview(threadApi, priority, expiresAtSink, targetSink, diagnosticsLogger)
         wantsVideo -> loadThreadVideoAttachmentPreview(threadApi, priority)
         wantsAudio ->
             loadThreadVideoAttachmentPreview(threadApi, priority, title = Res.string.file_preview_audio.desc(), audioOnly = true)
@@ -9141,6 +9251,7 @@ private suspend fun RaftFilePreviewPayload.loadThreadImageAttachmentPreview(
     threadApi: RaftThreadApiClient,
     priority: DataRequestPriority,
     expiresAtSink: ((String?) -> Unit)? = null,
+    targetSink: ((ThreadAttachmentOpenTarget) -> Unit)? = null,
     diagnosticsLogger: (String) -> Unit = {}
 ): RaftFilePreviewPayload {
     // Kuikly Compose image rendering already caches by source URL through
@@ -9155,7 +9266,7 @@ private suspend fun RaftFilePreviewPayload.loadThreadImageAttachmentPreview(
         ) {
             threadApi.attachmentUrl(priority, attachmentId, disposition = "inline")
         }
-    return withImageUrlResult(result, expiresAtSink)
+    return withImageUrlResult(result, targetSink = targetSink, expiresAtSink = expiresAtSink)
 }
 
 private suspend fun RaftFilePreviewPayload.loadThreadHtmlAttachmentPreview(
@@ -10302,13 +10413,30 @@ internal fun RaftFilePreviewPayloadContent(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         Box(Modifier.fillMaxSize()) {
-                            val originalCacheKey =
-                                if (
-                                    pagePayload.source == RaftFilePreviewSourceThreadAttachment &&
+                            val pageRasterOnly =
+                                isRasterOnlyImagePreview(
+                                    pagePayload.externalMimeType,
+                                    pagePayload.externalFileName.ifBlank { pagePayload.name },
+                                )
+                            val isThreadAttachmentImage =
+                                pagePayload.source == RaftFilePreviewSourceThreadAttachment &&
                                     pagePayload.error.isNullOrBlank() &&
                                     !pagePayload.imageFullLoadFailed
-                                ) {
+                            val originalCacheKey =
+                                if (isThreadAttachmentImage && !pageRasterOnly) {
                                     build.raft.app.image.raftAttachmentOriginalImageCacheKey(pagePayload.attachmentId)
+                                } else {
+                                    null
+                                }
+                            val rasterPreviewCacheKey =
+                                if (isThreadAttachmentImage && pagePayload.imageUrlIsRasterPreview) {
+                                    build.raft.app.image.raftAttachmentRasterPreviewImageCacheKey(pagePayload.attachmentId)
+                                } else {
+                                    null
+                                }
+                            val thumbnailOnlyCacheKey =
+                                if (isThreadAttachmentImage && pageRasterOnly) {
+                                    build.raft.app.image.raftAttachmentThumbnailImageCacheKey(pagePayload.attachmentId)
                                 } else {
                                     null
                                 }
@@ -10322,16 +10450,31 @@ internal fun RaftFilePreviewPayloadContent(
                             val fallbackUrl = pagePayload.currentImageThumbnailUrl()
                             val explicitThumbnail = pagePayload.currentExplicitImageThumbnailUrl()
                             val inlinePlaceholder = pagePayload.currentInlinePlaceholderUrl()
-                            val canKeyPrimaryAsOriginal =
-                                originalCacheKey != null &&
-                                    primaryUrl != null &&
-                                    primaryUrl != explicitThumbnail &&
-                                    (
-                                        pagePayload.kind == "image" ||
-                                            (pagePayload.kind == "loading" && inlinePlaceholder != null && primaryUrl == inlinePlaceholder)
-                                    )
-                            val fallbackIsInlineOriginal =
-                                fallbackUrl != null && explicitThumbnail == null && fallbackUrl == inlinePlaceholder
+                            val primaryCacheKey =
+                                when {
+                                    primaryUrl == null -> null
+                                    rasterPreviewCacheKey != null -> rasterPreviewCacheKey
+                                    pageRasterOnly -> thumbnailOnlyCacheKey
+                                    originalCacheKey != null &&
+                                        primaryUrl != explicitThumbnail &&
+                                        (
+                                            pagePayload.kind == "image" ||
+                                                (pagePayload.kind == "loading" && inlinePlaceholder != null && primaryUrl == inlinePlaceholder)
+                                        ) -> originalCacheKey
+                                    else -> null
+                                }
+                            val fallbackCacheKey =
+                                when {
+                                    fallbackUrl == null -> null
+                                    pageRasterOnly ->
+                                        if (explicitThumbnail != null && fallbackUrl == explicitThumbnail) {
+                                            thumbnailOnlyCacheKey
+                                        } else {
+                                            null
+                                        }
+                                    explicitThumbnail == null && fallbackUrl == inlinePlaceholder -> originalCacheKey
+                                    else -> null
+                                }
                             RaftFilePreviewImagePanel(
                                 source = pagePayload.imageUrl,
                                 fallbackSource = fallbackUrl,
@@ -10341,11 +10484,11 @@ internal fun RaftFilePreviewPayloadContent(
                                 borderWidth = 0.dp,
                                 zoomable = true,
                                 zoomState = zoomState,
-                                animated = pagePayload.raftFilePreviewImageMayAnimate(),
+                                animated = !pageRasterOnly && pagePayload.raftFilePreviewImageMayAnimate(),
                                 // Only the page on screen plays; its neighbours hold their frame.
                                 animationActive = selected,
-                                sourceCacheKey = originalCacheKey.takeIf { canKeyPrimaryAsOriginal },
-                                fallbackCacheKey = originalCacheKey.takeIf { fallbackIsInlineOriginal },
+                                sourceCacheKey = primaryCacheKey,
+                                fallbackCacheKey = fallbackCacheKey,
                                 maxDecodeEdgePx = rememberRaftDisplayImageDecodeEdgePx(),
                                 onImageStateChange = { state ->
                                     if (
@@ -12112,19 +12255,38 @@ internal fun RaftFilePreviewPayload.imageGalleryKeepAliveEntries(
     val seen = LinkedHashSet<Pair<String, String?>>()
     retainedIndices.forEach { index ->
         val galleryImage = imageGallery[index]
+        val rasterOnly = isRasterOnlyImagePreview(galleryImage.mimeType, galleryImage.name)
         val originalCacheKey = build.raft.app.image.raftAttachmentOriginalImageCacheKey(galleryImage.attachmentId)
+        val rasterPreviewCacheKey = build.raft.app.image.raftAttachmentRasterPreviewImageCacheKey(galleryImage.attachmentId)
+        val thumbnailCacheKey = build.raft.app.image.raftAttachmentThumbnailImageCacheKey(galleryImage.attachmentId)
         val thumb = galleryImage.thumbnailUrl?.trim()?.takeIf { it.isNotBlank() }
         thumb?.let { seen += it to null }
+        val galleryRaster = galleryImage.rasterPreviewUrl?.trim()?.takeIf { it.isNotBlank() && it != thumb }
+        galleryRaster?.let { seen += it to rasterPreviewCacheKey }
         galleryImage.inlineUrl
             ?.trim()
-            ?.takeIf { it.isNotBlank() && it != thumb }
-            ?.let { seen += it to originalCacheKey }
+            ?.takeIf { it.isNotBlank() && it != thumb && it != galleryRaster }
+            ?.let { url ->
+                val key =
+                    when {
+                        !rasterOnly -> originalCacheKey
+                        galleryImage.inlineUrlIsRasterPreview -> rasterPreviewCacheKey
+                        else -> null
+                    }
+                seen += url to key
+            }
         resolvedPayloadByAttachmentId[galleryImage.attachmentId]
             ?.takeUnless { it.imageFullLoadFailed || !it.error.isNullOrBlank() }
-            ?.imageUrl
-            ?.trim()
-            ?.takeIf { it.isNotBlank() && it != thumb }
-            ?.let { seen += it to originalCacheKey }
+            ?.let { resolved ->
+                val url = resolved.imageUrl?.trim()?.takeIf { it.isNotBlank() && it != thumb } ?: return@let
+                val key =
+                    when {
+                        resolved.imageUrlIsRasterPreview -> rasterPreviewCacheKey
+                        rasterOnly -> thumbnailCacheKey
+                        else -> originalCacheKey
+                    }
+                seen += url to key
+            }
     }
     return seen.sortedWith(compareBy<Pair<String, String?>>({ it.first }, { it.second.orEmpty() }))
 }
@@ -12241,6 +12403,7 @@ private fun RaftThreadAttachmentItem.toRaftFilePreviewGalleryImage(
         mimeType = mimeType,
         sizeLabel = sizeLabel,
         thumbnailUrl = thumbnailUrl,
+        rasterPreviewUrl = rasterPreviewUrl?.trim()?.takeIf { it.isNotBlank() },
         inlineUrl = inlineUrl?.trim()?.takeIf { it.isNotBlank() },
     )
 
@@ -12281,6 +12444,16 @@ private fun RaftFilePreviewGalleryImage.toPreviewPayload(
             imageGalleryIndex = imageGalleryIndex
         )
     }
+    val rasterOnly = isRasterOnlyImagePreview(mimeType, name)
+    val cleanRasterPreview = rasterPreviewUrl?.trim()?.takeIf { it.isNotBlank() }
+    val resolvedInitialUrl =
+        if (rasterOnly) {
+            cleanRasterPreview
+                ?: thumbnailUrl?.trim()?.takeIf { it.isNotBlank() }
+                ?: inlineUrl?.trim()?.takeIf { it.isNotBlank() }
+        } else {
+            thumbnailUrl?.trim()?.takeIf { it.isNotBlank() } ?: inlineUrl?.trim()?.takeIf { it.isNotBlank() }
+        }
     return previous.copy(
         kind = "loading",
         requestedKind = "image",
@@ -12292,8 +12465,16 @@ private fun RaftFilePreviewGalleryImage.toPreviewPayload(
         meta = meta,
         content = "",
         markdown = false,
-        imageUrl = thumbnailUrl?.trim()?.takeIf { it.isNotBlank() } ?: inlineUrl?.trim()?.takeIf { it.isNotBlank() },
+        imageUrl = resolvedInitialUrl,
         inlinePlaceholderUrl = inlineUrl?.trim()?.takeIf { it.isNotBlank() },
+        rasterPreviewUrl = cleanRasterPreview,
+        imageUrlIsRasterPreview =
+            rasterOnly &&
+                (
+                    (cleanRasterPreview != null && resolvedInitialUrl == cleanRasterPreview) ||
+                        (inlineUrlIsRasterPreview && resolvedInitialUrl == inlineUrl?.trim())
+                    ),
+        forceRefreshImageUrl = false,
         message = "",
         messageDesc = Res.string.common_loading.desc(),
         error = null,
@@ -13563,6 +13744,15 @@ internal fun RaftFilePreviewPayload.currentExplicitImageThumbnailUrl(): String? 
         ?.thumbnailUrl
         ?.trim()
         ?.takeIf { it.isNotBlank() }
+
+internal fun RaftFilePreviewPayload.currentRasterPreviewUrl(): String? =
+    imageGallery
+        .takeIf { it.isNotEmpty() }
+        ?.let { gallery -> gallery[imageGalleryIndex.coerceIn(gallery.indices)] }
+        ?.rasterPreviewUrl
+        ?.trim()
+        ?.takeIf { it.isNotBlank() }
+        ?: rasterPreviewUrl?.trim()?.takeIf { it.isNotBlank() }
 
 internal fun RaftFilePreviewPayload.currentInlinePlaceholderUrl(): String? =
     imageGallery

@@ -144,4 +144,29 @@ class RaftFilePreviewAttachmentUrlCacheTest {
         assertEquals(origTarget, cache.getTarget(origKey))
         assertEquals(readyPlaybackTarget, cache.getTarget(readyPlaybackKey))
     }
+
+    @Test
+    fun wallClockExpiryHonorsSafetyMarginEvenWhenMonotonicClockPausesAcrossSleep() {
+        val cache = RaftFilePreviewAttachmentUrlCache()
+        var now = 4_000_000L
+        cache.currentEpochMillis = { now }
+        val key = RaftFilePreviewAttachmentUrlCacheKey(owner, "svg-sleep", "inline")
+        val target =
+            ThreadAttachmentOpenTarget(
+                url = "https://signed.example/raw.svg",
+                expiresAt = null,
+                rasterPreviewUrl = "https://signed.example/raster.webp",
+            )
+        // 5-minute URL with 60s safety margin -> effective wall-clock expiry at now + 240s.
+        cache.putTarget(key, target, expiresAtEpochMillis = now + 300_000L, expirySafetyMarginMillis = 60_000L)
+        assertEquals(target, cache.getTarget(key))
+
+        // 1 ms before safety margin: still valid.
+        now += 239_999L
+        assertEquals(target, cache.getTarget(key))
+
+        // Entering the 60s safety margin (even though monotonic clock did not advance): must miss.
+        now += 1L
+        assertNull(cache.getTarget(key))
+    }
 }

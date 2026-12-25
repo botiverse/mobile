@@ -6,6 +6,7 @@ import build.raft.app.resources.*
 import build.raft.app.settings.settingsBillingOffersUpgrade
 import build.raft.app.thread.icon
 import build.raft.app.format.RaftFormat
+import build.raft.app.format.RaftFormatLocale
 import build.raft.app.members.LocalMembersRuntimeAccountUsageAccess
 import build.raft.app.members.MembersRuntimeAccountUsageAccess
 import androidx.compose.foundation.layout.Arrangement
@@ -174,6 +175,9 @@ internal object AgentMigrationSectionTestTags {
 
     /** Warning banner naming running Workers in the Move dialog (slock #17536, web `agent-migration-running-workers`). */
     const val RunningWorkersBanner = "agent-migration-running-workers"
+
+    /** Inline progress beside the running step title (`43%` or `1.2 GiB`, slock #19914, web `agent-migration-step-progress`). */
+    const val StepProgress = "agent-migration-step-progress"
 }
 
 /** The target option for the cloud; never a machine id (web `HOSTED_TARGET_CHOICE`). */
@@ -922,6 +926,8 @@ internal fun agentMigrationStepsModel(notice: AgentMigrationNotice): AgentMigrat
 @Composable
 private fun AgentMigrationProgressSteps(notice: AgentMigrationNotice) {
     val model = agentMigrationStepsModel(notice)
+    val stepProgress = if (model.running && model.status == RaftStepStatus.Process) notice.stepProgress() else null
+    val formatLocale = RaftFormatLocale.forLanguageTag(rememberRaftUiLocaleTag())
     val labels =
         if (notice.isHosted) {
             listOf(
@@ -941,12 +947,34 @@ private fun AgentMigrationProgressSteps(notice: AgentMigrationNotice) {
             )
         }
     val spinner: @Composable () -> Unit = { RaftSpinner(size = RaftSpinnerSize.Xs) }
+    val progressText =
+        stepProgress?.let { progress ->
+            when (progress) {
+                is AgentMigrationStepProgress.Percent -> formatAgentMigrationPercent(progress.percent, formatLocale)
+                is AgentMigrationStepProgress.Size -> formatAgentMigrationSize(progress.bytes)
+            }
+        }
     RaftSteps(
         steps =
             labels.mapIndexed { offset, label ->
+                val isRunning = model.marker(offset + 1) == AgentMigrationStepMarker.Spinner
                 RaftStep(
                     title = stringResource(label),
-                    icon = if (model.marker(offset + 1) == AgentMigrationStepMarker.Spinner) spinner else null
+                    icon = if (isRunning) spinner else null,
+                    titleTrailing =
+                        if (isRunning && progressText != null) {
+                            {
+                                RaftText(
+                                    text = progressText,
+                                    modifier = Modifier.testTag(AgentMigrationSectionTestTags.StepProgress),
+                                    style = RaftTheme.typography.monoMeta.copy(fontWeight = FontWeight.Bold),
+                                    color = RaftTheme.colors.foreground,
+                                    maxLines = 1,
+                                )
+                            }
+                        } else {
+                            null
+                        },
                 )
             },
         current = model.current,

@@ -57,16 +57,30 @@ import kotlin.time.TimeSource
     private val pending = mutableMapOf<String, Job>()
     private val active = mutableMapOf<String, MutableSet<Job>>()
     private val latestEventAtByServerId = mutableMapOf<String, ComparableTimeMark>()
+    private val latestReasonByServerId = mutableMapOf<String, String>()
     private val lastRefreshStartedAtByServerId = mutableMapOf<String, ComparableTimeMark>()
 
     fun onMachineStatus(serverId: String) {
+        onAgentListBroadcast(serverId = serverId, reason = REASON)
+    }
+
+    /**
+     * One shared `/agents` broadcast limiter per server for `machine:status`, `agent:updated`, and
+     * `agent:created` (web `slock#20050` / `#triage:#888`): Computers reconnecting one after another
+     * emit `machine:status` followed by `agent:updated` (readiness reports), so sharing one 15 s
+     * limiter guarantees at most one `/agents` re-read per [minRefreshIntervalMillis] regardless
+     * of which broadcast arrived.
+     */
+    fun onAgentListBroadcast(serverId: String, reason: String = REASON) {
         val normalizedServerId = serverId.trim().takeIf { it.isNotBlank() } ?: return
+        val normalizedReason = reason.trim().ifBlank { REASON }
         if (storesForActiveServer(normalizedServerId).isEmpty()) return
         val toStart =
             synchronized(lock) {
                 val eventAt = timeSource.markNow()
                 if (pending[normalizedServerId]?.isPendingOrActive() == true) {
                     latestEventAtByServerId[normalizedServerId] = eventAt
+                    latestReasonByServerId[normalizedServerId] = normalizedReason
                     null
                 } else {
                     val remainingCooldownMillis =
@@ -74,19 +88,21 @@ import kotlin.time.TimeSource
                             val lastStarted = lastRefreshStartedAtByServerId[normalizedServerId]
                             if (lastStarted != null) {
                                 val elapsedMillis = (eventAt - lastStarted).inWholeMilliseconds.coerceAtLeast(0L)
-                                (minRefreshIntervalMillis - elapsedMillis).coerceAtLeast(0L)
+                                (minRefreshIntervalMillis - elapsedMillis).coerceIn(0L, minRefreshIntervalMillis)
                             } else {
                                 0L
                             }
                         } else {
                             0L
                         }
-                    val baseWindowMillis = windowMillis.coerceAtLeast(0L) + jitterMillis().coerceAtLeast(0L)
-                    val delayMillis = maxOf(baseWindowMillis, remainingCooldownMillis)
+                    val delayMillis =
+                        maxOf(windowMillis.coerceAtLeast(0L), remainingCooldownMillis) +
+                            jitterMillis().coerceAtLeast(0L)
                     lateinit var scheduled: Job
                     scheduled =
                         scope.launch(start = CoroutineStart.LAZY) {
                             var notStartedBefore: ComparableTimeMark? = null
+                            var effectiveReason = REASON
                             var promotedToActive = false
                             try {
                                 delay(delayMillis)
@@ -94,21 +110,27 @@ import kotlin.time.TimeSource
                                     if (scheduled.isActive && pending[normalizedServerId] === scheduled) {
                                         pending.remove(normalizedServerId)
                                         val recordedEventAt = latestEventAtByServerId.remove(normalizedServerId)
+                                        val recordedReason = latestReasonByServerId.remove(normalizedServerId)
                                         if (recordedEventAt != null) {
                                             notStartedBefore = recordedEventAt
+                                            effectiveReason = recordedReason ?: REASON
                                             active.getOrPut(normalizedServerId) { mutableSetOf() }.add(scheduled)
+                                            if (minRefreshIntervalMillis > 0L) {
+                                                lastRefreshStartedAtByServerId[normalizedServerId] = timeSource.markNow()
+                                            }
                                             promotedToActive = true
                                         }
                                     }
                                 }
                                 val boundary = notStartedBefore ?: return@launch
                                 coroutineContext.ensureActive()
-                                refreshNow(normalizedServerId, boundary, scheduled)
+                                refreshNow(normalizedServerId, effectiveReason, boundary, scheduled)
                             } finally {
                                 synchronized(lock) {
                                     if (pending[normalizedServerId] === scheduled) {
                                         pending.remove(normalizedServerId)
                                         latestEventAtByServerId.remove(normalizedServerId)
+                                        latestReasonByServerId.remove(normalizedServerId)
                                     }
                                     if (promotedToActive) {
                                         val activeForServer = active[normalizedServerId]
@@ -124,6 +146,7 @@ import kotlin.time.TimeSource
                         }
                     if (scheduled.isPendingOrActive()) {
                         latestEventAtByServerId[normalizedServerId] = eventAt
+                        latestReasonByServerId[normalizedServerId] = normalizedReason
                         pending[normalizedServerId] = scheduled
                         scheduled
                     } else {
@@ -139,6 +162,7 @@ import kotlin.time.TimeSource
         val jobsToCancel =
             synchronized(lock) {
                 latestEventAtByServerId.remove(normalizedServerId)
+                latestReasonByServerId.remove(normalizedServerId)
                 lastRefreshStartedAtByServerId.remove(normalizedServerId)
                 buildList {
                     pending.remove(normalizedServerId)?.let(::add)
@@ -152,6 +176,7 @@ import kotlin.time.TimeSource
         val jobsToCancel =
             synchronized(lock) {
                 latestEventAtByServerId.clear()
+                latestReasonByServerId.clear()
                 lastRefreshStartedAtByServerId.clear()
                 buildList {
                     addAll(pending.values)
@@ -167,6 +192,7 @@ import kotlin.time.TimeSource
 
     private suspend fun refreshNow(
         serverId: String,
+        reason: String,
         notStartedBefore: ComparableTimeMark,
         job: Job,
     ) {
@@ -174,24 +200,17 @@ import kotlin.time.TimeSource
         if (stores.isEmpty()) return
         val stillActive =
             synchronized(lock) {
-                if (active[serverId]?.contains(job) == true) {
-                    if (minRefreshIntervalMillis > 0L) {
-                        lastRefreshStartedAtByServerId[serverId] = timeSource.markNow()
-                    }
-                    true
-                } else {
-                    false
-                }
+                active[serverId]?.contains(job) == true
             }
         if (!stillActive) return
-        logger("machine_status_agents_refresh serverId=$serverId stores=${stores.size}")
+        logger("machine_status_agents_refresh serverId=$serverId reason=$reason stores=${stores.size}")
         coroutineScope {
             stores.forEach { store ->
                 launch {
                     try {
                         store.refreshAgents(
                             serverId = ServerId(serverId),
-                            reason = REASON,
+                            reason = reason,
                             coalesceFreshWithin = coalesceFreshWithin,
                             notStartedBefore = notStartedBefore,
                         )
@@ -211,7 +230,7 @@ import kotlin.time.TimeSource
     companion object {
         const val REASON = "realtime_${RealtimeSocketEvents.MachineStatus}"
         const val DEFAULT_MIN_REFRESH_INTERVAL_MILLIS = 15_000L
-        /** Web `slock#19298` (`createMachinePresenceReconciler`): random 0–3 s spread on top of 1.5 s burst window. */
-        const val DEFAULT_MAX_JITTER_MILLIS = 3_000L
+        /** Web `slock#20050` (`#triage:#888`): random 0–5 s spread shared across broadcast list re-reads. */
+        const val DEFAULT_MAX_JITTER_MILLIS = 5_000L
     }
 }

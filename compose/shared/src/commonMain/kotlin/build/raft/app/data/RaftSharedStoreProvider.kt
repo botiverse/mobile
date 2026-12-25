@@ -3051,6 +3051,11 @@ internal class RaftSharedStoreProvider private constructor(
         machineStatusAgentRefresher.onMachineStatus(serverId)
     }
 
+    internal fun onAgentListBroadcastRealtimeEvent(serverId: String, reason: String) {
+        val normalizedReason = reason.trim().ifBlank { build.raft.app.data.realtime.RealtimeSocketEvents.AgentUpdated }
+        machineStatusAgentRefresher.onAgentListBroadcast(serverId, reason = "realtime_$normalizedReason")
+    }
+
     internal fun onMachinesRealtimeEvent(serverId: String, reason: String) {
         computersLiveRefreshCoordinator.onMachinesRealtimeEvent(serverId, reason)
     }

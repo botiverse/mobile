@@ -103,6 +103,9 @@ import build.raft.app.RaftColor
 import build.raft.app.RaftFilePreviewDownloadStatusTerms
 import build.raft.app.RaftImageLightbox
 import build.raft.app.RaftImageLightboxRequest
+import build.raft.app.data.ThreadAttachmentOpenTarget
+import build.raft.app.isRasterOnlyImagePreview
+import build.raft.app.pickAttachmentLightboxPreviewUrl
 import build.raft.app.RaftImageThumbnailContentScale
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
@@ -666,6 +669,7 @@ internal fun ThreadAttachmentCommentsSheet(
     onResolve: (ThreadAttachmentCommentItem) -> Unit,
     onQuote: (ThreadAttachmentCommentItem) -> Unit,
     resolveCommentImageFullUrl: (suspend (String) -> String?)? = null,
+    resolveCommentImageTarget: (suspend (attachmentId: String, forceRefresh: Boolean) -> ThreadAttachmentOpenTarget?)? = null,
     onCommentImageFullUrlError: ((attachmentId: String, failedUrl: String) -> Unit)? = null,
 ) {
     // Read before entering Modal: its content is rehosted in a native window where the
@@ -764,8 +768,19 @@ internal fun ThreadAttachmentCommentsSheet(
                                     images = images,
                                     index = index,
                                     inlineImageUrlLookup = { id ->
-                                        fallbackHost?.peekCachedUrl?.invoke(id)
-                                            ?: fallbackHost?.state?.resolvedUrls?.get(id)
+                                        val image = images.firstOrNull { it.id == id }
+                                        val rasterOnly = image != null && isRasterOnlyImagePreview(image.mimeType, image.name)
+                                        val target =
+                                            fallbackHost?.peekCachedTarget?.invoke(id)
+                                                ?: fallbackHost?.state?.resolvedTarget(id)
+                                        if (target != null) {
+                                            pickAttachmentLightboxPreviewUrl(target, rasterOnly = rasterOnly, preferRasterPreview = true)
+                                        } else if (!rasterOnly) {
+                                            fallbackHost?.peekCachedUrl?.invoke(id)
+                                                ?: fallbackHost?.state?.resolvedUrls?.get(id)
+                                        } else {
+                                            null
+                                        }
                                     },
                                 )
                         },
@@ -783,6 +798,18 @@ internal fun ThreadAttachmentCommentsSheet(
                     ?: fallbackHost?.peekCachedUrl?.invoke(attachmentId)
                     ?: fallbackHost?.state?.resolvedUrls?.get(attachmentId)
             },
+            resolveTarget =
+                resolveCommentImageTarget?.let { resolveTarget ->
+                    { attachmentId, forceRefresh ->
+                        resolveTarget(attachmentId, forceRefresh)
+                            ?: if (!forceRefresh) {
+                                fallbackHost?.peekCachedTarget?.invoke(attachmentId)
+                                    ?: fallbackHost?.state?.resolvedTarget(attachmentId)
+                            } else {
+                                null
+                            }
+                    }
+                },
             onFullUrlError = onCommentImageFullUrlError,
             onDismiss = { commentImageLightboxRequest = null },
             onDownload = null,

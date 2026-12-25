@@ -794,4 +794,67 @@ class MachineStatusAgentRefresherTest {
         )
         assertEquals(2, repository.agentCalls, "companion post-return read should still coalesce")
     }
+
+    @Test
+    fun machineStatusAndAgentUpdatedShareOneFifteenSecondLimiterDuringReconnectStorm() = runTest {
+        val onlineJson =
+            """[{"id":"agent-1","name":"a1","status":"active","activity":"online","serverId":"server-1"}]"""
+        val registry = ProcessMemberPresenceRegistry()
+        val repository = ScriptedAgentsRepository(membersJson = onlineJson, agentsJson = onlineJson)
+        val core =
+            ProcessServerMembersCore(
+                fetchMembers = repository::getMembers,
+                fetchAgents = repository::getServerAgents,
+                scope = backgroundScope,
+                timeSource = testScheduler.timeSource,
+            )
+        val store = createStore(repository, registry, core)
+        store.refreshMembers(serverId, force = true, reason = "initial")
+
+        val refreshTimes = mutableListOf<Long>()
+        val refresher =
+            MachineStatusAgentRefresher(
+                scope = backgroundScope,
+                storesForActiveServer = { id -> if (id == serverId.value) listOf(store) else emptyList() },
+                windowMillis = 1_500L,
+                minRefreshIntervalMillis = MachineStatusAgentRefresher.DEFAULT_MIN_REFRESH_INTERVAL_MILLIS,
+                jitterMillis = { 0L },
+                timeSource = testScheduler.timeSource,
+                logger = { line ->
+                    if (line.startsWith("machine_status_agents_refresh ")) {
+                        refreshTimes += testScheduler.currentTime
+                    }
+                },
+            )
+
+        // Mirror slock#20050 (#triage:#888): 4 minutes, every 6 s a Computer reconnects
+        // (`machine:status`), followed 2 s later by its readiness report (`agent:updated`).
+        for (second in 0 until 240) {
+            if (second % 6 == 0) {
+                refresher.onMachineStatus(serverId.value)
+            }
+            if (second % 6 == 2) {
+                refresher.onAgentListBroadcast(serverId.value, reason = "realtime_${RealtimeSocketEvents.AgentUpdated}")
+            }
+            advanceTimeBy(1_000L)
+            runCurrent()
+        }
+        advanceTimeBy(20_000L)
+        runCurrent()
+
+        val cap = 1 + 240 / 15
+        assertTrue(
+            repository.agentCalls in 8..cap,
+            "shared limiter must keep /agents reads in 8..$cap over 4 min, got ${repository.agentCalls}",
+        )
+        refreshTimes.zipWithNext().forEach { (prev, next) ->
+            assertTrue(next - prev >= 15_000L, "refreshes must be >= 15 s apart: $refreshTimes")
+        }
+
+        // Quiet period afterwards triggers nothing more.
+        val settled = repository.agentCalls
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertEquals(settled, repository.agentCalls)
+    }
 }
