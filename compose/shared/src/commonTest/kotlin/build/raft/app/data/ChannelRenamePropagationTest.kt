@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -314,10 +315,10 @@ class ChannelRenamePropagationTest {
                 activityPinsStore = pinsStore,
             )
         store.dispatch(SharedActivityIntent.LoadInitial)
-        advanceUntilIdle()
+        runCurrent()
         // Populate a second cached filter view so we verify filterSnapshots patching too.
         store.dispatch(SharedActivityIntent.SetFilter(InboxFilter.Unread))
-        advanceUntilIdle()
+        runCurrent()
 
         store.applyChannelRenamed(ServerId("server-1"), ChannelId("ch-1"), "new-name")
 
@@ -511,9 +512,10 @@ class ChannelRenamePropagationTest {
             )
         store.dispatch(SharedHomeSearchSavedIntent.OpenSaved)
         store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("needle"))
-        advanceUntilIdle()
+        runCurrent()
 
         store.applyChannelRenamed(ServerId("server-1"), ChannelId("ch-1"), "renamed-chan")
+        runCurrent()
 
         assertEquals("renamed-chan", store.state.value.saved.items[0].channelName)
         assertEquals("renamed-chan", store.state.value.saved.items[1].parentChannelName)

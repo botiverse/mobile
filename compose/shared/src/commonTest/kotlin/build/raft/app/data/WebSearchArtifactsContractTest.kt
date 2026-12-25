@@ -28,7 +28,7 @@ class WebSearchArtifactsContractTest {
         assertEquals("pt_7d0c3b5e-9a51-4f7e-8b8e-2f5b1c9d0e11", hit.id)
         assertEquals("Budget for the team", hit.row.summary.title)
         assertEquals(ArtifactKind.Markdown, hit.row.summary.kind)
-        assertEquals(ArtifactHome.Conversation("team", dm = false, private = true), hit.row.summary.home)
+        assertEquals(ArtifactHome.Conversation("team", dm = false, private = true, channelId = "ch-team"), hit.row.summary.home)
         assertEquals("2026-11-12T10:30:00.000Z", hit.row.summary.updatedAt)
         assertEquals("Kirby", hit.row.author.displayName)
         assertEquals("user:user-1", hit.row.author.filterValue)

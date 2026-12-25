@@ -94,7 +94,7 @@ class SharedArtifactSummaryStoreTest {
         val latest = assertIs<ArtifactSummaryAnswer.Ok>(answers["pt_a"]).summary
         assertEquals("Q3 report", latest.title)
         assertEquals(ArtifactKind.Html, latest.kind)
-        assertEquals(ArtifactHome.Conversation("proj-workspace", dm = false), latest.home)
+        assertEquals(ArtifactHome.Conversation("proj-workspace", dm = false, channelId = "c1"), latest.home)
         assertEquals("Revenue grew", latest.description, "no description: the excerpt")
         assertEquals(2, assertIs<ArtifactSummaryAnswer.Ok>(answers["pt_a;version=2"]).summary.version)
         assertEquals(ArtifactSummaryAnswer.Unavailable, answers["pt_gone"])
