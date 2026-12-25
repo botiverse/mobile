@@ -2,6 +2,7 @@
 type: fixed
 area: settings
 platforms: [android, ios, desktop]
+pull_request: 7199
 rollout: flag
 flag: recap_2026_v0
 ---
