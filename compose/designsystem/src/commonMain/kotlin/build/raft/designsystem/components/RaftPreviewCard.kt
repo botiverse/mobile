@@ -839,17 +839,23 @@ fun <T> raftPreviewCardButtonLayout(
     kind: (T) -> RaftPreviewCardButtonKind,
     frameless: (T) -> Boolean,
     linkTakesEmptyRow: Boolean = true,
+    opensItem: (T) -> Boolean = { false },
 ): RaftPreviewCardButtonLayout<T> {
     val executes = buttons.indices.filter { kind(buttons[it]) == RaftPreviewCardButtonKind.Execute }
     val picked =
-        if (executes.isNotEmpty()) {
+        (if (executes.isNotEmpty()) {
             executes.take(RaftPreviewCardDefaults.ItemRowButtons)
         } else if (linkTakesEmptyRow) {
             buttons.indices.filter { kind(buttons[it]) == RaftPreviewCardButtonKind.Link }.take(1)
         } else {
-            // A card whose title is the link (RaftAppLinkCard): every link is in the menu.
+            // A card whose title is the link (RaftAppLinkCard): every link is in the menu,
+            // except the App's first bordered link to the item itself when the row has room
+            // and no other bordered button (Kirby, #proj-apps:#178, slock#20013).
             emptyList()
-        }
+        }).toMutableList()
+    if (!linkTakesEmptyRow && picked.size < RaftPreviewCardDefaults.ItemRowButtons && picked.none { !frameless(buttons[it]) }) {
+        buttons.indices.firstOrNull { !frameless(buttons[it]) && opensItem(buttons[it]) }?.let(picked::add)
+    }
     val row = picked.filter { frameless(buttons[it]) } + picked.filterNot { frameless(buttons[it]) }
     val inRow = picked.toSet()
     return RaftPreviewCardButtonLayout(
@@ -860,14 +866,20 @@ fun <T> raftPreviewCardButtonLayout(
 
 /**
  * Where a block card's [buttons] (in the app's order) go (web `linkCardRowLayout` with a block,
- * botiverse/slock `LinkCardActions.tsx`): the row takes the app's first
+ * botiverse/slock#20013 `linkCardRowLayout.ts`): the row takes the app's first
  * [RaftPreviewCardDefaults.ItemRowButtons] buttons whatever they do (an action, Refresh, a link),
- * but never a link to the item itself ([RaftPreviewCardButton.opensItem]): the card's title opens
- * it. In the row the frameless ones come first and the bordered one last; everything else is in
- * the More menu in the app's order.
+ * except links to the item itself ([RaftPreviewCardButton.opensItem]), which go in the menu since
+ * the card's title opens it. A bordered (`!frameless`) link to the item is how an App marks opening
+ * the item as the card's main action (e.g. Vault's "Add the key in Vault"): the first one goes in
+ * the row last when no other button there is bordered and the row has a free place (Kirby,
+ * #proj-apps:#178). In the row frameless buttons come first and the bordered one last; everything
+ * else is in the More menu in the app's order.
  */
 fun raftAppLinkCardButtonLayout(buttons: List<RaftPreviewCardButton>): RaftPreviewCardButtonLayout<RaftPreviewCardButton> {
-    val picked = buttons.indices.filterNot { buttons[it].opensItem }.take(RaftPreviewCardDefaults.ItemRowButtons)
+    val picked = buttons.indices.filterNot { buttons[it].opensItem }.take(RaftPreviewCardDefaults.ItemRowButtons).toMutableList()
+    if (picked.size < RaftPreviewCardDefaults.ItemRowButtons && picked.none { !buttons[it].frameless }) {
+        buttons.indices.firstOrNull { !buttons[it].frameless && buttons[it].opensItem }?.let(picked::add)
+    }
     val row = picked.filter { buttons[it].frameless } + picked.filterNot { buttons[it].frameless }
     val inRow = picked.toSet()
     return RaftPreviewCardButtonLayout(
@@ -881,7 +893,13 @@ fun raftPreviewCardButtonLayout(
     buttons: List<RaftPreviewCardButton>,
     linkTakesEmptyRow: Boolean = true,
 ): RaftPreviewCardButtonLayout<RaftPreviewCardButton> =
-    raftPreviewCardButtonLayout(buttons, kind = { it.kind }, frameless = { it.frameless }, linkTakesEmptyRow = linkTakesEmptyRow)
+    raftPreviewCardButtonLayout(
+        buttons = buttons,
+        kind = { it.kind },
+        frameless = { it.frameless },
+        linkTakesEmptyRow = linkTakesEmptyRow,
+        opensItem = { it.opensItem },
+    )
 
 /**
  * raft-ui `PreviewCardActions` on an item card (web `LinkCardActions`): [buttons] laid out by

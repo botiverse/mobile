@@ -176,7 +176,9 @@ internal fun RaftAppLinkCardV2.blockCardButtons(
             )
         }
     val goesToTheLink = buttonsInOrder().any { (it.action as? RaftLinkCardButtonAction.Navigate)?.url == url }
-    return if (goesToTheLink) app else app + openLink.copy(opensItem = true)
+    // Raft's fallback Open Link stays in the ⋯ menu (frameless = true so it is never promoted into
+    // the action row like an App's own bordered navigate-to-item button, slock#20013).
+    return if (goesToTheLink) app else app + openLink.copy(opensItem = true, frameless = true)
 }
 
 /** The card's Buttons in the App's order: depth first from the root, a Stack's children as listed. */
