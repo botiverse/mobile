@@ -34,8 +34,9 @@ import kotlinx.serialization.json.JsonObject
 /** Field id pattern (`MESSAGE_CARD_FORM_FIELD_ID`, same as `LINK_CARD_ACTION_ID`). */
 @RaftCoreInternalApi val MESSAGE_CARD_FORM_FIELD_ID = Regex("^[a-z][a-z0-9_]{0,31}$")
 
-/** Line breaks forbidden in form labels, placeholders, defaults, and TextInput values (`CARD_LINE_BREAK`). */
+/** Line breaks forbidden in form labels, placeholders, defaults, TextInput, and SecretInput values (`CARD_LINE_BREAK`). */
 private val CARD_LINE_BREAK = Regex("\\r\\n|[\\n\\r\\u000B\\u000C\\u001C\\u001D\\u001E\\u0085\\u2028\\u2029]")
+private val CARD_TRAILING_LINE_BREAKS = Regex("(?:\\r\\n|[\\n\\r\\u000B\\u000C\\u001C\\u001D\\u001E\\u0085\\u2028\\u2029])+$")
 
 /** A form on an acting button: 1 to 4 [TextInput] or [SecretInput] fields, each id unique. */
 data class RaftMessageCardForm(
@@ -184,10 +185,10 @@ private fun isOneLineCardText(value: String, maxCodePoints: Int): Boolean =
     if (value.isEmpty()) return if (field.required) RaftMessageCardFormProblem.Required else null
     return when (field) {
         is RaftMessageCardFormField.SecretInput ->
-            if (messageCardUtf8ByteLength(value) > MESSAGE_CARD_FORM_SECRET_INPUT_MAX_BYTES) {
-                RaftMessageCardFormProblem.TooLong
-            } else {
-                null
+            when {
+                CARD_LINE_BREAK.containsMatchIn(value) -> RaftMessageCardFormProblem.OneLine
+                messageCardUtf8ByteLength(value) > MESSAGE_CARD_FORM_SECRET_INPUT_MAX_BYTES -> RaftMessageCardFormProblem.TooLong
+                else -> null
             }
         is RaftMessageCardFormField.TextInput -> {
             val limit = field.maxLength ?: MESSAGE_CARD_FORM_TEXT_INPUT_MAX_LENGTH
@@ -247,6 +248,16 @@ private fun isOneLineCardText(value: String, maxCodePoints: Int): Boolean =
         if (value.isNotEmpty()) secrets[field.id] = value
     }
     return secrets
+}
+
+/**
+ * Sanitizes a candidate edit/paste for a SecretInput: strips trailing line breaks that often ride
+ * along when copying a key, and returns null if any internal or leading line break remains so the
+ * caller refuses the whole edit without altering existing text.
+ */
+@RaftCoreInternalApi fun messageCardSanitizeSecretInput(candidateValue: String): String? {
+    val stripped = CARD_TRAILING_LINE_BREAKS.replace(candidateValue, "")
+    return if (CARD_LINE_BREAK.containsMatchIn(stripped)) null else stripped
 }
 
 /** Whether [candidateValue] fits a SecretInput's 4096 UTF-8 byte cap without truncation. */
