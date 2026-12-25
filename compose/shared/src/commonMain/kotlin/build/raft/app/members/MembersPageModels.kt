@@ -1093,6 +1093,35 @@ internal fun membersInitialAgentDetailTabForLaunch(
 }
 
 /**
+ * Resolves the initial tab passed to [MembersDetailContent]:
+ * - Without private agent surface access, always pins Profile.
+ * - Under `agent_profile_v2`, only an explicit deep link (Usage, Reminders, etc.) pushes a sub-page;
+ *   legacy `agentPanelTabOrder` is ignored so normal opens land on the grouped Profile root page
+ *   (matching web `rightPanelUrlSync.ts`).
+ * - Under the legacy tabbed profile, falls back to [legacyInitialTabForRender].
+ */
+internal fun membersResolvedInitialAgentDetailTab(
+    allowsPrivateAgentSurfaces: Boolean,
+    agentProfileV2Enabled: Boolean,
+    explicitInitialTab: MembersAgentDetailTab?,
+    legacyInitialTabForRender: MembersAgentDetailTab?,
+): MembersAgentDetailTab? =
+    when {
+        !allowsPrivateAgentSurfaces -> MembersAgentDetailTab.Profile
+        agentProfileV2Enabled -> explicitInitialTab
+        else -> legacyInitialTabForRender
+    }
+
+/**
+ * Server id used to evaluate `agent_profile_v2` for an opened agent profile: always the viewer's
+ * active server ([MemberDetailRouteState.Agent.viewerServer]), matching web `AgentDetailPanel`
+ * (`useServerFeatureFlag`), so peer agents from another server in a joint channel still render
+ * the grouped v2 bounded profile when the viewer's server has `agent_profile_v2` enabled.
+ */
+internal fun agentProfileV2FlagServerId(route: MemberDetailRouteState.Agent): String =
+    route.viewerServer.id.value
+
+/**
  * Initial agent tab. With the order known the first ordered tab is the default (null), like web's
  * AgentDetailPanel; only an open that gave up waiting for the order pins Profile, so the order
  * arriving later reorders the strip without moving the selection.
