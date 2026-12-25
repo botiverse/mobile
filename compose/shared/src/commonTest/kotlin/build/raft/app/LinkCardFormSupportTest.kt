@@ -118,7 +118,7 @@ class LinkCardFormSupportTest {
     }
 
     @Test
-    fun `parses v3 link card with SecretInput form, encryption key, client key, handle_exp, and cardRevision`() {
+    fun `parses v3 link card with SecretInput form and encryption key and client key and handle_exp and cardRevision`() {
         val body =
             """{
                 "items": [{
@@ -347,7 +347,7 @@ class LinkCardFormSupportTest {
     }
 
     @Test
-    fun `expired link-card form stays open and restores secrets when description changes, then executes on second confirm`() = runTest {
+    fun `expired link-card form stays open and restores secrets when description changes then executes on second confirm`() = runTest {
         val action = RaftLinkCardButtonAction.Execute("save", confirm = true, form = secretForm)
         var now = 1_000_000L
         val initialSeal = RaftLinkCardSealTo(keyA, "vault", handleExp = 1_600L, revision = "cr-1")
@@ -420,7 +420,7 @@ class LinkCardFormSupportTest {
     }
 
     @Test
-    fun `transient reread or re-prepare failure keeps link-card dialog open with restored secrets, while key change closes it`() = runTest {
+    fun `transient reread or re-prepare failure keeps link-card dialog open with restored secrets while key change closes it`() = runTest {
         val action = RaftLinkCardButtonAction.Execute("save", confirm = true, form = secretForm)
         var now = 1_000_000L
         val sealA = RaftLinkCardSealTo(keyA, "vault", handleExp = 1_600L, revision = "cr-1")
