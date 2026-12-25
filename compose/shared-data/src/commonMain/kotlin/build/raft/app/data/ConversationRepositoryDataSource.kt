@@ -468,18 +468,22 @@ class RealConversationRepository private constructor(
         expectedAuthority: RaftExpectedAuthBinding,
         diagnosticsLogger: (String) -> Unit = {},
         resumeKeyStore: ChunkedUploadResumeKeyStore = RaftProcessChunkedUploadResumeKeys.store,
-    ): DirectAttachmentUploadOperation? =
-        boundTo(expectedAuthority)?.let { boundRepository ->
+    ): DirectAttachmentUploadOperation? {
+        // Long chunked/direct uploads span multiple minutes; survive transparent token refreshes
+        // for the same (environment, account, server) while failing closed on any identity change.
+        val uploadAuthority = expectedAuthority.copy(allowTokenRotation = true)
+        return boundTo(uploadAuthority)?.let { boundRepository ->
             DirectAttachmentUploadOperation(
-                authority = expectedAuthority,
+                authority = uploadAuthority,
                 coordinator = DirectAttachmentUploadCoordinator(
                     repository = boundRepository,
-                    authority = expectedAuthority,
+                    authority = uploadAuthority,
                     resumeKeyStore = resumeKeyStore,
                     diagnosticsLogger = diagnosticsLogger,
                 )
             )
         }
+    }
 
     override suspend fun getConversationDetail(
         channelId: ChannelId,
@@ -1819,7 +1823,7 @@ class RealConversationRepository private constructor(
     ): DataResult<AttachmentUploadResult> {
         val context = currentContext() ?: return authRequired()
         if (
-            !context.session.matchesExpectedAuthority(
+            !context.session.matchesExpectedAuthorityForRequest(
                 expected = expectedAuthority,
                 effectiveServerId = context.server.id.value,
                 effectiveEnvironmentId = routeEnvironmentIdProvider?.invoke(),

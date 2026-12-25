@@ -917,6 +917,72 @@ class RaftNetworkAuthMiddlewareTest {
         assertEquals(0, refreshCalls)
     }
 
+    @Test
+    fun allowTokenRotationSurvivesPreRequestAnd401TokenRefreshForSameIdentity() = runBlocking {
+        val initial = sampleSession(accessToken = "access-a", refreshToken = "refresh-a")
+        val binding = initial.expectedBinding().copy(allowTokenRotation = true)
+        val store = InMemoryRaftAuthSessionStore(initial.copy(accessToken = "access-b", refreshToken = "refresh-b"))
+        val middleware =
+            RaftNetworkAuthMiddleware(
+                sessionStore = store,
+                authApi =
+                    FakeAuthApi(
+                        refreshTokenAssertion = "refresh-b",
+                        refreshResult = AuthApiResult.Success(AuthRefreshResponse("access-c", "refresh-c")),
+                    ),
+            )
+        val seenTokens = mutableListOf<String>()
+
+        val response =
+            middleware.request(
+                serverIdOverride = ServerId("server-1"),
+                expectedAuthority = binding,
+            ) { ctx ->
+                seenTokens += ctx.accessToken
+                if (seenTokens.size == 1) {
+                    HomeNetworkResponse(code = 401, bodyText = null, errorBodyText = """{"error":"expiredToken"}""")
+                } else {
+                    HomeNetworkResponse(code = 200, bodyText = """{"ok":true}""")
+                }
+            }
+
+        assertEquals(200, response.code)
+        assertEquals(listOf("access-b", "access-c"), seenTokens)
+    }
+
+    @Test
+    fun allowTokenRotationStillRejectsServerSwitchAndAccountSwitch() = runBlocking {
+        val initial = multiServerSession(selectedServerId = "server-1")
+        val binding = initial.expectedBinding().copy(allowTokenRotation = true)
+
+        // Server switch rejected even with allowTokenRotation = true.
+        val switchedServerStore = InMemoryRaftAuthSessionStore(initial.copy(selectedServerId = "server-2"))
+        val serverResp =
+            RaftNetworkAuthMiddleware(switchedServerStore, FakeAuthApi(refreshResult = null)).request(
+                serverIdOverride = ServerId("server-1"),
+                expectedAuthority = binding,
+            ) {
+                HomeNetworkResponse(code = 200, bodyText = "{}")
+            }
+        assertEquals(409, serverResp.code)
+        assertEquals(true, serverResp.errorBodyText?.contains("auth_authority_changed"))
+
+        // Account switch rejected even with allowTokenRotation = true.
+        val switchedAccountStore =
+            InMemoryRaftAuthSessionStore(
+                initial.copy(user = StoredAuthUser(id = "user-2", email = "other@slock.ai"))
+            )
+        val accountResp =
+            RaftNetworkAuthMiddleware(switchedAccountStore, FakeAuthApi(refreshResult = null)).request(
+                serverIdOverride = ServerId("server-1"),
+                expectedAuthority = binding,
+            ) {
+                HomeNetworkResponse(code = 200, bodyText = "{}")
+            }
+        assertEquals(409, accountResp.code)
+        assertEquals(true, accountResp.errorBodyText?.contains("auth_authority_changed"))
+    }
+
     @OptIn(ExperimentalEncodingApi::class)
     private fun testJwt(iatSec: Long, expSec: Long): String {
         val header = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode("""{"alg":"HS256","typ":"JWT"}""".encodeToByteArray())
