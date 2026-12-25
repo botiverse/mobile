@@ -139,6 +139,9 @@ import kotlinx.coroutines.launch
      * [TaskConversationHeaderState.followWriteGeneration] when the request started.
      */
     data class FollowRefetched(val followed: Boolean, val writeGeneration: Long) : TaskConversationHeaderIntent
+
+    /** Local-only follow note (e.g. server auto-followed when pinning in Activity); sends no request. */
+    data object NoteFollowedLocally : TaskConversationHeaderIntent
 }
 
 @RaftCoreInternalApi fun TaskConversationHeaderState.reduce(intent: TaskConversationHeaderIntent): TaskConversationHeaderState =
@@ -192,6 +195,16 @@ import kotlinx.coroutines.launch
                 copy(
                     followOverride = intent.followed,
                     lastSeenTask = lastSeenTask?.copy(conversationFollowed = intent.followed),
+                )
+            }
+        TaskConversationHeaderIntent.NoteFollowedLocally ->
+            if (removed) {
+                this
+            } else {
+                copy(
+                    followOverride = true,
+                    followWriteGeneration = followWriteGeneration + 1,
+                    lastSeenTask = lastSeenTask?.copy(conversationFollowed = true),
                 )
             }
     }
@@ -323,6 +336,15 @@ import kotlinx.coroutines.launch
 
     fun onTaskSeen(task: TaskSummary) {
         dispatch(TaskConversationHeaderIntent.TaskSeen(task))
+    }
+
+    /**
+     * Records locally that the server auto-followed this task conversation (for example when
+     * pinning it in Activity) without issuing a separate Follow request.
+     */
+    fun noteFollowedLocally() {
+        if (_state.value.removed) return
+        dispatch(TaskConversationHeaderIntent.NoteFollowedLocally)
     }
 
     /**

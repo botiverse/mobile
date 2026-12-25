@@ -1,5 +1,6 @@
 package build.raft.app
 
+import build.raft.app.data.RaftConversationHeaderAction
 import build.raft.app.shell.RaftNativeNavBarPlacement
 import build.raft.app.shell.raftNativeNavBarSplit
 import build.raft.app.shell.toRaftNativeNavBarActions
@@ -7,6 +8,7 @@ import build.raft.app.thread.DELETE_TASK_MENU_ITEM_ID
 import build.raft.app.thread.FOLLOW_THREAD_MENU_ITEM_ID
 import build.raft.app.thread.MARK_THREAD_UNREAD_MENU_ITEM_ID
 import build.raft.app.thread.NOTIFICATION_LEVEL_MENU_ITEM_ID
+import build.raft.app.thread.PIN_ACTIVITY_MENU_ITEM_ID
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.SEARCH_IN_TASK_MENU_ITEM_ID
 import build.raft.app.thread.THREAD_TIMELINE_MENU_ITEM_ID
@@ -16,6 +18,7 @@ import build.raft.app.thread.ThreadHeaderSideColumnLabels
 import build.raft.app.thread.VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID
 import build.raft.app.thread.icon
 import build.raft.app.thread.threadHeaderOverflowMenuItems
+import build.raft.app.thread.threadHeaderOverflowMenuProductEvent
 import build.raft.app.thread.threadHeaderSideColumnActionsForPayload
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -232,6 +235,86 @@ class ThreadHeaderOverflowMenuTest {
         assertEquals(
             listOf(FOLLOW_THREAD_MENU_ITEM_ID, DELETE_TASK_MENU_ITEM_ID),
             taskOverflowIds,
+        )
+    }
+
+    @Test
+    fun replyThreadAndTaskMenusIncludePinInActivityAndMapAnalytics() {
+        val replyItems =
+            threadHeaderOverflowMenuItems(
+                labels = labels.copy(pinLabel = "Pin in Activity"),
+                followed = true,
+                hasToggleFollow = true,
+                hasMarkUnread = true,
+                activityPinned = false,
+                hasToggleActivityPin = true,
+                hasSearch = true,
+                hasViewInChannel = true,
+                taskFollowLabels = false,
+            )
+        assertEquals(
+            listOf(
+                FOLLOW_THREAD_MENU_ITEM_ID to false,
+                MARK_THREAD_UNREAD_MENU_ITEM_ID to false,
+                PIN_ACTIVITY_MENU_ITEM_ID to false,
+                SEARCH_IN_TASK_MENU_ITEM_ID to true,
+                VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID to false,
+                NOTIFICATION_LEVEL_MENU_ITEM_ID to true,
+            ),
+            replyItems.map { it.id to it.dividerBefore },
+        )
+        assertEquals(RaftLucideIconName.Pin, replyItems.first { it.id == PIN_ACTIVITY_MENU_ITEM_ID }.icon)
+
+        val taskItems =
+            threadHeaderOverflowMenuItems(
+                labels = labels.copy(followLabel = "Unfollow task", pinLabel = "Unpin from Activity", searchLabel = "Search in task", notificationLevelLabel = null),
+                followed = true,
+                hasToggleFollow = true,
+                activityPinned = true,
+                hasToggleActivityPin = true,
+                hasSearch = true,
+                hasViewInChannel = true,
+                taskFollowLabels = true,
+                hasDeleteTask = true,
+            )
+        assertEquals(
+            listOf(
+                FOLLOW_THREAD_MENU_ITEM_ID to false,
+                PIN_ACTIVITY_MENU_ITEM_ID to false,
+                SEARCH_IN_TASK_MENU_ITEM_ID to false,
+                VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID to false,
+                DELETE_TASK_MENU_ITEM_ID to true,
+            ),
+            taskItems.map { it.id to it.dividerBefore },
+        )
+        assertEquals(RaftLucideIconName.PinOff, taskItems.first { it.id == PIN_ACTIVITY_MENU_ITEM_ID }.icon)
+
+        assertEquals(
+            RaftConversationHeaderAction.Pin,
+            threadHeaderOverflowMenuProductEvent(
+                actionId = PIN_ACTIVITY_MENU_ITEM_ID,
+                followed = true,
+                taskConversation = false,
+                activityPinned = false,
+            ),
+        )
+        assertEquals(
+            RaftConversationHeaderAction.Unpin,
+            threadHeaderOverflowMenuProductEvent(
+                actionId = PIN_ACTIVITY_MENU_ITEM_ID,
+                followed = true,
+                taskConversation = false,
+                activityPinned = true,
+            ),
+        )
+        assertEquals(
+            null,
+            threadHeaderOverflowMenuProductEvent(
+                actionId = PIN_ACTIVITY_MENU_ITEM_ID,
+                followed = true,
+                taskConversation = true,
+                activityPinned = false,
+            ),
         )
     }
 }

@@ -50,6 +50,7 @@ import build.raft.app.settings.iconName
 import build.raft.app.thread.FOCUS_MODE_MENU_ITEM_ID
 import build.raft.app.thread.FOLLOW_THREAD_MENU_ITEM_ID
 import build.raft.app.thread.MARK_THREAD_UNREAD_MENU_ITEM_ID
+import build.raft.app.thread.PIN_ACTIVITY_MENU_ITEM_ID
 import build.raft.app.thread.PhoneConversationHeaderPrimaryConfig
 import build.raft.app.thread.SEARCH_IN_TASK_MENU_ITEM_ID
 import build.raft.app.thread.THREAD_TIMELINE_MENU_ITEM_ID
@@ -766,6 +767,7 @@ internal fun raftNativeNavBarSymbolFor(id: String): String? =
         MARK_THREAD_UNREAD_MENU_ITEM_ID -> "message.badge"
         THREAD_TIMELINE_MENU_ITEM_ID -> "list.bullet"
         FOLLOW_THREAD_MENU_ITEM_ID -> "bell.badge"
+        PIN_ACTIVITY_MENU_ITEM_ID -> "pin"
         else -> null
     }
 

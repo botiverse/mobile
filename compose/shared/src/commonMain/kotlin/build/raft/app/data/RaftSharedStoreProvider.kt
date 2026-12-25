@@ -783,6 +783,36 @@ internal class RaftSharedStoreProvider private constructor(
             },
             logger = sharedInfoLogger("SlockToAnswer", "to_answer"),
         )
+    /**
+     * Activity's Pinned group store (`#proj-chat:#78`, behind `activity_pins_v0`):
+     * holds the person's pinned Activity rows per server from `/api/activity/pins`, kept live via
+     * `activity_pins:updated`, reconnect refetch, and local Activity mutations.
+     */
+    internal val activityPinsStore: SharedActivityPinsStore =
+        SharedActivityPinsStore(
+            repository = NetworkActivityPinsRepository(networkClient),
+            scope = threadSendScope,
+            isFlagEnabled = { serverId -> serverFeatureFlags.isActivityPinsEnabled(serverId) },
+            isServerActive = { serverId ->
+                selectedServerStores.entries().any { (_, store) ->
+                    store.currentServerId.value?.trim() == serverId
+                }
+            },
+            currentInboxItems = { serverId ->
+                homeActivityStores.entries().firstNotNullOfOrNull { (_, store) ->
+                    val st = store.state.value
+                    if (st.loaded && st.ownerServerId == serverId) st.snapshot?.items else null
+                }.orEmpty()
+            },
+            onThreadAutoFollowed = { serverId, threadChannelId ->
+                homeActivityStores.entries().forEach { (_, store) ->
+                    if (store.state.value.ownerServerId == serverId) {
+                        store.dispatch(SharedActivityIntent.NoteThreadFollowedLocally(threadChannelId))
+                    }
+                }
+            },
+            logger = sharedInfoLogger("SlockActivityPins", "activity_pins"),
+        )
     // task #166: display-only last-known unread counts and previews for the cached cold-start
     // Home. Declared first so every later initializer that builds the Home store sees it.
     private val homeRowHintPersistStorage = HomeRowHintPersistStorage(sharedPreferenceStore)
@@ -3945,6 +3975,7 @@ internal class RaftSharedStoreProvider private constructor(
                 shellConversationIdentityHubs.entries().forEach { (_, hub) -> hub.clear() }
                 channelAuthorityStore.clear()
                 toAnswerStore.clear()
+                activityPinsStore.clear()
                 shellPeerReadReceiptStores.entries().forEach { (_, store) ->
                     store.dispatch(PeerReadReceiptIntent.BindOwner(null))
                 }
@@ -4096,6 +4127,7 @@ internal class RaftSharedStoreProvider private constructor(
                 shellConversationIdentityHubs.entries().forEach { (_, hub) -> hub.dropServer(grant.serverId) }
                 channelAuthorityStore.resetServer(grant.serverId)
                 toAnswerStore.resetServer(grant.serverId)
+                activityPinsStore.resetServer(grant.serverId)
                 shellPeerReadReceiptStores.entries().forEach { (_, store) ->
                     if (store.state.value.owner?.serverId == grant.serverId) {
                         store.dispatch(PeerReadReceiptIntent.BindOwner(null))
@@ -4184,6 +4216,8 @@ internal class RaftSharedStoreProvider private constructor(
                     serverFeatureFlagChangeRefresher.onReconnected(ServerId(grant.serverId))
                     // `to-answer:changed` is not replayed: refetch when the list is active and flag is on.
                     toAnswerStore.onRealtimeReconnected(grant.serverId)
+                    // `activity_pins:updated` is not replayed: refetch when pins are active and flag is on.
+                    activityPinsStore.onRealtimeReconnected(grant.serverId)
                     // Nor are `appearance:updated` ones: a theme changed elsewhere while offline.
                     serverAppearanceCatchUp.onReconnected(ServerId(grant.serverId))
                     // Nor are the feedback unread totals: read this app's again.
@@ -4275,6 +4309,7 @@ internal class RaftSharedStoreProvider private constructor(
                     shellConversationIdentityHubs.entries().forEach { (_, hub) -> hub.clear() }
                     channelAuthorityStore.clear()
                     toAnswerStore.clear()
+                    activityPinsStore.clear()
                     clearActiveServerSelectionsIfUnchanged(receipts)
                 }
                 updateNetworkKmmRecoveryEnvironment()
@@ -4507,6 +4542,7 @@ internal class RaftSharedStoreProvider private constructor(
                                 if (!stillSelectedElsewhere) {
                                     channelAuthorityStore.resetServer(cleanPrevious)
                                     toAnswerStore.resetServer(cleanPrevious)
+                                    activityPinsStore.resetServer(cleanPrevious)
                                 }
                             }
                             previousServerId = cleanNext
@@ -4553,6 +4589,13 @@ internal class RaftSharedStoreProvider private constructor(
                                                 )
                                             }
                                         }
+                                    }
+                                    // Preload Activity pins at shell level once flags resolve so the
+                                    // Pinned group and thread/task ⋯ menus know pin state immediately.
+                                    if (serverFeatureFlags.isActivityPinsEnabled(targetServerId)) {
+                                        activityPinsStore.ensureLoaded(serverId)
+                                    } else {
+                                        activityPinsStore.resetServer(serverId)
                                     }
                                     // Server select: one incremental pull once this server's flags are read.
                                     if (!syncPullRequested) {
@@ -5876,6 +5919,8 @@ internal class RaftSharedStoreProvider private constructor(
                     activityUnreadSummaryStore.refresh(ServerId(serverId), reason = ActivityBadgeReleasedSummaryReason)
                 },
                 activityObjectsRepository = NetworkActivityObjectsRepository(windowNetworkClient(scope)),
+                activityPinsStore = activityPinsStore,
+                isActivityPinsEnabled = { sid -> serverFeatureFlags.isActivityPinsEnabled(ServerId(sid)) },
                 hiddenRealtimeBackgroundRefreshIntervalMillis = ActivityHiddenRealtimeBackgroundRefreshIntervalMillis,
                 syncReloads = syncReloadLedger,
                 inboxInPlaceEnabled = ::inboxInPlaceEnabled,
@@ -7331,6 +7376,9 @@ internal class RaftSharedStoreProvider private constructor(
                         }
                         owner.installToAnswerChangedSink { serverId, event ->
                             provider.toAnswerStore.onToAnswerChanged(serverId, event)
+                        }
+                        owner.installActivityPinsUpdatedSink { serverId, _ ->
+                            provider.activityPinsStore.onActivityPinsUpdated(serverId)
                         }
                         owner.installAgentCodexRealtimeEventSink { serverId, event ->
                             provider.dispatchAgentCodexRealtimeEvent(serverId, event)

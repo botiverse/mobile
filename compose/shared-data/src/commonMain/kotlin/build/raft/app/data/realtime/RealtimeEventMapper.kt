@@ -531,6 +531,10 @@ class RealtimeEventMapper(
                 element.parseActivityChangedOrNull()
             RealtimeSocketEvents.ActivityDoneUpdated ->
                 element.parseActivityDoneUpdatedOrNull()
+            RealtimeSocketEvents.ActivityPinsUpdated ->
+                decodeOrNull(ServerListChangedDto.serializer(), element)
+                    ?.takeIf { it.serverId.trim().isNotEmpty() }
+                    ?.let { build.raft.app.model.ActivityPinsUpdated(ServerId(it.serverId.trim())) }
             RealtimeSocketEvents.RailPlacesUpdated ->
                 element.parseRailPlacesUpdatedOrNull()
             RealtimeSocketEvents.MobilePlacesUpdated ->

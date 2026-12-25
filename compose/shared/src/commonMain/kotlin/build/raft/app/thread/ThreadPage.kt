@@ -2220,7 +2220,13 @@ private fun rememberThreadTaskConversationState(
                         project = { intent -> sharedHomeStore?.dispatch(intent) },
                         unfollow = dataSource::unfollowThread,
                         parentChannelId = taskParentChannelIdRef.value,
-                    )
+                    ).also { result ->
+                        if (result is DataResult.Content || result is DataResult.Empty) {
+                            latestTaskServerId?.takeIf { it.isNotBlank() }?.let { serverId ->
+                                sharedStores.activityPinsStore.onLocalThreadUnfollowed(serverId, conversationId.value)
+                            }
+                        }
+                    }
                 },
                 log = { bridge.log(it) },
                 loadTask = { serverId, parentChannelId, taskNumber ->

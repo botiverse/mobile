@@ -17,6 +17,7 @@ import build.raft.app.data.SecondFactorStepUpCoordinator
 import build.raft.app.data.SharedConversationIdentityProvider
 import build.raft.app.data.toSharedConversationDirectoryState
 import build.raft.app.data.RaftSharedStoreProvider
+import build.raft.app.data.SharedActivityIntent
 import build.raft.app.data.SharedHomeIntent
 import build.raft.app.data.SharedHomeStore
 import build.raft.app.data.unfollowThreadProjectingHome
@@ -483,6 +484,9 @@ internal class ThreadRouteEventHandler(
                 }
                 action == MARK_THREAD_UNREAD_ACTION && !attachmentId.isNullOrBlank() -> {
                     handleMarkThreadUnread(attachmentId)
+                }
+                action == NOTE_THREAD_FOLLOWED_LOCALLY_ACTION && !attachmentId.isNullOrBlank() -> {
+                    handleNoteThreadFollowedLocally(parentMessageId = itemId, threadChannelId = attachmentId)
                 }
                 action == "openParentMessage" -> {
                     handleOpenParentMessage()
@@ -987,6 +991,9 @@ internal class ThreadRouteEventHandler(
                                 )
                             when (val result = unfollowResult) {
                                 is DataResult.Content -> {
+                                    currentServerId?.takeIf { it.isNotBlank() }?.let { serverId ->
+                                        sharedStores.activityPinsStore.onLocalThreadUnfollowed(serverId, threadChannelId)
+                                    }
                                     threadViewModel.dispatch(
                                         SharedThreadIntent.ApplyMessageThreadFollowed(
                                             parentMessageId = itemId,
@@ -1015,6 +1022,23 @@ internal class ThreadRouteEventHandler(
                     // botiverse/slock #11687: the reads of this page are held for it until it leaves
                     // (#14222: a followed thread marked from a channel's list is written, not held).
                     threadViewModel.dispatch(SharedThreadIntent.MarkThreadUnread(attachmentId))
+    }
+
+    private fun handleNoteThreadFollowedLocally(parentMessageId: String?, threadChannelId: String) {
+                    // #proj-chat:#78: pinning an unfollowed thread auto-follows it server-side;
+                    // mirror that locally without issuing a separate Follow POST.
+                    parentMessageId?.trim()?.takeIf { it.isNotEmpty() }?.let { parentId ->
+                        threadViewModel.dispatch(
+                            SharedThreadIntent.ApplyMessageThreadFollowed(
+                                parentMessageId = parentId,
+                                threadChannelId = threadChannelId,
+                                followed = true,
+                            )
+                        )
+                    }
+                    sharedStores.homeActivityStoreOrNull(storeScope)?.dispatch(
+                        SharedActivityIntent.NoteThreadFollowedLocally(threadChannelId)
+                    )
     }
 
     private fun handleOpenParentMessage() {

@@ -65,6 +65,7 @@ internal fun threadHeaderOverflowMenuProductEvent(
     actionId: String,
     followed: Boolean?,
     taskConversation: Boolean,
+    activityPinned: Boolean? = null,
 ): RaftConversationHeaderAction? =
     if (taskConversation) {
         null
@@ -77,6 +78,12 @@ internal fun threadHeaderOverflowMenuProductEvent(
                     null -> null
                 }
             MARK_THREAD_UNREAD_MENU_ITEM_ID -> RaftConversationHeaderAction.MarkUnread
+            PIN_ACTIVITY_MENU_ITEM_ID ->
+                when (activityPinned) {
+                    true -> RaftConversationHeaderAction.Unpin
+                    false -> RaftConversationHeaderAction.Pin
+                    null -> null
+                }
             SEARCH_IN_TASK_MENU_ITEM_ID -> RaftConversationHeaderAction.Search
             THREAD_TIMELINE_MENU_ITEM_ID -> RaftConversationHeaderAction.OpenTimeline
             VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID -> RaftConversationHeaderAction.ViewInChannel
@@ -141,6 +148,7 @@ internal fun wrapThreadHeaderSideColumnActionsForAnalytics(
     focusModeActive: Boolean,
     threadFollowed: Boolean?,
     taskConversation: Boolean,
+    activityPinned: Boolean? = null,
 ): List<RaftSideAction> {
     if (conversation == null) return actions
     return actions.map { action ->
@@ -153,6 +161,7 @@ internal fun wrapThreadHeaderSideColumnActionsForAnalytics(
                 actionId = action.id,
                 followed = threadFollowed,
                 taskConversation = taskConversation,
+                activityPinned = activityPinned,
             )
         if (eventAction == null) {
             action
@@ -186,6 +195,7 @@ internal fun wrapThreadHeaderNativeNavBarActionsForAnalytics(
     focusModeActive: Boolean,
     threadFollowed: Boolean?,
     taskConversation: Boolean,
+    activityPinned: Boolean? = null,
 ): List<RaftNativeNavBarAction> {
     if (conversation == null) return actions
     return actions.map { action ->
@@ -198,6 +208,7 @@ internal fun wrapThreadHeaderNativeNavBarActionsForAnalytics(
                 actionId = action.id,
                 followed = threadFollowed,
                 taskConversation = taskConversation,
+                activityPinned = activityPinned,
             )
         if (eventAction == null) {
             action

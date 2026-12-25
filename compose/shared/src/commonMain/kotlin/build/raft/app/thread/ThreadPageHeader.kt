@@ -406,6 +406,9 @@ internal fun ThreadPageHeader(
     onToggleThreadFollow: (() -> Unit)? = null,
     /** botiverse/slock #11687: the More menu's Mark as Unread (null: not a followed reply thread). */
     onMarkThreadUnread: (() -> Unit)? = null,
+    /** #proj-chat:#78: Pin in Activity / Unpin from Activity in the thread/task ⋯ menu (null when hidden). */
+    activityPinned: Boolean? = null,
+    onToggleActivityPin: (() -> Unit)? = null,
     /** Task v2: the task's title block and More menu rows (null: not a task, or not known yet). */
     taskConversationChrome: TaskConversationHeaderChrome? = null,
     /**
@@ -658,6 +661,8 @@ internal fun ThreadPageHeader(
                                 threadFollowed = threadFollowed,
                                 onToggleThreadFollow = onToggleThreadFollow,
                                 onMarkThreadUnread = onMarkThreadUnread,
+                                activityPinned = activityPinned,
+                                onToggleActivityPin = onToggleActivityPin,
                                 onViewTaskInChannel = taskConversationChrome?.onViewInChannel,
                                 sideCardToggles = sideCardToggles,
                                 onOpenTimeline = onOpenTimeline,
@@ -669,6 +674,7 @@ internal fun ThreadPageHeader(
                         focusModeActive = focusModeActive,
                         threadFollowed = threadFollowed,
                         taskConversation = taskConversation,
+                        activityPinned = activityPinned,
                     )
                 } else {
                     emptyList()
@@ -694,6 +700,8 @@ internal fun ThreadPageHeader(
                 threadFollowed = threadFollowed,
                 onToggleThreadFollow = onToggleThreadFollow,
                 onMarkThreadUnread = onMarkThreadUnread,
+                activityPinned = activityPinned,
+                onToggleActivityPin = onToggleActivityPin,
                 onViewTaskInChannel = taskConversationChrome?.onViewInChannel,
                 sideCardToggles = sideCardToggles,
                 onOpenTimeline = onOpenTimeline,
@@ -756,6 +764,7 @@ internal fun ThreadPageHeader(
                 focusModeActive = focusModeActive,
                 threadFollowed = threadFollowed,
                 taskConversation = taskConversation,
+                activityPinned = activityPinned,
             )
         }
     val nativeAgentConversationMenu =
@@ -1198,7 +1207,8 @@ internal fun ThreadPageHeader(
                         onOpenInChannel.takeIf { replyThreadMenu && parentReachable && payload.threadHeaderOpenInParentActionVisible() }
                     val toggleFocus = onToggleFocusMode
                     val hasPanelMenu =
-                        onToggleThreadFollow != null || onMarkThreadUnread != null || taskConversation ||
+                        onToggleThreadFollow != null || onMarkThreadUnread != null ||
+                            (activityPinned != null && onToggleActivityPin != null) || taskConversation ||
                             replyThreadSearch != null || replyThreadViewInChannel != null || onOpenTimeline != null
                     val edgeInsetDp = ThreadHeaderEdgeInset.value
                     val actionSizeDp = ThreadHeaderActionSize.value
@@ -1393,6 +1403,8 @@ internal fun ThreadPageHeader(
                                 followed = threadFollowed,
                                 onToggleFollow = onToggleThreadFollow,
                                 onMarkUnread = onMarkThreadUnread,
+                                activityPinned = activityPinned,
+                                onToggleActivityPin = onToggleActivityPin,
                                 onSearchInTask = onOpenSearch.takeIf { taskConversation } ?: replyThreadSearch,
                                 onTimeline = onOpenTimeline,
                                 onViewInChannel = taskConversationChrome?.onViewInChannel.takeIf { taskConversation } ?: replyThreadViewInChannel,
@@ -1408,6 +1420,7 @@ internal fun ThreadPageHeader(
                                         actionId = selectedId,
                                         followed = threadFollowed,
                                         taskConversation = taskConversation,
+                                        activityPinned = activityPinned,
                                     )?.let { eventAction ->
                                         trackHeader(eventAction, RaftConversationHeaderSurface.MoreMenu, compact = headerCompact)
                                     }
@@ -1715,6 +1728,7 @@ internal data class ThreadHeaderSideColumnLabels(
     val deleteTaskLabel: String = "",
     val focusLabel: String = "",
     val followLabel: String? = null,
+    val pinLabel: String? = null,
 )
 
 /**
@@ -1737,6 +1751,8 @@ internal fun threadHeaderSideColumnActionsForPayload(
     threadFollowed: Boolean? = null,
     onToggleThreadFollow: (() -> Unit)? = null,
     onMarkThreadUnread: (() -> Unit)? = null,
+    activityPinned: Boolean? = null,
+    onToggleActivityPin: (() -> Unit)? = null,
     onViewTaskInChannel: (() -> Unit)? = null,
     sideCardActions: List<ThreadHeaderOwnActionSpec> = emptyList(),
     onOpenTimeline: (() -> Unit)? = null,
@@ -1792,6 +1808,17 @@ internal fun threadHeaderSideColumnActionsForPayload(
                 )
             )
         }
+        if (labels.pinLabel != null && activityPinned != null && onToggleActivityPin != null) {
+            add(
+                raftSideColumnLucideAction(
+                    PIN_ACTIVITY_MENU_ITEM_ID,
+                    labels.pinLabel,
+                    if (activityPinned) RaftLucideIconName.PinOff else RaftLucideIconName.Pin,
+                    onToggleActivityPin,
+                    priority = -1,
+                )
+            )
+        }
         if (taskConversation || (replyThreadMenu && payload.threadHeaderSearchAction() != null)) {
             val label = if (taskConversation) labels.searchInTaskLabel else labels.searchInThreadLabel
             add(raftSideColumnLucideAction(SEARCH_IN_TASK_MENU_ITEM_ID, label, RaftLucideIconName.Search, onOpenSearch))
@@ -1835,6 +1862,8 @@ private fun threadHeaderSideColumnActions(
     threadFollowed: Boolean?,
     onToggleThreadFollow: (() -> Unit)?,
     onMarkThreadUnread: (() -> Unit)?,
+    activityPinned: Boolean? = null,
+    onToggleActivityPin: (() -> Unit)? = null,
     onViewTaskInChannel: (() -> Unit)?,
     sideCardToggles: ThreadHeaderSideCardToggles? = null,
     onOpenTimeline: (() -> Unit)? = null,
@@ -1864,6 +1893,12 @@ private fun threadHeaderSideColumnActions(
                     else -> Res.string.thread_action_follow_thread
                 }
             )
+        }
+    val pinLabel =
+        if (activityPinned != null && onToggleActivityPin != null) {
+            stringResource(if (activityPinned) Res.string.activity_pins_unpin else Res.string.activity_pins_pin)
+        } else {
+            null
         }
     val searchLabel =
         stringResource(
@@ -1897,6 +1932,7 @@ private fun threadHeaderSideColumnActions(
                 focusLabel =
                     stringResource(if (focusModeActive) Res.string.tasks_task_column_restore else Res.string.tasks_task_column_expand),
                 followLabel = followLabel,
+                pinLabel = pinLabel,
             ),
         onOpenSearch = onOpenSearch,
         onStartCall = onStartCall,
@@ -1908,6 +1944,8 @@ private fun threadHeaderSideColumnActions(
         threadFollowed = threadFollowed,
         onToggleThreadFollow = onToggleThreadFollow,
         onMarkThreadUnread = onMarkThreadUnread,
+        activityPinned = activityPinned,
+        onToggleActivityPin = onToggleActivityPin,
         onViewTaskInChannel = onViewTaskInChannel,
         sideCardActions = sideCardActions,
         onOpenTimeline = onOpenTimeline,
@@ -2622,6 +2660,7 @@ private fun rememberThreadAdaptiveFocusContext(
 internal data class ThreadHeaderOverflowMenuLabels(
     val followLabel: String? = null,
     val markUnreadLabel: String = "",
+    val pinLabel: String? = null,
     val searchLabel: String = "",
     val timelineLabel: String = "",
     val viewInChannelLabel: String = "",
@@ -2633,8 +2672,9 @@ internal data class ThreadHeaderOverflowMenuLabels(
 /**
  * Thread / task `⋯` header menu items (menu order v4, botiverse/slock #16225 / `563672da5`,
  * `ThreadOverflowMenu.tsx`):
- * 1. Follow / Unfollow + Mark as unread (for a reply thread; a task has no Mark as unread so its
- *    Follow shares the next group rather than standing alone above a divider).
+ * 1. Follow / Unfollow + Mark as unread + Pin in Activity (#proj-chat:#78) (for a reply thread;
+ *    a task has no Mark as unread so its Follow / Pin share the next group rather than standing
+ *    above a divider).
  * 2. Search, Timeline, View in channel, then folded head actions.
  * 3. Notifications level (mobile-only, when supported).
  * 4. Delete task (when offered).
@@ -2646,6 +2686,8 @@ internal fun threadHeaderOverflowMenuItems(
     followed: Boolean? = null,
     hasToggleFollow: Boolean = false,
     hasMarkUnread: Boolean = false,
+    activityPinned: Boolean? = null,
+    hasToggleActivityPin: Boolean = false,
     hasSearch: Boolean = false,
     hasTimeline: Boolean = false,
     hasViewInChannel: Boolean = false,
@@ -2655,7 +2697,8 @@ internal fun threadHeaderOverflowMenuItems(
     buildList {
         val showFollow = followed != null && hasToggleFollow && !labels.followLabel.isNullOrBlank()
         val showMarkUnread = hasMarkUnread && !taskFollowLabels
-        val hasAttentionGroup = showFollow || showMarkUnread
+        val showPin = activityPinned != null && hasToggleActivityPin && !labels.pinLabel.isNullOrBlank()
+        val hasAttentionGroup = showFollow || showMarkUnread || showPin
         if (showFollow) {
             add(
                 RaftUiMenuItem(
@@ -2672,6 +2715,16 @@ internal fun threadHeaderOverflowMenuItems(
                     id = MARK_THREAD_UNREAD_MENU_ITEM_ID,
                     label = labels.markUnreadLabel,
                     icon = RaftLucideIconName.MessageSquareDot,
+                    enabled = true,
+                )
+            )
+        }
+        if (showPin) {
+            add(
+                RaftUiMenuItem(
+                    id = PIN_ACTIVITY_MENU_ITEM_ID,
+                    label = labels.pinLabel.orEmpty(),
+                    icon = if (activityPinned == true) RaftLucideIconName.PinOff else RaftLucideIconName.Pin,
                     enabled = true,
                 )
             )
@@ -2768,6 +2821,9 @@ private fun ThreadHeaderFocusModeMenu(
      * the thread's first group; null for a thread the person doesn't follow.
      */
     onMarkUnread: (() -> Unit)? = null,
+    /** #proj-chat:#78: Pin in Activity / Unpin from Activity, after Mark as unread in the first group. */
+    activityPinned: Boolean? = null,
+    onToggleActivityPin: (() -> Unit)? = null,
     /** Web ThreadOverflowMenu: Search in Task (a task) or Search in Thread (a reply thread). */
     onSearchInTask: (() -> Unit)? = null,
     /** Web ThreadOverflowMenu Timeline (botiverse/slock #13534): the thread timeline's sheet, after Search. */
@@ -2801,6 +2857,7 @@ private fun ThreadHeaderFocusModeMenu(
     val latestOnMenuItemSelected by rememberUpdatedState(onMenuItemSelected)
     val latestOnToggleFollow by rememberUpdatedState(onToggleFollow)
     val latestOnMarkUnread by rememberUpdatedState(onMarkUnread)
+    val latestOnToggleActivityPin by rememberUpdatedState(onToggleActivityPin)
     val latestOnSearchInTask by rememberUpdatedState(onSearchInTask)
     val latestOnTimeline by rememberUpdatedState(onTimeline)
     val latestOnViewInChannel by rememberUpdatedState(onViewInChannel)
@@ -2818,12 +2875,19 @@ private fun ThreadHeaderFocusModeMenu(
         } else {
             null
         }
+    val pinLabel =
+        if (activityPinned != null && onToggleActivityPin != null) {
+            stringResource(if (activityPinned) Res.string.activity_pins_unpin else Res.string.activity_pins_pin)
+        } else {
+            null
+        }
     val items =
         threadHeaderOverflowMenuItems(
             labels =
                 ThreadHeaderOverflowMenuLabels(
                     followLabel = followLabel,
                     markUnreadLabel = stringResource(Res.string.home_action_mark_as_unread),
+                    pinLabel = pinLabel,
                     searchLabel = stringResource(if (taskFollowLabels) Res.string.task_conversation_search else Res.string.thread_action_search_in_thread),
                     timelineLabel = stringResource(Res.string.thread_outline_list_title),
                     viewInChannelLabel = stringResource(Res.string.task_conversation_view_in_channel),
@@ -2835,6 +2899,8 @@ private fun ThreadHeaderFocusModeMenu(
             followed = followed,
             hasToggleFollow = onToggleFollow != null,
             hasMarkUnread = onMarkUnread != null,
+            activityPinned = activityPinned,
+            hasToggleActivityPin = onToggleActivityPin != null,
             hasSearch = onSearchInTask != null,
             hasTimeline = onTimeline != null,
             hasViewInChannel = onViewInChannel != null,
@@ -2888,6 +2954,7 @@ private fun ThreadHeaderFocusModeMenu(
                     when (selectedId) {
                         FOLLOW_THREAD_MENU_ITEM_ID -> latestOnToggleFollow?.let { latestOnMenuItemSelected?.invoke(selectedId); it() }
                         MARK_THREAD_UNREAD_MENU_ITEM_ID -> latestOnMarkUnread?.let { latestOnMenuItemSelected?.invoke(selectedId); it() }
+                        PIN_ACTIVITY_MENU_ITEM_ID -> latestOnToggleActivityPin?.let { latestOnMenuItemSelected?.invoke(selectedId); it() }
                         SEARCH_IN_TASK_MENU_ITEM_ID -> latestOnSearchInTask?.let { latestOnMenuItemSelected?.invoke(selectedId); it() }
                         THREAD_TIMELINE_MENU_ITEM_ID -> latestOnTimeline?.let { latestOnMenuItemSelected?.invoke(selectedId); it() }
                         VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID -> latestOnViewInChannel?.let { latestOnMenuItemSelected?.invoke(selectedId); it() }
@@ -2976,6 +3043,7 @@ private fun ThreadHeaderFocusModeMenu(
                 when (id) {
                     FOLLOW_THREAD_MENU_ITEM_ID -> latestOnToggleFollow?.let { latestOnMenuItemSelected?.invoke(id); it() }
                     MARK_THREAD_UNREAD_MENU_ITEM_ID -> latestOnMarkUnread?.let { latestOnMenuItemSelected?.invoke(id); it() }
+                    PIN_ACTIVITY_MENU_ITEM_ID -> latestOnToggleActivityPin?.let { latestOnMenuItemSelected?.invoke(id); it() }
                     SEARCH_IN_TASK_MENU_ITEM_ID -> latestOnSearchInTask?.let { latestOnMenuItemSelected?.invoke(id); it() }
                     THREAD_TIMELINE_MENU_ITEM_ID -> latestOnTimeline?.let { latestOnMenuItemSelected?.invoke(id); it() }
                     VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID -> latestOnViewInChannel?.let { latestOnMenuItemSelected?.invoke(id); it() }
@@ -3004,6 +3072,7 @@ internal val LocalThreadHeaderMenuEventBus =
 internal const val FOCUS_MODE_MENU_ITEM_ID = "thread-focus-mode"
 internal const val MARK_THREAD_UNREAD_MENU_ITEM_ID = "thread-mark-unread"
 internal const val FOLLOW_THREAD_MENU_ITEM_ID = "thread-toggle-follow"
+internal const val PIN_ACTIVITY_MENU_ITEM_ID = "thread-pin-activity"
 internal const val SEARCH_IN_TASK_MENU_ITEM_ID = "task-search"
 internal const val THREAD_TIMELINE_MENU_ITEM_ID = "thread-timeline"
 internal const val VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID = "task-view-in-channel"

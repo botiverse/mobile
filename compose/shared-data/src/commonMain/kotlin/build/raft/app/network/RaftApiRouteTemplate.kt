@@ -36,7 +36,7 @@ import build.raft.app.RaftCoreInternalApi
     "mobile", "mobile-config", "model", "model-label-catalog", "models", "monochrome-icon", "native", "notification-levels", "notifications", "notification-settings", "notify-agent-owners", "number",
     "oauth", "objects", "offer", "onboarding-identity-adoption", "onboarding-settings", "operations", "operator-events",
     "options", "order", "orphaned", "overview", "owner", "part-urls", "parts", "passkey", "passkeys", "password", "pause", "payment-method", "pending-link",
-    "period-metrics", "permissions", "permission-updates", "permits", "platforms", "poll", "portal", "preflight", "prepaid", "prepare", "preview",
+    "period-metrics", "permissions", "permission-updates", "permits", "pins", "platforms", "poll", "portal", "preflight", "prepaid", "prepare", "preview",
     "pricing", "private-network-access", "private-network-grants", "probe", "probes", "proc-jobs", "product-analytics-settings", "product-events", "product-feedback", "profile",
     "prompt-events", "providers", "provisioning", "public", "public-search", "public-visibility", "push", "push-tokens", "put", "qa", "quote",
     "raftbench", "reactions", "read", "read-all", "read-mutations", "readers", "reads", "ready", "reauth", "recent", "reconfirm", "recovery", "redemption", "refresh", "regenerate", "regenerate-secret", "registration",

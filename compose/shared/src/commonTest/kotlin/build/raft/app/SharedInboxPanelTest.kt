@@ -1,6 +1,8 @@
 package build.raft.app
 
+import build.raft.app.data.ActivityPinRow
 import build.raft.app.data.ActivityUnreadSummaryProjection
+import build.raft.app.data.RaftActivityAction
 import build.raft.app.data.ActivityPendingUpdateLedger
 import build.raft.app.data.ActivityUpdateMarker
 import build.raft.app.data.ActivityUpdatePresentation
@@ -655,6 +657,63 @@ class SharedInboxPanelTest {
                 currentPresentationOwnerIdentity = "owner-a",
                 currentPresentationGeneration = 8,
             ),
+        )
+    }
+
+    @Test
+    fun activityPinsContextMenuAndVisibleProjectionAndFilterGroupHelpers() {
+        val channel = activityItem(key = "channel:c1")
+        val mention = activityItem(key = "mention:m1", kind = InboxItemKind.MentionAction)
+        val system = activityItem(key = "system:s1", kind = InboxItemKind.System)
+
+        // Flag off: no pin/unpin action in context menu.
+        assertFalse("pin-activity" in activityContextMenuActionIds(channel, activityPinsEnabled = false))
+        assertFalse("unpin-activity" in activityContextMenuActionIds(channel, activityPinsEnabled = false, isPinned = true))
+
+        // Flag on: channel gets pin-activity or unpin-activity; MentionAction and System never do.
+        assertTrue("pin-activity" in activityContextMenuActionIds(channel, activityPinsEnabled = true, isPinned = false))
+        assertTrue("unpin-activity" in activityContextMenuActionIds(channel, activityPinsEnabled = true, isPinned = true))
+        assertFalse("pin-activity" in activityContextMenuActionIds(mention, activityPinsEnabled = true))
+        assertFalse("pin-activity" in activityContextMenuActionIds(system, activityPinsEnabled = true))
+        assertEquals(RaftActivityAction.Pin, activityRowMenuProductAction(channel, "pin-activity"))
+        assertEquals(RaftActivityAction.Unpin, activityRowMenuProductAction(channel, "unpin-activity"))
+
+        // Pinned projection: caps at 5 when unexpanded, empty when collapsed, summarizes hidden unread.
+        val pins =
+            (1..7).map { idx ->
+                ActivityPinRow(
+                    key = "channel:c$idx",
+                    item = activityItem(key = "channel:c$idx", unreadCount = if (idx == 6) 3 else 0).copy(
+                        markedUnread = idx == 7
+                    ),
+                )
+            }
+        assertEquals(5, shownActivityPins(pins, collapsed = false, expanded = false).size)
+        assertEquals(7, shownActivityPins(pins, collapsed = false, expanded = true).size)
+        assertTrue(shownActivityPins(pins, collapsed = true, expanded = true).isEmpty())
+
+        val hiddenSummary = hiddenActivityPinsUnreadSummary(pins, shownCount = 5)
+        assertEquals(3, hiddenSummary.unreadCount)
+        assertTrue(hiddenSummary.hasMarkedUnread)
+
+        val visible = visibleActivityPins(pins, hiddenKeys = setOf("channel:c1"))
+        assertEquals(6, visible.size)
+        assertFalse(visible.any { it.key == "channel:c1" })
+
+        val deduped =
+            withoutPinnedActivityRows(
+                items = listOf(activityItem(key = "channel:c1"), activityItem(key = "channel:c9")),
+                pinnedKeys = setOf("channel:c1"),
+                onAll = true,
+            )
+        assertEquals(listOf("channel:c9"), deduped.map { it.key })
+        assertEquals(
+            listOf("channel:c1", "channel:c9"),
+            withoutPinnedActivityRows(
+                items = listOf(activityItem(key = "channel:c1"), activityItem(key = "channel:c9")),
+                pinnedKeys = setOf("channel:c1"),
+                onAll = false,
+            ).map { it.key },
         )
     }
 

@@ -2433,6 +2433,16 @@ data class ActivityDoneUpdated(
     val position: String? = null,
 ) : RealtimeEvent
 
+/**
+ * `activity_pins:updated` (`#proj-chat:#78`, botiverse/slock `packages/shared/src/activityPins.ts`
+ * `ActivityPinsUpdatedEvent`): the person's Activity pins on [serverId] changed on one of their
+ * devices. Sent to `user:<id>` with `{ serverId }` only; clients refetch `GET /api/activity/pins`.
+ */
+@Serializable
+data class ActivityPinsUpdated(
+    val serverId: ServerId,
+) : RealtimeEvent
+
 /** What `to-answer:changed` says happened to the card (botiverse/slock `packages/shared/src/toAnswer.ts`). */
 @Serializable
 enum class ToAnswerChangeKind(val wireValue: String) {

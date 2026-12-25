@@ -460,6 +460,7 @@ internal fun rememberThreadTaskConversationHead(
                     openTaskInChannel(taskConversationTask, taskConversationTask.taskViewInChannelAnchor(), "view_in_channel")
                 },
                 onToggleFollow = { followed -> taskConversationHeaderViewModel?.toggleFollow(followed) },
+                onNoteFollowedLocally = { taskConversationHeaderViewModel?.noteFollowedLocally() },
                 serverId = currentServerId,
                 viewerUserId = currentSession?.user?.id,
                 dmPeerName = taskDmPeerName,

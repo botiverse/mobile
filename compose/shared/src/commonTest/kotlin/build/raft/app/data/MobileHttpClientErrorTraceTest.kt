@@ -117,6 +117,18 @@ class MobileHttpClientErrorTraceTest {
             raftMobileApiRouteTemplate("https://api.raft.build/api/objects/activity/done"),
         )
         assertEquals(
+            "/api/activity/pins",
+            raftMobileApiRouteTemplate("https://api.raft.build/api/activity/pins"),
+        )
+        assertEquals(
+            "/api/activity/pins/conversation/:id",
+            raftMobileApiRouteTemplate("https://api.raft.build/api/activity/pins/conversation/ch-1"),
+        )
+        assertEquals(
+            "/api/activity/pins/order",
+            raftMobileApiRouteTemplate("https://api.raft.build/api/activity/pins/order"),
+        )
+        assertEquals(
             "/api/voice/dictation/permits",
             raftMobileApiRouteTemplate("https://api.raft.build/api/voice/dictation/permits"),
         )

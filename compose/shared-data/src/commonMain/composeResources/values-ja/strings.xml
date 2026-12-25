@@ -8631,4 +8631,16 @@
     <string name="agent_reminder_runs_when_date_at">%1$sの%2$s</string>
     <string name="agent_reminder_runs_duration_days_one">%1$d 日</string>
     <string name="agent_reminder_runs_duration_days_other">%1$d 日</string>
+    <string name="activity_pins_heading">ピン留め</string>
+    <string name="activity_pins_pin">アクティビティにピン留め</string>
+    <string name="activity_pins_unpin">アクティビティのピン留めを解除</string>
+    <string name="activity_pins_more">さらに %1$d 件を表示</string>
+    <string name="activity_pins_fewer">折りたたむ</string>
+    <string name="activity_pins_unread">未読 %1$d 件</string>
+    <string name="activity_pins_pinned_toast">アクティビティにピン留めしました</string>
+    <string name="activity_pins_unpinned_toast">アクティビティのピン留めを解除しました</string>
+    <string name="activity_pins_full">ピン留めできるのは %1$d 件までです。先にどれかを解除してください。</string>
+    <string name="activity_pins_pin_failed">ピン留めできませんでした。もう一度お試しください。</string>
+    <string name="activity_pins_unpin_failed">ピン留めを解除できませんでした。もう一度お試しください。</string>
+    <string name="activity_pins_move_failed">移動できませんでした。もう一度お試しください。</string>
 </resources>

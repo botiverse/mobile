@@ -8630,4 +8630,16 @@
     <string name="agent_reminder_runs_when_date_at">%1$s %2$s</string>
     <string name="agent_reminder_runs_duration_days_one">%1$d 天</string>
     <string name="agent_reminder_runs_duration_days_other">%1$d 天</string>
+    <string name="activity_pins_heading">已釘選</string>
+    <string name="activity_pins_pin">在動態中釘選</string>
+    <string name="activity_pins_unpin">取消動態釘選</string>
+    <string name="activity_pins_more">再顯示 %1$d 項</string>
+    <string name="activity_pins_fewer">收合</string>
+    <string name="activity_pins_unread">%1$d 則未讀</string>
+    <string name="activity_pins_pinned_toast">已在動態中釘選</string>
+    <string name="activity_pins_unpinned_toast">已取消動態釘選</string>
+    <string name="activity_pins_full">最多可釘選 %1$d 項，請先取消一項。</string>
+    <string name="activity_pins_pin_failed">釘選失敗，請重試。</string>
+    <string name="activity_pins_unpin_failed">取消釘選失敗，請重試。</string>
+    <string name="activity_pins_move_failed">移動失敗，請重試。</string>
 </resources>

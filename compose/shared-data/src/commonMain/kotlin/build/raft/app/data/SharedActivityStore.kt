@@ -450,6 +450,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private val filterPreferences: ActivityFilterPreferenceRepository? = null,
     /** Workspace Artifacts: Done / Undo / Read / Unfollow on object rows. Null: those writes refresh instead. */
     private val activityObjectsRepository: ActivityObjectsRepository? = null,
+    /** Activity Pins (`#proj-chat:#78`): synced on local Done/Unfollow/Read/Unread/MarkAllRead and overlaid with live rows. */
+    private val activityPinsStore: SharedActivityPinsStore? = null,
+    /** Whether `activity_pins_v0` is enabled for `serverId` (used for persisted `Pinned` filter fallback). */
+    private val isActivityPinsEnabled: (serverId: String) -> Boolean = { false },
     onUnreadCountsChanged: () -> Unit = {},
     /**
      * Web #11687: how a thread's Unfollow from Activity ends, for Home's followed-thread unread
@@ -1355,6 +1359,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
             is SharedActivityIntent.UnfollowThread -> unfollowThread(intent)
             is SharedActivityIntent.FollowThread -> followThread(intent.item)
+            is SharedActivityIntent.NoteThreadFollowedLocally -> noteThreadFollowedLocally(intent.threadChannelId)
             is SharedActivityIntent.MarkRead ->
                 if (intent.item.kind == InboxItemKind.Object) {
                     markObjectRead(intent.item)
@@ -2425,7 +2430,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     private fun rememberedFilter(serverId: String): InboxFilter =
-        filterPreferences?.read(serverId) ?: InboxFilter.All
+        filterPreferences?.read(serverId, activityPinsEnabled = isActivityPinsEnabled(serverId)) ?: InboxFilter.All
 
     private fun setFilter(filter: InboxFilter) {
         // The pick is this server's filter from now on (web writeActivityFilterChoice).
@@ -8803,6 +8808,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             SharedActivityIntent.MarkAllRead,
             previous.copy(snapshot = updatedSnapshot, errorCode = null, retainedReadRowKeys = retainedReadRowKeys)
         )
+        activityPinsStore?.applyMarkAllRead(previous.ownerServerId ?: snapshot.server.id.value)
         scope.launch {
             var readAllHoldSettled = false
             try {
@@ -9067,6 +9073,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (heldItem != null) removeItemOptimistically(heldItem)
         val pressedBy = intent.listOwnerUserId ?: previous.ownerUserId
         val queueServerId = intent.listOwnerServerId ?: activeServerId
+        activityPinsStore?.onLocalDoneCommitted(queueServerId, item.key)
         scope.launch {
             withOverlaySettlement(doneOverlay, overlayOwner, doneGenerations) {
                 var frontierHoldSettled = false
@@ -9355,6 +9362,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 ?.let { generation -> mapOf(item.key to generation) }
                 .orEmpty()
         if (sameServer) removeObjectRowOptimistically(item)
+        activityPinsStore?.onLocalDoneCommitted(targetServerId, item.key)
         val pressedBy = intent.listOwnerUserId ?: previous.ownerUserId
         scope.launch {
             withOverlaySettlement(doneOverlay, overlayOwner, doneGenerations) {
@@ -9483,6 +9491,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 errorCode = null,
             ),
         )
+        val rollbackObjectPinRead = activityPinsStore?.applyLocalRead(serverId, item.key, read = true)
         scope.launch {
             withOverlaySettlement(readOverlay, overlayOwner, readGenerations) {
                 val repo = activityObjectsRepository
@@ -9491,6 +9500,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 if (result !is DataResult.Content) {
                     ownActivityRequests.forget(clientRequestId)
                     readOverlay.forgetAll(overlayOwner, readGenerations)
+                    rollbackObjectPinRead?.invoke()
                     onUnreadCountsChanged()
                     refreshAfterFailure(previous, "activity_object_read_failed")
                 } else {
@@ -9515,6 +9525,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 diagnosticsLogger("activity_object_unfollow result=failed key=${item.key}")
                 return@launch
             }
+            activityPinsStore?.onLocalDoneCommitted(serverId, item.key)
             val latest = _state.value
             val snapshot = latest.snapshot ?: return@launch
             reduceState(
@@ -9617,6 +9628,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
         val originalRetained = item.key in previous.retainedReadRowKeys
         if (heldItem != null) updateThreadFollowProjection(item.key, following = false)
+        val unfollowPinServerId = intent.listOwnerServerId ?: previous.ownerServerId ?: previous.snapshot?.server?.id?.value
+        if (threadId != null) {
+            activityPinsStore?.onLocalThreadUnfollowed(unfollowPinServerId, threadId)
+        }
         scope.launch {
             var accepted = false
             var overlayForgotten = false
@@ -9850,6 +9865,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
     }
 
+    /**
+     * Marks [threadChannelId] followed in the local Activity snapshot without sending a Follow
+     * network request (used when `PUT /api/activity/pins` auto-follows an unfollowed thread on the
+     * server).
+     */
+    private fun noteThreadFollowedLocally(threadChannelId: String) {
+        val cleanId = threadChannelId.trim().takeIf { it.isNotEmpty() } ?: return
+        updateThreadFollowProjection(threadPinKey(cleanId), following = true)
+    }
+
     private fun updateThreadFollowProjection(key: String, following: Boolean) {
         synchronized(realtimeOwnerLock) {
             val current = _state.value
@@ -10073,6 +10098,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
         val coordinator = readReceiptCoordinator
         if (owner != null && coordinator != null) {
+            activityPinsStore?.applyLocalRead(owner.serverId, item.key, read = true)
             val knownSeq = item.readStateLatestActivitySeq?.toLongOrNull()
             val prediction =
                 try {
@@ -10126,6 +10152,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 errorCode = null
             ),
             unreadFlipSource = flipSource,
+        )
+        activityPinsStore?.applyLocalRead(
+            retainedState.ownerServerId ?: retainedSnapshot.server.id.value,
+            item.key,
+            read = true,
         )
         scope.launch {
             withOverlaySettlement(readOverlay, overlayOwner, readGenerations) {
@@ -10549,6 +10580,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     ),
                 errorCode = null
             )
+        )
+        activityPinsStore?.applyLocalRead(
+            previous.ownerServerId ?: snapshot.server.id.value,
+            item.key,
+            read = false,
         )
         scope.launch {
             val targetServerId =
@@ -11312,6 +11348,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
         if (finalState == previousState) return false
         _state.value = finalState
+        val liveItems = finalState.snapshot?.items
+        val overlayServerId = finalState.ownerServerId ?: finalState.snapshot?.server?.id?.value
+        if (
+            finalState.loaded &&
+            !overlayServerId.isNullOrBlank() &&
+            !liveItems.isNullOrEmpty() &&
+            liveItems !== previousState.snapshot?.items
+        ) {
+            activityPinsStore?.overlayInboxItems(overlayServerId, liveItems)
+        }
         unreadFlipTrace.observeTransition(
             previous = previousState,
             next = finalState,
@@ -12359,6 +12405,8 @@ sealed interface SharedActivityIntent {
         val onSettled: ((keepCommitted: Boolean) -> Unit)? = null,
     ) : SharedActivityIntent
     data class FollowThread(val item: InboxItem) : SharedActivityIntent
+    /** Updates local follow state to true without sending a Follow request (server auto-follow on pin). */
+    data class NoteThreadFollowedLocally(val threadChannelId: String) : SharedActivityIntent
     data class MarkRead(val item: InboxItem, val fromOpen: Boolean = false) : SharedActivityIntent
     data class MarkUnread(val item: InboxItem) : SharedActivityIntent
     data class ApplyReadReceiptPrediction(val prediction: ReadReceiptPrediction) : SharedActivityIntent
@@ -12511,6 +12559,7 @@ private fun SharedActivityIntent.activitySummarySource(): String =
         is SharedActivityIntent.ReportDoneTrace -> "report_done_trace"
         is SharedActivityIntent.UnfollowThread -> "unfollow_thread"
         is SharedActivityIntent.FollowThread -> "follow_thread"
+        is SharedActivityIntent.NoteThreadFollowedLocally -> "note_thread_followed_locally"
         is SharedActivityIntent.MarkRead -> "mark_read"
         is SharedActivityIntent.MarkUnread -> "mark_unread"
         is SharedActivityIntent.ApplyReadReceiptPrediction -> "read_prediction"
@@ -12545,6 +12594,7 @@ private fun SharedActivityIntent.defaultUnreadFlipSource(): ActivityUnreadFlipSo
         is SharedActivityIntent.MarkDone,
         is SharedActivityIntent.UnfollowThread,
         is SharedActivityIntent.FollowThread,
+        is SharedActivityIntent.NoteThreadFollowedLocally,
         is SharedActivityIntent.UndoObjectDone,
         is SharedActivityIntent.UnfollowObject,
         is SharedActivityIntent.ProjectThreadUnfollow,
@@ -12601,6 +12651,7 @@ private fun SharedActivityState.showsMessage(messageId: MessageId): Boolean =
         is SharedActivityIntent.MarkDone,
         is SharedActivityIntent.UnfollowThread,
         is SharedActivityIntent.FollowThread,
+        is SharedActivityIntent.NoteThreadFollowedLocally,
         is SharedActivityIntent.MarkRead,
         is SharedActivityIntent.MarkUnread,
         is SharedActivityIntent.ApplyReadReceiptFailure,

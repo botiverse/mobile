@@ -34,6 +34,11 @@ import build.raft.app.thread.toConversationOpenSourceMessageIdentity
 import build.raft.app.toConversationOpenSourceMessageIdentity
 import build.raft.app.base.BridgeModule
 import build.raft.app.data.raftSharedPreferenceStore
+import build.raft.app.data.ACTIVITY_PINS_FEATURE_FLAG_KEY
+import build.raft.app.data.ACTIVITY_PINS_MAX
+import build.raft.app.data.ActivityPinRow
+import build.raft.app.data.ActivityPinsCollapsedRepository
+import build.raft.app.data.PinActivityOutcome
 import build.raft.app.data.ActivityDoneCommitTrigger
 import build.raft.app.data.ActivityDoneTraceEvent
 import build.raft.app.data.ActivityFilterChoice
@@ -603,6 +608,42 @@ internal fun SharedHomeActivityScreen(
         remember(sharedStores, activitySummaryServerId, serverFlagRevision) {
             sharedStores.serverFeatureFlags.isToAnswerListEnabled(activitySummaryServerId)
         }
+    val activityPinsOverrideRevision by
+        ProcessDiagnosticFeatureFlagOverrides.registry
+            .revisionFor(ACTIVITY_PINS_FEATURE_FLAG_KEY)
+            .collectAsState()
+    val activityPinsEnabled =
+        remember(sharedStores, activitySummaryServerId, serverFlagRevision, activityPinsOverrideRevision) {
+            sharedStores.serverFeatureFlags.isActivityPinsEnabled(activitySummaryServerId)
+        }
+    val activityPinsState by sharedStores.activityPinsStore.state.collectAsState()
+    val pinsCollapsedRepository = remember { ActivityPinsCollapsedRepository(raftSharedPreferenceStore()) }
+    var pinsCollapsed by remember(activitySummaryServerId) {
+        mutableStateOf(pinsCollapsedRepository.read(activitySummaryServerId.value))
+    }
+    var pinsExpanded by remember(activitySummaryServerId) { mutableStateOf(false) }
+    val pinsScope = rememberCoroutineScope()
+    val pinsFullMessage = stringResource(Res.string.activity_pins_full, ACTIVITY_PINS_MAX)
+    val pinFailedMessage = stringResource(Res.string.activity_pins_pin_failed)
+    val unpinFailedMessage = stringResource(Res.string.activity_pins_unpin_failed)
+    val pinMoveFailedMessage = stringResource(Res.string.activity_pins_move_failed)
+    val pinnedToastMessage = stringResource(Res.string.activity_pins_pinned_toast)
+    LaunchedEffect(sharedStores.activityPinsStore, activitySummaryServerId, activityPinsEnabled) {
+        val serverId = activitySummaryServerId.value
+        if (activityPinsEnabled && serverId.isNotBlank()) {
+            sharedStores.activityPinsStore.ensureLoaded(serverId)
+        } else {
+            sharedStores.activityPinsStore.onFlagStateChanged(
+                serverId = serverId.takeIf { it.isNotBlank() },
+                enabled = false,
+            )
+        }
+    }
+    LaunchedEffect(activityPinsEnabled, safeOpenProjectedState.selectedFilter) {
+        if (activityPinsEnabled && safeOpenProjectedState.selectedFilter == InboxFilter.Pinned) {
+            activityStore.dispatch(SharedActivityIntent.SetFilter(InboxFilter.All))
+        }
+    }
     val activityReplyLineEnabled =
         rememberActivityReplyLineFlag(
             serverFeatureFlags = sharedStores.serverFeatureFlags,
@@ -622,6 +663,7 @@ internal fun SharedHomeActivityScreen(
             inboxFilter = safeOpenProjectedState.selectedFilter,
             toAnswerChosen = toAnswerChosen,
             toAnswerEnabled = toAnswerEnabled,
+            activityPinsEnabled = activityPinsEnabled,
         ) == ActivityFilterChoice.ToAnswer
     LaunchedEffect(sharedStores.toAnswerStore, activitySummaryServerId, toAnswerEnabled) {
         val serverId = activitySummaryServerId.value
@@ -696,8 +738,23 @@ internal fun SharedHomeActivityScreen(
             base.deferWhile(RaftScrollFrameSignal.homeScrolling, enabled = panelInactiveFlow)
         }
     val conversationDirectory by conversationDirectoryFlow.collectAsState(SharedConversationDirectoryState())
-    val activityConversationDirectory = remember(state.snapshot, state.dmPeerNames) {
-        state.snapshot?.toSharedConversationDirectoryState(dmPeerNames = state.dmPeerNames)
+    val activeServerPins =
+        if (activityPinsEnabled && activityPinsState.serverId == activitySummaryServerId.value) {
+            activityPinsState.pins
+        } else {
+            emptyList()
+        }
+    val activityConversationDirectory = remember(state.snapshot, state.dmPeerNames, activeServerPins) {
+        val baseSnapshot = state.snapshot
+        val supplemented =
+            if (baseSnapshot != null && activeServerPins.isNotEmpty()) {
+                val existingKeys = baseSnapshot.items.mapTo(HashSet(baseSnapshot.items.size)) { it.key }
+                val extraPinItems = activeServerPins.mapNotNull { pin -> pin.item.takeIf { it.key !in existingKeys } }
+                if (extraPinItems.isNotEmpty()) baseSnapshot.copy(items = baseSnapshot.items + extraPinItems) else baseSnapshot
+            } else {
+                baseSnapshot
+            }
+        supplemented?.toSharedConversationDirectoryState(dmPeerNames = state.dmPeerNames)
             ?: SharedConversationDirectoryState()
     }
     val openConversationDirectory = remember(activityConversationDirectory, conversationDirectory) {
@@ -951,6 +1008,74 @@ internal fun SharedHomeActivityScreen(
         }
     }
     val openActivityItem: (InboxItem) -> Unit = { item -> openActivityItemWithMode(item, false) }
+    val latestPinsFullMessage by rememberUpdatedState(pinsFullMessage)
+    val latestPinFailedMessage by rememberUpdatedState(pinFailedMessage)
+    val latestUnpinFailedMessage by rememberUpdatedState(unpinFailedMessage)
+    val latestPinMoveFailedMessage by rememberUpdatedState(pinMoveFailedMessage)
+    val latestPinnedToastMessage by rememberUpdatedState(pinnedToastMessage)
+    val activityPinsUiState =
+        if (activityPinsEnabled) {
+            val serverId = activitySummaryServerId.value
+            ActivityPinsUiState(
+                enabled = true,
+                pins = activeServerPins,
+                collapsed = pinsCollapsed,
+                expanded = pinsExpanded,
+                onCollapsedChange = { nextCollapsed ->
+                    pinsCollapsed = nextCollapsed
+                    pinsExpanded = false
+                    pinsCollapsedRepository.write(serverId, nextCollapsed)
+                },
+                onExpandedChange = { nextExpanded ->
+                    pinsCollapsed = false
+                    pinsExpanded = nextExpanded
+                },
+                onTogglePin = { item, pinned, outOfView ->
+                    if (serverId.isNotBlank()) {
+                        pinsScope.launch {
+                            if (pinned) {
+                                if (!sharedStores.activityPinsStore.unpinRow(serverId, item)) {
+                                    bridge.toast(latestUnpinFailedMessage)
+                                }
+                            } else {
+                                when (sharedStores.activityPinsStore.pinRow(serverId, item)) {
+                                    PinActivityOutcome.Full -> bridge.toast(latestPinsFullMessage)
+                                    PinActivityOutcome.Failed -> bridge.toast(latestPinFailedMessage)
+                                    PinActivityOutcome.Pinned ->
+                                        if (outOfView) bridge.toast(latestPinnedToastMessage)
+                                }
+                            }
+                        }
+                    }
+                },
+                onReorder = { orderedKeys ->
+                    if (serverId.isNotBlank()) {
+                        pinsScope.launch {
+                            if (!sharedStores.activityPinsStore.reorder(serverId, orderedKeys)) {
+                                bridge.toast(latestPinMoveFailedMessage)
+                            }
+                        }
+                    }
+                },
+                onUnpinPlaceholder = { item ->
+                    if (serverId.isNotBlank()) {
+                        pinsScope.launch {
+                            if (sharedStores.activityPinsStore.unpinPlaceholder(serverId, item) == false) {
+                                bridge.toast(latestUnpinFailedMessage)
+                            }
+                        }
+                    }
+                },
+                onCaptureObjectPinForUndo = { item ->
+                    sharedStores.activityPinsStore.rememberPinForUndo(serverId, item)
+                },
+                onOpenPlaceholder = { pin ->
+                    openActivityItemWithMode(pin.item, false)
+                },
+            )
+        } else {
+            ActivityPinsUiState.Disabled
+        }
     val openToAnswerItem: (ToAnswerItem) -> Unit = { item ->
         toAnswerOpenCoordinator.open(item)
     }
@@ -1167,6 +1292,7 @@ internal fun SharedHomeActivityScreen(
         conversationListPending = conversationListPending,
         scrollToTopRequest = scrollToTopRequest,
         toAnswerUiState = toAnswerUiState,
+        activityPinsUiState = activityPinsUiState,
         modifier = modifier
     )
     }
@@ -1644,6 +1770,7 @@ internal fun SharedActivityPanelContent(
     active: Boolean = true,
     prewarmActive: Boolean = active,
     toAnswerUiState: ActivityToAnswerUiState = ActivityToAnswerUiState.Disabled,
+    activityPinsUiState: ActivityPinsUiState = ActivityPinsUiState.Disabled,
 ) {
     // task #232 (#2224 review blocker 1): the panel owns per-filter scroll
     // states, so it must also own title-tap scroll-to-top — a caller-held
@@ -1823,6 +1950,7 @@ internal fun SharedActivityPanelContent(
                 swipeHostState.flushBeforeFilterChange()
                 toAnswerUiState.onSelect()
             },
+            activityPinsEnabled = activityPinsUiState.enabled,
         )
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (toAnswerUiState.showing) {
@@ -1878,6 +2006,7 @@ internal fun SharedActivityPanelContent(
                                 conversationList = conversationList,
                                 channelMute = channelMute,
                                 swipeHostState = swipeHostState,
+                                activityPinsUiState = activityPinsUiState,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -1952,6 +2081,7 @@ private fun SharedActivityBodyContent(
     conversationList: ActivityConversationListPresentation = ActivityConversationListPresentation(),
     channelMute: ActivityChannelMuteControl? = null,
     swipeHostState: ActivitySwipeListHostState? = null,
+    activityPinsUiState: ActivityPinsUiState = ActivityPinsUiState.Disabled,
     prewarmActive: Boolean = active,
     modifier: Modifier = Modifier
 ) {
@@ -1997,7 +2127,7 @@ private fun SharedActivityBodyContent(
                     bottomContentPadding = bottomContentPadding,
                     listState = listState
                 )
-            snapshot.items.isEmpty() ->
+            snapshot.items.isEmpty() && !(state.selectedFilter == InboxFilter.All && activityPinsUiState.enabled && activityPinsUiState.pins.isNotEmpty()) ->
                 SharedActivityRefreshableStateBody(
                     title =
                         when (state.selectedFilter) {
@@ -2048,7 +2178,8 @@ private fun SharedActivityBodyContent(
                     externalSelectionOwned = externalSelectionOwned,
                     conversationList = conversationList,
                     channelMute = channelMute,
-                    swipeHostState = swipeHostState
+                    swipeHostState = swipeHostState,
+                    activityPinsUiState = activityPinsUiState,
                 )
         }
     }
@@ -2373,6 +2504,7 @@ internal fun SharedActivityFilterBar(
     toAnswerSelected: Boolean = false,
     toAnswerCount: Int = 0,
     onToAnswerSelected: (() -> Unit)? = null,
+    activityPinsEnabled: Boolean = false,
 ) {
     // web inbox toolbar: a 1dp seam inside it, its controls centred. On a phone raft-design's
     // list toolbar line (49: a 32dp button 8dp from the top and from the seam); on the wide layout
@@ -2425,6 +2557,7 @@ internal fun SharedActivityFilterBar(
                                 onMenuExpandedChange(false)
                                 onToAnswerSelected?.invoke()
                             },
+                            activityPinsEnabled = activityPinsEnabled,
                         )
                     }
                 }
@@ -2463,9 +2596,10 @@ internal fun SharedActivityFilterBar(
     }
 }
 
-/** The Filter menu's rows: read filters, personal scopes (Pinned, Saved), then object types (Tasks, Artifacts). */
-internal fun InboxFilter.startsActivityFilterMenuGroup(): Boolean =
-    this == InboxFilter.Pinned || this == InboxFilter.Tasks
+/** The Filter menu's rows: read filters, personal scopes (Pinned when pins off, Saved), then object types (Tasks, Artifacts). */
+internal fun InboxFilter.startsActivityFilterMenuGroup(activityPinsEnabled: Boolean = false): Boolean =
+    (if (activityPinsEnabled) this == InboxFilter.Saved else this == InboxFilter.Pinned) ||
+        this == InboxFilter.Tasks
 
 @Composable
 internal fun ActivityFilterMenuRows(
@@ -2475,9 +2609,11 @@ internal fun ActivityFilterMenuRows(
     toAnswerSelected: Boolean = false,
     toAnswerCount: Int = 0,
     onPickToAnswer: (() -> Unit)? = null,
+    activityPinsEnabled: Boolean = false,
 ) {
     InboxFilter.entries.forEach { filter ->
-        if (filter.startsActivityFilterMenuGroup()) RaftMenuSeparator()
+        if (activityPinsEnabled && filter == InboxFilter.Pinned) return@forEach
+        if (filter.startsActivityFilterMenuGroup(activityPinsEnabled)) RaftMenuSeparator()
         RaftMenuItem(
             text = filter.localizedLabel(),
             onClick = { onPick(filter) },
@@ -2531,6 +2667,7 @@ internal fun SharedActivityList(
     conversationList: ActivityConversationListPresentation = ActivityConversationListPresentation(),
     channelMute: ActivityChannelMuteControl? = null,
     swipeHostState: ActivitySwipeListHostState? = null,
+    activityPinsUiState: ActivityPinsUiState = ActivityPinsUiState.Disabled,
     prewarmActive: Boolean = active,
 ) {
     val presentationServerId = snapshot.server.id.value
@@ -2954,6 +3091,7 @@ internal fun SharedActivityList(
     val committedUnfollows = remember(presentationOwnerIdentity) { ActivityCommittedUnfollowHolder() }
     val committedUnfollowState = committedUnfollows.state
     var objectUndo by remember { mutableStateOf(ActivityObjectUndoState()) }
+    var pendingObjectPinRestore by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     val openArtifactWebPage = rememberRaftWebPageOpener()
     val activityObjectWebBaseUrl =
         remember { RaftSharedStoreRegistry.currentOrNull()?.apiEnvironmentStore?.current()?.webUrl.orEmpty() }
@@ -2992,9 +3130,48 @@ internal fun SharedActivityList(
     // #224: the one place the list is computed: the rows drawn from the Store's list now, minus the rows
     // the person marked Done (swipeDoneUndo) or unfollowed here (committedUnfollowState, evaluated against
     // storeItems so neither the Store dispatch hop nor presentedItems lag flashes the row), read together.
+    val hiddenPinnedKeys =
+        remember(swipeDoneUndo, pendingRowExits, committedUnfollowState) {
+            buildSet {
+                swipeDoneUndo.pending?.item?.key?.let(::add)
+                addAll(swipeDoneUndo.sentDone.keys)
+                addAll(pendingRowExits.exitingByKey.keys)
+                addAll(committedUnfollowState.hiddenKeys)
+            }
+        }
+    val visiblePins =
+        remember(activityPinsUiState.enabled, activityPinsUiState.pins, hiddenPinnedKeys) {
+            if (activityPinsUiState.enabled) {
+                visibleActivityPins(activityPinsUiState.pins, hiddenPinnedKeys)
+            } else {
+                emptyList()
+            }
+        }
+    val showPinnedGroup =
+        activityPinsUiState.enabled && selectedFilter == InboxFilter.All && visiblePins.isNotEmpty()
+    val visiblePinnedKeySet =
+        remember(visiblePins) {
+            if (visiblePins.isEmpty()) emptySet() else visiblePins.mapTo(HashSet(visiblePins.size)) { it.key }
+        }
     val conversationListEntries =
-        remember(renderedItems, storeItems, swipeDoneUndo, committedUnfollowState, listToday, listOffsetMinutes) {
-            val listed = activitySwipeListedItems(renderedItems, swipeDoneUndo, committedUnfollowState, storeItems = storeItems)
+        remember(
+            renderedItems,
+            storeItems,
+            swipeDoneUndo,
+            committedUnfollowState,
+            listToday,
+            listOffsetMinutes,
+            selectedFilter,
+            activityPinsUiState.enabled,
+            visiblePinnedKeySet,
+        ) {
+            val baseListed = activitySwipeListedItems(renderedItems, swipeDoneUndo, committedUnfollowState, storeItems = storeItems)
+            val listed =
+                withoutPinnedActivityRows(
+                    items = baseListed,
+                    pinnedKeys = visiblePinnedKeySet,
+                    onAll = selectedFilter == InboxFilter.All && activityPinsUiState.enabled,
+                )
             activityConversationListEntries(listed, listTimeContext)
         }
     val panelClock = remember { activityMonotonicClock() }
@@ -3046,6 +3223,7 @@ internal fun SharedActivityList(
             }
     }
     // Row gestures resolve the committed item at commit time (see activityItemForCommittedGesture).
+    val latestPinsUiState by rememberUpdatedState(activityPinsUiState)
     fun committedRowItem(renderedItemKey: String): InboxItem? =
         activityItemForCommittedGesture(
             renderedItemKey = renderedItemKey,
@@ -3054,11 +3232,13 @@ internal fun SharedActivityList(
             currentItems = presentedItemsState.value,
             currentPresentationOwnerIdentity = currentPresentationOwnerIdentityState.value,
             currentPresentationGeneration = presentationGenerationState.value,
-        )
+        ) ?: latestPinsUiState.pinRowFor(renderedItemKey)?.item
     val latestReplyLineEnabled by rememberUpdatedState(conversationList.context.activityReplyLineEnabled)
     fun openRow(renderedItemKey: String) {
         if (pendingRowExits.isExiting(renderedItemKey)) return
+        val pinRow = latestPinsUiState.pinRowFor(renderedItemKey)
         val currentItem = committedRowItem(renderedItemKey) ?: return
+        val isPlaceholderPin = pinRow?.placeholder == true
         // Tiers are the only reply layout (slock #19536); `reply_layout` is sent only while the replies show.
         val productReplyLayout = if (latestReplyLineEnabled) RaftActivityReplyLayout.Tiers else null
         // Workspace Artifacts (v1): an object row opens its page on the web (environment web URL),
@@ -3067,7 +3247,9 @@ internal fun SharedActivityList(
         if (currentItem.kind == InboxItemKind.Object && objectRow != null) {
             RaftProductEvents.activityItemOpen(currentItem.kind.productActivityItemKind(), replyLayout = productReplyLayout)
             selectedItemKey = currentItem.key
-            currentItem.activityOpenReadIntent()?.let(onIntent)
+            if (!isPlaceholderPin) {
+                currentItem.activityOpenReadIntent()?.let(onIntent)
+            }
             // An Activity row always opens the latest version (web #15600, `artifactActivityTarget`):
             // a comment written on an older version is located in the comment list, not by pinning it.
             val target = ArtifactLinkTarget(objectRow.objectId, null)
@@ -3086,18 +3268,24 @@ internal fun SharedActivityList(
         }
         RaftProductEvents.activityItemOpen(currentItem.kind.productActivityItemKind(), replyLayout = productReplyLayout)
         selectedItemKey = currentItem.key
-        onIntent(
-            SharedActivityIntent.PrewarmActivityTail(
-                activityReplyThreadPrewarmNextAfterClick(
-                    // The next row the person sees.
-                    items = activityRowsInDisplayOrder(conversationListEntries),
-                    clickedKey = currentItem.key,
-                    serverId = snapshot.server.id.value
+        if (!isPlaceholderPin) {
+            onIntent(
+                SharedActivityIntent.PrewarmActivityTail(
+                    activityReplyThreadPrewarmNextAfterClick(
+                        // The next row the person sees.
+                        items = activityRowsInDisplayOrder(conversationListEntries),
+                        clickedKey = currentItem.key,
+                        serverId = snapshot.server.id.value
+                    )
                 )
             )
-        )
-        currentItem.activityOpenReadIntent()?.let(onIntent)
-        onOpenItem(currentItem)
+            currentItem.activityOpenReadIntent()?.let(onIntent)
+        }
+        if (isPlaceholderPin && latestPinsUiState.onOpenPlaceholder != null) {
+            latestPinsUiState.onOpenPlaceholder?.invoke(pinRow!!)
+        } else {
+            onOpenItem(currentItem)
+        }
     }
     // #proj-mobile:#743: a finger down on a resting row loads its message at once. One that only stops a
     // fling opens nothing, so it asks for nothing.
@@ -3224,6 +3412,12 @@ internal fun SharedActivityList(
             applySwipeDone(swipeDoneUndo.flush(), flushTrigger)
         }
         objectUndo = objectUndo.flushUnfollow { latestOnIntent(SharedActivityIntent.UnfollowObject(it)) }
+        pendingObjectPinRestore =
+            if (showUndoToast && latestPinsUiState.enabled) {
+                latestPinsUiState.onCaptureObjectPinForUndo(item)?.let { restore -> item.key to restore }
+            } else {
+                null
+            }
         RaftProductEvents.activityMark(RaftActivityMarkAction.Done)
         latestOnIntent(
             SharedActivityIntent.MarkDone(
@@ -3297,6 +3491,19 @@ internal fun SharedActivityList(
         }
         if (item.kind == InboxItemKind.Object && actionId == "unfollow-object") {
             return objectRowUnfollow(item, fromOwnerDisposal = fromOwnerDisposal)
+        }
+        if (actionId == "pin-activity" || actionId == "unpin-activity") {
+            val pinning = actionId == "pin-activity"
+            val outOfView =
+                latestPinsUiState.collapsed ||
+                    selectedFilter != InboxFilter.All ||
+                    listState.firstVisibleItemIndex > 0
+            latestPinsUiState.onTogglePin(item, !pinning, outOfView)
+            return
+        }
+        if (actionId == "done" && latestPinsUiState.pinRowFor(item.key)?.placeholder == true) {
+            latestPinsUiState.onUnpinPlaceholder(item)
+            return
         }
         if (actionId == "unfollow-thread") {
             return deferThreadUnfollow(item, listOwnerUserId, listOwnerServerId, fromOwnerDisposal = fromOwnerDisposal)
@@ -3445,7 +3652,14 @@ internal fun SharedActivityList(
     ) {
         if (pendingRowExits.isExiting(renderedItemKey)) return
         val currentItem = committedRowItem(renderedItemKey) ?: return
-        if (actionId !in activityContextMenuActionIds(currentItem, channelMute?.mutedByChannelId.orEmpty())) return
+        val allowedActions =
+            activityContextMenuActionIds(
+                item = currentItem,
+                mutedByChannelId = channelMute?.mutedByChannelId.orEmpty(),
+                activityPinsEnabled = latestPinsUiState.enabled,
+                isPinned = latestPinsUiState.isPinned(currentItem),
+            )
+        if (actionId !in allowedActions) return
         onBeforeRun?.invoke()
         effectiveSwipeHost.close()
         runRowAction(currentItem, actionId)
@@ -3599,6 +3813,99 @@ internal fun SharedActivityList(
                             .padding(top = rowLayout.listTop),
                     verticalArrangement = Arrangement.spacedBy(rowLayout.rowGap),
                 ) {
+                    if (showPinnedGroup) {
+                        item(key = ACTIVITY_PINNED_GROUP_ITEM_KEY, contentType = "activity_pinned_group") {
+                            ActivityPinnedGroup(
+                                pins = visiblePins,
+                                collapsed = activityPinsUiState.collapsed,
+                                onCollapsedChange = activityPinsUiState.onCollapsedChange,
+                                expanded = activityPinsUiState.expanded,
+                                onExpandedChange = activityPinsUiState.onExpandedChange,
+                                onReorder = activityPinsUiState.onReorder,
+                                onDragStarted = {
+                                    activeMenuItem = null
+                                    effectiveSwipeHost.close()
+                                },
+                                horizontalPadding = rowLayout.contentEdge,
+                                rowGap = rowLayout.rowGap,
+                            ) { pin, pinModifier, isDragging ->
+                                val item = pin.item
+                                val model =
+                                    remember(item, conversationList, selectedFilter, senderProfiles, dmPeerNames) {
+                                        item.activityConversationRowModel(
+                                            context = conversationList.context,
+                                            selectedFilter = selectedFilter,
+                                            senderProfiles = senderProfiles,
+                                            dmPeerNames = dmPeerNames,
+                                            dmPeersByPeerId = conversationList.dmPeersByPeerId,
+                                        )
+                                    }
+                                ActivityConversationListRow(
+                                    item = item,
+                                    model = model,
+                                    divider = false,
+                                    selected = selectedItemKey == item.key,
+                                    menuOpen = activeMenuItem?.key == item.key,
+                                    timeContext = timeContext,
+                                    agentStatusResolver = conversationList.agentStatusResolver,
+                                    canMarkDone = item.activityShowsDoneAction(),
+                                    openGestureKey =
+                                        remember(item, renderedPresentationGeneration, renderedPresentationOwnerIdentity) {
+                                            "pinned:${item.activityOpenGestureKey(renderedPresentationGeneration, renderedPresentationOwnerIdentity)}"
+                                        },
+                                    captureMenuAnchor = !listState.isScrollInProgress && !isDragging,
+                                    onOpen = { if (!isDragging) openRow(item.key) },
+                                    onPressed = { if (!isDragging && !pin.placeholder) prewarmPressedRow(item.key) },
+                                    onOpenMenu = { anchor -> if (!isDragging) openRowMenu(item.key, anchor) },
+                                    onSwipeDoneStart = if (pin.placeholder) null else ({ startSwipeDone(item.key) }),
+                                    onSwipeDone = {
+                                        if (pin.placeholder) {
+                                            latestPinsUiState.onUnpinPlaceholder(item)
+                                        } else {
+                                            completePendingRowExit(item.key)
+                                        }
+                                    },
+                                    onRowDone = {
+                                        if (pin.placeholder) {
+                                            latestPinsUiState.onUnpinPlaceholder(item)
+                                        } else {
+                                            rowDoneButton(item.key)
+                                        }
+                                    },
+                                    swipeEndAction = if (pin.placeholder) null else item.activitySwipeEndAction(channelMute?.mutedByChannelId.orEmpty()),
+                                    onSwipeEndStart = { action -> startSwipeEndExit(item.key, action) },
+                                    onSwipeEndAction = { action -> finishSwipeEnd(item.key, action) },
+                                    onSwipeToggleRead = if (pin.placeholder) null else ({ swipeRowToggleRead(item.key) }),
+                                    accessibilityActionIds =
+                                        activityContextMenuActionIds(
+                                            item = item,
+                                            mutedByChannelId = channelMute?.mutedByChannelId.orEmpty(),
+                                            activityPinsEnabled = activityPinsUiState.enabled,
+                                            isPinned = true,
+                                        ),
+                                    onAccessibilityAction = { actionId -> accessibilityRowAction(item.key, actionId) },
+                                    swipeOpenSide = effectiveSwipeHost.openRow.openSide(item.key),
+                                    onSwipeOpenChange = { side ->
+                                        effectiveSwipeHost.updateOpenRow(
+                                            if (active || side == null) {
+                                                effectiveSwipeHost.openRow.change(item.key, side)
+                                            } else {
+                                                effectiveSwipeHost.openRow.close()
+                                            }
+                                        )
+                                    },
+                                    onSwipeOpenRowPlaced = { coords -> effectiveSwipeHost.geometry.onOpenRowPlaced(item.key, coords) },
+                                    swipeStateKey = "pinned|$renderedPresentationOwnerIdentity|${item.key}",
+                                    exiting = pendingRowExits.isCollapseExiting(item.key, renderedPresentationOwnerIdentity),
+                                    onExitCollapsed = { completePendingRowExit(item.key) },
+                                    onInFlightExitDisposed = { completePendingRowExit(item.key) },
+                                    layout = rowLayout,
+                                    inPinnedGroup = true,
+                                    modifier = pinModifier.testTag("inbox-pinned-row"),
+                                )
+                            }
+                        }
+                    }
                     // One compact row per conversation (web ThreadsInbox `layout="list"`).
                     // TODO(dark-mode): these rows paint with RaftTheme.colors (foreground, lineHairline, infoSoft)
                     // over the panel's fixed RaftColor.SurfaceWhite background; migrate the panel surface to a
@@ -3654,7 +3961,13 @@ internal fun SharedActivityList(
                                     onSwipeEndStart = { action -> startSwipeEndExit(item.key, action) },
                                     onSwipeEndAction = { action -> finishSwipeEnd(item.key, action) },
                                     onSwipeToggleRead = { swipeRowToggleRead(item.key) },
-                                    accessibilityActionIds = activityContextMenuActionIds(item, channelMute?.mutedByChannelId.orEmpty()),
+                                    accessibilityActionIds =
+                                        activityContextMenuActionIds(
+                                            item = item,
+                                            mutedByChannelId = channelMute?.mutedByChannelId.orEmpty(),
+                                            activityPinsEnabled = activityPinsUiState.enabled,
+                                            isPinned = activityPinsUiState.isPinned(item),
+                                        ),
                                     onAccessibilityAction = { actionId -> accessibilityRowAction(item.key, actionId) },
                                     swipeOpenSide = effectiveSwipeHost.openRow.openSide(item.key),
                                     onSwipeOpenChange = { side ->
@@ -3817,6 +4130,11 @@ internal fun SharedActivityList(
                         objectUndo.undo(pending.token) { undone ->
                             swipeDoneUndo = swipeDoneUndo.doneUndone(undone.key)
                             latestOnIntent(SharedActivityIntent.UndoObjectDone(undone))
+                            val restore = pendingObjectPinRestore
+                            if (restore != null && restore.first == undone.key) {
+                                pendingObjectPinRestore = null
+                                restore.second.invoke()
+                            }
                         }
                 },
                 modifier =
@@ -3870,11 +4188,24 @@ internal fun SharedActivityList(
         activeMenuItem?.let { item ->
             val resolvedMenuAnchor = menuAnchor ?: return@let
             val mutedByChannelId = channelMute?.mutedByChannelId.orEmpty()
-            val actionIds = activityContextMenuActionIds(item, mutedByChannelId)
+            val isPinned = activityPinsUiState.isPinned(item)
+            val actionIds =
+                activityContextMenuActionIds(
+                    item = item,
+                    mutedByChannelId = mutedByChannelId,
+                    activityPinsEnabled = activityPinsUiState.enabled,
+                    isPinned = isPinned,
+                )
             val labels = actionIds.associateWith { actionId -> activityRowActionLabel(item, actionId) }
             RaftBaseMenuOverlay(
                 anchor = resolvedMenuAnchor,
-                items = activityContextMenuItems(item, mutedByChannelId) { actionId -> labels.getValue(actionId) },
+                items =
+                    activityContextMenuItems(
+                        item = item,
+                        mutedByChannelId = mutedByChannelId,
+                        activityPinsEnabled = activityPinsUiState.enabled,
+                        isPinned = isPinned,
+                    ) { actionId -> labels.getValue(actionId) },
                 selectedId = "",
                 onDismiss = { activeMenuItem = null },
                 onSelect = { id ->
@@ -3983,24 +4314,38 @@ internal fun SharedHomeContentState?.activityMuteByChannelId(activityServerId: S
     }
 }
 
-internal fun activityContextMenuActionIds(item: InboxItem, mutedByChannelId: Map<String, Boolean> = emptyMap()): List<String> =
+internal fun activityContextMenuActionIds(
+    item: InboxItem,
+    mutedByChannelId: Map<String, Boolean> = emptyMap(),
+    activityPinsEnabled: Boolean = false,
+    isPinned: Boolean = false,
+): List<String> =
     buildList {
+        val pinActionId =
+            if (activityPinsEnabled && item.canPinInActivity()) {
+                if (isPinned) "unpin-activity" else "pin-activity"
+            } else {
+                null
+            }
         if (item.kind == InboxItemKind.Object) {
             // web InboxContextMenu: an object row has no Mark as unread (the contract has no such route).
             if (item.unreadCount > 0) add("toggle-read")
             add("done")
+            if (pinActionId != null) add(pinActionId)
             if (item.activityObject?.isFollowing == true) add("unfollow-object")
             return@buildList
         }
         if (item.isUnfollowedActivityThread) {
             // Web InboxContextMenu: an unfollowed row has no read/unread toggle
-            // (the server zeroes its attention) but keeps Done, then Follow.
+            // (the server zeroes its attention) but keeps Done, Pin, then Follow.
             add("done")
+            if (pinActionId != null) add(pinActionId)
             if (item.kind == InboxItemKind.Thread) add("follow-thread")
             return@buildList
         }
         add("toggle-read")
         add("done")
+        if (pinActionId != null) add(pinActionId)
         if (item.isFollowedActivityThread) add("unfollow-thread")
         // Joined channels and mute-eligible DMs (App-bot DMs per server `activityMuteSupported`,
         // matching web `InboxContextMenu.tsx`); never threads, mentions, or uneligible DMs.
@@ -4024,9 +4369,11 @@ internal fun activityContextMenuActionDividerBefore(actionIds: List<String>, ind
 internal fun activityContextMenuItems(
     item: InboxItem,
     mutedByChannelId: Map<String, Boolean> = emptyMap(),
+    activityPinsEnabled: Boolean = false,
+    isPinned: Boolean = false,
     labelForAction: (String) -> String,
 ): List<RaftBaseMenuItem> {
-    val actionIds = activityContextMenuActionIds(item, mutedByChannelId)
+    val actionIds = activityContextMenuActionIds(item, mutedByChannelId, activityPinsEnabled, isPinned)
     return actionIds.mapIndexed { index, actionId ->
         RaftBaseMenuItem(
             id = actionId,
@@ -4042,6 +4389,8 @@ internal fun activityRowMenuProductAction(item: InboxItem, actionId: String): Ra
     when (actionId) {
         "toggle-read" -> if (item.showsUnread) RaftActivityAction.MarkRead else RaftActivityAction.MarkUnread
         "done" -> RaftActivityAction.Done
+        "pin-activity" -> RaftActivityAction.Pin
+        "unpin-activity" -> RaftActivityAction.Unpin
         "follow-thread" -> RaftActivityAction.Follow
         "unfollow-thread" -> RaftActivityAction.Unfollow
         "mute-activity" -> RaftActivityAction.Mute
@@ -4085,6 +4434,8 @@ internal fun activityRowActionLabel(item: InboxItem, actionId: String): String =
                 stringResource(Res.string.home_action_mark_as_unread)
             }
         "done" -> stringResource(Res.string.thread_action_mark_done)
+        "pin-activity" -> stringResource(Res.string.activity_pins_pin)
+        "unpin-activity" -> stringResource(Res.string.activity_pins_unpin)
         "follow-thread" -> stringResource(Res.string.thread_action_follow_thread)
         "unfollow-thread" -> stringResource(Res.string.thread_action_unfollow_thread)
         "mute-activity" -> stringResource(Res.string.activity_action_mute_activity)
@@ -4098,6 +4449,8 @@ internal fun activityRowActionIcon(item: InboxItem, actionId: String): RaftLucid
     when (actionId) {
         "toggle-read" -> if (item.showsUnread) RaftLucideIconName.MessageSquareCheck else RaftLucideIconName.MessageSquareDot
         "done" -> RaftLucideIconName.Check
+        "pin-activity" -> RaftLucideIconName.Pin
+        "unpin-activity" -> RaftLucideIconName.PinOff
         "follow-thread" -> RaftLucideIconName.FollowThread
         "unfollow-thread" -> RaftLucideIconName.UnfollowThread
         "unfollow-object" -> RaftLucideIconName.UnfollowArtifact
@@ -4748,7 +5101,12 @@ internal fun activityListShouldRecoverVisibleContent(
     currentItemKeys: List<String>
 ): Boolean {
     if (firstVisibleItemIndex <= 0 || currentItemKeys.isEmpty()) return false
-    val visibleRowKeys = visibleItemKeys.filter { it != ACTIVITY_LOAD_MORE_ROW_KEY && !it.startsWith(ACTIVITY_DAY_GROUP_KEY_PREFIX) }
+    val visibleRowKeys =
+        visibleItemKeys.filter {
+            it != ACTIVITY_LOAD_MORE_ROW_KEY &&
+                it != ACTIVITY_PINNED_GROUP_ITEM_KEY &&
+                !it.startsWith(ACTIVITY_DAY_GROUP_KEY_PREFIX)
+        }
     if (visibleRowKeys.isEmpty()) return false
     val currentKeys = currentItemKeys.toSet()
     return visibleRowKeys.none(currentKeys::contains)

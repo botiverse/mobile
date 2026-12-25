@@ -281,6 +281,8 @@ enum class RaftConversationHeaderAction(val wire: String) {
     @SerialName("mark_unread") MarkUnread("mark_unread"),
     @SerialName("follow") Follow("follow"),
     @SerialName("unfollow") Unfollow("unfollow"),
+    @SerialName("pin") Pin("pin"),
+    @SerialName("unpin") Unpin("unpin"),
     @SerialName("move_left") MoveLeft("move_left"),
     @SerialName("move_right") MoveRight("move_right"),
     @SerialName("close") Close("close"),
@@ -377,6 +379,8 @@ enum class RaftActivityAction(val wire: String) {
     @SerialName("mute") Mute("mute"),
     @SerialName("unmute") Unmute("unmute"),
     @SerialName("unfollow_artifact") UnfollowArtifact("unfollow_artifact"),
+    @SerialName("pin") Pin("pin"),
+    @SerialName("unpin") Unpin("unpin"),
 }
 
 /** `ACTIVITY_ACTION_SURFACES` @ [RAFT_PRODUCT_EVENTS_HEAD_SIDEBAR_ACTIVITY_SLOCK_SHA]. */

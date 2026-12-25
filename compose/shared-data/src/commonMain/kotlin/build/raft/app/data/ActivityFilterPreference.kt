@@ -10,9 +10,10 @@ import build.raft.app.RaftCoreInternalApi
  * hand-edited value) reads as All. Choosing All removes the key, as the web does.
  */
 class ActivityFilterPreferenceRepository(private val store: SharedPreferenceStore) {
-    fun read(serverId: String?): InboxFilter {
+    fun read(serverId: String?, activityPinsEnabled: Boolean = false): InboxFilter {
         val key = key(serverId) ?: return InboxFilter.All
-        return parseActivityFilterChoice(runCatching { store.getString(key) }.getOrNull())
+        val parsed = parseActivityFilterChoice(runCatching { store.getString(key) }.getOrNull())
+        return if (activityPinsEnabled && parsed == InboxFilter.Pinned) InboxFilter.All else parsed
     }
 
     fun write(serverId: String?, filter: InboxFilter) {
@@ -24,15 +25,25 @@ class ActivityFilterPreferenceRepository(private val store: SharedPreferenceStor
     /**
      * Reads the persisted Activity Filter choice (web `readActivityFilterChoice` +
      * `shownActivityFilter`): a kept "To answer" choice resolves to [ActivityFilterChoice.ToAnswer]
-     * only while [toAnswerEnabled] is true, and falls back to [InboxFilter.All] otherwise.
+     * only while [toAnswerEnabled] is true, and a kept "Pinned" choice falls back to
+     * [InboxFilter.All] while [activityPinsEnabled] is true.
      */
-    @RaftCoreInternalApi fun readChoice(serverId: String?, toAnswerEnabled: Boolean): ActivityFilterChoice {
+    @RaftCoreInternalApi fun readChoice(
+        serverId: String?,
+        toAnswerEnabled: Boolean,
+        activityPinsEnabled: Boolean = false,
+    ): ActivityFilterChoice {
         val key = key(serverId) ?: return ActivityFilterChoice.Inbox(InboxFilter.All)
         val raw = runCatching { store.getString(key) }.getOrNull()
         return when (val parsed = parseActivityFilterChoiceOrToAnswer(raw)) {
             ActivityFilterChoice.ToAnswer ->
                 if (toAnswerEnabled) ActivityFilterChoice.ToAnswer else ActivityFilterChoice.Inbox(InboxFilter.All)
-            is ActivityFilterChoice.Inbox -> parsed
+            is ActivityFilterChoice.Inbox ->
+                if (activityPinsEnabled && parsed.filter == InboxFilter.Pinned) {
+                    ActivityFilterChoice.Inbox(InboxFilter.All)
+                } else {
+                    parsed
+                }
         }
     }
 
@@ -91,18 +102,21 @@ private const val TO_ANSWER_FILTER_PREFERENCE_ALIAS: String = "to_answer"
 
 /**
  * web `shownActivityFilter`: the choice Activity displays. A kept "To answer" shows only while
- * `to_answer_list` is enabled for the server; off, the inbox's underlying filter ([inboxFilter],
- * typically [InboxFilter.All]) shows instead.
+ * `to_answer_list` is enabled for the server; when `activity_pins_v0` is enabled, a kept
+ * [InboxFilter.Pinned] falls back to [InboxFilter.All] (pins now live in the top Pinned group).
  */
 @RaftCoreInternalApi fun shownActivityFilterChoice(
     inboxFilter: InboxFilter,
     toAnswerChosen: Boolean,
     toAnswerEnabled: Boolean,
+    activityPinsEnabled: Boolean = false,
 ): ActivityFilterChoice =
     if (toAnswerChosen && toAnswerEnabled) {
         ActivityFilterChoice.ToAnswer
     } else {
-        ActivityFilterChoice.Inbox(inboxFilter)
+        val effectiveFilter =
+            if (activityPinsEnabled && inboxFilter == InboxFilter.Pinned) InboxFilter.All else inboxFilter
+        ActivityFilterChoice.Inbox(effectiveFilter)
     }
 
 /** The stored form of a choice: the web's `ActivityFilterChoice` strings. */

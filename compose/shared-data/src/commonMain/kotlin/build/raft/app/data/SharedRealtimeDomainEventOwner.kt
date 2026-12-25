@@ -281,6 +281,14 @@ private class RealtimeGuardedSinkRegistration(
         toAnswerChangedSink = sink
     }
 
+    // `activity_pins:updated` (`#proj-chat:#78`, slock #19946): the person's Activity pins changed on
+    // one of their devices. Emitted to `user:<id>` with `{ serverId }`. Process entry only.
+    private var activityPinsUpdatedSink: ((serverId: String, event: build.raft.app.model.ActivityPinsUpdated) -> Unit)? = null
+
+    fun installActivityPinsUpdatedSink(sink: (serverId: String, event: build.raft.app.model.ActivityPinsUpdated) -> Unit) {
+        activityPinsUpdatedSink = sink
+    }
+
     // `agent:codex_realtime:event` (`codex_realtime_voice_v0`, #wg-mobile-sync:#480): caller-scoped
     // voice-call sideband (live captions, error, server close) emitted to `user:<callerId>` with no
     // top-level serverId. Process entry only so cross-server Activity dials and mid-call server switches
@@ -560,6 +568,9 @@ private class RealtimeGuardedSinkRegistration(
             }
             if (acceptedEvent is build.raft.app.model.ToAnswerChanged) {
                 toAnswerChangedSink?.invoke(serverId, acceptedEvent)
+            }
+            if (acceptedEvent is build.raft.app.model.ActivityPinsUpdated) {
+                activityPinsUpdatedSink?.invoke(acceptedEvent.serverId.value, acceptedEvent)
             }
             // Skip the AppShell normal-topic mirror (`process_realtime`): iOS/Desktop already delivered
             // this frame via ProcessRealtimeIngressCoordinator (`process_normal_realtime`), while Android

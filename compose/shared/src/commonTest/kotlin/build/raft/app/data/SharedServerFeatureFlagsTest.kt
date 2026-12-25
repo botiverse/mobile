@@ -1894,4 +1894,51 @@ class SharedServerFeatureFlagsTest {
         viaEvaluate.prefetch(server)
         assertTrue(viaEvaluate.isRecap2026Enabled(server))
     }
+
+    @Test
+    fun activityPinsFlagDefaultsOffAndReadsFromClientConfigAndEvaluateAndOverride() = runTest {
+        assertEquals("activity_pins_v0", ACTIVITY_PINS_FEATURE_FLAG_KEY)
+        assertTrue(ACTIVITY_PINS_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertFalse(ACTIVITY_PINS_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
+        assertFalse(ACTIVITY_PINS_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
+
+        val clientConfigApi =
+            object : RaftFeatureFlagsApi {
+                override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse =
+                    error("evaluate should not run when client-config succeeds")
+
+                override suspend fun fetchClientConfig(
+                    serverId: ServerId?,
+                    ifNoneMatch: String?,
+                ): HomeNetworkResponse =
+                    ok(
+                        """{"schemaVersion":1,"configVersion":1201,"platform":"mobile","serverId":"${server.value}","flags":{"$ACTIVITY_PINS_FEATURE_FLAG_KEY":true},"variants":{},"traceSample":{}}"""
+                    )
+            }
+        val viaClientConfig = SharedServerFeatureFlags(clientConfigApi)
+        assertFalse(viaClientConfig.isActivityPinsEnabled(null))
+        assertFalse(viaClientConfig.isActivityPinsEnabled(server), "unresolved defaults OFF")
+        viaClientConfig.prefetch(server)
+        assertTrue(viaClientConfig.isActivityPinsEnabled(server))
+
+        val viaEvaluate =
+            SharedServerFeatureFlags(
+                FakeApi(
+                    ok(
+                        """{"evaluations":[{"key":"$ACTIVITY_PINS_FEATURE_FLAG_KEY","enabled":true,"reason":"default"}]}"""
+                    )
+                )
+            )
+        viaEvaluate.prefetch(server)
+        assertTrue(viaEvaluate.isActivityPinsEnabled(server))
+
+        val overrides = DiagnosticFeatureFlagOverrideRegistry()
+        val withOverrides = SharedServerFeatureFlags(FakeApi(ok("""{"evaluations":[]}""")), diagnosticOverrides = overrides)
+        withOverrides.prefetch(server)
+        assertFalse(withOverrides.isActivityPinsEnabled(server))
+        overrides.setOverride(ACTIVITY_PINS_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn, server)
+        assertTrue(withOverrides.isActivityPinsEnabled(server))
+        overrides.setOverride(ACTIVITY_PINS_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff, server)
+        assertFalse(withOverrides.isActivityPinsEnabled(server))
+    }
 }
