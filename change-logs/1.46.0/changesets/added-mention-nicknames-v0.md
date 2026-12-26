@@ -2,6 +2,7 @@
 type: added
 area: composer
 platforms: [android, ios, desktop]
+pull_request: 7213
 rollout: gated
 flag: mention_nicknames_v0
 ---

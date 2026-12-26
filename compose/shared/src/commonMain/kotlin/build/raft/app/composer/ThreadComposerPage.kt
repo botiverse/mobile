@@ -3123,7 +3123,7 @@ private fun ThreadComposerContentLeafBody(
             return@LaunchedEffect
         }
         if (cfg.rosterPending) return@LaunchedEffect
-        val currentText = editorOwner.value
+        val currentText = editorOwner.value.text
         if (pendingWrittenMentions.isNotEmpty()) {
             val queued = pendingWrittenMentions.toList()
             pendingWrittenMentions.clear()
