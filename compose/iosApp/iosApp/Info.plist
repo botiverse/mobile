@@ -88,7 +88,7 @@
                         <key>UISceneConfigurationName</key>
                         <string>Artifact Window Configuration</string>
                         <key>UISceneDelegateClassName</key>
-                        <string>$(PRODUCT_MODULE_NAME).RaftIosArtifactSceneDelegate</string>
+                        <string>$(PRODUCT_MODULE_NAME).RaftIosWindowSceneDelegate</string>
                     </dict>
                 </array>
             </dict>

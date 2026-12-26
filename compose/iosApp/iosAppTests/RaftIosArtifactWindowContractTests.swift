@@ -173,5 +173,79 @@ final class RaftIosArtifactWindowContractTests: XCTestCase {
         let removed = RaftIosArtifactWindowRegistry.unregister(sessionId: "sess-1")
         XCTAssertEqual(removed?.shellInstanceId, first.shellInstanceId)
         XCTAssertNil(RaftIosArtifactWindowRegistry.sessionId(forCanonicalUri: updated!.target.canonicalUri))
+        XCTAssertFalse(RaftIosArtifactWindowRegistry.contains(sessionId: "sess-1"))
+    }
+
+    func testResolveSceneRouteRoutesMainArtifactRestorationAndCorruptSessions() {
+        // Plain app launch -> main shell.
+        XCTAssertEqual(
+            RaftIosArtifactWindowContract.resolveSceneRoute(
+                configurationName: "Default Configuration",
+                userActivities: [],
+                stateRestorationActivity: nil
+            ),
+            .mainShell
+        )
+
+        // Unrelated user activity (e.g. Universal Link / shell window) -> main shell.
+        let browsing = NSUserActivity(activityType: NSUserActivityTypeBrowsingWeb)
+        XCTAssertEqual(
+            RaftIosArtifactWindowContract.resolveSceneRoute(
+                configurationName: nil,
+                userActivities: [browsing],
+                stateRestorationActivity: nil
+            ),
+            .mainShell
+        )
+
+        // Activation with valid Artifact userActivity -> standalone Artifact window.
+        let target = RaftIosArtifactWindowTarget(
+            environmentId: "https://api.raft.build/api",
+            accountId: "user-1",
+            serverId: "srv-1",
+            artifactId: "pt_123",
+            canonicalArtifactId: "pt_123",
+            artifactTitle: "Spec"
+        ).normalizedOrNull()!
+        let activity = target.userActivity()
+        XCTAssertEqual(
+            RaftIosArtifactWindowContract.resolveSceneRoute(
+                configurationName: nil,
+                userActivities: [activity],
+                stateRestorationActivity: nil
+            ),
+            .artifact(target)
+        )
+
+        // Cold kill state restoration with valid Artifact activity -> standalone Artifact window.
+        XCTAssertEqual(
+            RaftIosArtifactWindowContract.resolveSceneRoute(
+                configurationName: nil,
+                userActivities: [],
+                stateRestorationActivity: activity
+            ),
+            .artifact(target)
+        )
+
+        // Corrupt Artifact activity (missing identity) -> destroy instead of booting main shell.
+        let corrupt = NSUserActivity(activityType: RaftIosArtifactWindowContract.userActivityType)
+        XCTAssertEqual(
+            RaftIosArtifactWindowContract.resolveSceneRoute(
+                configurationName: nil,
+                userActivities: [corrupt],
+                stateRestorationActivity: nil
+            ),
+            .destroyCorruptArtifact
+        )
+
+        // Legacy Artifact Window Configuration with missing activity -> destroy.
+        XCTAssertEqual(
+            RaftIosArtifactWindowContract.resolveSceneRoute(
+                configurationName: RaftIosArtifactWindowContract.sceneConfigurationName,
+                userActivities: [],
+                stateRestorationActivity: nil
+            ),
+            .destroyCorruptArtifact
+        )
     }
 }

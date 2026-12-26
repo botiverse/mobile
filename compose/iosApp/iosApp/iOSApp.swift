@@ -1150,19 +1150,36 @@ final class RaftIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
         configurationForConnecting connectingSceneSession: UISceneSession,
         options: UIScene.ConnectionOptions
     ) -> UISceneConfiguration {
-        let isArtifactWindow =
-            connectingSceneSession.configuration.name == RaftIosArtifactWindowContract.sceneConfigurationName ||
-            options.userActivities.contains(where: {
-                $0.activityType == RaftIosArtifactWindowContract.userActivityType
-            }) ||
-            connectingSceneSession.stateRestorationActivity?.activityType == RaftIosArtifactWindowContract.userActivityType
-        if isArtifactWindow {
-            return UISceneConfiguration(
-                name: RaftIosArtifactWindowContract.sceneConfigurationName,
-                sessionRole: connectingSceneSession.role
-            )
+        let config = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        if connectingSceneSession.role == .windowApplication {
+            // #proj-mobile:#742: attach the SwiftUI-compatible ObservableObject scene delegate
+            // explicitly via `delegateClass`. Info.plist uses `UIApplicationSceneConfigurations`,
+            // so name-only UISceneConfiguration lookup yields delegateClass=nil and SwiftUI would
+            // boot a duplicate main shell for standalone iPad Artifact scenes.
+            config.delegateClass = RaftIosWindowSceneDelegate.self
         }
-        return UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
+        let decision = RaftIosArtifactWindowContract.resolveSceneRoute(
+            configurationName: connectingSceneSession.configuration.name,
+            userActivities: options.userActivities,
+            stateRestorationActivity: connectingSceneSession.stateRestorationActivity
+        )
+        switch decision {
+        case .artifact(let target):
+            RaftIosDiagnosticsRecord(
+                "info",
+                "RaftIosArtifactWindow",
+                "scene_config_artifact server=\(target.serverId) artifact=\(target.canonicalArtifactId)"
+            )
+        case .destroyCorruptArtifact:
+            RaftIosDiagnosticsRecord(
+                "warn",
+                "RaftIosArtifactWindow",
+                "scene_config_corrupt_artifact"
+            )
+        case .mainShell:
+            break
+        }
+        return config
     }
 
     func application(_ application: UIApplication, didDiscardSceneSessions sceneSessions: Set<UISceneSession>) {
