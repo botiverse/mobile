@@ -23,6 +23,8 @@ import build.raft.designsystem.components.raftToastAvoid
 import build.raft.app.base.Utils
 import build.raft.app.data.ACTIVITY_PINS_FEATURE_FLAG_KEY
 import build.raft.app.data.ACTIVITY_PINS_MAX
+import build.raft.app.data.MENTION_NICKNAMES_FEATURE_FLAG_KEY
+import build.raft.app.markdown.LocalRaftMarkdownMentionNamesakeHandle
 import build.raft.app.data.PinActivityOutcome
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.SharedActivityIntent
@@ -1025,6 +1027,20 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
         data.taskConversationHead?.closeFloat()
         threadHeaderScrollToTopRequest += 1
     }
+    val mentionSharedStores = RaftSharedStoreRegistry.currentOrNull()
+    val mentionFlagRevision by
+        remember(mentionSharedStores) {
+            mentionSharedStores?.serverFeatureFlags?.snapshotRevision
+        }?.collectAsState() ?: remember { mutableStateOf(0L) }
+    val mentionOverrideRevision by
+        ProcessDiagnosticFeatureFlagOverrides.registry
+            .revisionFor(MENTION_NICKNAMES_FEATURE_FLAG_KEY)
+            .collectAsState()
+    val mentionNicknamesEnabled =
+        remember(mentionSharedStores, data.viewerServerId, mentionFlagRevision, mentionOverrideRevision) {
+            val serverId = data.viewerServerId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId)
+            serverId != null && mentionSharedStores?.serverFeatureFlags?.isMentionNicknamesEnabled(serverId) == true
+        }
     val renderThreadTabContent: @Composable (RaftThreadTab, Modifier, Boolean) -> Unit =
         { tab, contentModifier, tabActive ->
             val activeDraftRecords by composerDraftPersistSlice.activeDraftRecordsState.collectAsState()
@@ -1043,6 +1059,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                     loungeRefsEnabled = data.lounge?.loungesEnabled == true,
                     serverMembers = data.serverMembers,
                     viewerServerId = data.viewerServerId,
+                    mentionNicknamesEnabled = mentionNicknamesEnabled,
                 )
             val timelineRenderConfig = rememberThreadTimelineRenderConfig(payload)
             ThreadTabContent(
@@ -1979,6 +1996,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                     loungeRefsEnabled = data.lounge?.loungesEnabled == true,
                     serverMembers = data.serverMembers,
                     viewerServerId = data.viewerServerId,
+                    mentionNicknamesEnabled = mentionNicknamesEnabled,
                 )
             val shareImageAuthorSuppression =
                 remember(selectedShareMessages, timelineSlice.messages, timelineSlice.compactConsecutiveMessages, timelineRenderConfig) {
@@ -1989,6 +2007,9 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                         localOffsetMinutes = timelineRenderConfig.timeContext.localOffsetMinutes,
                     )
                 }
+            CompositionLocalProvider(
+                LocalRaftMarkdownMentionNamesakeHandle provides shareMarkdownTagResolution.resolveMentionNamesakeHandle,
+            ) {
             ThreadShareImageOffscreenRenderer(
                 cardWidthDp = shareState.shareImageRenderWidthDp,
                 rowCount = selectedShareMessages.size,
@@ -2067,6 +2088,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                         richContentEnabled = contentExtrasVisible,
                     )
                 }
+            }
             }
         }
         ThreadForwardOverlays(

@@ -170,6 +170,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.then
 import build.raft.designsystem.components.toRaftTextFieldValue
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
@@ -790,6 +791,8 @@ internal data class ThreadComposerUiState(
     val suggestionsOpen: Boolean = false,
     val hookLabels: List<String> = emptyList(),
     val structuredMentionNames: List<String> = emptyList(),
+    val structuredMentions: List<build.raft.app.data.ThreadSendMessageMention> = emptyList(),
+    val mentionNicknamesConfig: ThreadComposerMentionNicknamesConfig? = null,
 )
 
 internal enum class ThreadComposerEditorCommandKind {
@@ -3015,6 +3018,53 @@ private fun ThreadComposerContentLeafBody(
             segmented = isSegmentedQuoteComposer,
             plainText = false,
         )
+    val mentionNicknamesConfig = state.mentionNicknamesConfig
+    val mentionNicknamesActive = mentionNicknamesConfig != null && !isSegmentedQuoteComposer
+    val mentionEditTracker = remember(state.instanceId) { ComposerMentionEditTracker() }
+    val pendingWrittenMentions = remember(state.instanceId) { mutableListOf<ComposerWrittenMentions>() }
+    var initialDraftScannedForNicknames by remember(state.instanceId) { mutableStateOf<String?>(null) }
+    val currentMentionNicknamesConfig by rememberUpdatedState(mentionNicknamesConfig)
+    val currentStructuredMentions by rememberUpdatedState(state.structuredMentions)
+    LaunchedEffect(state.instanceId, state.editorCommand?.id) {
+        if (state.editorCommand?.kind == ThreadComposerEditorCommandKind.Clear) {
+            mentionEditTracker.forgetDraftState()
+            pendingWrittenMentions.clear()
+            initialDraftScannedForNicknames = null
+        }
+    }
+    val mentionUnitStyle =
+        if (mentionNicknamesActive && !liveMarkdownActive) {
+            val textColor = if (state.enabled && surface.sendChannelId != null) RaftColor.TextBlack else RaftColor.ForegroundDisabled
+            val chipBg = RaftAppThemeState.colors.fillMedium
+            val mono = raftMonoFamilyForWeight(FontWeight.Normal)
+            val bodySp = RaftType.Input.fontSize.let { if (it.isSp) it.value else 15f }
+            remember(textColor, chipBg, mono, bodySp) {
+                ComposerMentionUnitStyle(
+                    textColor = textColor,
+                    chipBackground = chipBg,
+                    monoFontFamily = mono,
+                    bodyFontSizeSp = bodySp,
+                )
+            }
+        } else {
+            null
+        }
+    val mentionNicknamesController =
+        if (mentionNicknamesActive && !liveMarkdownActive && mentionUnitStyle != null) {
+            remember(state.instanceId) { ThreadComposerMentionNicknamesController(mentionUnitStyle) }
+        } else {
+            null
+        }
+    if (mentionNicknamesController != null && mentionUnitStyle != null && mentionNicknamesConfig != null) {
+        SideEffect {
+            mentionNicknamesController.enabled = true
+            mentionNicknamesController.style = mentionUnitStyle
+            mentionNicknamesController.composingRange = fieldState.composition
+            mentionNicknamesController.mentionUnits = mentionNicknamesConfig.units
+            mentionNicknamesController.allHandles = mentionNicknamesConfig.allHandles
+            mentionNicknamesController.activeTypedHandleStart = mentionEditTracker.activeTypedHandleStart
+        }
+    }
     // Lazy initialization (Tenny condition 7): zero work while the composer is collapsed.
     val liveMarkdownTheme = if (liveMarkdownActive) rememberLiveMarkdownEditorTheme() else null
     val liveMarkdownController =
@@ -3029,6 +3079,78 @@ private fun ThreadComposerContentLeafBody(
             liveMarkdownController.focused = focused
             liveMarkdownController.composingRange = fieldState.composition
             liveMarkdownController.mentionNames = state.structuredMentionNames
+            liveMarkdownController.mentionUnits = mentionNicknamesConfig?.units
+            liveMarkdownController.allMentionHandles = mentionNicknamesConfig?.allHandles.orEmpty()
+            liveMarkdownController.activeTypedMentionStart = mentionEditTracker.activeTypedHandleStart
+        }
+    }
+    fun dispatchWrittenMentions(
+        written: ComposerWrittenMentions,
+        cfg: ThreadComposerMentionNicknamesConfig,
+    ) {
+        val resolvable = if (cfg.rosterPending) written.copy(handles = emptyList()) else written
+        val found = composerMentionsWritten(resolvable, cfg.owners, cfg.candidates)
+        if (cfg.rosterPending) {
+            val remainingMentions = written.mentions.filterNot { it in found }
+            if (written.handles.isNotEmpty() || remainingMentions.isNotEmpty()) {
+                pendingWrittenMentions += written.copy(mentions = remainingMentions)
+            }
+        }
+        if (found.isNotEmpty()) {
+            currentOnEvent(
+                ThreadComposerSyncMentionsEvent,
+                encodeThreadComposerSyncMentionsEvent(
+                    ThreadComposerSyncMentionsPayload(
+                        add = found,
+                        allHandles = cfg.allHandles.toList(),
+                    )
+                ),
+                null,
+                null,
+            )
+        }
+    }
+    LaunchedEffect(
+        state.instanceId,
+        mentionNicknamesActive,
+        mentionNicknamesConfig?.rosterPending,
+        mentionNicknamesConfig?.owners,
+    ) {
+        val cfg = currentMentionNicknamesConfig
+        if (!mentionNicknamesActive || cfg == null) {
+            pendingWrittenMentions.clear()
+            initialDraftScannedForNicknames = null
+            return@LaunchedEffect
+        }
+        if (cfg.rosterPending) return@LaunchedEffect
+        val currentText = editorOwner.value.text
+        if (pendingWrittenMentions.isNotEmpty()) {
+            val queued = pendingWrittenMentions.toList()
+            pendingWrittenMentions.clear()
+            val handlesPresent = composerWrittenMentionHandles(currentText).toSet()
+            for (item in queued) {
+                val filteredHandles = item.handles.filter { it in handlesPresent }
+                val filteredMentions =
+                    item.mentions.filter { mention ->
+                        composerMentionPlaces(currentText, listOf(mention.name), cfg.allHandles).isNotEmpty()
+                    }
+                if (filteredHandles.isNotEmpty() || filteredMentions.isNotEmpty()) {
+                    dispatchWrittenMentions(item.copy(handles = filteredHandles, mentions = filteredMentions), cfg)
+                }
+            }
+        }
+        // Scan existing draft text once when opening under mention_nicknames_v0 (mirrors web `opening` effect).
+        if (initialDraftScannedForNicknames == null && currentText.contains('@')) {
+            initialDraftScannedForNicknames = currentText
+            val handles = composerWrittenMentionHandles(currentText)
+            if (handles.isNotEmpty()) {
+                dispatchWrittenMentions(
+                    ComposerWrittenMentions(how = ComposerWrittenMentionHow.Pasted, handles = handles),
+                    cfg,
+                )
+            }
+        } else if (initialDraftScannedForNicknames == null) {
+            initialDraftScannedForNicknames = currentText
         }
     }
     val suggestionPortal = LocalThreadComposerSuggestionPortal.current
@@ -3093,6 +3215,40 @@ private fun ThreadComposerContentLeafBody(
                 editorOwner.markObserved(snapshot, publishedText = snapshot.text)
                 currentVoiceDictationHost?.controller?.onUserEditedComposer(snapshot.text)
                 currentOnEvent("change", snapshot.text, currentAsTask, null)
+                val cfg = currentMentionNicknamesConfig
+                if (cfg != null) {
+                    val prevMentions = currentStructuredMentions
+                    val written =
+                        mentionEditTracker.onUserEdit(
+                            previousText = previousText,
+                            nextText = snapshot.text,
+                            nextSelection = snapshot.selection,
+                            nextComposition = snapshot.composition,
+                            previousMentions = prevMentions,
+                            allHandles = cfg.allHandles,
+                        )
+                    if (written != null) {
+                        dispatchWrittenMentions(written, cfg)
+                    } else if (prevMentions.isNotEmpty() && cfg.allHandles.isNotEmpty()) {
+                        val needsPrune =
+                            prevMentions.any { mention ->
+                                composerMentionPlaces(snapshot.text, listOf(mention.name), cfg.allHandles).isEmpty()
+                            }
+                        if (needsPrune) {
+                            currentOnEvent(
+                                ThreadComposerSyncMentionsEvent,
+                                encodeThreadComposerSyncMentionsEvent(
+                                    ThreadComposerSyncMentionsPayload(
+                                        add = emptyList(),
+                                        allHandles = cfg.allHandles.toList(),
+                                    )
+                                ),
+                                null,
+                                null,
+                            )
+                        }
+                    }
+                }
                 if (firstCharStartedAt != null) {
                     val keyToStateMs = firstCharStartedAt.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
                     composerFocusScope.launch {
@@ -3111,6 +3267,8 @@ private fun ThreadComposerContentLeafBody(
                 }
             } else if (snapshot.composition != null) {
                 currentVoiceDictationHost?.controller?.onUserEditedComposer(null)
+            } else if (currentMentionNicknamesConfig != null) {
+                mentionEditTracker.onSelectionChanged(snapshot.text, snapshot.selection)
             }
         }
     }
@@ -3314,15 +3472,30 @@ private fun ThreadComposerContentLeafBody(
     val selectionStart = minOf(activeSelection.start, activeSelection.end).coerceIn(0, activeText.length)
     val selectionEnd = maxOf(activeSelection.start, activeSelection.end).coerceIn(0, activeText.length)
     val activeComposition = normalizeThreadComposerCompositionRange(activeRawComposition, activeText.length)
-    val suggestionTrigger =
-        remember(activeText, selectionStart, selectionEnd, activeComposition, state.suggestionsEnabled) {
-            threadComposerSuggestionTrigger(
-                text = activeText,
-                cursor = selectionStart,
-                suggestionsEnabled = state.suggestionsEnabled,
-                selectionEnd = selectionEnd,
-                composition = activeComposition
+    val caretAfterMentionUnit =
+        mentionNicknamesActive &&
+            mentionNicknamesConfig != null &&
+            composerCaretAfterMentionUnit(
+                source = activeText,
+                selection = activeSelection,
+                mentionUnits = mentionNicknamesConfig.units,
+                allHandles = mentionNicknamesConfig.allHandles,
+                composingRange = activeComposition,
+                activeTypedHandleStart = mentionEditTracker.activeTypedHandleStart,
             )
+    val suggestionTrigger =
+        remember(activeText, selectionStart, selectionEnd, activeComposition, state.suggestionsEnabled, caretAfterMentionUnit) {
+            if (caretAfterMentionUnit) {
+                RaftComposerSuggestionTrigger.None
+            } else {
+                threadComposerSuggestionTrigger(
+                    text = activeText,
+                    cursor = selectionStart,
+                    suggestionsEnabled = state.suggestionsEnabled,
+                    selectionEnd = selectionEnd,
+                    composition = activeComposition
+                )
+            }
         }
     val suggestionDemand =
         when (suggestionTrigger) {
@@ -4679,6 +4852,24 @@ private fun ThreadComposerContentLeafBody(
                                 scrollState = plainTextFieldScrollState,
                                 singleLine = false,
                             )
+                        val mentionBackspaceInputTransformation =
+                            remember(mentionEditTracker) {
+                                composerMentionAtomicBackspaceInputTransformation(
+                                    enabled = { currentMentionNicknamesConfig != null && !quoteController.isSegmented },
+                                    isComposing = { fieldState.composition != null },
+                                    mentionUnits = { currentMentionNicknamesConfig?.units.orEmpty() },
+                                    allHandles = { currentMentionNicknamesConfig?.allHandles.orEmpty() },
+                                    activeTypedHandleStart = { mentionEditTracker.activeTypedHandleStart },
+                                )
+                            }
+                        val plainInputTransformation =
+                            remember(imagePasteInputTransformation, mentionBackspaceInputTransformation) {
+                                if (imagePasteInputTransformation != null) {
+                                    imagePasteInputTransformation.then(mentionBackspaceInputTransformation)
+                                } else {
+                                    mentionBackspaceInputTransformation
+                                }
+                            }
                         CompositionLocalProvider(LocalLayoutDirection provides composerLayoutDirection) {
                         TextField(
                             state = fieldState,
@@ -4744,8 +4935,10 @@ private fun ThreadComposerContentLeafBody(
                                     onSend = { handleKeyboardSend(fromHardwareEnter = true) },
                                     onSendAsTask = { handleKeyboardSend(fromHardwareEnter = true, forceAsTask = true) },
                                 ),
-                            inputTransformation = imagePasteInputTransformation,
-                            outputTransformation = liveMarkdownController?.outputTransformation,
+                            inputTransformation = plainInputTransformation,
+                            outputTransformation =
+                                liveMarkdownController?.outputTransformation
+                                    ?: mentionNicknamesController?.outputTransformation,
                             traceName = "ThreadComposer",
                             // RaftType.Input uses the shared content size, same as message text.
                             textStyle = RaftType.Input.copy(
@@ -4814,6 +5007,31 @@ private fun ThreadComposerContentLeafBody(
                                     suggestionsOpen = suggestionPanelState != ThreadComposerSuggestionPanelState.Hidden,
                                     mentionNames = { state.structuredMentionNames },
                                 )
+                                .onPreviewKeyEvent { event ->
+                                    if (!mentionNicknamesActive || liveMarkdownActive) return@onPreviewKeyEvent false
+                                    if (event.type != KeyEventType.KeyDown || event.key != Key.Backspace) return@onPreviewKeyEvent false
+                                    if (suggestionPanelState != ThreadComposerSuggestionPanelState.Hidden || fieldState.composition != null) {
+                                        return@onPreviewKeyEvent false
+                                    }
+                                    if (event.isAltPressed || event.isCtrlPressed || event.isMetaPressed || event.isShiftPressed) {
+                                        return@onPreviewKeyEvent false
+                                    }
+                                    val cfg = currentMentionNicknamesConfig ?: return@onPreviewKeyEvent false
+                                    val range =
+                                        composerMentionAtomicBackspaceRange(
+                                            source = fieldState.text.toString(),
+                                            selection = fieldState.selection,
+                                            mentionUnits = cfg.units,
+                                            allHandles = cfg.allHandles,
+                                            composingRange = null,
+                                            activeTypedHandleStart = mentionEditTracker.activeTypedHandleStart,
+                                        ) ?: return@onPreviewKeyEvent false
+                                    fieldState.edit {
+                                        replace(range.first, range.last + 1, "")
+                                        selection = TextRange(range.first.coerceIn(0, length))
+                                    }
+                                    true
+                                }
                                 .then(
                                     if (liveMarkdownActive) {
                                         Modifier.testTag(ThreadComposerLiveMarkdownActiveTestTag)
@@ -7654,6 +7872,25 @@ internal fun decodeThreadComposerMentionEvent(value: String?): build.raft.app.da
     value?.let {
         runCatching {
             ThreadComposerMentionEventJson.decodeFromString(build.raft.app.data.ThreadSendMessageMention.serializer(), it)
+        }.getOrNull()
+    }
+
+/** Composer event reconciling typed/pasted/restored structured mentions under `mention_nicknames_v0`. */
+internal const val ThreadComposerSyncMentionsEvent = "syncMentions"
+
+@Serializable
+internal data class ThreadComposerSyncMentionsPayload(
+    val add: List<build.raft.app.data.ThreadSendMessageMention> = emptyList(),
+    val allHandles: List<String> = emptyList(),
+)
+
+internal fun encodeThreadComposerSyncMentionsEvent(payload: ThreadComposerSyncMentionsPayload): String =
+    ThreadComposerMentionEventJson.encodeToString(ThreadComposerSyncMentionsPayload.serializer(), payload)
+
+internal fun decodeThreadComposerSyncMentionsEvent(value: String?): ThreadComposerSyncMentionsPayload? =
+    value?.let {
+        runCatching {
+            ThreadComposerMentionEventJson.decodeFromString(ThreadComposerSyncMentionsPayload.serializer(), it)
         }.getOrNull()
     }
 

@@ -671,6 +671,15 @@ const val AGENT_DM_POLICY_FEATURE_FLAG_KEY: String = "agent_dm_policy_v0"
  */
 const val ACTIVITY_PINS_FEATURE_FLAG_KEY: String = "activity_pins_v0"
 
+/**
+ * Mentions by nickname (`#proj-mobile:#755`, botiverse/slock `#19931`, `MENTION_NICKNAMES_FLAG_KEY`):
+ * per server, default OFF (unresolved or missing evaluates false; non-last-known). When ON, the
+ * composer draws picked/known mentions as `@<nickname>` units (with light fill highlight and atomic
+ * editing, keeping `@handle` as the stored/sent/copied text), and both composer units and sent
+ * messages append the monospace handle after shared nicknames.
+ */
+const val MENTION_NICKNAMES_FEATURE_FLAG_KEY: String = "mention_nicknames_v0"
+
 val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY,
     MOBILE_THREAD_PAGE_SIZE_FEATURE_FLAG_KEY,
@@ -783,6 +792,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     RECAP_2026_FEATURE_FLAG_KEY,
     // Activity Pins (#proj-chat:#78, botiverse/slock #19946/#19949/#19967/#19970, default OFF).
     ACTIVITY_PINS_FEATURE_FLAG_KEY,
+    // Mentions by nickname in composer & sent messages (#proj-mobile:#755, slock #19931, default OFF).
+    MENTION_NICKNAMES_FEATURE_FLAG_KEY,
 )
 
 /**
@@ -1585,6 +1596,13 @@ class SharedServerFeatureFlags(
      */
     fun isActivityPinsEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, ACTIVITY_PINS_FEATURE_FLAG_KEY)
+
+    /**
+     * Mentions by nickname gate (`#proj-mobile:#755`, botiverse/slock `mention_nicknames_v0`,
+     * `#19931`): per server, default OFF (unresolved or missing evaluates false).
+     */
+    fun isMentionNicknamesEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, MENTION_NICKNAMES_FEATURE_FLAG_KEY)
 
     /**
      * Activity 1-line latest reply preview under channel/DM rows (`#wg-mobile-sync:#556`,

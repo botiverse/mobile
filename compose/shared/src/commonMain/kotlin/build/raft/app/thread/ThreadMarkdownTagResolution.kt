@@ -21,6 +21,7 @@ internal data class ThreadMarkdownTagResolution(
     val isMarkdownTagValid: (ThreadMarkdownTag) -> Boolean,
     val markdownTagContextSignature: String,
     val resolveMarkdownTagLabel: (ThreadMarkdownTag) -> String,
+    val resolveMentionNamesakeHandle: ((ThreadMarkdownTag) -> String?)? = null,
 )
 
 /**
@@ -42,6 +43,7 @@ internal fun threadMarkdownTagResolution(
     loungeRefsEnabled: Boolean = false,
     serverMembers: List<MemberProfile> = emptyList(),
     viewerServerId: String? = null,
+    mentionNicknamesEnabled: Boolean = false,
 ): ThreadMarkdownTagResolution {
     val activeMarkdownTagKey = markdownReferencePendingActionId
     val hasPreviewCardSource = LocalRaftMemberPreviewCardSource.current != null
@@ -241,16 +243,31 @@ internal fun threadMarkdownTagResolution(
     // Keyed on the resolved label index (equality), not on the member lists' identity: a
     // same-content member refresh keeps the lambda, so token plans are not recomputed.
     val markdownMentionLabels =
-        remember(payload.members, payload.memberCandidates, serverMembers) {
+        remember(payload.members, payload.memberCandidates, serverMembers, mentionNicknamesEnabled) {
             threadMarkdownMentionDisplayLabels(
                 members = payload.members,
                 memberCandidates = payload.memberCandidates,
                 serverMembers = serverMembers,
+                mentionNicknamesEnabled = mentionNicknamesEnabled,
             )
         }
     val resolveMarkdownTagLabel =
         remember(markdownMentionLabels) {
             { tag: ThreadMarkdownTag -> resolveThreadMarkdownTagDisplayLabel(tag, markdownMentionLabels) }
+        }
+    val resolveMentionNamesakeHandle: ((ThreadMarkdownTag) -> String?)? =
+        remember(markdownMentionLabels, mentionNicknamesEnabled) {
+            if (!mentionNicknamesEnabled) {
+                null
+            } else {
+                { tag: ThreadMarkdownTag ->
+                    if (tag.kind == ThreadMarkdownTagKind.UserMention) {
+                        markdownMentionLabels.namesakeHandleFor(tag)
+                    } else {
+                        null
+                    }
+                }
+            }
         }
     return ThreadMarkdownTagResolution(
         activeMarkdownTagKey = activeMarkdownTagKey,
@@ -259,5 +276,6 @@ internal fun threadMarkdownTagResolution(
         isMarkdownTagValid = isMarkdownTagValid,
         markdownTagContextSignature = markdownTagContextSignature,
         resolveMarkdownTagLabel = resolveMarkdownTagLabel,
+        resolveMentionNamesakeHandle = resolveMentionNamesakeHandle,
     )
 }

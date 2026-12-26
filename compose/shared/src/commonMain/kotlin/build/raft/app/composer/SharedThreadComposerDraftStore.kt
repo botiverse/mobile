@@ -3032,6 +3032,7 @@ private fun SharedThreadComposerDraftIntent.toThreadComposerDraftIntentDiagnosti
         is SharedThreadComposerDraftIntent.SetOriginalImage -> "SetOriginalImage"
         is SharedThreadComposerDraftIntent.InsertMention -> "InsertMention"
         is SharedThreadComposerDraftIntent.SelectMention -> "SelectMention"
+        is SharedThreadComposerDraftIntent.SyncWrittenMentions -> "SyncWrittenMentions"
         is SharedThreadComposerDraftIntent.AppendQuote -> "AppendQuote"
         SharedThreadComposerDraftIntent.RequestFocus -> "RequestFocus"
         is SharedThreadComposerDraftIntent.RequestDeferredFocus -> "RequestDeferredFocus"
@@ -3089,6 +3090,11 @@ internal sealed interface SharedThreadComposerDraftIntent {
     data class InsertMention(val handle: String) : SharedThreadComposerDraftIntent
     /** A person, agent or Slack participant picked for an `@handle` that is already in the text. */
     data class SelectMention(val mention: ThreadSendMessageMention) : SharedThreadComposerDraftIntent
+    /** Reconciles typed/pasted/restored mentions and prunes prefix-overlapped handles under `mention_nicknames_v0`. */
+    data class SyncWrittenMentions(
+        val add: List<ThreadSendMessageMention> = emptyList(),
+        val allHandles: Set<String> = emptySet(),
+    ) : SharedThreadComposerDraftIntent
     /** Appends a Markdown quote after the current draft (Reply on a partial text selection). */
     data class AppendQuote(val quote: String) : SharedThreadComposerDraftIntent
     /** Put the caret in the composer and raise the IME (explicit user action or keyboard handoff return). */
@@ -3389,6 +3395,25 @@ internal class SharedThreadComposerDraftStore(
                             current.structuredMentions.filterNot { it.name == intent.mention.name } + intent.mention
                     )
                 }
+            is SharedThreadComposerDraftIntent.SyncWrittenMentions -> {
+                val merged =
+                    if (intent.add.isEmpty()) {
+                        current.structuredMentions
+                    } else {
+                        val existingNames = current.structuredMentions.mapTo(HashSet()) { it.name }
+                        val toAdd = intent.add.filter { it.name !in existingNames }
+                        if (toAdd.isEmpty()) current.structuredMentions else current.structuredMentions + toAdd
+                    }
+                val visible =
+                    if (intent.allHandles.isNotEmpty()) {
+                        merged.filter { mention ->
+                            composerMentionPlaces(current.seedText, listOf(mention.name), intent.allHandles).isNotEmpty()
+                        }
+                    } else {
+                        merged.visibleStructuredMentionsIn(current.seedText)
+                    }
+                if (visible == current.structuredMentions) current else current.copy(structuredMentions = visible)
+            }
             is SharedThreadComposerDraftIntent.InsertMention ->
                 current.copy(
                     seedText = current.seedText.withInsertedThreadMention(intent.handle),

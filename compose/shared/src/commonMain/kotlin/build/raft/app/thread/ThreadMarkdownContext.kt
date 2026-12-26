@@ -17,6 +17,11 @@ import build.raft.app.markdown.ThreadMarkdownTag
 import build.raft.app.markdown.ThreadMarkdownTagKind
 import build.raft.app.markdown.preparedRaftMarkdownFullRendererContentOrNull
 import build.raft.app.markdown.threadMarkdownTagDisplayLabel
+import build.raft.app.MentionNamesakeCandidate
+import build.raft.app.ComposerStructuredMentionAgentType
+import build.raft.app.ComposerStructuredMentionUserType
+import build.raft.app.mentionIdentity
+import build.raft.app.mentionNamesakeHandles
 import build.raft.app.mentionVisibleLabel
 import build.raft.app.messages
 import build.raft.app.model.ChannelId
@@ -56,24 +61,85 @@ internal fun threadMarkdownMentionDisplayLabels(
     members: List<RaftThreadMemberItem>,
     memberCandidates: List<RaftThreadMemberItem>,
     serverMembers: List<MemberProfile> = emptyList(),
+    mentionNicknamesEnabled: Boolean = false,
 ): ThreadMarkdownMentionDisplayLabels {
+    val namesakeHandlesByIdentity: Map<String, String> =
+        if (mentionNicknamesEnabled) {
+            val candidates = ArrayList<MentionNamesakeCandidate>(members.size + memberCandidates.size + serverMembers.size)
+            fun addMemberCandidate(member: RaftThreadMemberItem) {
+                val type =
+                    when {
+                        member.kind.equals("agent", ignoreCase = true) -> ComposerStructuredMentionAgentType
+                        member.kind.equals("human", ignoreCase = true) || member.kind.equals("user", ignoreCase = true) -> ComposerStructuredMentionUserType
+                        else -> return
+                    }
+                candidates +=
+                    MentionNamesakeCandidate(
+                        type = type,
+                        id = member.id,
+                        handle = member.handle,
+                        displayName = member.displayName,
+                        isListed = true,
+                    )
+            }
+            members.forEach(::addMemberCandidate)
+            memberCandidates.forEach(::addMemberCandidate)
+            serverMembers.forEach { profile ->
+                val type =
+                    when (profile.kind) {
+                        MemberKind.Agent -> ComposerStructuredMentionAgentType
+                        MemberKind.Human -> ComposerStructuredMentionUserType
+                        else -> return@forEach
+                    }
+                val isListed =
+                    profile.kind != MemberKind.Agent ||
+                        (profile.agentDeletedAt.isNullOrBlank() && profile.inMemberLists != false)
+                candidates +=
+                    MentionNamesakeCandidate(
+                        type = type,
+                        id = profile.id.value,
+                        handle = profile.handle,
+                        displayName = profile.displayName,
+                        isListed = isListed,
+                    )
+            }
+            mentionNamesakeHandles(candidates)
+        } else {
+            emptyMap()
+        }
     val entries =
         ArrayList<ThreadMarkdownMentionDisplayLabel>(members.size + memberCandidates.size + serverMembers.size)
     val seenIds = if (serverMembers.isNotEmpty()) HashSet<String>(members.size + memberCandidates.size) else null
-    fun append(id: String, handle: String, displayName: String) {
+    fun append(id: String, kind: String, handle: String, displayName: String) {
         val name = displayName.trim().removePrefix("@").takeIf { it.isNotBlank() } ?: return
         if (seenIds != null && !seenIds.add(id)) return
+        val identityType =
+            when {
+                kind.equals("agent", ignoreCase = true) -> ComposerStructuredMentionAgentType
+                kind.equals("human", ignoreCase = true) || kind.equals("user", ignoreCase = true) -> ComposerStructuredMentionUserType
+                else -> null
+            }
+        val namesakeHandle =
+            if (identityType != null && namesakeHandlesByIdentity.isNotEmpty()) {
+                namesakeHandlesByIdentity[mentionIdentity(identityType, id.trim())]
+            } else {
+                null
+            }
         entries +=
             ThreadMarkdownMentionDisplayLabel(
                 id = id,
                 handle = handle,
                 displayName = displayName,
-                label = mentionVisibleLabel(handle, name)
+                label = mentionVisibleLabel(handle, name),
+                namesakeHandle = namesakeHandle,
             )
     }
-    members.forEach { member -> append(member.id, member.handle, member.displayName) }
-    memberCandidates.forEach { member -> append(member.id, member.handle, member.displayName) }
-    serverMembers.forEach { profile -> append(profile.id.value, profile.handle, profile.displayName) }
+    members.forEach { member -> append(member.id, member.kind, member.handle, member.displayName) }
+    memberCandidates.forEach { member -> append(member.id, member.kind, member.handle, member.displayName) }
+    serverMembers.forEach { profile ->
+        val kind = if (profile.kind == MemberKind.Agent) "agent" else if (profile.kind == MemberKind.Human) "human" else ""
+        append(profile.id.value, kind, profile.handle, profile.displayName)
+    }
     return ThreadMarkdownMentionDisplayLabels(entries)
 }
 
@@ -81,22 +147,27 @@ internal data class ThreadMarkdownMentionDisplayLabel(
     val id: String,
     val handle: String,
     val displayName: String,
-    val label: String
+    val label: String,
+    val namesakeHandle: String? = null,
 )
 
 /** Equality-comparable, so a same-content member refresh does not invalidate markdown token plans. */
 internal data class ThreadMarkdownMentionDisplayLabels(
     private val entries: List<ThreadMarkdownMentionDisplayLabel>
 ) {
-    fun labelFor(tag: ThreadMarkdownTag): String? {
+    private fun entryFor(tag: ThreadMarkdownTag): ThreadMarkdownMentionDisplayLabel? {
         val key = tag.label.normalizedThreadMentionLookupKey()
         if (key.isBlank()) return null
         return entries.firstOrNull { entry ->
             entry.id.equals(key, ignoreCase = true) ||
                 entry.handle.removePrefix("@").equals(key, ignoreCase = true) ||
                 entry.displayName.equals(key, ignoreCase = true)
-        }?.label
+        }
     }
+
+    fun labelFor(tag: ThreadMarkdownTag): String? = entryFor(tag)?.label
+
+    fun namesakeHandleFor(tag: ThreadMarkdownTag): String? = entryFor(tag)?.namesakeHandle
 }
 
 internal fun resolveThreadMarkdownTagDisplayLabel(
