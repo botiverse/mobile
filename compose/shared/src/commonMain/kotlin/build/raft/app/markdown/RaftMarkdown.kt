@@ -65,6 +65,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import build.raft.app.model.ExternalMentionSpan
 import build.raft.app.model.TaskStatus
 import build.raft.app.RaftAppSpacing
+import build.raft.app.MentionNamesakeHandleAlpha
+import build.raft.app.MentionNamesakeHandleFontScale
 import build.raft.app.members.LocalRaftExternalMentionPinRegistry
 import build.raft.app.members.RaftExternalMentionPinRegistry
 import build.raft.app.members.RaftMarkdownExternalMentionAnnotationTag
@@ -89,6 +91,7 @@ import build.raft.app.withRaftFontWeight
 import kotlin.concurrent.Volatile
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import build.raft.app.base.Utils
@@ -1081,6 +1084,9 @@ internal fun raftMarkdownAnnotator(
     )
 }
 
+internal val LocalRaftMarkdownMentionNamesakeHandle =
+    staticCompositionLocalOf<((ThreadMarkdownTag) -> String?)?> { null }
+
 internal fun raftMarkdownAnnotator(
     document: RaftRichTextDocument,
     onOpenAction: (RaftRichTextAction) -> Unit = {},
@@ -1093,6 +1099,7 @@ internal fun raftMarkdownAnnotator(
     mentionReadFontSize: TextUnit = RaftTextSize.Content,
     taskRefStatuses: () -> Map<String, TaskStatus> = { emptyMap() },
     taskStatusesPending: () -> Boolean = { false },
+    mentionNamesakeHandle: (RaftRichTextAction) -> String? = { null },
 ): MarkdownAnnotator {
     val diagnosticsStartedAt = onDiagnostics?.let { TimeSource.Monotonic.markNow() }
     val rendererInput =
@@ -1104,6 +1111,7 @@ internal fun raftMarkdownAnnotator(
             mentionReadFontSize,
             taskRefStatuses,
             taskStatusesPending,
+            mentionNamesakeHandle,
         )
     if (diagnosticsStartedAt != null) {
         onDiagnostics.invoke(
@@ -1175,6 +1183,8 @@ private data class RaftRichTextRendererInput(
     val taskRefStatuses: () -> Map<String, TaskStatus> = { emptyMap() },
     /** The surface has a task source that is still loading ([LocalRaftMarkdownTaskStatusesPending]). */
     val taskStatusesPending: () -> Boolean = { false },
+    /** mention_nicknames_v0: handle appended after shared nicknames on sent mentions. */
+    val mentionNamesakeHandle: (RaftRichTextAction) -> String? = { null },
 ) {
     val raftRefTokens: List<RaftRichTextInlineToken> =
         document.inlineTokens
@@ -1221,6 +1231,10 @@ private data class RaftRichTextRendererInput(
     /** read_receipts_v0: the @mentioned agent's read badge, when the message row provides states. */
     fun mentionReadStateFor(action: RaftRichTextAction): Boolean? =
         if (action.refKind == RaftRichTextRefKind.UserMention) mentionReadStates()?.readStateFor(action.label) else null
+
+    /** mention_nicknames_v0: handle shown after a shared nickname on a sent mention. */
+    fun mentionNamesakeHandleFor(action: RaftRichTextAction): String? =
+        if (action.refKind == RaftRichTextRefKind.UserMention) mentionNamesakeHandle(action) else null
 
     fun mentionReadInlineContent(): Map<String, InlineTextContent> =
         if (hasMentionRefs && mentionReadStates() != null) raftMarkdownMentionReadInlineContent(mentionReadFontSize) else emptyMap()
@@ -1673,6 +1687,28 @@ private fun AnnotatedString.Builder.appendRaftRichTextToken(
                 val appendChipText: AnnotatedString.Builder.() -> Unit = {
                     // One box on the web (`inline-flex … truncate`): the label never wraps inside.
                     append(label.withRaftInlineChipGlue())
+                    val namesakeHandle = if (mention) rendererInput.mentionNamesakeHandleFor(action) else null
+                    if (!namesakeHandle.isNullOrBlank()) {
+                        append(" ")
+                        val tagColor =
+                            (token.chrome ?: RaftRichTextChromeKind.OrdinaryMention).styleToken.toTagSpanStyle().color
+                        val baseSp =
+                            if (rendererInput.mentionReadFontSize.isSp) {
+                                rendererInput.mentionReadFontSize.value
+                            } else {
+                                RaftTextSize.Content.value
+                            }
+                        withStyle(
+                            SpanStyle(
+                                fontFamily = raftMonoFamilyForWeight(FontWeight.Normal),
+                                fontSize = (baseSp * MentionNamesakeHandleFontScale).sp,
+                                fontWeight = FontWeight.Normal,
+                                color = tagColor.copy(alpha = MentionNamesakeHandleAlpha),
+                            )
+                        ) {
+                            append(namesakeHandle.withRaftInlineChipGlue())
+                        }
+                    }
                     if (busy) {
                         // A glued spacer + word joiner keeps the label and spinner on one line.
                         appendRaftInlineSpacer(RaftMarkdownTaskChipSpinnerGap, leading = false)
@@ -3359,6 +3395,9 @@ fun RaftMarkdownBody(
     val currentTaskStatusesPending by rememberUpdatedState(taskStatusesPending)
     val mentionReadStates = if (hasMentionReadActions) LocalRaftMarkdownMentionReadStates.current else null
     val currentMentionReadStates by rememberUpdatedState(mentionReadStates)
+    val mentionNamesakeHandleResolver =
+        if (hasMentionReadActions) LocalRaftMarkdownMentionNamesakeHandle.current else null
+    val currentMentionNamesakeHandleResolver by rememberUpdatedState(mentionNamesakeHandleResolver)
     if (performanceKey != null) {
         DisposableEffect(performanceKey, parserContent, highlightedMentions, richTextDocument, inlineContentScope) {
             performanceLogger(
@@ -3422,6 +3461,9 @@ fun RaftMarkdownBody(
             mentionReadFontSize = mentionReadFontSize,
             taskRefStatuses = { currentTaskRefStatuses },
             taskStatusesPending = { currentTaskStatusesPending },
+            mentionNamesakeHandle = { action: RaftRichTextAction ->
+                currentMentionNamesakeHandleResolver?.invoke(action.toThreadMarkdownTag())
+            },
         )
     }
     if (DEBUG_RAFT_MARKDOWN_PERF_LOG && performanceKey != null) {
@@ -3462,6 +3504,14 @@ fun RaftMarkdownBody(
             // read_receipts_v0 mention badges read the provided states at annotation time.
             if (mentionReadStates != null) {
                 addAll(raftMarkdownMentionReadRevision(richTextDocument.actions, mentionReadStates))
+            }
+            // mention_nicknames_v0 namesake handles read the resolver at annotation time.
+            if (mentionNamesakeHandleResolver != null && hasMentionReadActions) {
+                richTextDocument.actions.forEach { action ->
+                    if (action.refKind == RaftRichTextRefKind.UserMention) {
+                        add("namesake:${mentionNamesakeHandleResolver.invoke(action.toThreadMarkdownTag()).orEmpty()}")
+                    }
+                }
             }
             if (externalMentionSpans.isNotEmpty()) {
                 add("extSpans:${externalMentionSpans.hashCode().toString(16)}")

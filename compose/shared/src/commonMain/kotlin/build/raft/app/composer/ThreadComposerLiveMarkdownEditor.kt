@@ -60,10 +60,12 @@ internal data class LiveMarkdownEditorTheme(
     val listMarkerColor: Color,
     val syntaxDimColor: Color,
     val mentionColor: Color,
+    val mentionUnitBackground: Color = inlineCodeBackground,
     val monoFontFamily: FontFamily,
     val bodyFontSizeSp: Float,
 ) {
     val codeFontSize: TextUnit get() = (bodyFontSizeSp * 0.875f).sp
+    val mentionHandleFontSize: TextUnit get() = (bodyFontSizeSp * MentionNamesakeHandleFontScale).sp
 
     fun headingFontSize(depth: Int): TextUnit =
         when (depth) {
@@ -79,10 +81,11 @@ internal fun rememberLiveMarkdownEditorTheme(): LiveMarkdownEditorTheme {
     val ink = RaftColor.TextBlack
     val link = RaftAppThemeState.colors.foregroundLink
     val fillMuted = RaftColor.FillMuted
+    val fillMedium = RaftAppThemeState.colors.fillMedium
     val textMuted = RaftColor.TextMuted
     val mono = raftMonoFamilyForWeight(FontWeight.Normal)
     val bodySp = RaftType.Input.fontSize.let { if (it.isSp) it.value else 15f }
-    return remember(ink, link, fillMuted, textMuted, mono, bodySp) {
+    return remember(ink, link, fillMuted, fillMedium, textMuted, mono, bodySp) {
         LiveMarkdownEditorTheme(
             inkColor = ink,
             linkColor = link,
@@ -92,6 +95,7 @@ internal fun rememberLiveMarkdownEditorTheme(): LiveMarkdownEditorTheme {
             listMarkerColor = textMuted,
             syntaxDimColor = ink.copy(alpha = 0.5f),
             mentionColor = ink,
+            mentionUnitBackground = fillMedium,
             monoFontFamily = mono,
             bodyFontSizeSp = bodySp,
         )
@@ -159,6 +163,9 @@ internal fun buildLiveMarkdownRenderPlan(
     mentionRanges: List<LiveMarkdownSourceRange>,
     composingRange: TextRange?,
     theme: LiveMarkdownEditorTheme,
+    mentionUnits: Map<String, ComposerMentionUnit>? = null,
+    allMentionHandles: Collection<String> = emptyList(),
+    activeTypedMentionStart: Int? = null,
 ): LiveMarkdownRenderPlan {
     if (source.isEmpty()) {
         return LiveMarkdownRenderPlan(emptyList(), emptyList(), emptyList(), 0)
@@ -238,6 +245,23 @@ internal fun buildLiveMarkdownRenderPlan(
                 }
             }
         }
+    }
+
+    val drawableMentionUnits: List<Pair<ComposerMentionPlace, ComposerMentionUnit>> =
+        if (!mentionUnits.isNullOrEmpty()) {
+            composerDrawableMentionOccurrences(
+                source = source,
+                mentionUnits = mentionUnits,
+                allHandles = allMentionHandles,
+                selection = selection,
+                composingRange = composingRange,
+                activeTypedHandleStart = activeTypedMentionStart,
+            )
+        } else {
+            emptyList()
+        }
+    for ((place, unit) in drawableMentionUnits) {
+        candidateReplacements += LiveMarkdownReplacement(place.from, place.to, unit.renderedText)
     }
 
     // Deduplicate and sort replacements strictly disjoint so offset mapping is bijective and safe.
@@ -345,10 +369,40 @@ internal fun buildLiveMarkdownRenderPlan(
         addSpan(mark.from, mark.to, syntaxStyle)
     }
 
-    // Picked mentions render in bold ink matching sent messages.
-    val mentionStyle = SpanStyle(fontWeight = FontWeight.Bold, color = theme.mentionColor)
-    for (range in mentionRanges) {
-        addSpan(range.from, range.to, mentionStyle)
+    // Picked mentions: when mention_nicknames_v0 units are active, draw each unit with light fill,
+    // bold nickname, and optional monospace namesake handle; otherwise bold ink matching legacy.
+    if (drawableMentionUnits.isNotEmpty()) {
+        val chipStyle =
+            SpanStyle(
+                background = theme.mentionUnitBackground,
+                fontWeight = FontWeight.Bold,
+                color = theme.mentionColor,
+            )
+        val handleStyle =
+            SpanStyle(
+                fontFamily = theme.monoFontFamily,
+                fontSize = theme.mentionHandleFontSize,
+                fontWeight = FontWeight.Normal,
+                color = theme.mentionColor.copy(alpha = MentionNamesakeHandleAlpha),
+            )
+        for ((place, unit) in drawableMentionUnits) {
+            val start = mapOffset(place.from, isEnd = false)
+            val end = (start + unit.renderedText.length).coerceIn(start, outputLength)
+            if (start < end) {
+                spanStyles += LiveMarkdownStyledSpan(start, end, chipStyle)
+                if (!unit.handle.isNullOrBlank()) {
+                    val handleStart = (start + unit.label.length).coerceIn(start, end)
+                    if (handleStart < end) {
+                        spanStyles += LiveMarkdownStyledSpan(handleStart, end, handleStyle)
+                    }
+                }
+            }
+        }
+    } else {
+        val mentionStyle = SpanStyle(fontWeight = FontWeight.Bold, color = theme.mentionColor)
+        for (range in mentionRanges) {
+            addSpan(range.from, range.to, mentionStyle)
+        }
     }
 
     // Disjoint per-line ParagraphStyles for quote indentation (Compose forbids overlapping ParagraphStyles).
@@ -387,6 +441,9 @@ internal class ThreadComposerLiveMarkdownController(
     var focused: Boolean by mutableStateOf(false)
     var composingRange: TextRange? by mutableStateOf(null)
     var mentionNames: List<String> by mutableStateOf(emptyList())
+    var mentionUnits: Map<String, ComposerMentionUnit>? by mutableStateOf(null)
+    var allMentionHandles: Set<String> by mutableStateOf(emptySet())
+    var activeTypedMentionStart: Int? by mutableStateOf(null)
     var theme: LiveMarkdownEditorTheme by mutableStateOf(initialTheme)
 
     private var cachedSource: String? = null
@@ -416,6 +473,9 @@ internal class ThreadComposerLiveMarkdownController(
         val currentFocused = focused
         val activeComposing = composingRange
         val currentMentions = mentionNames
+        val currentUnits = mentionUnits
+        val currentAllHandles = allMentionHandles
+        val currentTypedStart = activeTypedMentionStart
         val currentTheme = theme
 
         val source = buffer.asCharSequence().toString()
@@ -423,7 +483,7 @@ internal class ThreadComposerLiveMarkdownController(
 
         val spans = spansForTransformation(source, activeComposing)
         val mentionRanges =
-            if (activeComposing != null) {
+            if (activeComposing != null || currentUnits != null) {
                 emptyList()
             } else {
                 composerStructuredMentionRanges(source, currentMentions)
@@ -438,6 +498,9 @@ internal class ThreadComposerLiveMarkdownController(
                 mentionRanges = mentionRanges,
                 composingRange = activeComposing,
                 theme = currentTheme,
+                mentionUnits = currentUnits,
+                allMentionHandles = currentAllHandles,
+                activeTypedMentionStart = currentTypedStart,
             )
 
         // Apply text replacements right-to-left so earlier indices stay valid.

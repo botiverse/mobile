@@ -1,0 +1,330 @@
+package build.raft.app.composer
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import build.raft.app.ComposerMentionCandidate
+import build.raft.app.ComposerMentionEditTracker
+import build.raft.app.ComposerMentionUnit
+import build.raft.app.ComposerStructuredMentionAgentType
+import build.raft.app.ComposerStructuredMentionExternalType
+import build.raft.app.ComposerStructuredMentionUserType
+import build.raft.app.ComposerWrittenMentionHow
+import build.raft.app.ComposerWrittenMentions
+import build.raft.app.LiveMarkdownEditorTheme
+import build.raft.app.MentionNamesakeCandidate
+import build.raft.app.MentionNamesakeHandleAlpha
+import build.raft.app.MentionNamesakeHandleFontScale
+import build.raft.app.buildComposerMentionUnits
+import build.raft.app.buildLiveMarkdownRenderPlan
+import build.raft.app.composerCaretAfterMentionUnit
+import build.raft.app.composerHandleOwners
+import build.raft.app.composerMentionAtomicBackspaceRange
+import build.raft.app.composerMentionPlaces
+import build.raft.app.composerMentionsWritten
+import build.raft.app.composerWrittenMentionHandles
+import build.raft.app.data.MENTION_NICKNAMES_FEATURE_FLAG_KEY
+import build.raft.app.data.REGISTERED_SERVER_FEATURE_FLAG_KEYS
+import build.raft.app.data.SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS
+import build.raft.app.data.SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS
+import build.raft.app.data.ThreadSendMessageMention
+import build.raft.app.markdown.ThreadMarkdownTag
+import build.raft.app.markdown.ThreadMarkdownTagKind
+import build.raft.app.mentionNamesakeHandles
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
+import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
+import build.raft.app.thread.RaftThreadMemberItem
+import build.raft.app.thread.threadMarkdownMentionDisplayLabels
+import build.raft.app.threadComposerLiveMarkdownSpans
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class ComposerMentionNicknamesTest {
+    private val me = ThreadSendMessageMention(ComposerStructuredMentionUserType, "me", "artin")
+    private val rose = ThreadSendMessageMention(ComposerStructuredMentionAgentType, "a-rose", "rose")
+    private val ops = ThreadSendMessageMention(ComposerStructuredMentionAgentType, "a-ops", "ops")
+    private val alice = ThreadSendMessageMention(ComposerStructuredMentionUserType, "u-alice", "alice")
+    private val aliceAgent = ThreadSendMessageMention(ComposerStructuredMentionAgentType, "a-alice", "alice")
+    private val lin = ThreadSendMessageMention(ComposerStructuredMentionUserType, "u-lin", "小林")
+    private val linzi = ThreadSendMessageMention(ComposerStructuredMentionUserType, "u-linzi", "小林子")
+    private val slackBob = ThreadSendMessageMention(ComposerStructuredMentionExternalType, "x-bob", "bob")
+
+    private fun candidate(mention: ThreadSendMessageMention, displayName: String? = null) =
+        ComposerMentionCandidate(type = mention.type, id = mention.id, name = mention.name, displayName = displayName)
+
+    private fun resolveWritten(
+        how: ComposerWrittenMentionHow,
+        handles: List<String> = emptyList(),
+        mentions: List<ThreadSendMessageMention> = emptyList(),
+        mentionable: List<ThreadSendMessageMention>,
+        others: List<ThreadSendMessageMention> = emptyList(),
+    ): List<ThreadSendMessageMention> {
+        val candidates = mentionable.map { candidate(it) }
+        val owners = composerHandleOwners(candidates, others)
+        return composerMentionsWritten(ComposerWrittenMentions(how = how, handles = handles, mentions = mentions), owners, candidates)
+    }
+
+    @Test
+    fun featureFlagIsRegisteredDefaultOffAndInDiagnosticOverrides() {
+        assertEquals("mention_nicknames_v0", MENTION_NICKNAMES_FEATURE_FLAG_KEY)
+        assertTrue(MENTION_NICKNAMES_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertFalse(MENTION_NICKNAMES_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
+        assertFalse(MENTION_NICKNAMES_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
+        val registry = DiagnosticFeatureFlagOverrideRegistry(nowMillis = { 1000L })
+        assertTrue(MENTION_NICKNAMES_FEATURE_FLAG_KEY in registry.supportedKeys)
+    }
+
+    @Test
+    fun namesakeHandlesDisambiguateSharedNicknamesAndRespectNfcCaseAndDeletedAgents() {
+        val handles =
+            mentionNamesakeHandles(
+                listOf(
+                    MentionNamesakeCandidate(ComposerStructuredMentionAgentType, "a1", "rose", "Kakyoin"),
+                    MentionNamesakeCandidate(ComposerStructuredMentionAgentType, "a2", "lin-ops", "小林 "),
+                    MentionNamesakeCandidate(ComposerStructuredMentionUserType, "u1", "lin-design", "小林"),
+                    MentionNamesakeCandidate(ComposerStructuredMentionUserType, "u2", "chenmo", "陈默"),
+                    MentionNamesakeCandidate(ComposerStructuredMentionUserType, "u3", "Rose", null),
+                    // Same person listed twice must never self-collide.
+                    MentionNamesakeCandidate(ComposerStructuredMentionUserType, "u2", "chenmo", "陈默"),
+                    // External Slack member excluded.
+                    MentionNamesakeCandidate(ComposerStructuredMentionExternalType, "x1", "slack-chen", "陈默"),
+                )
+            )
+        assertEquals(mapOf("agent:a2" to "lin-ops", "user:u1" to "lin-design"), handles)
+
+        // NFC equivalence: decomposed "e\u0301" matches composed "\u00E9".
+        val nfcHandles =
+            mentionNamesakeHandles(
+                listOf(
+                    MentionNamesakeCandidate(ComposerStructuredMentionUserType, "u1", "cafe-1", "Cafe\u0301"),
+                    MentionNamesakeCandidate(ComposerStructuredMentionUserType, "u2", "cafe-2", "Caf\u00E9"),
+                )
+            )
+        assertEquals(mapOf("user:u1" to "cafe-1", "user:u2" to "cafe-2"), nfcHandles)
+
+        // Deleted agent makes nobody else a namesake, while its own old mention is disambiguated.
+        val deletedHandles =
+            mentionNamesakeHandles(
+                listOf(
+                    MentionNamesakeCandidate(ComposerStructuredMentionAgentType, "a1", "lin-old", "小林", isListed = false),
+                    MentionNamesakeCandidate(ComposerStructuredMentionUserType, "u1", "lin-design", "小林", isListed = true),
+                )
+            )
+        assertEquals(mapOf("agent:a1" to "lin-old"), deletedHandles)
+
+        // A raw handle that equals another member's nickname collides.
+        val handleAsNickname =
+            mentionNamesakeHandles(
+                listOf(
+                    MentionNamesakeCandidate(ComposerStructuredMentionUserType, "u2", "atlas", null),
+                    MentionNamesakeCandidate(ComposerStructuredMentionAgentType, "a1", "atlas-2", "atlas"),
+                )
+            )
+        assertEquals(setOf("agent:a1", "user:u2"), handleAsNickname.keys)
+    }
+
+    @Test
+    fun sentMessageDisplayLabelsAttachNamesakeHandlesOnlyWhenFlagEnabled() {
+        val members =
+            listOf(
+                RaftThreadMemberItem(id = "u1", displayName = "小林", handle = "lin-design", kind = "human"),
+                RaftThreadMemberItem(id = "a2", displayName = "小林", handle = "lin-ops", kind = "agent"),
+                RaftThreadMemberItem(id = "u3", displayName = "陈默", handle = "chenmo", kind = "human"),
+            )
+        val serverMembers =
+            listOf(
+                MemberProfile(
+                    id = MemberId("a-old"),
+                    handle = "chen-old",
+                    displayName = "陈默",
+                    kind = MemberKind.Agent,
+                    agentDeletedAt = "2026-12-01T00:00:00Z",
+                )
+            )
+        val linTag = ThreadMarkdownTag("@lin-design", ThreadMarkdownTagKind.UserMention)
+        val chenTag = ThreadMarkdownTag("@chenmo", ThreadMarkdownTagKind.UserMention)
+        val oldChenTag = ThreadMarkdownTag("@chen-old", ThreadMarkdownTagKind.UserMention)
+
+        val offLabels = threadMarkdownMentionDisplayLabels(members, emptyList(), serverMembers, mentionNicknamesEnabled = false)
+        assertNull(offLabels.namesakeHandleFor(linTag))
+        assertNull(offLabels.namesakeHandleFor(chenTag))
+
+        val onLabels = threadMarkdownMentionDisplayLabels(members, emptyList(), serverMembers, mentionNicknamesEnabled = true)
+        assertEquals("lin-design", onLabels.namesakeHandleFor(linTag))
+        assertNull(onLabels.namesakeHandleFor(chenTag), "deleted agent must not make listed user a namesake")
+        assertEquals("chen-old", onLabels.namesakeHandleFor(oldChenTag), "deleted agent's own old mention is disambiguated")
+    }
+
+    @Test
+    fun handleOwnersAndWrittenMentionsMatchWebRules() {
+        assertEquals(
+            listOf(rose),
+            resolveWritten(ComposerWrittenMentionHow.Typed, handles = listOf("rose", "rose", "nobody"), mentionable = listOf(rose, me), others = listOf(rose, me)),
+        )
+        // Duplicate handle names nobody across typed/pasted/restored.
+        for (how in ComposerWrittenMentionHow.entries) {
+            assertEquals(emptyList(), resolveWritten(how, handles = listOf("alice"), mentionable = listOf(alice, aliceAgent)))
+            assertEquals(emptyList(), resolveWritten(how, handles = listOf("bob"), mentionable = listOf(slackBob)))
+        }
+        // Raft person with same handle as external member is named.
+        val bobUser = ThreadSendMessageMention(ComposerStructuredMentionUserType, "u-bob", "bob")
+        assertEquals(listOf(bobUser), resolveWritten(ComposerWrittenMentionHow.Pasted, handles = listOf("bob"), mentionable = listOf(slackBob, bobUser)))
+
+        // Joint channel person sharing reader's handle names nobody when typed.
+        val otherArtin = ThreadSendMessageMention(ComposerStructuredMentionUserType, "u-artin-2", "artin")
+        assertEquals(emptyList(), resolveWritten(ComposerWrittenMentionHow.Typed, handles = listOf("artin"), mentionable = listOf(otherArtin), others = listOf(me, otherArtin)))
+
+        // Pasted CJK suffix resolution.
+        assertEquals(listOf(ops), resolveWritten(ComposerWrittenMentionHow.Pasted, handles = listOf("ops的"), mentionable = listOf(ops)))
+        assertEquals(emptyList(), resolveWritten(ComposerWrittenMentionHow.Pasted, handles = listOf("小林子"), mentionable = listOf(lin)))
+        val opsKun = ThreadSendMessageMention(ComposerStructuredMentionUserType, "u-ops-kun", "ops君")
+        assertEquals(emptyList(), resolveWritten(ComposerWrittenMentionHow.Pasted, handles = listOf("ops君"), mentionable = listOf(ops), others = listOf(opsKun)))
+        assertEquals(emptyList(), resolveWritten(ComposerWrittenMentionHow.Restored, handles = listOf("ops君"), mentionable = listOf(ops)))
+
+        // Restored mention keeps its picked person while still mentionable.
+        assertEquals(
+            listOf(aliceAgent),
+            resolveWritten(ComposerWrittenMentionHow.Restored, handles = listOf("alice"), mentions = listOf(aliceAgent), mentionable = listOf(alice, aliceAgent)),
+        )
+        assertEquals(
+            listOf(slackBob),
+            resolveWritten(ComposerWrittenMentionHow.Pasted, handles = listOf("bob"), mentions = listOf(slackBob), mentionable = listOf(slackBob)),
+        )
+    }
+
+    @Test
+    fun mentionPlacesPreferLongestMatchAndExcludeCodeEmailAndConversationRefs() {
+        val places = composerMentionPlaces("@小林 @小林子", listOf("小林", "小林子"))
+        assertEquals(listOf("小林" to 0, "小林子" to 4), places.map { it.name to it.from })
+
+        assertEquals(emptyList(), composerMentionPlaces("@小林子", listOf("小林"), listOf("小林", "小林子")))
+        assertEquals(
+            listOf("小林" to 0, "小林" to 7),
+            composerMentionPlaces("@小林的 草案@小林", listOf("小林"), listOf(lin.name, linzi.name)).map { it.name to it.from },
+        )
+        assertEquals(
+            listOf("ops" to 6),
+            composerMentionPlaces("@ops君 @ops", listOf("ops"), listOf("ops君")).map { it.name to it.from },
+        )
+        assertEquals(
+            listOf("acme" to 43),
+            composerMentionPlaces("ops@acme.com dm:@acme lounge:@acme `@acme` @acme. ok", listOf("acme")).map { it.name to it.from },
+        )
+        assertEquals(listOf("小林子", "ops君"), composerWrittenMentionHandles("ops@acme.com dm:@acme `@acme` @小林子, @ops君"))
+        assertEquals(listOf("ops"), composerWrittenMentionHandles("@rose @ops", 6..9))
+    }
+
+    @Test
+    fun editTrackerPreservesMentionAcrossPinyinImeCommitAndCutPaste() {
+        val tracker = ComposerMentionEditTracker()
+        val allHandles = setOf("rose", "alice")
+
+        // Typing Pinyin right after `@rose` (`@rose` -> `@rosed` -> `@rosede` -> `@rose的`) restores `rose`.
+        val step1 = tracker.onUserEdit("hi @rose", "hi @rosed", TextRange(9), TextRange(8, 9), listOf(rose), allHandles)
+        assertNull(step1)
+        val step2 = tracker.onUserEdit("hi @rosed", "hi @rosede", TextRange(10), TextRange(8, 10), emptyList(), allHandles)
+        assertNull(step2)
+        val step3 = tracker.onUserEdit("hi @rosede", "hi @rose的", TextRange(9), null, emptyList(), allHandles)
+        assertNotNull(step3)
+        assertEquals(listOf(rose), step3.mentions)
+
+        // Cutting and pasting back into the same draft restores picked person even if ambiguous.
+        val cut = tracker.onUserEdit("hi @alice ok", "", TextRange(0), null, listOf(aliceAgent), allHandles)
+        assertNull(cut)
+        val pasted = tracker.onUserEdit("", "hi @alice ok", TextRange(12), null, emptyList(), allHandles)
+        assertNotNull(pasted)
+        assertEquals(ComposerWrittenMentionHow.Pasted, pasted.how)
+        assertEquals(listOf(aliceAgent), pasted.mentions)
+
+        // New draft clears cut memory.
+        tracker.forgetDraftState()
+        val pastedAfterReset = tracker.onUserEdit("", "hi @alice ok", TextRange(12), null, emptyList(), allHandles)
+        assertNotNull(pastedAfterReset)
+        assertEquals(emptyList(), pastedAfterReset.mentions)
+        assertEquals(listOf("alice"), pastedAfterReset.handles)
+    }
+
+    @Test
+    fun atomicBackspaceAndAfterMentionUnitDetectionMatchWebBehavior() {
+        val units =
+            buildComposerMentionUnits(
+                selectedMentions = listOf(rose),
+                candidates = listOf(candidate(rose, "Kakyoin")),
+                namesakeCandidates = listOf(MentionNamesakeCandidate(ComposerStructuredMentionAgentType, rose.id, rose.name, "Kakyoin")),
+            )
+        assertEquals("@Kakyoin", units["rose"]?.renderedText)
+        assertTrue(composerCaretAfterMentionUnit("@rose", TextRange(5), units, setOf("rose"), null, null))
+        assertFalse(composerCaretAfterMentionUnit("@rose", TextRange(5), units, setOf("rose"), null, activeTypedHandleStart = 0))
+        assertEquals(0 until 5, composerMentionAtomicBackspaceRange("@rose", TextRange(5), units, setOf("rose"), null, null))
+        assertNull(composerMentionAtomicBackspaceRange("@rose", TextRange(5), units, setOf("rose"), composingRange = TextRange(0, 5), activeTypedHandleStart = null))
+    }
+
+    @Test
+    fun liveMarkdownRenderPlanDrawsMentionUnitsWithNamesakeHandleWhenEnabled() {
+        val theme =
+            LiveMarkdownEditorTheme(
+                inkColor = Color.Black,
+                linkColor = Color.Blue,
+                inlineCodeBackground = Color.LightGray,
+                codeBlockBackground = Color.LightGray,
+                quoteTextColor = Color.Gray,
+                listMarkerColor = Color.Gray,
+                syntaxDimColor = Color.DarkGray,
+                mentionColor = Color.Black,
+                mentionUnitBackground = Color(0x22000000),
+                monoFontFamily = FontFamily.Monospace,
+                bodyFontSizeSp = 16f,
+            )
+        val units =
+            mapOf(
+                "rose" to ComposerMentionUnit(ComposerStructuredMentionAgentType, "a-rose", "rose", "@Kakyoin", null),
+                "lin-design" to ComposerMentionUnit(ComposerStructuredMentionUserType, "u-lin", "lin-design", "@小林", "lin-design"),
+            )
+        val source = "hi @rose and @lin-design!"
+        val planOn =
+            buildLiveMarkdownRenderPlan(
+                source = source,
+                spans = threadComposerLiveMarkdownSpans(source),
+                selection = TextRange(source.length),
+                focused = true,
+                mentionRanges = emptyList(),
+                composingRange = null,
+                theme = theme,
+                mentionUnits = units,
+                allMentionHandles = units.keys,
+            )
+        assertEquals("hi @Kakyoin and @小林 lin-design!", planOn.applyToString(source))
+        val chipSpans = planOn.spanStyles.filter { it.style.background == theme.mentionUnitBackground && it.style.fontWeight == FontWeight.Bold }
+        assertEquals(2, chipSpans.size)
+        val handleSpans =
+            planOn.spanStyles.filter {
+                it.style.fontFamily == FontFamily.Monospace &&
+                    it.style.fontWeight == FontWeight.Normal &&
+                    it.style.fontSize.value == 16f * MentionNamesakeHandleFontScale &&
+                    it.style.color == Color.Black.copy(alpha = MentionNamesakeHandleAlpha)
+            }
+        assertEquals(1, handleSpans.size)
+
+        // Composing range touching `@lin-design` leaves it unreplaced while keeping earlier `@rose` intact.
+        val planComposing =
+            buildLiveMarkdownRenderPlan(
+                source = source,
+                spans = threadComposerLiveMarkdownSpans(source),
+                selection = TextRange(source.length),
+                focused = true,
+                mentionRanges = emptyList(),
+                composingRange = TextRange(13, 24),
+                theme = theme,
+                mentionUnits = units,
+                allMentionHandles = units.keys,
+            )
+        assertEquals("hi @Kakyoin and @lin-design!", planComposing.applyToString(source))
+    }
+}

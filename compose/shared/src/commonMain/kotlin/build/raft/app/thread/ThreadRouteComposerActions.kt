@@ -39,6 +39,8 @@ import build.raft.app.ThreadComposerKeyboardHandoff
 import build.raft.app.ThreadComposerPasteAttachmentsAction
 import build.raft.app.ThreadComposerReorderAttachmentsAction
 import build.raft.app.ThreadComposerSelectMentionEvent
+import build.raft.app.ThreadComposerSyncMentionsEvent
+import build.raft.app.decodeThreadComposerSyncMentionsEvent
 import build.raft.app.ThreadComposerSendAdmission
 import build.raft.app.ThreadComposerSendRequest
 import build.raft.app.ThreadComposerSurface
@@ -830,6 +832,17 @@ internal class ThreadRouteComposerActions(
                             "type=${mention?.type.orEmpty()} draftKey=${currentDraftState.draftKey.orEmpty()}"
                     )
                     mention?.let { composerDraftViewModel.dispatch(SharedThreadComposerDraftIntent.SelectMention(it)) }
+                }
+                ThreadComposerSyncMentionsEvent -> {
+                    val sync = decodeThreadComposerSyncMentionsEvent(value)
+                    if (sync != null) {
+                        composerDraftViewModel.dispatch(
+                            SharedThreadComposerDraftIntent.SyncWrittenMentions(
+                                add = sync.add,
+                                allHandles = sync.allHandles.toSet(),
+                            )
+                        )
+                    }
                 }
                 "toggleAsTask" -> {
                     cancelPendingMarkdownRefOpen(ThreadMarkdownRefCancelReason.ComposerInteraction, "composer_toggle_as_task")

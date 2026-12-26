@@ -20,7 +20,18 @@ import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftReadOnlyComposer
 import build.raft.app.base.putIfAbsent
 import build.raft.app.buildPendingMentionTargetMap
+import build.raft.app.ComposerMentionCandidate
+import build.raft.app.ComposerStructuredMentionAgentType
+import build.raft.app.ComposerStructuredMentionExternalType
+import build.raft.app.ComposerStructuredMentionUserType
+import build.raft.app.MentionNamesakeCandidate
+import build.raft.app.ThreadComposerMentionNicknamesConfig
+import build.raft.app.buildComposerMentionUnits
+import build.raft.app.composerHandleOwners
+import build.raft.app.data.MENTION_NICKNAMES_FEATURE_FLAG_KEY
 import build.raft.app.data.PlatformFile
+import build.raft.app.data.ThreadSendMessageMention
+import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.RaftShellStoreScope
@@ -765,6 +776,7 @@ internal fun ThreadComposerRoute(
     val composerUiState =
         composerState.toThreadComposerUiState().copy(
             structuredMentionNames = composerDraftState.structuredMentions.map { it.name },
+            structuredMentions = composerDraftState.structuredMentions,
         )
     val composerAtRest = composerUiState.isThreadComposerAtRest()
     // The personal assistant's otter on this composer's frame edge, when the conversation has one.
@@ -1193,6 +1205,135 @@ internal fun ThreadComposerContentWithSuggestions(
                 PendingMentionTargetMap.Empty
             }
         }
+    val mentionFlagRevision by
+        remember(sharedStores) {
+            sharedStores?.serverFeatureFlags?.snapshotRevision
+        }?.collectAsState() ?: remember { mutableStateOf(0L) }
+    val mentionOverrideRevision by
+        ProcessDiagnosticFeatureFlagOverrides.registry
+            .revisionFor(MENTION_NICKNAMES_FEATURE_FLAG_KEY)
+            .collectAsState()
+    val mentionNicknamesEnabled =
+        remember(sharedStores, cleanServerId, mentionFlagRevision, mentionOverrideRevision) {
+            cleanServerId != null &&
+                sharedStores?.serverFeatureFlags?.isMentionNicknamesEnabled(ServerId(cleanServerId)) == true
+        }
+    val mentionNicknamesConfig =
+        remember(
+            mentionNicknamesEnabled,
+            state.structuredMentions,
+            renderedMemberSuggestions,
+            effectiveMemberSliceStatus,
+            payloadMembers,
+            payloadMemberCandidates,
+            effectiveServerMembersState,
+            effectiveHomeState,
+            cleanServerId,
+        ) {
+            if (!mentionNicknamesEnabled) {
+                null
+            } else {
+                val candidates =
+                    renderedMemberSuggestions.mapNotNull { item ->
+                        val id = item.memberId?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                        val handle = item.handle.trim().removePrefix("@").trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                        val type =
+                            when (item.kind) {
+                                MemberKind.Agent -> ComposerStructuredMentionAgentType
+                                MemberKind.Human -> ComposerStructuredMentionUserType
+                                MemberKind.External -> ComposerStructuredMentionExternalType
+                                else -> return@mapNotNull null
+                            }
+                        ComposerMentionCandidate(
+                            type = type,
+                            id = id,
+                            name = handle,
+                            displayName = item.displayName.trim().takeIf { it.isNotEmpty() },
+                        )
+                    }
+                val others = ArrayList<ThreadSendMessageMention>()
+                val namesakeCandidates = ArrayList<MentionNamesakeCandidate>()
+                val currentUser =
+                    when (val homeContent = effectiveHomeState?.content) {
+                        is SharedHomeContentState.Content -> homeContent.session.user
+                        is SharedHomeContentState.Empty -> homeContent.session.user
+                        is SharedHomeContentState.Loading -> homeContent.session?.user
+                        is SharedHomeContentState.Error -> homeContent.session?.user
+                        null -> null
+                    }
+                val currentUserName = currentUser?.name?.trim()?.takeIf { it.isNotEmpty() }
+                if (currentUser != null && currentUser.id.isNotBlank() && currentUserName != null) {
+                    others += ThreadSendMessageMention(ComposerStructuredMentionUserType, currentUser.id, currentUserName)
+                    namesakeCandidates +=
+                        MentionNamesakeCandidate(
+                            type = ComposerStructuredMentionUserType,
+                            id = currentUser.id,
+                            handle = currentUserName,
+                            displayName = currentUser.displayName,
+                            isListed = true,
+                        )
+                }
+                val serverDirectoryMembers =
+                    cleanServerId?.let { id -> effectiveServerMembersState?.entryFor(ServerId(id))?.members }.orEmpty()
+                for (profile in serverDirectoryMembers) {
+                    val type =
+                        when (profile.kind) {
+                            MemberKind.Agent -> ComposerStructuredMentionAgentType
+                            MemberKind.Human -> ComposerStructuredMentionUserType
+                            else -> continue
+                        }
+                    val listed =
+                        profile.kind != MemberKind.Agent ||
+                            (profile.agentDeletedAt.isNullOrBlank() && profile.inMemberLists != false)
+                    val cleanHandle = profile.handle.trim().removePrefix("@").trim()
+                    if (cleanHandle.isEmpty()) continue
+                    if (listed) {
+                        others += ThreadSendMessageMention(type, profile.id.value, cleanHandle)
+                    }
+                    namesakeCandidates +=
+                        MentionNamesakeCandidate(
+                            type = type,
+                            id = profile.id.value,
+                            handle = cleanHandle,
+                            displayName = profile.displayName,
+                            isListed = listed,
+                        )
+                }
+                fun addThreadMember(member: RaftThreadMemberItem) {
+                    val type =
+                        when {
+                            member.kind.equals("agent", ignoreCase = true) -> ComposerStructuredMentionAgentType
+                            member.kind.equals("human", ignoreCase = true) || member.kind.equals("user", ignoreCase = true) -> ComposerStructuredMentionUserType
+                            else -> return
+                        }
+                    val cleanHandle = member.handle.trim().removePrefix("@").trim()
+                    if (cleanHandle.isEmpty() || member.id.isBlank()) return
+                    others += ThreadSendMessageMention(type, member.id, cleanHandle)
+                    namesakeCandidates +=
+                        MentionNamesakeCandidate(
+                            type = type,
+                            id = member.id,
+                            handle = cleanHandle,
+                            displayName = member.displayName,
+                            isListed = true,
+                        )
+                }
+                payloadMembers.forEach(::addThreadMember)
+                payloadMemberCandidates.forEach(::addThreadMember)
+                val owners = composerHandleOwners(candidates, others)
+                val units = buildComposerMentionUnits(state.structuredMentions, candidates, namesakeCandidates)
+                val rosterPending =
+                    effectiveMemberSliceStatus == SharedMembersLoadStatus.InFlight ||
+                        effectiveMemberSliceStatus == SharedMembersLoadStatus.Idle
+                ThreadComposerMentionNicknamesConfig(
+                    units = units,
+                    allHandles = owners.keys,
+                    owners = owners,
+                    candidates = candidates,
+                    rosterPending = rosterPending,
+                )
+            }
+        }
     val renderedState =
         remember(
             state,
@@ -1203,6 +1344,7 @@ internal fun ThreadComposerContentWithSuggestions(
             channelSuggestionSlice,
             effectiveChannelSliceStatus,
             renderedChannelSuggestions,
+            mentionNicknamesConfig,
         ) {
             state.copy(
                 pendingMentionTargets = pendingMentionTargets,
@@ -1211,7 +1353,8 @@ internal fun ThreadComposerContentWithSuggestions(
                 memberSuggestionsErrorCode = memberSuggestionSlice.errorCode,
                 channelSuggestions = renderedChannelSuggestions,
                 channelSuggestionsStatus = effectiveChannelSliceStatus,
-                channelSuggestionsErrorCode = channelSuggestionSlice.errorCode
+                channelSuggestionsErrorCode = channelSuggestionSlice.errorCode,
+                mentionNicknamesConfig = mentionNicknamesConfig,
             )
         }
     ThreadComposerContent(

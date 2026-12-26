@@ -242,6 +242,10 @@ private fun stripLoneSurrogates(text: String): String {
 /** Platform Unicode NFC (`java.text.Normalizer` on JVM, `NSString` on iOS). */
 internal expect fun normalizeUnicodeNfc(text: String): String
 
+/** Cross-module Unicode NFC normalization for mention namesake matching (`slock#19931`). */
+@RaftCoreInternalApi
+fun normalizeRaftUnicodeNfc(text: String): String = normalizeUnicodeNfc(text)
+
 private fun isSingleAsciiCodePoint(text: String, codePoints: Int): Boolean = codePoints == 1 && text.length == 1 && text[0].code <= 0x7F
 
 /**

@@ -6,6 +6,7 @@ import build.raft.app.thread.toRaftTimeCapabilities
 import build.raft.app.toRaftTimeCapabilities
 import build.raft.app.traceId
 import build.raft.app.data.isEdgeBlockedMarker
+import build.raft.app.markdown.LocalRaftMarkdownMentionNamesakeHandle
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
@@ -198,6 +199,7 @@ internal fun ThreadTabContent(
                 CompositionLocalProvider(
                     LocalThreadShareCaptureActive provides shareCaptureMode,
                     LocalThreadMentionHandleResolver provides mentionHandleResolver,
+                    LocalRaftMarkdownMentionNamesakeHandle provides markdownTagResolution.resolveMentionNamesakeHandle,
                 ) {
                 ThreadChatTab(
                     threadInstanceKey = threadInstanceKey,
