@@ -2,6 +2,7 @@
 type: improved
 area: chat
 platforms: [android, ios, desktop]
+pull_request: 7220
 rollout: flag
 flag: activity_pins_v0
 ---
