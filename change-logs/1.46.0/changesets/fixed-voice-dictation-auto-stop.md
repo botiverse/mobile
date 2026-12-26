@@ -2,7 +2,7 @@
 type: fixed
 area: chat
 platforms: [android, ios]
-pull_request: 0
+pull_request: 7214
 rollout: full
 ---
 
