@@ -66,6 +66,13 @@ import kotlin.time.TimeSource
 @RaftCoreInternalApi val ActivityRealtimeCatchUpRetryDelaysMillis: List<Long> = listOf(1_500L, 3_000L)
 
 /**
+ * #wg-mobile-sync:#619 (slock #20039/#20046/#20058, web `INBOX_REOPEN_CATCH_UP_RETRY_DELAYS_MS`):
+ * a row Done hid (or an Unread row revived on top) has no live patch showing the new message when
+ * hidden, and under read-warehouse lag it can take longer than 3 s, so it gets one later 10 s read.
+ */
+@RaftCoreInternalApi val ActivityReopenCatchUpRetryDelaysMillis: List<Long> = listOf(1_500L, 3_000L, 10_000L)
+
+/**
  * A visible `Refresh` (tab entry, return from a pushed page, app resume) joins a foreground reset
  * load only while that load is younger than this window; an older one is superseded. Every
  * Activity tab entry used to fire up to three Refreshes in one frame (shell SetSelectedTab, the
@@ -318,6 +325,12 @@ import kotlin.time.TimeSource
 /** A kept answer's activity with no seq ([ActivityLocalMutationOverlay.confirmRead] cannot judge it). */
 private const val ActivityKeptUnknown = "unknown"
 
+/** Outcome of checking whether a live message reopens an armed Done overlay hold (slock #20039). */
+@RaftCoreInternalApi data class ActivityDoneReopenMatch(
+    val key: String,
+    val isJoint: Boolean,
+)
+
 /** Outcome of evaluating a Done overlay entry against a freshly served row. */
 @RaftCoreInternalApi sealed interface ActivityDoneHoldOutcome {
     data object NotHeld : ActivityDoneHoldOutcome
@@ -548,6 +561,112 @@ private const val ActivityKeptUnknown = "unknown"
 
     fun contains(owner: ActivityOverlayOwner, key: String): Boolean =
         synchronized(lock) { entries[owner]?.containsKey(key) == true }
+
+    /**
+     * #wg-mobile-sync:#619 (slock #20039, web `isReopenedByLiveMessage`): returns the armed Done
+     * hold entry reopened by a live message with [seq]/[messageId]/[messageAtMillis], or null if
+     * none of [keys] holds a live Done that this message supersedes.
+     */
+    fun reopenedDoneHold(
+        owner: ActivityOverlayOwner,
+        keys: List<String>,
+        seq: String?,
+        messageId: MessageId?,
+        messageAtMillis: Long?,
+    ): ActivityDoneReopenMatch? =
+        synchronized(lock) {
+            val canonicalSeq = seq?.takeIf(::isCanonicalActivitySeq) ?: return@synchronized null
+            val now = nowMillis()
+            val scoped = entries[owner] ?: return@synchronized null
+            for (key in keys) {
+                val entry = scoped[key] ?: continue
+                if (now > entry.expiresAtMillis) continue
+                val reopened =
+                    if (entry.marker.joint) {
+                        when {
+                            entry.marker.anchor != null && messageId == entry.marker.anchor -> false
+                            messageAtMillis != null && entry.marker.at != null && messageAtMillis < entry.marker.at -> false
+                            else -> true
+                        }
+                    } else if (entry.marker.seq != null) {
+                        compareActivitySeq(canonicalSeq, entry.marker.seq) > 0
+                    } else {
+                        entry.marker.anchor != null && messageId != null && messageId != entry.marker.anchor
+                    }
+                if (reopened) {
+                    return@synchronized ActivityDoneReopenMatch(key = key, isJoint = entry.marker.joint)
+                }
+            }
+            null
+        }
+
+    /**
+     * #wg-mobile-sync:#619 (slock #20069, web `inboxDoneHeldBehind` + `moveDoneHold`): advances an
+     * armed non-joint Done hold whose marker is older than [position] (for example when the server
+     * extended Done over unseen system lines and broadcast `activity_done:updated` at [position]).
+     * Leaves joint holds, expired holds, and holds already at or past [position] untouched.
+     */
+    fun advanceDoneHoldIfBehind(owner: ActivityOverlayOwner, key: String, position: String): Boolean =
+        synchronized(lock) {
+            val canonical = position.takeIf(::isCanonicalActivitySeq) ?: return@synchronized false
+            val now = nowMillis()
+            val scoped = entries[owner] ?: return@synchronized false
+            val entry = scoped[key] ?: return@synchronized false
+            if (now > entry.expiresAtMillis) {
+                removeLocked(owner, key)
+                return@synchronized false
+            }
+            if (entry.marker.joint) return@synchronized false
+            val heldSeq = entry.marker.seq?.takeIf(::isCanonicalActivitySeq)
+            val shownSeq = entry.localDoneMeta?.shownLatestActivitySeq?.takeIf(::isCanonicalActivitySeq)
+            val compareBase = heldSeq ?: shownSeq ?: return@synchronized false
+            if (compareActivitySeq(canonical, compareBase) <= 0) return@synchronized false
+            val nextMeta =
+                entry.localDoneMeta?.let { meta ->
+                    if (meta.shownLatestActivitySeq == null || compareActivitySeq(canonical, meta.shownLatestActivitySeq) > 0) {
+                        meta.copy(shownLatestActivitySeq = canonical)
+                    } else {
+                        meta
+                    }
+                }
+            scoped[key] =
+                entry.copy(
+                    marker = entry.marker.copy(seq = canonical, storageFrontier = true),
+                    expiresAtMillis = maxOf(entry.expiresAtMillis, now + holdMillis),
+                    localDoneMeta = nextMeta,
+                )
+            true
+        }
+
+    /**
+     * #wg-mobile-sync:#619 (slock #20069 `moveDoneHold`): installs a confirmed non-joint marker
+     * hold at [position] when replacing a no-marker frontier hold that was extended server-side.
+     */
+    fun rememberAtPosition(
+        owner: ActivityOverlayOwner,
+        key: String,
+        position: String,
+        isThread: Boolean,
+    ) {
+        val canonical = position.takeIf(::isCanonicalActivitySeq) ?: return
+        synchronized(lock) {
+            val now = nowMillis()
+            sweepExpiredLocked(now)
+            val generation = ++nextGeneration
+            entries.getOrPut(owner) { mutableMapOf() }[key] =
+                Entry(
+                    marker =
+                        ActivityOverlayMarker(
+                            seq = canonical,
+                            anchor = null,
+                            isThread = isThread,
+                            storageFrontier = true,
+                        ),
+                    generation = generation,
+                    expiresAtMillis = now + holdMillis,
+                )
+        }
+    }
 
     /**
      * #raft-architecture:#67 (class A), a read hold: how far the local read reaches, as web's read hold covers only

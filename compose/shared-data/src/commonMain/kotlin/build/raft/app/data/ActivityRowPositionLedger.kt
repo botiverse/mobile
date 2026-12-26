@@ -497,6 +497,29 @@ import kotlinx.atomicfu.locks.synchronized
     return !peopleRowMessageMoves(message.toActivityUnreadMessage(provenance), cleanViewerId, rowKind, fullRule)
 }
 
+/**
+ * #wg-mobile-sync:#619 (slock #20039, web `systemLineLeavesDoneThread`):
+ * A system line does not bring back a thread or task conversation this person marked Done unless
+ * it directly mentions them (an assignment does): the server keeps the conversation Done. Quiet
+ * lines also leave a Done thread/task row alone.
+ */
+@RaftCoreInternalApi fun systemLineLeavesDoneThread(
+    message: Message,
+    provenance: MessageSystemProvenance?,
+    viewerId: String?,
+    rowKind: ActivityUnreadRowKind,
+    fullRule: Boolean = false,
+): Boolean {
+    val cleanViewerId = viewerId?.trim()?.takeIf { it.isNotEmpty() }
+    val mentioned =
+        cleanViewerId != null &&
+            message.mentions.any { it.type == "user" && it.id == cleanViewerId }
+    if (message.messageType == MessageType.System && message.author.id.value == "system" && !mentioned) {
+        return true
+    }
+    return quietLineLeavesRow(message, provenance, cleanViewerId, rowKind, fullRule)
+}
+
 /** Backwards-compatible alias for task rows. */
 @RaftCoreInternalApi fun isQuietTaskLineForViewer(
     message: Message,

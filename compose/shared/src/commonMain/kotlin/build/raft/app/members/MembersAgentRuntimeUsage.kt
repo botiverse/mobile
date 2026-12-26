@@ -383,6 +383,7 @@ internal fun MembersAgentRuntimeUsageChip(
             // As the Computer chips: hover works while the first read is still loading (the card
             // has its loading state); only a 403 turns it off.
             enabled = load !is RuntimeAccountUsageLoad.Forbidden,
+            onOpenReadinessUrl = access?.auth?.openUrl ?: {},
             trigger = chip,
         )
     }

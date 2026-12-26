@@ -3324,27 +3324,36 @@ internal fun SharedActivityList(
             )
         )
     }
-    /** Commits [pending]; true when a Done went to the Store that takes the row out of its list. */
+    /** Commits [pending]; returns the row to keep hidden in `sentDone` while the Store drops it, or null. */
     fun commitSwipeDone(
         pending: ActivityPendingSwipeDone,
         trigger: ActivityDoneCommitTrigger,
-    ): Boolean {
+    ): InboxItem? {
         val (currentServerId, canonicalItems) = latestCanonicalSnapshot
         val sameServer = pending.listOwnerServerId == null || pending.listOwnerServerId == currentServerId
         val current = if (sameServer) canonicalItems.firstOrNull { it.key == pending.item.key } else null
-        if (pending.action == ActivitySwipeDeferredAction.Done) {
+        var effectiveTrigger = trigger
+        if (pending.action == ActivitySwipeDeferredAction.Done && effectiveTrigger != ActivityDoneCommitTrigger.SystemLine) {
             val decision = evaluateActivitySwipeDone(pending.item, current)
             if (decision is ActivitySwipeDoneDecision.CallOff) {
-                reportSwipeDoneReappeared(pending, decision.cause, decision.seqChanged)
-                return false
+                if (current != null && activitySwipeDoneOnlySystemLine(pending.item, current)) {
+                    effectiveTrigger = ActivityDoneCommitTrigger.SystemLine
+                } else {
+                    reportSwipeDoneReappeared(pending, decision.cause, decision.seqChanged)
+                    return null
+                }
             }
         }
-        return when (val intent = activitySwipeDeferredCommitIntent(pending, current, trigger = trigger, nowMillis = panelClock())) {
-            null -> false
+        return when (val intent = activitySwipeDeferredCommitIntent(pending, current, trigger = effectiveTrigger, nowMillis = panelClock())) {
+            null -> null
             is SharedActivityIntent.MarkDone -> {
                 RaftProductEvents.activityMark(RaftActivityMarkAction.Done)
                 latestOnIntent(intent)
-                activityDoneRemovesStoreRow(intent.item)
+                if (activityDoneRemovesStoreRow(intent.item)) {
+                    if (effectiveTrigger == ActivityDoneCommitTrigger.SystemLine && current != null) current else intent.item
+                } else {
+                    null
+                }
             }
             is SharedActivityIntent.UnfollowThread -> {
                 // Kept out of this list in the same write that ends its toast; settled deterministically
@@ -3358,11 +3367,11 @@ internal fun SharedActivityList(
                         }
                     )
                 )
-                false
+                null
             }
             else -> {
                 latestOnIntent(intent)
-                false
+                null
             }
         }
     }
@@ -3388,9 +3397,10 @@ internal fun SharedActivityList(
         // #224: the committed row moves from the toast's hold to the sent-Done hold in this one state
         // write; it is never let go before the Store has dropped it.
         val committed = transition.commit
+        val sentItem = if (committed != null) commitSwipeDone(committed, trigger) else null
         val next =
-            if (committed != null && commitSwipeDone(committed, trigger)) {
-                transition.state.doneSent(committed.item, panelClock())
+            if (sentItem != null) {
+                transition.state.doneSent(sentItem, panelClock())
             } else {
                 transition.state
             }
@@ -3697,6 +3707,10 @@ internal fun SharedActivityList(
         val decision =
             evaluateActivitySwipeDone(pending.item, current) as? ActivitySwipeDoneDecision.CallOff
                 ?: return@LaunchedEffect
+        if (activitySwipeDoneOnlySystemLine(pending.item, current)) {
+            applySwipeDone(swipeDoneUndo.expire(pending.token), ActivityDoneCommitTrigger.SystemLine)
+            return@LaunchedEffect
+        }
         reportSwipeDoneReappeared(pending, decision.cause, decision.seqChanged)
         val nextUndo = swipeDoneUndo.undo(pending.token)
         swipeDoneUndo = nextUndo

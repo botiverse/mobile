@@ -3746,6 +3746,7 @@
     <string name="settings_computers_runtime_usage_limit_resets_left_other">%1$d restablecimientos restantes</string>
     <string name="settings_computers_runtime_usage_limit_resets_none">No quedan restablecimientos</string>
     <string name="settings_computers_runtime_usage_limit_reset_action">Usar un restablecimiento</string>
+    <string name="settings_computers_runtime_usage_claude_resets_link">Ver restablecimientos en claude.ai</string>
     <string name="settings_computers_runtime_usage_limit_reset_callout_on_credits">Un restablecimiento hace que deje de gastar créditos.</string>
     <string name="settings_computers_runtime_usage_limit_reset_title">¿Usar un restablecimiento del límite?</string>
     <string name="settings_computers_runtime_usage_limit_reset_description_one">Esto usa uno de los restablecimientos de %1$s para restaurar ahora sus límites de uso de %2$s. Queda %3$d restablecimiento.</string>

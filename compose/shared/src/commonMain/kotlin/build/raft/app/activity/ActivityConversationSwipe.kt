@@ -47,6 +47,7 @@ import build.raft.app.data.jointLatestMessageAt
 import build.raft.app.data.showsUnread
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.InboxItemKind
+import build.raft.app.model.MemberKind
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
@@ -700,6 +701,42 @@ private fun InboxItem.jointSwipeAnchor() =
     }
 
 /**
+ * #wg-mobile-sync:#619 (slock #20071, web `swipeDoneOnlySystemLine`):
+ * True when [current] has newer activity than [swiped], its newest message is a system line, and
+ * nothing on [current] says it concerns the viewer (no `@mention`, no new `taskWaiting` assignment,
+ * not a joint row, and the swiped row's `doneFrontierSeq` and `readStateLatestActivitySeq` both
+ * matched `latestActivitySeq`). In that case Done is written immediately at the pressed position
+ * (`asPressed = true`) for the server to judge, rather than called off during the 8 s Undo wait.
+ */
+internal fun activitySwipeDoneOnlySystemLine(swiped: InboxItem, current: InboxItem): Boolean {
+    if (
+        swiped.kind == InboxItemKind.MentionAction ||
+        current.kind == InboxItemKind.MentionAction ||
+        swiped.kind == InboxItemKind.Object ||
+        current.kind == InboxItemKind.Object ||
+        swiped.kind == InboxItemKind.System ||
+        current.kind == InboxItemKind.System
+    ) {
+        return false
+    }
+    if (swiped.isJointActivityRow() || current.isJointActivityRow() || !activitySwipeDoneHasNewerActivity(swiped, current)) {
+        return false
+    }
+    val shown = swiped.latestActivitySeq?.takeIf(::isCanonicalPositiveActivitySeq) ?: return false
+    if (!swiped.doneFrontierSeqPresent || swiped.doneFrontierSeq != shown || swiped.readStateLatestActivitySeq != shown) {
+        return false
+    }
+    val latestSenderKind =
+        if (current.kind == InboxItemKind.Thread) current.latestActivitySenderKind else current.lastMessageSenderKind
+    if (latestSenderKind != MemberKind.System) return false
+    if (current.hasMention) return false
+    val swipedWaitingSince = if (swiped.kind == InboxItemKind.Thread) swiped.taskWaiting?.since else null
+    val currentWaiting = if (current.kind == InboxItemKind.Thread) current.taskWaiting else null
+    if (currentWaiting != null && currentWaiting.since != swipedWaitingSince) return false
+    return true
+}
+
+/**
  * Evaluates a waiting Done against [current] (parity with web `swipeDoneCommitItem` / `#proj-o11y:#53`):
  * - No longer listed: still commits [swiped] (store decides from what it holds).
  * - Newer activity: calls off with [ActivityReappearCause.CalloffNewerActivity].
@@ -771,16 +808,29 @@ internal fun activitySwipeDeferredCommitIntent(
 ): SharedActivityIntent? =
     when (pending.action) {
         ActivitySwipeDeferredAction.Done ->
-            (evaluateActivitySwipeDone(pending.item, current) as? ActivitySwipeDoneDecision.Commit)?.let { decision ->
+            if (trigger == ActivityDoneCommitTrigger.SystemLine) {
                 SharedActivityIntent.MarkDone(
-                    item = decision.item,
+                    item = pending.item,
                     listOwnerUserId = pending.listOwnerUserId,
                     listOwnerServerId = pending.listOwnerServerId,
                     commitTrigger = trigger,
                     waitMs = (nowMillis - pending.clickedAtMillis).coerceAtLeast(0L),
                     wasUnreadAtClick = pending.wasUnreadAtClick,
-                    frontierCaughtUp = decision.frontierCaughtUp,
+                    frontierCaughtUp = false,
+                    asPressed = true,
                 )
+            } else {
+                (evaluateActivitySwipeDone(pending.item, current) as? ActivitySwipeDoneDecision.Commit)?.let { decision ->
+                    SharedActivityIntent.MarkDone(
+                        item = decision.item,
+                        listOwnerUserId = pending.listOwnerUserId,
+                        listOwnerServerId = pending.listOwnerServerId,
+                        commitTrigger = trigger,
+                        waitMs = (nowMillis - pending.clickedAtMillis).coerceAtLeast(0L),
+                        wasUnreadAtClick = pending.wasUnreadAtClick,
+                        frontierCaughtUp = decision.frontierCaughtUp,
+                    )
+                }
             }
         ActivitySwipeDeferredAction.Unfollow ->
             SharedActivityIntent.UnfollowThread(

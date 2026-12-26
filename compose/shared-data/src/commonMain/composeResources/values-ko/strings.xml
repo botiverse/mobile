@@ -3746,6 +3746,7 @@
     <string name="settings_computers_runtime_usage_limit_resets_left_other">초기화 %1$d회 남음</string>
     <string name="settings_computers_runtime_usage_limit_resets_none">남은 초기화 없음</string>
     <string name="settings_computers_runtime_usage_limit_reset_action">초기화 1회 사용</string>
+    <string name="settings_computers_runtime_usage_claude_resets_link">claude.ai에서 초기화 보기</string>
     <string name="settings_computers_runtime_usage_limit_reset_callout_on_credits">초기화하면 더 이상 크레딧을 쓰지 않아요.</string>
     <string name="settings_computers_runtime_usage_limit_reset_title">한도 초기화를 1회 사용할까요?</string>
     <string name="settings_computers_runtime_usage_limit_reset_description_one">%1$s의 초기화 중 1회를 사용해 지금 바로 %2$s 사용 한도를 복구해요. 초기화가 %3$d회 남아 있어요.</string>

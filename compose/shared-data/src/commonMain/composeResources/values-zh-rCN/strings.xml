@@ -3749,6 +3749,7 @@
     <string name="settings_computers_runtime_usage_limit_resets_left_other">剩余 %1$d 次重置</string>
     <string name="settings_computers_runtime_usage_limit_resets_none">没有剩余重置</string>
     <string name="settings_computers_runtime_usage_limit_reset_action">使用重置</string>
+    <string name="settings_computers_runtime_usage_claude_resets_link">去 claude.ai 查看重置</string>
     <string name="settings_computers_runtime_usage_limit_reset_callout_on_credits">重置后不再花 credits。</string>
     <string name="settings_computers_runtime_usage_limit_reset_title">使用一次额度重置？</string>
     <string name="settings_computers_runtime_usage_limit_reset_description_one">这会用掉 %1$s 的一次重置，立即恢复它的 %2$s 用量额度。剩余 %3$d 次。</string>

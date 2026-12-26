@@ -30,6 +30,8 @@ import build.raft.app.data.RuntimeAccountUsageProvider
 import build.raft.app.data.SharedComputersOwner
 import build.raft.app.data.SharedRuntimeAccountUsageStore
 import build.raft.app.data.stringDescLocaleType
+import build.raft.app.members.LocalMembersRuntimeAccountUsageAccess
+import build.raft.app.members.MembersAgentRuntimeUsageChip
 import build.raft.app.members.MembersRuntimeAccountUsageAccess
 import build.raft.app.model.RaftTimeFormat24Hour
 import build.raft.app.model.ServerId
@@ -100,8 +102,133 @@ class ComputerRuntimeLimitResetUiTest {
         assertTrue(api.redeemBodies.single().startsWith("{\"idempotencyKey\":\""), api.redeemBodies.single())
     }
 
+    @Test
+    fun claudeUsageSheetShowsResetsLinkFromEightyPercentForActorAndOpensClaudeAi() = runRobolectricComposeUiTest {
+        StringDesc.localeType = AppLocale.English.stringDescLocaleType
+        val openedUrls = mutableListOf<String>()
+        val api = ClaudeResetsLinkUsageApi(canAct = true, usedRatio = 0.82)
+        showClaudeSheet(api, openedUrls)
+        waitUntil(timeoutMillis = 5_000) {
+            onAllNodesWithText("View resets on claude.ai", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        waitUntil(timeoutMillis = 5_000) {
+            onAllNodesWithTag(COMPUTER_RUNTIME_CLAUDE_RESETS_LINK_TAG, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        onAllNodesWithTag(COMPUTER_RUNTIME_CLAUDE_RESETS_LINK_TAG, useUnmergedTree = true).onFirst().performClick()
+        assertEquals(listOf(CLAUDE_USAGE_SETTINGS_URL), openedUrls)
+    }
+
+    @Test
+    fun claudeUsageSheetHidesResetsLinkForNonActor() = runRobolectricComposeUiTest {
+        StringDesc.localeType = AppLocale.English.stringDescLocaleType
+        val openedUrls = mutableListOf<String>()
+        val api = ClaudeResetsLinkUsageApi(canAct = false, usedRatio = 0.9)
+        showClaudeSheet(api, openedUrls)
+        assertShown("Max plan")
+        waitUntil(timeoutMillis = 5_000) { api.authReads > 0 }
+        waitForIdle()
+        onAllNodesWithTag(COMPUTER_RUNTIME_CLAUDE_RESETS_LINK_TAG, useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun claudeUsageSheetHidesResetsLinkBelowEightyPercent() = runRobolectricComposeUiTest {
+        StringDesc.localeType = AppLocale.English.stringDescLocaleType
+        val openedUrls = mutableListOf<String>()
+        val api = ClaudeResetsLinkUsageApi(canAct = true, usedRatio = 0.7)
+        showClaudeSheet(api, openedUrls)
+        assertShown("Max plan")
+        waitUntil(timeoutMillis = 5_000) { api.authReads > 0 }
+        waitForIdle()
+        onAllNodesWithTag(COMPUTER_RUNTIME_CLAUDE_RESETS_LINK_TAG, useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun membersAgentRuntimeUsageChipOpensClaudeResetsUrlWhenTapped() = runRobolectricComposeUiTest {
+        StringDesc.localeType = AppLocale.English.stringDescLocaleType
+        val openedUrls = mutableListOf<String>()
+        val api = ClaudeResetsLinkUsageApi(canAct = true, usedRatio = 0.85)
+        setContent {
+            val access =
+                remember {
+                    MembersRuntimeAccountUsageAccess(
+                        store =
+                            SharedRuntimeAccountUsageStore(
+                                client = RaftComputersApiClient(api),
+                                currentIdentity = { owner },
+                                clock = { NOW_MILLIS },
+                            ),
+                        owner = owner,
+                        serverId = "server-1",
+                        canViewMachine = { _, _ -> true },
+                        auth = ComputerRuntimeAuthHost(realtime = null, openUrl = { openedUrls += it }),
+                    )
+                }
+            CompositionLocalProvider(
+                LocalActivity provides RaftPageActivity(livePager),
+                LocalMembersRuntimeAccountUsageAccess provides access,
+            ) {
+                RaftTheme(appearance = RaftAppearance.Light) {
+                    val capabilities = remember { RaftTimeCapabilities(localOffsetMinutes = 8 * 60, timeFormat = RaftTimeFormat24Hour) }
+                    val timeProvider = rememberLiveRaftTimeContext(capabilities = capabilities, clock = { NOW_MILLIS }, foundationOwner = fixedZone)
+                    CompositionLocalProvider(LocalRaftTimeContextProvider provides timeProvider) {
+                        RaftComputersTheme {
+                            MembersAgentRuntimeUsageChip(
+                                label = "Claude Code",
+                                runtimeId = "claude",
+                                machineId = "m-1",
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        assertShown("Claude Code")
+        onAllNodesWithText("Claude Code", useUnmergedTree = true).onFirst().performClick()
+        waitUntil(timeoutMillis = 5_000) {
+            onAllNodesWithTag(COMPUTER_RUNTIME_CLAUDE_RESETS_LINK_TAG, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        onAllNodesWithTag(COMPUTER_RUNTIME_CLAUDE_RESETS_LINK_TAG, useUnmergedTree = true).onFirst().performClick()
+        assertEquals(listOf(CLAUDE_USAGE_SETTINGS_URL), openedUrls)
+    }
+
     private fun ComposeUiTest.assertShown(text: String) {
         waitUntil(timeoutMillis = 5_000) { onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun ComposeUiTest.showClaudeSheet(api: ClaudeResetsLinkUsageApi, openedUrls: MutableList<String>) {
+        setContent {
+            val access =
+                remember {
+                    MembersRuntimeAccountUsageAccess(
+                        store =
+                            SharedRuntimeAccountUsageStore(
+                                client = RaftComputersApiClient(api),
+                                currentIdentity = { owner },
+                                clock = { NOW_MILLIS },
+                            ),
+                        owner = owner,
+                        serverId = "server-1",
+                        auth = ComputerRuntimeAuthHost(realtime = null, openUrl = { openedUrls += it }),
+                    )
+                }
+            CompositionLocalProvider(LocalActivity provides RaftPageActivity(livePager)) {
+                RaftTheme(appearance = RaftAppearance.Light) {
+                    val capabilities = remember { RaftTimeCapabilities(localOffsetMinutes = 8 * 60, timeFormat = RaftTimeFormat24Hour) }
+                    val timeProvider = rememberLiveRaftTimeContext(capabilities = capabilities, clock = { NOW_MILLIS }, foundationOwner = fixedZone)
+                    CompositionLocalProvider(LocalRaftTimeContextProvider provides timeProvider) {
+                        RaftComputersTheme {
+                            ComputerRuntimeUsageSheetHost(
+                                runtimeLabel = "Claude",
+                                key = RuntimeAccountUsageKey(owner, "server-1", "m-1", RuntimeAccountUsageProvider.Claude),
+                                access = access,
+                                runtimeVersion = "2.1.0",
+                                onDismiss = {},
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun ComposeUiTest.showSheet(api: CodexLimitResetApi) {
@@ -176,6 +303,47 @@ private class CodexLimitResetApi(
     override suspend fun redeemRuntimeLimitReset(serverId: ServerId, machineId: String, provider: String, body: String): HomeNetworkResponse {
         redeemBodies += body
         return HomeNetworkResponse(code = 200, bodyText = redeemResult)
+    }
+
+    override suspend fun refreshRuntimeAccountUsage(
+        serverId: ServerId,
+        machineId: String,
+        provider: String,
+        body: String,
+        priority: DataRequestPriority,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 202, bodyText = """{"accepted":false,"state":"computer_offline"}""")
+
+    override suspend fun machines(serverId: ServerId): HomeNetworkResponse = error("unused")
+    override suspend fun registerMachine(serverId: ServerId, body: String): HomeNetworkResponse = error("unused")
+    override suspend fun renameMachine(serverId: ServerId, machineId: String, body: String): HomeNetworkResponse = error("unused")
+    override suspend fun deleteMachine(serverId: ServerId, machineId: String): HomeNetworkResponse = error("unused")
+    override suspend fun rotateMachineKey(serverId: ServerId, machineId: String): HomeNetworkResponse = error("unused")
+    override suspend fun machineWorkspaces(serverId: ServerId, machineId: String): HomeNetworkResponse = error("unused")
+    override suspend fun runtimeModels(serverId: ServerId, machineId: String, runtime: String): HomeNetworkResponse = error("unused")
+    override suspend fun deleteMachineWorkspace(serverId: ServerId, machineId: String, directoryName: String): HomeNetworkResponse =
+        error("unused")
+}
+
+private class ClaudeResetsLinkUsageApi(
+    private val canAct: Boolean,
+    private val usedRatio: Double,
+) : RaftComputersApi {
+    var authReads = 0
+
+    override suspend fun runtimeAccountUsage(serverId: ServerId, machineId: String, provider: String): HomeNetworkResponse =
+        HomeNetworkResponse(
+            code = 200,
+            bodyText =
+                """{"state":"fresh","snapshot":{"protocolVersion":2,"provider":"claude","collectedAt":"2026-11-07T10:00:00.000Z","staleAfter":"2026-11-07T10:30:00.000Z","collectorVersion":"test","accounts":[{"accountKey":"${"c".repeat(64)}","maskedLabel":"cla****e@example.com","planLabel":"Max","health":"ok","windows":[{"id":"five_hour","label":"5-hour limit","status":"ok","usedRatio":$usedRatio,"resetsAt":"2026-11-07T12:00:00.000Z"}]}]}}""",
+        )
+
+    override suspend fun runtimeAuth(serverId: ServerId, machineId: String): HomeNetworkResponse {
+        authReads += 1
+        return HomeNetworkResponse(
+            code = 200,
+            bodyText =
+                """{"status":{"collectedAt":"2026-11-07T10:00:00.000Z","runtimes":{"claude":{"kind":"logged_in"}}},"availability":"ok","runtimes":["claude"],"canAct":$canAct}""",
+        )
     }
 
     override suspend fun refreshRuntimeAccountUsage(

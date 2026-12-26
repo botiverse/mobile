@@ -520,6 +520,10 @@ internal class ComputerRuntimeUsageController(
             return ComputerRuntimeClaudeLimitResetOffer(canUse = canUse, primary = canUse && load.claudeAtFiveHourLimit())
         }
 
+    /** Claude: link to the account's limit resets on claude.ai (slock #20103, web `claudeResetsLink`). */
+    val claudeResetsLink: Boolean
+        get() = computerRuntimeClaudeResetsLinkOffered(load, authView, claudeLimitResetOffer)
+
     private var followUp: Job? = null
 
     /**
@@ -1399,6 +1403,7 @@ internal fun ComputerRuntimeUsageController.sheetState(
         limitResetNote = limitResetNote,
         claudeLimitReset = claudeLimitResetOffer,
         claudeLimitResetNote = claudeLimitResetNote,
+        claudeResetsLink = claudeResetsLink,
         provider = key.provider,
     )
 }
@@ -1468,6 +1473,8 @@ internal data class ComputerRuntimeUsageSheetState(
     val claudeLimitReset: ComputerRuntimeClaudeLimitResetOffer? = null,
     /** What the last Claude limit reset did, in the status line. */
     val claudeLimitResetNote: ComputerRuntimeClaudeLimitResetText? = null,
+    /** Claude: link to the account's limit resets on claude.ai (`claudeResetsLinkOffered`, slock #20103). */
+    val claudeResetsLink: Boolean = false,
     /** The usage provider this state belongs to (web `provider`); null falls back to [RuntimeAccountUsageProvider.forRuntime]. */
     val provider: RuntimeAccountUsageProvider? = null,
 )
@@ -1553,6 +1560,7 @@ internal fun ComputerRuntimeUsageSheetSurface(
     auth: ComputerRuntimeAuthCardState? = null,
     onRefresh: () -> Unit = {},
     runtimeId: String? = null,
+    onOpenReadinessUrl: (String) -> Unit = {},
 ) {
     val signedOut = auth?.signedOut == true
     val unsupported = state.load.unsupportedRead
@@ -1584,6 +1592,7 @@ internal fun ComputerRuntimeUsageSheetSurface(
                 onSignOut = {},
                 onSignOutProvider = {},
                 runtimeId = runtimeId,
+                onOpenReadinessUrl = onOpenReadinessUrl,
                 head = {
                     ComputerRuntimeCardHeadLines(
                         state.runtimeVersion,
@@ -2739,7 +2748,7 @@ private fun ComputerRuntimeUsageSurfaceContent(
     // The provider wants the Computer's own account signed in again: its chip says so, Sign in under it does it.
     val ownReauth = state.available?.snapshot?.accounts?.any { it.isDefaultAccount && it.health == RuntimeAccountUsageHealth.ReauthRequired } == true
     val reauthSignIn = ownReauth && auth?.canSignInHere == true
-    val hasAccountActions = reauthSignIn || state.limitReset != null || state.claudeLimitReset != null
+    val hasAccountActions = reauthSignIn || state.limitReset != null || state.claudeLimitReset != null || state.claudeResetsLink
     val accountActions: @Composable () -> Unit = {
         ComputerRuntimeUsageAccountActions(
             signIn = if (reauthSignIn && auth != null) ({ ComputerRuntimeSignInButton(auth, onSignIn) }) else null,
@@ -2747,6 +2756,8 @@ private fun ComputerRuntimeUsageSurfaceContent(
             onUseLimitReset = onUseLimitReset,
             claudeLimitReset = state.claudeLimitReset,
             onClaudeLimitReset = onClaudeLimitReset,
+            claudeResetsLink = state.claudeResetsLink,
+            onOpenClaudeResets = { onOpenReadinessUrl(CLAUDE_USAGE_SETTINGS_URL) },
         )
     }
     val framedStale = inset == 0.dp && state.available?.stale == true
@@ -2813,15 +2824,18 @@ private fun ComputerRuntimeUsageAccountActions(
     onUseLimitReset: () -> Unit,
     claudeLimitReset: ComputerRuntimeClaudeLimitResetOffer?,
     onClaudeLimitReset: () -> Unit,
+    claudeResetsLink: Boolean = false,
+    onOpenClaudeResets: () -> Unit = {},
 ) {
     val limitPrimary = limitReset?.primary == true || claudeLimitReset?.primary == true
     val limitButtons: @Composable () -> Unit = {
         limitReset?.let { ComputerRuntimeLimitResetButton(it, onUseLimitReset) }
         claudeLimitReset?.let { ComputerRuntimeClaudeLimitResetButton(it, onClaudeLimitReset) }
+        if (claudeResetsLink) ComputerRuntimeClaudeResetsLink(onClick = onOpenClaudeResets)
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         signIn?.invoke()
-        if (limitReset != null || claudeLimitReset != null) {
+        if (limitReset != null || claudeLimitReset != null || claudeResetsLink) {
             if (limitPrimary && limitReset?.onCredits == true) {
                 // Raft DS Banner: only for what the "used up" chip can't say (it is spending credits).
                 RaftBanner(

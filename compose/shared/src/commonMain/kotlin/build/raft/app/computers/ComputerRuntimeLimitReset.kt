@@ -19,6 +19,7 @@ import build.raft.app.data.RuntimeAccountUsageHealth
 import build.raft.app.data.RuntimeAccountUsageLoad
 import build.raft.app.data.RuntimeAccountUsageProvider
 import build.raft.app.data.RuntimeAccountUsageRead
+import build.raft.app.data.RuntimeAccountUsageSnapshot
 import build.raft.app.data.RuntimeAccountUsageWindowStatus
 import build.raft.app.data.RuntimeAuthAvailability
 import build.raft.app.data.RuntimeAuthStatus
@@ -29,6 +30,7 @@ import build.raft.app.data.RuntimeLimitResetResult
 import build.raft.app.data.ServerRefusalInput
 import build.raft.app.data.authRuntime
 import build.raft.app.data.allModels
+import build.raft.app.data.claudeOAuthApps
 import build.raft.app.data.resolveServerRefusal
 import build.raft.app.data.usageOnCredits
 import build.raft.designsystem.components.RaftBanner
@@ -39,6 +41,7 @@ import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftDialogSize
+import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 
@@ -67,6 +70,37 @@ internal fun RuntimeAccountUsageLoad?.limitResetAccount(): RuntimeAccountUsageAc
 
 /** Web `LIMIT_RESET_OFFER_RATIO`: a reset is offered from this share of any window used (the meter turns orange there). */
 internal const val COMPUTER_RUNTIME_LIMIT_RESET_OFFER_RATIO: Double = 0.8
+
+/** claude.ai's Settings › Usage, where a person sees and uses their Claude account's limit resets (slock #20103). */
+internal const val CLAUDE_USAGE_SETTINGS_URL: String = "https://claude.ai/settings/usage"
+
+/**
+ * Web `claudeResetsLinkOffered` (slock #20103): whether the usage card links to the Claude account's
+ * limit resets on claude.ai — from the same 80% share used as [limitResetPrimary], on the Computer's
+ * default account (`isDefaultAccount`). Claude's OAuth apps window alone, which the card never lists,
+ * does not count. Whether the account holds a reset is only known on claude.ai.
+ */
+internal fun claudeResetsLinkOffered(snapshot: RuntimeAccountUsageSnapshot?): Boolean {
+    if (snapshot?.provider != RuntimeAccountUsageProvider.Claude.wire) return false
+    val account = snapshot.accounts.firstOrNull { it.isDefaultAccount } ?: return false
+    val nonOAuthWindows = account.windows.filterNot { it.claudeOAuthApps }
+    return account.allModels().account.copy(windows = nonOAuthWindows).limitResetPrimary() != null
+}
+
+/**
+ * Web `useRuntimeUsageCard` `claudeResetsLink` (slock #20103): offered to viewers who may act on
+ * the Computer (`authView?.canAct == true`, regardless of whether the Computer is currently online)
+ * when [claudeResetsLinkOffered] holds and the legacy in-card Claude limit-reset action is absent.
+ */
+internal fun computerRuntimeClaudeResetsLinkOffered(
+    load: RuntimeAccountUsageLoad?,
+    authView: RuntimeAuthView?,
+    claudeLimitResetOffer: ComputerRuntimeClaudeLimitResetOffer? = null,
+): Boolean {
+    if (claudeLimitResetOffer != null || authView?.canAct != true) return false
+    val snapshot = ((load as? RuntimeAccountUsageLoad.Loaded)?.read as? RuntimeAccountUsageRead.Available)?.snapshot
+    return claudeResetsLinkOffered(snapshot)
+}
 
 /**
  * Web `limitResetOffer` (slock #15482, #15483): a reset is spent once used, so it is offered only once a
@@ -320,5 +354,21 @@ private fun computerRuntimeLimitResetDescription(description: String, account: S
     }
 }
 
+/** The card's external link to claude.ai's usage settings (slock #20103, web `claude-resets-link`). */
+@Composable
+internal fun ComputerRuntimeClaudeResetsLink(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    RaftTextLink(
+        text = stringResource(Res.string.settings_computers_runtime_usage_claude_resets_link),
+        onClick = onClick,
+        modifier = modifier.testTag(COMPUTER_RUNTIME_CLAUDE_RESETS_LINK_TAG),
+        style = RaftTheme.typography.footnote,
+        leavesRaft = true,
+    )
+}
+
 internal const val COMPUTER_RUNTIME_LIMIT_RESET_ACTION_TAG = "runtime-limit-reset-action"
 internal const val COMPUTER_RUNTIME_LIMIT_RESET_CONFIRM_TAG = "runtime-limit-reset-confirm"
+internal const val COMPUTER_RUNTIME_CLAUDE_RESETS_LINK_TAG = "claude-resets-link"

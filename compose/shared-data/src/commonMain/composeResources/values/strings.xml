@@ -3750,6 +3750,7 @@
     <string name="settings_computers_runtime_usage_limit_resets_left_other">%1$d resets left</string>
     <string name="settings_computers_runtime_usage_limit_resets_none">No resets left</string>
     <string name="settings_computers_runtime_usage_limit_reset_action">Use a reset</string>
+    <string name="settings_computers_runtime_usage_claude_resets_link">View resets on claude.ai</string>
     <string name="settings_computers_runtime_usage_limit_reset_callout_on_credits">A reset stops it spending credits.</string>
     <string name="settings_computers_runtime_usage_limit_reset_title">Use a limit reset?</string>
     <string name="settings_computers_runtime_usage_limit_reset_description_one">This uses one of %1$s's resets to restore its %2$s usage limits now. %3$d reset left.</string>
