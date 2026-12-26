@@ -187,4 +187,38 @@ class ActivityRefreshTopAnchorTest {
         // Read-state only (the head was read): nothing arrived either.
         assertEquals(emptySet(), activityArrivedTopRowKeys(served, listOf(unreadHead.copy(unreadCount = 0)) + served.filterNot { it.key == "seo" }))
     }
+
+    @Test
+    fun pinnedGroupAppearAnchorsTopOnlyOnFalseToTrueTransitionAndMatchesToastOutOfView() {
+        assertTrue(activityShouldKeepTopOnPinnedGroupAppear(previousShowPinnedGroup = false, showPinnedGroup = true))
+        assertFalse(activityShouldKeepTopOnPinnedGroupAppear(previousShowPinnedGroup = true, showPinnedGroup = true))
+        assertFalse(activityShouldKeepTopOnPinnedGroupAppear(previousShowPinnedGroup = true, showPinnedGroup = false))
+        assertFalse(activityShouldKeepTopOnPinnedGroupAppear(previousShowPinnedGroup = false, showPinnedGroup = false))
+
+        assertFalse(activityPinFeedbackOutOfView(pinnedGroupCollapsed = false, isAllFilter = true, nearTop = true))
+        assertTrue(activityPinFeedbackOutOfView(pinnedGroupCollapsed = true, isAllFilter = true, nearTop = true))
+        assertTrue(activityPinFeedbackOutOfView(pinnedGroupCollapsed = false, isAllFilter = false, nearTop = true))
+        assertTrue(activityPinFeedbackOutOfView(pinnedGroupCollapsed = false, isAllFilter = true, nearTop = false))
+    }
+
+    @Test
+    fun lazyColumnItemKeysPrependPinnedGroupEntriesBeforeDayGroupedRows() {
+        val entries =
+            listOf(
+                ActivityConversationListEntry.DayHeading(key = "activity-day:today", label = ActivityDayLabel.Today, first = true),
+                ActivityConversationListEntry.Row(item = row("c1"), divider = false),
+            )
+        assertEquals(
+            listOf("activity-day:today", "c1"),
+            activityLazyColumnItemKeys(showPinnedGroup = false, pinnedGroupCollapsed = false, conversationListEntries = entries),
+        )
+        assertEquals(
+            listOf(ACTIVITY_PINNED_HEADING_ITEM_KEY, ACTIVITY_PINNED_GROUP_ITEM_KEY, "activity-day:today", "c1"),
+            activityLazyColumnItemKeys(showPinnedGroup = true, pinnedGroupCollapsed = false, conversationListEntries = entries),
+        )
+        assertEquals(
+            listOf(ACTIVITY_PINNED_HEADING_ITEM_KEY, "activity-day:today", "c1"),
+            activityLazyColumnItemKeys(showPinnedGroup = true, pinnedGroupCollapsed = true, conversationListEntries = entries),
+        )
+    }
 }
