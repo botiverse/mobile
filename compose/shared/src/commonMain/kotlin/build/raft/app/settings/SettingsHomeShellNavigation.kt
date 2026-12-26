@@ -1,5 +1,7 @@
 package build.raft.app.settings
 
+import build.raft.app.RaftSearchHitMark
+
 import build.raft.app.ThreadLaunchConversationIdentity
 import build.raft.app.ThreadLaunchOriginFallback
 import androidx.compose.runtime.Composable
@@ -1177,6 +1179,7 @@ internal data class DeferredHomeConversationOpen(
     val originFallback: ThreadLaunchOriginFallback?,
     val requestedAt: kotlin.time.TimeMark,
     val conversationServerId: String? = null,
+    val searchHitMark: RaftSearchHitMark? = null,
 )
 
 /**

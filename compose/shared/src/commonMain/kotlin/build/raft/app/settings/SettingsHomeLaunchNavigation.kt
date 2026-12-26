@@ -1,5 +1,7 @@
 package build.raft.app.settings
 
+import build.raft.app.RaftSearchHitMark
+
 import build.raft.app.data.isTaskConversation
 import build.raft.app.data.AuthSessionEvent
 import build.raft.app.data.SharedAuthGateIntent
@@ -580,6 +582,7 @@ internal fun Pager.openStandaloneHomeMessageRequest(
         storeScope = storeScope,
         anchorMessageId = request.anchorMessageId,
         originFallback = request.originFallback,
+        searchHitMark = request.searchHitMark,
         conversationServerId = conversationServerId,
     )
 
@@ -593,6 +596,7 @@ private fun Pager.openStandaloneHomeConversation(
     storeScope: RaftShellStoreScope,
     anchorMessageId: String? = null,
     originFallback: ThreadLaunchOriginFallback? = null,
+    searchHitMark: RaftSearchHitMark? = null,
     conversationServerId: String? = storeScope.initialServerId,
 ): Boolean {
     bridge.log(
@@ -619,6 +623,7 @@ private fun Pager.openStandaloneHomeConversation(
             compactConsecutiveMessages = compactConsecutiveMessages,
             anchorMessageId = anchorMessageId,
             originFallback = originFallback,
+            searchHitMark = searchHitMark,
             onWarn = { bridge.logWarn(it) }
         ) ?: return false
     bridge.log(
@@ -758,6 +763,7 @@ internal fun buildStandaloneConversationThreadLaunchPayload(
     compactConsecutiveMessages: Boolean = false,
     anchorMessageId: String? = null,
     originFallback: ThreadLaunchOriginFallback? = null,
+    searchHitMark: RaftSearchHitMark? = null,
     instanceIdOverride: String? = null,
     onWarn: (String) -> Unit = {}
 ): WireThreadLaunchPayload? {
@@ -811,6 +817,7 @@ internal fun buildStandaloneConversationThreadLaunchPayload(
         dmPeerIdentity = conversation.dmPeerIdentity.takeIf { surfaceKind == RaftThreadSurfaceKind.DirectMessage },
         originParentMessageId = if (isReplyThread) parentMessageId else null,
         focusedMessageId = focusedMessageId,
+        searchHitMark = searchHitMark,
         focusedMessageRequestNonce =
             if (focusedMessageId != null) {
                 nextThreadFocusedMessageRequestNonce()

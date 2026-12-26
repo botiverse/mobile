@@ -1,5 +1,8 @@
 package build.raft.app.markdown
 
+import androidx.compose.runtime.Immutable
+import build.raft.app.settings.homeSearchHighlightRanges
+
 import build.raft.designsystem.text.LocalRaftTextAutospace
 import build.raft.designsystem.text.RaftTextAutospace
 import build.raft.designsystem.text.prewarm
@@ -304,14 +307,48 @@ internal val LocalRaftUnavailableQuotedPermalink = compositionLocalOf<ParsedRaft
  */
 internal val LocalRaftMarkdownFindQuery = compositionLocalOf<String?> { null }
 
+/**
+ * Opened-message search highlight (web `searchHitQuery` + `searchHitMatched`, botiverse/slock#20169):
+ * marks whitespace-separated [searchQuery] tokens and server-returned [matchedTerms] (or a single
+ * [literalQuery] for in-thread find) case-insensitively with the DS search hit style.
+ */
+@Immutable
+internal data class RaftMarkdownHighlightSpec(
+    val literalQuery: String? = null,
+    val searchQuery: String? = null,
+    val matchedTerms: List<String> = emptyList(),
+)
+
+internal val LocalRaftMarkdownHighlightSpec = compositionLocalOf<RaftMarkdownHighlightSpec?> { null }
+
 /** [query]'s hits in this text marked ([LocalRaftMarkdownFindQuery]); the text as is without one. */
-internal fun AnnotatedString.withRaftMarkdownFindMarks(query: String?): AnnotatedString {
-    val ranges = raftMarkdownFindRanges(text, query)
+internal fun AnnotatedString.withRaftMarkdownFindMarks(query: String?): AnnotatedString =
+    withRaftMarkdownHighlightMarks(findQuery = query, highlightSpec = null)
+
+/** Hits from [findQuery] (literal in-thread find) or [highlightSpec] (global search query + `matched`) marked. */
+internal fun AnnotatedString.withRaftMarkdownHighlightMarks(
+    findQuery: String?,
+    highlightSpec: RaftMarkdownHighlightSpec?,
+): AnnotatedString {
+    val ranges = raftMarkdownHighlightRanges(text, findQuery, highlightSpec)
     if (ranges.isEmpty()) return this
     val mark = SpanStyle(color = RaftColor.StickerInk, background = RaftColor.You)
     return AnnotatedString.Builder(this)
         .apply { ranges.forEach { range -> addStyle(mark, range.first, range.last + 1) } }
         .toAnnotatedString()
+}
+
+/** Combined highlight ranges for a message body: literal in-thread find takes precedence over global search hit marks. */
+internal fun raftMarkdownHighlightRanges(
+    text: String,
+    findQuery: String?,
+    highlightSpec: RaftMarkdownHighlightSpec?,
+): List<IntRange> {
+    if (!findQuery.isNullOrBlank()) return raftMarkdownFindRanges(text, findQuery)
+    val spec = highlightSpec ?: return emptyList()
+    if (!spec.literalQuery.isNullOrBlank()) return raftMarkdownFindRanges(text, spec.literalQuery)
+    if (spec.searchQuery.isNullOrBlank() && spec.matchedTerms.isEmpty()) return emptyList()
+    return homeSearchHighlightRanges(text, spec.searchQuery.orEmpty(), matchedTerms = spec.matchedTerms)
 }
 
 /** The hits of [query] (trimmed, any case) in [text], left to right, never overlapping. */
@@ -1787,9 +1824,10 @@ private object RaftMarkdownTextProvider : TextProvider {
                 }
             }
         val findQuery = LocalRaftMarkdownFindQuery.current
+        val highlightSpec = LocalRaftMarkdownHighlightSpec.current
         // CJK/Latin gaps (RaftAutospace.kt) as letter-spacing spans: the characters stay as written.
         val autospaced = rememberRaftMarkdownAutospacedOrNull(text, resolvedStyle.raftMarkdownAutospaceStyle(fontSize, letterSpacing, fontFamily))
-        if (autospaced == null && bodyClick == null && raftMarkdownFindRanges(text, findQuery).isEmpty()) {
+        if (autospaced == null && bodyClick == null && raftMarkdownHighlightRanges(text, findQuery, highlightSpec).isEmpty()) {
             KuiklyText(
                 text = text,
                 modifier = textModifier,
@@ -1811,8 +1849,10 @@ private object RaftMarkdownTextProvider : TextProvider {
             )
         } else {
             val displayText =
-                remember(autospaced, text, findQuery, bodyClick) {
-                    (autospaced ?: AnnotatedString(text)).withRaftMarkdownFindMarks(findQuery).withRaftMarkdownBodyClick(bodyClick)
+                remember(autospaced, text, findQuery, highlightSpec, bodyClick) {
+                    (autospaced ?: AnnotatedString(text))
+                        .withRaftMarkdownHighlightMarks(findQuery, highlightSpec)
+                        .withRaftMarkdownBodyClick(bodyClick)
                 }
             val autospaceRenderNodeModifier = raftAutospaceRenderNodeModifier(hasAutospaceSpans = autospaced != null)
             KuiklyText(
@@ -2022,9 +2062,12 @@ private object RaftMarkdownTextProvider : TextProvider {
         val hoveredLink = hoveredLinkState.value
         val hoverInk = raftMarkdownLinkHoverInk()
         val findQuery = LocalRaftMarkdownFindQuery.current
+        val highlightSpec = LocalRaftMarkdownHighlightSpec.current
         val displayText =
-            remember(layoutText, hoveredLink, hoverInk, findQuery) {
-                layoutText.withRaftMarkdownFindMarks(findQuery).withRaftMarkdownLinkHover(hoveredLink, hoverInk)
+            remember(layoutText, hoveredLink, hoverInk, findQuery, highlightSpec) {
+                layoutText
+                    .withRaftMarkdownHighlightMarks(findQuery, highlightSpec)
+                    .withRaftMarkdownLinkHover(hoveredLink, hoverInk)
             }
         // The tint restyles the text, and Compose drops a selection in a text that changes: while
         // the body holds a selection (a mouse drag across a link included) the tint stays as it is.

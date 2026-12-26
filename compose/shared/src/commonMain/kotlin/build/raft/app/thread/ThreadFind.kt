@@ -1,5 +1,7 @@
 package build.raft.app.thread
 
+import build.raft.app.RaftSearchHitMark
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -93,6 +95,12 @@ internal val LocalThreadFindController = compositionLocalOf<ThreadFindController
  * active match only); null elsewhere.
  */
 internal val LocalThreadFindHighlightQuery = compositionLocalOf<String?> { null }
+
+/**
+ * The opened global-search hit mark (web `useSearchHitMarkStore`, botiverse/slock#20169):
+ * marks query tokens and server-returned `matched` terms on `messageId` only.
+ */
+internal val LocalThreadSearchHitMark = compositionLocalOf<RaftSearchHitMark?> { null }
 
 /** The thread event that brings a match the page hasn't loaded into it (the jump the thread timeline makes). */
 internal const val ThreadFindJumpAction = "focusThreadFindMatch"

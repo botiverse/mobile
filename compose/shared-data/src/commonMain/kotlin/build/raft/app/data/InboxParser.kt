@@ -915,6 +915,8 @@ private data class WireSearchResult(
     val channelArchivedAt: String? = null,
     val content: String,
     val snippet: String,
+    /** `GET /api/messages/search` optional `matched` terms (botiverse/slock#20169). */
+    val matched: List<String> = emptyList(),
     val createdAt: String,
     /** RFC 077 `searchService.ts` `MessageSearchResult.delegatedBy`. */
     val delegatedBy: WireDelegatedBy? = null,
@@ -1025,6 +1027,7 @@ private fun WireSearchResult.toInboxItem(diagnostics: (String) -> Unit): InboxIt
         latestActivityMessageId = MessageId(id),
         explicitFocusMessageId = MessageId(id),
         lastMessagePreview = snippet.ifBlank { content },
+        searchMatchedTerms = matched.filter { it.isNotBlank() }.distinctBy { it.lowercase() },
         lastMessageAt = createdAt,
         lastMessageSenderName = senderName,
         lastMessageSenderId = senderId,

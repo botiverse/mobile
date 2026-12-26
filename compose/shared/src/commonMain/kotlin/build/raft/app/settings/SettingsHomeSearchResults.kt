@@ -998,6 +998,7 @@ internal fun SharedHomeSearchMessageResultRow(
                 RaftSearchHitText(
                     text = preview,
                     query = query,
+                    matchedTerms = item.searchMatchedTerms,
                     style = RaftTheme.typography.callout,
                     color = RaftColor.TextMuted,
                     maxLines = 2,
@@ -1065,8 +1066,9 @@ internal fun agentLoungeSearchScopeOrNull(channelId: String?): SearchChannelFilt
 /** The raft-ui search hit spans; [RaftSearchHitText] draws the sticker behind them. */
 internal fun homeSearchHighlightedAnnotatedString(
     text: String,
-    query: String
-): AnnotatedString = raftSearchHitAnnotatedString(text, homeSearchHighlightRanges(text, query))
+    query: String,
+    matchedTerms: List<String> = emptyList(),
+): AnnotatedString = raftSearchHitAnnotatedString(text, homeSearchHighlightRanges(text, query, matchedTerms = matchedTerms))
 
 /**
  * The distinct terms of [query] (web `searchHighlightTokens`), in query order. A leading "@" / "#"
@@ -1082,9 +1084,10 @@ internal fun homeSearchHighlightTokens(query: String): List<String> =
         .distinctBy { it.lowercase() }
 
 /**
- * The search hit spans of [query]'s whitespace-separated terms in [text], case-insensitive,
- * longest term first, never overlapping, in text order. Ranges are indices into [text]
- * itself: matching compares char by char (`regionMatches(ignoreCase = true)`) rather than
+ * The search hit spans of [query]'s whitespace-separated terms and any server-returned
+ * [matchedTerms] (web `searchHighlightPattern(query, matched)`, botiverse/slock#20169) in [text],
+ * case-insensitive, longest term first, never overlapping, in text order. Ranges are indices into
+ * [text] itself: matching compares char by char (`regionMatches(ignoreCase = true)`) rather than
  * searching `text.lowercase()`, whose length can differ from [text] ("İ" lowercases to two
  * chars). Hits that touch ("foo" + "bar" in "foobar") merge into one span, so they draw as
  * one sticker.
@@ -1092,15 +1095,19 @@ internal fun homeSearchHighlightTokens(query: String): List<String> =
 internal fun homeSearchHighlightRanges(
     text: String,
     query: String,
-    within: IntRange? = null
+    within: IntRange? = null,
+    matchedTerms: List<String> = emptyList(),
 ): List<IntRange> {
     if (within != null) {
         val from = within.first.coerceIn(0, text.length)
         val to = (within.last + 1).coerceIn(from, text.length)
-        return homeSearchHighlightRanges(text.substring(from, to), query).map { (it.first + from)..(it.last + from) }
+        return homeSearchHighlightRanges(text.substring(from, to), query, matchedTerms = matchedTerms).map { (it.first + from)..(it.last + from) }
     }
     if (text.isBlank()) return emptyList()
-    val terms = homeSearchHighlightTokens(query).sortedByDescending { it.length }
+    val terms =
+        (homeSearchHighlightTokens(query) + matchedTerms.filter { it.isNotBlank() })
+            .distinctBy { it.lowercase() }
+            .sortedByDescending { it.length }
     if (terms.isEmpty()) return emptyList()
 
     val occupied = BooleanArray(text.length)

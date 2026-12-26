@@ -1318,9 +1318,27 @@ private fun HomeSearchRouterContent(
                     )
             ) {
                 is ConversationOpenResolution.Resolved -> {
+                    val highlightQuery =
+                        build.raft.app.data.toMessageSearchQuery(
+                            searchSavedState.search.resultQuery ?: searchSavedState.search.query
+                        ).trim()
+                    val hitMessageId = resolution.request.anchorMessageId?.takeIf { it.isNotBlank() }
+                    val searchHitMark =
+                        if (hitMessageId != null && (highlightQuery.isNotEmpty() || item.searchMatchedTerms.isNotEmpty())) {
+                            RaftSearchHitMark(
+                                messageId = hitMessageId,
+                                query = highlightQuery,
+                                matchedTerms = item.searchMatchedTerms,
+                            )
+                        } else {
+                            null
+                        }
+                    val openRequest =
+                        if (searchHitMark != null) resolution.request.copy(searchHitMark = searchHitMark)
+                        else resolution.request
                     val opened =
                         environment.inlineOpenRequest?.let { open ->
-                            open(resolution.request, "home_search")
+                            open(openRequest, "home_search")
                             true
                         } ?: run {
                             // task #45: OFF standalone opens through Search still park the
@@ -1328,12 +1346,12 @@ private fun HomeSearchRouterContent(
                             parkStandaloneSelection(
                                 environment = environment,
                                 workspaceStore = environment.sharedWorkspaceStore,
-                                request = resolution.request,
+                                request = openRequest,
                                 serverId = searchServerId,
                             )
                             environment.pager.openStandaloneHomeMessageRequest(
                                 bridge = environment.bridge,
-                                request = resolution.request,
+                                request = openRequest,
                                 source = "home_search",
                                 timeContext = environment.timeContext,
                                 alignOwnMessagesRight = environment.alignOwnMessagesRight,

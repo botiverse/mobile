@@ -1,5 +1,7 @@
 package build.raft.app.thread
 
+import build.raft.app.RaftSearchHitMark
+
 import androidx.compose.runtime.Immutable
 import build.raft.app.RaftTaskConversationChannelKind
 import build.raft.app.RaftThreadSurfaceKind
@@ -38,6 +40,7 @@ internal data class ThreadTimelineSlice(
     val originMessage: RaftThreadMessageItem?,
     val focusedMessageId: String?,
     val focusedMessageRequestNonce: Int,
+    val searchHitMark: RaftSearchHitMark? = null,
     val canLoadMoreBefore: Boolean,
     val canLoadMoreAfter: Boolean,
     val olderMessagesStatus: String,
@@ -154,6 +157,7 @@ internal fun RaftThreadScreenPayload.toThreadTimelineSlice(
         originMessage = originMessage?.withoutThreadReplyMetadata(stripInlineReplies = stripInlineReplies),
         focusedMessageId = focusedMessageId,
         focusedMessageRequestNonce = focusedMessageRequestNonce,
+        searchHitMark = searchHitMark,
         canLoadMoreBefore = canLoadMoreBefore,
         canLoadMoreAfter = canLoadMoreAfter,
         olderMessagesStatus = olderMessagesStatus,

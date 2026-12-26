@@ -89,7 +89,8 @@ internal fun RaftThreadScreenPayload.asRefreshNoPermission(
             errorServerMessage = serverMessage,
             errorTraceId = traceId?.takeIf { it.isNotBlank() },
             focusedMessageId = base.focusedMessageId,
-            focusedMessageRequestNonce = base.focusedMessageRequestNonce
+            focusedMessageRequestNonce = base.focusedMessageRequestNonce,
+            searchHitMark = base.searchHitMark,
         )
 
 internal fun RaftThreadScreenPayload.asRefreshEmpty(base: RaftThreadScreenPayload): RaftThreadScreenPayload =
@@ -222,6 +223,7 @@ internal fun RaftThreadScreenPayload.withRouteContext(base: RaftThreadScreenPayl
             showModeTabs = base.showModeTabs,
             focusedMessageId = if (focusedTargetMissing) null else base.focusedMessageId,
             focusedMessageRequestNonce = if (focusedTargetMissing) 0 else base.focusedMessageRequestNonce,
+            searchHitMark = if (focusedTargetMissing) null else base.searchHitMark,
             alignOwnMessagesRight = base.alignOwnMessagesRight,
             compactConsecutiveMessages = base.compactConsecutiveMessages,
             localOffsetMinutes = base.localOffsetMinutes,
@@ -244,6 +246,7 @@ internal fun RaftThreadScreenPayload.withRouteContext(base: RaftThreadScreenPayl
             showModeTabs = base.showModeTabs,
             focusedMessageId = if (focusedTargetMissing) null else base.focusedMessageId,
             focusedMessageRequestNonce = if (focusedTargetMissing) 0 else base.focusedMessageRequestNonce,
+            searchHitMark = if (focusedTargetMissing) null else base.searchHitMark,
             alignOwnMessagesRight = base.alignOwnMessagesRight,
             compactConsecutiveMessages = base.compactConsecutiveMessages,
             localOffsetMinutes = base.localOffsetMinutes,
@@ -352,6 +355,7 @@ internal fun RaftThreadScreenPayload.withRouteIntentFrom(routePayload: RaftThrea
         showModeTabs = routePayload.showModeTabs,
         focusedMessageId = routePayload.focusedMessageId,
         focusedMessageRequestNonce = routePayload.focusedMessageRequestNonce,
+        searchHitMark = routePayload.searchHitMark,
         alignOwnMessagesRight = routePayload.alignOwnMessagesRight,
         compactConsecutiveMessages = routePayload.compactConsecutiveMessages,
         localOffsetMinutes = routePayload.localOffsetMinutes,

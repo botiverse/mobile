@@ -994,6 +994,7 @@ internal class ThreadPayloadFetch(
                         parentSurfaceKind = replyBase.parentSurfaceKind,
                         focusedMessageId = loaded.data.focusedMessageId ?: replyBase.focusedMessageId,
                         focusedMessageRequestNonce = replyBase.focusedMessageRequestNonce,
+                        searchHitMark = replyBase.searchHitMark,
                         composer = loaded.data.composer.takeUnless { it.isDefaultThreadComposer() } ?: replyBase.composer,
                         originMessage = loaded.data.originMessage ?: resolvedOrigin,
                         originParentMessageId = loaded.data.originParentMessageId ?: parentMessageId,
