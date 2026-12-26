@@ -2,7 +2,7 @@
 area: artifacts
 type: internal
 platforms: [ios]
-pull_request: pending
+pull_request: 7219
 rollout: full
 ---
 
