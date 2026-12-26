@@ -247,3 +247,47 @@ internal fun activityNewRowsAboveViewportCount(
 /** A landed row the reader has scrolled into view is seen: it no longer counts for the pill. */
 internal fun activityUnseenNewRowKeys(newRowKeys: Set<String>, visibleItemKeys: Set<String>): Set<String> =
     if (newRowKeys.isEmpty() || visibleItemKeys.none { it in newRowKeys }) newRowKeys else newRowKeys - visibleItemKeys
+
+/**
+ * True when Activity's Pinned group just appeared at index 0 (`false -> true`), e.g. pinning the
+ * first row or initial `GET /api/activity/pins` landing after cached rows painted. Paired with
+ * [keepTopIfParked] so LazyList does not anchor on the old day heading key and push the newly
+ * inserted Pinned group above a reader parked near the top.
+ */
+internal fun activityShouldKeepTopOnPinnedGroupAppear(
+    previousShowPinnedGroup: Boolean,
+    showPinnedGroup: Boolean,
+): Boolean = !previousShowPinnedGroup && showPinnedGroup
+
+/**
+ * Whether pinning a row happens out of view of the Pinned group, so the `"Pinned in Activity"`
+ * confirmation toast should be shown. Shares the same `nearTop` boundary as [keepTopIfParked] so
+ * a pin from near the top reveals the Pinned group in place (no toast) while a pin further down
+ * leaves the viewport in place and shows the toast.
+ */
+internal fun activityPinFeedbackOutOfView(
+    pinnedGroupCollapsed: Boolean,
+    isAllFilter: Boolean,
+    nearTop: Boolean,
+): Boolean = pinnedGroupCollapsed || !isAllFilter || !nearTop
+
+/**
+ * Exact LazyColumn key order laid out by Activity, including the Pinned group's header/rows item
+ * when visible, so [activityNewRowsAboveViewportCount] matches `listState.firstVisibleItemIndex`.
+ */
+internal fun activityLazyColumnItemKeys(
+    showPinnedGroup: Boolean,
+    pinnedGroupCollapsed: Boolean,
+    conversationListEntries: List<ActivityConversationListEntry>,
+): List<String> =
+    buildList(conversationListEntries.size + if (showPinnedGroup) 2 else 0) {
+        if (showPinnedGroup) {
+            add(ACTIVITY_PINNED_HEADING_ITEM_KEY)
+            if (!pinnedGroupCollapsed) {
+                add(ACTIVITY_PINNED_GROUP_ITEM_KEY)
+            }
+        }
+        for (entry in conversationListEntries) {
+            add(entry.key)
+        }
+    }
