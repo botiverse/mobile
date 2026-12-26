@@ -5705,6 +5705,7 @@
     <string name="message_card_consent_allow">允许</string>
     <string name="message_card_consent_allowing">正在允许…</string>
     <string name="message_card_consent_not_now">暂不</string>
+    <string name="artifacts_card_open_in_new_window">新窗口打开</string>
     <string name="artifacts_menu_copy_link">复制链接</string>
     <string name="artifacts_menu_link_copied">链接已复制。</string>
     <string name="artifacts_menu_follow">关注</string>

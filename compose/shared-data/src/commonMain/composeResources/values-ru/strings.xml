@@ -5430,6 +5430,7 @@
     <string name="message_card_waiting_for_someone">Ожидается другой участник</string>
     <string name="message_card_declined">Вы отключили %1$s.</string>
     <string name="message_card_allow_app">Разрешить %1$s</string>
+    <string name="artifacts_card_open_in_new_window">Открыть в новом окне</string>
     <string name="artifacts_menu_copy_link">Копировать ссылку</string>
     <string name="artifacts_menu_link_copied">Ссылка скопирована</string>
     <string name="artifacts_menu_follow">Подписаться</string>

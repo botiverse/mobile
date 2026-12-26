@@ -595,6 +595,8 @@ internal fun raftArtifactViewerInitialWarmBarReady(
     desktopModeOffered: Boolean? = null,
     /** Whether the float window is offered here ([raftArtifactViewerOffersFloatWindow]); checked with [desktopModeOffered]. */
     floatWindowOffered: Boolean = true,
+    /** Whether "Open in new window" is offered here ([raftArtifactViewerOffersOpenInNewWindow]); checked with [desktopModeOffered]. */
+    openInNewWindowOffered: Boolean = false,
     /** True when hosted in an independent standalone iPad Artifact window (`|win=standalone`). */
     standaloneWindow: Boolean = false,
 ): Boolean {
@@ -602,7 +604,7 @@ internal fun raftArtifactViewerInitialWarmBarReady(
     val slotKey = raftArtifactViewerSlotKey(scope, target, conversationId, hostHead, langTag, useMultiSlot, standaloneWindow)
     val kept = readKept(slotKey) ?: return false
     if (!raftArtifactViewerKeptDocumentHasEmbedContract(kept)) return false
-    if (desktopModeOffered != null && !raftArtifactViewerKeptDocumentHostMenuMatches(kept, desktopModeOffered, floatWindowOffered)) return false
+    if (desktopModeOffered != null && !raftArtifactViewerKeptDocumentHostMenuMatches(kept, desktopModeOffered, floatWindowOffered, openInNewWindowOffered)) return false
     if (!cache.keptDocumentUsable(scope, accessToken, conversationId, hostHead, langTag, slotKey)) return false
     if (!raftArtifactViewerKeptUrlMatchesTarget(kept.currentUrl, scope.webOrigin, target)) return false
     return raftArtifactViewerKeptPageDrewBar(kept.currentUrl)
@@ -637,6 +639,8 @@ internal fun resolveRaftArtifactViewerKeptSlot(
     desktopModeOffered: Boolean? = null,
     /** Whether the float window is offered where it opens ([raftArtifactViewerOffersFloatWindow]); checked with [desktopModeOffered]. */
     floatWindowOffered: Boolean = true,
+    /** Whether "Open in new window" is offered where it opens ([raftArtifactViewerOffersOpenInNewWindow]); checked with [desktopModeOffered]. */
+    openInNewWindowOffered: Boolean = false,
     /** True when hosted in an independent standalone iPad Artifact window (`|win=standalone`). */
     standaloneWindow: Boolean = false,
 ): RaftArtifactKeptResolution {
@@ -647,7 +651,7 @@ internal fun resolveRaftArtifactViewerKeptSlot(
             onDroppedReason("embed_contract_missing")
             cache.forgetKeptDocument(scope, primarySlotKey)
             dropKept(primarySlotKey)
-        } else if (desktopModeOffered != null && !raftArtifactViewerKeptDocumentHostMenuMatches(directCandidate, desktopModeOffered, floatWindowOffered)) {
+        } else if (desktopModeOffered != null && !raftArtifactViewerKeptDocumentHostMenuMatches(directCandidate, desktopModeOffered, floatWindowOffered, openInNewWindowOffered)) {
             onDroppedReason("host_menu_changed")
             cache.forgetKeptDocument(scope, primarySlotKey)
             dropKept(primarySlotKey)
@@ -692,7 +696,7 @@ internal fun resolveRaftArtifactViewerKeptSlot(
                 onDroppedReason("prewarm_embed_contract_missing")
                 cache.forgetKeptDocument(scope, prewarmKey)
                 dropKept(prewarmKey)
-            } else if (desktopModeOffered != null && !raftArtifactViewerKeptDocumentHostMenuMatches(warmCandidate, desktopModeOffered, floatWindowOffered)) {
+            } else if (desktopModeOffered != null && !raftArtifactViewerKeptDocumentHostMenuMatches(warmCandidate, desktopModeOffered, floatWindowOffered, openInNewWindowOffered)) {
                 // Left warm (as one for another conversation is): a viewer where the offer matches may still take it.
                 onDroppedReason("prewarm_host_menu_skipped")
             } else if (isWarmRoute && cache.keptDocumentUsable(scope, accessToken, conversationId, hostHead, langTag, prewarmKey)) {
@@ -781,9 +785,10 @@ internal fun raftArtifactViewerBaseEmbedQuery(
     floatWindowOffered: Boolean = true,
     rowExpandOffered: Boolean = false,
     hostOpen: String = RAFT_ARTIFACT_VIEWER_HOST_OPEN_MESSAGE_PERSON,
+    openInNewWindowOffered: Boolean = false,
 ): String =
     "embed=$SharedSettingsEmbedContract&shell=$SharedSettingsEmbedHostShell&back=$RAFT_ARTIFACT_VIEWER_HOST_BACK" +
-        "&$RAFT_ARTIFACT_VIEWER_HOST_MENU_PARAM=${raftArtifactViewerHostMenu(desktopModeOffered, floatWindowOffered, rowExpandOffered)}" +
+        "&$RAFT_ARTIFACT_VIEWER_HOST_MENU_PARAM=${raftArtifactViewerHostMenu(desktopModeOffered, floatWindowOffered, rowExpandOffered, openInNewWindowOffered)}" +
         "&$RAFT_ARTIFACT_VIEWER_HOST_OPEN_PARAM=$hostOpen"
 
 /** [raftArtifactViewerBaseEmbedQuery] where Desktop Mode and the float window are offered (every App item in `hostMenu`). */
@@ -879,6 +884,13 @@ internal enum class RaftArtifactViewerHostAction(val wireName: String) {
      * ([raftArtifactViewerEmbedQuery]: where it sends `hostHead`), never on a page of its own.
      */
     RowExpand("row-expand"),
+
+    /**
+     * Opens the Artifact in its own iPadOS `UIWindowScene` (#proj-mobile:#742, web `botiverse/slock#20164`).
+     * Rendered first in its own top group in the page's ⋯ menu. Never declared inside a standalone Artifact window
+     * itself ([raftArtifactViewerOffersOpenInNewWindow]).
+     */
+    OpenInNewWindow("open-in-new-window"),
 }
 
 /**
@@ -904,6 +916,8 @@ internal fun raftArtifactViewerHostMenu(
     floatWindowOffered: Boolean = true,
     /** In the Artifact column ([RaftArtifactViewerHostAction.RowExpand]): its state is `hostExpanded`, kept live. */
     rowExpandOffered: Boolean = false,
+    /** On iPad main-shell viewers ([RaftArtifactViewerHostAction.OpenInNewWindow]): never offered inside a standalone window. */
+    openInNewWindowOffered: Boolean = false,
 ): String =
     RaftArtifactViewerHostAction.entries
         .filter {
@@ -911,10 +925,21 @@ internal fun raftArtifactViewerHostMenu(
                 RaftArtifactViewerHostAction.DesktopMode -> desktopModeOffered
                 RaftArtifactViewerHostAction.FloatWindow -> floatWindowOffered
                 RaftArtifactViewerHostAction.RowExpand -> rowExpandOffered
+                RaftArtifactViewerHostAction.OpenInNewWindow -> openInNewWindowOffered
                 else -> true
             }
         }
         .joinToString(",") { it.wireName }
+
+/**
+ * Whether "Open in new window" is offered for a viewer (#proj-mobile:#742): only when the platform supports
+ * standalone Artifact scenes (iPad / iPad-on-Mac multi-scene) and never inside a standalone Artifact window itself.
+ */
+internal fun raftArtifactViewerOffersOpenInNewWindow(
+    standaloneWindow: Boolean,
+    supportsStandaloneWindow: Boolean = raftPlatformSupportsStandaloneArtifactWindow(),
+): Boolean =
+    !standaloneWindow && supportsStandaloneWindow
 
 /**
  * Whether the float window is offered for a viewer: not in the Artifact column (the column has no float window; the
@@ -948,24 +973,30 @@ internal fun raftArtifactViewerHostMenuOffersDesktop(url: String): Boolean =
 internal fun raftArtifactViewerHostMenuOffersFloatWindow(url: String): Boolean =
     RaftArtifactViewerHostAction.FloatWindow.wireName in raftArtifactViewerHostMenuNames(url)
 
+/** Whether the `hostMenu` in [url]'s query names "Open in new window" (false: none, or one without it). */
+internal fun raftArtifactViewerHostMenuOffersOpenInNewWindow(url: String): Boolean =
+    RaftArtifactViewerHostAction.OpenInNewWindow.wireName in raftArtifactViewerHostMenuNames(url)
+
 /** The address the kept document [kept] booted from: its WebView's configured source, else its current address. */
 private fun raftArtifactViewerKeptBootUrl(kept: RaftWebViewKeptDocument): String =
     kept.src.takeUnless { it.isBlank() || it == "about:blank" } ?: kept.currentUrl
 
 /**
- * Whether the kept document [kept] latched the `hostMenu` wanted now ([desktopModeOffered], [floatWindowOffered]): the
- * web reads it from the document's first address, which is the WebView's configured source ([RaftWebViewKeptDocument.src];
- * its current address when none is known). One booted with another list would show a Desktop Mode or float window item
- * that does nothing (a page document taken into the Artifact column), or none where it is offered.
+ * Whether the kept document [kept] latched the `hostMenu` wanted now ([desktopModeOffered], [floatWindowOffered],
+ * [openInNewWindowOffered]): the web reads it from the document's first address, which is the WebView's configured
+ * source ([RaftWebViewKeptDocument.src]; its current address when none is known). One booted with another list would
+ * show a Desktop Mode, float window, or Open in new window item that does nothing, or omit one that is offered.
  */
 internal fun raftArtifactViewerKeptDocumentHostMenuMatches(
     kept: RaftWebViewKeptDocument,
     desktopModeOffered: Boolean,
     floatWindowOffered: Boolean = true,
+    openInNewWindowOffered: Boolean = false,
 ): Boolean {
     val bootUrl = raftArtifactViewerKeptBootUrl(kept)
     return raftArtifactViewerHostMenuOffersDesktop(bootUrl) == desktopModeOffered &&
-        raftArtifactViewerHostMenuOffersFloatWindow(bootUrl) == floatWindowOffered
+        raftArtifactViewerHostMenuOffersFloatWindow(bootUrl) == floatWindowOffered &&
+        raftArtifactViewerHostMenuOffersOpenInNewWindow(bootUrl) == openInNewWindowOffered
 }
 
 /** What [url]'s fragment asks the App for (`#host=<request>`: the text after `host=`), or null when it asks for nothing. */
@@ -1382,10 +1413,16 @@ internal fun raftArtifactViewerEmbedQuery(
     langTag: String? = null,
     desktopModeOffered: Boolean = true,
     floatWindowOffered: Boolean = true,
+    openInNewWindowOffered: Boolean = false,
 ): String =
     // The row's Expand goes with `hostHead`: both are the Artifact column's alone, so a kept document that latched one
     // latched the other ([RaftArtifactViewerCache.keptDocumentUsable] matches `hostHead`), and none is reloaded for it.
-    raftArtifactViewerBaseEmbedQuery(desktopModeOffered, floatWindowOffered, rowExpandOffered = raftArtifactViewerHostHeadOrNull(hostHead) != null) +
+    raftArtifactViewerBaseEmbedQuery(
+        desktopModeOffered = desktopModeOffered,
+        floatWindowOffered = floatWindowOffered,
+        rowExpandOffered = raftArtifactViewerHostHeadOrNull(hostHead) != null,
+        openInNewWindowOffered = openInNewWindowOffered,
+    ) +
         (raftArtifactViewerHostConversationOrNull(conversationId)?.let { "&$RAFT_ARTIFACT_VIEWER_HOST_CONVERSATION_PARAM=$it" } ?: "") +
         (raftArtifactViewerHostHeadOrNull(hostHead)?.let { "&$RAFT_ARTIFACT_VIEWER_HOST_HEAD_PARAM=$it" } ?: "") +
         (raftEmbeddedWebLangOrNull(langTag)?.let { "&$RAFT_EMBEDDED_WEB_LANG_PARAM=$it" } ?: "")
@@ -1403,6 +1440,7 @@ internal fun raftArtifactViewerEmbeddedUrl(
     langTag: String? = null,
     desktopModeOffered: Boolean = true,
     floatWindowOffered: Boolean = true,
+    openInNewWindowOffered: Boolean = false,
 ): String {
     val fragment = url.indexOf('#').let { if (it < 0) "" else url.substring(it) }
     val beforeFragment = url.removeSuffix(fragment)
@@ -1411,7 +1449,7 @@ internal fun raftArtifactViewerEmbeddedUrl(
         beforeFragment.substringAfter('?', missingDelimiterValue = "")
             .split('&')
             .filter { it.isNotEmpty() && it.substringBefore('=') !in RaftArtifactViewerEmbedKeys }
-    return path + "?" + (kept + raftArtifactViewerEmbedQuery(conversationId, hostHead, langTag, desktopModeOffered, floatWindowOffered)).joinToString("&") + fragment
+    return path + "?" + (kept + raftArtifactViewerEmbedQuery(conversationId, hostHead, langTag, desktopModeOffered, floatWindowOffered, openInNewWindowOffered)).joinToString("&") + fragment
 }
 
 /** What the Artifact page's address asks it to open with (slock `artifactPageOpening.ts`). */
@@ -1478,8 +1516,18 @@ internal fun raftArtifactViewerEmbeddedPageUrl(
     desktopModeOffered: Boolean = true,
     /** Whether the float window is offered where it opens: `hostMenu` names it only then ([raftArtifactViewerHostMenu]). */
     floatWindowOffered: Boolean = true,
+    /** Whether "Open in new window" is offered where it opens: `hostMenu` names it only then ([raftArtifactViewerHostMenu]). */
+    openInNewWindowOffered: Boolean = false,
 ): String =
-    raftArtifactViewerEmbeddedUrl(raftArtifactViewerPageUrl(webBaseUrl, target), conversationId, hostHead, langTag, desktopModeOffered, floatWindowOffered) +
+    raftArtifactViewerEmbeddedUrl(
+        raftArtifactViewerPageUrl(webBaseUrl, target),
+        conversationId,
+        hostHead,
+        langTag,
+        desktopModeOffered,
+        floatWindowOffered,
+        openInNewWindowOffered,
+    ) +
         raftArtifactViewerOpeningQuery(opening)
 
 /**
@@ -1497,6 +1545,7 @@ internal fun raftArtifactViewerWarmUrl(
     langTag: String? = null,
     desktopModeOffered: Boolean = true,
     floatWindowOffered: Boolean = true,
+    openInNewWindowOffered: Boolean = false,
 ): String =
     raftArtifactViewerEmbeddedUrl(
         webBaseUrl.trim().trimEnd('/') + "/artifacts/" + RAFT_ARTIFACT_VIEWER_WARM_SEGMENT,
@@ -1505,6 +1554,7 @@ internal fun raftArtifactViewerWarmUrl(
         langTag,
         desktopModeOffered,
         floatWindowOffered,
+        openInNewWindowOffered,
     )
 
 internal const val RAFT_ARTIFACT_VIEWER_WARM_SEGMENT = "raft-app-warm"
@@ -1541,6 +1591,7 @@ internal fun raftArtifactViewerNavigateScript(
     /** The `hostMenu` the kept document latched ([raftArtifactViewerHostMenu]): the address names the same one. */
     desktopModeOffered: Boolean = true,
     floatWindowOffered: Boolean = true,
+    openInNewWindowOffered: Boolean = false,
 ): String {
     val cleanOpening = opening.normalizedOrNull()
     val path = Json.encodeToString(String.serializer(), raftArtifactViewerPagePath(target))
@@ -1551,7 +1602,7 @@ internal fun raftArtifactViewerNavigateScript(
         Json.encodeToString(
             String.serializer(),
             raftArtifactViewerPagePath(target) + "?" +
-                raftArtifactViewerEmbedQuery(conversationId, hostHead, langTag, desktopModeOffered, floatWindowOffered) +
+                raftArtifactViewerEmbedQuery(conversationId, hostHead, langTag, desktopModeOffered, floatWindowOffered, openInNewWindowOffered) +
                 raftArtifactViewerOpeningQuery(cleanOpening),
         )
     val samePathPanelClause =
