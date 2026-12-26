@@ -28,8 +28,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftAppSpacing
 import build.raft.app.data.AttachmentPreviewContent
@@ -325,6 +329,160 @@ internal fun computeUnifiedDiffStats(rawDiff: String): AttachmentPreviewContent.
     )
 }
 
+internal data class RaftUnifiedDiffVisualLine(
+    val text: String,
+    val kind: RaftUnifiedDiffLineKind,
+)
+
+internal const val RaftFilePreviewDiffListTestTag = "raft_file_preview_diff_list"
+internal const val RaftDiffPreviewMaxSegmentChars = 1_000
+internal val RaftDiffPreviewMaxCanvasWidthDp = 4_000.dp
+internal const val RaftDiffPreviewMaxCanvasWidthPx = 16_384
+
+private const val ComposeConstraints13BitMax = 8_190
+private const val ComposeConstraints15BitMax = 32_766
+private const val ComposeConstraints16BitMax = 65_534
+private const val ComposeConstraints18BitMax = 262_142
+
+/**
+ * Splits unified-diff content into visual rows while preserving each original line's
+ * [RaftUnifiedDiffLineKind]. Lines up to [maxSegmentChars] stay intact; ultra-long single lines
+ * (e.g. minified bundles or snapshots in `.patch` files) are split into UTF-16 surrogate-safe
+ * continuation rows so neither `TextMeasurer` nor a single `LazyColumn` item lays out an unbounded
+ * paragraph.
+ */
+internal fun buildUnifiedDiffVisualLines(
+    content: String,
+    maxSegmentChars: Int = RaftDiffPreviewMaxSegmentChars,
+): List<RaftUnifiedDiffVisualLine> {
+    val segmentLimit = maxSegmentChars.coerceAtLeast(2)
+    val result = mutableListOf<RaftUnifiedDiffVisualLine>()
+    content.lineSequence().forEach { rawLine ->
+        val kind = classifyUnifiedDiffLine(rawLine)
+        if (rawLine.length <= segmentLimit) {
+            result += RaftUnifiedDiffVisualLine(text = rawLine, kind = kind)
+        } else {
+            var start = 0
+            while (start < rawLine.length) {
+                var end = minOf(start + segmentLimit, rawLine.length)
+                if (end < rawLine.length &&
+                    end > start + 1 &&
+                    rawLine[end - 1].isHighSurrogate() &&
+                    rawLine[end].isLowSurrogate()
+                ) {
+                    end--
+                }
+                result += RaftUnifiedDiffVisualLine(text = rawLine.substring(start, end), kind = kind)
+                start = end
+            }
+        }
+    }
+    return result
+}
+
+private fun isEastAsianWideBmpChar(ch: Char): Boolean {
+    val code = ch.code
+    return code in 0x1100..0x115F ||
+        code in 0x2E80..0x9FFF ||
+        code in 0xAC00..0xD7A3 ||
+        code in 0xF900..0xFAFF ||
+        code in 0xFE10..0xFE6F ||
+        code in 0xFF01..0xFF60 ||
+        code in 0xFFE0..0xFFE6
+}
+
+internal fun estimateDiffVisualColumns(line: String): Int {
+    var cols = 0
+    var i = 0
+    while (i < line.length) {
+        val ch = line[i]
+        when {
+            ch == '\u200B' || ch == '\u200C' || ch == '\u200D' || ch == '\uFEFF' -> {
+                i++
+            }
+            ch == '\t' -> {
+                cols += 4
+                i++
+            }
+            ch.isHighSurrogate() && i + 1 < line.length && line[i + 1].isLowSurrogate() -> {
+                cols += 2
+                i += 2
+            }
+            isEastAsianWideBmpChar(ch) -> {
+                cols += 2
+                i++
+            }
+            else -> {
+                cols += 1
+                i++
+            }
+        }
+    }
+    return cols
+}
+
+/**
+ * Exact maximum finite width (in px) representable alongside [constraints]'s height in Compose
+ * [Constraints], accounting for the shared 31-bit width+height budget and the reserved `Infinity`
+ * sentinel in each bit-width bucket (`13/15/16/18` bits -> max finite `8,190 / 32,766 / 65,534 /
+ * 262,142` px; never `262,143` or `65,535`).
+ */
+internal fun maxRepresentableConstraintsWidthPx(constraints: Constraints): Int {
+    val heightVal =
+        if (constraints.hasBoundedHeight) {
+            constraints.maxHeight
+        } else {
+            constraints.minHeight
+        }.coerceAtLeast(0)
+    return when {
+        heightVal <= ComposeConstraints13BitMax -> ComposeConstraints18BitMax
+        heightVal <= ComposeConstraints15BitMax -> ComposeConstraints16BitMax
+        heightVal <= ComposeConstraints16BitMax -> ComposeConstraints15BitMax
+        heightVal <= ComposeConstraints18BitMax -> ComposeConstraints13BitMax
+        else -> 0
+    }
+}
+
+/**
+ * Converts [px] to [Dp] guaranteed to satisfy `dp.roundToPx() <= maxPx` under [density], preventing
+ * floating-point rounding from stepping +1 px across a Compose [Constraints] bit boundary.
+ */
+internal fun safePxToDpWithinLimit(
+    px: Int,
+    maxPx: Int,
+    density: Density,
+): Dp {
+    val limit = maxPx.coerceAtLeast(0)
+    val clampedPx = px.coerceIn(0, limit)
+    if (clampedPx == 0) return 0.dp
+    val candidate = with(density) { clampedPx.toDp() }
+    if (with(density) { candidate.roundToPx() } <= limit) return candidate
+    val steppedDown = with(density) { (clampedPx - 1).coerceAtLeast(0).toDp() }
+    return if (with(density) { steppedDown.roundToPx() } <= limit) steppedDown else 0.dp
+}
+
+internal fun resolveSafeDiffContentWidthDp(
+    constraints: Constraints,
+    measuredLongestWidthPx: Int,
+    density: Density,
+    maxCanvasWidthDp: Dp = RaftDiffPreviewMaxCanvasWidthDp,
+    maxCanvasWidthPx: Int = RaftDiffPreviewMaxCanvasWidthPx,
+): Dp {
+    val constraintsLimitPx = maxRepresentableConstraintsWidthPx(constraints)
+    val viewportWidthPx =
+        (if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth)
+            .coerceIn(0, constraintsLimitPx)
+    val preferredCanvasPx =
+        minOf(
+            with(density) { maxCanvasWidthDp.toPx().toLong() },
+            maxCanvasWidthPx.toLong(),
+        ).coerceAtLeast(0L).coerceAtMost(constraintsLimitPx.toLong()).toInt()
+    val effectiveMaxWidthPx = minOf(constraintsLimitPx, maxOf(viewportWidthPx, preferredCanvasPx))
+    val desiredWidthPx = maxOf(viewportWidthPx, measuredLongestWidthPx.coerceAtLeast(0))
+    val targetWidthPx = desiredWidthPx.coerceIn(viewportWidthPx, effectiveMaxWidthPx)
+    return safePxToDpWithinLimit(px = targetWidthPx, maxPx = effectiveMaxWidthPx, density = density)
+}
+
 /**
  * Structured unified-diff preview surface (Parity #23): stats header with colored `+N` / `-M`
  * totals above a horizontally & vertically scrollable monospace diff body with per-line styling.
@@ -335,28 +493,32 @@ internal fun RaftFilePreviewDiffPanel(
     content: String,
     modifier: Modifier = Modifier,
 ) {
-    val lines = remember(content) { content.lineSequence().toList() }
-    val longestLine = remember(lines) { lines.maxByOrNull { it.length }.orEmpty() }
+    val visualLines = remember(content) { buildUnifiedDiffVisualLines(content) }
+    val widestLine = remember(visualLines) { visualLines.maxByOrNull { estimateDiffVisualColumns(it.text) }?.text.orEmpty() }
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val monoStyle = RaftTheme.typography.monoCode
     val horizontalPadding = RaftAppSpacing.Md * 2
-    val measuredLongestWidthDp =
-        remember(longestLine, monoStyle, density, textMeasurer) {
-            if (longestLine.isEmpty()) {
-                0.dp
+    val measuredLongestWidthPx =
+        remember(widestLine, monoStyle, density, textMeasurer) {
+            if (widestLine.isEmpty()) {
+                0
             } else {
-                val px =
+                val textPx =
                     textMeasurer
                         .measure(
-                            text = longestLine,
+                            text = widestLine,
                             style = monoStyle.copy(fontWeight = FontWeight.SemiBold),
                             softWrap = false,
                             maxLines = 1,
                         )
                         .size
                         .width
-                with(density) { px.toDp() } + horizontalPadding + 16.dp
+                        .toLong()
+                        .coerceAtLeast(0L)
+                val paddingAndBufferPx =
+                    with(density) { (horizontalPadding + 16.dp).roundToPx() }.toLong().coerceAtLeast(0L)
+                (textPx + paddingAndBufferPx).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             }
         }
     val horizontalScroll = rememberScrollState()
@@ -405,7 +567,12 @@ internal fun RaftFilePreviewDiffPanel(
                     .weight(1f)
                     .raftSafeAreaHorizontalPadding(),
         ) {
-            val contentWidth = maxOf(maxWidth, measuredLongestWidthDp)
+            val contentWidth =
+                resolveSafeDiffContentWidthDp(
+                    constraints = constraints,
+                    measuredLongestWidthPx = measuredLongestWidthPx,
+                    density = density,
+                )
             Box(
                 modifier =
                     Modifier
@@ -414,11 +581,15 @@ internal fun RaftFilePreviewDiffPanel(
                         .horizontalScroll(horizontalScroll),
             ) {
                 LazyColumn(
-                    modifier = Modifier.width(contentWidth).fillMaxHeight(),
+                    modifier =
+                        Modifier
+                            .width(contentWidth)
+                            .fillMaxHeight()
+                            .testTag(RaftFilePreviewDiffListTestTag),
                     contentPadding = PaddingValues(vertical = RaftAppSpacing.Sm),
                 ) {
-                    itemsIndexed(lines, key = { index, _ -> index }) { _, line ->
-                        val kind = classifyUnifiedDiffLine(line)
+                    itemsIndexed(visualLines, key = { index, _ -> index }) { _, visualLine ->
+                        val kind = visualLine.kind
                         val bg =
                             when (kind) {
                                 RaftUnifiedDiffLineKind.FileHeader -> RaftTheme.colors.layerCard
@@ -446,11 +617,11 @@ internal fun RaftFilePreviewDiffPanel(
                                         .padding(horizontal = RaftAppSpacing.Md, vertical = 1.dp),
                             ) {
                                 RaftText(
-                                    text = line.ifEmpty { " " },
+                                    text = visualLine.text.ifEmpty { " " },
                                     style = monoStyle.copy(fontWeight = weight),
                                     color = fg,
-                                    softWrap = false,
-                                    maxLines = 1,
+                                    softWrap = true,
+                                    maxLines = Int.MAX_VALUE,
                                 )
                             }
                         }
