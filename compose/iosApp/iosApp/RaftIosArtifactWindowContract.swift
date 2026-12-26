@@ -36,6 +36,32 @@ internal enum RaftIosArtifactWindowContract {
         supportsMultipleScenes && (idiom == .pad || isAppOnMac)
     }
 
+    /// Pure routing decision for a connecting `UIScene` under SwiftUI `WindowGroup`.
+    /// Determines whether the scene should host the main shell, a standalone Artifact viewer,
+    /// or immediately destroy itself because an Artifact scene arrived with a missing/corrupt activity.
+    static func resolveSceneRoute(
+        configurationName: String?,
+        userActivities: Set<NSUserActivity>,
+        stateRestorationActivity: NSUserActivity?
+    ) -> RaftIosSceneRouteDecision {
+        let matchingActivity = userActivities.first(where: {
+            $0.activityType == userActivityType
+        })
+        let restorationMatches = stateRestorationActivity?.activityType == userActivityType
+        let isArtifactScene =
+            matchingActivity != nil ||
+            restorationMatches ||
+            configurationName == sceneConfigurationName
+        guard isArtifactScene else {
+            return .mainShell
+        }
+        if let activity = matchingActivity ?? (restorationMatches ? stateRestorationActivity : nil),
+           let target = RaftIosArtifactWindowTarget.from(userActivity: activity) {
+            return .artifact(target)
+        }
+        return .destroyCorruptArtifact
+    }
+
     /// Byte-compatible URI segment encoder matching `RaftIosShellWindowContract.shellUriSegment`.
     static func artifactUriSegment(_ value: String) -> String {
         var allowed = CharacterSet.alphanumerics
@@ -70,6 +96,13 @@ internal enum RaftIosArtifactWindowContract {
         }
         return (env, account, server, artifact)
     }
+}
+
+/// Routing outcome for a connecting `UIWindowScene` (`#proj-mobile:#742`).
+internal enum RaftIosSceneRouteDecision: Equatable {
+    case mainShell
+    case artifact(RaftIosArtifactWindowTarget)
+    case destroyCorruptArtifact
 }
 
 /// Identity + opening context for one standalone iPad Artifact window (`UIWindowScene`).
@@ -418,6 +451,10 @@ internal enum RaftIosArtifactWindowRegistry {
         lock.lock()
         defer { lock.unlock() }
         return entriesBySessionId[sessionId]
+    }
+
+    static func contains(sessionId: String) -> Bool {
+        entry(forSessionId: sessionId) != nil
     }
 
     static func allSessions() -> [UISceneSession] {

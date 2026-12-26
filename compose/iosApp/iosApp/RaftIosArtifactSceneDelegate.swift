@@ -1,27 +1,73 @@
+import Combine
 import Foundation
 import shared
 import UIKit
 
-// #proj-mobile:#742: Dedicated UIWindowSceneDelegate + Kotlin/ObjC bridge for
-// iPad standalone Artifact windows ("Artifact Window Configuration").
+// #proj-mobile:#742: SwiftUI-compatible UIWindowSceneDelegate (`ObservableObject`) + Kotlin/ObjC
+// bridge for iPad standalone Artifact windows.
+//
+// Because `iOSApp` uses SwiftUI's `@main App` lifecycle (`WindowGroup { RaftIosRootView() }`),
+// `RaftIosAppDelegate.application(_:configurationForConnecting:options:)` attaches this class
+// explicitly via `config.delegateClass = RaftIosWindowSceneDelegate.self`. SwiftUI's
+// `AppSceneDelegate` owns the `UIWindow`, forwards `UIWindowSceneDelegate` callbacks here, and
+// automatically injects this scene's delegate into `WindowGroup`'s environment so `RaftIosRootView`
+// mounts either `ContentView` (main shell) or a standalone `compose_artifact_viewer` on Frame 0
+// without ever creating a competing `UIWindow` or booting a duplicate `legacy-app-shell`.
 
-final class RaftIosArtifactSceneDelegate: UIResponder, UIWindowSceneDelegate {
-    var window: UIWindow?
-    private var toastOverlayHost: RaftIosToastOverlayHost?
+final class RaftIosWindowSceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject {
+    enum RootKind: Equatable {
+        case connecting
+        case mainShell
+        case artifact(target: RaftIosArtifactWindowTarget, shellInstanceId: String, reloadToken: Int)
+        case destroying
+    }
+
+    @Published private(set) var kind: RootKind = .connecting
+
     private weak var windowScene: UIWindowScene?
-    private var shellInstanceId: String?
-    private var currentTarget: RaftIosArtifactWindowTarget?
+    private weak var sceneSession: UISceneSession?
+    private var artifactShellInstanceId: String?
+    private var currentArtifactTarget: RaftIosArtifactWindowTarget?
+    private var reloadToken: Int = 0
+    private var isMainShellScene: Bool = false
+
+    static func mainShellFallback() -> RaftIosWindowSceneDelegate {
+        let fallback = RaftIosWindowSceneDelegate()
+        fallback.isMainShellScene = true
+        fallback.kind = .mainShell
+        return fallback
+    }
 
     func scene(
         _ scene: UIScene,
         willConnectTo session: UISceneSession,
         options connectionOptions: UIScene.ConnectionOptions
     ) {
-        let activity = connectionOptions.userActivities.first(where: {
-            $0.activityType == RaftIosArtifactWindowContract.userActivityType
-        }) ?? session.stateRestorationActivity
+        self.windowScene = scene as? UIWindowScene
+        self.sceneSession = session
 
-        guard let activity, let target = RaftIosArtifactWindowTarget.from(userActivity: activity) else {
+        let decision = RaftIosArtifactWindowContract.resolveSceneRoute(
+            configurationName: session.configuration.name,
+            userActivities: connectionOptions.userActivities,
+            stateRestorationActivity: session.stateRestorationActivity
+        )
+        switch decision {
+        case .mainShell:
+            self.isMainShellScene = true
+            let shellContext = RaftIosShellContext()
+            if let activity = connectionOptions.userActivities.first(where: {
+                $0.activityType == RaftIosShellWindowContract.shellUserActivityType
+            }), let resolved = RaftIosShellWindowContract.context(from: activity) {
+                shellContext.apply(resolved)
+            }
+            RaftIosShellWindowRegistry.register(session: session, context: shellContext)
+            self.kind = .mainShell
+
+        case .artifact(let target):
+            connectArtifactScene(scene: scene, session: session, target: target)
+
+        case .destroyCorruptArtifact:
+            self.kind = .destroying
             RaftIosDiagnosticsRecord(
                 "warn",
                 "RaftIosArtifactWindow",
@@ -34,12 +80,139 @@ final class RaftIosArtifactSceneDelegate: UIResponder, UIWindowSceneDelegate {
                     "artifact_scene_destroy_failed errorType=\(String(describing: type(of: error)))"
                 )
             }
+        }
+    }
+
+    func stateRestorationActivity(for scene: UIScene) -> NSUserActivity? {
+        currentArtifactTarget?.userActivity()
+    }
+
+    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        guard userActivity.activityType == RaftIosArtifactWindowContract.userActivityType else {
+            return
+        }
+        handleContinueArtifactActivity(userActivity, scene: scene)
+    }
+
+    func handleContinueArtifactActivity(_ userActivity: NSUserActivity, scene: UIScene? = nil) {
+        guard userActivity.activityType == RaftIosArtifactWindowContract.userActivityType else {
+            return
+        }
+        guard !isMainShellScene else { return }
+        guard let incoming = RaftIosArtifactWindowTarget.from(userActivity: userActivity) else { return }
+
+        let targetScene = scene ?? windowScene
+        let targetSession = scene?.session ?? sceneSession ?? windowScene?.session
+
+        if currentArtifactTarget == nil, let targetScene, let targetSession {
+            connectArtifactScene(scene: targetScene, session: targetSession, target: incoming)
             return
         }
 
+        let previous = currentArtifactTarget
+        if previous == incoming {
+            return
+        }
+        let assignedShellId = artifactShellInstanceId ?? incoming.shellInstanceId
+        artifactShellInstanceId = assignedShellId
+        currentArtifactTarget = incoming
+
+        if let targetSession {
+            RaftIosArtifactWindowRegistry.register(
+                sessionId: targetSession.persistentIdentifier,
+                session: targetSession,
+                shellInstanceId: assignedShellId,
+                target: incoming,
+                onLiveUpdate: { [weak self] updatedTarget in
+                    self?.applyLiveTargetMetadata(updatedTarget)
+                }
+            )
+        }
+
+        applyLiveTargetMetadata(incoming)
+        if let previous, previous.requiresRootReload(for: incoming) {
+            reloadToken += 1
+            kind = .artifact(target: incoming, shellInstanceId: assignedShellId, reloadToken: reloadToken)
+            RaftIosDiagnosticsRecord(
+                "info",
+                "RaftIosArtifactWindow",
+                "artifact_scene_reloaded reason=continue_activity artifact=\(incoming.canonicalArtifactId)"
+            )
+        }
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        if let windowScene = scene as? UIWindowScene {
+            RaftIosAppearanceHost.reportSystemStyle(of: windowScene)
+        }
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        guard let windowScene = scene as? UIWindowScene else { return }
+        let style = UIUserInterfaceStyle(rawValue: Int(RaftAppAppearanceRuntime.shared.hostStyleCode)) ?? .unspecified
+        RaftIosAppearanceWindowPolicy.applyAppearance(
+            style: style,
+            canvas: RaftIosAppearanceHost.canvasColor,
+            to: windowScene.windows
+        )
+    }
+
+    func sceneDidDisconnect(_ scene: UIScene) {
+        if let entry = RaftIosArtifactWindowRegistry.unregister(sessionId: scene.session.persistentIdentifier) {
+            let releaseShellId = entry.shellInstanceId
+            let releaseServerId = entry.target.serverId
+            let releaseArtifactId = entry.target.canonicalArtifactId
+            currentArtifactTarget = nil
+            artifactShellInstanceId = nil
+            RaftIosStandaloneArtifactWindowHost.shared.releaseStandaloneWindow(
+                shellInstanceId: releaseShellId,
+                serverId: releaseServerId,
+                artifactId: releaseArtifactId
+            )
+            RaftIosDiagnosticsRecord(
+                "info",
+                "RaftIosArtifactWindow",
+                "artifact_scene_released shell=\(releaseShellId)"
+            )
+            return
+        }
+        if let releaseShellId = artifactShellInstanceId {
+            let releaseServerId = currentArtifactTarget?.serverId
+            let releaseArtifactId = currentArtifactTarget?.canonicalArtifactId
+            currentArtifactTarget = nil
+            artifactShellInstanceId = nil
+            RaftIosStandaloneArtifactWindowHost.shared.releaseStandaloneWindow(
+                shellInstanceId: releaseShellId,
+                serverId: releaseServerId,
+                artifactId: releaseArtifactId
+            )
+            RaftIosDiagnosticsRecord(
+                "info",
+                "RaftIosArtifactWindow",
+                "artifact_scene_released shell=\(releaseShellId)"
+            )
+            return
+        }
+        if isMainShellScene {
+            let context = RaftIosShellWindowRegistry.unregister(session: scene.session)
+            if let shellInstanceId = context?.shellInstanceId,
+               shellInstanceId != RaftIosShellWindowContract.legacyShellInstanceId {
+                RaftShellStoreLaunchKt.releaseRaftShellStoreScope(
+                    shellInstanceId: shellInstanceId,
+                    serverId: context?.serverId
+                )
+            }
+        }
+    }
+
+    private func connectArtifactScene(
+        scene: UIScene,
+        session: UISceneSession,
+        target: RaftIosArtifactWindowTarget
+    ) {
         let assignedShellId = target.shellInstanceId
-        self.shellInstanceId = assignedShellId
-        self.currentTarget = target
+        self.artifactShellInstanceId = assignedShellId
+        self.currentArtifactTarget = target
 
         RaftIosArtifactWindowRegistry.register(
             sessionId: session.persistentIdentifier,
@@ -51,26 +224,15 @@ final class RaftIosArtifactSceneDelegate: UIResponder, UIWindowSceneDelegate {
             }
         )
 
-        guard let windowScene = scene as? UIWindowScene else { return }
-        self.windowScene = windowScene
-        windowScene.title = target.windowTitle
+        if let windowScene = scene as? UIWindowScene {
+            self.windowScene = windowScene
+            windowScene.title = target.windowTitle
+            RaftIosAppearanceHost.reportSystemStyle(of: windowScene)
+        }
         scene.userActivity = target.userActivity()
-
-        let window = RaftIosWindow(windowScene: windowScene)
-        let toastHost = RaftIosToastOverlayHost(windowScene: windowScene, mainWindow: window)
-        self.toastOverlayHost = toastHost
-        RaftIosToastOverlayRegistry.register(scene: windowScene, host: toastHost)
-        RaftIosAppearanceHost.reportSystemStyle(of: windowScene)
-
-        window.rootViewController = makeRootViewController(target: target, shellInstanceId: assignedShellId)
-        window.backgroundColor = RaftIosAppearanceHost.canvasColor
-        window.overrideUserInterfaceStyle = UIUserInterfaceStyle(
-            rawValue: Int(RaftAppAppearanceRuntime.shared.hostStyleCode)
-        ) ?? .unspecified
-        self.window = window
         RaftIosAppearanceHost.attach()
-        window.makeKeyAndVisible()
         RaftIosFrameMetricsHost.install()
+        self.kind = .artifact(target: target, shellInstanceId: assignedShellId, reloadToken: reloadToken)
 
         RaftIosDiagnosticsRecord(
             "info",
@@ -79,84 +241,10 @@ final class RaftIosArtifactSceneDelegate: UIResponder, UIWindowSceneDelegate {
         )
     }
 
-    func stateRestorationActivity(for scene: UIScene) -> NSUserActivity? {
-        currentTarget?.userActivity()
-    }
-
-    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
-        guard let incoming = RaftIosArtifactWindowTarget.from(userActivity: userActivity) else { return }
-        let previous = currentTarget
-        let assignedShellId = shellInstanceId ?? incoming.shellInstanceId
-        currentTarget = incoming
-
-        RaftIosArtifactWindowRegistry.register(
-            sessionId: scene.session.persistentIdentifier,
-            session: scene.session,
-            shellInstanceId: assignedShellId,
-            target: incoming,
-            onLiveUpdate: { [weak self] updatedTarget in
-                self?.applyLiveTargetMetadata(updatedTarget)
-            }
-        )
-
-        applyLiveTargetMetadata(incoming)
-        if let previous, previous.requiresRootReload(for: incoming), let window {
-            window.rootViewController = makeRootViewController(target: incoming, shellInstanceId: assignedShellId)
-            RaftIosDiagnosticsRecord(
-                "info",
-                "RaftIosArtifactWindow",
-                "artifact_scene_reloaded reason=continue_activity artifact=\(incoming.canonicalArtifactId)"
-            )
-        }
-    }
-
-    func sceneDidBecomeActive(_ scene: UIScene) {
-        toastOverlayHost?.sceneDidBecomeActive()
-    }
-
-    func sceneWillResignActive(_ scene: UIScene) {
-        toastOverlayHost?.sceneWillResignActive()
-    }
-
-    func sceneWillEnterForeground(_ scene: UIScene) {
-        if let windowScene = scene as? UIWindowScene {
-            RaftIosAppearanceHost.reportSystemStyle(of: windowScene)
-        }
-        toastOverlayHost?.sceneWillEnterForeground()
-    }
-
-    func sceneDidEnterBackground(_ scene: UIScene) {
-        toastOverlayHost?.sceneDidEnterBackground()
-    }
-
-    func sceneDidDisconnect(_ scene: UIScene) {
-        RaftIosDisplayLinkJankTracker.noteWindowDisconnected()
-        RaftIosToastOverlayRegistry.unregister(session: scene.session)
-        toastOverlayHost = nil
-        let entry = RaftIosArtifactWindowRegistry.unregister(sessionId: scene.session.persistentIdentifier)
-        let releaseShellId = entry?.shellInstanceId ?? shellInstanceId
-        let releaseServerId = entry?.target.serverId ?? currentTarget?.serverId
-        let releaseArtifactId = entry?.target.canonicalArtifactId ?? currentTarget?.canonicalArtifactId
-        currentTarget = nil
-        shellInstanceId = nil
-        if let releaseShellId {
-            RaftIosStandaloneArtifactWindowHost.shared.releaseStandaloneWindow(
-                shellInstanceId: releaseShellId,
-                serverId: releaseServerId,
-                artifactId: releaseArtifactId
-            )
-            RaftIosDiagnosticsRecord(
-                "info",
-                "RaftIosArtifactWindow",
-                "artifact_scene_released shell=\(releaseShellId)"
-            )
-        }
-    }
-
     private func applyLiveTargetMetadata(_ target: RaftIosArtifactWindowTarget) {
         let apply = { [weak self] in
             guard let self else { return }
-            self.currentTarget = target
+            self.currentArtifactTarget = target
             self.windowScene?.title = target.windowTitle
             self.windowScene?.userActivity = target.userActivity()
         }
@@ -165,17 +253,6 @@ final class RaftIosArtifactSceneDelegate: UIResponder, UIWindowSceneDelegate {
         } else {
             DispatchQueue.main.async(execute: apply)
         }
-    }
-
-    private func makeRootViewController(
-        target: RaftIosArtifactWindowTarget,
-        shellInstanceId: String
-    ) -> UIViewController {
-        let page = RaftPageControllerFactory.controller(
-            pageName: RaftIosArtifactWindowContract.artifactPageName,
-            pageData: target.pageData(shellInstanceIdOverride: shellInstanceId)
-        )
-        return RaftIosNavigationHostViewController(rootViewController: page)
     }
 }
 
@@ -186,6 +263,15 @@ final class RaftIosArtifactWindowBridge: NSObject, RaftIosStandaloneArtifactWind
 
     static func install() {
         RaftIosStandaloneArtifactWindowHost.shared.bridge = shared
+    }
+
+    private static func activationOptions() -> UIScene.ActivationRequestOptions {
+        let options = UIScene.ActivationRequestOptions()
+        let windowScenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        options.requestingScene =
+            windowScenes.first(where: { $0.activationState == .foregroundActive })
+            ?? windowScenes.first(where: { $0.activationState == .foregroundInactive })
+        return options
     }
 
     func supportsStandaloneWindow() -> Bool {
@@ -231,11 +317,12 @@ final class RaftIosArtifactWindowBridge: NSObject, RaftIosStandaloneArtifactWind
 
         let activate = {
             let activity = target.userActivity()
+            let options = Self.activationOptions()
             if let existing = RaftIosArtifactWindowRegistry.session(forCanonicalUri: target.canonicalUri) {
                 UIApplication.shared.requestSceneSessionActivation(
                     existing,
                     userActivity: activity,
-                    options: nil
+                    options: options
                 ) { error in
                     RaftIosDiagnosticsRecord(
                         "warn",
@@ -252,7 +339,7 @@ final class RaftIosArtifactWindowBridge: NSObject, RaftIosStandaloneArtifactWind
                 UIApplication.shared.requestSceneSessionActivation(
                     nil,
                     userActivity: activity,
-                    options: nil
+                    options: options
                 ) { error in
                     RaftIosDiagnosticsRecord(
                         "warn",
@@ -318,11 +405,17 @@ final class RaftIosArtifactWindowBridge: NSObject, RaftIosStandaloneArtifactWind
                     }
                 }
             }
+            if targetSession == nil {
+                targetSession = UIApplication.shared.openSessions.first(where: { session in
+                    session.role == .windowApplication &&
+                        !RaftIosArtifactWindowRegistry.contains(sessionId: session.persistentIdentifier)
+                })
+            }
             guard let session = targetSession else { return }
             UIApplication.shared.requestSceneSessionActivation(
                 session,
                 userActivity: nil,
-                options: nil
+                options: Self.activationOptions()
             ) { error in
                 RaftIosDiagnosticsRecord(
                     "warn",

@@ -16,16 +16,37 @@ import UIKit
 // Because the manifest names a custom scene delegate, SwiftUI no longer creates
 // the window for `WindowGroup` — willConnectTo installs the UIHostingController
 // itself.
-/// Root SwiftUI view of every window (scene delegate and the App's WindowGroup alike). In Debug QA
-/// launches it holds ContentView back until the QA session bootstrap has persisted the session
-/// (docs/qa-acceptance/session-bootstrap.md); everywhere else it is ContentView.
+/// Root SwiftUI view of every window (driven by SwiftUI's `WindowGroup`).
+/// `#proj-mobile:#742`: observes the per-scene `RaftIosWindowSceneDelegate` injected by SwiftUI via
+/// `RaftIosAppDelegate.configurationForConnecting`, so a standalone iPad Artifact window mounts
+/// `compose_artifact_viewer` directly on Frame 0 and never boots a duplicate `ContentView`/main shell.
+/// In Debug QA launches, main shell windows hold `ContentView` back until QA session bootstrap has
+/// persisted the session (docs/qa-acceptance/session-bootstrap.md).
 struct RaftIosRootView: View {
+    @SwiftUI.EnvironmentObject private var sceneDelegate: RaftIosWindowSceneDelegate
+
     var body: some View {
-        #if RAFT_QA_SESSION_BOOTSTRAP
-        RaftIosQaSessionBootstrapGateView { ContentView() }
-        #else
-        ContentView()
-        #endif
+        switch sceneDelegate.kind {
+        case .connecting, .destroying:
+            Color(uiColor: RaftIosAppearanceHost.canvasColor)
+                .ignoresSafeArea()
+        case .artifact(let target, let shellInstanceId, let reloadToken):
+            RaftPageView(
+                pageName: RaftIosArtifactWindowContract.artifactPageName,
+                data: target.pageData(shellInstanceIdOverride: shellInstanceId)
+            )
+            .id("\(shellInstanceId)|\(reloadToken)")
+            .ignoresSafeArea()
+            .onContinueUserActivity(RaftIosArtifactWindowContract.userActivityType) { activity in
+                sceneDelegate.handleContinueArtifactActivity(activity)
+            }
+        case .mainShell:
+            #if RAFT_QA_SESSION_BOOTSTRAP
+            RaftIosQaSessionBootstrapGateView { ContentView() }
+            #else
+            ContentView()
+            #endif
+        }
     }
 }
 
@@ -68,7 +89,9 @@ final class RaftIosSceneDelegate: UIResponder, UIWindowSceneDelegate {
             // (re)connects into a running process (iPad multi-window, a scene reconnected after
             // it was discarded) must not inherit a stale report (RaftIosAppearanceHost).
             RaftIosAppearanceHost.reportSystemStyle(of: windowScene)
-            window.rootViewController = UIHostingController(rootView: RaftIosRootView())
+            window.rootViewController = UIHostingController(
+                rootView: RaftIosRootView().environmentObject(RaftIosWindowSceneDelegate.mainShellFallback())
+            )
             // Settings > Appearance > Theme: an explicit Light/Dark choice overrides the OS
             // style for the whole window (keyboards, system menus, the native tab bar);
             // System leaves it unspecified. The canvas behind the first frame avoids a white
