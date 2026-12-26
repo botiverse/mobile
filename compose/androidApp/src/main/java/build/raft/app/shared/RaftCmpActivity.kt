@@ -987,10 +987,13 @@ internal open class RaftCmpActivity :
                 handleAttachmentSaveAsResult(result.resultCode, result.data?.data)
             }
     private var pendingWebViewFileChooserCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingWebViewFileChooserAllowMultiple: Boolean = false
     private val webViewFileChooserLauncher: ActivityResultLauncher<Intent> =
             registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
                 val callback = pendingWebViewFileChooserCallback
                 pendingWebViewFileChooserCallback = null
+                val allowMultiple = pendingWebViewFileChooserAllowMultiple
+                pendingWebViewFileChooserAllowMultiple = false
                 val requestId = pendingWebViewFileChooserStackRequest
                 pendingWebViewFileChooserStackRequest = null
                 if (callback == null) {
@@ -999,9 +1002,23 @@ internal open class RaftCmpActivity :
                 }
                 // A stack page's chooser: its files only while that page is still open.
                 val deliver = requestId == null || nav3Results?.complete(requestId) != false
-                callback.onReceiveValue(
-                        if (deliver) WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data) else null
+                val uris =
+                    if (deliver) {
+                        parseWebViewFileChooserResult(
+                            resultCode = result.resultCode,
+                            data = result.data,
+                            allowMultiple = allowMultiple,
+                        )
+                    } else {
+                        null
+                    }
+                RaftAppLog.record(
+                    TAG,
+                    "web_file_chooser_result resultCode=${result.resultCode} deliver=$deliver " +
+                        "allowMultiple=$allowMultiple uriCount=${uris?.size ?: 0} " +
+                        "hasClipData=${result.data?.clipData != null} hasData=${result.data?.data != null}",
                 )
+                callback.onReceiveValue(uris)
             }
     private var pendingWebViewFileChooserStackRequest: String? = null
 
@@ -1010,21 +1027,50 @@ internal open class RaftCmpActivity :
         callback: ValueCallback<Array<Uri>>,
     ): Boolean {
         if (pendingWebViewFileChooserCallback != null) {
+            RaftAppLog.record(TAG, "web_file_chooser_rejected reason=pending_callback")
             callback.onReceiveValue(null)
-            return false
+            return true
         }
-        return runCatching {
+        runCatching {
+            val allowMultiple = params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+            val primaryIntent = buildWebViewFileChooserIntent(params)
             pendingWebViewFileChooserCallback = callback
+            pendingWebViewFileChooserAllowMultiple = allowMultiple
             // A file input is a tap on the page on screen: the top stack page asked (not the shell).
             pendingWebViewFileChooserStackRequest =
                 nav3TopPageKey()?.let { key -> nav3Results?.begin(key, RAFT_STACK_RESULT_WEB_FILE_CHOOSER) }
-            webViewFileChooserLauncher.launch(params.createIntent())
-        }.onFailure {
+            RaftAppLog.record(
+                TAG,
+                "web_file_chooser_launch mode=${params.mode} allowMultiple=$allowMultiple " +
+                    "primaryType=${primaryIntent.type.orEmpty()} " +
+                    "extraMimeCount=${primaryIntent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.size ?: 0}",
+            )
+            launchWebViewFileChooserWithFallback(
+                primaryIntent = primaryIntent,
+                allowMultiple = allowMultiple,
+                onFallback = {
+                    RaftAppLog.record(
+                        TAG,
+                        "web_file_chooser_fallback reason=activity_not_found allowMultiple=$allowMultiple",
+                    )
+                },
+                launch = { intent -> webViewFileChooserLauncher.launch(intent) },
+            )
+        }.onFailure { failure ->
             pendingWebViewFileChooserCallback = null
+            pendingWebViewFileChooserAllowMultiple = false
             pendingWebViewFileChooserStackRequest?.let { nav3Results?.complete(it) }
             pendingWebViewFileChooserStackRequest = null
+            RaftAppLog.record(
+                TAG,
+                "web_file_chooser_launch_failed reason=${failure::class.java.simpleName}",
+            )
             callback.onReceiveValue(null)
-        }.isSuccess
+        }
+        // WebChromeClient.onShowFileChooser requires returning true whenever filePathCallback is
+        // invoked (including cancellation via onReceiveValue(null)); returning false after calling
+        // onReceiveValue(null) makes Chromium cancel it a second time and crash.
+        return true
     }
 
     /** The content key of the stack page on screen, or null (stack off, or the shell on top). */
@@ -1853,6 +1899,11 @@ internal open class RaftCmpActivity :
     }
 
     override fun onDestroy() {
+        val pendingChooserCallback = pendingWebViewFileChooserCallback
+        pendingWebViewFileChooserCallback = null
+        pendingWebViewFileChooserAllowMultiple = false
+        pendingWebViewFileChooserStackRequest = null
+        runCatching { pendingChooserCallback?.onReceiveValue(null) }
         RaftActivityPageOpens.Process.destroyed(this)
         AndroidLoginTransitionRouting.onDestroyed(
             this, loginTransitionToken, isChangingConfigurations,

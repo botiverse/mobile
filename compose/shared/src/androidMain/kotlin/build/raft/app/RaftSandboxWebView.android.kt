@@ -1129,16 +1129,30 @@ internal class RaftAndroidSandboxWebView(
                     params: FileChooserParams?
                 ): Boolean {
                     if (filePathCallback == null) return false
+                    var delivered = false
+                    val singleShotCallback =
+                        ValueCallback<Array<Uri>> { uris ->
+                            if (!delivered) {
+                                delivered = true
+                                filePathCallback.onReceiveValue(uris)
+                            }
+                        }
                     if (destroyed || configuredWebView !== webView || params == null) {
-                        filePathCallback.onReceiveValue(null)
-                        return false
+                        singleShotCallback.onReceiveValue(null)
+                        return true
                     }
                     val host = unwrapRaftFileChooserHost(context)
                     if (host == null) {
-                        filePathCallback.onReceiveValue(null)
-                        return false
+                        singleShotCallback.onReceiveValue(null)
+                        return true
                     }
-                    return host.launchSandboxWebViewFileChooser(params, filePathCallback)
+                    val handled =
+                        runCatching { host.launchSandboxWebViewFileChooser(params, singleShotCallback) }
+                            .getOrDefault(false)
+                    if (!handled) {
+                        singleShotCallback.onReceiveValue(null)
+                    }
+                    return true
                 }
 
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
