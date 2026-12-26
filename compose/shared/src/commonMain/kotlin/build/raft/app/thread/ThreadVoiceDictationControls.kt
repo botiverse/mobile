@@ -821,13 +821,17 @@ internal fun rememberComposerVoiceDictationHost(
         }
     }
 
-    // #wg-live:#79: close idle warm sockets on app background and prewarm once on foreground
-    // return while this composer host is active & editable (strictly gated by `usageMarker`;
-    // never starts a renewal timer/loop).
+    // #wg-live:#79 & #wg-live:#95: on app background, gracefully stop any active dictation session
+    // (`app_background`) and close idle warm sockets; prewarm once on foreground return while this
+    // composer host is active & editable (strictly gated by `usageMarker`; never starts a renewal
+    // timer/loop).
     LaunchedEffect(controller, reusablePrewarmCoordinator, appForegroundFlow, resolvedReusablePool) {
         var wasForeground = appForegroundFlow.value
         appForegroundFlow.collect { foreground ->
             if (!foreground) {
+                if (controller.state.value.isActive) {
+                    controller.stop(VoiceDictationStopReason.AppBackground)
+                }
                 if (wasForeground) {
                     reusablePrewarmCoordinator.cancel()
                     resolvedReusablePool?.closeWarmStreams("app_background")

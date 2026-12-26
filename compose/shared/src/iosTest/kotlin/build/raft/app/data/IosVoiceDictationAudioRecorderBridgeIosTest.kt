@@ -10,6 +10,7 @@ import build.raft.dictation.core.DICTATION_DEFAULT_SAMPLE_RATE_HZ
 import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationAudioStartResult
 import build.raft.dictation.core.DictationCaptureProfile
+import build.raft.dictation.core.DictationStopReason
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -268,6 +269,96 @@ class IosVoiceDictationAudioRecorderBridgeIosTest {
         assertNull(source.activeCaptureProfile())
         throwOnToken = true
         assertNull(source.activeCaptureProfile())
+    }
+
+    @Test
+    fun captureInterruptionMapsReasonTokensDeliversTailFirstAndDropsLateCallbacks() = runTest {
+        val tailBytes = byteArrayOf(11, 12, 13, 14)
+        val lateBytes = byteArrayOf(15, 16)
+        val receivedChunks = mutableListOf<ByteArray>()
+        val interruptions = mutableListOf<DictationStopReason>()
+        var activeListener: RaftIosVoiceDictationRecorderListener? = null
+
+        val fakeNative =
+            object : RaftIosVoiceDictationNativeRecorder {
+                override val sampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ
+
+                override fun startCapture(listener: RaftIosVoiceDictationRecorderListener) {
+                    activeListener = listener
+                    listener.onStarted(RaftIosVoiceDictationStartStatus.STARTED, null)
+                }
+
+                override fun stopCapture() = Unit
+            }
+
+        val source = createIosVoiceDictationAudioSource(fakeNative)
+
+        // 1. OS interruption token maps to Interruption after delivering tail chunks; post-interruption callbacks drop.
+        assertEquals<DictationAudioStartResult>(
+            DictationAudioStartResult.Started,
+            source.start(
+                captureProfile = DictationCaptureProfile.Raw,
+                onChunk = { pcm, _ -> if (pcm.isNotEmpty()) receivedChunks += pcm },
+                onInterrupted = { interruptions += it },
+            ),
+        )
+        val firstListener = assertNotNull(activeListener)
+        firstListener.onPcmChunk(tailBytes.toNsData(), 0.5f)
+        firstListener.onCaptureInterrupted(RaftIosVoiceDictationInterruptionReason.INTERRUPTION)
+        firstListener.onPcmChunk(lateBytes.toNsData(), 0.7f)
+        firstListener.onCaptureInterrupted(RaftIosVoiceDictationInterruptionReason.ROUTE_CHANGE)
+
+        assertEquals(1, receivedChunks.size)
+        assertContentEquals(tailBytes, receivedChunks[0])
+        assertEquals(listOf(DictationStopReason.Interruption), interruptions)
+
+        // 2. Route change token maps to RouteChange on a fresh capture generation.
+        assertEquals<DictationAudioStartResult>(
+            DictationAudioStartResult.Started,
+            source.start(
+                captureProfile = DictationCaptureProfile.Raw,
+                onChunk = { _, _ -> },
+                onInterrupted = { interruptions += it },
+            ),
+        )
+        assertNotNull(activeListener).onCaptureInterrupted(RaftIosVoiceDictationInterruptionReason.ROUTE_CHANGE)
+        assertEquals(
+            listOf(DictationStopReason.Interruption, DictationStopReason.RouteChange),
+            interruptions,
+        )
+
+        // 3. Unknown reason token falls back safely to Interruption; stop() drops subsequent callbacks.
+        assertEquals<DictationAudioStartResult>(
+            DictationAudioStartResult.Started,
+            source.start(
+                captureProfile = DictationCaptureProfile.Raw,
+                onChunk = { _, _ -> },
+                onInterrupted = { interruptions += it },
+            ),
+        )
+        val thirdListener = assertNotNull(activeListener)
+        thirdListener.onCaptureInterrupted("unexpected_reason")
+        assertEquals(
+            listOf(
+                DictationStopReason.Interruption,
+                DictationStopReason.RouteChange,
+                DictationStopReason.Interruption,
+            ),
+            interruptions,
+        )
+
+        assertEquals<DictationAudioStartResult>(
+            DictationAudioStartResult.Started,
+            source.start(
+                captureProfile = DictationCaptureProfile.Raw,
+                onChunk = { _, _ -> },
+                onInterrupted = { interruptions += it },
+            ),
+        )
+        val fourthListener = assertNotNull(activeListener)
+        source.stop()
+        fourthListener.onCaptureInterrupted(RaftIosVoiceDictationInterruptionReason.INTERRUPTION)
+        assertEquals(3, interruptions.size)
     }
 
     private fun ByteArray.toNsData(): NSData =

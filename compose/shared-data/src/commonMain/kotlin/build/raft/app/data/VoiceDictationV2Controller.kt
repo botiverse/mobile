@@ -13,6 +13,7 @@ import build.raft.dictation.core.DICTATION_CLOSE_REASON_PRE_READY_OVERFLOW
 import build.raft.dictation.core.DICTATION_CLOSE_REASON_SUBMIT
 import build.raft.dictation.core.DICTATION_CLOSE_REASON_SUPERSEDED
 import build.raft.dictation.core.DICTATION_CLOSE_REASON_USER_CANCEL
+import build.raft.dictation.core.DICTATION_DEFAULT_AUDIO_STALL_MS
 import build.raft.dictation.core.DICTATION_DEFAULT_DEAD_MIC_SILENCE_MS
 import build.raft.dictation.core.DICTATION_DEFAULT_DURATION_WARNING_THRESHOLD_SECONDS
 import build.raft.dictation.core.DICTATION_DEFAULT_MIN_RECORDING_MS
@@ -85,6 +86,10 @@ const val VOICE_DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS: Long = DICTATION_SUBMIT_FLUS
 /** Default leading all-zero audio duration (ms) before stopping with [VoiceDictationV2Error.MicrophoneSilent] (`slock#17797`). */
 @RaftCoreInternalApi
 const val VOICE_DICTATION_DEFAULT_DEAD_MIC_SILENCE_MS: Long = DICTATION_DEFAULT_DEAD_MIC_SILENCE_MS
+
+/** Default mid-session zero-PCM-callback stall duration (ms) before graceful `audio_stall` stop (`#wg-live:#95`). */
+@RaftCoreInternalApi
+const val VOICE_DICTATION_DEFAULT_AUDIO_STALL_MS: Long = DICTATION_DEFAULT_AUDIO_STALL_MS
 
 /** Default minimum recording duration (ms) below which a textless tap stop is silently ignored (`slock#17797`). */
 @RaftCoreInternalApi
@@ -629,6 +634,8 @@ class VoiceDictationV2Controller(
     private val fallbackRetentionTtlMs: Long = VOICE_DICTATION_FALLBACK_RETENTION_TTL_MS,
     /** Leading all-zero PCM duration (ms) before emitting [VoiceDictationV2Error.MicrophoneSilent] (`0` disables). */
     private val deadMicSilenceMs: Long = VOICE_DICTATION_DEFAULT_DEAD_MIC_SILENCE_MS,
+    /** Mid-session zero-PCM-callback stall duration (ms) before graceful `audio_stall` stop (`<= 0` disables; `#wg-live:#95`). */
+    private val audioStallTimeoutMs: Long = VOICE_DICTATION_DEFAULT_AUDIO_STALL_MS,
     /** Minimum recording duration (ms) below which a textless button stop is silently ignored (`0` disables). */
     private val minRecordingMs: Long = VOICE_DICTATION_DEFAULT_MIN_RECORDING_MS,
     /** Final-seconds countdown window before session or daily quota cap (`0` disables). */
@@ -770,6 +777,7 @@ class VoiceDictationV2Controller(
                         codecProbeWaitMs = codecProbeWaitMs,
                         fallbackRetentionTtlMs = fallbackRetentionTtlMs,
                         deadMicSilenceMs = deadMicSilenceMs,
+                        audioStallTimeoutMs = audioStallTimeoutMs,
                         minRecordingMs = minRecordingMs,
                         durationWarningThresholdSeconds = durationWarningThresholdSeconds,
                         enableHttpFallback = httpUploader != null,

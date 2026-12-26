@@ -287,4 +287,514 @@ final class RaftIosVoiceDictationAudioRecorderTests: XCTestCase {
         XCTAssertEqual(emptyConfig.mode, .measurement)
         XCTAssertEqual(emptyConfig.options, [])
     }
+
+    // MARK: - Interruption & Route-Change Auto-Stop Tests (#wg-live:#95)
+
+    private final class SendableNotificationObject: NSObject, @unchecked Sendable {}
+
+    private final class FakeCaptureEngine: RaftIosVoiceDictationCaptureEngine, @unchecked Sendable {
+        enum StartBehavior {
+            case succeed
+            case formatUnavailable
+            case throwError(NSError)
+        }
+
+        private let lock = NSLock()
+        let configObject = NSObject()
+        var startBehavior: StartBehavior
+        var eosTailOnFlush: Data
+        var onBeforeStartReturn: (@Sendable () -> Void)?
+        private var onPcm16: (@Sendable (Data) -> Void)?
+        private(set) var startCalls: Int = 0
+        private(set) var stopCalls: Int = 0
+        private(set) var lastFlushTail: Bool?
+
+        var configurationChangeObject: AnyObject { configObject }
+
+        init(
+            startBehavior: StartBehavior = .succeed,
+            eosTailOnFlush: Data = Data(),
+            onBeforeStartReturn: (@Sendable () -> Void)? = nil
+        ) {
+            self.startBehavior = startBehavior
+            self.eosTailOnFlush = eosTailOnFlush
+            self.onBeforeStartReturn = onBeforeStartReturn
+        }
+
+        func start(onPcm16: @escaping @Sendable (Data) -> Void) throws -> Bool {
+            lock.lock()
+            startCalls += 1
+            let behavior = startBehavior
+            let hook = onBeforeStartReturn
+            if case .succeed = behavior {
+                self.onPcm16 = onPcm16
+            }
+            lock.unlock()
+
+            hook?()
+
+            switch behavior {
+            case .succeed:
+                return true
+            case .formatUnavailable:
+                return false
+            case .throwError(let error):
+                throw error
+            }
+        }
+
+        func stop(flushTail: Bool) -> Data {
+            lock.lock()
+            stopCalls += 1
+            lastFlushTail = flushTail
+            onPcm16 = nil
+            let tail = flushTail ? eosTailOnFlush : Data()
+            lock.unlock()
+            return tail
+        }
+
+        func emitPcm(_ data: Data) {
+            lock.lock()
+            let callback = onPcm16
+            lock.unlock()
+            callback?(data)
+        }
+    }
+
+    private final class RecordingRecorderListener: NSObject, RaftIosVoiceDictationRecorderListener, @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var startedStatuses: [String] = []
+        private(set) var chunks: [Data] = []
+        private(set) var interruptedReasons: [String] = []
+        var onStartedCallback: ((String) -> Void)?
+        var onChunkCallback: ((Data) -> Void)?
+        var onInterruptedCallback: ((String) -> Void)?
+
+        func onStarted(status: String, detail: String?) {
+            lock.lock()
+            startedStatuses.append(status)
+            let cb = onStartedCallback
+            lock.unlock()
+            cb?(status)
+        }
+
+        func onPcmChunk(data: Data, audioLevel: Float) {
+            lock.lock()
+            chunks.append(data)
+            let cb = onChunkCallback
+            lock.unlock()
+            cb?(data)
+        }
+
+        func onCaptureInterrupted(reason: String) {
+            lock.lock()
+            interruptedReasons.append(reason)
+            let cb = onInterruptedCallback
+            lock.unlock()
+            cb?(reason)
+        }
+    }
+
+    private final class CounterBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Int = 0
+
+        func increment() {
+            lock.lock()
+            value += 1
+            lock.unlock()
+        }
+
+        var count: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+    }
+
+    private final class EngineQueue: @unchecked Sendable {
+        private let lock = NSLock()
+        private var engines: [FakeCaptureEngine]
+
+        init(_ engines: [FakeCaptureEngine]) {
+            self.engines = engines
+        }
+
+        func next() -> FakeCaptureEngine {
+            lock.lock()
+            defer { lock.unlock() }
+            if engines.isEmpty {
+                return FakeCaptureEngine()
+            }
+            return engines.removeFirst()
+        }
+    }
+
+    func testAudioSessionInterruptionBeganStopsCaptureFlushesTailAndReportsInterruption() {
+        let center = NotificationCenter()
+        let sessionObject = NSObject()
+        let tailData = makePcm16LeChunk(sample: 900, sampleCount: 160) // 320 bytes < 3,200 chunk -> flushed on stop
+        let engine = FakeCaptureEngine(startBehavior: .succeed, eosTailOnFlush: tailData)
+        let queue = EngineQueue([engine])
+        let deactivations = CounterBox()
+
+        let recorder = RaftIosVoiceDictationAudioRecorder(
+            notificationCenter: center,
+            audioSessionNotificationObject: sessionObject,
+            permissionRequester: { true },
+            sessionActivator: { $0 },
+            sessionDeactivator: { deactivations.increment() },
+            engineFactory: { queue.next() }
+        )
+
+        let started = expectation(description: "recorder started")
+        let interrupted = expectation(description: "interruption notified")
+        let listener = RecordingRecorderListener()
+        listener.onStartedCallback = { status in
+            if status == RaftIosVoiceDictationStartStatus.shared.STARTED {
+                started.fulfill()
+            }
+        }
+        listener.onInterruptedCallback = { _ in
+            interrupted.fulfill()
+        }
+
+        recorder.startCapture(listener: listener)
+        wait(for: [started], timeout: 2.0)
+
+        // `.ended` notification must be ignored while active.
+        center.post(
+            name: AVAudioSession.interruptionNotification,
+            object: sessionObject,
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue]
+        )
+        XCTAssertEqual(engine.stopCalls, 0)
+        XCTAssertTrue(listener.interruptedReasons.isEmpty)
+
+        // `.began` stops capture, flushes EOS tail before notifying, skips setActive(false), and emits "interruption".
+        center.post(
+            name: AVAudioSession.interruptionNotification,
+            object: sessionObject,
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
+        )
+        wait(for: [interrupted], timeout: 2.0)
+
+        XCTAssertEqual(engine.stopCalls, 1)
+        XCTAssertEqual(engine.lastFlushTail, true)
+        XCTAssertEqual(listener.chunks, [tailData])
+        XCTAssertEqual(listener.interruptedReasons, [RaftIosVoiceDictationInterruptionReason.shared.INTERRUPTION])
+        recorder.flushAudioSessionQueueForTesting()
+        XCTAssertEqual(deactivations.count, 0, "interruption .began must not call setActive(false) over the interrupting call")
+
+        // Duplicate interruption notification after stop must be ignored.
+        center.post(
+            name: AVAudioSession.interruptionNotification,
+            object: sessionObject,
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
+        )
+        recorder.flushAudioSessionQueueForTesting()
+        XCTAssertEqual(listener.interruptedReasons.count, 1)
+    }
+
+    func testMediaServicesWereResetStopsCaptureAndReportsInterruptionWithoutDeactivatingSession() {
+        let center = NotificationCenter()
+        let sessionObject = NSObject()
+        let engine = FakeCaptureEngine(startBehavior: .succeed)
+        let queue = EngineQueue([engine])
+        let deactivations = CounterBox()
+
+        let recorder = RaftIosVoiceDictationAudioRecorder(
+            notificationCenter: center,
+            audioSessionNotificationObject: sessionObject,
+            permissionRequester: { true },
+            sessionActivator: { $0 },
+            sessionDeactivator: { deactivations.increment() },
+            engineFactory: { queue.next() }
+        )
+
+        let started = expectation(description: "started")
+        let interrupted = expectation(description: "media services reset reported")
+        let listener = RecordingRecorderListener()
+        listener.onStartedCallback = { _ in started.fulfill() }
+        listener.onInterruptedCallback = { _ in interrupted.fulfill() }
+
+        recorder.startCapture(listener: listener)
+        wait(for: [started], timeout: 2.0)
+
+        center.post(name: AVAudioSession.mediaServicesWereResetNotification, object: sessionObject)
+        wait(for: [interrupted], timeout: 2.0)
+        recorder.flushAudioSessionQueueForTesting()
+
+        XCTAssertEqual(engine.stopCalls, 1)
+        XCTAssertEqual(listener.interruptedReasons, [RaftIosVoiceDictationInterruptionReason.shared.INTERRUPTION])
+        XCTAssertEqual(deactivations.count, 0)
+    }
+
+    func testInterruptionDuringEngineStartStillDeliversOnStartedFollowedByOnCaptureInterrupted() {
+        let center = NotificationCenter()
+        let sessionObject = SendableNotificationObject()
+        let engine = FakeCaptureEngine(
+            startBehavior: .succeed,
+            onBeforeStartReturn: {
+                center.post(
+                    name: AVAudioSession.interruptionNotification,
+                    object: sessionObject,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
+                )
+            }
+        )
+        let queue = EngineQueue([engine])
+
+        let recorder = RaftIosVoiceDictationAudioRecorder(
+            notificationCenter: center,
+            audioSessionNotificationObject: sessionObject,
+            permissionRequester: { true },
+            sessionActivator: { $0 },
+            sessionDeactivator: {},
+            engineFactory: { queue.next() }
+        )
+
+        let eventsLock = NSLock()
+        var orderedEvents: [String] = []
+        let started = expectation(description: "onStarted still delivered")
+        let interrupted = expectation(description: "deferred interruption delivered after onStarted")
+        let listener = RecordingRecorderListener()
+        listener.onStartedCallback = { status in
+            eventsLock.lock()
+            orderedEvents.append("started:\(status)")
+            eventsLock.unlock()
+            started.fulfill()
+        }
+        listener.onInterruptedCallback = { reason in
+            eventsLock.lock()
+            orderedEvents.append("interrupted:\(reason)")
+            eventsLock.unlock()
+            interrupted.fulfill()
+        }
+
+        recorder.startCapture(listener: listener)
+        wait(for: [started, interrupted], timeout: 2.0)
+        recorder.flushAudioSessionQueueForTesting()
+
+        XCTAssertEqual(
+            orderedEvents,
+            [
+                "started:\(RaftIosVoiceDictationStartStatus.shared.STARTED)",
+                "interrupted:\(RaftIosVoiceDictationInterruptionReason.shared.INTERRUPTION)",
+            ]
+        )
+        XCTAssertEqual(engine.stopCalls, 1)
+    }
+
+    func testAudioEngineConfigurationChangeRestartsCleanlyAndContinuesStreamingWithoutStopping() {
+        let center = NotificationCenter()
+        let sessionObject = NSObject()
+        let eosTail = makePcm16LeChunk(sample: 600, sampleCount: 800) // 1,600 bytes (half chunk)
+        let afterSwitch = makePcm16LeChunk(sample: 800, sampleCount: 800) // 1,600 bytes -> completes 3,200-byte chunk
+        let engine1 = FakeCaptureEngine(startBehavior: .succeed, eosTailOnFlush: eosTail)
+        let engine2 = FakeCaptureEngine(startBehavior: .succeed)
+        let queue = EngineQueue([engine1, engine2])
+        let deactivations = CounterBox()
+
+        let recorder = RaftIosVoiceDictationAudioRecorder(
+            notificationCenter: center,
+            audioSessionNotificationObject: sessionObject,
+            permissionRequester: { true },
+            sessionActivator: { $0 },
+            sessionDeactivator: { deactivations.increment() },
+            engineFactory: { queue.next() }
+        )
+
+        let started = expectation(description: "recorder started")
+        let chunkReceived = expectation(description: "chunk received after clean restart")
+        let listener = RecordingRecorderListener()
+        listener.onStartedCallback = { _ in started.fulfill() }
+        listener.onChunkCallback = { _ in chunkReceived.fulfill() }
+
+        recorder.startCapture(listener: listener)
+        wait(for: [started], timeout: 2.0)
+
+        // Route change on engine1 triggers one clean restart into engine2.
+        center.post(name: .AVAudioEngineConfigurationChange, object: engine1.configurationChangeObject)
+        recorder.flushAudioSessionQueueForTesting()
+        XCTAssertEqual(engine1.stopCalls, 1)
+        XCTAssertEqual(engine1.lastFlushTail, true)
+        XCTAssertEqual(engine2.startCalls, 1)
+        XCTAssertTrue(listener.interruptedReasons.isEmpty)
+        XCTAssertEqual(deactivations.count, 0)
+
+        // Stale configuration change from old engine1 must be ignored once engine2 is active.
+        center.post(name: .AVAudioEngineConfigurationChange, object: engine1.configurationChangeObject)
+        recorder.flushAudioSessionQueueForTesting()
+
+        // New PCM flowing from engine2 seamlessly combines with engine1's drained tail and streams to listener.
+        engine2.emitPcm(afterSwitch)
+        wait(for: [chunkReceived], timeout: 2.0)
+        XCTAssertEqual(listener.chunks, [eosTail + afterSwitch])
+        XCTAssertTrue(listener.interruptedReasons.isEmpty)
+
+        recorder.stopCapture()
+    }
+
+    func testAudioEngineConfigurationChangeRestartFailureStopsCaptureAndReportsRouteChange() {
+        // 1. Restart throws an error from AVAudioEngine.start().
+        do {
+            let center = NotificationCenter()
+            let sessionObject = NSObject()
+            let pendingTail = makePcm16LeChunk(sample: 750, sampleCount: 200)
+            let engine1 = FakeCaptureEngine(startBehavior: .succeed, eosTailOnFlush: pendingTail)
+            let engine2 = FakeCaptureEngine(
+                startBehavior: .throwError(NSError(domain: "AVAudioEngine", code: -10868, userInfo: nil))
+            )
+            let queue = EngineQueue([engine1, engine2])
+            let deactivations = CounterBox()
+
+            let recorder = RaftIosVoiceDictationAudioRecorder(
+                notificationCenter: center,
+                audioSessionNotificationObject: sessionObject,
+                permissionRequester: { true },
+                sessionActivator: { $0 },
+                sessionDeactivator: { deactivations.increment() },
+                engineFactory: { queue.next() }
+            )
+
+            let started = expectation(description: "started throw case")
+            let routeStopped = expectation(description: "route_change reported on throw")
+            let listener = RecordingRecorderListener()
+            listener.onStartedCallback = { _ in started.fulfill() }
+            listener.onInterruptedCallback = { _ in routeStopped.fulfill() }
+
+            recorder.startCapture(listener: listener)
+            wait(for: [started], timeout: 2.0)
+
+            center.post(name: .AVAudioEngineConfigurationChange, object: engine1.configurationChangeObject)
+            wait(for: [routeStopped], timeout: 2.0)
+
+            XCTAssertEqual(engine1.stopCalls, 1)
+            XCTAssertEqual(engine2.startCalls, 1)
+            XCTAssertEqual(listener.chunks, [pendingTail])
+            XCTAssertEqual(listener.interruptedReasons, [RaftIosVoiceDictationInterruptionReason.shared.ROUTE_CHANGE])
+            recorder.flushAudioSessionQueueForTesting()
+            XCTAssertEqual(deactivations.count, 1)
+        }
+
+        // 2. Restart fails because the new audio route reports an unavailable input format (returns false).
+        do {
+            let center = NotificationCenter()
+            let sessionObject = NSObject()
+            let engine1 = FakeCaptureEngine(startBehavior: .succeed)
+            let engine2 = FakeCaptureEngine(startBehavior: .formatUnavailable)
+            let queue = EngineQueue([engine1, engine2])
+
+            let recorder = RaftIosVoiceDictationAudioRecorder(
+                notificationCenter: center,
+                audioSessionNotificationObject: sessionObject,
+                permissionRequester: { true },
+                sessionActivator: { $0 },
+                sessionDeactivator: {},
+                engineFactory: { queue.next() }
+            )
+
+            let started = expectation(description: "started format-unavailable case")
+            let routeStopped = expectation(description: "route_change reported on unavailable format")
+            let listener = RecordingRecorderListener()
+            listener.onStartedCallback = { _ in started.fulfill() }
+            listener.onInterruptedCallback = { _ in routeStopped.fulfill() }
+
+            recorder.startCapture(listener: listener)
+            wait(for: [started], timeout: 2.0)
+
+            center.post(name: .AVAudioEngineConfigurationChange, object: engine1.configurationChangeObject)
+            wait(for: [routeStopped], timeout: 2.0)
+
+            XCTAssertEqual(engine1.stopCalls, 1)
+            XCTAssertEqual(engine2.startCalls, 1)
+            XCTAssertEqual(listener.interruptedReasons, [RaftIosVoiceDictationInterruptionReason.shared.ROUTE_CHANGE])
+        }
+    }
+
+    func testAudioEngineConfigurationChangeCapsConsecutiveRestartsWithoutAudioAndResetsAfterPcm() {
+        let center = NotificationCenter()
+        let sessionObject = NSObject()
+        let engine1 = FakeCaptureEngine(startBehavior: .succeed)
+        let engine2 = FakeCaptureEngine(startBehavior: .succeed)
+        let engine3 = FakeCaptureEngine(startBehavior: .succeed)
+        let queue = EngineQueue([engine1, engine2, engine3])
+
+        let recorder = RaftIosVoiceDictationAudioRecorder(
+            notificationCenter: center,
+            audioSessionNotificationObject: sessionObject,
+            permissionRequester: { true },
+            sessionActivator: { $0 },
+            sessionDeactivator: {},
+            engineFactory: { queue.next() }
+        )
+
+        let started = expectation(description: "started")
+        let resumedChunk = expectation(description: "pcm received on engine2")
+        let routeStopped = expectation(description: "consecutive config change stops with route_change")
+        let listener = RecordingRecorderListener()
+        listener.onStartedCallback = { _ in started.fulfill() }
+        listener.onChunkCallback = { _ in resumedChunk.fulfill() }
+        listener.onInterruptedCallback = { _ in routeStopped.fulfill() }
+
+        recorder.startCapture(listener: listener)
+        wait(for: [started], timeout: 2.0)
+
+        // First route change -> restarts into engine2.
+        center.post(name: .AVAudioEngineConfigurationChange, object: engine1.configurationChangeObject)
+        recorder.flushAudioSessionQueueForTesting()
+        XCTAssertEqual(engine2.startCalls, 1)
+
+        // Receiving real PCM resets the consecutive-restart-without-audio counter.
+        engine2.emitPcm(makePcm16LeChunk(sample: 700, sampleCount: 1_600))
+        wait(for: [resumedChunk], timeout: 2.0)
+
+        // Second route change (after real audio flowed) -> restarts cleanly into engine3.
+        center.post(name: .AVAudioEngineConfigurationChange, object: engine2.configurationChangeObject)
+        recorder.flushAudioSessionQueueForTesting()
+        XCTAssertEqual(engine3.startCalls, 1)
+        XCTAssertTrue(listener.interruptedReasons.isEmpty)
+
+        // Immediate third route change with ZERO audio on engine3 hits the restart cap -> stops with route_change.
+        center.post(name: .AVAudioEngineConfigurationChange, object: engine3.configurationChangeObject)
+        wait(for: [routeStopped], timeout: 2.0)
+        XCTAssertEqual(engine3.stopCalls, 1)
+        XCTAssertEqual(listener.interruptedReasons, [RaftIosVoiceDictationInterruptionReason.shared.ROUTE_CHANGE])
+    }
+
+    func testNotificationsAfterStopCaptureAreIgnored() {
+        let center = NotificationCenter()
+        let sessionObject = NSObject()
+        let engine = FakeCaptureEngine(startBehavior: .succeed)
+        let queue = EngineQueue([engine])
+
+        let recorder = RaftIosVoiceDictationAudioRecorder(
+            notificationCenter: center,
+            audioSessionNotificationObject: sessionObject,
+            permissionRequester: { true },
+            sessionActivator: { $0 },
+            sessionDeactivator: {},
+            engineFactory: { queue.next() }
+        )
+
+        let started = expectation(description: "started")
+        let listener = RecordingRecorderListener()
+        listener.onStartedCallback = { _ in started.fulfill() }
+
+        recorder.startCapture(listener: listener)
+        wait(for: [started], timeout: 2.0)
+
+        recorder.stopCapture()
+        XCTAssertEqual(engine.stopCalls, 1)
+
+        center.post(
+            name: AVAudioSession.interruptionNotification,
+            object: sessionObject,
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
+        )
+        center.post(name: .AVAudioEngineConfigurationChange, object: engine.configurationChangeObject)
+        recorder.flushAudioSessionQueueForTesting()
+        XCTAssertTrue(listener.interruptedReasons.isEmpty)
+    }
 }

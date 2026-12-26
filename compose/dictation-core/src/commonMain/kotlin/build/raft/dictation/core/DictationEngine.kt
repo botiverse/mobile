@@ -180,6 +180,7 @@ class DictationEngine(
         var stopJob: Job? = null
         var drainTimeoutJob: Job? = null
         var durationWarningJob: Job? = null
+        var audioStallWatchdogJob: Job? = null
 
         // Stream disconnect-resume (`#wg-live:#85`, `@holtjs/live@0.7.1`); protected by [stateLock].
         // `resumeRing` stays `null` whenever `clientPolicy.streamResume` is false (zero overhead).
@@ -228,6 +229,8 @@ class DictationEngine(
         // Capture guards; protected by [stateLock].
         var heardNonZeroAudio: Boolean = false
         var leadingZeroSamples: Long = 0L
+        var pcmCallbackSeq: Long = 0L
+        var lastPcmCallbackAtMs: Long? = null
 
         // Conditional submit-flush tracking (#wg-live:#71); protected by [stateLock].
         var lastSpeechActivityAtMs: Long? = null
@@ -702,9 +705,15 @@ class DictationEngine(
 
                     val audioStart =
                         try {
-                            session.audioSource.start(session.requestedCaptureProfile) { pcm16, level ->
-                                handleAudioChunk(session, pcm16, level)
-                            }
+                            session.audioSource.start(
+                                captureProfile = session.requestedCaptureProfile,
+                                onChunk = { pcm16, level ->
+                                    handleAudioChunk(session, pcm16, level)
+                                },
+                                onInterrupted = { stopReason ->
+                                    handleAudioInterrupted(session, stopReason)
+                                },
+                            )
                         } catch (cancellation: CancellationException) {
                             parallelPermitDeferred?.cancel()
                             session.markRecorderNeedsStop()
@@ -739,6 +748,9 @@ class DictationEngine(
                                         if (session.metrics.micReadyAtMs == null) {
                                             session.metrics.micReadyAtMs = micReadyAt
                                         }
+                                        if (session.lastPcmCallbackAtMs == null) {
+                                            session.lastPcmCallbackAtMs = micReadyAt
+                                        }
                                         stateFlow.value = stateFlow.value.copy(phase = DictationPhase.Listening)
                                         true
                                     }
@@ -748,6 +760,7 @@ class DictationEngine(
                                 return@launch
                             }
                             emitEvent(DictationEvent.Phase(key = session.key, phase = DictationPhase.Listening))
+                            startAudioStallWatchdog(session)
                         }
                         DictationAudioStartResult.PermissionDenied -> {
                             parallelPermitDeferred?.cancel()
@@ -1196,8 +1209,20 @@ class DictationEngine(
      * background drain up to `stopDrainTimeoutMs`.
      */
     fun stop(reason: DictationStopReason = DictationStopReason.Button) {
+        stopInternal(reason = reason, expectedSession = null)
+    }
+
+    private fun stopInternal(
+        reason: DictationStopReason,
+        expectedSession: Session?,
+    ) {
         var sessionToDrain: Session? = null
-        var abortImmediately = false
+        var abortedPreStart: Session? = null
+        var abortedPreStartSummary: DictationSessionSummary? = null
+        var abortedPreStartTiming = DictationSessionTiming()
+        var abortedPreStartHelperJobs: List<Job> = emptyList()
+        var abortedPreStartRunJob: Job? = null
+        var abortedPreStartHasSocket = false
         var ignoredShortTap: Session? = null
         var ignoredShortTapSummary: DictationSessionSummary? = null
         var ignoredShortTapTiming = DictationSessionTiming()
@@ -1205,6 +1230,7 @@ class DictationEngine(
         var ignoredShortTapRunJob: Job? = null
         var ignoredShortTapHasSocket = false
         var durationWarningJobToCancel: Job? = null
+        var audioStallWatchdogJobToCancel: Job? = null
         var effectivePostRollMs = 0L
         var effectiveDrainTimeoutMs = DICTATION_DEFAULT_STOP_DRAIN_TIMEOUT_MS
         var modeToSettle: Pair<CompletableDeferred<DictationSessionMode>, DictationSessionMode>? = null
@@ -1227,6 +1253,7 @@ class DictationEngine(
 
         synchronized(stateLock) {
             val session = activeSession ?: return
+            if (expectedSession != null && session !== expectedSession) return
             if (session.aborted || session.stopping) return
             val recordingAnchorMs = session.metrics.micReadyAtMs ?: session.startedAtMs
             val elapsedRecordingMs = (stopAt - recordingAnchorMs).coerceAtLeast(0L)
@@ -1237,7 +1264,35 @@ class DictationEngine(
                     !session.reconnecting &&
                     elapsedRecordingMs < config.minRecordingMs
             if (!session.recorderNeedsStop) {
-                abortImmediately = true
+                session.recordCloseReasonLocked(DICTATION_CLOSE_REASON_USER_CANCEL)
+                session.aborted = true
+                session.stopFallbackPending = false
+                session.syncResumePeakLocked()
+                session.releaseRetentionLocked()
+                session.metrics.freezeStop(stoppedBy = reason, stopAtMs = stopAt)
+                abortedPreStartSummary =
+                    session.metrics.buildSummary(
+                        stoppedBy = reason,
+                        finishingMs = null,
+                        errorCode = null,
+                        nowMs = stopAt,
+                    )
+                abortedPreStartTiming = session.timingSnapshotLocked()
+                modeToSettle = session.startModeDeferred to session.metrics.mode
+                activeSession = null
+                abortedPreStart = session
+                abortedPreStartHelperJobs = collectHelperJobsLocked(session)
+                session.releaseResumeLocked()
+                abortedPreStartRunJob = session.runJob
+                abortedPreStartHasSocket = session.socket != null
+                stateFlow.value =
+                    stateFlow.value.copy(
+                        phase = DictationPhase.Idle,
+                        audioLevel = 0f,
+                        error = null,
+                        durationWarning = null,
+                        reconnecting = false,
+                    )
             } else if (isIgnoredShortTap) {
                 session.recordCloseReasonLocked(DICTATION_CLOSE_REASON_USER_CANCEL)
                 session.aborted = true
@@ -1331,6 +1386,8 @@ class DictationEngine(
                 session.stopping = true
                 durationWarningJobToCancel = session.durationWarningJob
                 session.durationWarningJob = null
+                audioStallWatchdogJobToCancel = session.audioStallWatchdogJob
+                session.audioStallWatchdogJob = null
                 session.metrics.freezeStop(stoppedBy = reason, stopAtMs = stopAt)
                 modeToSettle = session.startModeDeferred to session.metrics.mode
                 activeSession = null
@@ -1351,6 +1408,7 @@ class DictationEngine(
         }
 
         durationWarningJobToCancel?.cancel()
+        audioStallWatchdogJobToCancel?.cancel()
         resumeJobsToCancel.forEach { it.cancel() }
         resumeSocketToClose?.let { sock ->
             scope.launch {
@@ -1393,8 +1451,20 @@ class DictationEngine(
             )
         }
 
-        if (abortImmediately) {
-            cancel(stoppedBy = reason, clearFallbacks = false)
+        abortedPreStart?.let { aborted ->
+            emitEvent(DictationEvent.SessionAborted(key = aborted.key, closeReason = DICTATION_CLOSE_REASON_USER_CANCEL))
+            emitSessionTelemetrySafely(aborted.key, aborted.scopeKey, abortedPreStartSummary, abortedPreStartTiming)
+            aborted.liveAudioChannel.close()
+            abortedPreStartHelperJobs.forEach { it.cancel() }
+            if (!abortedPreStartHasSocket) {
+                abortedPreStartRunJob?.cancel()
+            }
+            scheduleCleanup(
+                session = aborted,
+                runJob = abortedPreStartRunJob,
+                cancelRunJobAfterClose = abortedPreStartHasSocket,
+                trackRecorderCleanup = !aborted.recorderReleased.isCompleted,
+            )
             return
         }
 
@@ -1537,6 +1607,7 @@ class DictationEngine(
         val effectiveMaxWaitMs = maxWaitMs.coerceAtLeast(0L)
         var sessionToFlush: Session? = null
         var durationWarningJobToCancel: Job? = null
+        var audioStallWatchdogJobToCancel: Job? = null
         var modeToSettle: Pair<CompletableDeferred<DictationSessionMode>, DictationSessionMode>? = null
         var previousBg: Session? = null
         var previousBgSummary: DictationSessionSummary? = null
@@ -1595,6 +1666,8 @@ class DictationEngine(
             session.submitFlushDeferred = deferred
             durationWarningJobToCancel = session.durationWarningJob
             session.durationWarningJob = null
+            audioStallWatchdogJobToCancel = session.audioStallWatchdogJob
+            session.audioStallWatchdogJob = null
             session.metrics.freezeStop(stoppedBy = DictationStopReason.Submit, stopAtMs = stopAt)
             modeToSettle = session.startModeDeferred to session.metrics.mode
             activeSession = null
@@ -1612,6 +1685,7 @@ class DictationEngine(
         }
 
         durationWarningJobToCancel?.cancel()
+        audioStallWatchdogJobToCancel?.cancel()
         modeToSettle?.let { (modeDeferred, mode) -> modeDeferred.complete(mode) }
 
         previousBg?.let { stale ->
@@ -2809,9 +2883,10 @@ class DictationEngine(
         val copy = bytes.copyOf()
         val sampleCount = (copy.size / DICTATION_PCM16_BYTES_PER_SAMPLE).toLong()
         val isAllZeroChunk = sampleCount > 0L && isDictationPcm16LeAllZero(copy)
+        val chunkAtMs = nowMillis()
         val speechActivityAtMs =
             if (sampleCount > 0L && computeDictationPcm16LeRawRms(copy) >= DICTATION_SUBMIT_FLUSH_SPEECH_RMS_THRESHOLD) {
-                nowMillis()
+                chunkAtMs
             } else {
                 -1L
             }
@@ -2826,6 +2901,8 @@ class DictationEngine(
         var retentionOverflowBufferedMs: Long? = null
         synchronized(stateLock) {
             if (session.aborted || session.micFlushed || !isLiveLocked(session)) return
+            session.pcmCallbackSeq += 1L
+            session.lastPcmCallbackAtMs = session.lastPcmCallbackAtMs?.let { maxOf(it, chunkAtMs) } ?: chunkAtMs
             if (
                 activeSession === session &&
                 !session.stopping &&
@@ -2955,7 +3032,7 @@ class DictationEngine(
             return
         }
         if (stopAtCap) {
-            scope.launch { stop(DictationStopReason.Server) }
+            scope.launch { stopInternal(reason = DictationStopReason.Server, expectedSession = session) }
         }
         if (overflow && enterHttpFallback(session, DictationFallbackReason.ConnectFailed)) return
         if (overflow) {
@@ -2971,6 +3048,87 @@ class DictationEngine(
                 closeReason = DICTATION_CLOSE_REASON_PRE_READY_OVERFLOW,
             )
         }
+    }
+
+    private fun handleAudioInterrupted(
+        session: Session,
+        reason: DictationStopReason,
+    ) {
+        val shouldStop =
+            synchronized(stateLock) {
+                !session.aborted && !session.stopping && activeSession === session
+            }
+        if (!shouldStop) return
+        scope.launch {
+            stopInternal(reason = reason, expectedSession = session)
+        }
+    }
+
+    private fun startAudioStallWatchdog(session: Session) {
+        val stallMs = config.audioStallTimeoutMs
+        if (stallMs <= 0L) return
+        val watchdogJob =
+            scope.launch {
+                val initial =
+                    synchronized(stateLock) {
+                        if (session.aborted || session.stopping || activeSession !== session) {
+                            null
+                        } else {
+                            session.pcmCallbackSeq to nowMillis()
+                        }
+                    } ?: return@launch
+                var observedSeq = initial.first
+                var sleepStartClockMs = initial.second
+                var waitMs = stallMs
+                while (true) {
+                    delay(waitMs)
+                    val nextWaitMs =
+                        synchronized(stateLock) {
+                            if (session.aborted || session.stopping || activeSession !== session) {
+                                return@launch
+                            }
+                            val wakeClockMs = nowMillis()
+                            val currentSeq = session.pcmCallbackSeq
+                            if (currentSeq == observedSeq) {
+                                0L
+                            } else {
+                                observedSeq = currentSeq
+                                val lastAt = session.lastPcmCallbackAtMs
+                                val clockAdvanceMs = wakeClockMs - sleepStartClockMs
+                                sleepStartClockMs = wakeClockMs
+                                // Ignore non-monotonic or forward-stepped wall-clock deltas (e.g. NTP/NITZ
+                                // adjustments or frozen test clocks) so healthy speech never false-triggers.
+                                val validClock =
+                                    lastAt != null &&
+                                        clockAdvanceMs > 0L &&
+                                        clockAdvanceMs <= waitMs + 1_000L &&
+                                        lastAt >= wakeClockMs - clockAdvanceMs &&
+                                        lastAt <= wakeClockMs
+                                if (validClock) {
+                                    val elapsedSinceLastChunkMs = (wakeClockMs - lastAt!!).coerceAtLeast(0L)
+                                    (stallMs - elapsedSinceLastChunkMs).coerceAtLeast(0L)
+                                } else {
+                                    stallMs
+                                }
+                            }
+                        }
+                    if (nextWaitMs <= 0L) {
+                        stopInternal(reason = DictationStopReason.AudioStall, expectedSession = session)
+                        return@launch
+                    }
+                    waitMs = nextWaitMs
+                }
+            }
+        var staleWatchdogToCancel: Job? = null
+        synchronized(stateLock) {
+            if (session.aborted || session.stopping || activeSession !== session) {
+                watchdogJob.cancel()
+            } else {
+                staleWatchdogToCancel = session.audioStallWatchdogJob
+                session.audioStallWatchdogJob = watchdogJob
+            }
+        }
+        staleWatchdogToCancel?.cancel()
     }
 
     private fun startDurationWarningCountdown(
@@ -4806,6 +4964,7 @@ class DictationEngine(
             session.senderJob,
             session.handshakeTimeoutJob,
             session.durationWarningJob,
+            session.audioStallWatchdogJob,
             session.resumeBudgetJob,
             session.resumeLoopJob,
         )

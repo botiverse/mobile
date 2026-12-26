@@ -13,6 +13,10 @@ enum class DictationStopReason(val wire: String) {
     Server("server"),
     Submit("submit"),
     Reset("reset"),
+    Interruption("interruption"),
+    RouteChange("route_change"),
+    AppBackground("app_background"),
+    AudioStall("audio_stall"),
 }
 
 /**

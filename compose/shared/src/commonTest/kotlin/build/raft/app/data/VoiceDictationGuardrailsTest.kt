@@ -252,7 +252,7 @@ class VoiceDictationGuardrailsTest {
 
     @Test
     fun durationCountdownAppearsInFinal60SecondsForSessionLimitAndClearsOnStop() = runTest {
-        val h = Harness(this, maxDurationSeconds = 120, quotaRemainingSeconds = 7_200)
+        val h = Harness(this, maxDurationSeconds = 120, quotaRemainingSeconds = 7_200, audioStallTimeoutMs = 0L)
         h.controller.start(serverId = "srv-1", onComposerUpdate = {})
         runCurrent()
         assertNull(h.controller.state.value.durationWarning)
@@ -296,7 +296,7 @@ class VoiceDictationGuardrailsTest {
     @Test
     fun durationCountdownUsesQuotaCapImmediatelyWhenRemainingQuotaIsUnder60SecondsAndIgnoresDegradedQuota() = runTest {
         // Non-degraded quota with 45 s left (< 600 s session cap) -> immediate Quota countdown at 45 s.
-        val hQuota = Harness(this, maxDurationSeconds = 600, quotaRemainingSeconds = 45, quotaDegraded = false)
+        val hQuota = Harness(this, maxDurationSeconds = 600, quotaRemainingSeconds = 45, quotaDegraded = false, audioStallTimeoutMs = 0L)
         hQuota.controller.start(serverId = "srv-1", onComposerUpdate = {})
         runCurrent()
         assertEquals(
@@ -314,7 +314,7 @@ class VoiceDictationGuardrailsTest {
         assertNull(hQuota.controller.state.value.durationWarning)
 
         // Degraded quota (quotaDegraded = true) ignores quotaRemainingSeconds and uses SessionLimit instead.
-        val hDegraded = Harness(this, maxDurationSeconds = 180, quotaRemainingSeconds = 30, quotaDegraded = true)
+        val hDegraded = Harness(this, maxDurationSeconds = 180, quotaRemainingSeconds = 30, quotaDegraded = true, audioStallTimeoutMs = 0L)
         hDegraded.controller.start(serverId = "srv-1", onComposerUpdate = {})
         runCurrent()
         assertNull(hDegraded.controller.state.value.durationWarning)
@@ -331,6 +331,40 @@ class VoiceDictationGuardrailsTest {
         hDegraded.controller.cancel()
     }
 
+    @Test
+    fun audioStallWatchdogGracefullyStopsControllerPreservingComposerTextAndEmitsAudioStallTelemetry() = runTest {
+        val h = Harness(this, audioStallTimeoutMs = 6_000L)
+        var composerText = ""
+        h.controller.start(
+            serverId = "srv-1",
+            onComposerUpdate = { composerText = it.composerText },
+        )
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        runCurrent()
+        h.recorder.emitChunk(ByteArray(3_200) { 10 })
+        h.ws.pushText("""{"deck":"text","text":"spoken before stall","stable_len":19}""")
+        runCurrent()
+        assertEquals("spoken before stall", composerText)
+
+        advanceTimeBy(5_999L)
+        runCurrent()
+        assertEquals(VoiceDictationV2Phase.Listening, h.controller.state.value.phase)
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(VoiceDictationV2Phase.Idle, h.controller.state.value.phase)
+        assertNull(h.controller.state.value.error)
+        assertTrue(h.ws.sentTexts.any { """"deck":"stop"""" in it })
+        h.ws.pushText("""{"deck":"text","text":"Spoken before stall.","stable_len":20,"refined":true}""")
+        h.ws.pushText("""{"deck":"done"}""")
+        runCurrent()
+
+        assertEquals("Spoken before stall.", composerText)
+        assertEquals(VoiceDictationStopReason.AudioStall, h.summaries.single().stoppedBy)
+        assertNull(h.summaries.single().errorCode)
+    }
+
     // ---------------------------------------------------------------------
     // Fakes
     // ---------------------------------------------------------------------
@@ -343,6 +377,7 @@ class VoiceDictationGuardrailsTest {
         gateCache: VoiceDictationHttpFallbackGateCache? = null,
         wsPermit: VoiceDictationV2PermitOutcome? = null,
         uploadAnswer: CompletableDeferred<VoiceDictationHttpUploadResponse>? = null,
+        audioStallTimeoutMs: Long = VOICE_DICTATION_DEFAULT_AUDIO_STALL_MS,
     ) {
         val sockets = mutableListOf<FakeWebSocketSession>()
         val ws: FakeWebSocketSession get() = sockets.last()
@@ -381,6 +416,7 @@ class VoiceDictationGuardrailsTest {
                 scope = scope.backgroundScope,
                 audioRecorderProvider = { recorder },
                 stopPostRollMs = 0L,
+                audioStallTimeoutMs = audioStallTimeoutMs,
                 nowMillis = { scope.testScheduler.currentTime },
                 onSessionTelemetry = { _, summary -> summaries += summary },
                 onDiagnosticLog = { _, _ -> },
