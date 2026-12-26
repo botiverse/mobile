@@ -654,6 +654,129 @@ internal fun composerMentionAtomicBackspaceRange(
     return hit.first.from until hit.first.to
 }
 
+internal data class ComposerMentionAtomicBackspaceExpansion(
+    val deleteStart: Int,
+    val deleteEnd: Int,
+)
+
+private fun isSingleCodePointRange(source: String, start: Int, end: Int): Boolean {
+    val len = end - start
+    if (len == 1) return true
+    return len == 2 &&
+        start >= 0 &&
+        end <= source.length &&
+        source[start].isHighSurrogate() &&
+        source[start + 1].isLowSurrogate()
+}
+
+/**
+ * Pure state machine backing [composerMentionAtomicBackspaceInputTransformation].
+ *
+ * Handles both:
+ * - Single-step collapsed backward deletes (Android touch IME / direct `deleteSurroundingText`),
+ *   where `origSelection` is collapsed at `caret` and `[caret - deletedLen, caret)` is removed.
+ * - Two-step select-then-delete Backspace used by iOS UIKit touch keyboards in Compose
+ *   Multiplatform (step 1: selection-only edit `caret..caret -> (caret - k)..caret`; step 2:
+ *   pure deletion of that selection `(caret - k)..caret -> (caret - k)..(caret - k)`), plus
+ *   direct single-code-point tail deletion even when step 1 bypassed `InputTransformation`.
+ */
+internal class ComposerMentionAtomicBackspaceState {
+    private var pendingBackwardSelectText: String? = null
+    private var pendingBackwardSelectMin: Int = -1
+    private var pendingBackwardSelectMax: Int = -1
+
+    fun reset() {
+        pendingBackwardSelectText = null
+        pendingBackwardSelectMin = -1
+        pendingBackwardSelectMax = -1
+    }
+
+    fun resolveExpansion(
+        origText: String,
+        newText: String,
+        origSelection: TextRange,
+        newSelection: TextRange,
+        mentionUnits: Map<String, ComposerMentionUnit>,
+        allHandles: Collection<String>,
+        activeTypedHandleStart: Int?,
+    ): ComposerMentionAtomicBackspaceExpansion? {
+        val prevPendingText = pendingBackwardSelectText
+        val prevPendingMin = pendingBackwardSelectMin
+        val prevPendingMax = pendingBackwardSelectMax
+        reset()
+
+        if (origText == newText) {
+            if (origSelection.collapsed && !newSelection.collapsed) {
+                val origCaret = origSelection.start.coerceIn(0, origText.length)
+                val nextMin = newSelection.min.coerceIn(0, origText.length)
+                val nextMax = newSelection.max.coerceIn(0, origText.length)
+                if (nextMax == origCaret && nextMin < nextMax) {
+                    pendingBackwardSelectText = origText
+                    pendingBackwardSelectMin = nextMin
+                    pendingBackwardSelectMax = nextMax
+                }
+            }
+            return null
+        }
+
+        val deletedLen = origText.length - newText.length
+        if (deletedLen <= 0) return null
+
+        val deletedStart: Int
+        val deletedEnd: Int
+        if (origSelection.collapsed) {
+            val caret = origSelection.start.coerceIn(0, origText.length)
+            if (deletedLen > caret) return null
+            deletedStart = caret - deletedLen
+            deletedEnd = caret
+        } else {
+            val selMin = origSelection.min.coerceIn(0, origText.length)
+            val selMax = origSelection.max.coerceIn(0, origText.length)
+            val selLen = selMax - selMin
+            if (deletedLen != selLen) return null
+            if (!newSelection.collapsed || newSelection.start.coerceIn(0, newText.length) != selMin) {
+                return null
+            }
+            val matchesPendingStep1 =
+                prevPendingText == origText &&
+                    prevPendingMin == selMin &&
+                    prevPendingMax == selMax
+            if (!matchesPendingStep1 && !isSingleCodePointRange(origText, selMin, selMax)) {
+                return null
+            }
+            deletedStart = selMin
+            deletedEnd = selMax
+        }
+
+        // Confirm the edit was strictly a pure deletion of [deletedStart, deletedEnd).
+        if (!origText.regionMatches(0, newText, 0, deletedStart)) return null
+        if (!origText.regionMatches(deletedEnd, newText, deletedStart, origText.length - deletedEnd)) {
+            return null
+        }
+
+        val range =
+            composerMentionAtomicBackspaceRange(
+                source = origText,
+                selection = TextRange(deletedEnd),
+                mentionUnits = mentionUnits,
+                allHandles = allHandles,
+                composingRange = null,
+                activeTypedHandleStart = activeTypedHandleStart,
+            ) ?: return null
+
+        // Only expand when the IME deleted a strict trailing slice inside the mention unit
+        // (e.g. 1 char or surrogate pair); if the IME or a whole-mention Cut already deleted
+        // up to or past range.first, leave it alone.
+        if (range.first < deletedStart && deletedStart <= newText.length) {
+            return ComposerMentionAtomicBackspaceExpansion(
+                deleteStart = range.first,
+                deleteEnd = deletedStart,
+            )
+        }
+        return null
+    }
+}
+
 /**
  * Mobile touch-keyboard atomic Backspace [InputTransformation]: when the IME deletes backward
  * from the end of a finished mention unit (`[unit.from, unit.to)`) with no active composition,
@@ -665,33 +788,27 @@ internal fun composerMentionAtomicBackspaceInputTransformation(
     mentionUnits: () -> Map<String, ComposerMentionUnit>,
     allHandles: () -> Set<String>,
     activeTypedHandleStart: () -> Int?,
-): InputTransformation = InputTransformation {
-    if (!enabled() || isComposing()) return@InputTransformation
-    val origSel = originalSelection
-    if (!origSel.collapsed) return@InputTransformation
-    val origText = originalText.toString()
-    val newText = asCharSequence().toString()
-    val caret = origSel.start.coerceIn(0, origText.length)
-    val deletedLen = origText.length - newText.length
-    if (deletedLen <= 0 || deletedLen > caret) return@InputTransformation
-    val deletedStart = caret - deletedLen
-    // Confirm the edit was strictly a backward delete ending at caret.
-    if (!origText.regionMatches(0, newText, 0, deletedStart)) return@InputTransformation
-    if (!origText.regionMatches(caret, newText, deletedStart, origText.length - caret)) return@InputTransformation
-    val range =
-        composerMentionAtomicBackspaceRange(
-            source = origText,
-            selection = origSel,
-            mentionUnits = mentionUnits(),
-            allHandles = allHandles(),
-            composingRange = null,
-            activeTypedHandleStart = activeTypedHandleStart(),
-        ) ?: return@InputTransformation
-    // Only expand when the IME deleted inside the mention unit (e.g. 1 char or surrogate pair);
-    // if the IME already deleted up to or past range.first, leave it alone.
-    if (range.first < deletedStart && deletedStart <= length) {
-        replace(range.first, deletedStart, "")
-        selection = TextRange(range.first.coerceIn(0, length))
+): InputTransformation {
+    val state = ComposerMentionAtomicBackspaceState()
+    return InputTransformation {
+        if (!enabled() || isComposing()) {
+            state.reset()
+            return@InputTransformation
+        }
+        val expansion =
+            state.resolveExpansion(
+                origText = originalText.toString(),
+                newText = asCharSequence().toString(),
+                origSelection = originalSelection,
+                newSelection = selection,
+                mentionUnits = mentionUnits(),
+                allHandles = allHandles(),
+                activeTypedHandleStart = activeTypedHandleStart(),
+            ) ?: return@InputTransformation
+        if (expansion.deleteStart < expansion.deleteEnd && expansion.deleteEnd <= length) {
+            replace(expansion.deleteStart, expansion.deleteEnd, "")
+            selection = TextRange(expansion.deleteStart.coerceIn(0, length))
+        }
     }
 }
 
