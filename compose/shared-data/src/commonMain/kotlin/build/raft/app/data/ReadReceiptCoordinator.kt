@@ -195,6 +195,73 @@ class ReadReceiptCoordinator(
         pendingStore?.seqsFor(owner).orEmpty()
 
     /**
+     * #raft-architecture:#67: saved reads of [owner] waiting in the persisted outbox for retry/backoff
+     * replay (or currently being replayed) rather than on their initial in-flight POST.
+     * Reads [pendingStore] under [lock] (matching [enqueue]/[drain] lock order) to avoid TOCTOU races
+     * with completing `ReadReceiptTarget.All` reads, Mark as Unread, or permanent refusals.
+     */
+    @RaftCoreInternalApi fun pendingReplayReadSeqs(owner: ReadReceiptOwner): Map<ChannelId, Long> =
+        synchronized(lock) {
+            val saved = pendingStore?.seqsFor(owner).orEmpty()
+            if (saved.isEmpty()) return@synchronized emptyMap()
+            saved.filter { (channelId, seq) ->
+                val key = ReadReceiptKey(owner, channelId)
+                val acked = acknowledgedSeqs[key]
+                if (acked != null && acked >= seq) return@filter false
+                val queue = channels[key]
+                val freshCovering =
+                    queue != null &&
+                        listOfNotNull(queue.inFlight, queue.pending).any { req ->
+                            if (req.replay) return@any false
+                            when (val target = req.prediction.target) {
+                                ReadReceiptTarget.All -> true
+                                is ReadReceiptTarget.ToSeq -> target.seq >= seq
+                            }
+                        }
+                !freshCovering
+            }
+        }
+
+    /**
+     * #raft-architecture:#67: atomic per-channel snapshot of the highest read seq sent for
+     * ([owner], [channelId]) across acknowledged reads, in-memory queued/in-flight reads, and persisted
+     * outbox reads, plus whether that highest seq sits in the outbox awaiting backoff replay (or is
+     * actively replaying).
+     */
+    @RaftCoreInternalApi fun sentReadSeqSnapshot(owner: ReadReceiptOwner, channelId: ChannelId): ReadReceiptSentSeqSnapshot =
+        synchronized(lock) {
+            val key = ReadReceiptKey(owner, channelId)
+            val acked = acknowledgedSeqs[key]
+            val queue = channels[key]
+            val queued =
+                queue?.let { q ->
+                    listOfNotNull(q.inFlight, q.pending)
+                        .mapNotNull { req -> (req.prediction.target as? ReadReceiptTarget.ToSeq)?.seq }
+                        .maxOrNull()
+                }
+            val saved = pendingStore?.seq(owner, channelId)
+            val sent = listOfNotNull(acked, queued, saved).maxOrNull()
+            val pendingReplay =
+                if (saved == null || sent == null || saved < sent) {
+                    false
+                } else if (acked != null && acked >= saved) {
+                    false
+                } else {
+                    val freshCovering =
+                        queue != null &&
+                            listOfNotNull(queue.inFlight, queue.pending).any { req ->
+                                if (req.replay) return@any false
+                                when (val target = req.prediction.target) {
+                                    ReadReceiptTarget.All -> true
+                                    is ReadReceiptTarget.ToSeq -> target.seq >= saved
+                                }
+                            }
+                    !freshCovering
+                }
+            ReadReceiptSentSeqSnapshot(seq = sent, pendingReplay = pendingReplay)
+        }
+
+    /**
      * #raft-architecture:#67 (web `getPendingReadSeq`): the highest seq a read of [owner] has queued
      * or in flight now, by channel. A live message at or below it is read on arrival: that read
      * passes it. A read of the whole conversation has no seq and is not listed.
@@ -622,13 +689,14 @@ class ReadReceiptCoordinator(
     private sealed interface MutableRequest {
         val prediction: ReadReceiptPrediction
         val waiters: MutableList<CompletableDeferred<DataResult<ReadReceiptResult>>>
+        val replay: Boolean
     }
 
     private data class PendingRequest(
         override val prediction: ReadReceiptPrediction,
         val generation: Long,
         override val waiters: MutableList<CompletableDeferred<DataResult<ReadReceiptResult>>>,
-        val replay: Boolean = false
+        override val replay: Boolean = false
     ) : MutableRequest
 
     private data class InFlightRequest(
@@ -636,7 +704,7 @@ class ReadReceiptCoordinator(
         val generation: Long,
         val request: ReadReceiptRequest,
         override val waiters: MutableList<CompletableDeferred<DataResult<ReadReceiptResult>>>,
-        val replay: Boolean = false,
+        override val replay: Boolean = false,
         val savedSeqAtSend: Long? = null
     ) : MutableRequest
 
@@ -657,6 +725,12 @@ data class ReadReceiptFailure(
 )
 
 data class ReadReceiptOwnerRevocation(val owner: ReadReceiptOwner)
+
+/** #raft-architecture:#67: atomic per-channel sent-read snapshot from [ReadReceiptCoordinator.sentReadSeqSnapshot]. */
+@RaftCoreInternalApi data class ReadReceiptSentSeqSnapshot(
+    val seq: Long?,
+    val pendingReplay: Boolean = false,
+)
 
 sealed interface ReadReceiptRequest {
     val owner: ReadReceiptOwner

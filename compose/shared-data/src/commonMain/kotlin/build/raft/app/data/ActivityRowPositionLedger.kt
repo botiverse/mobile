@@ -248,6 +248,33 @@ import kotlinx.atomicfu.locks.synchronized
     }
 
     /**
+     * #raft-architecture:#67: a held read on arrival for [scopeId] was dropped before sending. Restores
+     * `counts` / `mention` on any kept [ActivityRowAppliedSeq] entries in [suppressed] (seq -> counts/mention)
+     * while preserving `position`, `liveMovedSeq`, and `liveMovedBaseline` so `#66` live-move retention and
+     * lagging-answer merges continue to work accurately.
+     */
+    fun restoreSuppressedApplied(scopeId: String, suppressed: Map<String, Pair<Boolean, Boolean>>) {
+        if (suppressed.isEmpty()) return
+        synchronized(lock) {
+            val kept = states[scopeId] ?: return
+            var changed = false
+            val updatedApplied =
+                kept.applied.map { entry ->
+                    val restored = suppressed[entry.seq]
+                    if (restored != null && ((restored.first && !entry.counts) || (restored.second && !entry.mention))) {
+                        changed = true
+                        entry.copy(counts = entry.counts || restored.first, mention = entry.mention || restored.second)
+                    } else {
+                        entry
+                    }
+                }
+            if (changed) {
+                states[scopeId] = kept.copy(applied = updatedApplied)
+            }
+        }
+    }
+
+    /**
      * The server's read cursor for the conversation, from the durable read-state path (read state v1), which
      * keeps its own versions: its read seq becomes [seq], lower too. The last fold's cursor follows it (its
      * version stays: the checkpoint's), so a later checkpoint fold judges a rewind from the cursor applied here.
@@ -676,5 +703,5 @@ import kotlinx.atomicfu.locks.synchronized
     val row: InboxItem,
     val serverId: String?,
     val origin: ActivityAuditFollowupOrigin,
-    val cause: String = "",
+    var cause: String = "",
 )
