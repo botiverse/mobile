@@ -74,6 +74,7 @@ import build.raft.app.settings.rememberSettingsWebViewHostAuthBinding
 import build.raft.app.settings.settingsWebViewAuthStorageJavaScript
 import build.raft.app.settings.settingsWebViewErrorBody
 import build.raft.app.settings.standaloneSettingsWebBaseUrl
+import build.raft.app.shell.authenticatedRouteOwnerOrNull
 import build.raft.app.shell.openRaftPage
 import build.raft.app.shell.raftBottomSafeAreaPadding
 import build.raft.app.shell.raftShellStoreScope
@@ -94,9 +95,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 internal const val RAFT_ARTIFACT_VIEWER_PAGE = "compose_artifact_viewer"
+internal const val RAFT_ARTIFACT_VIEWER_STANDALONE_WINDOW_KEY = "slockArtifactStandaloneWindow"
 private const val VIEWER_ARTIFACT_ID = "artifactId"
 private const val VIEWER_VERSION = "artifactVersion"
 private const val VIEWER_CONVERSATION_ID = "conversationId"
+private const val VIEWER_ARTIFACT_TITLE = "artifactTitle"
 private const val VIEWER_OPENING_PANEL = "openingPanel"
 private const val VIEWER_OPENING_COMMENT_ID = "openingCommentId"
 
@@ -140,6 +143,14 @@ internal fun JSONObject.raftArtifactViewerOpeningOrNull(): RaftArtifactViewerOpe
         panel = optString(VIEWER_OPENING_PANEL),
         commentId = optString(VIEWER_OPENING_COMMENT_ID),
     ).normalizedOrNull()
+
+/** True when this viewer is the root of an independent iPadOS Artifact `UIWindowScene` (`#proj-mobile:#742`). */
+internal fun JSONObject.raftArtifactViewerIsStandaloneWindow(): Boolean =
+    optBoolean(RAFT_ARTIFACT_VIEWER_STANDALONE_WINDOW_KEY, false)
+
+/** Optional initial title carried by a standalone Artifact window's launch/restoration payload. */
+internal fun JSONObject.raftArtifactViewerInitialTitleOrNull(): String? =
+    optString(VIEWER_ARTIFACT_TITLE).trim().takeIf { it.isNotEmpty() }
 
 internal fun JSONObject.raftArtifactViewerTargetOrNull(): ArtifactLinkTarget? {
     // `pt_…` or a short id, as the link wrote it.
@@ -202,7 +213,12 @@ internal fun raftArtifactViewerSessionScript(
     scope: RaftArtifactViewerScope,
     session: StoredAuthSession?,
     binding: SettingsWebViewHostAuthBinding?,
-): String = raftArtifactViewerGuardedScript(scope.webOrigin, settingsWebViewAuthStorageJavaScript(session, binding))
+    includeLastServerSlug: Boolean = true,
+): String =
+    raftArtifactViewerGuardedScript(
+        scope.webOrigin,
+        settingsWebViewAuthStorageJavaScript(session, binding, includeLastServerSlug = includeLastServerSlug),
+    )
 
 /** The viewer's shell context from any page: stores, scope, environment. */
 private class RaftArtifactViewerHost(
@@ -788,6 +804,8 @@ private fun RaftArtifactViewerScreen() {
     fun closePage() = pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage()
     // In the wide layout's Artifact column the column's Back closes it (only while it is on screen): this one is off.
     val inColumn = LocalRaftArtifactViewerInColumn.current
+    val standaloneWindow = remember(params.toString()) { params.raftArtifactViewerIsStandaloneWindow() }
+    val initialStandaloneTitle = remember(params.toString()) { params.raftArtifactViewerInitialTitleOrNull() }
     // System Back (#proj-workspace:#512): back in the page's own history first (its full-screen table,
     // in-page switches), then close ([RaftArtifactViewerSystemBack]).
     val systemBack = remember { RaftArtifactViewerSystemBack() }
@@ -828,16 +846,23 @@ private fun RaftArtifactViewerScreen() {
     var desktopModeChosen by remember(inColumn) { mutableStateOf(desktopModePreference?.read() == true) }
     val desktopModeOffered = desktopModePreference != null && raftArtifactViewerOffersDesktopModeHere()
     val desktopMode = desktopModeOffered && desktopModeChosen
-    // The float window: not in the Artifact column, and only with the in-app browser it floats in. Known at boot, as the
-    // `hostMenu` that names it ([raftArtifactViewerHostMenu]) must be.
-    val floatWindowOffered = raftArtifactViewerOffersFloatWindow(inColumn, raftPlatformSupportsInAppBrowser())
+    // The float window: not in the Artifact column, not in a standalone Artifact window, and only with the in-app
+    // browser it floats in. Known at boot, as the `hostMenu` that names it ([raftArtifactViewerHostMenu]) must be.
+    val floatWindowOffered =
+        raftArtifactViewerOffersFloatWindow(
+            inColumn = inColumn,
+            supportsInAppBrowser = raftPlatformSupportsInAppBrowser(),
+            standaloneWindow = standaloneWindow,
+        )
     if (target == null) {
         RaftArtifactViewerFrame(title = stringResource(Res.string.artifacts_app_name), onBack = ::closePage) {
             RaftArtifactViewerUnavailable(onClose = ::closePage)
         }
         return
     }
-    val scope = remember(params.toString()) { host.scope() }
+    val initialScope = remember(params.toString()) { host.scope() }
+    var scope by remember(params.toString()) { mutableStateOf(initialScope) }
+    var standaloneHydrating by remember(params.toString()) { mutableStateOf(standaloneWindow && initialScope == null) }
     val webBaseUrl = remember(params.toString()) { host.webBaseUrl }
     // The conversation it was opened from (`hostConversation`): the page's title then lists the Artifacts
     // recently opened there, and picking one (or tapping a Feed Artifact row in full-screen viewers)
@@ -918,6 +943,48 @@ private fun RaftArtifactViewerScreen() {
     val sessionRecovery = remember(params.toString()) { RaftArtifactViewerSessionRecoveryGuard() }
     val sessionRecoveryClock = remember(params.toString()) { kotlin.time.TimeSource.Monotonic.markNow() }
     val authStore = remember(host) { host.sharedStores.authStore(host.storeScope) }
+    // Cold-restore async scope hydration for standalone iPad Artifact windows (#proj-mobile:#742):
+    // when iPadOS restores an Artifact scene before AppShell boots, `replyCacheAuthContext` starts
+    // null. Hydrate auth binding + read session, verify (environmentId, accountId) match (destroying
+    // the scene on mismatch/signed-out), and strictly verify pinned server membership (showing
+    // Unavailable + Close Window if removed; never falling back to `session.selectedServerId`).
+    LaunchedEffect(params.toString(), standaloneWindow) {
+        if (!standaloneWindow || scope != null) return@LaunchedEffect
+        val expectedOwner = params.authenticatedRouteOwnerOrNull()
+        runCatchingPreservingCancellation { host.sharedStores.ensureCurrentAuthBinding() }
+        val restoredSession = runCatchingPreservingCancellation { authStore.readSession() }.getOrNull()
+        val activeEnv = host.sharedStores.apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
+        when (
+            val result =
+                resolveStandaloneArtifactColdRestore(
+                    expectedOwner = expectedOwner,
+                    activeEnvironmentId = activeEnv,
+                    webBaseUrl = webBaseUrl,
+                    session = restoredSession,
+                )
+        ) {
+            is RaftStandaloneArtifactColdRestoreResult.Ready -> {
+                scope = result.scope
+                if (header == null) {
+                    header = RaftArtifactViewerMemory.cache.header(result.scope, shown.canonicalId)
+                }
+                standaloneHydrating = false
+            }
+            is RaftStandaloneArtifactColdRestoreResult.ServerRemoved -> {
+                standaloneHydrating = false
+                raftLogWarn(RAFT_ARTIFACT_VIEWER_DIAGNOSTICS_TAG, "artifact_viewer_standalone_restore reason=server_removed")
+                bodyState = RaftArtifactViewerBodyState.Unavailable
+            }
+            is RaftStandaloneArtifactColdRestoreResult.CloseWindow -> {
+                standaloneHydrating = false
+                raftLogWarn(
+                    RAFT_ARTIFACT_VIEWER_DIAGNOSTICS_TAG,
+                    "artifact_viewer_standalone_restore reason=${result.reason} action=close_window",
+                )
+                closePage()
+            }
+        }
+    }
     // The page holds only the access token: refreshed ahead of its expiry while shown, and on a sign-out.
     val accessTokenRefresher =
         remember(host, authStore) {
@@ -939,7 +1006,7 @@ private fun RaftArtifactViewerScreen() {
     // When returning to an already-loaded parked Artifact slot that drew its own bar (`hostToolbar=1`),
     // start with `pageDrawsBar = true` on Frame 1 so neither the native header nor a loading cover flashes.
     val initialWarmBarReady =
-        remember(params.toString(), scope, target, initialSession?.accessToken, conversationId, hostHead, langTag, useMultiSlot, activeOpening) {
+        remember(params.toString(), scope, target, initialSession?.accessToken, conversationId, hostHead, langTag, useMultiSlot, activeOpening, standaloneWindow) {
             raftArtifactViewerInitialWarmBarReady(
                 desktopModeOffered = desktopModeOffered,
                 floatWindowOffered = floatWindowOffered,
@@ -951,6 +1018,7 @@ private fun RaftArtifactViewerScreen() {
                 langTag = langTag,
                 useMultiSlot = useMultiSlot,
                 reloadIfShowsTarget = activeOpening?.normalizedOrNull()?.commentId != null,
+                standaloneWindow = standaloneWindow,
             )
         }
     // The page draws the only bar (`hostToolbar=1`, shown, no load error): this one is left out.
@@ -968,6 +1036,7 @@ private fun RaftArtifactViewerScreen() {
                 hostHead = bootHostHead,
                 langTag = langTag,
                 useMultiSlot = useMultiSlot,
+                standaloneWindow = standaloneWindow,
             )
         }
 
@@ -1053,6 +1122,15 @@ private fun RaftArtifactViewerScreen() {
             return@LaunchedEffect
         }
         val leaving = bodyState as? RaftArtifactViewerBodyState.Left ?: return@LaunchedEffect
+        if (standaloneWindow && leaving.navigation is RaftArtifactViewerNavigation.OpenMessage) {
+            // In a standalone iPad Artifact window, opening a message/conversation link foregrounds
+            // the main shell window without closing the Artifact window (#proj-mobile:#742).
+            host.bridge.log("artifact_viewer_left action=open_message_foreground_shell to=${leaving.to}")
+            RaftMessageLinkIngress.accept(leaving.navigation.url, "artifact_viewer", webBaseUrl)
+            raftPlatformForegroundMainShellForServer(scope?.serverId)
+            bodyState = RaftArtifactViewerBodyState.Viewing
+            return@LaunchedEffect
+        }
         if (activeSlotKey != null) {
             RaftArtifactViewerMemory.cache.forgetKeptDocument(scope, activeSlotKey)
             raftWebViewKeepAliveDrop(activeSlotKey)
@@ -1110,14 +1188,28 @@ private fun RaftArtifactViewerScreen() {
         }
     }
     val viewing = bodyState == RaftArtifactViewerBodyState.Viewing
+    val displayTitle =
+        header?.title?.ifBlank { null }
+            ?: initialStandaloneTitle?.takeIf { shown.key == target.key }
+            ?: untitled
+    // Keep standalone iPad window title (Stage Manager / App Switcher) and restoration activity in sync.
+    LaunchedEffect(standaloneWindow, host.storeScope.shellInstanceId, shown.id, addressed?.version, shown.version, displayTitle) {
+        if (!standaloneWindow) return@LaunchedEffect
+        raftPlatformUpdateStandaloneArtifactWindow(
+            shellInstanceId = host.storeScope.shellInstanceId,
+            artifactId = shown.id,
+            version = addressed?.version ?: shown.version,
+            title = displayTitle.takeIf { it != untitled },
+        )
+    }
     var floatingToMiniWindow by remember(params.toString()) { mutableStateOf(false) }
-    DisposableEffect(inColumn, shown.key) {
+    DisposableEffect(inColumn, standaloneWindow, shown.key) {
         val windowKey = shown.key
-        if (!inColumn) {
+        if (!inColumn && !standaloneWindow) {
             RaftFloatingWindowCoordinator.process.onArtifactEnteredFullScreen(windowKey)
         }
         onDispose {
-            if (!inColumn) {
+            if (!inColumn && !standaloneWindow) {
                 RaftFloatingWindowCoordinator.process.onArtifactFullScreenClosed(
                     windowKey = windowKey,
                     keepFloating = floatingToMiniWindow,
@@ -1180,7 +1272,7 @@ private fun RaftArtifactViewerScreen() {
     // load error, unavailable) this bar has Back, the title, and a ⋮ with Desktop Mode / Float
     // window when offered; nothing shows twice.
     RaftArtifactViewerScreenFrame(
-        title = header?.title?.ifBlank { untitled } ?: untitled,
+        title = displayTitle,
         // The bar's Back closes, unless the page's overlay is open: then it closes that first.
         onBack = { backIntercept.onBack(::closePage) },
         desktopMode = desktopMode.takeIf { desktopModeOffered && viewing },
@@ -1194,6 +1286,7 @@ private fun RaftArtifactViewerScreen() {
                 onMinimizeToFloat = if (canFloatWindow) ({ minimizeToMiniWindow("bar") }) else null,
             ),
     ) {
+        val resolvedScope = scope
         when (bodyState) {
             RaftArtifactViewerBodyState.Unavailable -> RaftArtifactViewerUnavailable(onClose = ::closePage)
             is RaftArtifactViewerBodyState.Left -> Unit
@@ -1201,27 +1294,31 @@ private fun RaftArtifactViewerScreen() {
             is RaftArtifactViewerBodyState.RecoveringSession ->
                 RaftArtifactViewerSplashCover(splashKinds, splashOpenedAt, desktopMode)
             RaftArtifactViewerBodyState.Viewing ->
-                if (scope == null) {
-                    // An unknown viewer scope reuses nothing and keeps nothing: replace in place when
-                    // standalone (or push over the shell and dismiss the column when inColumn) if a
-                    // session and shell scope exist, else fall back to the browser and close this page.
-                    LaunchedEffect(Unit) {
-                        raftLogWarn(RAFT_ARTIFACT_VIEWER_DIAGNOSTICS_TAG, "artifact_viewer_browser_fallback reason=no_scope")
-                        val hasSession = runCatchingPreservingCancellation { authStore.readSession() }.getOrNull() != null
-                        val configuredWebBaseUrl = standaloneSettingsWebBaseUrl(host.sharedStores.apiEnvironmentStore)
-                        val openedInApp =
-                            hasSession &&
-                                pager.openRaftOwnWebPage(
-                                    rawUrl = pageUrl,
-                                    storeScopeOverride = host.openStoreScope,
-                                    activeWebBaseUrl = configuredWebBaseUrl,
-                                    replaceCurrentPage = !inColumn,
-                                )
-                        if (!openedInApp) {
-                            host.bridge.openUrl(pageUrl, inBrowser = true)
-                        }
-                        if (!openedInApp || inColumn) {
-                            closePage()
+                if (standaloneHydrating) {
+                    RaftArtifactViewerSplashCover(splashKinds, splashOpenedAt, desktopMode, headerOverlaid = true)
+                } else if (resolvedScope == null) {
+                    if (!standaloneWindow) {
+                        // An unknown viewer scope reuses nothing and keeps nothing: replace in place when
+                        // standalone (or push over the shell and dismiss the column when inColumn) if a
+                        // session and shell scope exist, else fall back to the browser and close this page.
+                        LaunchedEffect(Unit) {
+                            raftLogWarn(RAFT_ARTIFACT_VIEWER_DIAGNOSTICS_TAG, "artifact_viewer_browser_fallback reason=no_scope")
+                            val hasSession = runCatchingPreservingCancellation { authStore.readSession() }.getOrNull() != null
+                            val configuredWebBaseUrl = standaloneSettingsWebBaseUrl(host.sharedStores.apiEnvironmentStore)
+                            val openedInApp =
+                                hasSession &&
+                                    pager.openRaftOwnWebPage(
+                                        rawUrl = pageUrl,
+                                        storeScopeOverride = host.openStoreScope,
+                                        activeWebBaseUrl = configuredWebBaseUrl,
+                                        replaceCurrentPage = !inColumn,
+                                    )
+                            if (!openedInApp) {
+                                host.bridge.openUrl(pageUrl, inBrowser = true)
+                            }
+                            if (!openedInApp || inColumn) {
+                                closePage()
+                            }
                         }
                     }
                 } else {
@@ -1230,13 +1327,14 @@ private fun RaftArtifactViewerScreen() {
                             systemBack = systemBack,
                             backIntercept = backIntercept,
                             host = host,
-                            scope = scope,
+                            scope = resolvedScope,
                             target = bodyTarget,
                             conversationId = conversationId,
                             opening = activeOpening,
                             hostHead = hostHead,
                             langTag = langTag,
                             useMultiSlot = useMultiSlot,
+                            standaloneWindow = standaloneWindow,
                             initialSession = raftArtifactViewerInitialSessionForRetry(initialSession, webRetry),
                             pageUrl = embeddedPageUrl,
                             controller = controller,
@@ -1260,7 +1358,7 @@ private fun RaftArtifactViewerScreen() {
                                 // cache until its summary is read (keyed by [shown]).
                                 shown = next
                                 addressed = null
-                                header = RaftArtifactViewerMemory.cache.header(scope, next.canonicalId)
+                                header = RaftArtifactViewerMemory.cache.header(resolvedScope, next.canonicalId)
                             },
                             onDownload = { download ->
                                 // A file the page saves, kept in the app as a browser keeps it
@@ -1268,7 +1366,7 @@ private fun RaftArtifactViewerScreen() {
                                 downloadScope.launch {
                                     raftArtifactViewerSaveDownload(
                                         host = host,
-                                        scope = scope,
+                                        scope = resolvedScope,
                                         download = download,
                                         savedMessage = downloadSaved,
                                         savedToDownloadsMessage = downloadSavedToDownloads,
@@ -1356,6 +1454,7 @@ private fun RaftArtifactViewerWebBody(
     hostHead: Int?,
     langTag: String?,
     useMultiSlot: Boolean,
+    standaloneWindow: Boolean = false,
     initialSession: StoredAuthSession?,
     pageUrl: String,
     controller: RaftWebViewController,
@@ -1424,7 +1523,7 @@ private fun RaftArtifactViewerWebBody(
     // Artifacts in the LRU pool.
     val normalizedOpening = opening.normalizedOrNull()
     val keptResolution =
-        remember(scope, target, useMultiSlot, normalizedOpening) {
+        remember(scope, target, useMultiSlot, normalizedOpening, standaloneWindow) {
             resolveRaftArtifactViewerKeptSlot(
                 scope = scope,
                 target = target,
@@ -1436,6 +1535,7 @@ private fun RaftArtifactViewerWebBody(
                 reloadIfShowsTarget = normalizedOpening?.commentId != null,
                 desktopModeOffered = desktopModeOffered,
                 floatWindowOffered = floatWindowOffered,
+                standaloneWindow = standaloneWindow,
                 onDroppedReason = { reason ->
                     if (reason.contains("embed_contract_missing")) {
                         raftLogWarn(RAFT_ARTIFACT_VIEWER_DIAGNOSTICS_TAG, "artifact_viewer_kept_dropped reason=$reason")
@@ -1464,6 +1564,7 @@ private fun RaftArtifactViewerWebBody(
             hostHead = documentHostHead,
             langTag = langTag,
             useMultiSlot = useMultiSlot,
+            standaloneWindow = standaloneWindow,
         )
     // A rotation synced into the shown document: it is parked with this session.
     LaunchedEffect(session.accessToken, activeSlotKey) {
@@ -1616,9 +1717,9 @@ private fun RaftArtifactViewerWebBody(
             // move) and the splash state stays as it is.
             raftLogInfo(RAFT_ARTIFACT_VIEWER_DIAGNOSTICS_TAG, "artifact_viewer_switched where=in_place version=${switched.version ?: "latest"}")
             val previousSlotKey =
-                raftArtifactViewerSlotKey(scope, shownTarget, conversationId, documentHostHead, langTag, useMultiSlot)
+                raftArtifactViewerSlotKey(scope, shownTarget, conversationId, documentHostHead, langTag, useMultiSlot, standaloneWindow)
             val nextSlotKey =
-                raftArtifactViewerSlotKey(scope, switched, conversationId, documentHostHead, langTag, useMultiSlot)
+                raftArtifactViewerSlotKey(scope, switched, conversationId, documentHostHead, langTag, useMultiSlot, standaloneWindow)
             shownTarget = switched
             latestAddressedTarget = switched
             // Another Artifact in the same document: it asks for its own orientation (B never keeps A's landscape).
@@ -1726,15 +1827,19 @@ private fun RaftArtifactViewerWebBody(
         }
     }
     val injected =
-        remember(scope, session.accessToken, binding?.webViewGeneration, desktopMode) {
-            raftArtifactViewerInjectedScript(scope.webOrigin, raftArtifactViewerSessionScript(scope, session, binding), desktopMode)
+        remember(scope, session.accessToken, binding?.webViewGeneration, desktopMode, standaloneWindow) {
+            raftArtifactViewerInjectedScript(
+                scope.webOrigin,
+                raftArtifactViewerSessionScript(scope, session, binding, includeLastServerSlug = !standaloneWindow),
+                desktopMode,
+            )
         }
     LaunchedEffect(documentReady, navigated) {
         if (!documentReady || navigated) return@LaunchedEffect
         val script =
             raftArtifactViewerNavigateScript(
                 scope.webOrigin,
-                settingsWebViewAuthStorageJavaScript(session, binding),
+                settingsWebViewAuthStorageJavaScript(session, binding, includeLastServerSlug = !standaloneWindow),
                 target,
                 conversationId,
                 hostHead,
@@ -1797,6 +1902,12 @@ private fun RaftArtifactViewerWebBody(
                     host.bridge.log("artifact_viewer_host_open result=column_closes")
                     left = true
                     currentOnLeave(RaftArtifactViewerNavigation.OpenMessage(openTarget.url), raftArtifactViewerLogDestination(openTarget.url))
+                } else if (standaloneWindow) {
+                    // Standalone iPad Artifact window: deliver the message link and foreground an existing main shell
+                    // without closing the Artifact window (#proj-mobile:#742).
+                    host.bridge.log("artifact_viewer_host_open result=foreground_main_shell to=${raftArtifactViewerLogDestination(openTarget.url)}")
+                    RaftMessageLinkIngress.accept(openTarget.url, "artifact_viewer", scope.webOrigin)
+                    raftPlatformForegroundMainShellForServer(scope.serverId)
                 } else {
                     // Over the viewer, which stays as it is: Back from the conversation returns to this Artifact.
                     host.bridge.log("artifact_viewer_host_open result=opened_over to=${raftArtifactViewerLogDestination(openTarget.url)}")
@@ -1931,10 +2042,22 @@ private fun RaftArtifactViewerWebBody(
             // the document actually parked under [currentActiveSlotKey], and never leave an un-embedded or
             // stale-scope document parked in keep-alive.
             val slotKey = currentActiveSlotKey
+            if (standaloneWindow) {
+                // Standalone iPad Artifact windows own their scene lifecycle: drop their slot on dispose
+                // so closed windows never occupy the main window's LRU WebView pool (#proj-mobile:#742).
+                RaftArtifactViewerMemory.cache.forgetKeptDocument(scope, slotKey)
+                raftWebViewKeepAliveDrop(slotKey)
+                return@onDispose
+            }
             val parked = raftWebViewKeptDocument(slotKey) ?: return@onDispose
-            if (host.scope() != scope) {
-                RaftArtifactViewerMemory.clear()
-                raftWebViewKeepAliveClear()
+            if (liveScope != scope) {
+                if (liveScope == null || liveScope.accountSubject != scope.accountSubject) {
+                    RaftArtifactViewerMemory.clear()
+                    raftWebViewKeepAliveClear()
+                } else {
+                    RaftArtifactViewerMemory.cache.forgetKeptDocument(scope, slotKey)
+                    raftWebViewKeepAliveDrop(slotKey)
+                }
                 return@onDispose
             }
             if (!raftArtifactViewerKeptDocumentHasEmbedContract(parked)) {
@@ -2118,9 +2241,27 @@ private fun RaftArtifactViewerWebBody(
                                 RaftWebViewDownload.Url(blocked.trim(), pageFileName = null, contentDisposition = null, mimeType = null)
                             }
                         )
-                    is RaftArtifactViewerBlockedTarget.OpenMessage -> RaftMessageLinkIngress.accept(routed.url, "artifact_viewer", scope.webOrigin)
+                    is RaftArtifactViewerBlockedTarget.OpenMessage -> {
+                        RaftMessageLinkIngress.accept(routed.url, "artifact_viewer", scope.webOrigin)
+                        if (standaloneWindow) {
+                            raftPlatformForegroundMainShellForServer(scope.serverId)
+                        }
+                    }
                     is RaftArtifactViewerBlockedTarget.OpenArtifact ->
-                        if (!inColumn || !host.pager.openRaftArtifactViewerPage(routed.target, host.openStoreScope)) {
+                        if (standaloneWindow) {
+                            controller.evaluateJavaScript(
+                                raftArtifactViewerNavigateScript(
+                                    scope.webOrigin,
+                                    settingsWebViewAuthStorageJavaScript(session, binding, includeLastServerSlug = false),
+                                    routed.target,
+                                    conversationId,
+                                    hostHead,
+                                    raftEmbeddedWebLangTag(),
+                                    desktopModeOffered = desktopModeOffered,
+                                    floatWindowOffered = floatWindowOffered,
+                                ),
+                            )
+                        } else if (!inColumn || !host.pager.openRaftArtifactViewerPage(routed.target, host.openStoreScope)) {
                             RaftArtifactLinkInbox.Process.submit(routed.target, "artifact_viewer")
                         }
                     RaftArtifactViewerBlockedTarget.Ignore -> {
@@ -2132,7 +2273,7 @@ private fun RaftArtifactViewerWebBody(
                                 controller.evaluateJavaScript(
                                     raftArtifactViewerNavigateScript(
                                         scope.webOrigin,
-                                        settingsWebViewAuthStorageJavaScript(session, binding),
+                                        settingsWebViewAuthStorageJavaScript(session, binding, includeLastServerSlug = !standaloneWindow),
                                         ArtifactLinkTarget(shownTarget.id, sameArtifact.version),
                                         conversationId,
                                         hostHead,

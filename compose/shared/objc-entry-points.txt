@@ -34,6 +34,14 @@ callable build.raft.app.RaftIosProductEventsHost.*
 callable build.raft.app.RaftIosProductEventsHost.Companion.*
 callable build.raft.app.RaftIosQaSessionBootstrapBridge.*
 callable build.raft.app.RaftIosQaSessionBootstrapBridge.Companion.*
+function build.raft.app.RaftIosStandaloneArtifactWindowBridge.dismissAll
+function build.raft.app.RaftIosStandaloneArtifactWindowBridge.foregroundMainShell
+function build.raft.app.RaftIosStandaloneArtifactWindowBridge.openWindow
+function build.raft.app.RaftIosStandaloneArtifactWindowBridge.supportsStandaloneWindow
+function build.raft.app.RaftIosStandaloneArtifactWindowBridge.updateWindow
+callable build.raft.app.RaftIosStandaloneArtifactWindowBridge.Companion.*
+callable build.raft.app.RaftIosStandaloneArtifactWindowHost.*
+callable build.raft.app.RaftIosStandaloneArtifactWindowHost.Companion.*
 function build.raft.app.RaftIosUnhandledExceptionSink.recordHandsUnhandledException
 function build.raft.app.RaftIosUnhandledExceptionSink.recordUnhandledException
 callable build.raft.app.RaftIosUnhandledExceptionSink.Companion.*

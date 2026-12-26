@@ -59,6 +59,109 @@ class RaftArtifactViewerCacheTest {
     }
 
     @Test
+    fun sameAccountAcrossMultipleServersPreservesEachServersHeadersAndKeptSlots() {
+        val drops = mutableListOf<Unit>()
+        val slotDrops = mutableListOf<String>()
+        val cache =
+            RaftArtifactViewerCache(
+                onKeptDocumentDropped = { drops += Unit },
+                onKeptSlotDropped = { slotDrops += it },
+            )
+        val otherTarget = ArtifactLinkTarget("pt_0b6f1c2e-5d4a-4c3b-9a8e-7f6d5c4b3a21")
+        val otherHeader = RaftArtifactViewerHeader(otherTarget.id, "Other Server Doc", ArtifactKind.Html, 2)
+        val mayaSlot = maya.artifactKeepAliveKey(target, standaloneWindow = true)
+        val otherServerSlot = mayaOtherServer.artifactKeepAliveKey(otherTarget)
+
+        cache.remember(maya, header)
+        assertTrue(cache.rememberKeptDocument(maya, target, pageUrl, token, slotKey = mayaSlot, renderedArtifact = true))
+        drops.clear()
+        slotDrops.clear()
+
+        // Switching servers in the main window must not clear or evict an open Artifact window on server 1.
+        cache.remember(mayaOtherServer, otherHeader)
+        assertTrue(
+            cache.rememberKeptDocument(
+                mayaOtherServer,
+                otherTarget,
+                "$web/artifacts/${otherTarget.id}",
+                token,
+                slotKey = otherServerSlot,
+                renderedArtifact = true,
+            ),
+        )
+        assertTrue(drops.isEmpty(), "server switch within the same account must not clear all kept WebViews")
+        assertTrue(slotDrops.isEmpty())
+        assertEquals(header, cache.header(maya, target.id))
+        assertEquals(otherHeader, cache.header(mayaOtherServer, otherTarget.id))
+        assertNull(cache.header(maya, otherTarget.id), "headers remain isolated per serverId")
+        assertNull(cache.header(mayaOtherServer, target.id), "headers remain isolated per serverId")
+        assertTrue(cache.keptDocumentShows(maya, target, mayaSlot))
+        assertTrue(cache.keptDocumentShows(mayaOtherServer, otherTarget, otherServerSlot))
+
+        // Evicting a 403/404 Artifact in server 2 leaves server 1 untouched.
+        cache.evict(mayaOtherServer, otherTarget.id)
+        assertNull(cache.header(mayaOtherServer, otherTarget.id))
+        assertEquals(listOf(otherServerSlot), slotDrops)
+        assertEquals(header, cache.header(maya, target.id))
+        assertTrue(cache.keptDocumentShows(maya, target, mayaSlot))
+
+        // Dropping standalone slots for server 1 leaves main-window slots untouched.
+        val mainSlotServer1 = maya.artifactKeepAliveKey(target, standaloneWindow = false)
+        assertTrue(cache.rememberKeptDocument(maya, target, pageUrl, token, slotKey = mainSlotServer1))
+        slotDrops.clear()
+        cache.dropStandaloneSlots(maya.serverId, target.canonicalId)
+        assertEquals(listOf(mayaSlot), slotDrops)
+        assertFalse(cache.keptDocumentShows(maya, target, mayaSlot))
+        assertTrue(cache.keptDocumentShows(maya, target, mainSlotServer1))
+
+        // Switching account still clears every server's headers and kept slots.
+        cache.remember(someoneElse, header.copy(title = "Other Account"))
+        assertTrue(drops.isNotEmpty())
+        assertNull(cache.header(maya, target.id))
+        assertFalse(cache.keptDocumentShows(maya, target, mainSlotServer1))
+    }
+
+    @Test
+    fun standaloneWindowSlotKeysIsolateFromMainWindowAndNeverPromoteMainPrewarm() {
+        val mainKey = raftArtifactViewerSlotKey(maya, target, conversationId = "ch-1", hostHead = null, langTag = "en", useMultiSlot = true, standaloneWindow = false)
+        val standaloneKey = raftArtifactViewerSlotKey(maya, target, conversationId = "ch-1", hostHead = null, langTag = "en", useMultiSlot = true, standaloneWindow = true)
+        assertTrue(standaloneKey.endsWith(RAFT_ARTIFACT_VIEWER_STANDALONE_WINDOW_SLOT_SUFFIX))
+        assertTrue(mainKey != standaloneKey)
+
+        val cache = cache()
+        val warmUrl = raftArtifactViewerWarmUrl(web, conversationId = "ch-1", hostHead = null, langTag = "en")
+        cache.markKeptWarm(maya, token, conversationId = "ch-1", hostHead = null, langTag = "en", slotKey = maya.keepAliveKey)
+        var promoted = false
+        val resolution =
+            resolveRaftArtifactViewerKeptSlot(
+                scope = maya,
+                target = target,
+                accessToken = token,
+                conversationId = "ch-1",
+                hostHead = null,
+                langTag = "en",
+                useMultiSlot = true,
+                cache = cache,
+                readKept = { key ->
+                    if (key == maya.keepAliveKey) {
+                        RaftWebViewKeptDocument(src = warmUrl, currentUrl = warmUrl, loaded = true)
+                    } else {
+                        null
+                    }
+                },
+                promoteKept = { _, _ ->
+                    promoted = true
+                    true
+                },
+                standaloneWindow = true,
+            )
+        assertFalse(promoted, "standalone windows must not promote main-window prewarm slots")
+        assertFalse(resolution.promotedPrewarm)
+        assertNull(resolution.document)
+        assertEquals(standaloneKey, resolution.slotKey)
+    }
+
+    @Test
     fun forbiddenOrNotFoundDropsTheCachedCopyAndTheKeptDocument() {
         val drops = mutableListOf<Unit>()
         val cache = cache(drops)

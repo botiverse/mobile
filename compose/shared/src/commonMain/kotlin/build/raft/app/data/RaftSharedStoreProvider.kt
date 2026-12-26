@@ -1503,6 +1503,7 @@ internal class RaftSharedStoreProvider private constructor(
                 build.raft.app.RaftFloatingWindowCoordinator.process.clearAll()
                 build.raft.app.RaftArtifactViewerMemory.clear()
                 build.raft.app.raftWebViewKeepAliveClear()
+                build.raft.app.raftPlatformDismissAllStandaloneArtifactWindows("auth_session_cleared")
                 RaftModelLabelCatalogs.clear()
                 // Non-thread screen warm caches (#proj-mobile:#386): cleared synchronously on sign-out.
                 shellRuntimeAccountUsageStores.entries().forEach { (_, store) -> store.clearSync() }
@@ -4779,6 +4780,9 @@ internal class RaftSharedStoreProvider private constructor(
         val conversation = conversationServerBinding(scope) ?: return window
         return conversation.identity(window)
     }
+
+    internal suspend fun ensureCurrentAuthBinding(): Boolean =
+        realtimeAuthorityProvider.ensureCurrentAuthBinding()
 
     /**
      * Synchronous identity-only owner used only while serializing a child

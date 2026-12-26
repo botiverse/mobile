@@ -35,6 +35,7 @@ import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.members.MEMBERS_PAGE
 import build.raft.app.members.MEMBER_DETAIL_PAGE
+import build.raft.app.compat.module.RouterModule
 import build.raft.app.compat.pager.Pager
 
 /** Executable inventory of independently mounted authenticated production routes. */
@@ -113,6 +114,9 @@ internal fun AuthenticatedProductRouteEffect(
     val hasExplicitShellScope = remember(params.toString()) {
         params.raftShellStoreScopeOrNull() != null
     }
+    val isStandaloneArtifactWindow = remember(params.toString()) {
+        route == AuthenticatedProductRoute.ArtifactViewer && params.raftArtifactViewerIsStandaloneWindow()
+    }
     val sharedStores = remember(bridge) { RaftSharedStoreRegistry.get(bridge) }
     val authStore = remember(sharedStores, storeScope) { sharedStores.authStore(storeScope) }
     val sessionExpiredMessage = stringResource(Res.string.auth_error_session_expired)
@@ -120,14 +124,23 @@ internal fun AuthenticatedProductRouteEffect(
         enabled = hasExplicitShellScope,
         authStore = authStore,
     ) { signal ->
-        bridge.logWarn(
-            "authenticated_route_terminal page=${route.pageName} " +
-                "generation=${signal.generation ?: 0L} " +
-                "reason=${signal.reason.name.lowercase()} action=replace_login"
-        )
-        pager.openLoginReplacingCurrentPage(
-            authenticatedRouteTerminalLoginMessage(signal, sessionExpiredMessage)
-        )
+        if (isStandaloneArtifactWindow) {
+            bridge.logWarn(
+                "authenticated_route_terminal page=${route.pageName} " +
+                    "generation=${signal.generation ?: 0L} " +
+                    "reason=${signal.reason.name.lowercase()} action=close_standalone_window"
+            )
+            pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage()
+        } else {
+            bridge.logWarn(
+                "authenticated_route_terminal page=${route.pageName} " +
+                    "generation=${signal.generation ?: 0L} " +
+                    "reason=${signal.reason.name.lowercase()} action=replace_login"
+            )
+            pager.openLoginReplacingCurrentPage(
+                authenticatedRouteTerminalLoginMessage(signal, sessionExpiredMessage)
+            )
+        }
     }
 }
 

@@ -1150,13 +1150,52 @@ final class RaftIosAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
         configurationForConnecting connectingSceneSession: UISceneSession,
         options: UIScene.ConnectionOptions
     ) -> UISceneConfiguration {
-        UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
+        let isArtifactWindow =
+            connectingSceneSession.configuration.name == RaftIosArtifactWindowContract.sceneConfigurationName ||
+            options.userActivities.contains(where: {
+                $0.activityType == RaftIosArtifactWindowContract.userActivityType
+            }) ||
+            connectingSceneSession.stateRestorationActivity?.activityType == RaftIosArtifactWindowContract.userActivityType
+        if isArtifactWindow {
+            return UISceneConfiguration(
+                name: RaftIosArtifactWindowContract.sceneConfigurationName,
+                sessionRole: connectingSceneSession.role
+            )
+        }
+        return UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
     }
 
     func application(_ application: UIApplication, didDiscardSceneSessions sceneSessions: Set<UISceneSession>) {
         // Sessions discarded while the app was not running never hit
         // sceneDidDisconnect, so release their shell scopes here instead.
         for session in sceneSessions {
+            if let artifactEntry = RaftIosArtifactWindowRegistry.unregister(sessionId: session.persistentIdentifier) {
+                RaftIosStandaloneArtifactWindowHost.shared.releaseStandaloneWindow(
+                    shellInstanceId: artifactEntry.shellInstanceId,
+                    serverId: artifactEntry.target.serverId,
+                    artifactId: artifactEntry.target.canonicalArtifactId
+                )
+                RaftIosDiagnosticsRecord(
+                    "info",
+                    "RaftIosArtifactWindow",
+                    "discarded_artifact_session_released shell=\(artifactEntry.shellInstanceId)"
+                )
+                continue
+            }
+            if let restoration = session.stateRestorationActivity,
+               let target = RaftIosArtifactWindowTarget.from(userActivity: restoration) {
+                RaftIosStandaloneArtifactWindowHost.shared.releaseStandaloneWindow(
+                    shellInstanceId: target.shellInstanceId,
+                    serverId: target.serverId,
+                    artifactId: target.canonicalArtifactId
+                )
+                RaftIosDiagnosticsRecord(
+                    "info",
+                    "RaftIosArtifactWindow",
+                    "discarded_restored_artifact_session_released shell=\(target.shellInstanceId)"
+                )
+                continue
+            }
             let context = RaftIosShellWindowRegistry.unregister(session: session)
             guard let shellInstanceId = context?.shellInstanceId,
                   shellInstanceId != RaftIosShellWindowContract.legacyShellInstanceId else {
@@ -1365,6 +1404,8 @@ struct iOSApp: App {
         }
         // RFC 086 §5.3: device-side CryptoKit P-256 ECDH-ES + A256GCM JWE sealing for card SecretInputs.
         RaftIosSealedInputsBridge.install()
+        // #proj-mobile:#742: iPad standalone Artifact UIWindowScene bridge.
+        RaftIosArtifactWindowBridge.install()
         // WebM / MKV / ... attachments play in-app through MobileVLCKit (AVPlayer cannot demux them);
         // registered before the first page decides which attachments are previewable videos.
         RaftIosVlcVideo.install()

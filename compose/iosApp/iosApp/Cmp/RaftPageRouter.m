@@ -10,6 +10,8 @@ static NSString *const RaftRouterReplaceShellRootKey = @"slockReplaceShellRoot";
 static NSString *const RaftRouterClearToShellRootKey = @"slockClearToShellRoot";
 /// Shared `RAFT_OPEN_WITHOUT_ANIMATION`: the page takes the place of what its source shows over itself.
 static NSString *const RaftRouterOpenWithoutAnimationKey = @"slockOpenWithoutAnimation";
+/// Shared `RAFT_ARTIFACT_VIEWER_STANDALONE_WINDOW_KEY`: root of a standalone iPad Artifact UIWindowScene (#proj-mobile:#742).
+static NSString *const RaftRouterStandaloneArtifactWindowKey = @"slockArtifactStandaloneWindow";
 static char RaftRouterRetiredByLoginKey;
 
 static NSDictionary *RaftRouterIdentityPageData(NSDictionary *pageData) {
@@ -54,6 +56,13 @@ static BOOL RaftRouterBool(id value) {
     return NO;
 }
 
+static BOOL RaftRouterIsStandaloneArtifactWindow(UIViewController *controller) {
+    if (![controller isKindOfClass:RaftPageViewController.class]) {
+        return NO;
+    }
+    return RaftRouterBool(((RaftPageViewController *)controller).raftPageData[RaftRouterStandaloneArtifactWindowKey]);
+}
+
 @implementation RaftPageRouter
 
 - (void)openPageWithName:(NSString *)pageName pageData:(NSDictionary *)pageData controller:(UIViewController *)controller {
@@ -61,6 +70,11 @@ static BOOL RaftRouterBool(id value) {
     UINavigationController *navigationController = controller.navigationController;
     BOOL replaceCurrent = RaftRouterBool(sanitizedPageData[RaftRouterReplaceCurrentPageKey]);
     if (replaceCurrent && [pageName isEqualToString:@"compose_login"]) {
+        if (RaftRouterIsStandaloneArtifactWindow(controller)) {
+            [RaftIosArtifactWindowBridge destroySceneSessionForWindowScene:controller.viewIfLoaded.window.windowScene
+                                                                    reason:@"login_redirect"];
+            return;
+        }
         // A removed page can still have a window during its exit animation.
         // Retire its terminal callbacks before mutating UIKit containment.
         if ([objc_getAssociatedObject(controller, &RaftRouterRetiredByLoginKey) boolValue]) {
@@ -200,6 +214,12 @@ static BOOL RaftRouterBool(id value) {
     }
     if (controller.presentingViewController) {
         [controller dismissViewControllerAnimated:YES completion:nil];
+        return;
+    }
+    if (RaftRouterIsStandaloneArtifactWindow(controller) &&
+        (navigationController == nil || navigationController.viewControllers.count <= 1)) {
+        [RaftIosArtifactWindowBridge destroySceneSessionForWindowScene:controller.viewIfLoaded.window.windowScene
+                                                                reason:@"close_page"];
         return;
     }
     NSLog(@"[RaftPageRouter][warn] closePage no-op: missing navigation stack");

@@ -15,6 +15,7 @@ internal data class SettingsWebStorageMutation(
 internal fun settingsWebViewAuthStorageMutations(
     session: StoredAuthSession?,
     hostBinding: SettingsWebViewHostAuthBinding? = null,
+    includeLastServerSlug: Boolean = true,
 ): List<SettingsWebStorageMutation> =
     buildList {
         add(SettingsWebStorageMutation(key = "slock_refresh_token", value = null))
@@ -26,6 +27,7 @@ internal fun settingsWebViewAuthStorageMutations(
         )
         add(SettingsWebStorageMutation(key = "slock_access_token", value = session?.accessToken))
         session ?: return@buildList
+        if (!includeLastServerSlug) return@buildList
         val currentServerSlug =
             session.selectedServerSlug
                 ?: session.servers.firstOrNull { it.id == session.currentServerId }?.slug
@@ -38,8 +40,9 @@ internal fun settingsWebViewAuthStorageMutations(
 internal fun settingsWebViewAuthStorageJavaScript(
     session: StoredAuthSession?,
     hostBinding: SettingsWebViewHostAuthBinding? = null,
+    includeLastServerSlug: Boolean = true,
 ): String =
-    settingsWebViewAuthStorageMutations(session, hostBinding).joinToString(separator = ";") { mutation ->
+    settingsWebViewAuthStorageMutations(session, hostBinding, includeLastServerSlug).joinToString(separator = ";") { mutation ->
         val encodedKey = settingsWebViewAuthJson.encodeToString(mutation.key)
         mutation.value?.let { value ->
             "window.localStorage.setItem($encodedKey, ${settingsWebViewAuthJson.encodeToString(value)})"
