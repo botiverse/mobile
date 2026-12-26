@@ -25,6 +25,7 @@ import build.raft.app.data.parseAppLinkCardReadAnswer
 import build.raft.app.data.parseAppLinkPrepareAnswer
 import build.raft.app.thread.ThreadAppLinkCardActionHost
 import build.raft.app.thread.ThreadAppLinkCardPress
+import build.raft.designsystem.components.RaftToastIntent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -583,5 +584,586 @@ class LinkCardFormSupportTest {
         assertFalse(throwPress.confirmation!!.executing)
         throwPress.dismissConfirmation()
         assertNull(throwPress.confirmation)
+    }
+
+    @Test
+    fun confirmClearsSecretsOnConcurrentOrClosedDialogOrNullHostOrCancelledScope() = runTest {
+        val action = RaftLinkCardButtonAction.Execute("save", confirm = true, form = secretForm)
+        val now = 1_000_000L
+        val sealA = RaftLinkCardSealTo(keyA, "vault", handleExp = 2_000L, revision = "cr-1")
+        val (card, button) = makeLinkCard(action, handle = "h-1", sealTo = sealA, readAtMillis = now)
+        val prep1 = AppLinkPrepared("p-1", "d-1", AppLinkActionDescription("Add key", confirmLabel = "Save", cancelLabel = "Cancel"))
+        val rereadGate = CompletableDeferred<Boolean>()
+        var executeCount = 0
+
+        val host =
+            ThreadAppLinkCardActionHost(
+                prepare = { _, _ -> AppLinkActionResult.Ok(prep1) },
+                execute = { _, _, _ -> error("must use executeWithForm") },
+                executeWithForm = { _, _, _, _, _ ->
+                    executeCount += 1
+                    AppLinkActionResult.Ok(AppLinkExecuted("op-1", "done", "Done"))
+                },
+                reread = { if (executeCount == 0) rereadGate.await() else true },
+                held = { card },
+                nowMillis = { now },
+                toast = {},
+                viewerKey = "user-1:server-1",
+            )
+        val press =
+            ThreadAppLinkCardPress(
+                card = card,
+                actions = host,
+                scope = this,
+                failedText = "fail",
+                undoLabel = "Undo",
+                refreshFailedText = "refresh",
+                sealer = { _, _, _ -> "jwe-sealed" },
+            )
+        assertNotNull(press.button(button, action)).onClick()
+        advanceUntilIdle()
+        assertNotNull(press.confirmation)
+
+        // First press is in flight; a second press sends nothing and immediately clears its secrets.
+        val first = mutableMapOf("value" to secretMarker)
+        val second = mutableMapOf("value" to secretMarker)
+        press.confirm(inputs = null, secrets = first)
+        press.confirm(inputs = null, secrets = second)
+        assertTrue(second.isEmpty(), "second press while executing must drop secrets immediately")
+
+        rereadGate.complete(true)
+        advanceUntilIdle()
+        assertEquals(1, executeCount)
+        assertTrue(first.isEmpty())
+        assertNull(press.confirmation)
+
+        // Press once dialog is gone sends nothing and clears secrets.
+        val late = mutableMapOf("value" to secretMarker)
+        press.confirm(inputs = null, secrets = late)
+        assertEquals(1, executeCount)
+        assertTrue(late.isEmpty(), "late press after dialog closed must drop secrets immediately")
+
+        // Press with null actions host (dialog cannot open) clears secrets.
+        val nullHostPress =
+            ThreadAppLinkCardPress(
+                card = card,
+                actions = null,
+                scope = this,
+                failedText = "fail",
+                undoLabel = "Undo",
+                refreshFailedText = "refresh",
+            )
+        val noHostSecrets = mutableMapOf("value" to secretMarker)
+        nullHostPress.confirm(inputs = null, secrets = noHostSecrets)
+        assertTrue(noHostSecrets.isEmpty())
+
+        // Pre-dispatch cancellation (scope cancelled before coroutine starts) clears secrets via invokeOnCompletion
+        // without ever entering confirmLinkCardForm.
+        var preDispatchRereads = 0
+        val preDispatchHost =
+            ThreadAppLinkCardActionHost(
+                prepare = { _, _ -> AppLinkActionResult.Ok(prep1) },
+                execute = { _, _, _ -> error("must not execute") },
+                reread = {
+                    preDispatchRereads += 1
+                    true
+                },
+                held = { card },
+                nowMillis = { now },
+                toast = {},
+                viewerKey = "user-1:server-1",
+            )
+        val preDispatchScope = CoroutineScope(coroutineContext + SupervisorJob())
+        val preDispatchPress =
+            ThreadAppLinkCardPress(
+                card = card,
+                actions = preDispatchHost,
+                scope = preDispatchScope,
+                failedText = "fail",
+                undoLabel = "Undo",
+                refreshFailedText = "refresh",
+            )
+        assertNotNull(preDispatchPress.button(button, action)).onClick()
+        runCurrent()
+        assertNotNull(preDispatchPress.confirmation)
+        val preDispatchSecrets = mutableMapOf("value" to secretMarker)
+        preDispatchPress.confirm(inputs = null, secrets = preDispatchSecrets)
+        preDispatchScope.cancel()
+        runCurrent()
+        assertEquals(0, preDispatchRereads, "pre-dispatch cancelled coroutine must not enter confirmLinkCardForm")
+        assertTrue(preDispatchSecrets.isEmpty(), "pre-dispatch scope cancellation must clear secrets via invokeOnCompletion")
+
+        // Press on an already-cancelled scope clears secrets without wedging executing=true.
+        val deadScope = CoroutineScope(coroutineContext + SupervisorJob())
+        val deadPress =
+            ThreadAppLinkCardPress(
+                card = card,
+                actions = host,
+                scope = deadScope,
+                failedText = "fail",
+                undoLabel = "Undo",
+                refreshFailedText = "refresh",
+            )
+        assertNotNull(deadPress.button(button, action)).onClick()
+        runCurrent()
+        assertNotNull(deadPress.confirmation)
+        deadScope.cancel()
+        val deadSecrets = mutableMapOf("value" to secretMarker)
+        deadPress.confirm(inputs = null, secrets = deadSecrets)
+        assertTrue(deadSecrets.isEmpty(), "cancelled scope must drop secrets immediately")
+        assertFalse(deadPress.confirmation!!.executing)
+    }
+
+    @Test
+    fun prepareRefusedRereadsCardOnceWhileBusyAndDoesNotRetryFailedReread() = runTest {
+        val action = RaftLinkCardButtonAction.Execute("save", confirm = true, form = secretForm)
+        val now = 1_000_000L
+        val sealA = RaftLinkCardSealTo(keyA, "vault", handleExp = 2_000L, revision = "cr-1")
+        val (card, button) = makeLinkCard(action, handle = "h-1", sealTo = sealA, readAtMillis = now)
+        var prepareCalls = 0
+        var rereadResult = true
+        val busyDuringReread = mutableListOf<Boolean>()
+        val toasts = mutableListOf<Pair<String, RaftToastIntent?>>()
+        lateinit var press: ThreadAppLinkCardPress
+
+        val host =
+            ThreadAppLinkCardActionHost(
+                prepare = { _, _ ->
+                    prepareCalls += 1
+                    AppLinkActionResult.Failed(null, "refused", outOfDate = false, httpStatus = 200, refused = true)
+                },
+                execute = { _, _, _ -> error("must not execute") },
+                reread = {
+                    busyDuringReread += press.busy
+                    rereadResult
+                },
+                held = { card },
+                nowMillis = { now },
+                toast = { toasts += it to null },
+                toastWithIntent = { text, intent -> toasts += text to intent },
+            )
+        press =
+            ThreadAppLinkCardPress(
+                card = card,
+                actions = host,
+                scope = this,
+                failedText = "fail",
+                undoLabel = "Undo",
+                refreshFailedText = "refresh_failed",
+                stateHintText = { state -> if (state == "refused") "not_carried_out" else null },
+            )
+
+        // 1. Refused prepare: shows refused hint as Warning, rereads once while busy, does not re-prepare.
+        assertNotNull(press.button(button, action)).onClick()
+        advanceUntilIdle()
+        assertEquals(1, prepareCalls)
+        assertEquals(listOf(true), busyDuringReread)
+        assertEquals(listOf<Pair<String, RaftToastIntent?>>("not_carried_out" to RaftToastIntent.Warning), toasts)
+        assertFalse(press.busy)
+        assertNull(press.confirmation)
+
+        // 2. Post-refusal reread fails: not retried, no extra refresh_failed toast, unlocks cleanly.
+        rereadResult = false
+        assertNotNull(press.button(button, action)).onClick()
+        advanceUntilIdle()
+        assertEquals(2, prepareCalls)
+        assertEquals(listOf(true, true), busyDuringReread)
+        assertEquals(
+            listOf<Pair<String, RaftToastIntent?>>(
+                "not_carried_out" to RaftToastIntent.Warning,
+                "not_carried_out" to RaftToastIntent.Warning,
+            ),
+            toasts,
+        )
+        assertFalse(press.busy)
+        assertNull(press.confirmation)
+    }
+
+    @Test
+    fun prepareWithNoUsableAnswerDoesNotRereadCard() = runTest {
+        val action = RaftLinkCardButtonAction.Execute("save", confirm = true, form = secretForm)
+        val now = 1_000_000L
+        val sealA = RaftLinkCardSealTo(keyA, "vault", handleExp = 2_000L, revision = "cr-1")
+        val (card, button) = makeLinkCard(action, handle = "h-1", sealTo = sealA, readAtMillis = now)
+        val failures =
+            ArrayDeque(
+                listOf(
+                    AppLinkActionResult.Failed("Bad gateway", "bad_gateway", outOfDate = false, httpStatus = 502),
+                    AppLinkActionResult.Failed("Rate limited", "rate_limited", outOfDate = false, httpStatus = 429),
+                    AppLinkActionResult.Failed(null, null, outOfDate = false, httpStatus = null),
+                ),
+            )
+        var rereads = 0
+        val host =
+            ThreadAppLinkCardActionHost(
+                prepare = { _, _ -> failures.removeFirst() },
+                execute = { _, _, _ -> error("must not execute") },
+                reread = {
+                    rereads += 1
+                    true
+                },
+                held = { card },
+                nowMillis = { now },
+                toast = {},
+            )
+        val press =
+            ThreadAppLinkCardPress(
+                card = card,
+                actions = host,
+                scope = this,
+                failedText = "fail",
+                undoLabel = "Undo",
+                refreshFailedText = "refresh_failed",
+            )
+        repeat(3) {
+            assertNotNull(press.button(button, action)).onClick()
+            advanceUntilIdle()
+            assertFalse(press.busy)
+            assertNull(press.confirmation)
+        }
+        assertEquals(0, rereads)
+    }
+
+    @Test
+    fun expiredLinkCardFormRePrepareRefusedClearsSecretsBeforeRereadingOnceWhileBusy() = runTest {
+        val action = RaftLinkCardButtonAction.Execute("save", confirm = true, form = secretForm)
+        var now = 1_000_000L
+        val seal1 = RaftLinkCardSealTo(keyA, "vault", handleExp = 1_600L, revision = "cr-1")
+        val seal2 = RaftLinkCardSealTo(keyA, "vault", handleExp = 2_400L, revision = "cr-1")
+        val (initialCard, button) = makeLinkCard(action, handle = "h-1", sealTo = seal1, readAtMillis = now)
+        val (freshCard, _) = makeLinkCard(action, handle = "h-2", sealTo = seal2, readAtMillis = now + 360_000L)
+        val prep1 = AppLinkPrepared("p-1", "d-1", AppLinkActionDescription("Add key", confirmLabel = "Save", cancelLabel = "Cancel"))
+        var prepareCalls = 0
+        var executeCalls = 0
+        val toasts = mutableListOf<String>()
+        val secrets = mutableMapOf("value" to secretMarker)
+        val secretSizesDuringReread = mutableListOf<Int>()
+        val busyDuringReread = mutableListOf<Boolean>()
+        val confirmOpenDuringReread = mutableListOf<Boolean>()
+        lateinit var press: ThreadAppLinkCardPress
+
+        val host =
+            ThreadAppLinkCardActionHost(
+                prepare = { _, _ ->
+                    prepareCalls += 1
+                    if (prepareCalls == 1) {
+                        AppLinkActionResult.Ok(prep1)
+                    } else {
+                        AppLinkActionResult.Failed(null, "refused", outOfDate = false, httpStatus = 200, refused = true)
+                    }
+                },
+                execute = { _, _, _ -> error("must not execute") },
+                executeWithForm = { _, _, _, _, _ ->
+                    executeCalls += 1
+                    AppLinkActionResult.Ok(AppLinkExecuted("op-1", "done", "Done"))
+                },
+                reread = {
+                    secretSizesDuringReread += secrets.size
+                    busyDuringReread += press.busy
+                    confirmOpenDuringReread += (press.confirmation != null)
+                    true
+                },
+                held = { freshCard },
+                nowMillis = { now },
+                toast = { toasts += it },
+                toastWithIntent = { text, _ -> toasts += text },
+                viewerKey = "user-1:server-1",
+            )
+        press =
+            ThreadAppLinkCardPress(
+                card = initialCard,
+                actions = host,
+                scope = this,
+                failedText = "fail",
+                undoLabel = "Undo",
+                refreshFailedText = "refresh_failed",
+                stateHintText = { state -> if (state == "refused") "not_carried_out" else null },
+                sealer = { _, _, _ -> error("must not seal on refusal") },
+            )
+
+        assertNotNull(press.button(button, action)).onClick()
+        advanceUntilIdle()
+        assertNotNull(press.confirmation)
+
+        now += 6 * 60_000L
+        var keptOpen = false
+        press.confirm(inputs = null, secrets = secrets, onKeepOpen = { keptOpen = true })
+        advanceUntilIdle()
+
+        assertFalse(keptOpen)
+        assertEquals(0, executeCalls)
+        assertEquals(listOf(1, 0), secretSizesDuringReread, "secrets must be dropped before the post-refusal reread")
+        assertEquals(listOf(true, true), busyDuringReread, "card must stay busy across check reread and post-refusal reread")
+        assertEquals(listOf(true, false), confirmOpenDuringReread, "dialog closes before post-refusal reread")
+        assertEquals(listOf("not_carried_out"), toasts)
+        assertTrue(secrets.isEmpty())
+        assertFalse(press.busy)
+        assertNull(press.confirmation)
+    }
+
+    @Test
+    fun expiredLinkCardFormRePrepare410ClearsSecretsBeforeRereadingAndExecuteRefusedRereadsOnce() = runTest {
+        val action = RaftLinkCardButtonAction.Execute("save", confirm = true, form = secretForm)
+        var now = 1_000_000L
+        val seal1 = RaftLinkCardSealTo(keyA, "vault", handleExp = 1_600L, revision = "cr-1")
+        val seal2 = RaftLinkCardSealTo(keyA, "vault", handleExp = 2_400L, revision = "cr-1")
+        val (initialCard, button) = makeLinkCard(action, handle = "h-1", sealTo = seal1, readAtMillis = now)
+        val (freshCard, _) = makeLinkCard(action, handle = "h-2", sealTo = seal2, readAtMillis = now + 360_000L)
+        val prep1 = AppLinkPrepared("p-1", "d-1", AppLinkActionDescription("Add key", confirmLabel = "Save", cancelLabel = "Cancel"))
+
+        // 1. Expired re-prepare returns 410 (outOfDate): secrets cleared BEFORE post-410 reread.
+        run {
+            var prepareCalls = 0
+            val secrets = mutableMapOf("value" to secretMarker)
+            val secretSizesDuringReread = mutableListOf<Int>()
+            val busyDuringReread = mutableListOf<Boolean>()
+            lateinit var press: ThreadAppLinkCardPress
+
+            val host =
+                ThreadAppLinkCardActionHost(
+                    prepare = { _, _ ->
+                        prepareCalls += 1
+                        if (prepareCalls == 1) {
+                            AppLinkActionResult.Ok(prep1)
+                        } else {
+                            AppLinkActionResult.Failed("Out of date", "stale", outOfDate = true, httpStatus = 410)
+                        }
+                    },
+                    execute = { _, _, _ -> error("must not execute") },
+                    reread = {
+                        secretSizesDuringReread += secrets.size
+                        busyDuringReread += press.busy
+                        true
+                    },
+                    held = { freshCard },
+                    nowMillis = { now },
+                    toast = {},
+                    viewerKey = "user-1:server-1",
+                )
+            press =
+                ThreadAppLinkCardPress(
+                    card = initialCard,
+                    actions = host,
+                    scope = this,
+                    failedText = "fail",
+                    undoLabel = "Undo",
+                    refreshFailedText = "refresh_failed",
+                )
+            assertNotNull(press.button(button, action)).onClick()
+            advanceUntilIdle()
+            now += 6 * 60_000L
+            press.confirm(inputs = null, secrets = secrets)
+            advanceUntilIdle()
+
+            assertEquals(listOf(1, 0), secretSizesDuringReread, "secrets must be cleared before post-410 reread")
+            assertEquals(listOf(true, true), busyDuringReread)
+            assertFalse(press.busy)
+            assertNull(press.confirmation)
+        }
+
+        // 2. App refuses execute (`state = "refused"`): card is reread once after execute.
+        run {
+            val baseNow = 1_000_000L
+            var rereads = 0
+            var executes = 0
+            val toasts = mutableListOf<String>()
+            val host =
+                ThreadAppLinkCardActionHost(
+                    prepare = { _, _ -> AppLinkActionResult.Ok(prep1) },
+                    execute = { _, _, _ -> error("must use executeWithForm") },
+                    executeWithForm = { _, _, _, _, _ ->
+                        executes += 1
+                        AppLinkActionResult.Ok(AppLinkExecuted("op-1", "refused", null))
+                    },
+                    reread = {
+                        rereads += 1
+                        true
+                    },
+                    held = { initialCard },
+                    nowMillis = { baseNow },
+                    toast = { toasts += it },
+                    toastWithIntent = { text, _ -> toasts += text },
+                    viewerKey = "user-1:server-1",
+                )
+            val press =
+                ThreadAppLinkCardPress(
+                    card = initialCard,
+                    actions = host,
+                    scope = this,
+                    failedText = "fail",
+                    undoLabel = "Undo",
+                    refreshFailedText = "refresh_failed",
+                    stateHintText = { state -> if (state == "refused") "not_carried_out" else null },
+                    sealer = { _, _, _ -> "jwe-sealed" },
+                )
+            assertNotNull(press.button(button, action)).onClick()
+            advanceUntilIdle()
+            val secrets = mutableMapOf("value" to secretMarker)
+            press.confirm(inputs = null, secrets = secrets)
+            advanceUntilIdle()
+
+            assertEquals(1, executes)
+            assertEquals(2, rereads, "one check reread before confirming, then one after execute refusal")
+            assertEquals(listOf("not_carried_out"), toasts)
+            assertTrue(secrets.isEmpty())
+            assertFalse(press.busy)
+            assertNull(press.confirmation)
+        }
+
+        // 3. Expired re-prepare returns HTTP 409 (outOfDate = false): drops secrets before rereading once while busy.
+        run {
+            var now = 1_000_000L
+            var prepareCalls = 0
+            val secrets = mutableMapOf("value" to secretMarker)
+            val secretSizesDuringReread = mutableListOf<Int>()
+            val busyDuringReread = mutableListOf<Boolean>()
+            lateinit var press: ThreadAppLinkCardPress
+            val host =
+                ThreadAppLinkCardActionHost(
+                    prepare = { _, _ ->
+                        prepareCalls += 1
+                        if (prepareCalls == 1) AppLinkActionResult.Ok(prep1)
+                        else AppLinkActionResult.Failed("conflict", null, outOfDate = false, httpStatus = 409)
+                    },
+                    execute = { _, _, _ -> error("must not execute") },
+                    reread = {
+                        secretSizesDuringReread += secrets.size
+                        busyDuringReread += press.busy
+                        true
+                    },
+                    held = { initialCard },
+                    nowMillis = { now },
+                    toast = {},
+                    viewerKey = "user-1:server-1",
+                )
+            press =
+                ThreadAppLinkCardPress(
+                    card = initialCard,
+                    actions = host,
+                    scope = this,
+                    failedText = "fail",
+                    undoLabel = "Undo",
+                    refreshFailedText = "refresh_failed",
+                )
+            assertNotNull(press.button(button, action)).onClick()
+            advanceUntilIdle()
+            now += 6 * 60_000L
+            press.confirm(inputs = null, secrets = secrets)
+            advanceUntilIdle()
+
+            assertEquals(listOf(1, 0), secretSizesDuringReread, "secrets must clear before post-409 reread")
+            assertEquals(listOf(true, true), busyDuringReread)
+            assertFalse(press.busy)
+            assertNull(press.confirmation)
+        }
+
+        // 4. Expired re-prepare returns HTTP 404: drops secrets and closes without extra reread.
+        run {
+            var now = 1_000_000L
+            var prepareCalls = 0
+            var rereads = 0
+            val secrets = mutableMapOf("value" to secretMarker)
+            val host =
+                ThreadAppLinkCardActionHost(
+                    prepare = { _, _ ->
+                        prepareCalls += 1
+                        if (prepareCalls == 1) AppLinkActionResult.Ok(prep1)
+                        else AppLinkActionResult.Failed("not found", null, outOfDate = false, httpStatus = 404)
+                    },
+                    execute = { _, _, _ -> error("must not execute") },
+                    reread = {
+                        rereads += 1
+                        true
+                    },
+                    held = { initialCard },
+                    nowMillis = { now },
+                    toast = {},
+                    viewerKey = "user-1:server-1",
+                )
+            val press =
+                ThreadAppLinkCardPress(
+                    card = initialCard,
+                    actions = host,
+                    scope = this,
+                    failedText = "fail",
+                    undoLabel = "Undo",
+                    refreshFailedText = "refresh_failed",
+                )
+            assertNotNull(press.button(button, action)).onClick()
+            advanceUntilIdle()
+            now += 6 * 60_000L
+            press.confirm(inputs = null, secrets = secrets)
+            advanceUntilIdle()
+
+            assertEquals(1, rereads, "only the pre-prepare check reread; 404 does not reread again")
+            assertTrue(secrets.isEmpty())
+            assertFalse(press.busy)
+            assertNull(press.confirmation)
+        }
+    }
+
+    @Test
+    fun cardMessageSecretSealMidFlightCancellationClearsSecretsAndUnlocksDialog() = runTest {
+        val action = RaftLinkCardButtonAction.Execute("save", confirm = true, form = secretForm)
+        val now = 1_000_000L
+        val sealA = RaftLinkCardSealTo(keyA, "vault", handleExp = 2_000L, revision = "cr-1")
+        // Non-link-card (card message) flow: cardRevision == null -> openedLinkForm == null, uses sealLinkCardSecrets path.
+        val button = RaftLinkCardV2Element.Button("Add key", RaftLinkCardButtonVariant.Default, action)
+        val cardMessage =
+            AppLinkResult.Card(
+                url = url,
+                app = AppLinkApp("Vault", null),
+                title = "Card message",
+                block =
+                    AppLinkBlockCard(
+                        title = "Card message",
+                        card = RaftAppLinkCardV2("root", mapOf("root" to CardStack(children = listOf("save")), "save" to button)),
+                        businessRevision = "br-1",
+                    ),
+                chip = false,
+                handles = mapOf(action.actionId to "h-1"),
+                readAtMillis = now,
+                cardRevision = null,
+                sealsTo = mapOf(action.actionId to sealA),
+                forms = mapOf(action.actionId to secretForm),
+            )
+        val prep1 = AppLinkPrepared("p-1", "d-1", AppLinkActionDescription("Add key", confirmLabel = "Save", cancelLabel = "Cancel"))
+        val rereadGate = CompletableDeferred<Boolean>()
+        val childScope = CoroutineScope(coroutineContext + SupervisorJob())
+        val host =
+            ThreadAppLinkCardActionHost(
+                prepare = { _, _ -> AppLinkActionResult.Ok(prep1) },
+                execute = { _, _, _ -> error("must not execute") },
+                reread = { rereadGate.await() },
+                held = { cardMessage },
+                nowMillis = { now },
+                toast = {},
+                viewerKey = "user-1:server-1",
+            )
+        val press =
+            ThreadAppLinkCardPress(
+                card = cardMessage,
+                actions = host,
+                scope = childScope,
+                failedText = "fail",
+                undoLabel = "Undo",
+                refreshFailedText = "refresh",
+            )
+        assertNotNull(press.button(button, action)).onClick()
+        runCurrent()
+        assertNotNull(press.confirmation)
+        assertNull(press.confirmation!!.openedLinkForm)
+
+        val secrets = mutableMapOf("value" to secretMarker)
+        press.confirm(inputs = null, secrets = secrets)
+        runCurrent()
+        assertTrue(press.confirmation!!.executing)
+
+        childScope.cancel()
+        runCurrent()
+        assertTrue(secrets.isEmpty(), "mid-flight cancellation on card-message seal path must clear secrets")
+        assertFalse(press.confirmation!!.executing, "mid-flight cancellation must unlock executing state")
+        press.dismissConfirmation()
+        assertNull(press.confirmation)
     }
 }
