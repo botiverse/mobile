@@ -1,5 +1,7 @@
 package build.raft.app.settings
 
+import build.raft.app.RaftSearchHitMark
+
 import build.raft.app.thread.ThreadTaskHaptics
 import build.raft.designsystem.haptics.rememberRaftHaptics
 import androidx.compose.runtime.MutableState
@@ -3095,6 +3097,7 @@ private fun RaftAppShellReadyContent(
         adaptiveDefaultLanding: Boolean = false,
         clearToShellRoot: Boolean = false,
         conversationServerId: String? = null,
+        searchHitMark: RaftSearchHitMark? = null,
     ) {
         val explicitServerId = conversationServerId?.trim()?.takeIf(String::isNotBlank)
         val liveHomeStartAllowed = liveNav.liveAuthoritativeHomeStartAllowed()
@@ -3124,6 +3127,7 @@ private fun RaftAppShellReadyContent(
                     originFallback = originFallback,
                     requestedAt = TimeSource.Monotonic.markNow(),
                     conversationServerId = explicitServerId,
+                    searchHitMark = searchHitMark,
                 )
             return
         }
@@ -3164,7 +3168,8 @@ private fun RaftAppShellReadyContent(
                 compactConsecutiveMessages = compactConsecutiveMessagesState.value,
                 onWarn = { bridge.logWarn(it) },
                 anchorMessageId = anchorMessageId,
-                originFallback = originFallback
+                originFallback = originFallback,
+                searchHitMark = searchHitMark
             ) ?: run {
                 homePushSelection.openConversation(conversation.threadId.value, effectiveServerId, opensWithPush = false)
                 return
@@ -3228,6 +3233,7 @@ private fun RaftAppShellReadyContent(
             anchorMessageId = pending.anchorMessageId,
             originFallback = pending.originFallback,
             conversationServerId = pending.conversationServerId,
+            searchHitMark = pending.searchHitMark,
         )
     }
 
@@ -3245,6 +3251,7 @@ private fun RaftAppShellReadyContent(
             originFallback = request.originFallback,
             clearToShellRoot = clearToShellRoot,
             conversationServerId = conversationServerId,
+            searchHitMark = request.searchHitMark,
         )
     }
 

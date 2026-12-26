@@ -267,6 +267,7 @@ internal fun ThreadSnapshot.toRaftThreadPayload(
         originParentMessageId = headerContext.originParentMessageId,
         focusedMessageId = base.focusedMessageId,
         focusedMessageRequestNonce = base.focusedMessageRequestNonce,
+        searchHitMark = base.searchHitMark,
         originStatus = resolvedOriginStatus,
         originErrorCode =
             if (headerContext.originMessage == null && base.originStatus == "error") {

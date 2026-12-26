@@ -1227,6 +1227,10 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                 LocalThreadFindController provides
                     threadFind.takeIf { payload.threadHeaderSearchAction() == ThreadHeaderSearchAction.InlineThreadSearch },
                 LocalThreadFindHighlightQuery provides threadFindState.query.takeIf { threadFindState.open },
+                LocalThreadSearchHitMark provides
+                    timelineSlice.searchHitMark?.takeIf { mark ->
+                        timelineSlice.focusedMessageId == mark.messageId
+                    },
             )
     return ThreadRouteScaffoldSlots(
         scaffoldPlan = ThreadRouteMountPlan.FeatureSurfaces.toThreadRouteScaffoldPlan(),

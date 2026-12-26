@@ -14,5 +14,6 @@ import build.raft.app.model.MemberKind
 @RaftCoreInternalApi data class HomeMessageOpenRequest(
     val conversationIdentity: ThreadLaunchConversationIdentity,
     val anchorMessageId: String?,
-    val originFallback: ThreadLaunchOriginFallback? = null
+    val originFallback: ThreadLaunchOriginFallback? = null,
+    val searchHitMark: RaftSearchHitMark? = null,
 )

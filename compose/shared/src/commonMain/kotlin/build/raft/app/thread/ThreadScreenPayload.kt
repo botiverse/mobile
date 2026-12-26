@@ -1,5 +1,7 @@
 package build.raft.app.thread
 
+import build.raft.app.RaftSearchHitMark
+
 import build.raft.app.data.KnownEntityScope
 import build.raft.app.data.RaftKnownEntityResolver
 import build.raft.app.data.RaftAgentLounges
@@ -154,6 +156,11 @@ internal data class RaftThreadScreenPayload(
     val originParentMessageId: String? = null,
     val focusedMessageId: String? = null,
     val focusedMessageRequestNonce: Int = 0,
+    /**
+     * Words to highlight inside [focusedMessageId] when opened from global Search
+     * (web `SearchHitMark`, botiverse/slock#20169): marks query tokens and server `matched` terms.
+     */
+    val searchHitMark: RaftSearchHitMark? = null,
     /**
      * Web #16398 (bug #555): the focused message's context load returned a final not-found
      * (`message_not_found` / 404, not `history_limited`) and fell back quietly to the latest

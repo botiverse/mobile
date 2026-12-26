@@ -4,6 +4,18 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.RaftTimeFormat24Hour
 import kotlinx.serialization.Serializable
 
+/**
+ * Words to highlight inside the opened message after tapping a search result (web
+ * `SearchHitMark`, botiverse/slock#20169): marks both [query] tokens and server-returned
+ * [matchedTerms] on [messageId] only.
+ */
+@Serializable
+@RaftCoreInternalApi data class RaftSearchHitMark(
+    val messageId: String,
+    val query: String,
+    val matchedTerms: List<String> = emptyList(),
+)
+
 @Serializable
 @RaftCoreInternalApi data class WireThreadLaunchPayload(
     val instanceId: String = "",
@@ -21,6 +33,7 @@ import kotlinx.serialization.Serializable
     val dmPeerIdentity: MemberDetailIdentity? = null,
     val originParentMessageId: String? = null,
     val focusedMessageId: String? = null,
+    val searchHitMark: RaftSearchHitMark? = null,
     val selectedTab: String = "chat",
     val navigationLabel: String = "Back",
     val alignOwnMessagesRight: Boolean = false,

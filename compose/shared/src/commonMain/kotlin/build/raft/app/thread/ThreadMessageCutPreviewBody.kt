@@ -5,7 +5,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.text.TextStyle
 import build.raft.app.markdown.LocalRaftMarkdownFindQuery
+import build.raft.app.markdown.LocalRaftMarkdownHighlightSpec
 import build.raft.app.markdown.RaftMarkdownBody
+import build.raft.app.markdown.RaftMarkdownHighlightSpec
 import build.raft.app.markdown.RaftMarkdownInertScope
 import build.raft.app.markdown.ThreadMarkdownTag
 
@@ -22,6 +24,7 @@ internal fun ThreadMessageCutPreviewBody(
     isTagValid: (ThreadMarkdownTag) -> Boolean,
     resolveTagLabel: ((ThreadMarkdownTag) -> String)?,
     findQuery: String? = null,
+    highlightSpec: RaftMarkdownHighlightSpec? = null,
 ) {
     val markdown = remember(preview) { activityCutPreviewMarkdown(preview) }
     val cutReference = remember(preview) { activityCutPreviewCutReference(preview) }
@@ -33,7 +36,10 @@ internal fun ThreadMessageCutPreviewBody(
             }
         }
     RaftMarkdownInertScope {
-        CompositionLocalProvider(LocalRaftMarkdownFindQuery provides findQuery) {
+        CompositionLocalProvider(
+            LocalRaftMarkdownFindQuery provides findQuery,
+            LocalRaftMarkdownHighlightSpec provides highlightSpec,
+        ) {
             RaftMarkdownBody(
                 body = markdown,
                 fillWidth = fillWidth,

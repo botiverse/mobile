@@ -56,7 +56,9 @@ import build.raft.app.markdown.RaftMarkdownMentionReadStateScope
 import build.raft.app.markdown.LocalRaftMessagePermalinkLabelResolver
 import build.raft.app.markdown.LocalRaftUnavailableQuotedPermalink
 import build.raft.app.markdown.LocalRaftMarkdownFindQuery
-import build.raft.app.markdown.withRaftMarkdownFindMarks
+import build.raft.app.markdown.LocalRaftMarkdownHighlightSpec
+import build.raft.app.markdown.RaftMarkdownHighlightSpec
+import build.raft.app.markdown.withRaftMarkdownHighlightMarks
 import build.raft.app.memberDetailIdentity
 import build.raft.app.markdown.RaftMarkdownBody
 import build.raft.app.markdown.LocalRaftMarkdownCodeTapObserver
@@ -2287,6 +2289,9 @@ private fun ThreadMessageCardContent(
                                                               onOpenLink = onOpenMarkdownUrl,
                                                           ) {
                                                           // A tap on a code block is not the row's tap (web skips `pre, code`).
+                                                          val activeFindQuery = if (searchMatch) LocalThreadFindHighlightQuery.current else null
+                                                          val activeSearchHitHighlightSpec =
+                                                              threadMessageSearchHitHighlightSpec(message.id, activeFindQuery)
                                                           CompositionLocalProvider(
                                                             LocalRaftMarkdownCodeTapObserver provides codeBlockTapObserver,
                                                             LocalRaftMarkdownLinkLongPress provides linkLongPress,
@@ -2294,9 +2299,10 @@ private fun ThreadMessageCardContent(
                                                                 quotedPermalinkTarget.takeIf {
                                                                     quotedPermalinkState.value == ThreadQuotedPermalinkUiState.Unavailable
                                                                 },
-                                                            // Search in this thread marks its words in the open match only.
-                                                            LocalRaftMarkdownFindQuery provides
-                                                                (if (searchMatch) LocalThreadFindHighlightQuery.current else null)
+                                                            // Search in this thread marks its words in the open match only;
+                                                            // global Search marks its query + server `matched` terms on the opened hit only.
+                                                            LocalRaftMarkdownFindQuery provides activeFindQuery,
+                                                            LocalRaftMarkdownHighlightSpec provides activeSearchHitHighlightSpec,
                                                           ) {
                                                             // Quote replies (web QuoteReplyBlocks): a verified quote is a
                                                             // card; any other keeps its words, without its `msg=` line.
@@ -2364,6 +2370,7 @@ private fun ThreadMessageCardContent(
                                                         }
                                                     }
                                                 } else if (threadMessageRendersCutMarkdown(message, richContentEnabled)) {
+                                                    val cutFindQuery = if (searchMatch) LocalThreadFindHighlightQuery.current else null
                                                     ThreadMessageCutPreviewBody(
                                                         // A cut preview's quote reply reads without its `msg=` line too.
                                                         preview = stripQuoteReplyRefsForPreview(bodyForRender),
@@ -2372,13 +2379,15 @@ private fun ThreadMessageCardContent(
                                                         highlightedMentions = highlightedMentions,
                                                         isTagValid = isMarkdownTagValid,
                                                         resolveTagLabel = resolveMarkdownTagLabel,
-                                                        findQuery = if (searchMatch) LocalThreadFindHighlightQuery.current else null,
+                                                        findQuery = cutFindQuery,
+                                                        highlightSpec = threadMessageSearchHitHighlightSpec(message.id, cutFindQuery),
                                                     )
                                                 } else {
                                                     val findQuery = if (searchMatch) LocalThreadFindHighlightQuery.current else null
+                                                    val highlightSpec = threadMessageSearchHitHighlightSpec(message.id, findQuery)
                                                     Text(
                                                         // A cut preview's quote reply reads without its `msg=` line too.
-                                                        text = AnnotatedString(stripQuoteReplyRefsForPreview(bodyForRender)).withRaftMarkdownFindMarks(findQuery),
+                                                        text = AnnotatedString(stripQuoteReplyRefsForPreview(bodyForRender)).withRaftMarkdownHighlightMarks(findQuery, highlightSpec),
                                                         style = messageBodyTextStyle,
                                                         color = RaftColor.TextBlack,
                                                         modifier = if (!alignOwnMessageRight) Modifier.fillMaxWidth() else Modifier
@@ -2756,11 +2765,12 @@ private fun ThreadMessageBilingualOriginalContent(
                     isTagValid = isMarkdownTagValid,
                 ) { ownTaskTagValid ->
                     RaftMarkdownMentionReadStateScope(mentionReadStates) {
+                        val originalFindQuery = if (searchMatch) LocalThreadFindHighlightQuery.current else null
                         CompositionLocalProvider(
                             LocalRaftMarkdownCodeTapObserver provides codeBlockTapObserver,
                             LocalRaftMarkdownLinkLongPress provides linkLongPress,
-                            LocalRaftMarkdownFindQuery provides
-                                (if (searchMatch) LocalThreadFindHighlightQuery.current else null),
+                            LocalRaftMarkdownFindQuery provides originalFindQuery,
+                            LocalRaftMarkdownHighlightSpec provides threadMessageSearchHitHighlightSpec(message.id, originalFindQuery),
                         ) {
                             // Web MessageItem: bilingual original uses MessageMarkdownBody directly
                             // (not QuoteReplyBlocks), avoiding duplicate quote reply cards.
@@ -2797,14 +2807,28 @@ private fun ThreadMessageBilingualOriginalContent(
             }
         } else {
             val findQuery = if (searchMatch) LocalThreadFindHighlightQuery.current else null
+            val highlightSpec = threadMessageSearchHitHighlightSpec(message.id, findQuery)
             Text(
-                text = AnnotatedString(stripQuoteReplyRefsForPreview(bilingualOriginalBody)).withRaftMarkdownFindMarks(findQuery),
+                text = AnnotatedString(stripQuoteReplyRefsForPreview(bilingualOriginalBody)).withRaftMarkdownHighlightMarks(findQuery, highlightSpec),
                 style = originalTextStyle,
                 color = RaftTheme.colors.foregroundMuted,
                 modifier = if (!alignOwnMessageRight) Modifier.fillMaxWidth() else Modifier,
             )
         }
     }
+}
+
+@Composable
+private fun threadMessageSearchHitHighlightSpec(
+    messageId: String,
+    activeFindQuery: String?,
+): RaftMarkdownHighlightSpec? {
+    if (activeFindQuery != null) return null
+    val mark = LocalThreadSearchHitMark.current?.takeIf { it.messageId == messageId } ?: return null
+    return RaftMarkdownHighlightSpec(
+        searchQuery = mark.query,
+        matchedTerms = mark.matchedTerms,
+    )
 }
 
 private fun Modifier.threadMessageContentWidth(maxWidthFraction: Float): Modifier =

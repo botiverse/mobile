@@ -286,11 +286,16 @@ internal fun RaftSearchHitText(
     overflow: TextOverflow = TextOverflow.Clip,
     // Only this part of [text] can hold a hit (a row's fixed label stays unmarked); null = all.
     highlightRange: IntRange? = null,
+    // Server-returned alternate matched forms (botiverse/slock#20169), marked beside [query].
+    matchedTerms: List<String> = emptyList(),
     // The first [prefixLength] chars in [prefixStyle] ("Not joined" in ink before a description).
     prefixLength: Int = 0,
     prefixStyle: SpanStyle? = null,
 ) {
-    val ranges = remember(text, query, highlightRange) { homeSearchHighlightRanges(text, query, highlightRange) }
+    val ranges =
+        remember(text, query, highlightRange, matchedTerms) {
+            homeSearchHighlightRanges(text, query, highlightRange, matchedTerms)
+        }
     val annotated =
         remember(text, ranges, prefixLength, prefixStyle) {
             val hits = raftSearchHitAnnotatedString(text, ranges)

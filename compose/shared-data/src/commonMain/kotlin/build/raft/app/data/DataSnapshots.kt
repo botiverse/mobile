@@ -31,6 +31,12 @@ data class InboxItem(
     val lastMessageId: MessageId? = null,
     val lastMessagePreview: String? = null,
     /**
+     * `GET /api/messages/search` optional `matched` terms (botiverse/slock#20169): alternate forms
+     * matched by the search index (e.g. `["Café"]` for `"cafe"`, `["設定"]` for `"设定"`), highlighted
+     * alongside the user's query terms in search results and the opened message.
+     */
+    val searchMatchedTerms: List<String> = emptyList(),
+    /**
      * Authoritative body revision for [lastMessageId] (botiverse/slock #18192 `lastMessageBodyRevision`),
      * canonical positive decimal bigint string; null on older servers or empty placeholders.
      */

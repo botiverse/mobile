@@ -992,6 +992,7 @@ internal fun DataResult<RaftThreadScreenPayload>.takeUnlessWarmedConversationMis
         warmed.copy(
             focusedMessageId = route.focusedMessageId,
             focusedMessageRequestNonce = route.focusedMessageRequestNonce,
+            searchHitMark = route.searchHitMark,
         )
     )
 }
