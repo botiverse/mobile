@@ -1546,7 +1546,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             is SharedActivityIntent.ApplyRealtimeSummaryEvent ->
                 applyRealtimeSummaryEvent(
                     intent.event,
-                    readOnArrivalConversationId(intent.activeConversationId, _state.value.snapshot, intent.event),
+                    intent.activeConversationId,
                     intent.activityMuted,
                     intent.primarySurfaceVisible
                 )
@@ -2715,16 +2715,22 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     private fun applyRealtimeEventImmediately(intent: SharedActivityIntent.ApplyRealtimeEvent) {
-        enqueueReadOnArrival(intent.event)
+        var preparedArrival: PreparedArrivalRead? = null
         val outcome =
             synchronized(realtimeOwnerLock) {
                 val event = intent.event
+                val readingOnSight = if (event is MessageNew || event is ThreadUpdated) conversationsReadOnSight() else null
+                preparedArrival = enqueueReadOnArrivalLocked(event, readingOnSight)
                 if (event is ActivityDoneUpdated) {
                     applyActivityDoneUpdatedLocked(event, intent)
                 } else {
-                    ActivityDoneUpdatedOutcome(applyRealtimeEventLocked(intent), settledPressedDone = null)
+                    ActivityDoneUpdatedOutcome(
+                        applyRealtimeEventLocked(intent, readingOnSight, arrivalHeld = preparedArrival?.held),
+                        settledPressedDone = null,
+                    )
                 }
             }
+        preparedArrival?.start()
         publishSettledPressedDone(outcome.settledPressedDone)
         outcome.reconcileJob?.start()
         ensureDmPeerNames()
@@ -2770,7 +2776,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         reconcileJob?.start()
     }
 
-    private fun applyRealtimeEventLocked(intent: SharedActivityIntent.ApplyRealtimeEvent): Job? {
+    private fun applyRealtimeEventLocked(
+        intent: SharedActivityIntent.ApplyRealtimeEvent,
+        readingOnSight: Set<String>? = conversationsReadOnSight(),
+        arrivalHeld: PendingArrivalRead? = null,
+    ): Job? {
         val event = intent.event
         if (event.dropsServerAccess(_state.value)) {
             dropRetainedRows(intent) { true }
@@ -2831,14 +2841,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 event.inboxRefreshTrigger()
             }
         // `mobile_inbox_inplace_v0`: non-null when this live message may patch its row in place.
-        val inPlace = inPlaceUnreadContextLocked(intent)
+        val inPlace = inPlaceUnreadContextLocked(intent, readingOnSight)
         when (event) {
             // Not past a mute (the shell's allowLocalPatch): the served row stops there. In place,
             // the shown row a target names is patched instead of re-read, so nothing is caught up.
             is MessageNew -> {
                 noteLiveActivitySeqLocked(event)
                 releaseDoneFrontierHoldForLiveEvent(event, _state.value)
-                if (!isMessageEcho) noteLiveCountedForReadHoldLocked(event.message, event.systemProvenance, intent)
+                if (!isMessageEcho) noteLiveCountedForReadHoldLocked(event.message, event.systemProvenance, intent, readingOnSight)
                 if (!isMessageEcho) acceptMessageNewFreshness(event.message)
                 if (intent.allowLocalPatch && inPlace == null) {
                     raiseRealtimeCatchUpTargetLocked(event.message, event.systemProvenance)
@@ -2847,7 +2857,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             is ThreadUpdated -> {
                 noteLiveActivitySeqLocked(event)
                 releaseDoneFrontierHoldForLiveEvent(event, _state.value)
-                applyThreadUpdatedToLatestRepliesLocked(event, intent.activeConversationId, intent)
+                applyThreadUpdatedToLatestRepliesLocked(event, intent.activeConversationId, intent, readingOnSight)
                 if (intent.allowLocalPatch && inPlace == null) {
                     raiseThreadReopenCatchUpTargetLocked(event)
                 }
@@ -2860,6 +2870,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 applyHiddenForMeMessagePatch(event.messageId, intent)
             }
             is SyncResumeResponse -> {
+                invalidateAllKnownFollowedThreadUnreadBaselinesLocked()
                 _state.value.ownerServerId?.let { serverId ->
                     replyThreadFreshnessLedger.invalidateServer(serverId, cause = "activity_sync_resume")
                 }
@@ -2875,6 +2886,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             // tapped message).
             is RealtimeRefreshRequired ->
                 if (event.scope == RealtimeRefreshScope.Home) {
+                    invalidateAllKnownFollowedThreadUnreadBaselinesLocked()
                     _state.value.ownerServerId?.let { serverId ->
                         replyThreadFreshnessLedger.invalidateServer(serverId, cause = "activity_refresh_required")
                     }
@@ -2919,17 +2931,18 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 event.systemProvenance,
                                 intent,
                                 inPlace,
-                                InboxRefreshTrigger.MessageNew
+                                InboxRefreshTrigger.MessageNew,
+                                arrivalHeld = arrivalHeld,
                             )
-                        is ThreadUpdated -> applyThreadUpdatedByPositionLocked(event, intent, inPlace)
+                        is ThreadUpdated -> applyThreadUpdatedByPositionLocked(event, intent, inPlace, arrivalHeld = arrivalHeld)
                         else -> null
                     }
                 // A message past the mute the rule did not take: no local patch, as with the flag off.
                 if (byPosition == null && !intent.allowLocalPatch) return scheduleRealtimeBackgroundReconcileLocked(trigger)
                 val patch =
                     byPosition ?: when (event) {
-                        is MessageNew -> applyMessageNewPatch(event.message, intent, inPlace)
-                        is ThreadUpdated -> applyThreadUpdatedInPlace(event, intent, inPlace)
+                        is MessageNew -> applyMessageNewPatch(event.message, intent, inPlace, arrivalHeld = arrivalHeld)
+                        is ThreadUpdated -> applyThreadUpdatedInPlace(event, intent, inPlace, arrivalHeld = arrivalHeld)
                         else -> RealtimeRowPatch.NeedsRead
                     }
                 diagnosticsLogger(
@@ -2952,7 +2965,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     RealtimeRowPatch.RowReread -> null
                     RealtimeRowPatch.Absent -> {
                         noteInPlaceAbsentLocked(event)
-                        rememberAbsentLiveLocked(intent)
+                        rememberAbsentLiveLocked(intent, readingOnSight)
                         requestSyncPullLocked(if (event is ThreadUpdated) "thread_reply_absent" else "message_absent")
                         if (syncInboxRowsOnLocked()) {
                             null
@@ -2975,7 +2988,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 return null
             }
             // #triage:#244: Unread brings back, unread and on top, a row it kept read this visit.
-            if (intent.allowLocalPatch) reviveRetainedReadRowLocked(event, intent)
+            if (intent.allowLocalPatch) reviveRetainedReadRowLocked(event, intent, readingOnSight)
             // Only All has stable membership under a message-only payload. Unread
             // and Mentions depend on receiver-specific read/mention facts that are
             // not fully carried by every realtime frame; patching those filters
@@ -3019,7 +3032,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * ([withRetainedReadRows]). Activity on the app has no search or ascending sort, the web
      * condition's other half. Returns whether the row came back.
      */
-    private fun reviveRetainedReadRowLocked(event: RealtimeEvent, intent: SharedActivityIntent.ApplyRealtimeEvent): Boolean {
+    private fun reviveRetainedReadRowLocked(
+        event: RealtimeEvent,
+        intent: SharedActivityIntent.ApplyRealtimeEvent,
+        readingOnSight: Set<String>? = conversationsReadOnSight(),
+    ): Boolean {
         val current = _state.value
         if (current.selectedFilter.keepsReadActivityRows() || current.retainedReadRowKeys.isEmpty()) return false
         val snapshot = current.snapshot ?: return false
@@ -3055,7 +3072,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val context =
             InPlaceUnreadContext(
                 principalId,
-                readOnArrivalConversationId(intent.activeConversationId, snapshot, event),
+                readOnArrivalConversationId(intent.activeConversationId, snapshot, event, readingOnSight),
                 acceptedReadThroughLocked(current),
                 readOnArrivalSeqsLocked()
             )
@@ -3093,15 +3110,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private fun applyMessageNewPatch(
         message: Message,
         intent: SharedActivityIntent.ApplyRealtimeEvent,
-        inPlace: InPlaceUnreadContext? = null
+        inPlace: InPlaceUnreadContext? = null,
+        arrivalHeld: PendingArrivalRead? = null,
     ): RealtimeRowPatch {
         onRealtimePatchOwnerEntered()
         val current = _state.value
         val snapshot = current.snapshot ?: return RealtimeRowPatch.Absent
         val streamChannelId = message.channelId ?: message.threadChannelId ?: return RealtimeRowPatch.Absent
         val existingIndex = snapshot.threadRowIndex(streamChannelId)
-        if (existingIndex < 0) return applyChannelMessageNewPatch(message, intent, current, snapshot, inPlace)
-        return patchThreadRowWithMessage(existingIndex, message, intent, current, snapshot, inPlace)
+        if (existingIndex < 0) return applyChannelMessageNewPatch(message, intent, current, snapshot, inPlace, arrivalHeld)
+        return patchThreadRowWithMessage(existingIndex, message, intent, current, snapshot, inPlace, arrivalHeld)
     }
 
     private fun patchThreadRowWithMessage(
@@ -3110,7 +3128,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         intent: SharedActivityIntent.ApplyRealtimeEvent,
         current: SharedActivityState,
         snapshot: InboxSnapshot,
-        inPlace: InPlaceUnreadContext?
+        inPlace: InPlaceUnreadContext?,
+        arrivalHeld: PendingArrivalRead? = null,
     ): RealtimeRowPatch {
         val existing = snapshot.items[existingIndex]
         val viewerId = inPlace?.principalId ?: current.ownerUserId?.trim()?.takeIf { it.isNotBlank() }
@@ -3138,7 +3157,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // In place: a thread row or reply without a seq is left to the re-read (web
         // liveUnreadFields: its recency guard is by message id only, so a late older reply would
         // count twice).
-        val unread = liveUnreadForPatchLocked(existing, message, snapshot, provenance, intent, inPlace)
+        val unread = liveUnreadForPatchLocked(existing, message, snapshot, provenance, intent, inPlace, arrivalHeld)
 
         val patched =
             existing.copy(
@@ -3182,7 +3201,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         intent: SharedActivityIntent.ApplyRealtimeEvent,
         current: SharedActivityState,
         snapshot: InboxSnapshot,
-        inPlace: InPlaceUnreadContext?
+        inPlace: InPlaceUnreadContext?,
+        arrivalHeld: PendingArrivalRead? = null,
     ): RealtimeRowPatch {
         // A thread reply carries its thread channel as `channelId`, which never names a channel row.
         val channelId = message.channelId ?: return RealtimeRowPatch.Absent
@@ -3214,7 +3234,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             if (existing.latestActivitySeq == null) return RealtimeRowPatch.NeedsRead
             if (compareActivitySeq(incomingSeq, existing.latestActivitySeq) <= 0) return RealtimeRowPatch.Unchanged
         }
-        val unread = liveUnreadForPatchLocked(existing, message, snapshot, provenance, intent, inPlace)
+        val unread = liveUnreadForPatchLocked(existing, message, snapshot, provenance, intent, inPlace, arrivalHeld)
         val patched =
             existing.copy(
                 lastMessageId = message.id,
@@ -3264,13 +3284,37 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         provenance: MessageSystemProvenance?,
         intent: SharedActivityIntent.ApplyRealtimeEvent,
         inPlace: InPlaceUnreadContext?,
+        arrivalHeld: PendingArrivalRead? = null,
     ): InPlaceLiveUnread? {
         if (inPlace == null) return null
+        val streamChannelId = (message.channelId ?: message.threadChannelId)?.value
         if (!existing.isJointActivityRow() || !rowPositionOnLocked()) {
-            return inPlace.unreadFor(existing, message, snapshot, provenance)
+            val result = inPlace.unreadFor(existing, message, snapshot, provenance)
+            if (streamChannelId != null && inPlace.readsOnArrival(streamChannelId, message.seq, snapshot) && !inPlace.readBefore(existing, message)) {
+                val withoutArrival =
+                    InPlaceUnreadContext(
+                        principalId = inPlace.principalId,
+                        activeConversationId = null,
+                        readThrough = inPlace.readThrough,
+                        queuedReadSeqs = emptyMap(),
+                    ).unreadFor(existing, message, snapshot, provenance)
+                if (withoutArrival != null && (withoutArrival.counts || withoutArrival.mention)) {
+                    noteSuppressedArrivalRead(
+                        stream = streamChannelId,
+                        seq = message.seq ?: -1L,
+                        counts = withoutArrival.counts,
+                        mention = withoutArrival.mention,
+                        messageId = message.id,
+                        targetHeld = arrivalHeld,
+                    )
+                }
+            }
+            return result
         }
-        val streamChannelId = (message.channelId ?: message.threadChannelId)?.value ?: return null
+        if (streamChannelId == null) return null
         if (inPlace.readBefore(existing, message)) return InPlaceLiveUnread(counts = false, mention = false)
+        val readOnArrival = inPlace.readsOnArrival(streamChannelId, message.seq, snapshot)
+        val peopleActivityRows = peopleActivityRowsOn(_state.value.ownerServerId)
         val verdict =
             activityRowLiveVerdict(
                 row = existing,
@@ -3278,9 +3322,31 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 provenance = provenance,
                 principalId = inPlace.principalId,
                 activityMuted = intent.activityMuted,
-                readOnArrival = inPlace.readsOnArrival(streamChannelId, message.seq, snapshot),
-                peopleActivityRows = peopleActivityRowsOn(_state.value.ownerServerId),
+                readOnArrival = readOnArrival,
+                peopleActivityRows = peopleActivityRows,
             )
+        if (readOnArrival) {
+            val withoutArrival =
+                activityRowLiveVerdict(
+                    row = existing,
+                    message = message,
+                    provenance = provenance,
+                    principalId = inPlace.principalId,
+                    activityMuted = intent.activityMuted,
+                    readOnArrival = false,
+                    peopleActivityRows = peopleActivityRows,
+                )
+            if (withoutArrival.counts == true || withoutArrival.mention) {
+                noteSuppressedArrivalRead(
+                    stream = streamChannelId,
+                    seq = message.seq ?: -1L,
+                    counts = withoutArrival.counts == true,
+                    mention = withoutArrival.mention,
+                    messageId = message.id,
+                    targetHeld = arrivalHeld,
+                )
+            }
+        }
         return InPlaceLiveUnread(counts = verdict.counts == true, mention = verdict.mention, judged = verdict.counts != null)
     }
 
@@ -3780,7 +3846,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private fun applyThreadUpdatedInPlace(
         event: ThreadUpdated,
         intent: SharedActivityIntent.ApplyRealtimeEvent,
-        inPlace: InPlaceUnreadContext
+        inPlace: InPlaceUnreadContext,
+        arrivalHeld: PendingArrivalRead? = null,
     ): RealtimeRowPatch {
         val current = _state.value
         val snapshot = current.snapshot ?: return RealtimeRowPatch.Absent
@@ -3811,7 +3878,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // the rest uncounted until some later read.
         val existing = snapshot.items[existingIndex]
         val replyGap = event.replyCount - existing.replyCount > 1
-        val replyPatch = patchThreadRowWithMessage(existingIndex, reply, intent, current, snapshot, inPlace)
+        val replyPatch = patchThreadRowWithMessage(existingIndex, reply, intent, current, snapshot, inPlace, arrivalHeld)
         val metaPatched = applyThreadUpdatedPatch(event, intent)
         if (replyGap) {
             diagnosticsLogger(
@@ -4104,36 +4171,61 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * ([readOnSightThrough]). Its read waits for them past its timers, at most [ActivityReadOnArrivalUnfilledMillis],
      * and is dropped when they do not come or the page goes first ([dropUnfilledReadOnArrival]).
      */
-    private fun enqueueReadOnArrival(event: RealtimeEvent) {
+    /**
+     * #raft-architecture:#67: prepared arrival-read work captured under [realtimeOwnerLock] (using the same
+     * [conversationsReadOnSight] snapshot as the live row patch) and started immediately after releasing the lock.
+     */
+    private inner class PreparedArrivalRead(
+        private val stream: String,
+        val held: PendingArrivalRead,
+        private val replaced: PendingArrivalRead?,
+        private val toStart: List<Job>,
+    ) {
+        fun start() {
+            // Another owner's held read (none in practice: a switch sends it first) goes as it would have.
+            replaced?.let { sendHeldReadOnArrival(stream, it, reason = "replaced") }
+            toStart.forEach(Job::start)
+        }
+    }
+
+    private fun enqueueReadOnArrivalLocked(event: RealtimeEvent, readingOnSight: Set<String>?): PreparedArrivalRead? {
+        val current = _state.value
         val arrival =
             when (event) {
                 is MessageNew -> {
                     val message = event.message
                     val stream = (message.channelId ?: message.threadChannelId)?.value
-                    val ownerUserId = _state.value.ownerUserId
-                    val own = message.author.kind == MemberKind.Human && message.author.id.value == ownerUserId
-                    if (own) null else stream?.let { it to message.seq }
+                    val readsAsOwnSend =
+                        message.author.kind == MemberKind.Human &&
+                            message.author.id.value == current.ownerUserId &&
+                            message.delegatedBy == null &&
+                            message.countsUnread &&
+                            event.systemProvenance?.countsUnread != false
+                    if (readsAsOwnSend) null else stream?.let { it to message.seq }
                 }
                 is ThreadUpdated -> {
-                    val reply = event.latestReply ?: return
-                    val own = reply.senderType.equals("user", ignoreCase = true) && reply.senderId == _state.value.ownerUserId
-                    if (own) null else event.threadChannelId.value to reply.seq
+                    val reply = event.latestReply ?: return null
+                    val readsAsOwnSend =
+                        reply.senderType.equals("user", ignoreCase = true) &&
+                            reply.senderId == current.ownerUserId &&
+                            event.latestReplyDelegatedBy == null &&
+                            event.latestReplyCountsUnread
+                    if (readsAsOwnSend) null else event.threadChannelId.value to reply.seq
                 }
                 else -> null
-            } ?: return
-        val stream = arrival.first.trim().takeIf { it.isNotEmpty() } ?: return
-        val seq = arrival.second?.takeIf { it > 0L } ?: return
-        val reading = conversationsReadOnSight() ?: return
-        if (stream !in reading) return
-        val coordinator = readReceiptCoordinator ?: return
-        val current = _state.value
-        val serverId = current.ownerServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return
-        val userId = current.ownerUserId?.trim()?.takeIf { it.isNotEmpty() } ?: return
-        val owner = readReceiptOwnerFactory?.invoke(serverId, userId) ?: return
+            } ?: return null
+        val stream = arrival.first.trim().takeIf { it.isNotEmpty() } ?: return null
+        val seq = arrival.second?.takeIf { it > 0L } ?: return null
+        val reading = readingOnSight ?: return null
+        if (stream !in reading) return null
+        val coordinator = readReceiptCoordinator ?: return null
+        val serverId = current.ownerServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val userId = current.ownerUserId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val owner = readReceiptOwnerFactory?.invoke(serverId, userId) ?: return null
         val channelId = ChannelId(stream)
         val queued = coordinator.queuedReadSeqs(owner)[channelId]
-        if (queued != null && queued >= seq) return
-        holdReadOnArrival(coordinator, owner, channelId, seq)
+        if (queued != null && queued >= seq) return null
+        return holdReadOnArrivalLocked(coordinator, owner, channelId, seq)
     }
 
     /**
@@ -4142,15 +4234,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * send whatever the store reads by then. A Mark as Unread since the held read began
      * ([ReadReceiptCoordinator.unreadMark]) replaces it: that read is dropped at its send.
      */
-    private fun holdReadOnArrival(
+    private fun holdReadOnArrivalLocked(
         coordinator: ReadReceiptCoordinator,
         owner: ReadReceiptOwner,
         channelId: ChannelId,
         seq: Long,
-    ) {
+    ): PreparedArrivalRead {
         val stream = channelId.value
         val mark = coordinator.unreadMark(owner, channelId)
         val toStart = mutableListOf<Job>()
+        lateinit var activePending: PendingArrivalRead
         val replaced =
             synchronized(arrivalReadLock) {
                 val held = pendingArrivalReads[stream]
@@ -4175,11 +4268,44 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     }
                 pending.quietJob = quiet
                 toStart += quiet
+                activePending = pending
                 previous
             }
-        // Another owner's held read (none in practice: a switch sends it first) goes as it would have.
-        replaced?.let { sendHeldReadOnArrival(stream, it, reason = "replaced") }
-        toStart.forEach(Job::start)
+        return PreparedArrivalRead(stream = stream, held = activePending, replaced = replaced, toStart = toStart)
+    }
+
+    /**
+     * #raft-architecture:#67: records a live message whose unread/mention was suppressed because of a held
+     * read on arrival for [stream], so dropping that held read can immediately retract local read state.
+     * Writing directly to [targetHeld] (still under [realtimeOwnerLock]) prevents a concurrent flush on
+     * another thread from observing zero suppressed count before this patch finishes.
+     */
+    private fun noteSuppressedArrivalRead(
+        stream: String,
+        seq: Long,
+        counts: Boolean,
+        mention: Boolean,
+        messageId: MessageId,
+        targetHeld: PendingArrivalRead? = null,
+    ) {
+        if (seq <= 0L || (!counts && !mention)) return
+        synchronized(arrivalReadLock) {
+            val held = targetHeld ?: pendingArrivalReads[stream] ?: return
+            if (seq > held.seq) return
+            val existing = held.suppressedSeqs[seq]
+            val newCounts = counts && existing?.first != true
+            val newMention = mention && existing?.second != true
+            if (!newCounts && !newMention) return
+            held.suppressedSeqs[seq] = ((existing?.first == true) || counts) to ((existing?.second == true) || mention)
+            if (newCounts) {
+                held.suppressedUnreadCount += 1
+                if (held.firstSuppressedUnreadId == null) held.firstSuppressedUnreadId = messageId
+            }
+            if (newMention) {
+                held.suppressedMention = true
+                if (held.firstSuppressedMentionId == null) held.firstSuppressedMentionId = messageId
+            }
+        }
     }
 
     /** A held read's timer ran out: it goes now, or as soon as nothing below it is missing. */
@@ -4231,6 +4357,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (held.coordinator.unreadMark(held.owner, channelId) != held.unreadMark) {
             // Marked unread meanwhile: the mark wins, and the read it would undo is not sent.
             diagnosticsLogger("activity_read_on_arrival_dropped channelId=$stream seq=${held.seq} reason=marked_unread")
+            synchronized(realtimeOwnerLock) {
+                retractDroppedReadOnArrivalLocked(stream, held, ActivityArrivalReadDroppedMarkedUnread)
+            }
             return
         }
         val through = readOnSightThrough(stream)
@@ -4258,10 +4387,143 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         diagnosticsLogger(
             "activity_read_on_arrival_dropped channelId=$stream seq=${held.seq} through=$through reason=missed_messages after=$reason"
         )
-        rowPositions.withdrawRead(stream, held.seq.toString())
+        synchronized(realtimeOwnerLock) {
+            retractDroppedReadOnArrivalLocked(stream, held, ActivityArrivalReadDroppedMissedMessages)
+        }
         if (reason == "left" || reason == "unfilled") {
             load(refresh = true, pullRefresh = false, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
         }
+    }
+
+    /**
+     * #raft-architecture:#67 (Tenny condition 3): when a held read on arrival is voluntarily dropped before
+     * sending (`missed_messages` or `marked_unread`), withdraw the speculative read seq, mark pending drift
+     * expectations and audits with `;arrival_read_dropped=<dropReason>`, and immediately retract local suppressed
+     * unread state unless another read already covers it.
+     */
+    private fun retractDroppedReadOnArrivalLocked(
+        stream: String,
+        held: PendingArrivalRead,
+        dropReason: String,
+    ) {
+        val current = _state.value
+        if (!current.matchesReadReceiptOwner(held.owner)) return
+        val channelId = ChannelId(stream)
+        val currentMark = held.coordinator.unreadMark(held.owner, channelId)
+        val activeReplacement =
+            synchronized(arrivalReadLock) {
+                val active = pendingArrivalReads[stream]
+                active != null &&
+                    active !== held &&
+                    active.owner == held.owner &&
+                    active.coordinator === held.coordinator &&
+                    active.unreadMark == currentMark &&
+                    active.seq >= held.seq
+            }
+        val coveredByOtherRead =
+            activeReplacement ||
+                (held.coordinator.acknowledgedReadSeqs(held.owner)[channelId] ?: -1L) >= held.seq ||
+                (held.coordinator.queuedReadSeqs(held.owner)[channelId] ?: -1L) >= held.seq ||
+                (dropReason == ActivityArrivalReadDroppedMissedMessages &&
+                    (acceptedReadThroughLocked(current)(stream) ?: -1L) >= held.seq)
+        if (coveredByOtherRead) return
+        val heldSeqStr = held.seq.toString()
+        rowPositions.withdrawRead(stream, heldSeqStr)
+        inPlaceDriftCheck.noteArrivalReadDropped(stream, dropReason)
+        rowRereadPending[stream]?.let { pending ->
+            if (pending.audit != null && ";arrival_read_dropped=" !in pending.cause) {
+                rowRereadPending[stream] =
+                    pending.copy(
+                        readWait = null,
+                        cause = pending.cause + ";arrival_read_dropped=$dropReason",
+                    )
+            }
+        }
+        auditFollowups[stream]?.let { followup ->
+            if (";arrival_read_dropped=" !in followup.cause) {
+                followup.cause += ";arrival_read_dropped=$dropReason"
+            }
+        }
+        absentLive[stream]?.let { entries ->
+            absentLive[stream] =
+                entries.map { entry ->
+                    if (compareActivitySeq(entry.seq, heldSeqStr) <= 0) {
+                        ActivityAbsentLive(
+                            intent = entry.intent.copy(activeConversationId = null),
+                            seq = entry.seq,
+                            atMillis = entry.atMillis,
+                            readingOnSight = emptySet(),
+                        )
+                    } else {
+                        entry
+                    }
+                }
+        }
+        var suppressedUnread = 0
+        var suppressedMention = false
+        var firstUnreadId: MessageId? = null
+        var firstMentionId: MessageId? = null
+        var suppressedBySeq: Map<String, Pair<Boolean, Boolean>> = emptyMap()
+        synchronized(arrivalReadLock) {
+            suppressedUnread = held.suppressedUnreadCount
+            suppressedMention = held.suppressedMention
+            firstUnreadId = held.firstSuppressedUnreadId
+            firstMentionId = held.firstSuppressedMentionId
+            suppressedBySeq = held.suppressedSeqs.entries.associate { (seq, flags) -> seq.toString() to flags }
+        }
+        if (suppressedUnread <= 0 && !suppressedMention) return
+        val snapshot = current.snapshot ?: return
+        val index =
+            snapshot.items.indexOfFirst { item ->
+                item.kind != InboxItemKind.Object &&
+                    item.kind != InboxItemKind.MentionAction &&
+                    item.readReceiptChannelId()?.value == stream
+            }
+        if (index < 0) return
+        val existing = snapshot.items[index]
+        val existingPosition = if (existing.isActivityPositionRow()) rowPositions.stateOf(existing).position else null
+        // A server answer strictly past held.seq was never masked by the speculative readSeq at held.seq,
+        // so its unreadCount already includes the messages in this held burst.
+        if (existingPosition != null &&
+            isCanonicalActivitySeq(existingPosition) &&
+            compareActivitySeq(existingPosition, heldSeqStr) > 0
+        ) {
+            return
+        }
+        if (existing.isActivityPositionRow()) {
+            rowPositions.restoreSuppressedApplied(stream, suppressedBySeq)
+        }
+        if (dropReason == ActivityArrivalReadDroppedMarkedUnread && (existing.unreadCount > 0 || existing.markedUnread)) {
+            return
+        }
+        val nextUnread = existing.unreadCount + suppressedUnread
+        val nextMention = existing.hasMention || suppressedMention
+        val updated =
+            existing.copy(
+                unreadCount = nextUnread,
+                firstUnreadMessageId = existing.firstUnreadMessageId ?: firstUnreadId,
+                hasMention = nextMention,
+                firstMentionMessageId = existing.firstMentionMessageId ?: firstMentionId,
+            )
+        if (updated == existing) return
+        val items = snapshot.items.toMutableList().apply { this[index] = updated }
+        rowRereadPending[stream]?.let { pending ->
+            if (pending.audit?.key == updated.key && pending.audit.latestActivitySeq == updated.latestActivitySeq) {
+                rowRereadPending[stream] = pending.copy(audit = updated)
+            }
+        }
+        reduceState(
+            SharedActivityIntent.Refresh,
+            current.copy(
+                snapshot =
+                    snapshot.copy(
+                        items = items,
+                        totalUnreadCount = maxOf(0, snapshot.totalUnreadCount + suppressedUnread),
+                    ),
+            ),
+            summarySource = "activity_arrival_read_dropped",
+            invalidateOtherFilters = true,
+        )
     }
 
     /**
@@ -4336,9 +4598,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         activeConversationId: String?,
         snapshot: InboxSnapshot?,
         event: RealtimeEvent? = null,
+        readingOnSight: Set<String>? = conversationsReadOnSight(),
     ): String? {
         val active = activeConversationId?.takeIf { it.isNotBlank() } ?: return null
-        val reading = conversationsReadOnSight() ?: return active
+        val reading = readingOnSight ?: return active
         event?.liveStreamChannelId()?.let { stream -> return stream.takeIf { it in reading } }
         val read =
             active in reading ||
@@ -4355,7 +4618,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * `message:new` / `thread:updated`, not past a mute, on the All list (the only one whose
      * membership a message alone decides) and the reader is known.
      */
-    private fun inPlaceUnreadContextLocked(intent: SharedActivityIntent.ApplyRealtimeEvent): InPlaceUnreadContext? {
+    private fun inPlaceUnreadContextLocked(
+        intent: SharedActivityIntent.ApplyRealtimeEvent,
+        readingOnSight: Set<String>? = conversationsReadOnSight(),
+    ): InPlaceUnreadContext? {
         if (intent.event !is MessageNew && intent.event !is ThreadUpdated) return null
         // `inbox_row_position_v1`: a message past the Activity mute is judged in place by the per-row rule.
         if (!intent.allowLocalPatch && !(intent.activityMuted && rowPositionOnLocked())) return null
@@ -4365,7 +4631,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val principalId = current.ownerUserId?.trim()?.takeIf { it.isNotBlank() } ?: return null
         return InPlaceUnreadContext(
             principalId,
-            readOnArrivalConversationId(intent.activeConversationId, current.snapshot, intent.event),
+            readOnArrivalConversationId(intent.activeConversationId, current.snapshot, intent.event, readingOnSight),
             acceptedReadThroughLocked(current),
             readOnArrivalSeqsLocked()
         )
@@ -4485,6 +4751,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         event: ThreadUpdated,
         activeConversationId: String?,
         intent: SharedActivityIntent,
+        readingOnSight: Set<String>? = conversationsReadOnSight(),
     ) {
         if (!activityReplyLineOnLocked()) return
         val current = _state.value
@@ -4499,7 +4766,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 reply.senderId == ownerUserId
         val readingThread =
             event.threadChannelId.value == activeConversationId ||
-                conversationsReadOnSight()?.contains(event.threadChannelId.value) == true
+                readingOnSight?.contains(event.threadChannelId.value) == true
         val unread = reply != null && !isOwnReply && !readingThread
         val nextReplies = current.latestRepliesState.applyThreadUpdated(items, event, unread)
         if (nextReplies !== current.latestRepliesState) {
@@ -4710,6 +4977,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             }
                         val jointNoAnchor =
                             scopeId in servedJointNoAnchorScopes(listOf(rawServed), acceptedReadStateLookupLocked(_state.value))
+                        val sentRead = sentReadSeqSnapshotLocked(scopeId)
                         val followupCheck =
                             buildSelectedReadFollowupCheck(
                                 entityId = triggerCheck.entityId,
@@ -4727,7 +4995,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 jointNoAnchor = jointNoAnchor,
                                 localMentionNow = currentRow?.hasMention,
                                 localPositionNow = currentRow?.latestActivitySeq,
-                                sentReadSeq = sentReadSeqLocked(scopeId),
+                                sentReadSeq = sentRead.seq,
+                                pendingReplay = sentRead.pendingReplay,
                                 followupReason = followupReason,
                                 recheckAttempt = attempt,
                             )
@@ -4791,7 +5060,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         provenance: MessageSystemProvenance?,
         intent: SharedActivityIntent.ApplyRealtimeEvent,
         inPlace: InPlaceUnreadContext,
-        trigger: InboxRefreshTrigger
+        trigger: InboxRefreshTrigger,
+        arrivalHeld: PendingArrivalRead? = null,
     ): RealtimeRowPatch? {
         if (!rowPositionOnLocked()) return null
         val current = _state.value
@@ -4856,6 +5126,34 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // not bring it back, as it would not after the read's ack.
         if (seq != null && readOnArrival) rowPositions.noteRead(scopeId, seq)
         if (after == before) return RealtimeRowPatch.Unchanged
+        if (seq != null && readOnArrival) {
+            val alreadyReadBefore =
+                before.readSeq != null &&
+                    isCanonicalActivitySeq(before.readSeq) &&
+                    compareActivitySeq(seq, before.readSeq) <= 0
+            if (!alreadyReadBefore) {
+                val withoutArrivalRead =
+                    activityRowLiveVerdict(
+                        row = existing,
+                        message = message,
+                        provenance = provenance,
+                        principalId = inPlace.principalId,
+                        activityMuted = intent.activityMuted,
+                        readOnArrival = false,
+                        peopleActivityRows = peopleActivityRowsOn(current.ownerServerId),
+                    )
+                if (withoutArrivalRead.counts == true || withoutArrivalRead.mention) {
+                    noteSuppressedArrivalRead(
+                        stream = streamChannelId.value,
+                        seq = message.seq ?: -1L,
+                        counts = withoutArrivalRead.counts == true,
+                        mention = withoutArrivalRead.mention,
+                        messageId = message.id,
+                        targetHeld = arrivalHeld,
+                    )
+                }
+            }
+        }
         // #raft-architecture:#66: a live move starts from the unread the row had before it
         // (what the server's totals count for it until they catch up); one already outstanding keeps its own.
         rowPositions.keep(scopeId, after, baseline = if (before.liveMovedSeq == null) before.unreadCount else null)
@@ -4955,14 +5253,26 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     /**
-     * #raft-architecture:#67 (Tenny 8797581b): the highest read seq this device has sent for [scopeId]'s stream: the
-     * read coordinator's acked seq or one queued or in flight ([ReadReceiptCoordinator.queuedReadSeqs]), whichever
-     * is higher. A read of the whole conversation has no seq and is not counted. Null: none known.
+     * #raft-architecture:#67 (Tenny 8797581b / 033d9f4b): atomic per-channel snapshot of the highest read seq
+     * this device has sent for [scopeId]'s stream across acked reads, in-memory queued/in-flight reads, and
+     * persisted outbox reads ([ReadReceiptCoordinator.sentReadSeqSnapshot]), plus whether that highest seq sits
+     * in the outbox awaiting 5s / 15s / 45s retry backoff replay (`;pending_replay=1`).
      */
-    private fun sentReadSeqLocked(scopeId: String): Long? {
-        val acked = acknowledgedReadSeqsLocked() ?: return null
-        return listOfNotNull(acked[scopeId], queuedReadSeqsLocked()[scopeId]).maxOrNull()
+    private fun sentReadSeqSnapshotLocked(scopeId: String): ReadReceiptSentSeqSnapshot {
+        val current = _state.value
+        val serverId = current.ownerServerId ?: return ReadReceiptSentSeqSnapshot(seq = null)
+        val userId = current.ownerUserId ?: return ReadReceiptSentSeqSnapshot(seq = null)
+        val coordinator = readReceiptCoordinator ?: return ReadReceiptSentSeqSnapshot(seq = null)
+        val owner = readReceiptOwnerFactory?.invoke(serverId, userId) ?: return ReadReceiptSentSeqSnapshot(seq = null)
+        return coordinator.sentReadSeqSnapshot(owner, ChannelId(scopeId))
     }
+
+    /**
+     * #raft-architecture:#67 (Tenny 8797581b): the highest read seq this device has sent for [scopeId]'s stream: the
+     * read coordinator's acked seq, queued/in-flight seq, or persisted outbox seq, whichever is higher. A read of the
+     * whole conversation has no seq and is not counted. Null: none known.
+     */
+    private fun sentReadSeqLocked(scopeId: String): Long? = sentReadSeqSnapshotLocked(scopeId).seq
 
     /**
      * #raft-architecture:#67 (Tenny 590bd425): an audit of a message read on arrival ([ActivityRowRereadPending.readWait])
@@ -5094,7 +5404,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private fun applyThreadUpdatedByPositionLocked(
         event: ThreadUpdated,
         intent: SharedActivityIntent.ApplyRealtimeEvent,
-        inPlace: InPlaceUnreadContext
+        inPlace: InPlaceUnreadContext,
+        arrivalHeld: PendingArrivalRead? = null,
     ): RealtimeRowPatch? {
         if (!rowPositionOnLocked()) return null
         val current = _state.value
@@ -5114,7 +5425,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             ) {
                 return RealtimeRowPatch.Unchanged
             }
-            return handleUnlistedThreadUpdatedLocked(event, intent, inPlace)
+            return handleUnlistedThreadUpdatedLocked(event, intent, inPlace, arrivalHeld = arrivalHeld)
         }
         val existing = snapshot.items[index]
         if (!existing.isActivityPositionRow()) return null
@@ -5129,7 +5440,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 RealtimeRowPatch.RowReread
             } else {
                 // A reply frame carries no system provenance: a system reply cannot be judged.
-                applyLiveByPositionLocked(reply, provenance = null, intent, inPlace, InboxRefreshTrigger.ThreadReply)
+                applyLiveByPositionLocked(
+                    reply,
+                    provenance = null,
+                    intent,
+                    inPlace,
+                    InboxRefreshTrigger.ThreadReply,
+                    arrivalHeld = arrivalHeld,
+                )
                     ?: return null
             }
         val metaPatched = applyThreadUpdatedPatch(event, intent, rememberHighWater = false)
@@ -5148,15 +5466,20 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * 2. If the thread is unfollowed and cannot list for this viewer, skip the re-read cleanly.
      * 3. Otherwise return [RealtimeRowPatch.Absent] so sync pull (or fallback list read) handles it.
      */
+    private enum class UnlistedThreadInsertOutcome { Inserted, FetchRow, NotInserted }
+
     private fun handleUnlistedThreadUpdatedLocked(
         event: ThreadUpdated,
         intent: SharedActivityIntent.ApplyRealtimeEvent,
         inPlace: InPlaceUnreadContext,
+        arrivalHeld: PendingArrivalRead? = null,
     ): RealtimeRowPatch {
         val current = _state.value
         val snapshot = current.snapshot ?: return RealtimeRowPatch.Absent
-        if (tryInsertUnlistedThreadLocked(event, intent, inPlace, current, snapshot)) {
-            return RealtimeRowPatch.Patched
+        when (tryInsertUnlistedThreadLocked(event, intent, inPlace, current, snapshot, arrivalHeld = arrivalHeld)) {
+            UnlistedThreadInsertOutcome.Inserted -> return RealtimeRowPatch.Patched
+            UnlistedThreadInsertOutcome.FetchRow -> return RealtimeRowPatch.RowReread
+            UnlistedThreadInsertOutcome.NotInserted -> Unit
         }
         if (shouldSkipUnfollowedThreadRereadLocked(event, current, snapshot)) {
             return RealtimeRowPatch.Unchanged
@@ -5170,17 +5493,19 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         inPlace: InPlaceUnreadContext,
         current: SharedActivityState,
         snapshot: InboxSnapshot,
-    ): Boolean {
-        val serverId = current.ownerServerId ?: return false
-        if (!rowPositionOnLocked()) return false
-        if (freshListOwner != (serverId to current.ownerUserId)) return false
-        if (loadJob?.isActive == true || realtimeBackgroundReconcileJob?.isActive == true) return false
+        arrivalHeld: PendingArrivalRead? = null,
+    ): UnlistedThreadInsertOutcome {
+        val serverId = current.ownerServerId ?: return UnlistedThreadInsertOutcome.NotInserted
+        if (!rowPositionOnLocked()) return UnlistedThreadInsertOutcome.NotInserted
+        if (freshListOwner != (serverId to current.ownerUserId)) return UnlistedThreadInsertOutcome.NotInserted
+        if (loadJob?.isActive == true || realtimeBackgroundReconcileJob?.isActive == true) return UnlistedThreadInsertOutcome.NotInserted
         val key = "thread:${event.threadChannelId.value}"
         val reply = event.latestReply?.toActivityLiveMessage(event)
-        if (hasLocalRowHoldLocked(current, key) && !replyPassesReadHoldLocked(current, key, reply)) return false
+        if (hasLocalRowHoldLocked(current, key) && !replyPassesReadHoldLocked(current, key, reply)) return UnlistedThreadInsertOutcome.NotInserted
         val context = resolveUnlistedThreadContextLocked(serverId, event)
-        if (context.follow != ActivityKnownThreadFollow.Followed) return false
+        if (context.follow != ActivityKnownThreadFollow.Followed) return UnlistedThreadInsertOutcome.NotInserted
         val readOnArrival = inPlace.readsOnArrival(event.threadChannelId.value, reply?.seq, snapshot)
+        val peopleActivityRows = peopleActivityRowsOn(serverId)
         val built =
             buildInsertedThreadRow(
                 event = event,
@@ -5189,10 +5514,25 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 readOnArrival = readOnArrival,
                 followed = context.followed,
                 parentChannel = context.parentChannel,
-                peopleActivityRows = peopleActivityRowsOn(serverId),
+                peopleActivityRows = peopleActivityRows,
             )
-        if (built !is ActivityThreadInsertResult.Inserted) return false
-        val index = insertedActivityRowIndex(snapshot.items, built.row, snapshot.hasMore) ?: return false
+        if (built !is ActivityThreadInsertResult.Inserted) {
+            // #raft-architecture:#67 (Tenny 033d9f4b): when the cached unread baseline is untrustworthy
+            // (e.g. cleared by Done or stale across read-state changes), do not guess 0+1=1; fetch the
+            // authoritative row from the server via sync_inbox_rows (Absent) or single-row ?ids= (RowReread).
+            if (built is ActivityThreadInsertResult.Refused &&
+                built.reason == "unread_baseline_untrusted" &&
+                !syncInboxRowsOnLocked()
+            ) {
+                requestRowInsertLocked(event.threadChannelId.value, InboxRefreshTrigger.ThreadReply)
+                diagnosticsLogger(
+                    "activity_live_row_insert_refused scopeId=${event.threadChannelId.value} reason=${built.reason} fallback=row_insert"
+                )
+                return UnlistedThreadInsertOutcome.FetchRow
+            }
+            return UnlistedThreadInsertOutcome.NotInserted
+        }
+        val index = insertedActivityRowIndex(snapshot.items, built.row, snapshot.hasMore) ?: return UnlistedThreadInsertOutcome.NotInserted
         val scopeId = event.threadChannelId.value
         val baseline =
             if (snapshot.hasMore && context.followed != null && context.followed.unreadCount > 0) {
@@ -5203,6 +5543,34 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // #raft-architecture:#66: a live move — a first-window answer that leaves it out is silent on it
         // until an answer delivers this position (mergeAnswerByPositionLocked).
         rowPositions.keep(scopeId, built.state.copy(liveMovedSeq = built.row.latestActivitySeq), baseline = baseline)
+        if (readOnArrival && reply?.seq != null) {
+            rowPositions.noteRead(scopeId, reply.seq.toString())
+            if (!inPlace.readBefore(built.row, reply)) {
+                val withoutArrival =
+                    activityLiveUnread(
+                        message = reply.toActivityUnreadMessage(provenance = null),
+                        viewer = ActivityUnreadViewer(type = "user", id = inPlace.principalId),
+                        scope =
+                            ActivityUnreadScope(
+                                rowKind = ActivityUnreadRowKind.Thread,
+                                threadFollowed = true,
+                                activityMuted = false,
+                                readOnArrival = false,
+                            ),
+                        rules = ActivityUnreadRules(peopleActivityRows = peopleActivityRows),
+                    )
+                if (withoutArrival.counts == true || withoutArrival.mention) {
+                    noteSuppressedArrivalRead(
+                        stream = scopeId,
+                        seq = reply.seq,
+                        counts = withoutArrival.counts == true,
+                        mention = withoutArrival.mention,
+                        messageId = reply.id,
+                        targetHeld = arrivalHeld,
+                    )
+                }
+            }
+        }
         val unreadDelta = built.row.unreadCount - baseline
         val items = snapshot.items.toMutableList().apply { add(index, built.row) }
         reduceState(
@@ -5217,7 +5585,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 errorCode = null,
             ),
         )
-        rememberFollowedThreadLocked(built.row)
+        rememberFollowedThreadLocked(built.row, unreadBaselineConfirmed = false)
         val own = reply != null && reply.author.kind == MemberKind.Human && reply.author.id.value == inPlace.principalId
         inPlaceDriftCheck.noteInserted(
             row = built.row,
@@ -5233,7 +5601,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         diagnosticsLogger(
             "activity_live_row_inserted scopeId=$scopeId index=$index unread=${built.row.unreadCount} mention=${built.row.hasMention}"
         )
-        return true
+        return UnlistedThreadInsertOutcome.Inserted
     }
 
     private fun shouldSkipUnfollowedThreadRereadLocked(
@@ -5281,13 +5649,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private fun replyPassesReadHoldLocked(current: SharedActivityState, key: String, reply: Message?): Boolean {
         val owner = overlayOwner(current) ?: return false
-        if (doneOverlay.contains(owner, key)) return false
+        if (doneOverlay.hasEntries(owner) && doneOverlay.contains(owner, key)) return false
         return readOverlay.replyPassesReadHold(owner, key, reply)
     }
 
     private fun hasLocalRowHoldLocked(current: SharedActivityState, key: String): Boolean {
         val owner = overlayOwner(current) ?: return false
-        return doneOverlay.contains(owner, key) || readOverlay.contains(owner, key)
+        return (doneOverlay.hasEntries(owner) && doneOverlay.contains(owner, key)) ||
+            (readOverlay.hasEntries(owner) && readOverlay.contains(owner, key))
     }
 
     private fun resolveUnlistedThreadContextLocked(serverId: String, event: ThreadUpdated): ActivityUnlistedThreadContext {
@@ -5324,23 +5693,51 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         return external.copy(follow = follow, followed = followed, parentMessage = parentMessage)
     }
 
-    private fun rememberFollowedThreadsFromItemsLocked(items: List<InboxItem>) {
-        items.forEach { item -> rememberFollowedThreadLocked(item) }
-    }
-
-    private fun rememberFollowedThreadLocked(item: InboxItem, unreadCleared: Boolean = false) {
+    private fun rememberFollowedThreadLocked(
+        item: InboxItem,
+        unreadCleared: Boolean = false,
+        unreadBaselineConfirmed: Boolean = !unreadCleared,
+    ) {
         val owner = overlayOwner()
+        val threadId = item.threadChannelId?.value
         if (owner != null &&
-            threadFollowOverlay.overrideForThread(owner, item.threadChannelId?.value, item.parentMessageId?.value) == false
+            threadFollowOverlay.overrideForThread(owner, threadId, item.parentMessageId?.value) == false
         ) {
-            item.threadChannelId?.value?.let(knownFollowedThreads::remove)
+            threadId?.let(knownFollowedThreads::remove)
             return
         }
-        val known = item.toActivityKnownFollowedThread(unreadCleared = unreadCleared) ?: return
+        val current = _state.value
+        val heldByDone =
+            owner != null &&
+                ((doneOverlay.hasEntries(owner) && doneOverlay.contains(owner, item.key)) ||
+                    (doneFrontierHold.hasEntries(owner) && doneFrontierHold.contains(owner, item.key)))
+        val confirmed =
+            unreadBaselineConfirmed &&
+                !unreadCleared &&
+                !heldByDone &&
+                (threadId == null || !hasLocalReadOverlayForChannelLocked(current, threadId))
+        val known = item.toActivityKnownFollowedThread(unreadCleared = unreadCleared, unreadBaselineConfirmed = confirmed) ?: return
         knownFollowedThreads.remove(known.threadChannelId)
         knownFollowedThreads[known.threadChannelId] = known
         while (knownFollowedThreads.size > ActivityInPlaceExpectationsCap) {
             knownFollowedThreads.remove(knownFollowedThreads.keys.first())
+        }
+    }
+
+    private fun invalidateKnownFollowedThreadUnreadBaselineLocked(scopeId: String?) {
+        val cleanId = scopeId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val existing = knownFollowedThreads[cleanId] ?: return
+        if (existing.unreadBaselineConfirmed) {
+            knownFollowedThreads[cleanId] = existing.copy(unreadBaselineConfirmed = false)
+        }
+    }
+
+    private fun invalidateAllKnownFollowedThreadUnreadBaselinesLocked() {
+        if (knownFollowedThreads.isEmpty()) return
+        for (entry in knownFollowedThreads.entries) {
+            if (entry.value.unreadBaselineConfirmed) {
+                entry.setValue(entry.value.copy(unreadBaselineConfirmed = false))
+            }
         }
     }
 
@@ -5662,7 +6059,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val askedByScope = asked.toMap()
         if (readMark != null) forgetAbsentReadStatesLocked(current, answered.filter { it.activityRowScopeId() in askedByScope }, readMark)
         val owner = overlayOwner(current)
-        val heldConversations =
+        val rawTaskProjectedByKey =
             answered
                 .filter { item ->
                     item.kind != InboxItemKind.Object &&
@@ -5670,6 +6067,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         item.activityRowScopeId() in askedByScope
                 }
                 .withActivityThreadTaskProjection(serverId, tasksDataStore)
+                .associateBy(InboxItem::key)
+        val heldConversations =
+            rawTaskProjectedByKey.values.toList()
                 .reconcileLocallyFollowedThreads(current.selectedFilter, owner, fresh = true)
                 .items
                 .reconcileLocallyClearedUnreadItems(current.selectedFilter, owner)
@@ -5719,6 +6119,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val servedByKey = heldConversations.filter { it.isActivityPositionRow() }.associateBy(InboxItem::key)
         val ledgerOf = acceptedReadStateLookupLocked(current)
         // #triage:#880 (slock#19257): computed on the unheld answer rows before local holds, as list checks do.
+        val readBehindScopes = servedReadBehindScopes(answered, ledgerOf)
         val jointNoAnchor = servedJointNoAnchorScopes(answered, ledgerOf)
         val judged = mutableSetOf<String>()
         val followups = mutableListOf<ActivityAuditFollowupDue>()
@@ -5765,6 +6166,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         read = null,
                         jointNoAnchor = rowJointNoAnchor,
                     )?.let { emitInPlaceCheckLocked(serverId, it) }
+                    val sentRead = sentReadSeqSnapshotLocked(scopeId)
                     val (check, followup) =
                         inPlaceDriftCheck.checkRow(
                             item,
@@ -5775,9 +6177,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             next.row,
                             next.note,
                             jointNoAnchor = rowJointNoAnchor,
-                            sentReadSeq = sentReadSeqLocked(scopeId),
+                            sentReadSeq = sentRead.seq,
                             servedReadSeq = row.readStateMaxReadSeq,
+                            pendingReplay = sentRead.pendingReplay,
                         )
+                    rawTaskProjectedByKey[row.key]?.let { raw ->
+                        rememberFollowedThreadLocked(raw, unreadBaselineConfirmed = readMark != null && scopeId !in readBehindScopes)
+                    }
                     check?.let { emitInPlaceCheckLocked(serverId, it) }
                     if (followup != null) {
                         followups += ActivityAuditFollowupDue(scopeId, next.row, audited = item, followup, entry.cause, attempt = entry.recheckAttempt + 1)
@@ -5909,7 +6315,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 foldLedgerRead(scopeId)
                 rowPositions.noteRead(scopeId, row.readStateMaxReadSeq)
             }
-            rememberFollowedThreadLocked(row)
+            val rawInserted = rawTaskProjectedByKey[row.key]
+            rememberFollowedThreadLocked(
+                rawInserted ?: row,
+                unreadBaselineConfirmed = readMark != null && rawInserted != null && scopeId !in readBehindScopes,
+            )
             diagnosticsLogger(
                 "activity_row_reread_inserted scopeId=$scopeId trigger=${entry.trigger.trigger.wireValue} " +
                     "index=$insertIndex unread=${row.unreadCount} mention=${row.hasMention}"
@@ -6034,14 +6444,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 delay(delayMillis)
                 synchronized(realtimeOwnerLock) {
                     if (generation != rowRereadGeneration) return@launch
-                    auditFollowups.remove(scopeId)
+                    val effectiveCause = auditFollowups.remove(scopeId)?.cause ?: cause
                     val current =
                         _state.value.snapshot?.items?.firstOrNull { it.isActivityPositionRow() && it.activityRowScopeId() == scopeId }
                     when {
                         current == null ->
                             emitInPlaceCheckLocked(
                                 serverId,
-                                inPlaceDriftCheck.notJudged(row, ActivityAuditNotJudgedCause.RowUnlisted, detail = activityAuditFollowupDetail(origin) + cause)
+                                inPlaceDriftCheck.notJudged(row, ActivityAuditNotJudgedCause.RowUnlisted, detail = activityAuditFollowupDetail(origin) + effectiveCause)
                             )
                         // A re-read already waiting for the row stands in for the follow-up.
                         scopeId in rowRereadPending ->
@@ -6050,7 +6460,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 inPlaceDriftCheck.notJudged(
                                     current,
                                     ActivityAuditNotJudgedCause.SupersededByReread,
-                                    detail = activityAuditFollowupDetail(origin) + cause
+                                    detail = activityAuditFollowupDetail(origin) + effectiveCause
                                 )
                             )
                         else -> {
@@ -6060,7 +6470,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                     audit = current,
                                     followup = origin,
                                     serverId = serverId,
-                                    cause = cause,
+                                    cause = effectiveCause,
                                     recheckAttempt = if (origin == ActivityAuditFollowupOrigin.ReadAck) attempt else 0,
                                 )
                             scheduleRowRereadFlushLocked()
@@ -6347,14 +6757,17 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * not counting it, and no later live message brings it back (AndyLok: two messages 465 ms apart, the row
      * listed between them, shown 1 while the server counted 2 until the next sync row, 15 s on).
      */
-    private fun rememberAbsentLiveLocked(intent: SharedActivityIntent.ApplyRealtimeEvent) {
+    private fun rememberAbsentLiveLocked(
+        intent: SharedActivityIntent.ApplyRealtimeEvent,
+        readingOnSight: Set<String>? = conversationsReadOnSight(),
+    ) {
         if (!rowPositionOnLocked()) return
         val message = (intent.event as? MessageNew)?.message ?: return
         val scopeId = (message.channelId ?: message.threadChannelId)?.value ?: return
         val seq = message.seq?.takeIf { it >= 0L }?.toString() ?: return
         val now = nowMillis()
         val kept = absentLive.remove(scopeId).orEmpty().filter { it.seq != seq && now - it.atMillis <= ActivityLiveMovedKeepMillis }
-        absentLive[scopeId] = (kept + ActivityAbsentLive(intent, seq, now)).takeLast(ActivityAbsentLivePerRowCap)
+        absentLive[scopeId] = (kept + ActivityAbsentLive(intent, seq, now, readingOnSight)).takeLast(ActivityAbsentLivePerRowCap)
         while (absentLive.size > ActivityRowPositionStateCap) absentLive.remove(absentLive.keys.first())
     }
 
@@ -6373,7 +6786,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             .sortedWith { a, b -> compareActivitySeq(a.seq, b.seq) }
             .forEach { live ->
                 val event = live.intent.event as? MessageNew ?: return@forEach
-                val inPlace = inPlaceUnreadContextLocked(live.intent) ?: return@forEach
+                val inPlace = inPlaceUnreadContextLocked(live.intent, live.readingOnSight) ?: return@forEach
                 diagnosticsLogger("activity_row_position event=absent_live_replay scopeId=$scopeId seq=${live.seq} position=$position")
                 applyLiveByPositionLocked(event.message, event.systemProvenance, live.intent, inPlace, InboxRefreshTrigger.MessageNew)
             }
@@ -6432,7 +6845,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val jointNoAnchor = servedJointNoAnchorScopes(answered, ledgerOf)
         val read = ActivityInPlaceRead(fetchReason = loadFetchLabel.first?.wireValue, resumed = loadResumed)
         val liveMoved: (InboxItem) -> Boolean = { it.isActivityPositionRow() && rowPositions.isLiveMovedRow(it) }
-        for (check in inPlaceDriftCheck.check(current.items, served, readBehind, backend, read, liveMoved, jointNoAnchor)) {
+        val readSeqsFor: (String, String?) -> String = { scopeId, servedReadSeq ->
+            val sentRead = sentReadSeqSnapshotLocked(scopeId)
+            if (sentRead.pendingReplay) {
+                activityReadSeqDetail(sentRead.seq, servedReadSeq, pendingReplay = true)
+            } else {
+                ""
+            }
+        }
+        for (check in inPlaceDriftCheck.check(current.items, served, readBehind, backend, read, liveMoved, jointNoAnchor, readSeqsFor)) {
             emitInPlaceCheckLocked(serverId, check)
         }
         syncServedAheadExpiryTimerLocked()
@@ -6543,6 +6964,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         message: Message,
         provenance: MessageSystemProvenance?,
         intent: SharedActivityIntent.ApplyRealtimeEvent,
+        readingOnSight: Set<String>? = conversationsReadOnSight(),
     ) {
         val current = _state.value
         val owner = overlayOwner(current) ?: return
@@ -6569,7 +6991,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 readOnArrival =
                     isActiveActivityConversation(
                         streamChannelId.value,
-                        readOnArrivalConversationId(intent.activeConversationId, snapshot, intent.event),
+                        readOnArrivalConversationId(intent.activeConversationId, snapshot, intent.event, readingOnSight),
                         snapshot,
                     ),
                 peopleActivityRows = peopleActivityRowsOn(current.ownerServerId),
@@ -6642,7 +7064,6 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             applyPerReceiverReadStateChanged(event)
             return
         }
-        enqueueReadOnArrival(event)
         // A list off screen keeps the row too: the pull reaches it there as well.
         if (event is NotificationRetracted) {
             requestSyncPullForRetract(event)
@@ -6662,20 +7083,95 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             return
         }
         if (event is MessageNew || event is ThreadUpdated) {
-            synchronized(realtimeOwnerLock) { noteLiveActivitySeqLocked(event) }
-            releaseDoneFrontierHoldForLiveEvent(event, _state.value)
-        }
-        if (event is ThreadUpdated) {
-            val summaryIntent =
-                SharedActivityIntent.ApplyRealtimeSummaryEvent(
-                    event = event,
-                    activeConversationId = activeConversationId,
-                    activityMuted = activityMuted,
-                    primarySurfaceVisible = primarySurfaceVisible,
-                )
+            // #raft-architecture:#67: resolve userId before locking, then run arrival-read enqueue,
+            // single conversationsReadOnSight() snapshot, and hidden in-place / summary updates in ONE
+            // realtimeOwnerLock critical section so a concurrent flush cannot drop before suppression records.
+            val resolvedUserId = currentUserId()
+            var preparedArrival: PreparedArrivalRead? = null
             synchronized(realtimeOwnerLock) {
-                applyThreadUpdatedToLatestRepliesLocked(event, activeConversationId, summaryIntent)
+                val readingOnSight = conversationsReadOnSight()
+                preparedArrival = enqueueReadOnArrivalLocked(event, readingOnSight)
+                val resolvedActiveConversationId =
+                    readOnArrivalConversationId(activeConversationId, _state.value.snapshot, event, readingOnSight)
+                noteLiveActivitySeqLocked(event)
+                releaseDoneFrontierHoldForLiveEvent(event, _state.value)
+                if (event is ThreadUpdated) {
+                    val summaryIntent =
+                        SharedActivityIntent.ApplyRealtimeSummaryEvent(
+                            event = event,
+                            activeConversationId = resolvedActiveConversationId,
+                            activityMuted = activityMuted,
+                            primarySurfaceVisible = primarySurfaceVisible,
+                        )
+                    applyThreadUpdatedToLatestRepliesLocked(event, resolvedActiveConversationId, summaryIntent, readingOnSight)
+                }
+                val ownsBadge = listOwnsBadgeLocked()
+                if (primarySurfaceVisible || ownsBadge) {
+                    val current = _state.value
+                    val snapshot = current.snapshot
+                    val currentUserId = resolvedUserId ?: current.ownerUserId?.trim()?.takeIf { it.isNotBlank() }
+                    if (snapshot != null && currentUserId != null) {
+                        val handledInPlace =
+                            applyHiddenRealtimeInPlaceLocked(
+                                event = event,
+                                activeConversationId = activeConversationId,
+                                resolvedActiveConversationId = resolvedActiveConversationId,
+                                readingOnSight = readingOnSight,
+                                activityMuted = activityMuted,
+                                currentUserId = currentUserId,
+                                arrivalHeld = preparedArrival?.held,
+                            )
+                        if (!handledInPlace) {
+                            val rowPosition =
+                                current.ownerServerId?.let { serverId -> inboxInPlaceEnabled(serverId) && inboxRowPositionEnabled(serverId) } == true
+                            val peopleActivityRows = peopleActivityRowsOn(current.ownerServerId)
+                            val sharedRule: ((Message) -> Boolean)? =
+                                if (!rowPosition) {
+                                    null
+                                } else {
+                                    { message ->
+                                        snapshot.hiddenListMessageCounts(
+                                            message = message,
+                                            provenance = (event as? MessageNew)?.systemProvenance,
+                                            principalId = currentUserId,
+                                            activityMuted = activityMuted && event is MessageNew,
+                                            activeConversationId = resolvedActiveConversationId,
+                                            peopleActivityRows = peopleActivityRows,
+                                        )
+                                    }
+                                }
+                            val increment =
+                                event.activitySummaryUnreadIncrement(snapshot, resolvedActiveConversationId, currentUserId, sharedRule) { seq ->
+                                    realtimeCountedUnreadSeqs.add(seq).also {
+                                        while (realtimeCountedUnreadSeqs.size > ActivityRealtimeCountedSeqLimit) {
+                                            realtimeCountedUnreadSeqs.remove(realtimeCountedUnreadSeqs.first())
+                                        }
+                                    }
+                                }
+                            if (increment > 0) {
+                                reduceState(
+                                    SharedActivityIntent.ApplyRealtimeSummaryEvent(event, resolvedActiveConversationId, activityMuted, primarySurfaceVisible),
+                                    current.copy(
+                                        snapshot =
+                                            snapshot.copy(
+                                                totalUnreadCount = snapshot.totalUnreadCount + increment
+                                            ),
+                                        errorCode = null
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
             }
+            preparedArrival?.start()
+            return
+        }
+        if (
+            event is SyncResumeResponse ||
+            (event is RealtimeRefreshRequired && event.scope == RealtimeRefreshScope.Home)
+        ) {
+            synchronized(realtimeOwnerLock) { invalidateAllKnownFollowedThreadUnreadBaselinesLocked() }
         }
         val ownsBadge = synchronized(realtimeOwnerLock) { listOwnsBadgeLocked() }
         // Off the primary surface the shell used to send nothing; it still does nothing here unless
@@ -6698,19 +7194,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val current = _state.value
         val snapshot = current.snapshot ?: return
         val currentUserId = currentUserId() ?: return
-        // #proj-mobile:#163: keep the loaded All list maintained in place even while hidden on the
-        // Home/Chat tab so rows, unread counts, and `sync_inbox_rows` stay consistent and feed the
-        // badge without `limit=1` or full-list reload storms.
-        if (
-            (event is MessageNew || event is ThreadUpdated) &&
-            synchronized(realtimeOwnerLock) {
-                applyHiddenRealtimeInPlaceLocked(event, activeConversationId, activityMuted, currentUserId)
-            }
-        ) {
-            return
-        }
-        // `inbox_row_position_v1`: a hidden list counts a live message by the shared rule (the mute,
-        // system lines and noise subtypes included), not by today's author-only check.
+        val resolvedActiveConversationId =
+            synchronized(realtimeOwnerLock) { readOnArrivalConversationId(activeConversationId, snapshot, event) }
         val rowPosition =
             current.ownerServerId?.let { serverId -> inboxInPlaceEnabled(serverId) && inboxRowPositionEnabled(serverId) } == true
         val peopleActivityRows = peopleActivityRowsOn(current.ownerServerId)
@@ -6721,19 +7206,17 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 { message ->
                     snapshot.hiddenListMessageCounts(
                         message = message,
-                        provenance = (event as? MessageNew)?.systemProvenance,
+                        provenance = null,
                         principalId = currentUserId,
-                        // The shell judges the mute for a `message:new` only.
-                        activityMuted = activityMuted && event is MessageNew,
-                        activeConversationId = activeConversationId,
+                        activityMuted = false,
+                        activeConversationId = resolvedActiveConversationId,
                         peopleActivityRows = peopleActivityRows,
                     )
                 }
             }
         val increment =
             synchronized(realtimeOwnerLock) {
-                event.activitySummaryUnreadIncrement(snapshot, activeConversationId, currentUserId, sharedRule) { seq ->
-                    // false = already counted; else record it (oldest dropped past the cap).
+                event.activitySummaryUnreadIncrement(snapshot, resolvedActiveConversationId, currentUserId, sharedRule) { seq ->
                     realtimeCountedUnreadSeqs.add(seq).also {
                         while (realtimeCountedUnreadSeqs.size > ActivityRealtimeCountedSeqLimit) {
                             realtimeCountedUnreadSeqs.remove(realtimeCountedUnreadSeqs.first())
@@ -6743,12 +7226,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
         if (increment <= 0) return
         reduceState(
-            SharedActivityIntent.ApplyRealtimeSummaryEvent(event, activeConversationId, activityMuted, primarySurfaceVisible),
+            SharedActivityIntent.ApplyRealtimeSummaryEvent(event, resolvedActiveConversationId, activityMuted, primarySurfaceVisible),
             current.copy(
                 snapshot =
                     snapshot.copy(
                         totalUnreadCount = snapshot.totalUnreadCount + increment
-                ),
+                    ),
                 errorCode = null
             )
         )
@@ -6763,8 +7246,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private fun applyHiddenRealtimeInPlaceLocked(
         event: RealtimeEvent,
         activeConversationId: String?,
+        resolvedActiveConversationId: String?,
+        readingOnSight: Set<String>?,
         activityMuted: Boolean,
         currentUserId: String,
+        arrivalHeld: PendingArrivalRead? = null,
     ): Boolean {
         if (!rowPositionOnLocked()) return false
         val snapshot = _state.value.snapshot ?: return false
@@ -6778,7 +7264,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val inPlace =
             InPlaceUnreadContext(
                 currentUserId,
-                readOnArrivalConversationId(activeConversationId, snapshot, event),
+                resolvedActiveConversationId,
                 acceptedReadThroughLocked(_state.value),
                 readOnArrivalSeqsLocked()
             )
@@ -6791,8 +7277,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         intent,
                         inPlace,
                         InboxRefreshTrigger.MessageNew,
+                        arrivalHeld = arrivalHeld,
                     )
-                is ThreadUpdated -> applyThreadUpdatedByPositionLocked(event, intent, inPlace)
+                is ThreadUpdated -> applyThreadUpdatedByPositionLocked(event, intent, inPlace, arrivalHeld = arrivalHeld)
                 else -> null
             }
         return when (patch) {
@@ -6817,7 +7304,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             null -> {
                 if (!syncInboxRowsOnLocked()) return false
                 noteInPlaceAbsentLocked(event)
-                rememberAbsentLiveLocked(intent)
+                rememberAbsentLiveLocked(intent, readingOnSight)
                 requestSyncPullLocked(if (event is ThreadUpdated) "thread_reply_absent" else "message_absent")
                 true
             }
@@ -6878,6 +7365,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 // the ledger holds, also when Home took the fact first; a cursor moved back with no flag (a
                 // counted Mark as Unread elsewhere) is a Mark as Unread too.
                 if (result == PerReceiverReadStateFactResult.Accepted || result == PerReceiverReadStateFactResult.Current) {
+                    invalidateKnownFollowedThreadUnreadBaselineLocked(readScope.scopeId.value)
                     if (result == PerReceiverReadStateFactResult.Accepted) {
                         acceptedHere = true
                     }
@@ -7163,6 +7651,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 "activity_read_state_patch result=durable_v1_projection scopeId=${fact.channelId} " +
                     "version=${fact.readStateVersion} maxReadSeq=${fact.maxReadSeq}"
             )
+            invalidateKnownFollowedThreadUnreadBaselineLocked(fact.channelId)
             // This path keeps its own versions (not the checkpoint the ledger fold reads): its cursor is the
             // conversation's read seq, lower too.
             selectedReadFollowups[fact.channelId]?.readStateArrived = true
@@ -7206,6 +7695,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     ?.toReadStateV1ProductionOwner()
                     ?: return@synchronized null
             if (currentOwner != owner) return@synchronized null
+            invalidateKnownFollowedThreadUnreadBaselineLocked(channelId)
             diagnosticsLogger("activity_read_state_patch result=rebaseline_requested scopeId=$channelId")
             // Home receives SharedHomeIntent.ForegroundRefresh directly from onRebaseline; reconcile
             // Activity's own inbox snapshot instead of bouncing onUnreadCountsChanged() back to Home.
@@ -8588,9 +9078,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 is DataResult.Content -> {
                     val projectedData = projectedContentData
                         ?: error("content projection missing")
+                    val taskProjected =
+                        projectedData.items.withActivityThreadTaskProjection(result.data.server.id.value, tasksDataStore)
                     val followReconciled =
-                        projectedData.items
-                            .withActivityThreadTaskProjection(result.data.server.id.value, tasksDataStore)
+                        taskProjected
                             .reconcileLocallyFollowedThreads(
                                 filter = current.selectedFilter,
                                 owner = owner,
@@ -8601,7 +9092,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             .reconcileLocallyClearedUnreadItems(current.selectedFilter, owner)
                     val pageItems = locallyRead.reconcileLocallyDoneItems(owner)
                     if (result.data.staleReason == null) {
-                        rememberFollowedThreadsFromItemsLocked(followReconciled.items)
+                        val readBehind = servedReadBehindScopes(result.data.items, acceptedReadStateLookupLocked(current))
+                        taskProjected.forEach { item ->
+                            val scopeId = item.activityRowScopeId()
+                            rememberFollowedThreadLocked(
+                                item,
+                                unreadBaselineConfirmed = scopeId == null || scopeId !in readBehind,
+                            )
+                        }
                     }
                     // A remembered (`X-Raft-Stale`) answer can be minutes old: it judges nothing.
                     if (!append && result.data.staleReason == null) {
@@ -9185,6 +9683,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val snapshot = previous.snapshot ?: return
         // A row marked unread with no count (botiverse/slock #11795) is read by it too.
         if (snapshot.totalUnreadCount <= 0 && snapshot.items.none(InboxItem::markedUnread)) return
+        synchronized(realtimeOwnerLock) { invalidateAllKnownFollowedThreadUnreadBaselinesLocked() }
         val keepsRows = previous.selectedFilter.keepsReadActivityRows()
         val updatedSnapshot =
             snapshot.copy(
@@ -9525,7 +10024,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         } else {
             doneReappearTrace.forgetUnheld(item.key)
         }
-        if (heldItem != null) removeItemOptimistically(heldItem, clearFollowedUnread = !intent.asPressed)
+        if (heldItem != null) {
+            removeItemOptimistically(heldItem, clearFollowedUnread = !intent.asPressed)
+        }
+        if (intent.asPressed) {
+            synchronized(realtimeOwnerLock) { invalidateKnownFollowedThreadUnreadBaselineLocked(targetChannelId.value) }
+        }
         val pressedBy = intent.listOwnerUserId ?: previous.ownerUserId
         val queueServerId = intent.listOwnerServerId ?: activeServerId
         val pressedOwner =
@@ -10438,7 +10942,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             }
             shouldRefresh = true
             if (originalRow != null) {
-                rememberFollowedThreadLocked(originalRow)
+                rememberFollowedThreadLocked(originalRow, unreadBaselineConfirmed = false)
             }
             val snapshot = current.snapshot
             val nextSnapshot =
@@ -10629,6 +11133,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val retainedState = _state.value
         val retainedSnapshot = retainedState.snapshot ?: return
         val overlayOwner = overlayOwner(retainedState)
+        synchronized(realtimeOwnerLock) { invalidateKnownFollowedThreadUnreadBaselineLocked(targetChannelId.value) }
         val readGenerations = rememberUnreadCleared(overlayOwner, listOf(item))
         val keepsRow = retainedState.keepsReadRow(key)
         val updatedItems =
@@ -10782,6 +11287,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             val previousRevision = readPredictionRevisions[prediction.channelId]
             if (previousRevision != null && previousRevision >= prediction.revision) return@synchronized
             val snapshot = current.snapshot ?: return@synchronized
+            invalidateKnownFollowedThreadUnreadBaselineLocked(prediction.channelId.value)
             // #raft-architecture:#67 (report-android §7.2): the next drift check of the row says this read was predicted.
             inPlaceDriftCheck.notePredictedRead(
                 prediction.channelId.value,
@@ -10956,6 +11462,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             synchronized(realtimeOwnerLock) {
                 val current = _state.value
                 if (!current.matchesReadReceiptOwner(request.owner)) return@synchronized false
+                invalidateKnownFollowedThreadUnreadBaselineLocked(request.channelId.value)
                 // #raft-architecture:#67 (report-android §7.2): the next drift check of the row says where the ack read to.
                 maxReadSeq?.let { inPlaceDriftCheck.noteReadAck(request.channelId.value, it) }
                 val removedEntry = readPredictionRemovedUnread[request.channelId]
@@ -11030,6 +11537,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
 
     private fun hasLocalReadOverlayForChannelLocked(current: SharedActivityState, channelId: String): Boolean {
         val owner = overlayOwner(current) ?: return false
+        if (!readOverlay.hasEntries(owner)) return false
         return readOverlay.contains(owner, "channel:$channelId") ||
             readOverlay.contains(owner, "dm:$channelId") ||
             readOverlay.contains(owner, "thread:$channelId")
@@ -11056,6 +11564,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val optimisticUnreadCount = item.unreadCount.takeIf { it > 0 } ?: 1
         val key = item.key
         forgetUnreadCleared(key)
+        synchronized(realtimeOwnerLock) { invalidateKnownFollowedThreadUnreadBaselineLocked(targetChannelId.value) }
         // The read cursor moves back: the row's read seq no longer holds (ActivityRowEvent.MarkUnread). A read
         // the ledger accepted unfolded is folded first, so it cannot raise the read seq after the mark (web
         // markUnreadByPosition).
@@ -11257,6 +11766,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
 
     @RaftCoreInternalApi fun applyRemoteDone(channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome =
         synchronized(realtimeOwnerLock) {
+            invalidateKnownFollowedThreadUnreadBaselineLocked(channelId)
             val current = _state.value
             val snapshot = current.snapshot ?: return@synchronized ActivityRemoteDoneOutcome.CannotTell
             val rows =
@@ -11378,9 +11888,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 onIngestActivityPreviews?.invoke(serverId, ownerUserId, listOf(parsed))
                             }
                             // The store's read and Done holds, as for a row re-read's answer.
-                            val served =
+                            val taskProjectedParsed =
                                 listOf(parsed)
                                     .withActivityThreadTaskProjection(serverId, tasksDataStore)
+                                    .single()
+                            val served =
+                                listOf(taskProjectedParsed)
                                     .reconcileLocallyFollowedThreads(current.selectedFilter, owner, fresh = true)
                                     .items
                                     .reconcileLocallyClearedUnreadItems(current.selectedFilter, owner)
@@ -11388,7 +11901,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                     .items
                                     .singleOrNull() ?: continue
                             upserts += 1
-                            rememberFollowedThreadLocked(served)
+                            val syncReadBehind =
+                                change.id in servedReadBehindScopes(listOf(parsed), readStateLookup ?: acceptedReadStateLookupLocked(current))
+                            rememberFollowedThreadLocked(taskProjectedParsed, unreadBaselineConfirmed = !syncReadBehind)
                             val index = listedIndex(change.id)
                             if (readStateLookup != null && inPlaceDriftCheck.hasPendingWork) {
                                 val localRow = if (index >= 0) items[index] else null
@@ -11410,13 +11925,19 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 )?.let { check ->
                                     emitInPlaceCheckLocked(serverId, check)
                                 }
+                                val sentRead = sentReadSeqSnapshotLocked(change.id)
                                 inPlaceDriftCheck.checkSyncRow(
                                     change.id,
                                     localRow,
                                     judged,
                                     readBehind,
                                     jointNoAnchor = jointNoAnchor,
-                                    readSeqs = activityReadSeqDetail(sentReadSeqLocked(change.id), served.readStateMaxReadSeq),
+                                    readSeqs =
+                                        activityReadSeqDetail(
+                                            sentRead.seq,
+                                            served.readStateMaxReadSeq,
+                                            pendingReplay = sentRead.pendingReplay,
+                                        ),
                                 )?.let { check ->
                                     emitInPlaceCheckLocked(serverId, check)
                                 }
@@ -11467,6 +11988,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         }
                         is RaftSyncChange.InboxRowDelete -> {
                             settled += change.id
+                            invalidateKnownFollowedThreadUnreadBaselineLocked(change.id)
                             val index = listedIndex(change.id)
                             if (index < 0) {
                                 if (snapshot.hasMore && snapshot.totalUnreadCount > 0) {
@@ -11748,6 +12270,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val snapshot = current.snapshot
         val listed = snapshot?.items?.filter { it.key in keys }.orEmpty()
         if (listed.isEmpty()) {
+            invalidateKnownFollowedThreadUnreadBaselineLocked(event.rowId)
             // #wg-mobile-sync:#619 (slock #20069): on the device that pressed Done the row is
             // already gone, but the server may have stored Done past unseen system lines; move
             // the local Done hold forward to `event.position` so lagging list reads stay hidden.
@@ -13835,7 +14358,12 @@ private fun ActivityHeldRead.auditValue(): String =
     }
 
 /** #raft-architecture:#81: a live `message:new` for a row the list did not show ([intent]), at [seq], seen at [atMillis]. */
-private class ActivityAbsentLive(val intent: SharedActivityIntent.ApplyRealtimeEvent, val seq: String, val atMillis: Long)
+private class ActivityAbsentLive(
+    val intent: SharedActivityIntent.ApplyRealtimeEvent,
+    val seq: String,
+    val atMillis: Long,
+    val readingOnSight: Set<String>? = null,
+)
 
 /** Live messages kept per unlisted row for its listing ([ActivityAbsentLive]); the newest stay. */
 private const val ActivityAbsentLivePerRowCap = 20
@@ -13852,6 +14380,12 @@ private class PendingArrivalRead(
     /** #wg-mobile-sync:#582: the seq it waits past, for the page's missed messages, and that wait's end. */
     var waitsPast: Long? = null,
     var unfilledJob: Job? = null,
+    /** #raft-architecture:#67: unread/mention suppressed locally by this held read, retracted if dropped before sending. */
+    var suppressedUnreadCount: Int = 0,
+    var suppressedMention: Boolean = false,
+    var firstSuppressedUnreadId: MessageId? = null,
+    var firstSuppressedMentionId: MessageId? = null,
+    val suppressedSeqs: MutableMap<Long, Pair<Boolean, Boolean>> = mutableMapOf(),
 )
 
 /** #proj-mobile:#723: a read on arrival queued in the coordinator, until its answer. */

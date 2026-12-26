@@ -49,6 +49,13 @@ private val ValidInsertedParentSenderKinds: Set<MemberKind> =
     val taskNumber: Int? = null,
     val taskStatus: TaskStatus? = null,
     val taskClaimedByName: String? = null,
+    /**
+     * #raft-architecture:#67: true only when [unreadCount] / [hasMention] / [firstUnreadMessageId]
+     * came from a fresh server-confirmed row baseline (never locally cleared by Done, local read
+     * holds, client-synthesized inserts, or stale across Mark as Unread / read-state updates).
+     * When false, [buildInsertedThreadRow] refuses non-own replies instead of guessing `0 + 1 = 1`.
+     */
+    val unreadBaselineConfirmed: Boolean = true,
 )
 
 /** Known parent channel metadata (web `KnownParentChannel`). */
@@ -163,6 +170,7 @@ private val ValidInsertedParentSenderKinds: Set<MemberKind> =
     if (own && reply.mentions.isNotEmpty()) {
         return ActivityThreadInsertResult.Refused("own_mentions")
     }
+    val readsAsOwnSend = own && reply.delegatedBy == null && reply.countsUnread
     if (reply.messageType == MessageType.System || event.latestReplyMessageType == MessageType.System) {
         return ActivityThreadInsertResult.Refused("system")
     }
@@ -192,6 +200,9 @@ private val ValidInsertedParentSenderKinds: Set<MemberKind> =
     if (event.replyCount != followed.replyCount + 1) {
         return ActivityThreadInsertResult.Refused("reply_gap")
     }
+    if (!readsAsOwnSend && !followed.unreadBaselineConfirmed) {
+        return ActivityThreadInsertResult.Refused("unread_baseline_untrusted")
+    }
     val beforeUnread = followed.unreadCount.coerceAtLeast(0)
     val beforeMention = beforeUnread > 0 && followed.hasMention
     val unreadCount: Int
@@ -199,7 +210,7 @@ private val ValidInsertedParentSenderKinds: Set<MemberKind> =
     val firstUnreadMessageId: MessageId?
     val firstMentionMessageId: MessageId?
     when {
-        own -> {
+        readsAsOwnSend -> {
             unreadCount = 0
             hasMention = false
             firstUnreadMessageId = null
@@ -275,14 +286,14 @@ private val ValidInsertedParentSenderKinds: Set<MemberKind> =
             doneFrontierSeqPresent = true,
             readStateLatestActivitySeq = seq,
         )
-    val counts = !own && verdict.counts == true
+    val counts = !readsAsOwnSend && verdict.counts == true
     val state =
         ActivityRowState(
             unreadCount = row.unreadCount,
             hasMention = row.hasMention,
             mentionOnly = false,
             position = base,
-            applied = listOf(ActivityRowAppliedSeq(seq = seq, counts = counts, mention = !own && verdict.mention)),
+            applied = listOf(ActivityRowAppliedSeq(seq = seq, counts = counts, mention = !readsAsOwnSend && verdict.mention)),
             inversionObserved = false,
         )
     return ActivityThreadInsertResult.Inserted(row = row, state = state)
@@ -365,7 +376,10 @@ private fun activityRowPlaceAtMillis(item: InboxItem): Long? {
 }
 
 /** Captures a listed/Done followed thread [InboxItem] into local metadata for future live insertion. */
-@RaftCoreInternalApi fun InboxItem.toActivityKnownFollowedThread(unreadCleared: Boolean = false): ActivityKnownFollowedThread? {
+@RaftCoreInternalApi fun InboxItem.toActivityKnownFollowedThread(
+    unreadCleared: Boolean = false,
+    unreadBaselineConfirmed: Boolean = !unreadCleared,
+): ActivityKnownFollowedThread? {
     if (kind != InboxItemKind.Thread || isTaskConversation || isFollowing == false) return null
     val threadId = (threadChannelId ?: channelId).value.takeIf { it.isNotBlank() } ?: return null
     val parentMsgId = parentMessageId?.value?.takeIf { it.isNotBlank() } ?: return null
@@ -396,5 +410,6 @@ private fun activityRowPlaceAtMillis(item: InboxItem): Long? {
         taskNumber = taskNumber,
         taskStatus = taskStatus,
         taskClaimedByName = taskClaimedByName,
+        unreadBaselineConfirmed = unreadBaselineConfirmed,
     )
 }

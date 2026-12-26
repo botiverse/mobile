@@ -170,4 +170,82 @@ class ActivityInPlaceRecheckRulesTest {
             activityLiveMessageRuleDetail(message("m-2", channelId = "channel-1", seq = 2L), null, ActivityUnreadVerdict(counts = null, mention = false)),
         )
     }
+
+    @Test
+    fun pendingReplayTagAppearsAcrossRowFollowupAndListChecksOnlyWhenPendingReplayIsTrue() {
+        val shown = channelRow.copy(latestActivitySeq = "12", unreadCount = 0)
+        val served = shown.copy(unreadCount = 1, readStateMaxReadSeq = "11")
+
+        // 1. checkRow carries ;pending_replay=1 when pendingReplay=true and omits it when false.
+        val driftCheck = ActivityInPlaceDriftCheck(nowMillis = { 1_000L })
+        val audit = ActivityRowAudit(moved = false, followup = ActivityAuditFollowupOrigin.ReadAck, recheckAttempt = ActivityRecheckBehindMax)
+        val rowReplay =
+            driftCheck.checkRow(
+                shown, served, InboxRefreshTrigger.PositionAudit, null, audit, served, "",
+                sentReadSeq = 12L, servedReadSeq = "11", pendingReplay = true,
+            ).first!!
+        assertEquals("1", rowReplay.fields()["pending_replay"], rowReplay.outcomeDetail)
+        val rowNoReplay =
+            driftCheck.checkRow(
+                shown, served, InboxRefreshTrigger.PositionAudit, null, audit, served, "",
+                sentReadSeq = 12L, servedReadSeq = "11", pendingReplay = false,
+            ).first!!
+        assertNull(rowNoReplay.fields()["pending_replay"], rowNoReplay.outcomeDetail)
+
+        // 2. buildSelectedReadFollowupCheck carries ;pending_replay=1 when pendingReplay=true.
+        val followupReplay =
+            buildSelectedReadFollowupCheck(
+                entityId = "channel:channel-1",
+                trigger = InboxRefreshTrigger.ThreadReply,
+                reread = ActivityInPlaceRereadPosition,
+                initialScope = ActivityInPlaceScopeSyncRow,
+                initialPosition = "12",
+                initialServedUnread = 1,
+                served = served,
+                localUnreadNow = 0,
+                backend = "risingwave",
+                readStateArrived = false,
+                ageMillis = 30_000L,
+                nowMillis = 40_000L,
+                localMentionNow = false,
+                localPositionNow = "12",
+                sentReadSeq = 12L,
+                pendingReplay = true,
+                recheckAttempt = 1,
+            )
+        assertEquals("1", followupReplay.fields()["pending_replay"], followupReplay.outcomeDetail)
+        assertEquals("12", followupReplay.fields()["sent_read_seq"])
+        assertEquals("11", followupReplay.fields()["served_read_seq"])
+
+        // 3. list check() appends readSeqsFor when provided.
+        driftCheck.notePatched(shown, InboxRefreshTrigger.MessageNew)
+        val listCheck =
+            driftCheck.check(
+                local = listOf(shown),
+                served = listOf(served),
+                readSeqsFor = { _, servedReadSeq -> activityReadSeqDetail(12L, servedReadSeq, pendingReplay = true) },
+            ).single()
+        assertEquals("1", listCheck.fields()["pending_replay"], listCheck.outcomeDetail)
+        assertEquals("12", listCheck.fields()["sent_read_seq"])
+    }
+
+    @Test
+    fun noteReadAckCoveringExpectedSeqClearsArrivalReadDroppedTag() {
+        val driftCheck = ActivityInPlaceDriftCheck(nowMillis = { 1_000L })
+        val row = channelRow.copy(latestActivitySeq = "14", unreadCount = 0)
+
+        driftCheck.notePatched(row, InboxRefreshTrigger.MessageNew)
+        driftCheck.noteArrivalReadDropped("channel-1", ActivityArrivalReadDroppedMissedMessages)
+        // Lower ack (seq 10) does NOT clear arrivalReadDropped for seq 14.
+        driftCheck.noteReadAck("channel-1", maxReadSeq = 10L)
+        val stillTagged = driftCheck.checkSyncRow("channel-1", row, row.copy(unreadCount = 2))!!
+        assertEquals(ActivityArrivalReadDroppedMissedMessages, stillTagged.fields()["arrival_read_dropped"])
+
+        // Ack covering seq 14 clears arrivalReadDropped so a later clean match is not mis-tagged.
+        driftCheck.notePatched(row, InboxRefreshTrigger.MessageNew)
+        driftCheck.noteArrivalReadDropped("channel-1", ActivityArrivalReadDroppedMissedMessages)
+        driftCheck.noteReadAck("channel-1", maxReadSeq = 14L)
+        val cleared = driftCheck.checkSyncRow("channel-1", row, row.copy(unreadCount = 2))!!
+        assertNull(cleared.fields()["arrival_read_dropped"], cleared.outcomeDetail)
+    }
 }

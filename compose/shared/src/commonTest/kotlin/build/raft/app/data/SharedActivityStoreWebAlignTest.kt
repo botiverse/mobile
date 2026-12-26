@@ -1,16 +1,20 @@
 package build.raft.app.data
 
 import build.raft.app.model.ChannelId
+import build.raft.app.model.ConversationKind
 import build.raft.app.model.DirectMessageCreated
 import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
+import build.raft.app.model.MessageDelegatedBy
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageMention
 import build.raft.app.model.MessageNew
 import build.raft.app.model.MessageType
 import build.raft.app.model.ServerId
 import build.raft.app.model.ThreadUpdated
+import build.raft.app.network.sync.ReadStateV1Fact
+import build.raft.app.network.sync.ReadStateV1ProductionOwner
 import build.raft.app.network.sync.ReplyPreview
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.currentCoroutineContext
@@ -39,8 +43,10 @@ class SharedActivityStoreWebAlignTest {
     private val owner =
         ProcessActivityUnreadOwner(environmentId = "https://api.example.test", accountId = "user-1", serverId = "server-1")
 
-    private class RecordingInbox(private val lists: List<InboxSnapshot>) :
-        InboxRepository by FakeInboxRepository(lists) {
+    private class RecordingInbox(
+        private val lists: List<InboxSnapshot>,
+        private val rowAnswers: Map<String, InboxItem> = emptyMap(),
+    ) : InboxRepository by FakeInboxRepository(lists) {
         val listReads = mutableListOf<InboxFetchReason?>()
         val rowReads = mutableListOf<List<String>>()
 
@@ -51,7 +57,12 @@ class SharedActivityStoreWebAlignTest {
 
         override suspend fun loadRows(serverId: ServerId, rowIds: List<String>): DataResult<InboxSnapshot> {
             rowReads += rowIds
-            return DataResult.Empty(EmptyReason.NoInboxItems)
+            val found = rowIds.mapNotNull { rowAnswers[it] }
+            return if (found.isEmpty()) {
+                DataResult.Empty(EmptyReason.NoInboxItems)
+            } else {
+                DataResult.Content(snapshot(found))
+            }
         }
     }
 
@@ -981,5 +992,555 @@ class SharedActivityStoreWebAlignTest {
         store.dispatch(SharedActivityIntent.Refresh)
         runCurrent()
         assertEquals(4, inbox.listReads.size, "visibility Refresh reads when socket is down")
+    }
+
+    private fun followedThreadInboxItem(
+        threadId: String = "thread-56",
+        parentMessageId: String = "parent-56",
+        parentChannelId: String = "ch-parent",
+        replyCount: Int = 55,
+        unreadCount: Int = 55,
+        hasMention: Boolean = true,
+        latestActivitySeq: String = "200",
+        latestActivityAt: String = "2026-11-24T09:50:00.000Z",
+    ): InboxItem =
+        InboxItem(
+            key = "thread:$threadId",
+            kind = InboxItemKind.Thread,
+            channelId = ChannelId(threadId),
+            channelName = "general",
+            channelKind = ConversationKind.Channel,
+            channelType = "channel",
+            unreadCount = unreadCount,
+            hasMention = hasMention,
+            firstUnreadMessageId = if (unreadCount > 0) MessageId("r-1") else null,
+            firstMentionMessageId = if (hasMention) MessageId("r-10") else null,
+            threadChannelId = ChannelId(threadId),
+            parentChannelId = ChannelId(parentChannelId),
+            parentChannelName = "general",
+            parentChannelKind = ConversationKind.Channel,
+            parentChannelType = "channel",
+            parentMessageId = MessageId(parentMessageId),
+            parentMessagePreview = "Parent message text",
+            parentMessageSenderId = "user-3",
+            parentMessageSenderKind = MemberKind.Human,
+            parentInHistory = true,
+            latestActivityMessageId = MessageId("r-$replyCount"),
+            latestActivityPreview = "reply $replyCount",
+            latestActivityAt = latestActivityAt,
+            latestActivitySenderName = "agent-1",
+            latestActivitySenderId = "agent-1",
+            latestActivitySenderKind = MemberKind.Agent,
+            replyCount = replyCount,
+            isFollowing = true,
+            latestActivitySeq = latestActivitySeq,
+            doneFrontierSeq = latestActivitySeq,
+            doneFrontierSeqPresent = true,
+            readStateLatestActivitySeq = latestActivitySeq,
+        )
+
+    @Test
+    fun buildInsertedThreadRowRefusesUntrustedUnreadBaselineForNonOwnOrDelegatedReplies() {
+        val untrusted = knownFollowed(threadId = "thread-56", replyCount = 55, unreadCount = 0, latestActivitySeq = "200")
+            .copy(unreadBaselineConfirmed = false)
+        val frame = threadUpdatedFrame(threadId = "thread-56", replyId = "r-56", seq = 201L, replyCount = 56, senderId = "user-2")
+        val reply = message("r-56", channelId = "thread-56", authorId = "user-2", seq = 201L)
+
+        val refused =
+            buildInsertedThreadRow(
+                event = frame,
+                reply = reply,
+                viewerId = "user-1",
+                readOnArrival = false,
+                followed = untrusted,
+                parentChannel = knownParentChannel(),
+            )
+        assertEquals(ActivityThreadInsertResult.Refused("unread_baseline_untrusted"), refused)
+
+        val refusedOnArrival =
+            buildInsertedThreadRow(
+                event = frame,
+                reply = reply,
+                viewerId = "user-1",
+                readOnArrival = true,
+                followed = untrusted,
+                parentChannel = knownParentChannel(),
+            )
+        assertEquals(ActivityThreadInsertResult.Refused("unread_baseline_untrusted"), refusedOnArrival)
+
+        // Delegated send on viewer's behalf does not read through on server, so still refused.
+        val delegated =
+            buildInsertedThreadRow(
+                event = frame.copy(latestReply = frame.latestReply!!.copy(senderId = "user-1")),
+                reply =
+                    reply.copy(
+                        author = reply.author.copy(id = MemberId("user-1"), kind = MemberKind.Human),
+                        delegatedBy = MessageDelegatedBy(id = "agent-1", name = "Agent One"),
+                    ),
+                viewerId = "user-1",
+                readOnArrival = false,
+                followed = untrusted,
+                parentChannel = knownParentChannel(),
+            )
+        assertEquals(ActivityThreadInsertResult.Refused("unread_baseline_untrusted"), delegated)
+
+        // Viewer's own reply with countsUnread=false does NOT read through on server, so still refused.
+        val silentOwn =
+            buildInsertedThreadRow(
+                event = frame.copy(latestReply = frame.latestReply!!.copy(senderId = "user-1"), latestReplyCountsUnread = false),
+                reply = message("r-56", channelId = "thread-56", authorId = "user-1", seq = 201L).copy(countsUnread = false),
+                viewerId = "user-1",
+                readOnArrival = false,
+                followed = untrusted,
+                parentChannel = knownParentChannel(),
+            )
+        assertEquals(ActivityThreadInsertResult.Refused("unread_baseline_untrusted"), silentOwn)
+
+        // Viewer's own direct reply reads through on server, so unread=0 is exact even with untrusted baseline.
+        val ownFrame = threadUpdatedFrame(threadId = "thread-56", replyId = "r-56", seq = 201L, replyCount = 56, senderId = "user-1")
+        val ownReply = message("r-56", channelId = "thread-56", authorId = "user-1", seq = 201L)
+        val insertedOwn =
+            buildInsertedThreadRow(
+                event = ownFrame,
+                reply = ownReply,
+                viewerId = "user-1",
+                readOnArrival = false,
+                followed = untrusted,
+                parentChannel = knownParentChannel(),
+            )
+        val inserted = assertIs<ActivityThreadInsertResult.Inserted>(insertedOwn)
+        assertEquals(0, inserted.row.unreadCount)
+    }
+
+    @Test
+    fun doneFollowedThreadWith55UnreadDoesNotGuessOneAndFetchesRealCountViaSyncInboxRows() = runTest {
+        // #raft-architecture:#67 (Tenny 033d9f4b item 4, AndyLok 1/56 row): marking a followed thread
+        // Done used to cache unreadCount=0 in knownFollowedThreads; after Done hold expired, the next
+        // reply blindly inserted unread=1 instead of fetching the real server count (56 + mention).
+        val existingRow =
+            activityItem("ch-1", unreadCount = 0).copy(
+                latestActivitySeq = "10",
+                readStateLatestActivitySeq = "10",
+                lastMessageAt = "2026-11-24T09:00:00.000Z",
+            )
+        val thread56 = followedThreadInboxItem()
+        val inbox =
+            RecordingInbox(
+                listOf(
+                    snapshot(listOf(thread56, existingRow)),
+                    snapshot(listOf(existingRow)),
+                )
+            )
+        val syncHints = mutableListOf<Pair<String, String>>()
+        val checks = mutableListOf<ActivityInPlaceCheck>()
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
+                nowMillis = { testScheduler.currentTime },
+                inboxInPlaceEnabled = { true },
+                inboxRowPositionEnabled = { true },
+                syncInboxRowsEnabled = { true },
+                onSyncPullHint = { serverId, reason -> syncHints += serverId to reason },
+                inPlaceCheckSink = { _, check -> checks += check },
+                knownThreadContext = { _, _, _, _ ->
+                    // Production RaftSharedStoreProvider never populates external.followed (only parentChannel/follow).
+                    ActivityUnlistedThreadContext(
+                        follow = ActivityKnownThreadFollow.Followed,
+                        parentChannel = knownParentChannel(),
+                    )
+                },
+            )
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        store.dispatch(SharedActivityIntent.MarkDone(thread56))
+        runCurrent()
+        assertEquals(listOf("channel:ch-1"), store.state.value.items.map { it.key })
+
+        // Advance past the 90s Done hold TTL so knownFollowedThreads is the only local cache left.
+        advanceTimeBy(ActivityLocalMutationHoldMillis + 5_000L)
+        runCurrent()
+        val listReadsBeforeReply = inbox.listReads.size
+
+        // Reply #56 arrives: must NOT insert a guessed unread=1 row; requests sync_inbox_rows instead.
+        store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                threadUpdatedFrame(
+                    threadId = "thread-56",
+                    parentMessageId = "parent-56",
+                    replyId = "r-56",
+                    seq = 201L,
+                    replyCount = 56,
+                    senderId = "agent-1",
+                    senderType = "agent",
+                )
+            )
+        )
+        runCurrent()
+
+        assertEquals(listOf("channel:ch-1"), store.state.value.items.map { it.key }, "must never display guessed unread=1")
+        assertEquals(listOf("server-1" to "thread_reply_absent"), syncHints)
+        assertEquals(listReadsBeforeReply, inbox.listReads.size, "no full inbox reload on reply when sync_inbox_rows_v0 is on")
+
+        // Server sync upsert delivers real unread=56 and hasMention=true.
+        val syncRow =
+            """{"kind":"thread","threadChannelId":"thread-56","parentMessageId":"parent-56",""" +
+                """"parentChannelId":"ch-parent","parentChannelName":"general","parentChannelType":"channel",""" +
+                """"parentMessagePreview":"Parent message text","latestActivityMessageId":"r-56",""" +
+                """"latestActivityPreview":"reply r-56","latestActivityAt":"2026-11-24T10:00:00.000Z",""" +
+                """"latestActivitySeq":"201","replyCount":56,"unreadCount":56,"hasMention":true,"isFollowing":true}"""
+        store.applySyncInboxRows("server-1", syncChanges(syncInboxRowUpsert(9, "thread-56", syncRow)))
+
+        val listed = store.state.value.items.first { it.key == "thread:thread-56" }
+        assertEquals(56, listed.unreadCount)
+        assertTrue(listed.hasMention)
+        val check = checks.single()
+        assertEquals("appeared", check.result)
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, check.outcome)
+    }
+
+    @Test
+    fun doneFollowedThreadWith55UnreadFetchesSingleRowByIdsWhenSyncInboxRowsOff() = runTest {
+        val existingRow =
+            activityItem("ch-1", unreadCount = 0).copy(
+                latestActivitySeq = "10",
+                readStateLatestActivitySeq = "10",
+                lastMessageAt = "2026-11-24T09:00:00.000Z",
+            )
+        val thread56Before = followedThreadInboxItem()
+        val thread56ServerAfter =
+            followedThreadInboxItem(
+                replyCount = 56,
+                unreadCount = 56,
+                hasMention = true,
+                latestActivitySeq = "201",
+                latestActivityAt = "2026-11-24T10:00:00.000Z",
+            )
+        val inbox =
+            RecordingInbox(
+                // 1) Initial load with thread-56 (55 unread, hasMention=true)
+                // 2) Lagging post-Done refresh still carrying thread-56 (hidden by doneOverlay; must NOT re-confirm baseline!)
+                // 3) Settled refresh once Done reaches the server (retires doneOverlay while knownFollowedThreads stays unconfirmed)
+                lists =
+                    listOf(
+                        snapshot(listOf(thread56Before, existingRow)),
+                        snapshot(listOf(thread56Before, existingRow)),
+                        snapshot(listOf(existingRow)),
+                    ),
+                rowAnswers = mapOf("thread-56" to thread56ServerAfter),
+            )
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
+                nowMillis = { testScheduler.currentTime },
+                inboxInPlaceEnabled = { true },
+                inboxRowPositionEnabled = { true },
+                syncInboxRowsEnabled = { false },
+                knownThreadContext = { _, _, _, _ ->
+                    ActivityUnlistedThreadContext(
+                        follow = ActivityKnownThreadFollow.Followed,
+                        parentChannel = knownParentChannel(),
+                    )
+                },
+            )
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        // Mark Done triggers lagging refresh #2 (hidden by doneOverlay); then settled refresh #3 and TTL expiry.
+        store.dispatch(SharedActivityIntent.MarkDone(thread56Before))
+        runCurrent()
+        assertEquals(listOf("channel:ch-1"), store.state.value.items.map { it.key })
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertEquals(listOf("channel:ch-1"), store.state.value.items.map { it.key })
+        advanceTimeBy(ActivityLocalMutationHoldMillis + 5_000L)
+        runCurrent()
+        val listReadsBeforeReply = inbox.listReads.size
+
+        store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                threadUpdatedFrame(
+                    threadId = "thread-56",
+                    parentMessageId = "parent-56",
+                    replyId = "r-56",
+                    seq = 201L,
+                    replyCount = 56,
+                    senderId = "agent-1",
+                    senderType = "agent",
+                )
+            )
+        )
+        runCurrent()
+
+        assertEquals(listOf("channel:ch-1"), store.state.value.items.map { it.key }, "no guessed unread=1 before ?ids= answer")
+        advanceTimeBy(ActivityRowRereadDelayMillis + 500L)
+        runCurrent()
+
+        assertEquals(listOf(listOf("thread-56")), inbox.rowReads, "fetches single row via ?ids=")
+        assertEquals(listReadsBeforeReply, inbox.listReads.size, "no full list reload needed on reply")
+        val listed = store.state.value.items.first { it.key == "thread:thread-56" }
+        assertEquals(56, listed.unreadCount)
+        assertTrue(listed.hasMention)
+    }
+
+    @Test
+    fun syncRowDeleteInvalidatesCachedFollowedThreadBaselineSoLaterReplyFetchesServerCount() = runTest {
+        val existingRow =
+            activityItem("ch-1", unreadCount = 0).copy(
+                latestActivitySeq = "10",
+                readStateLatestActivitySeq = "10",
+                lastMessageAt = "2026-11-24T09:00:00.000Z",
+            )
+        val threadInitiallyZero = followedThreadInboxItem(replyCount = 55, unreadCount = 0, hasMention = false)
+        val inbox = RecordingInbox(listOf(snapshot(listOf(threadInitiallyZero, existingRow))))
+        val syncHints = mutableListOf<Pair<String, String>>()
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
+                nowMillis = { testScheduler.currentTime },
+                inboxInPlaceEnabled = { true },
+                inboxRowPositionEnabled = { true },
+                syncInboxRowsEnabled = { true },
+                onSyncPullHint = { serverId, reason -> syncHints += serverId to reason },
+                knownThreadContext = { _, _, _, _ ->
+                    ActivityUnlistedThreadContext(
+                        follow = ActivityKnownThreadFollow.Followed,
+                        parentChannel = knownParentChannel(),
+                    )
+                },
+            )
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        // Remote Done arrives via sync_inbox_rows delete, then Done hold expires.
+        store.applySyncInboxRows("server-1", syncChanges(syncInboxRowDelete(1, "thread-56", position = "200", reason = "done")))
+        runCurrent()
+        assertEquals(listOf("channel:ch-1"), store.state.value.items.map { it.key })
+        advanceTimeBy(ActivityLocalMutationHoldMillis + 5_000L)
+        runCurrent()
+
+        // New reply arrives: cached baseline was invalidated on InboxRowDelete, so no blind 0+1=1 insert.
+        store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                threadUpdatedFrame(
+                    threadId = "thread-56",
+                    parentMessageId = "parent-56",
+                    replyId = "r-56",
+                    seq = 201L,
+                    replyCount = 56,
+                )
+            )
+        )
+        runCurrent()
+
+        assertEquals(listOf("channel:ch-1"), store.state.value.items.map { it.key })
+        assertEquals(listOf("server-1" to "thread_reply_absent"), syncHints)
+    }
+
+    @Test
+    fun markAllReadAndDurableReadStateV1InvalidateCachedFollowedThreadBaselines() = runTest {
+        // Reproduces P1-5:
+        // 1) markAllRead() invalidates cached knownFollowedThreads baselines so an unlisted thread cached with
+        //    unreadCount=55 does not blindly insert unread=56 after markAllRead zeroed it on the server.
+        // 2) applyReadStateV1Projection() invalidates cached baseline for the updated thread channel.
+        val existingRow =
+            activityItem("ch-1", unreadCount = 1).copy(
+                latestActivitySeq = "10",
+                readStateLatestActivitySeq = "10",
+                lastMessageAt = "2026-11-24T09:00:00.000Z",
+            )
+        val thread55 = followedThreadInboxItem(replyCount = 55, unreadCount = 55, hasMention = false)
+        val inbox =
+            RecordingInbox(
+                listOf(
+                    snapshot(listOf(thread55, existingRow)),
+                    // Thread paged off / no longer in page 1 after refresh.
+                    snapshot(listOf(existingRow)),
+                )
+            )
+        val syncHints = mutableListOf<Pair<String, String>>()
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                readReceiptOwnerFactory = { serverId, accountId ->
+                    ReadReceiptOwner(environmentId = "test-env", accountId = accountId, serverId = serverId)
+                },
+                realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
+                nowMillis = { testScheduler.currentTime },
+                inboxInPlaceEnabled = { true },
+                inboxRowPositionEnabled = { true },
+                syncInboxRowsEnabled = { true },
+                onSyncPullHint = { serverId, reason -> syncHints += serverId to reason },
+                knownThreadContext = { _, _, _, _ ->
+                    ActivityUnlistedThreadContext(
+                        follow = ActivityKnownThreadFollow.Followed,
+                        parentChannel = knownParentChannel(),
+                    )
+                },
+            )
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        // Move thread-56 off the visible page while keeping its cached entry in knownFollowedThreads.
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertEquals(listOf("channel:ch-1"), store.state.value.items.map { it.key })
+
+        // Mark all read -> invalidates all cached knownFollowedThreads baselines.
+        store.dispatch(SharedActivityIntent.MarkAllRead)
+        runCurrent()
+
+        store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                threadUpdatedFrame(
+                    threadId = "thread-56",
+                    parentMessageId = "parent-56",
+                    replyId = "r-56",
+                    seq = 201L,
+                    replyCount = 56,
+                )
+            )
+        )
+        runCurrent()
+        assertEquals(listOf("channel:ch-1"), store.state.value.items.map { it.key }, "must not insert stale 55+1=56 after markAllRead")
+        assertEquals(listOf("server-1" to "thread_reply_absent"), syncHints)
+
+        // Now verify durable ReadStateV1 projection invalidates cached baseline too.
+        val v1Row = followedThreadInboxItem(threadId = "thread-v1", parentMessageId = "parent-v1", replyCount = 10, unreadCount = 0, hasMention = false)
+        val v1Inbox =
+            RecordingInbox(
+                listOf(
+                    snapshot(listOf(v1Row, existingRow)),
+                    snapshot(listOf(existingRow)),
+                )
+            )
+        val v1SyncHints = mutableListOf<Pair<String, String>>()
+        val v1Store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = v1Inbox,
+                readReceiptOwnerFactory = { serverId, accountId ->
+                    ReadReceiptOwner(environmentId = "test-env", accountId = accountId, serverId = serverId)
+                },
+                realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
+                nowMillis = { testScheduler.currentTime },
+                inboxInPlaceEnabled = { true },
+                inboxRowPositionEnabled = { true },
+                syncInboxRowsEnabled = { true },
+                onSyncPullHint = { serverId, reason -> v1SyncHints += serverId to reason },
+                knownThreadContext = { _, _, _, _ ->
+                    ActivityUnlistedThreadContext(
+                        follow = ActivityKnownThreadFollow.Followed,
+                        parentChannel = knownParentChannel(),
+                    )
+                },
+            )
+        v1Store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        v1Store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+
+        v1Store.applyReadStateV1Projection(
+            ReadStateV1ProductionOwner(environmentId = "test-env", accountId = "user-1", serverId = "server-1"),
+            ReadStateV1Fact(
+                channelId = "thread-v1",
+                maxReadSeq = 5L,
+                readStateVersion = 2L,
+            ),
+        )
+        runCurrent()
+
+        v1Store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                threadUpdatedFrame(
+                    threadId = "thread-v1",
+                    parentMessageId = "parent-v1",
+                    replyId = "r-11",
+                    seq = 201L,
+                    replyCount = 11,
+                )
+            )
+        )
+        runCurrent()
+        assertEquals(listOf("channel:ch-1"), v1Store.state.value.items.map { it.key }, "must not blindly insert after ReadStateV1 update")
+        assertEquals(listOf("server-1" to "thread_reply_absent"), v1SyncHints)
+    }
+
+    @Test
+    fun hiddenSummaryTabUnlistedThreadWithUntrustedBaselineFetchesSingleRowByIdsWhenSyncOff() = runTest {
+        val existingRow =
+            activityItem("ch-1", unreadCount = 0).copy(
+                latestActivitySeq = "10",
+                readStateLatestActivitySeq = "10",
+                lastMessageAt = "2026-11-24T09:00:00.000Z",
+            )
+        val thread56Before = followedThreadInboxItem()
+        val thread56ServerAfter =
+            followedThreadInboxItem(
+                replyCount = 56,
+                unreadCount = 56,
+                hasMention = true,
+                latestActivitySeq = "201",
+                latestActivityAt = "2026-11-24T10:00:00.000Z",
+            )
+        val inbox =
+            RecordingInbox(
+                lists = listOf(snapshot(listOf(thread56Before, existingRow)), snapshot(listOf(existingRow))),
+                rowAnswers = mapOf("thread-56" to thread56ServerAfter),
+            )
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
+                nowMillis = { testScheduler.currentTime },
+                inboxInPlaceEnabled = { true },
+                inboxRowPositionEnabled = { true },
+                syncInboxRowsEnabled = { false },
+                knownThreadContext = { _, _, _, _ ->
+                    ActivityUnlistedThreadContext(
+                        follow = ActivityKnownThreadFollow.Followed,
+                        parentChannel = knownParentChannel(),
+                    )
+                },
+            )
+        store.dispatch(SharedActivityIntent.SurfaceActive(false))
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        store.dispatch(SharedActivityIntent.MarkDone(thread56Before))
+        runCurrent()
+        advanceTimeBy(ActivityLocalMutationHoldMillis + 5_000L)
+        runCurrent()
+        val listReadsBeforeReply = inbox.listReads.size
+
+        store.dispatch(
+            SharedActivityIntent.ApplyRealtimeSummaryEvent(
+                event =
+                    threadUpdatedFrame(
+                        threadId = "thread-56",
+                        parentMessageId = "parent-56",
+                        replyId = "r-56",
+                        seq = 201L,
+                        replyCount = 56,
+                    ),
+                activeConversationId = null,
+                primarySurfaceVisible = true,
+            )
+        )
+        runCurrent()
+        assertEquals(listOf("channel:ch-1"), store.state.value.items.map { it.key }, "no guessed 1 on hidden tab")
+
+        advanceTimeBy(ActivityRowRereadDelayMillis + 500L)
+        runCurrent()
+        assertEquals(listOf(listOf("thread-56")), inbox.rowReads, "hidden tab fetches single row via ?ids=")
+        assertEquals(listReadsBeforeReply, inbox.listReads.size, "no full list reload")
+        assertEquals(56, store.state.value.items.first { it.key == "thread:thread-56" }.unreadCount)
     }
 }
