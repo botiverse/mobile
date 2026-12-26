@@ -58,7 +58,7 @@ import org.robolectric.annotation.Config
  * - Leave server lists blocking Computers with "Delete computer" and disables Leave, shows
  *   non-blocking handed-over Computers reminder, keeps legacy offline warning, and re-reads
  *   removal impact on `409 member_has_computer`.
- * - Remove member lists blocking Computers (no link, "Can't be reconnected") and offers one-step
+ * - Remove member lists blocking Computers (no link, reconnect-later note) and offers one-step
  *   "Disconnect these computers and remove" sending those Computer ids, and re-reads on 409.
  */
 @OptIn(ExperimentalTestApi::class)
@@ -260,10 +260,10 @@ class MemberRemovalImpactUiTest {
         onNodeWithText("Dana attached 1 Computer here: studio-mac (3 agents in all).").assertIsDisplayed()
         onNodeWithText("studio-mac").assertIsDisplayed()
         onNodeWithText("3 agents, 2 of them other people's").assertIsDisplayed()
-        onNodeWithText("Can't be reconnected afterwards: setting it up again adds a new Computer.").assertIsDisplayed()
+        onNodeWithText("An owner or admin can reconnect it later, on that computer.").assertIsDisplayed()
         onAllNodesWithTag(MEMBER_REMOVAL_IMPACT_DELETE_COMPUTER_TAG).assertCountEquals(0)
         onNodeWithText(
-            "Confirming disconnects the Computers listed above, then removes Dana. Their agents stay on them, offline, and have to be moved to another computer.",
+            "Confirming disconnects the Computers listed above, then removes Dana. Their agents stay on them, offline, until their Computer is reconnected or they're moved to another computer.",
         ).assertIsDisplayed()
         onNodeWithText("Disconnect these computers and remove").assertIsDisplayed()
         onNodeWithTag(MEMBER_REMOVE_CONFIRM_TAG).assertIsEnabled().performClick()
