@@ -120,7 +120,7 @@ private val RaftAndroidWebContainerFileChooser =
         val host = unwrapWebContainerFileChooserHost(context)
         if (host == null) {
             callback.onReceiveValue(null)
-            false
+            true
         } else {
             host.launchSandboxWebViewFileChooser(params, callback)
         }

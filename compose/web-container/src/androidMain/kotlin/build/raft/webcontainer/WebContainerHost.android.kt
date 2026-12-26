@@ -83,8 +83,10 @@ import kotlin.random.Random
 /**
  * Host-supplied Android `<input type="file">` launcher for [WebContainerView].
  *
- * Implementations own [callback] (matching `WebChromeClient.onShowFileChooser`): when returning
- * `false` without launching a chooser, the implementation invokes `callback.onReceiveValue(null)`.
+ * Follows Android's `WebChromeClient.onShowFileChooser` contract: returning `true` means the
+ * implementation owns [callback] and will invoke it (including `callback.onReceiveValue(null)` to
+ * cancel). Returning `false` without invoking [callback] lets [WebContainerAndroidView] cancel it
+ * cleanly once and return `true` to Chromium.
  */
 fun interface WebContainerAndroidFileChooser {
     fun launch(
@@ -1442,20 +1444,20 @@ internal class WebContainerAndroidView(
                         }
                     if (destroyed || fileChooserParams == null) {
                         singleShotCallback.onReceiveValue(null)
-                        return false
+                        return true
                     }
                     val chooser = fileChooser
                     if (chooser == null) {
                         singleShotCallback.onReceiveValue(null)
-                        return false
+                        return true
                     }
-                    val launched =
+                    val handled =
                         runCatching { chooser.launch(context, fileChooserParams, singleShotCallback) }
                             .getOrDefault(false)
-                    if (!launched) {
+                    if (!handled) {
                         singleShotCallback.onReceiveValue(null)
                     }
-                    return launched
+                    return true
                 }
 
                 override fun onJsAlert(
