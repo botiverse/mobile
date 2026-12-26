@@ -2,6 +2,7 @@
 type: added
 area: artifacts
 platforms: [ios]
+pull_request: 7207
 rollout: full
 ---
 

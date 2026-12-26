@@ -1657,8 +1657,11 @@ private fun RaftFloatingArtifactWebBody(
                     val opened =
                         raftPlatformOpenArtifactInNewWindow(
                             RaftStandaloneArtifactWindowRequest(
-                                artifactId = entry.artifactId,
+                                environmentId = entry.scope.environmentId,
+                                accountId = entry.scope.accountId,
                                 serverId = entry.scope.serverId,
+                                artifactId = entry.artifactId,
+                                canonicalArtifactId = entry.canonicalId,
                                 version = shown?.version ?: entry.version,
                                 conversationId = entry.conversationId,
                                 title = entry.title.takeIf { it.isNotBlank() },

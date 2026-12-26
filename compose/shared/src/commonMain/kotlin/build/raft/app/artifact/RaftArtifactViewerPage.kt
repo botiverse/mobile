@@ -400,6 +400,13 @@ internal class RaftArtifactOpener(
         source: String,
         opening: RaftArtifactViewerOpening?,
     ) -> Unit,
+    private val openTargetInNewWindow: (
+        target: ArtifactLinkTarget,
+        header: RaftArtifactViewerHeader?,
+        source: String,
+        serverIdOverride: String?,
+        conversationIdOverride: String?,
+    ) -> Boolean = { _, _, _, _, _ -> false },
 ) {
     fun open(
         target: ArtifactLinkTarget,
@@ -407,6 +414,14 @@ internal class RaftArtifactOpener(
         source: String,
         opening: RaftArtifactViewerOpening? = null,
     ) = openTarget(target, header, source, opening)
+
+    fun openInNewWindow(
+        target: ArtifactLinkTarget,
+        header: RaftArtifactViewerHeader?,
+        source: String,
+        serverIdOverride: String? = null,
+        conversationIdOverride: String? = null,
+    ): Boolean = openTargetInNewWindow(target, header, source, serverIdOverride, conversationIdOverride)
 }
 
 /**
@@ -436,18 +451,19 @@ internal fun rememberRaftArtifactOpener(
     val currentHostHead by rememberUpdatedState(raftArtifactViewerHostHead(openInColumn, RaftTheme.controls.headHeight))
     val useMultiSlot = rememberRaftWebContainerV1Enabled()
     return remember(host, coroutineScope, conversation, useMultiSlot) {
-        RaftArtifactOpener { target, header, source, opening ->
+        RaftArtifactOpener(
+            openTarget = openTarget@{ target, header, source, opening ->
             val cleanOpening = opening.normalizedOrNull()
             RaftArtifactOpenTrace.tap(source, target.id)
             if (host == null) {
                 if (currentOpenPageWithOpeningOverride?.invoke(target, currentStoreScope, conversation, cleanOpening) == true ||
                     currentOpenPageOverride?.invoke(target, currentStoreScope, conversation) == true
                 ) {
-                    return@RaftArtifactOpener
+                    return@openTarget
                 }
                 RaftArtifactOpenTrace.mark("browser_fallback", "reason=no_host")
                 currentFallback(target)
-                return@RaftArtifactOpener
+                return@openTarget
             }
             val scope = host.scope()
             header?.let { RaftArtifactViewerMemory.cache.remember(scope, it) }
@@ -555,7 +571,40 @@ internal fun rememberRaftArtifactOpener(
                 RaftArtifactOpenTrace.mark("browser_fallback", "reason=no_page_scope")
                 currentFallback(target)
             }
-        }
+        },
+            openTargetInNewWindow = { target, header, source, serverIdOverride, conversationIdOverride ->
+                if (!raftPlatformSupportsStandaloneArtifactWindow() || host == null) {
+                    false
+                } else {
+                    val scope = host.scope()
+                    val resolvedServerId = serverIdOverride?.trim()?.takeIf { it.isNotEmpty() } ?: scope?.serverId
+                    if (scope == null || resolvedServerId == null) {
+                        false
+                    } else {
+                        val targetScope = if (resolvedServerId == scope.serverId) scope else scope.copy(serverId = resolvedServerId)
+                        header?.let { RaftArtifactViewerMemory.cache.remember(targetScope, it) }
+                        val opened =
+                            raftPlatformOpenArtifactInNewWindow(
+                                RaftStandaloneArtifactWindowRequest(
+                                    environmentId = targetScope.environmentId,
+                                    accountId = targetScope.accountId,
+                                    serverId = targetScope.serverId,
+                                    artifactId = target.id,
+                                    canonicalArtifactId = target.canonicalId,
+                                    version = target.version,
+                                    conversationId =
+                                        conversationIdOverride?.let(::raftArtifactViewerHostConversationOrNull) ?: conversation,
+                                    title = header?.title?.takeIf { it.isNotBlank() },
+                                ),
+                            )
+                        if (opened) {
+                            host.bridge.log("artifact_viewer_open_in_new_window from=$source")
+                        }
+                        opened
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -1247,8 +1296,11 @@ private fun RaftArtifactViewerScreen() {
         val opened =
             raftPlatformOpenArtifactInNewWindow(
                 RaftStandaloneArtifactWindowRequest(
-                    artifactId = shown.id,
+                    environmentId = currentScope.environmentId,
+                    accountId = currentScope.accountId,
                     serverId = currentScope.serverId,
+                    artifactId = shown.id,
+                    canonicalArtifactId = shown.canonicalId,
                     version = versionOverride ?: addressed?.version ?: shown.version,
                     conversationId = conversationId,
                     title = displayTitle.takeIf { it != untitled },

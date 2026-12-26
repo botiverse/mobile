@@ -82,9 +82,7 @@ import build.raft.app.LocalArtifactPinHost
 import build.raft.app.withoutLeadingTitle
 import build.raft.app.RaftArtifactViewerHeader
 import build.raft.app.RaftArtifactViewerOpening
-import build.raft.app.RaftStandaloneArtifactWindowRequest
 import build.raft.app.raftArtifactViewerCommentIdOrNull
-import build.raft.app.raftPlatformOpenArtifactInNewWindow
 import build.raft.app.raftPlatformSupportsStandaloneArtifactWindow
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
@@ -391,14 +389,12 @@ internal fun ThreadArtifactMessageRefs(
                     if (raftPlatformSupportsStandaloneArtifactWindow()) {
                         { summary ->
                             val target = summary.openTarget()
-                            raftPlatformOpenArtifactInNewWindow(
-                                RaftStandaloneArtifactWindowRequest(
-                                    artifactId = target.id,
-                                    serverId = host.serverId,
-                                    version = target.version,
-                                    conversationId = host.conversationId,
-                                    title = summary.title.takeIf { it.isNotBlank() },
-                                ),
+                            opener.openInNewWindow(
+                                target = target,
+                                header = RaftArtifactViewerHeader.of(summary, target),
+                                source = "message_card",
+                                serverIdOverride = host.serverId,
+                                conversationIdOverride = host.conversationId,
                             )
                         }
                     } else {
