@@ -3149,6 +3149,26 @@ internal fun SharedActivityList(
         }
     val showPinnedGroup =
         activityPinsUiState.enabled && selectedFilter == InboxFilter.All && visiblePins.isNotEmpty()
+    // Keep a reader parked near the top on index 0 when the Pinned group first appears (first pin
+    // or initial GET /api/activity/pins settling after cached rows), before LazyColumn measures and
+    // re-anchors on the old day heading key (`#proj-chat:#78`).
+    val previousShowPinnedGroupRef =
+        remember(presentationOwnerIdentity, selectedFilter) {
+            booleanArrayOf(showPinnedGroup)
+        }
+    SideEffect {
+        val previousShowPinnedGroup = previousShowPinnedGroupRef[0]
+        if (previousShowPinnedGroup != showPinnedGroup) {
+            previousShowPinnedGroupRef[0] = showPinnedGroup
+            if (activityShouldKeepTopOnPinnedGroupAppear(previousShowPinnedGroup, showPinnedGroup)) {
+                listState.keepTopIfParked(
+                    previousHeadKey = false,
+                    nextHeadKey = true,
+                    nearTopPx = nearTopPx,
+                )
+            }
+        }
+    }
     val visiblePinnedKeySet =
         remember(visiblePins) {
             if (visiblePins.isEmpty()) emptySet() else visiblePins.mapTo(HashSet(visiblePins.size)) { it.key }
@@ -3189,8 +3209,12 @@ internal fun SharedActivityList(
     }
     // LazyColumn key order as laid out, for the pill.
     val lazyItemKeys =
-        remember(conversationListEntries) {
-            conversationListEntries.map(ActivityConversationListEntry::key)
+        remember(showPinnedGroup, activityPinsUiState.collapsed, conversationListEntries) {
+            activityLazyColumnItemKeys(
+                showPinnedGroup = showPinnedGroup,
+                pinnedGroupCollapsed = activityPinsUiState.collapsed,
+                conversationListEntries = conversationListEntries,
+            )
         }
     val lazyItemKeysState = rememberUpdatedState(lazyItemKeys)
     val newActivityAboveCount by
@@ -3505,9 +3529,11 @@ internal fun SharedActivityList(
         if (actionId == "pin-activity" || actionId == "unpin-activity") {
             val pinning = actionId == "pin-activity"
             val outOfView =
-                latestPinsUiState.collapsed ||
-                    selectedFilter != InboxFilter.All ||
-                    listState.firstVisibleItemIndex > 0
+                activityPinFeedbackOutOfView(
+                    pinnedGroupCollapsed = latestPinsUiState.collapsed,
+                    isAllFilter = selectedFilter == InboxFilter.All,
+                    nearTop = listState.activityNearTop(nearTopPx),
+                )
             latestPinsUiState.onTogglePin(item, !pinning, outOfView)
             return
         }
