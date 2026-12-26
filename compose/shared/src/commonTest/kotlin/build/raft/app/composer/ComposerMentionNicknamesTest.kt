@@ -272,6 +272,55 @@ class ComposerMentionNicknamesTest {
     }
 
     @Test
+    fun pickingSuggestionClearsTypedHandleSoBackspaceDeletesMentionAtomically() {
+        val tracker = ComposerMentionEditTracker()
+        val artin = ThreadSendMessageMention(type = ComposerStructuredMentionUserType, id = "u-artin", name = "artin")
+        val units =
+            buildComposerMentionUnits(
+                selectedMentions = listOf(artin),
+                candidates = listOf(candidate(artin, "artin")),
+                namesakeCandidates = listOf(MentionNamesakeCandidate(ComposerStructuredMentionUserType, artin.id, artin.name, "artin")),
+            )
+
+        // 1. User types `@` -> activeTypedHandleStart is recorded at 0.
+        tracker.onUserEdit("", "@", TextRange(1), null, emptyList(), setOf("artin"))
+        assertEquals(0, tracker.activeTypedHandleStart)
+
+        // 2. User picks `@artin` programmatically (inserting `@artin ` with caret at 7).
+        tracker.clearActiveTypedHandle()
+        tracker.onSelectionChanged("@artin ", TextRange(7))
+        assertNull(tracker.activeTypedHandleStart)
+
+        // 3. First Backspace removes trailing space (`@artin ` -> `@artin|`):
+        // pill must stay drawable, `@` autocomplete must stay closed, and activeTypedHandleStart stays null.
+        tracker.onUserEdit("@artin ", "@artin", TextRange(6), null, listOf(artin), setOf("artin"))
+        assertNull(tracker.activeTypedHandleStart)
+        assertTrue(
+            composerCaretAfterMentionUnit(
+                source = "@artin",
+                selection = TextRange(6),
+                mentionUnits = units,
+                allHandles = setOf("artin"),
+                composingRange = null,
+                activeTypedHandleStart = tracker.activeTypedHandleStart,
+            )
+        )
+
+        // 4. Second Backspace removes the entire `@artin` unit atomically.
+        assertEquals(
+            0 until 6,
+            composerMentionAtomicBackspaceRange(
+                source = "@artin",
+                selection = TextRange(6),
+                mentionUnits = units,
+                allHandles = setOf("artin"),
+                composingRange = null,
+                activeTypedHandleStart = tracker.activeTypedHandleStart,
+            ),
+        )
+    }
+
+    @Test
     fun liveMarkdownRenderPlanDrawsMentionUnitsWithNamesakeHandleWhenEnabled() {
         val theme =
             LiveMarkdownEditorTheme(
