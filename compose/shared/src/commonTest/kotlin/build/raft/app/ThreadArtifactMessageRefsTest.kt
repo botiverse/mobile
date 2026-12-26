@@ -178,6 +178,24 @@ class ThreadArtifactMessageRefsTest {
         // Unknown following state or showFollow = false omits the Follow item.
         assertEquals(2, artifactCardMenuItems(following = null, showFollow = true).size)
         assertEquals(2, artifactCardMenuItems(following = true, showFollow = false).size)
+
+        // When multi-scene standalone Artifact windows are supported (#proj-mobile:#742),
+        // "Open in new window" sits right under "Open" in the top group before the Copy link separator.
+        val withNewWindow = artifactCardMenuItems(following = true, showFollow = true, showOpenInNewWindow = true)
+        assertEquals(
+            listOf(
+                ArtifactCardMenuAction.Open,
+                ArtifactCardMenuAction.OpenInNewWindow,
+                ArtifactCardMenuAction.CopyLink,
+                ArtifactCardMenuAction.Follow,
+            ),
+            withNewWindow.map { it.action },
+        )
+        assertEquals(Res.string.artifacts_card_open_in_new_window, withNewWindow[1].label)
+        assertEquals(RaftLucideIconName.ExternalLink, withNewWindow[1].icon)
+        assertEquals(ArtifactCardMenuTags.OpenInNewWindow, withNewWindow[1].testTag)
+        assertFalse(withNewWindow[1].dividerBefore, "Open in new window shares the top Open group")
+        assertTrue(withNewWindow[2].dividerBefore, "Separator remains before Copy link")
     }
 
     @Test

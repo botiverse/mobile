@@ -331,6 +331,7 @@ internal fun ArtifactsHomeTile(
     onOpen: () -> Unit,
     onCopyLink: (() -> Unit)?,
     onSetSettled: ((Boolean) -> Unit)?,
+    onOpenInNewWindow: (() -> Unit)? = null,
     current: Boolean = false,
     unfollowed: Boolean = false,
     followingPending: Boolean = false,
@@ -469,6 +470,7 @@ internal fun ArtifactsHomeTile(
                 settling = settling,
                 onDismiss = { menuAnchor = null },
                 onOpen = onOpen,
+                onOpenInNewWindow = onOpenInNewWindow,
                 onCopyLink = onCopyLink,
                 onSetFollowing = onSetFollowing,
                 onSetSettled = onSetSettled,
@@ -502,6 +504,7 @@ internal fun ArtifactsHomeListRow(
     onOpen: () -> Unit,
     onCopyLink: (() -> Unit)?,
     onSetSettled: ((Boolean) -> Unit)?,
+    onOpenInNewWindow: (() -> Unit)? = null,
     current: Boolean = false,
     unfollowed: Boolean = false,
     followingPending: Boolean = false,
@@ -599,6 +602,7 @@ internal fun ArtifactsHomeListRow(
                 settling = settling,
                 onDismiss = { menuAnchor = null },
                 onOpen = onOpen,
+                onOpenInNewWindow = onOpenInNewWindow,
                 onCopyLink = onCopyLink,
                 onSetFollowing = onSetFollowing,
                 onSetSettled = onSetSettled,
@@ -955,6 +959,7 @@ private fun ArtifactsHomeRowMenu(
     settling: Boolean,
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
+    onOpenInNewWindow: (() -> Unit)? = null,
     onCopyLink: (() -> Unit)?,
     onSetFollowing: ((Boolean) -> Unit)?,
     onSetSettled: ((Boolean) -> Unit)?,
@@ -985,6 +990,17 @@ private fun ArtifactsHomeRowMenu(
                     onOpen()
                 },
             )
+            if (onOpenInNewWindow != null) {
+                RaftMenuItem(
+                    text = stringResource(Res.string.artifacts_card_open_in_new_window),
+                    leadingIcon = { RaftSlotIcon(RaftLucideIconName.ExternalLink) },
+                    modifier = Modifier.testTag(ArtifactsHomeTags.HomeMenuOpenInNewWindow),
+                    onClick = {
+                        onDismiss()
+                        onOpenInNewWindow()
+                    },
+                )
+            }
             if (onCopyLink != null || canFollow) {
                 RaftMenuSeparator()
             }

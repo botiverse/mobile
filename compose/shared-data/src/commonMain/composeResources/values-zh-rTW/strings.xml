@@ -5460,6 +5460,7 @@
     <string name="message_card_waiting_for_someone">等待其他人處理</string>
     <string name="message_card_declined">你已關閉 %1$s。</string>
     <string name="message_card_allow_app">允許 %1$s</string>
+    <string name="artifacts_card_open_in_new_window">新視窗開啟</string>
     <string name="artifacts_menu_copy_link">複製連結</string>
     <string name="artifacts_menu_link_copied">已複製連結。</string>
     <string name="artifacts_menu_follow">關注</string>

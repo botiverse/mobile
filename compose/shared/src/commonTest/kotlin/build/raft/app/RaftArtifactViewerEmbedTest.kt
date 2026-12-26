@@ -99,6 +99,8 @@ class RaftArtifactViewerEmbedTest {
         assertEquals(RaftArtifactViewerNavigation.Stay(3), raftArtifactViewerNavigation("$page#host=share-link", web, id))
         assertEquals(RaftArtifactViewerHostAction.FloatWindow, raftArtifactViewerHostAction("$page#host=float-window"))
         assertEquals(RaftArtifactViewerNavigation.Stay(3), raftArtifactViewerNavigation("$page#host=float-window", web, id))
+        assertEquals(RaftArtifactViewerHostAction.OpenInNewWindow, raftArtifactViewerHostAction("$page#host=open-in-new-window"))
+        assertEquals(RaftArtifactViewerNavigation.Stay(3), raftArtifactViewerNavigation("$page#host=open-in-new-window", web, id))
         // Back's `#host=close` still closes, and is no menu item; removed `open-in-browser` and unknown fragments are none either.
         assertEquals(null, raftArtifactViewerHostAction("$page#host=close"))
         assertEquals(RaftArtifactViewerNavigation.Close, raftArtifactViewerNavigation("$page#host=close", web, id))

@@ -63,6 +63,7 @@ class RaftArtifactViewerFloatWindowHostMenuTest {
                         RaftArtifactViewerHostAction.DesktopMode -> false
                         RaftArtifactViewerHostAction.FloatWindow -> float
                         RaftArtifactViewerHostAction.RowExpand -> false
+                        RaftArtifactViewerHostAction.OpenInNewWindow -> false
                         else -> true
                     }
                 assertEquals(expected, action.wireName in raftArtifactViewerHostMenu(false, float).split(','))

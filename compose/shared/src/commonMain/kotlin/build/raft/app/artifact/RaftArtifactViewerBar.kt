@@ -26,6 +26,7 @@ import build.raft.designsystem.components.RaftDropdownMenu
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftMenuItem
+import build.raft.designsystem.components.RaftMenuSeparator
 import build.raft.designsystem.components.RaftStatusBarBackdropClaim
 import build.raft.designsystem.components.raftPaneGridNoFade
 
@@ -38,6 +39,7 @@ import build.raft.designsystem.components.raftPaneGridNoFade
  * twice.
  */
 internal class RaftArtifactViewerBarActions(
+    val onOpenInNewWindow: (() -> Unit)? = null,
     val onToggleDesktopMode: (() -> Unit)? = null,
     val onMinimizeToFloat: (() -> Unit)? = null,
 )
@@ -77,7 +79,10 @@ internal fun RaftArtifactViewerFrame(
     content: @Composable () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val hasMenu = (desktopMode != null && actions.onToggleDesktopMode != null) || actions.onMinimizeToFloat != null
+    val hasMenu =
+        actions.onOpenInNewWindow != null ||
+            (desktopMode != null && actions.onToggleDesktopMode != null) ||
+            actions.onMinimizeToFloat != null
     val topSafeArea =
         if (inColumn) {
             0.dp
@@ -183,8 +188,26 @@ internal fun ColumnScope.RaftArtifactViewerMenuItems(
     onDone: () -> Unit,
     desktopMode: Boolean? = null,
 ) {
+    val openInNewWindow = actions.onOpenInNewWindow
     val toggleDesktopMode = actions.onToggleDesktopMode
-    if (toggleDesktopMode != null && desktopMode != null) {
+    val showDesktopMode = toggleDesktopMode != null && desktopMode != null
+    val minimizeToFloat = actions.onMinimizeToFloat
+    // Menu order (raft-design #1435, botiverse/slock#20164): "Open in new window" sits first in its
+    // own top group, separated from Display/Window items below.
+    if (openInNewWindow != null) {
+        RaftMenuItem(
+            text = stringResource(Res.string.artifacts_card_open_in_new_window),
+            leadingIcon = { RaftSlotIcon(RaftLucideIconName.ExternalLink) },
+            onClick = {
+                onDone()
+                openInNewWindow()
+            },
+        )
+        if (showDesktopMode || minimizeToFloat != null) {
+            RaftMenuSeparator()
+        }
+    }
+    if (showDesktopMode) {
         RaftMenuItem(
             text = stringResource(Res.string.file_preview_desktop_mode_off),
             leadingIcon = { RaftSlotIcon(RaftLucideIconName.Monitor) },
@@ -195,7 +218,6 @@ internal fun ColumnScope.RaftArtifactViewerMenuItems(
             },
         )
     }
-    val minimizeToFloat = actions.onMinimizeToFloat
     if (minimizeToFloat != null) {
         RaftMenuItem(
             text = stringResource(Res.string.in_app_browser_minimize_to_float),

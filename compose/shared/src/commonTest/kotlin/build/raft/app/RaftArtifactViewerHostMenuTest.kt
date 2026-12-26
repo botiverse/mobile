@@ -24,12 +24,37 @@ class RaftArtifactViewerHostMenuTest {
     fun hostMenuNamesDesktopModeOnlyWhereOffered() {
         assertEquals("desktop-mode,copy-link,share-link,float-window", raftArtifactViewerHostMenu(desktopModeOffered = true))
         assertEquals("copy-link,share-link,float-window", raftArtifactViewerHostMenu(desktopModeOffered = false))
-        // Every other App item stays in both lists (the row's Expand is the Artifact column's alone).
+        // Every other App item stays in both lists (RowExpand is the Artifact column's alone;
+        // OpenInNewWindow is offered only when multi-scene standalone Artifact windows are supported).
         for (action in RaftArtifactViewerHostAction.entries) {
-            val page = action != RaftArtifactViewerHostAction.RowExpand
+            val page = action != RaftArtifactViewerHostAction.RowExpand && action != RaftArtifactViewerHostAction.OpenInNewWindow
             assertEquals(page, action.wireName in raftArtifactViewerHostMenu(true).split(','))
             assertEquals(page && action != RaftArtifactViewerHostAction.DesktopMode, action.wireName in raftArtifactViewerHostMenu(false).split(','))
         }
+    }
+
+    @Test
+    fun openInNewWindowIsOfferedOnlyOutsideStandaloneWindowWhenSupported() {
+        assertTrue(raftArtifactViewerOffersOpenInNewWindow(standaloneWindow = false, supportsStandaloneWindow = true))
+        assertFalse(raftArtifactViewerOffersOpenInNewWindow(standaloneWindow = true, supportsStandaloneWindow = true))
+        assertFalse(raftArtifactViewerOffersOpenInNewWindow(standaloneWindow = false, supportsStandaloneWindow = false))
+        assertFalse(raftArtifactViewerOffersOpenInNewWindow(standaloneWindow = true, supportsStandaloneWindow = false))
+
+        val withNewWindow = raftArtifactViewerHostMenu(desktopModeOffered = false, floatWindowOffered = false, rowExpandOffered = true, openInNewWindowOffered = true)
+        assertEquals("copy-link,share-link,row-expand,open-in-new-window", withNewWindow)
+        val withoutNewWindow = raftArtifactViewerHostMenu(desktopModeOffered = false, floatWindowOffered = false, rowExpandOffered = false, openInNewWindowOffered = false)
+        assertEquals("copy-link,share-link", withoutNewWindow)
+
+        val offeredUrl = raftArtifactViewerEmbeddedPageUrl(web, artifact, channel, hostHead = 48, langTag = "zh-CN", desktopModeOffered = false, floatWindowOffered = false, openInNewWindowOffered = true)
+        val standaloneUrl = raftArtifactViewerEmbeddedPageUrl(web, artifact, channel, hostHead = null, langTag = "zh-CN", desktopModeOffered = false, floatWindowOffered = false, openInNewWindowOffered = false)
+        assertTrue(raftArtifactViewerHostMenuOffersOpenInNewWindow(offeredUrl))
+        assertFalse(raftArtifactViewerHostMenuOffersOpenInNewWindow(standaloneUrl))
+        assertTrue(raftArtifactViewerHostMenuOffersOpenInNewWindow("$web/artifacts/x?hostMenu=copy-link%2Copen-in-new-window"))
+        assertFalse(raftArtifactViewerHostMenuOffersOpenInNewWindow("$web/artifacts/x?hostMenu=open-in-new-windows"))
+
+        val keptOffered = RaftWebViewKeptDocument(src = offeredUrl, currentUrl = offeredUrl, loaded = true)
+        assertTrue(raftArtifactViewerKeptDocumentHostMenuMatches(keptOffered, desktopModeOffered = false, floatWindowOffered = false, openInNewWindowOffered = true))
+        assertFalse(raftArtifactViewerKeptDocumentHostMenuMatches(keptOffered, desktopModeOffered = false, floatWindowOffered = false, openInNewWindowOffered = false))
     }
 
     @Test

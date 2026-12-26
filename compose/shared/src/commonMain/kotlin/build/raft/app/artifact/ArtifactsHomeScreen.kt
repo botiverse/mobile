@@ -113,6 +113,8 @@ internal fun ArtifactsHomeScreen(
     onView: (ArtifactsHomeView) -> Unit,
     onOpen: (ArtifactsHomeRow) -> Unit,
     onBack: () -> Unit,
+    /** Open an Artifact directly in its own iPadOS window (#proj-mobile:#742); null where unsupported. */
+    onOpenInNewWindow: ((ArtifactsHomeRow) -> Unit)? = null,
     /** Open an Artifact directly onto its comments pane (from the open-comments settle prompt, #516). */
     onOpenComments: ((artifactId: String, row: ArtifactsHomeRow?) -> Unit)? = null,
     onCopyLink: ((ArtifactsHomeRow) -> Unit)? = null,
@@ -150,6 +152,7 @@ internal fun ArtifactsHomeScreen(
                         currentArtifactId = currentArtifactId,
                         onIntent = onIntent,
                         onOpen = onOpen,
+                        onOpenInNewWindow = onOpenInNewWindow,
                         onCopyLink = onCopyLink,
                         onOpenAuthor = onOpenAuthor,
                         cover = cover,
@@ -223,6 +226,7 @@ internal object ArtifactsHomeTags {
     const val CommentBadge = "artifacts-comment-count"
     const val HomeMenu = "artifacts-home-menu"
     const val HomeMenuOpen = "artifacts-home-menu-open"
+    const val HomeMenuOpenInNewWindow = "artifacts-home-menu-open-in-new-window"
     const val HomeMenuCopyLink = "artifacts-home-menu-copy-link"
     const val HomeMenuFollow = "artifacts-home-menu-follow"
     const val HomeMenuSettle = "artifacts-home-menu-settle"
@@ -757,6 +761,7 @@ private fun ArtifactsHomeList(
     currentArtifactId: String?,
     onIntent: (ArtifactsHomeIntent) -> Unit,
     onOpen: (ArtifactsHomeRow) -> Unit,
+    onOpenInNewWindow: ((ArtifactsHomeRow) -> Unit)? = null,
     onCopyLink: ((ArtifactsHomeRow) -> Unit)?,
     onOpenAuthor: ((ArtifactsHomeActor) -> Unit)?,
     cover: @Composable (ArtifactsHomeRow, Boolean, (@Composable () -> Unit)?) -> Unit,
@@ -923,6 +928,7 @@ private fun ArtifactsHomeList(
                                             val settling = row.summary.id in state.settlingIds
                                             val followingPending = row.summary.id in state.followingIds
                                             val copyAction = onCopyLink?.let { cb -> { cb(row) } }
+                                            val openInNewWindowAction = onOpenInNewWindow?.let { cb -> { cb(row) } }
                                             val authorAction =
                                                 onOpenAuthor?.takeIf { isOpenableArtifactActor(row.author) }?.let { cb -> { cb(row.author) } }
                                             val followAction: (Boolean) -> Unit = { next -> onIntent(ArtifactsHomeIntent.SetFollowing(row.summary.id, next)) }
@@ -937,6 +943,7 @@ private fun ArtifactsHomeList(
                                                     settledEnabled = grouped.settledEnabled,
                                                     settling = settling,
                                                     onOpen = { onOpen(row) },
+                                                    onOpenInNewWindow = openInNewWindowAction,
                                                     onCopyLink = copyAction,
                                                     onSetSettled = settleAction,
                                                     current = current,
@@ -964,6 +971,7 @@ private fun ArtifactsHomeList(
                                 val settling = row.summary.id in state.settlingIds
                                 val followingPending = row.summary.id in state.followingIds
                                 val copyAction = onCopyLink?.let { cb -> { cb(row) } }
+                                val openInNewWindowAction = onOpenInNewWindow?.let { cb -> { cb(row) } }
                                 val authorAction =
                                     onOpenAuthor?.takeIf { isOpenableArtifactActor(row.author) }?.let { cb -> { cb(row.author) } }
                                 val followAction: (Boolean) -> Unit = { next -> onIntent(ArtifactsHomeIntent.SetFollowing(row.summary.id, next)) }
@@ -978,6 +986,7 @@ private fun ArtifactsHomeList(
                                     settledEnabled = grouped.settledEnabled,
                                     settling = settling,
                                     onOpen = { onOpen(row) },
+                                    onOpenInNewWindow = openInNewWindowAction,
                                     onCopyLink = copyAction,
                                     onSetSettled = settleAction,
                                     current = current,

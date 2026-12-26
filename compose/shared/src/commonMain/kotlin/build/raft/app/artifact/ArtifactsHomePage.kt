@@ -416,6 +416,23 @@ internal fun ArtifactsHomeRoute(pageVisibleResumeTick: Int = 0, pageVisible: Boo
                     if (!wide) viewModel.store.dispatch(ArtifactsHomeIntent.ViewerOpened)
                     opener.open(target, RaftArtifactViewerHeader.of(row.summary, target), "artifacts_home")
                 },
+                onOpenInNewWindow =
+                    serverId?.trim()?.takeIf { it.isNotEmpty() && raftPlatformSupportsStandaloneArtifactWindow() }?.let { activeServerId ->
+                        { row ->
+                            val target = ArtifactLinkTarget(row.summary.id)
+                            val opened =
+                                opener.openInNewWindow(
+                                    target = target,
+                                    header = RaftArtifactViewerHeader.of(row.summary, target),
+                                    source = "artifacts_home",
+                                    serverIdOverride = activeServerId,
+                                )
+                            if (opened && wide && artifactPane.currentArtifactIdOrNull() == target.canonicalId) {
+                                artifactPane = artifactPane.cleared()
+                                splitExpand.restore()
+                            }
+                        }
+                    },
                 onOpenComments = { artifactId, row ->
                     val target = ArtifactLinkTarget(artifactId)
                     if (!wide) viewModel.store.dispatch(ArtifactsHomeIntent.ViewerOpened)

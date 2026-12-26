@@ -49,14 +49,16 @@ internal object ArtifactCardMenuTags {
     const val DeletedCard = "artifact-card-deleted"
     const val Menu = "artifact-card-menu"
     const val Open = "artifact-card-menu-open"
+    const val OpenInNewWindow = "artifact-card-menu-open-in-new-window"
     const val CopyLink = "artifact-card-menu-copy-link"
     const val Follow = "artifact-card-menu-follow"
     const val Pin = "artifact-card-menu-pin"
 }
 
-/** One item of a message Artifact card's context menu, in menu order v4 (#16225) + #16357 + #20025. */
+/** One item of a message Artifact card's context menu, in menu order v4 (#16225) + #16357 + #20025 + #742. */
 internal enum class ArtifactCardMenuAction {
     Open,
+    OpenInNewWindow,
     CopyLink,
     Follow,
     Pin,
@@ -81,6 +83,7 @@ internal fun artifactCardMenuItems(
     following: Boolean? = null,
     showFollow: Boolean = false,
     followPending: Boolean = false,
+    showOpenInNewWindow: Boolean = false,
 ): List<ArtifactCardMenuItemSpec> =
     buildList {
         add(
@@ -91,6 +94,17 @@ internal fun artifactCardMenuItems(
                 testTag = ArtifactCardMenuTags.Open,
             ),
         )
+        if (showOpenInNewWindow) {
+            add(
+                ArtifactCardMenuItemSpec(
+                    action = ArtifactCardMenuAction.OpenInNewWindow,
+                    label = Res.string.artifacts_card_open_in_new_window,
+                    icon = RaftLucideIconName.ExternalLink,
+                    testTag = ArtifactCardMenuTags.OpenInNewWindow,
+                    dividerBefore = false,
+                ),
+            )
+        }
         add(
             ArtifactCardMenuItemSpec(
                 action = ArtifactCardMenuAction.CopyLink,
@@ -308,6 +322,7 @@ internal fun ArtifactCardContextMenuAnchor(
     returnFocusTo: FocusRequester,
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
+    onOpenInNewWindow: (() -> Unit)? = null,
     onCopyLink: () -> Unit,
     following: Boolean? = null,
     showFollow: Boolean = false,
@@ -341,6 +356,7 @@ internal fun ArtifactCardContextMenuAnchor(
                 following = following,
                 showFollow = showFollow && onToggleFollow != null,
                 followPending = followPending,
+                showOpenInNewWindow = onOpenInNewWindow != null,
             ).forEach { item ->
                 if (item.dividerBefore) RaftMenuSeparator()
                 RaftMenuItem(
@@ -352,6 +368,7 @@ internal fun ArtifactCardContextMenuAnchor(
                         onDismiss()
                         when (item.action) {
                             ArtifactCardMenuAction.Open -> onOpen()
+                            ArtifactCardMenuAction.OpenInNewWindow -> onOpenInNewWindow?.invoke()
                             ArtifactCardMenuAction.CopyLink -> onCopyLink()
                             ArtifactCardMenuAction.Follow -> if (following != null) onToggleFollow?.invoke(!following)
                             ArtifactCardMenuAction.Pin -> Unit

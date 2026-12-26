@@ -1652,6 +1652,27 @@ private fun RaftFloatingArtifactWebBody(
                 val link = raftArtifactViewerPageUrl(configuredWebBaseUrl, ArtifactLinkTarget(entry.artifactId, shown?.version))
                 coroutineScope.launch { raftArtifactViewerShareLink(bridge, link, copiedMessage) }
             }
+            RaftArtifactViewerHostAction.OpenInNewWindow -> {
+                if (raftPlatformSupportsStandaloneArtifactWindow()) {
+                    val opened =
+                        raftPlatformOpenArtifactInNewWindow(
+                            RaftStandaloneArtifactWindowRequest(
+                                environmentId = entry.scope.environmentId,
+                                accountId = entry.scope.accountId,
+                                serverId = entry.scope.serverId,
+                                artifactId = entry.artifactId,
+                                canonicalArtifactId = entry.canonicalId,
+                                version = shown?.version ?: entry.version,
+                                conversationId = entry.conversationId,
+                                title = entry.title.takeIf { it.isNotBlank() },
+                            ),
+                        )
+                    if (opened) {
+                        bridge.log("artifact_viewer_open_in_new_window from=mini_window")
+                        latestOnClose()
+                    }
+                }
+            }
             RaftArtifactViewerHostAction.DesktopMode,
             RaftArtifactViewerHostAction.FloatWindow,
             // The Artifact column's alone: a float window's document never names it.

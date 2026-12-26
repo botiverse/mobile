@@ -84,6 +84,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -410,6 +411,79 @@ class ThreadArtifactCardMenuUiTest {
         waitForIdle()
         onNodeWithContentDescription("Open in browser").assertDoesNotExist()
         onNodeWithContentDescription("More actions").assertDoesNotExist()
+    }
+
+    @Test
+    fun viewerBarShowsOpenInNewWindowFirstWhenOffered() = runRobolectricComposeUiTest {
+        var openedInNewWindow = 0
+        var toggledDesktop = 0
+        setContent {
+            RaftDesignSystemTheme {
+                RaftArtifactViewerFrame(
+                    title = "Q3 revenue report",
+                    onBack = {},
+                    actions =
+                        RaftArtifactViewerBarActions(
+                            onOpenInNewWindow = { openedInNewWindow += 1 },
+                            onToggleDesktopMode = { toggledDesktop += 1 },
+                        ),
+                    desktopMode = false,
+                    pageDrawsBar = false,
+                    topSafeAreaOverride = 0.dp,
+                ) {
+                    Box(Modifier.fillMaxSize())
+                }
+            }
+        }
+        waitForIdle()
+        onNodeWithContentDescription("More actions").assertIsDisplayed().performClick()
+        waitForIdle()
+        val newWindowNode = onNodeWithText("Open in new window").assertIsDisplayed()
+        val desktopNode = onNodeWithText("Desktop mode").assertIsDisplayed()
+        assertTrue(
+            newWindowNode.fetchSemanticsNode().boundsInRoot.top < desktopNode.fetchSemanticsNode().boundsInRoot.top,
+            "Open in new window must sit above Desktop mode",
+        )
+        newWindowNode.performClick()
+        waitForIdle()
+        assertEquals(1, openedInNewWindow)
+        assertEquals(0, toggledDesktop)
+    }
+
+    @Test
+    fun messageCardMenuShowsOpenInNewWindowOnlyWhenOffered() = runRobolectricComposeUiTest {
+        var offerNewWindow by mutableStateOf(false)
+        var openedInNewWindow = 0
+        setContent {
+            RaftDesignSystemTheme {
+                ArtifactMessageCard(
+                    summary = summary,
+                    onOpen = {},
+                    onOpenInNewWindow = if (offerNewWindow) ({ openedInNewWindow += 1 }) else null,
+                    onCopyLink = {},
+                )
+            }
+        }
+        waitForIdle()
+        rightClick(ArtifactCardMenuTags.Card)
+        onNodeWithTag(ArtifactCardMenuTags.Menu).assertIsDisplayed()
+        onNodeWithTag(ArtifactCardMenuTags.OpenInNewWindow).assertDoesNotExist()
+        onNodeWithTag(ArtifactCardMenuTags.Open).performClick()
+        waitForIdle()
+
+        offerNewWindow = true
+        waitForIdle()
+        rightClick(ArtifactCardMenuTags.Card)
+        onNodeWithTag(ArtifactCardMenuTags.Menu).assertIsDisplayed()
+        val openTop = onNodeWithTag(ArtifactCardMenuTags.Open).assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+        val newWindowNode = onNodeWithTag(ArtifactCardMenuTags.OpenInNewWindow).assertIsDisplayed()
+        val copyTop = onNodeWithTag(ArtifactCardMenuTags.CopyLink).assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+        val newWindowTop = newWindowNode.fetchSemanticsNode().boundsInRoot.top
+        assertTrue(openTop < newWindowTop && newWindowTop < copyTop, "Open in new window sits between Open and Copy link")
+        newWindowNode.performClick()
+        waitForIdle()
+        assertEquals(1, openedInNewWindow)
+        onNodeWithTag(ArtifactCardMenuTags.Menu).assertDoesNotExist()
     }
 
     @Test

@@ -83,6 +83,7 @@ import build.raft.app.withoutLeadingTitle
 import build.raft.app.RaftArtifactViewerHeader
 import build.raft.app.RaftArtifactViewerOpening
 import build.raft.app.raftArtifactViewerCommentIdOrNull
+import build.raft.app.raftPlatformSupportsStandaloneArtifactWindow
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
 import build.raft.app.artifactsHomeAuthorText
@@ -384,6 +385,21 @@ internal fun ThreadArtifactMessageRefs(
                     val target = summary.openTarget()
                     opener.open(target, RaftArtifactViewerHeader.of(summary, target), "message_card", summary.cardOpenOpening())
                 },
+                onOpenInNewWindow =
+                    if (raftPlatformSupportsStandaloneArtifactWindow()) {
+                        { summary ->
+                            val target = summary.openTarget()
+                            opener.openInNewWindow(
+                                target = target,
+                                header = RaftArtifactViewerHeader.of(summary, target),
+                                source = "message_card",
+                                serverIdOverride = host.serverId,
+                                conversationIdOverride = host.conversationId,
+                            )
+                        }
+                    } else {
+                        null
+                    },
                 onOpenComments = { summary ->
                     val target = summary.openTarget()
                     opener.open(target, RaftArtifactViewerHeader.of(summary, target), "message_card_comments", summary.commentsOpening())
@@ -417,6 +433,7 @@ internal fun ThreadArtifactMessageRefsContent(
     modifier: Modifier = Modifier,
     skeletonAnimated: Boolean = true,
     readerId: String? = null,
+    onOpenInNewWindow: ((ArtifactSummary) -> Unit)? = null,
     onCopyLink: (ArtifactSummary) -> Unit = {},
     onOpenComments: ((ArtifactSummary) -> Unit)? = null,
     onOpenAuthor: ((ArtifactsHomeActor) -> Unit)? = null,
@@ -442,6 +459,7 @@ internal fun ThreadArtifactMessageRefsContent(
                                     ref.summary,
                                     onOpen = { onOpen(ref.summary) },
                                     readerId = readerId,
+                                    onOpenInNewWindow = onOpenInNewWindow?.let { cb -> { cb(ref.summary) } },
                                     onCopyLink = { onCopyLink(ref.summary) },
                                     onOpenComments = onOpenComments?.let { cb -> { cb(ref.summary) } },
                                     onOpenAuthor = onOpenAuthor,
@@ -1209,6 +1227,7 @@ internal fun ArtifactMessageCard(
     onOpen: () -> Unit,
     modifier: Modifier = Modifier,
     readerId: String? = null,
+    onOpenInNewWindow: (() -> Unit)? = null,
     onCopyLink: () -> Unit = {},
     onOpenComments: (() -> Unit)? = null,
     onOpenAuthor: ((ArtifactsHomeActor) -> Unit)? = null,
@@ -1391,6 +1410,7 @@ internal fun ArtifactMessageCard(
                 returnFocusTo = cardFocusRequester,
                 onDismiss = { menuAnchor = null },
                 onOpen = onOpen,
+                onOpenInNewWindow = onOpenInNewWindow,
                 onCopyLink = onCopyLink,
                 following = effectiveFollowing,
                 showFollow = summary.canToggleFollow(effectiveFollowing) && onToggleFollow != null,

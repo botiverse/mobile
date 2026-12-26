@@ -5460,6 +5460,7 @@
     <string name="message_card_waiting_for_someone">Esperando a otra persona</string>
     <string name="message_card_declined">Desactivaste %1$s.</string>
     <string name="message_card_allow_app">Permitir %1$s</string>
+    <string name="artifacts_card_open_in_new_window">Abrir en ventana nueva</string>
     <string name="artifacts_menu_copy_link">Copiar enlace</string>
     <string name="artifacts_menu_link_copied">Enlace copiado.</string>
     <string name="artifacts_menu_follow">Seguir</string>
