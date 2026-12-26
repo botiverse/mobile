@@ -21,6 +21,9 @@ const val DICTATION_MAX_PRE_READY_CHUNKS: Int = 100
 /** Default leading all-zero audio duration (ms) before emitting `mic_silent`. */
 const val DICTATION_DEFAULT_DEAD_MIC_SILENCE_MS: Long = 3_500L
 
+/** Default mid-session zero-PCM-callback stall duration (ms) before graceful `audio_stall` stop (`#wg-live:#95`). */
+const val DICTATION_DEFAULT_AUDIO_STALL_MS: Long = 6_000L
+
 /** Default minimum recording duration (ms) below which a textless button stop is silently ignored. */
 const val DICTATION_DEFAULT_MIN_RECORDING_MS: Long = 500L
 
@@ -161,6 +164,20 @@ interface DictationAudioSource {
         captureProfile: DictationCaptureProfile,
         onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
     ): DictationAudioStartResult = start(onChunk)
+
+    /**
+     * Starts capture using [captureProfile] and an optional mid-session platform interruption
+     * callback ([onInterrupted]). Platforms that detect OS audio interruptions or unrecoverable
+     * audio route changes invoke [onInterrupted] (from any thread) with the closed-set
+     * [DictationStopReason] (e.g. [DictationStopReason.Interruption] or
+     * [DictationStopReason.RouteChange]) after stopping capture so the engine can perform a
+     * graceful stop and preserve transcribed text.
+     */
+    suspend fun start(
+        captureProfile: DictationCaptureProfile,
+        onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
+        onInterrupted: (DictationStopReason) -> Unit,
+    ): DictationAudioStartResult = start(captureProfile, onChunk)
 
     /** Stops capture (idempotent). */
     suspend fun stop()
@@ -389,6 +406,8 @@ data class DictationConfig(
     val httpUploadTimeoutMs: Long = DICTATION_HTTP_UPLOAD_TIMEOUT_MS,
     val fallbackRetentionTtlMs: Long = DICTATION_FALLBACK_RETENTION_TTL_MS,
     val deadMicSilenceMs: Long = DICTATION_DEFAULT_DEAD_MIC_SILENCE_MS,
+    /** Mid-session zero-PCM-callback stall duration (ms) before graceful `audio_stall` stop (`<= 0` disables; `#wg-live:#95`). */
+    val audioStallTimeoutMs: Long = DICTATION_DEFAULT_AUDIO_STALL_MS,
     val minRecordingMs: Long = DICTATION_DEFAULT_MIN_RECORDING_MS,
     val durationWarningThresholdSeconds: Int = DICTATION_DEFAULT_DURATION_WARNING_THRESHOLD_SECONDS,
     /** Hard upper bound (ms) for conditional submit-flush short wait (`#wg-live:#71`). */

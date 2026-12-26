@@ -13,6 +13,7 @@ import build.raft.dictation.core.DictationOpusEncoder
 import build.raft.dictation.core.DictationOpusEncoderFactory
 import build.raft.dictation.core.DictationOpusPacketClass
 import build.raft.dictation.core.DictationPcmFrameAccumulator
+import build.raft.dictation.core.DictationStopReason
 import build.raft.dictation.core.classifyDictationOpusPacket
 import build.raft.dictation.core.dictationOpusFrameByteSize
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -35,10 +36,17 @@ object RaftIosVoiceDictationStartStatus {
     const val FAILED: String = "failed"
 }
 
+/** Interruption reason tokens reported by the Swift iOS voice dictation audio recorder (`#wg-live:#95`). */
+object RaftIosVoiceDictationInterruptionReason {
+    const val INTERRUPTION: String = "interruption"
+    const val ROUTE_CHANGE: String = "route_change"
+}
+
 /** Callback listener passed from Kotlin to the Swift `AVAudioEngine` dictation recorder. */
 interface RaftIosVoiceDictationRecorderListener {
     fun onStarted(status: String, detail: String?)
     fun onPcmChunk(data: NSData, audioLevel: Float)
+    fun onCaptureInterrupted(reason: String) {}
 }
 
 /**
@@ -177,11 +185,17 @@ private class IosVoiceDictationAudioRecorderAdapter(
 
     override suspend fun start(
         onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
-    ): DictationAudioStartResult = start(DictationCaptureProfile.Raw, onChunk)
+    ): DictationAudioStartResult = start(DictationCaptureProfile.Raw, onChunk) {}
 
     override suspend fun start(
         captureProfile: DictationCaptureProfile,
         onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
+    ): DictationAudioStartResult = start(captureProfile, onChunk) {}
+
+    override suspend fun start(
+        captureProfile: DictationCaptureProfile,
+        onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
+        onInterrupted: (DictationStopReason) -> Unit,
     ): DictationAudioStartResult {
         val currentGeneration =
             synchronized(lock) {
@@ -209,6 +223,20 @@ private class IosVoiceDictationAudioRecorderAdapter(
                     if (bytes.isEmpty()) return
                     val normalizedLevel = if (audioLevel.isFinite()) audioLevel.coerceIn(0f, 1f) else 0f
                     onChunk(bytes, normalizedLevel)
+                }
+
+                override fun onCaptureInterrupted(reason: String) {
+                    val shouldNotify =
+                        synchronized(lock) {
+                            if (generation == currentGeneration) {
+                                generation += 1L
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    if (!shouldNotify) return
+                    onInterrupted(mapIosCaptureInterruptionReason(reason))
                 }
             }
 
@@ -323,6 +351,13 @@ private fun mapIosCaptureProfileToken(token: String?): DictationCaptureProfile? 
         DictationCaptureProfile.Raw.wire -> DictationCaptureProfile.Raw
         DictationCaptureProfile.VoiceProcessing.wire -> DictationCaptureProfile.VoiceProcessing
         else -> null
+    }
+
+private fun mapIosCaptureInterruptionReason(token: String?): DictationStopReason =
+    when (token?.trim()?.lowercase()) {
+        RaftIosVoiceDictationInterruptionReason.ROUTE_CHANGE -> DictationStopReason.RouteChange
+        RaftIosVoiceDictationInterruptionReason.INTERRUPTION -> DictationStopReason.Interruption
+        else -> DictationStopReason.Interruption
     }
 
 @OptIn(ExperimentalForeignApi::class)

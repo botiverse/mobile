@@ -1020,7 +1020,7 @@ class VoiceDictationHttpFallbackTest {
     // the upload never starts and the recorded audio is released.
     @Test
     fun tapRightAfterReleaseNeverStartsTheUpload() = runTest {
-        val h = Harness(this)
+        val h = Harness(this, audioStallTimeoutMs = 0L)
         h.controller.start(serverId = "srv-1", baseText = "Note: ", onComposerUpdate = { h.composer = it.composerText })
         runCurrent()
         h.ws.pushText("""{"deck":"ready"}""")
@@ -1541,6 +1541,7 @@ class VoiceDictationHttpFallbackTest {
         encoderFactory: VoiceDictationAudioEncoderFactory? = null,
         minRecordingMs: Long = 0L,
         deadMicSilenceMs: Long = 0L,
+        audioStallTimeoutMs: Long = VOICE_DICTATION_DEFAULT_AUDIO_STALL_MS,
     ) {
         val gateCache: VoiceDictationHttpFallbackGateCache =
             gateCache ?: VoiceDictationHttpFallbackGateCache().apply {
@@ -1592,6 +1593,7 @@ class VoiceDictationHttpFallbackTest {
                 httpFallbackGateCache = this.gateCache,
                 minRecordingMs = minRecordingMs,
                 deadMicSilenceMs = deadMicSilenceMs,
+                audioStallTimeoutMs = audioStallTimeoutMs,
             )
 
         fun answer(status: Int, body: String) {

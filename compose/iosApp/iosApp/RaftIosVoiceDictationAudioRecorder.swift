@@ -26,6 +26,9 @@ enum RaftIosVoiceDictationPolicy {
     static let silenceSnapEpsilon: Float = 0.005
     static let captureProfileRawToken: String = "raw"
     static let captureProfileVoiceProcessingToken: String = "voice_processing"
+    /// Max consecutive `AVAudioEngineConfigurationChange` restart attempts without intervening PCM
+    /// before gracefully stopping with `route_change` (`#wg-live:#95`).
+    static let maxConsecutiveRouteRestartsWithoutAudio: Int = 1
 
     /// Resolves `AVAudioSession` category, mode, and options for a requested capture profile token
     /// (`"voice_processing"` vs `"raw"` / unknown).
@@ -236,8 +239,149 @@ struct RaftIosVoiceDictationAudioLevelMeter: Sendable {
     }
 }
 
+/// Internal capture engine seam so `RaftIosVoiceDictationAudioRecorder` runs directly on live
+/// `AVAudioEngine` in production and remains deterministically unit-testable in simulator XCTests.
+internal protocol RaftIosVoiceDictationCaptureEngine: AnyObject, Sendable {
+    /// Notification `object` posted with `.AVAudioEngineConfigurationChange`.
+    var configurationChangeObject: AnyObject { get }
+
+    /// Configures converter + tap and starts the engine. Returns `false` when the input format or
+    /// converter is unavailable (`DEVICE_UNAVAILABLE` on initial start; triggers `route_change` on restart).
+    func start(onPcm16: @escaping @Sendable (Data) -> Void) throws -> Bool
+
+    /// Stops capture and removes the input tap (idempotent). Returns converter EOS tail bytes when `flushTail` is true.
+    func stop(flushTail: Bool) -> Data
+}
+
+private final class LiveAvAudioEngineCapture: RaftIosVoiceDictationCaptureEngine, @unchecked Sendable {
+    private let engine = AVAudioEngine()
+    private let converterLock = NSLock()
+    private var converter: AVAudioConverter?
+    private var targetFormat: AVAudioFormat?
+    private var tapInstalled: Bool = false
+    private var stopped: Bool = false
+
+    var configurationChangeObject: AnyObject { engine }
+
+    func start(onPcm16: @escaping @Sendable (Data) -> Void) throws -> Bool {
+        let inputNode = engine.inputNode
+        let inputFormat = inputNode.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0,
+              inputFormat.channelCount > 0,
+              let targetFormat = AVAudioFormat(
+                  commonFormat: .pcmFormatInt16,
+                  sampleRate: Double(RaftIosVoiceDictationPolicy.sampleRateHz),
+                  channels: 1,
+                  interleaved: true
+              ),
+              let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
+            return false
+        }
+
+        converterLock.lock()
+        if stopped {
+            converterLock.unlock()
+            return false
+        }
+        self.converter = converter
+        self.targetFormat = targetFormat
+        tapInstalled = true
+        converterLock.unlock()
+
+        let tapBufferFrames = AVAudioFrameCount(max(512, Int(inputFormat.sampleRate * 0.1)))
+        inputNode.installTap(onBus: 0, bufferSize: tapBufferFrames, format: inputFormat) { [weak self] buffer, _ in
+            guard let self else { return }
+            self.handleTapBuffer(buffer, onPcm16: onPcm16)
+        }
+
+        do {
+            engine.prepare()
+            try engine.start()
+            return true
+        } catch {
+            _ = stop(flushTail: false)
+            throw error
+        }
+    }
+
+    func stop(flushTail: Bool) -> Data {
+        converterLock.lock()
+        if stopped {
+            converterLock.unlock()
+            return Data()
+        }
+        stopped = true
+        let hadTap = tapInstalled
+        tapInstalled = false
+        converterLock.unlock()
+
+        // Remove tap and stop outside `converterLock` so any in-flight tap callback never deadlocks.
+        if hadTap {
+            engine.inputNode.removeTap(onBus: 0)
+        }
+        engine.stop()
+
+        converterLock.lock()
+        let eosBytes: Data
+        if flushTail, let converter, let targetFormat {
+            eosBytes = RaftIosVoiceDictationPolicy.drainConverterEndOfStreamPcm16(
+                converter: converter,
+                targetFormat: targetFormat
+            )
+        } else {
+            eosBytes = Data()
+        }
+        converter = nil
+        targetFormat = nil
+        converterLock.unlock()
+        return eosBytes
+    }
+
+    private func handleTapBuffer(
+        _ buffer: AVAudioPCMBuffer,
+        onPcm16: @escaping @Sendable (Data) -> Void
+    ) {
+        guard buffer.frameLength > 0 else { return }
+        var convertedBytes: Data?
+        converterLock.lock()
+        if !stopped,
+           let converter,
+           let targetFormat {
+            let ratio = targetFormat.sampleRate / max(1.0, buffer.format.sampleRate)
+            let estimatedFrames = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 64
+            if let outputBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: max(64, estimatedFrames)) {
+                var convertError: NSError?
+                var providedInput = false
+                let status = converter.convert(to: outputBuffer, error: &convertError) { _, outStatus in
+                    if providedInput {
+                        outStatus.pointee = .noDataNow
+                        return nil
+                    }
+                    providedInput = true
+                    outStatus.pointee = .haveData
+                    return buffer
+                }
+                if status != .error,
+                   convertError == nil,
+                   outputBuffer.frameLength > 0,
+                   let channelData = outputBuffer.int16ChannelData {
+                    let byteCount = Int(outputBuffer.frameLength) * MemoryLayout<Int16>.size
+                    if byteCount > 0 {
+                        convertedBytes = Data(bytes: channelData[0], count: byteCount)
+                    }
+                }
+            }
+        }
+        converterLock.unlock()
+
+        if let convertedBytes {
+            onPcm16(convertedBytes)
+        }
+    }
+}
+
 /// Native iOS `AVAudioEngine` + `AVAudioConverter` 16 kHz PCM16 mono microphone recorder for
-/// thin-client v2 composer voice dictation (`#wg-mobile-sync:#334`).
+/// thin-client v2 composer voice dictation (`#wg-mobile-sync:#334`, `#wg-live:#95`).
 ///
 /// Installed at launch (`iOSApp.init`) via `RaftIosVoiceDictationAudioRecorder.install()`.
 final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationNativeRecorder, @unchecked Sendable {
@@ -245,15 +389,19 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
         let generation: UInt64
         let listener: RaftIosVoiceDictationRecorderListener
         let captureProfile: String
-        /// Serializes `converter`, `targetFormat`, `pendingBytes`, `audioLevelMeter`, `audioClosed`,
-        /// and `discardChunks` between audio tap callbacks and `teardown(_:flushTail:)`.
+        /// Serializes `pendingBytes`, `audioLevelMeter`, `audioClosed`, and `discardChunks` between
+        /// audio tap callbacks and `teardown(_:flushTail:deactivateSession:)`.
         /// Never nested with `RaftIosVoiceDictationAudioRecorder.lock` and never held across listener callbacks.
         let audioLock = NSLock()
         var startTask: Task<Void, Never>?
-        var engine: AVAudioEngine?
-        var converter: AVAudioConverter?
-        var targetFormat: AVAudioFormat?
+        var engine: (any RaftIosVoiceDictationCaptureEngine)?
         var sessionActivated: Bool = false
+        var interruptionObserver: (any NSObjectProtocol)?
+        var mediaResetObserver: (any NSObjectProtocol)?
+        var configObserver: (any NSObjectProtocol)?
+        var restartsWithoutAudio: Int = 0
+        var startCompleted: Bool = false
+        var pendingInterruptionReason: String?
         var pendingBytes = Data()
         var audioLevelMeter = RaftIosVoiceDictationAudioLevelMeter()
         var audioClosed: Bool = false
@@ -270,16 +418,63 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
     private static let sharedOpusEncoderFactory = RaftIosVoiceDictationOpusEncoderFactory()
 
     private let lock = NSLock()
-    /// Serializes `AVAudioSession.setActive(true/false)` so stopping dictation can flush tail audio
-    /// and return immediately to send `{"deck":"stop"}` without blocking on `mediaserverd` IPC, while
-    /// keeping rapid stop -> start transitions strictly ordered.
+    /// Serializes `AVAudioSession.setActive(true/false)`, `.interruptionNotification`, and
+    /// `.AVAudioEngineConfigurationChange` engine restarts so audio teardown/restart never runs
+    /// synchronously inside CoreAudio's notification callback and rapid stop -> start transitions
+    /// stay strictly ordered.
     private let audioSessionQueue = DispatchQueue(
         label: "build.raft.ios.dictation.audio-session",
         qos: .userInitiated
     )
+    private let notificationCenter: NotificationCenter
+    private let audioSessionNotificationObject: AnyObject?
+    private let permissionRequester: @Sendable () async -> Bool
+    private let sessionActivator: @Sendable (String) throws -> String
+    private let sessionDeactivator: @Sendable () -> Void
+    private let engineFactory: @Sendable () -> any RaftIosVoiceDictationCaptureEngine
+
     private var generationCounter: UInt64 = 0
     private var activeCapture: ActiveCapture?
     private var lastActiveCaptureProfile: String?
+
+    override convenience init() {
+        self.init(
+            notificationCenter: .default,
+            audioSessionNotificationObject: AVAudioSession.sharedInstance(),
+            permissionRequester: { await RaftIosVoiceDictationAudioRecorder.requestMicrophonePermission() },
+            sessionActivator: { captureProfile in
+                try RaftIosVoiceDictationAudioRecorder.activateLiveRecordingAudioSession(
+                    captureProfile: captureProfile
+                )
+            },
+            sessionDeactivator: {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            },
+            engineFactory: { LiveAvAudioEngineCapture() }
+        )
+    }
+
+    internal init(
+        notificationCenter: NotificationCenter,
+        audioSessionNotificationObject: AnyObject?,
+        permissionRequester: @escaping @Sendable () async -> Bool,
+        sessionActivator: @escaping @Sendable (String) throws -> String,
+        sessionDeactivator: @escaping @Sendable () -> Void,
+        engineFactory: @escaping @Sendable () -> any RaftIosVoiceDictationCaptureEngine
+    ) {
+        self.notificationCenter = notificationCenter
+        self.audioSessionNotificationObject = audioSessionNotificationObject
+        self.permissionRequester = permissionRequester
+        self.sessionActivator = sessionActivator
+        self.sessionDeactivator = sessionDeactivator
+        self.engineFactory = engineFactory
+        super.init()
+    }
+
+    deinit {
+        let previous = detachActiveCapture()
+        teardown(previous, flushTail: false, deactivateSession: false)
+    }
 
     static func install() {
         RaftIosVoiceDictationRecorderHost.shared.install(recorder: sharedInstance)
@@ -334,7 +529,7 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
         captureProfile: String
     ) {
         let previous = detachActiveCapture()
-        teardown(previous, flushTail: false)
+        teardown(previous, flushTail: false, deactivateSession: true)
 
         let capture: ActiveCapture
         lock.lock()
@@ -364,11 +559,24 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
 
     func stopCapture() {
         let previous = detachActiveCapture()
-        teardown(previous, flushTail: true)
+        teardown(previous, flushTail: true, deactivateSession: true)
+    }
+
+    /// Synchronizes with `audioSessionQueue` in unit tests so queued notification handlers settle deterministically.
+    internal func flushAudioSessionQueueForTesting() {
+        audioSessionQueue.sync {}
+    }
+
+    private enum StartSessionAndEngineOutcome: Sendable {
+        case started
+        case sessionUnavailable(String)
+        case formatUnavailable
+        case failed(String)
+        case cancelled
     }
 
     private func runStart(capture: ActiveCapture) async {
-        let granted = await Self.requestMicrophonePermission()
+        let granted = await permissionRequester()
         guard isCurrent(capture) else { return }
 
         if !granted {
@@ -380,147 +588,359 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
             return
         }
 
-        let activatedProfile: String
-        do {
-            activatedProfile = try await activateRecordingAudioSession(captureProfile: capture.captureProfile)
-        } catch {
+        let outcome = await startSessionAndEngine(capture: capture)
+        switch outcome {
+        case .cancelled:
+            return
+        case .sessionUnavailable(let detail):
             _ = clearIfCurrent(capture)
             capture.listener.onStarted(
                 status: RaftIosVoiceDictationStartStatus.shared.DEVICE_UNAVAILABLE,
-                detail: error.localizedDescription
+                detail: detail
             )
             return
-        }
-
-        lock.lock()
-        let stillCurrentAfterSession = activeCapture === capture
-        if stillCurrentAfterSession {
-            capture.sessionActivated = true
-        }
-        lock.unlock()
-
-        if !stillCurrentAfterSession {
-            scheduleAudioSessionDeactivation(expectedGeneration: capture.generation)
-            return
-        }
-
-        let engine = AVAudioEngine()
-        let inputNode = engine.inputNode
-        let inputFormat = inputNode.outputFormat(forBus: 0)
-        guard inputFormat.sampleRate > 0,
-              inputFormat.channelCount > 0,
-              let targetFormat = AVAudioFormat(
-                  commonFormat: .pcmFormatInt16,
-                  sampleRate: Double(RaftIosVoiceDictationPolicy.sampleRateHz),
-                  channels: 1,
-                  interleaved: true
-              ),
-              let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
-            let detached = clearIfCurrent(capture)
-            teardown(detached ?? capture, flushTail: false)
+        case .formatUnavailable:
             capture.listener.onStarted(
                 status: RaftIosVoiceDictationStartStatus.shared.DEVICE_UNAVAILABLE,
                 detail: "Audio input format unavailable"
             )
             return
-        }
-
-        capture.audioLock.lock()
-        if !capture.audioClosed {
-            capture.converter = converter
-            capture.targetFormat = targetFormat
-        }
-        capture.audioLock.unlock()
-
-        let tapBufferFrames = AVAudioFrameCount(max(512, Int(inputFormat.sampleRate * 0.1)))
-        inputNode.installTap(onBus: 0, bufferSize: tapBufferFrames, format: inputFormat) { [weak self] buffer, _ in
-            guard let self else { return }
-            self.handleTapBuffer(buffer, capture: capture)
-        }
-
-        lock.lock()
-        if activeCapture === capture {
-            capture.engine = engine
-        } else {
-            lock.unlock()
-            inputNode.removeTap(onBus: 0)
-            engine.stop()
-            teardown(capture, flushTail: false)
-            return
-        }
-        lock.unlock()
-
-        do {
-            engine.prepare()
-            try engine.start()
-        } catch {
-            let detached = clearIfCurrent(capture)
-            teardown(detached ?? capture, flushTail: false)
+        case .failed(let detail):
             capture.listener.onStarted(
                 status: RaftIosVoiceDictationStartStatus.shared.FAILED,
-                detail: error.localizedDescription
+                detail: detail
             )
             return
+        case .started:
+            break
         }
 
-        lock.lock()
-        let stillCurrentAfterStart = activeCapture === capture
-        if stillCurrentAfterStart {
-            lastActiveCaptureProfile = activatedProfile
-        }
-        lock.unlock()
-        guard stillCurrentAfterStart else {
-            teardown(capture, flushTail: false)
-            return
-        }
+        // Even if an OS interruption queued behind `startSessionAndEngine` already ran on
+        // `audioSessionQueue` before this Task resumed, `pendingInterruptionReason` keeps us from
+        // dropping `onStarted(STARTED)` and wedging Kotlin's `startedDeferred.await()`.
+        let shouldReportStarted: Bool = {
+            lock.lock()
+            defer { lock.unlock() }
+            return activeCapture === capture || capture.pendingInterruptionReason != nil
+        }()
+        guard shouldReportStarted else { return }
 
         capture.listener.onStarted(
             status: RaftIosVoiceDictationStartStatus.shared.STARTED,
             detail: nil
         )
+
+        var deferredInterruptionReason: String?
+        lock.lock()
+        capture.startCompleted = true
+        deferredInterruptionReason = capture.pendingInterruptionReason
+        capture.pendingInterruptionReason = nil
+        lock.unlock()
+
+        if let deferredInterruptionReason {
+            capture.listener.onCaptureInterrupted(reason: deferredInterruptionReason)
+        }
     }
 
-    private func handleTapBuffer(
-        _ buffer: AVAudioPCMBuffer,
-        capture: ActiveCapture
+    /// Runs audio session activation, observer registration, and `engine.start()` sequentially on
+    /// `audioSessionQueue` so any interruption or configuration-change notification arriving during
+    /// `engine.start()` queues deterministically behind startup rather than racing or being dropped.
+    private func startSessionAndEngine(capture: ActiveCapture) async -> StartSessionAndEngineOutcome {
+        let activator = sessionActivator
+        let makeEngine = engineFactory
+        return await withCheckedContinuation { (continuation: CheckedContinuation<StartSessionAndEngineOutcome, Never>) in
+            audioSessionQueue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(returning: .cancelled)
+                    return
+                }
+                guard self.isCurrent(capture) else {
+                    continuation.resume(returning: .cancelled)
+                    return
+                }
+
+                let activatedProfile: String
+                do {
+                    activatedProfile = try activator(capture.captureProfile)
+                } catch {
+                    continuation.resume(returning: .sessionUnavailable(error.localizedDescription))
+                    return
+                }
+
+                self.lock.lock()
+                let stillCurrentAfterSession = self.activeCapture === capture
+                if stillCurrentAfterSession {
+                    capture.sessionActivated = true
+                }
+                self.lock.unlock()
+
+                guard stillCurrentAfterSession else {
+                    self.scheduleAudioSessionDeactivation(expectedGeneration: capture.generation)
+                    continuation.resume(returning: .cancelled)
+                    return
+                }
+
+                let engine = makeEngine()
+                let interruptionObserver = self.addInterruptionObserver(capture: capture)
+                let mediaResetObserver = self.addMediaServicesResetObserver(capture: capture)
+                let configObserver = self.addConfigChangeObserver(capture: capture, engine: engine)
+
+                // Store only observer tokens before `engine.start()` — never `capture.engine` — so
+                // a concurrent `stopCapture()` off `audioSessionQueue` never mutates `AVAudioEngine`
+                // while `engine.start()` is running. Notification callbacks queue behind this block
+                // on serial `audioSessionQueue` until `capture.engine` is published below.
+                var attachedObservers = false
+                self.lock.lock()
+                if self.activeCapture === capture {
+                    capture.interruptionObserver = interruptionObserver
+                    capture.mediaResetObserver = mediaResetObserver
+                    capture.configObserver = configObserver
+                    attachedObservers = true
+                }
+                self.lock.unlock()
+
+                guard attachedObservers else {
+                    self.notificationCenter.removeObserver(interruptionObserver)
+                    self.notificationCenter.removeObserver(mediaResetObserver)
+                    self.notificationCenter.removeObserver(configObserver)
+                    self.teardown(capture, flushTail: false, deactivateSession: true)
+                    continuation.resume(returning: .cancelled)
+                    return
+                }
+
+                let formatAvailable: Bool
+                do {
+                    formatAvailable = try engine.start { [weak self] pcm16 in
+                        self?.handlePcm16FromEngine(pcm16, capture: capture, markAudioReceived: true)
+                    }
+                } catch {
+                    _ = engine.stop(flushTail: false)
+                    let detached = self.clearIfCurrent(capture)
+                    self.teardown(detached ?? capture, flushTail: false, deactivateSession: true)
+                    continuation.resume(returning: .failed(error.localizedDescription))
+                    return
+                }
+
+                if !formatAvailable {
+                    _ = engine.stop(flushTail: false)
+                    let detached = self.clearIfCurrent(capture)
+                    self.teardown(detached ?? capture, flushTail: false, deactivateSession: true)
+                    continuation.resume(returning: .formatUnavailable)
+                    return
+                }
+
+                var stillCurrentAfterStart = false
+                self.lock.lock()
+                if self.activeCapture === capture {
+                    capture.engine = engine
+                    self.lastActiveCaptureProfile = activatedProfile
+                    stillCurrentAfterStart = true
+                }
+                self.lock.unlock()
+
+                guard stillCurrentAfterStart else {
+                    _ = engine.stop(flushTail: false)
+                    continuation.resume(returning: .cancelled)
+                    return
+                }
+
+                continuation.resume(returning: .started)
+            }
+        }
+    }
+
+    private func addInterruptionObserver(capture: ActiveCapture) -> any NSObjectProtocol {
+        notificationCenter.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: audioSessionNotificationObject,
+            queue: nil
+        ) { [weak self] notification in
+            guard let self,
+                  let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: rawType),
+                  type == .began else {
+                return
+            }
+            self.audioSessionQueue.async { [weak self] in
+                self?.stopDueToCaptureInterruption(
+                    capture: capture,
+                    reason: RaftIosVoiceDictationInterruptionReason.shared.INTERRUPTION,
+                    deactivateSession: false
+                )
+            }
+        }
+    }
+
+    private func addMediaServicesResetObserver(capture: ActiveCapture) -> any NSObjectProtocol {
+        notificationCenter.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: audioSessionNotificationObject,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.audioSessionQueue.async { [weak self] in
+                self?.stopDueToCaptureInterruption(
+                    capture: capture,
+                    reason: RaftIosVoiceDictationInterruptionReason.shared.INTERRUPTION,
+                    deactivateSession: false
+                )
+            }
+        }
+    }
+
+    private func addConfigChangeObserver(
+        capture: ActiveCapture,
+        engine: any RaftIosVoiceDictationCaptureEngine
+    ) -> any NSObjectProtocol {
+        notificationCenter.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine.configurationChangeObject,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.handleConfigurationChange(capture: capture, observedEngine: engine)
+        }
+    }
+
+    private func handleConfigurationChange(
+        capture: ActiveCapture,
+        observedEngine: any RaftIosVoiceDictationCaptureEngine
     ) {
-        guard isCurrent(capture), buffer.frameLength > 0 else { return }
+        // Dispatch off CoreAudio's configuration-change callback queue before stopping/rebuilding
+        // AVAudioEngine (Apple docs forbid deallocating/rebuilding synchronously inside the handler).
+        audioSessionQueue.async { [weak self] in
+            guard let self else { return }
+            let restartPlan: (engine: any RaftIosVoiceDictationCaptureEngine, oldObserver: (any NSObjectProtocol)?, exceededCap: Bool)? = {
+                self.lock.lock()
+                defer { self.lock.unlock() }
+                guard self.activeCapture === capture, capture.engine === observedEngine else {
+                    return nil
+                }
+                if capture.restartsWithoutAudio >= RaftIosVoiceDictationPolicy.maxConsecutiveRouteRestartsWithoutAudio {
+                    return (observedEngine, capture.configObserver, true)
+                }
+                capture.restartsWithoutAudio += 1
+                let oldObserver = capture.configObserver
+                capture.configObserver = nil
+                capture.engine = nil
+                return (observedEngine, oldObserver, false)
+            }()
+            guard let restartPlan else { return }
+
+            if restartPlan.exceededCap {
+                self.stopDueToCaptureInterruption(
+                    capture: capture,
+                    reason: RaftIosVoiceDictationInterruptionReason.shared.ROUTE_CHANGE,
+                    deactivateSession: true
+                )
+                return
+            }
+
+            if let oldObserver = restartPlan.oldObserver {
+                self.notificationCenter.removeObserver(oldObserver)
+            }
+
+            // Drain any buffered converter tail from the old engine before replacing it.
+            let eosBytes = restartPlan.engine.stop(flushTail: true)
+            if !eosBytes.isEmpty {
+                self.handlePcm16FromEngine(eosBytes, capture: capture, markAudioReceived: false)
+            }
+            guard self.isCurrent(capture) else { return }
+
+            let newEngine = self.engineFactory()
+            let newObserver = self.addConfigChangeObserver(capture: capture, engine: newEngine)
+            var attachedObserver = false
+            self.lock.lock()
+            if self.activeCapture === capture {
+                capture.configObserver = newObserver
+                attachedObserver = true
+            }
+            self.lock.unlock()
+
+            guard attachedObserver else {
+                self.notificationCenter.removeObserver(newObserver)
+                return
+            }
+
+            let restarted: Bool
+            do {
+                restarted = try newEngine.start { [weak self] pcm16 in
+                    self?.handlePcm16FromEngine(pcm16, capture: capture, markAudioReceived: true)
+                }
+            } catch {
+                restarted = false
+            }
+
+            if !restarted {
+                _ = newEngine.stop(flushTail: false)
+                self.stopDueToCaptureInterruption(
+                    capture: capture,
+                    reason: RaftIosVoiceDictationInterruptionReason.shared.ROUTE_CHANGE,
+                    deactivateSession: true
+                )
+                return
+            }
+
+            var stillCurrentAfterRestart = false
+            self.lock.lock()
+            if self.activeCapture === capture {
+                capture.engine = newEngine
+                stillCurrentAfterRestart = true
+            }
+            self.lock.unlock()
+
+            if !stillCurrentAfterRestart {
+                _ = newEngine.stop(flushTail: false)
+            }
+        }
+    }
+
+    private func stopDueToCaptureInterruption(
+        capture: ActiveCapture,
+        reason: String,
+        deactivateSession: Bool
+    ) {
+        guard let detached = clearIfCurrent(capture) else { return }
+        teardown(detached, flushTail: true, deactivateSession: deactivateSession)
+
+        var shouldNotifyNow = false
+        lock.lock()
+        if detached.startCompleted {
+            shouldNotifyNow = true
+        } else {
+            detached.pendingInterruptionReason = reason
+        }
+        lock.unlock()
+
+        if shouldNotifyNow {
+            detached.listener.onCaptureInterrupted(reason: reason)
+        }
+    }
+
+    private func handlePcm16FromEngine(
+        _ data: Data,
+        capture: ActiveCapture,
+        markAudioReceived: Bool
+    ) {
+        guard isCurrent(capture), !data.isEmpty else { return }
+
+        if markAudioReceived {
+            lock.lock()
+            if activeCapture === capture, capture.restartsWithoutAudio != 0 {
+                capture.restartsWithoutAudio = 0
+            }
+            lock.unlock()
+        }
 
         var chunksToEmit: [(Data, Float)] = []
         capture.audioLock.lock()
-        if !capture.audioClosed,
-           let converter = capture.converter,
-           let targetFormat = capture.targetFormat {
-            let ratio = targetFormat.sampleRate / max(1.0, buffer.format.sampleRate)
-            let estimatedFrames = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 64
-            if let outputBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: max(64, estimatedFrames)) {
-                var convertError: NSError?
-                var providedInput = false
-                let status = converter.convert(to: outputBuffer, error: &convertError) { _, outStatus in
-                    if providedInput {
-                        outStatus.pointee = .noDataNow
-                        return nil
-                    }
-                    providedInput = true
-                    outStatus.pointee = .haveData
-                    return buffer
-                }
-
-                if status != .error,
-                   convertError == nil,
-                   outputBuffer.frameLength > 0,
-                   let channelData = outputBuffer.int16ChannelData {
-                    let byteCount = Int(outputBuffer.frameLength) * MemoryLayout<Int16>.size
-                    if byteCount > 0 {
-                        chunksToEmit = RaftIosVoiceDictationPolicy.drainPcm16Chunks(
-                            pendingBytes: &capture.pendingBytes,
-                            appending: Data(bytes: channelData[0], count: byteCount),
-                            meter: &capture.audioLevelMeter,
-                            includeTail: false
-                        )
-                    }
-                }
-            }
+        if !capture.audioClosed {
+            chunksToEmit = RaftIosVoiceDictationPolicy.drainPcm16Chunks(
+                pendingBytes: &capture.pendingBytes,
+                appending: data,
+                meter: &capture.audioLevelMeter,
+                includeTail: false
+            )
         }
         capture.audioLock.unlock()
 
@@ -555,26 +975,39 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
         return activeCapture === capture
     }
 
-    private func teardown(_ capture: ActiveCapture?, flushTail: Bool) {
+    private func teardown(
+        _ capture: ActiveCapture?,
+        flushTail: Bool,
+        deactivateSession: Bool
+    ) {
         guard let capture else { return }
 
         let taskToCancel: Task<Void, Never>?
-        let engineToStop: AVAudioEngine?
+        let engineToStop: (any RaftIosVoiceDictationCaptureEngine)?
+        let observersToRemove: [any NSObjectProtocol]
         let shouldDeactivateSession: Bool
         lock.lock()
         taskToCancel = capture.startTask
         capture.startTask = nil
         engineToStop = capture.engine
         capture.engine = nil
+        observersToRemove = [
+            capture.interruptionObserver,
+            capture.mediaResetObserver,
+            capture.configObserver,
+        ].compactMap { $0 }
+        capture.interruptionObserver = nil
+        capture.mediaResetObserver = nil
+        capture.configObserver = nil
         shouldDeactivateSession = capture.sessionActivated
         capture.sessionActivated = false
         lock.unlock()
 
-        taskToCancel?.cancel()
-        if let engineToStop {
-            engineToStop.inputNode.removeTap(onBus: 0)
-            engineToStop.stop()
+        for observer in observersToRemove {
+            notificationCenter.removeObserver(observer)
         }
+        taskToCancel?.cancel()
+        let eosBytes = engineToStop?.stop(flushTail: flushTail) ?? Data()
 
         var chunksToEmit: [(Data, Float)] = []
         capture.audioLock.lock()
@@ -584,15 +1017,6 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
         if !capture.audioClosed {
             capture.audioClosed = true
             if flushTail {
-                let eosBytes: Data
-                if let converter = capture.converter, let targetFormat = capture.targetFormat {
-                    eosBytes = RaftIosVoiceDictationPolicy.drainConverterEndOfStreamPcm16(
-                        converter: converter,
-                        targetFormat: targetFormat
-                    )
-                } else {
-                    eosBytes = Data()
-                }
                 chunksToEmit = RaftIosVoiceDictationPolicy.drainPcm16Chunks(
                     pendingBytes: &capture.pendingBytes,
                     appending: eosBytes,
@@ -602,8 +1026,6 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
             } else {
                 capture.pendingBytes.removeAll(keepingCapacity: false)
             }
-            capture.converter = nil
-            capture.targetFormat = nil
         }
         capture.audioLock.unlock()
 
@@ -611,43 +1033,35 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
             capture.listener.onPcmChunk(data: chunk, audioLevel: level)
         }
 
-        if shouldDeactivateSession {
+        if shouldDeactivateSession && deactivateSession {
             scheduleAudioSessionDeactivation(expectedGeneration: capture.generation)
         }
     }
 
-    private func activateRecordingAudioSession(captureProfile: String) async throws -> String {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
-            audioSessionQueue.async {
-                let audioSession = AVAudioSession.sharedInstance()
-                if captureProfile == RaftIosVoiceDictationPolicy.captureProfileVoiceProcessingToken {
-                    let vpConfig = RaftIosVoiceDictationPolicy.audioSessionConfiguration(
-                        for: RaftIosVoiceDictationPolicy.captureProfileVoiceProcessingToken
-                    )
-                    do {
-                        try audioSession.setCategory(vpConfig.category, mode: vpConfig.mode, options: vpConfig.options)
-                        try audioSession.setActive(true, options: [])
-                        continuation.resume(returning: RaftIosVoiceDictationPolicy.captureProfileVoiceProcessingToken)
-                        return
-                    } catch {
-                        // Fall back to raw (.record + .measurement) when .playAndRecord/.voiceChat fails.
-                    }
-                }
-                let rawConfig = RaftIosVoiceDictationPolicy.audioSessionConfiguration(
-                    for: RaftIosVoiceDictationPolicy.captureProfileRawToken
-                )
-                do {
-                    try audioSession.setCategory(rawConfig.category, mode: rawConfig.mode, options: rawConfig.options)
-                    try audioSession.setActive(true, options: [])
-                    continuation.resume(returning: RaftIosVoiceDictationPolicy.captureProfileRawToken)
-                } catch {
-                    continuation.resume(throwing: error)
-                }
+    private static func activateLiveRecordingAudioSession(captureProfile: String) throws -> String {
+        let audioSession = AVAudioSession.sharedInstance()
+        if captureProfile == RaftIosVoiceDictationPolicy.captureProfileVoiceProcessingToken {
+            let vpConfig = RaftIosVoiceDictationPolicy.audioSessionConfiguration(
+                for: RaftIosVoiceDictationPolicy.captureProfileVoiceProcessingToken
+            )
+            do {
+                try audioSession.setCategory(vpConfig.category, mode: vpConfig.mode, options: vpConfig.options)
+                try audioSession.setActive(true, options: [])
+                return RaftIosVoiceDictationPolicy.captureProfileVoiceProcessingToken
+            } catch {
+                // Fall back to raw (.record + .measurement) when .playAndRecord/.voiceChat fails.
             }
         }
+        let rawConfig = RaftIosVoiceDictationPolicy.audioSessionConfiguration(
+            for: RaftIosVoiceDictationPolicy.captureProfileRawToken
+        )
+        try audioSession.setCategory(rawConfig.category, mode: rawConfig.mode, options: rawConfig.options)
+        try audioSession.setActive(true, options: [])
+        return RaftIosVoiceDictationPolicy.captureProfileRawToken
     }
 
     private func scheduleAudioSessionDeactivation(expectedGeneration: UInt64) {
+        let deactivator = sessionDeactivator
         audioSessionQueue.async { [weak self] in
             guard let self else { return }
             self.lock.lock()
@@ -655,7 +1069,7 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
                 self.generationCounter == expectedGeneration && self.activeCapture == nil
             self.lock.unlock()
             guard shouldStillDeactivate else { return }
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            deactivator()
         }
     }
 

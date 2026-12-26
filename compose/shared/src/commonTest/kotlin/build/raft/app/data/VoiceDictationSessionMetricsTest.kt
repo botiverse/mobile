@@ -433,6 +433,21 @@ class VoiceDictationSessionMetricsTest {
         // Explicit unrecognized client_scheme coerces to closed-set "other" so raw strings never leak.
         val unknownSchemeAttrs = voiceDictationSessionTraceAttrs(errorSummary, clientScheme = "custom-host-leak")
         assertEquals("other", unknownSchemeAttrs["client_scheme"]?.jsonPrimitive?.content)
+
+        // Auto-stop reasons serialize on `stopped_by` without emitting `error_code` (#wg-live:#95).
+        val autoStopExpectations =
+            listOf(
+                VoiceDictationStopReason.Interruption to "interruption",
+                VoiceDictationStopReason.RouteChange to "route_change",
+                VoiceDictationStopReason.AppBackground to "app_background",
+                VoiceDictationStopReason.AudioStall to "audio_stall",
+            )
+        for ((reason, wire) in autoStopExpectations) {
+            val autoAttrs = voiceDictationSessionTraceAttrs(fullSummary.copy(stoppedBy = reason))
+            assertEquals(wire, autoAttrs["stopped_by"]?.jsonPrimitive?.content)
+            assertFalse("error_code" in autoAttrs)
+            assertEquals(attrs.keys, autoAttrs.keys)
+        }
     }
 
     @Test

@@ -228,6 +228,8 @@ function build.raft.app.data.RaftIosSealedInputsSealer.sealEcdhEsA256Gcm
 callable build.raft.app.data.RaftIosSealedInputsSealer.Companion.*
 callable build.raft.app.data.RaftIosVersionedBadgeBridge.*
 callable build.raft.app.data.RaftIosVersionedBadgeBridge.Companion.*
+callable build.raft.app.data.RaftIosVoiceDictationInterruptionReason.*
+callable build.raft.app.data.RaftIosVoiceDictationInterruptionReason.Companion.*
 function build.raft.app.data.RaftIosVoiceDictationNativeOpusEncoder.encodeFrame
 function build.raft.app.data.RaftIosVoiceDictationNativeOpusEncoder.flush
 function build.raft.app.data.RaftIosVoiceDictationNativeOpusEncoder.releaseEncoder
@@ -249,6 +251,7 @@ function build.raft.app.data.RaftIosVoiceDictationNativeRecorder.<set-sampleRate
 callable build.raft.app.data.RaftIosVoiceDictationNativeRecorder.Companion.*
 callable build.raft.app.data.RaftIosVoiceDictationRecorderHost.*
 callable build.raft.app.data.RaftIosVoiceDictationRecorderHost.Companion.*
+function build.raft.app.data.RaftIosVoiceDictationRecorderListener.onCaptureInterrupted
 function build.raft.app.data.RaftIosVoiceDictationRecorderListener.onPcmChunk
 function build.raft.app.data.RaftIosVoiceDictationRecorderListener.onStarted
 callable build.raft.app.data.RaftIosVoiceDictationRecorderListener.Companion.*

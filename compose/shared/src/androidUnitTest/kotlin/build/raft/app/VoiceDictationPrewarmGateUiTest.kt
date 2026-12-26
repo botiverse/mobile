@@ -39,11 +39,14 @@ import build.raft.app.data.StoredAuthUser
 import build.raft.app.data.VOICE_DICTATION_USED_STORAGE_KEY
 import build.raft.app.data.VOICE_DICTATION_V1_FEATURE_FLAG_KEY
 import build.raft.app.data.VoiceDictationSessionMode
+import build.raft.app.data.VoiceDictationSessionSummary
+import build.raft.app.data.VoiceDictationStopReason
 import build.raft.app.data.VoiceDictationUsageMarkerRepository
 import build.raft.app.data.VoiceDictationV2Permit
 import build.raft.app.data.VoiceDictationV2PermitApi
 import build.raft.app.data.VoiceDictationV2PermitOutcome
 import build.raft.app.data.VoiceDictationV2Quota
+import build.raft.app.data.VoiceDictationV2ServerFrame
 import build.raft.app.data.VoiceDictationV2StreamConnection
 import build.raft.app.data.VoiceDictationV2StreamConnector
 import build.raft.app.data.VoiceDictationV2StreamEvent
@@ -673,7 +676,9 @@ class VoiceDictationPrewarmGateUiTest {
                 waitForIdle()
                 assertEquals(1, streamConnector.connections.size, "non-editable surface must skip foreground prewarm")
 
-                // 3. Active recording skips foreground-return prewarm.
+                // 3. Backgrounding an active recording gracefully stops it (`app_background`, #wg-live:#95)
+                // and closes the idle standby refill socket (connections[2]); returning to foreground then
+                // prewarms one fresh standby warm socket for the next tap.
                 runOnIdle { editableState = true }
                 waitUntil(timeoutMillis = 5_000L) {
                     streamConnector.connections.size == 2 && reusablePool.hasWarmStream(scopeKey)
@@ -684,16 +689,121 @@ class VoiceDictationPrewarmGateUiTest {
                         streamConnector.connections[1].startSent &&
                         streamConnector.connections.size == 3
                 }
-                // Background closes only the idle standby refill socket (connections[2]); recording stays active.
+                streamConnector.connections[1].pushFrame(VoiceDictationV2ServerFrame.Ready)
                 foregroundFlow.value = false
-                waitUntil(timeoutMillis = 5_000L) { streamConnector.connections[2].closed }
-                assertTrue(assertNotNull(capturedHost).controller.state.value.isActive)
+                waitUntil(timeoutMillis = 5_000L) {
+                    !assertNotNull(capturedHost).controller.state.value.isActive &&
+                        streamConnector.connections[1].stopSent &&
+                        streamConnector.connections[2].closed
+                }
+                streamConnector.connections[1].pushFrame(VoiceDictationV2ServerFrame.Done)
 
                 foregroundFlow.value = true
+                waitUntil(timeoutMillis = 5_000L) {
+                    streamConnector.connections.size == 4 && reusablePool.hasWarmStream(scopeKey)
+                }
                 waitForIdle()
-                mainClock.advanceTimeBy(250L)
-                waitForIdle()
-                assertEquals(3, streamConnector.connections.size, "active recording must skip foreground prewarm")
+                assertFalse(streamConnector.connections[3].startSent)
+            } finally {
+                capturedHost?.controller?.cancel()
+                reusablePool.clearAll("test_cleanup")
+                poolScope.cancel()
+            }
+        }
+
+    @Test
+    fun backgroundingActiveDictationGracefullyStopsWithAppBackgroundPreservesTextAndEmitsTelemetry() =
+        runRobolectricComposeUiTest {
+            val serverId = "srv-bg-autostop"
+            val kvStore = ThreadSafeTestPreferenceStore(mapOf(VOICE_DICTATION_USED_STORAGE_KEY to "1"))
+            val usageMarker = VoiceDictationUsageMarkerRepository(storeProvider = { kvStore })
+            val flags = SharedServerFeatureFlags(api = FakeFlagsApi(dictationEnabled = true))
+            val permitApi = RecordingPermitApi()
+            val streamConnector = RecordingStreamConnector()
+            val audioSource = FakeAudioSource(preAuthorized = true)
+            val session = sampleSession(serverId = serverId)
+            val scopeKey = buildVoiceDictationReusableScopeKey(serverId, session.user.id)
+            val foregroundFlow = MutableStateFlow(true)
+            val poolScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val reusablePool = DictationReusablePool(scope = poolScope)
+            val telemetry = CopyOnWriteArrayList<VoiceDictationSessionSummary>()
+            var capturedHost: ThreadVoiceDictationHost? = null
+
+            try {
+                setContent {
+                    HostShell {
+                        val host =
+                            rememberComposerVoiceDictationHost(
+                                serverFeatureFlags = flags,
+                                permitApi = permitApi,
+                                active = true,
+                                currentSession = session,
+                                serverId = serverId,
+                                prefetchIfUnresolved = true,
+                                streamConnector = streamConnector,
+                                audioSourceProvider = { audioSource },
+                                onSessionTelemetry = { _, summary -> telemetry.add(summary) },
+                                usageMarker = usageMarker,
+                                reusablePool = reusablePool,
+                                appForegroundFlow = foregroundFlow,
+                            )
+                        capturedHost = host
+                        CompositionLocalProvider(LocalThreadVoiceDictationHost provides host) {
+                            ComposerSurface(instanceId = "bg-autostop")
+                        }
+                    }
+                }
+
+                waitUntil(timeoutMillis = 5_000L) {
+                    streamConnector.connections.size == 1 && reusablePool.hasWarmStream(scopeKey)
+                }
+
+                // Start tap dictation and stream partial transcript before app moves to background.
+                onNodeWithContentDescription("Voice dictation").performClick()
+                waitUntil(timeoutMillis = 5_000L) {
+                    assertNotNull(capturedHost).controller.state.value.isActive &&
+                        streamConnector.connections[0].startSent &&
+                        streamConnector.connections.size == 2
+                }
+                streamConnector.connections[0].pushFrame(VoiceDictationV2ServerFrame.Ready)
+                streamConnector.connections[0].pushFrame(
+                    VoiceDictationV2ServerFrame.Text(
+                        text = "draft saved before background",
+                        stableLen = 29,
+                        refined = false,
+                    ),
+                )
+                waitUntil(timeoutMillis = 5_000L) {
+                    assertNotNull(capturedHost).controller.state.value.lastUpdate?.composerText ==
+                        "draft saved before background"
+                }
+
+                // Moving to background gracefully stops the active session and closes the standby warm socket.
+                foregroundFlow.value = false
+                waitUntil(timeoutMillis = 5_000L) {
+                    !assertNotNull(capturedHost).controller.state.value.isActive &&
+                        streamConnector.connections[0].stopSent &&
+                        streamConnector.connections[1].closed &&
+                        audioSource.stopCalls.get() >= 1
+                }
+
+                // Server finishes draining -> existing text stays intact and telemetry records app_background.
+                streamConnector.connections[0].pushFrame(
+                    VoiceDictationV2ServerFrame.Text(
+                        text = "Draft saved before background.",
+                        stableLen = 30,
+                        refined = true,
+                    ),
+                )
+                streamConnector.connections[0].pushFrame(VoiceDictationV2ServerFrame.Done)
+                waitUntil(timeoutMillis = 5_000L) { telemetry.size == 1 }
+
+                assertEquals(VoiceDictationStopReason.AppBackground, telemetry.single().stoppedBy)
+                assertNull(telemetry.single().errorCode)
+                assertEquals(
+                    "Draft saved before background.",
+                    assertNotNull(capturedHost).controller.state.value.lastUpdate?.composerText,
+                )
             } finally {
                 capturedHost?.controller?.cancel()
                 reusablePool.clearAll("test_cleanup")
@@ -839,9 +949,16 @@ class VoiceDictationPrewarmGateUiTest {
         var startSent: Boolean = false
 
         @Volatile
+        var stopSent: Boolean = false
+
+        @Volatile
         var closed: Boolean = false
 
         override val events: Flow<VoiceDictationV2StreamEvent> = channel.receiveAsFlow()
+
+        fun pushFrame(frame: VoiceDictationV2ServerFrame) {
+            channel.trySend(VoiceDictationV2StreamEvent.Frame(frame))
+        }
 
         override suspend fun sendStart(
             sampleRateHz: Int,
@@ -858,7 +975,10 @@ class VoiceDictationPrewarmGateUiTest {
 
         override suspend fun sendAudio(pcm16LeMonoBytes: ByteArray): Boolean = true
 
-        override suspend fun sendStop(): Boolean = true
+        override suspend fun sendStop(): Boolean {
+            stopSent = true
+            return true
+        }
 
         override suspend fun close(code: Int, reason: String) {
             closed = true
@@ -870,6 +990,8 @@ class VoiceDictationPrewarmGateUiTest {
         private val preAuthorized: Boolean,
         private val permissionGate: CompletableDeferred<DictationAudioStartResult>? = null,
     ) : DictationAudioSource {
+        val stopCalls = AtomicInteger(0)
+
         override val sampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ
 
         override fun hasPermission(): Boolean = preAuthorized
@@ -877,6 +999,8 @@ class VoiceDictationPrewarmGateUiTest {
         override suspend fun start(onChunk: (pcm16: ByteArray, level: Float?) -> Unit): DictationAudioStartResult =
             permissionGate?.await() ?: DictationAudioStartResult.Started
 
-        override suspend fun stop() = Unit
+        override suspend fun stop() {
+            stopCalls.incrementAndGet()
+        }
     }
 }
