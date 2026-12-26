@@ -66,6 +66,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Clock
@@ -408,9 +409,12 @@ internal class ThreadAppLinkCardPress(
         secrets: MutableMap<String, String>? = null,
         onKeepOpen: ((Map<String, String>) -> Unit)? = null,
     ) {
-        val pending = confirming ?: return
-        if (pending.executing) return
-        val host = actions ?: return
+        val pending = confirming
+        val host = actions
+        if (pending == null || pending.executing || host == null || !scope.isActive) {
+            secrets?.clear()
+            return
+        }
         if (pending.prepared == null) {
             if (secrets != null) {
                 secrets.clear()
@@ -448,8 +452,15 @@ internal class ThreadAppLinkCardPress(
         val openedLinkForm = pending.openedLinkForm
         if (openedLinkForm != null) {
             confirming = pending.copy(executing = true, descriptionChanged = false)
-            scope.launch {
-                confirmLinkCardForm(host, pending, openedLinkForm, inputs, secrets, onKeepOpen)
+            val job =
+                scope.launch {
+                    confirmLinkCardForm(host, pending, openedLinkForm, inputs, secrets, onKeepOpen)
+                }
+            if (secrets != null) {
+                job.invokeOnCompletion { cause -> if (cause != null) secrets.clear() }
+            }
+            if (job.isCancelled && confirming?.requestId == pending.requestId && confirming?.executing == true) {
+                confirming = pending.copy(executing = false, descriptionChanged = false)
             }
             return
         }
@@ -460,14 +471,32 @@ internal class ThreadAppLinkCardPress(
             return
         }
         confirming = pending.withExecuting(true)
-        scope.launch {
-            val sealed = sealLinkCardSecrets(host, pending, secrets)
-            if (sealed == null) {
+        val job =
+            scope.launch {
+                val sealed =
+                    try {
+                        sealLinkCardSecrets(host, pending, secrets)
+                    } catch (cancellation: CancellationException) {
+                        if (confirming?.requestId == pending.requestId && confirming?.executing == true) {
+                            confirming = pending.withExecuting(false)
+                        }
+                        throw cancellation
+                    }
+                if (sealed == null) {
+                    confirming = null
+                    return@launch
+                }
+                running = pending.actionId
                 confirming = null
-                return@launch
+                try {
+                    run(host, pending.actionId, pending.handle, pending.prepared, pending.requestId, inputs, sealedInputs = sealed)
+                } finally {
+                    if (running == pending.actionId) running = null
+                }
             }
-            confirming = null
-            run(host, pending.actionId, pending.handle, pending.prepared, pending.requestId, inputs, sealedInputs = sealed)
+        job.invokeOnCompletion { cause -> if (cause != null) secrets.clear() }
+        if (job.isCancelled && confirming?.requestId == pending.requestId && confirming?.executing == true) {
+            confirming = pending.withExecuting(false)
         }
     }
 
@@ -497,6 +526,7 @@ internal class ThreadAppLinkCardPress(
 
         fun closeAndClear() {
             settled = true
+            secrets?.clear()
             confirming = null
         }
 
@@ -527,8 +557,8 @@ internal class ThreadAppLinkCardPress(
                 matchedButton.action != opened.action ||
                 !sealMatches
             ) {
-                host.toastWithIntent(sealStaleText, RaftToastIntent.Warning)
                 closeAndClear()
+                host.toastWithIntent(sealStaleText, RaftToastIntent.Warning)
                 return
             }
 
@@ -564,11 +594,13 @@ internal class ThreadAppLinkCardPress(
                     }
                     is AppLinkActionResult.Failed -> {
                         if (again.refused) {
-                            host.toastWithIntent(stateHintText("refused") ?: failedText, RaftToastIntent.Warning)
+                            running = pending.actionId
                             closeAndClear()
+                            prepareRefused(host)
                             return
                         }
                         if (again.httpStatus == 404 || again.httpStatus == 409 || again.httpStatus == 410 || again.outOfDate) {
+                            running = pending.actionId
                             closeAndClear()
                             failure(host, again)
                             return
@@ -599,6 +631,7 @@ internal class ThreadAppLinkCardPress(
                 return
             }
             settled = true
+            running = pending.actionId
             confirming = null
             sealedToSend = sealed
             shouldExecute = true
@@ -613,12 +646,19 @@ internal class ThreadAppLinkCardPress(
             }
         } finally {
             secrets?.clear()
+            if (!shouldExecute && running == pending.actionId) {
+                running = null
+            }
             if (!settled && confirming?.requestId == pending.requestId && confirming?.executing == true) {
                 confirming = pending.copy(executing = false, descriptionChanged = false)
             }
         }
         if (shouldExecute) {
-            run(host, pending.actionId, execHandle, execPrepared, pending.requestId, inputs, sealedInputs = sealedToSend)
+            try {
+                run(host, pending.actionId, execHandle, execPrepared, pending.requestId, inputs, sealedInputs = sealedToSend)
+            } finally {
+                if (running == pending.actionId) running = null
+            }
         }
     }
 
@@ -930,7 +970,7 @@ internal class ThreadAppLinkCardPress(
                         }
                         is AppLinkActionResult.Failed -> {
                             if (prepared.refused) {
-                                host.toastWithIntent(stateHintText("refused") ?: failedText, RaftToastIntent.Warning)
+                                prepareRefused(host)
                             } else {
                                 failure(host, prepared)
                             }
@@ -1103,9 +1143,20 @@ internal class ThreadAppLinkCardPress(
         rereadOrFalse(host)
     }
 
+    /**
+     * The App refused to prepare: show Raft's fixed hint (which never speaks for the App) and
+     * re-read the card once so it shows the App's reason and only the buttons that still work
+     * (`slock#20083` `prepareRefused`). Keeps the caller's busy state until the read returns and
+     * never prepares again or retries a failed read.
+     */
+    private suspend fun prepareRefused(host: ThreadAppLinkCardActionHost) {
+        host.toastWithIntent(stateHintText("refused") ?: failedText, RaftToastIntent.Warning)
+        rereadOrFalse(host)
+    }
+
     private suspend fun failure(host: ThreadAppLinkCardActionHost, failed: AppLinkActionResult.Failed) {
         host.errorToast(failed.message ?: failedText, failed.traceId)
-        if (failed.outOfDate) rereadOrFalse(host)
+        if (failed.outOfDate || failed.httpStatus == 409 || failed.httpStatus == 410) rereadOrFalse(host)
     }
 
     /**
@@ -1136,20 +1187,22 @@ internal class ThreadAppLinkCardPress(
             description?.title
                 ?: if (form != null) pending.label else stringResource(Res.string.thread_link_preview_unreviewed_run_title, pending.label)
         val onDismiss: () -> Unit = {
-            if (!pending.executing) {
+            val current = confirming
+            if (current != null && !current.executing && current.requestId == pending.requestId) {
                 formState?.clearSecrets()
                 dismissConfirmation()
             }
         }
         val onConfirm: () -> Unit = {
-            if (!pending.executing) {
+            val current = confirming
+            if (current != null && !current.executing && current.requestId == pending.requestId) {
                 if (formState == null) {
                     confirm()
                 } else {
                     val submission = formState.validateAndConsume()
                     if (submission != null) {
                         val (inputs, secrets) = submission
-                        if (secrets != null && pending.prepared == null) {
+                        if (secrets != null && current.prepared == null) {
                             secrets.clear()
                         } else {
                             confirm(
