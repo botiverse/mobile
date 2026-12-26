@@ -2,7 +2,7 @@
 area: chat
 type: internal
 platforms: [android, ios, desktop]
-pull_request: pending
+pull_request: 7221
 rollout: flag
 flag: mention_nicknames_v0
 ---
