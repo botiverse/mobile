@@ -3914,7 +3914,8 @@ internal fun SharedActivityList(
                                 onExitCollapsed = { completePendingRowExit(item.key) },
                                 onInFlightExitDisposed = { completePendingRowExit(item.key) },
                                 layout = rowLayout,
-                                inPinnedGroup = true,
+                                dated = true,
+                                placeholder = pin.placeholder,
                                 modifier = pinModifier.testTag("inbox-pinned-row"),
                             )
                         }

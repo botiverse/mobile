@@ -140,11 +140,12 @@ private val activityPinsJson = Json {
 
 /**
  * Synthesizes a quiet placeholder [InboxItem] from [place] when `GET /api/activity/pins` returned
- * `item == null && place != null` (matching web `activityPinRows.ts` `placeRowOf`).
+ * `item == null && place != null` (matching web `activityPinRows.ts` `placeRowOf`). Timestamps
+ * stay empty/null so a full Activity row never shows `pinnedAt` as a message time or fabricates a
+ * deleted-message / synthetic object event line.
  */
 @RaftCoreInternalApi fun activityPinPlaceholderItem(
     place: ActivityPinPlace,
-    pinnedAt: String,
     diagnostics: (String) -> Unit = strictProjectionDiagnosticsLogger,
 ): InboxItem? {
     when (place.kind) {
@@ -178,7 +179,7 @@ private val activityPinsJson = Json {
                                     put("name", JsonNull)
                                 },
                             )
-                            put("at", JsonPrimitive(pinnedAt))
+                            put("at", JsonPrimitive(""))
                         },
                     )
                     put("preview", JsonNull)
@@ -186,7 +187,7 @@ private val activityPinsJson = Json {
                     put("unreadCount", JsonPrimitive(0))
                     put("hasMention", JsonPrimitive(false))
                     put("isFollowing", JsonPrimitive(true))
-                    put("lastActivityAt", JsonPrimitive(pinnedAt))
+                    put("lastActivityAt", JsonPrimitive(""))
                     put("doneFrontierSeq", JsonPrimitive("0"))
                 }
             return parseActivityObjectInboxItem(synthetic, diagnostics)
@@ -209,8 +210,8 @@ private val activityPinsJson = Json {
                 channelType = place.channelType?.takeIf { it.isNotBlank() },
                 unreadCount = 0,
                 hasMention = false,
-                lastMessageAt = pinnedAt,
-                latestActivityAt = pinnedAt,
+                lastMessageAt = null,
+                latestActivityAt = null,
                 lastMessagePreview = "",
                 loungeAgent = if (isDm) null else place.loungeAgent?.normalized(),
             )
@@ -256,8 +257,8 @@ private val activityPinsJson = Json {
                 parentChannelType = place.parentChannelType?.takeIf { it.isNotBlank() },
                 parentMessageId = if (isTask) null else place.parentMessageId?.trim()?.takeIf { it.isNotEmpty() }?.let(::MessageId),
                 parentMessagePreview = displayTitle,
-                latestActivityAt = pinnedAt,
-                lastMessageAt = pinnedAt,
+                latestActivityAt = null,
+                lastMessageAt = null,
                 replyCount = 0,
                 taskNumber = place.taskNumber,
                 taskStatus = place.taskStatus?.strictTaskStatusOrNull("activity_pin_place", diagnostics),
@@ -301,7 +302,7 @@ private val activityPinsJson = Json {
                     }
                 val item =
                     served
-                        ?: pin.place?.let { place -> activityPinPlaceholderItem(place, pin.pinnedAt, diagnostics) }
+                        ?: pin.place?.let { place -> activityPinPlaceholderItem(place, diagnostics) }
                         ?: return@mapNotNull null
                 ActivityPinRow(
                     key = item.key,

@@ -193,9 +193,42 @@ class SharedActivityPinsStoreTest {
                   }
                 },
                 {
+                  "kind": "artifact",
+                  "id": "art-quiet",
+                  "position": 3,
+                  "pinnedAt": "2026-12-20T07:30:00Z",
+                  "item": null,
+                  "place": {
+                    "kind": "object",
+                    "objectKind": "artifact",
+                    "objectId": "art-quiet",
+                    "summary": {
+                      "id": "art-quiet",
+                      "url": "https://raft.build/a/art-quiet",
+                      "title": "Q4 Launch Plan",
+                      "kind": "markdown",
+                      "version": 2,
+                      "pinned": false,
+                      "latestVersion": 2,
+                      "author": {
+                        "type": "user",
+                        "id": "user-1",
+                        "name": "kirby",
+                        "displayName": "Kirby"
+                      },
+                      "createdAt": "2026-10-01T00:00:00Z",
+                      "updatedAt": "2026-10-02T00:00:00Z",
+                      "commentCount": 0,
+                      "home": {
+                        "kind": "server"
+                      }
+                    }
+                  }
+                },
+                {
                   "kind": "future_kind",
                   "id": "x-1",
-                  "position": 3,
+                  "position": 4,
                   "pinnedAt": "2026-12-20T07:00:00Z",
                   "item": null,
                   "place": null
@@ -205,7 +238,7 @@ class SharedActivityPinsStoreTest {
             """.trimIndent()
 
         val rows = assertNotNull(parseActivityPinsResponse(body))
-        assertEquals(3, rows.size)
+        assertEquals(4, rows.size)
 
         assertEquals("channel:ch-live", rows[0].key)
         assertFalse(rows[0].placeholder)
@@ -218,6 +251,9 @@ class SharedActivityPinsStoreTest {
         assertEquals("private", rows[1].item.channelType)
         assertEquals("ops-quiet", rows[1].item.channelName)
         assertEquals(0, rows[1].item.unreadCount)
+        // Placeholders never borrow pinnedAt as a message timestamp (#triage:#1033).
+        assertNull(rows[1].item.lastMessageAt)
+        assertNull(rows[1].item.latestActivityAt)
 
         assertEquals("thread:th-task", rows[2].key)
         assertTrue(rows[2].placeholder)
@@ -226,6 +262,16 @@ class SharedActivityPinsStoreTest {
         assertEquals(78, rows[2].item.taskNumber)
         assertEquals(TaskStatus.InProgress, rows[2].item.taskStatus)
         assertEquals(TaskId("task-78"), rows[2].item.taskConversation?.taskId)
+        assertNull(rows[2].item.lastMessageAt)
+        assertNull(rows[2].item.latestActivityAt)
+
+        assertEquals("object:artifact:art-quiet", rows[3].key)
+        assertTrue(rows[3].placeholder)
+        assertEquals(InboxItemKind.Object, rows[3].item.kind)
+        assertEquals("Q4 Launch Plan", rows[3].item.activityObject?.title)
+        assertEquals("", rows[3].item.lastMessageAt)
+        assertEquals("", rows[3].item.latestActivityAt)
+        assertEquals("", rows[3].item.activityObject?.eventAt)
     }
 
     @Test
