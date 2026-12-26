@@ -426,19 +426,23 @@ private fun RaftInAppBrowserScreen() {
                             onSuspend =
                                 if (!isOutboundChild && !inColumn) {
                                     {
-                                        explicitlySuspended = true
-                                        activeTab?.let {
-                                            RaftFloatingWindowCoordinator.process.floatAppTabInMiniWindow(it.tabId)
+                                        if (!explicitlyClosed && !explicitlySuspended) {
+                                            explicitlySuspended = true
+                                            activeTab?.let {
+                                                RaftFloatingWindowCoordinator.process.floatAppTabInMiniWindow(it.tabId)
+                                            }
+                                            closePage()
                                         }
-                                        closePage()
                                     }
                                 } else {
                                     null
                                 },
                             onClose = {
-                                explicitlyClosed = true
-                                activeTab?.let { RaftFloatingWindowCoordinator.process.closeAppTab(it.tabId) }
-                                closePage()
+                                if (!explicitlyClosed && !explicitlySuspended) {
+                                    explicitlyClosed = true
+                                    activeTab?.let { RaftFloatingWindowCoordinator.process.closeAppTab(it.tabId) }
+                                    closePage()
+                                }
                             },
                             onContentProcessGone = {
                                 activeTab?.let { coordinator.onTabContentProcessGone(it.tabId) }

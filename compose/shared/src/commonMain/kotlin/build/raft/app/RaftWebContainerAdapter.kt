@@ -755,7 +755,10 @@ internal fun RaftWebContainerAdaptedHost(
         }
     DisposableEffect(controller, containerController) {
         val owner = Any()
-        controller.bindCommandDispatcher(owner) { command ->
+        controller.bindCommandDispatcher(
+            owner = owner,
+            onBeforeUnloadCheck = { check -> containerController.checkBeforeUnload(check) },
+        ) { command ->
             dispatchRaftCommandToWebContainer(command, containerController)
         }
         onDispose { controller.unbindCommandDispatcher(owner) }

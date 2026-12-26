@@ -1782,9 +1782,16 @@ internal class WebContainerIosHost(
         )
 
     private fun executeCommand(command: WebContainerCommand) {
-        if (disposed) return
-        val view = webView ?: return
-        val cfg = config ?: return
+        if (disposed) {
+            (command as? WebContainerCommand.CheckBeforeUnload)?.check?.settle(false)
+            return
+        }
+        val view = webView
+        val cfg = config
+        if (view == null || cfg == null) {
+            (command as? WebContainerCommand.CheckBeforeUnload)?.check?.settle(false)
+            return
+        }
         when (command) {
             WebContainerCommand.GoBack ->
                 if (canGoBack(view)) {
@@ -1887,6 +1894,7 @@ internal class WebContainerIosHost(
                 view.evaluateJavaScript(command.script, completionHandler = NoOpWebEvaluateJavaScriptCompletion)
             }
             WebContainerCommand.ProbeContent -> probeDocumentContent(view, loadGeneration)
+            is WebContainerCommand.CheckBeforeUnload -> checkBeforeUnload(view, cfg, command.check, loadGeneration)
             is WebContainerCommand.EmitJsbEvent -> {
                 val script = jsbDispatcher?.buildEventDispatchScript(command.name, command.payload) ?: return
                 if (cfg.allowScripts) {
@@ -1928,6 +1936,47 @@ internal class WebContainerIosHost(
                     webContainerMonotonicMillis(),
                 )
             handleWatchdogAction(action)
+        }
+    }
+
+    /**
+     * Dispatches a standard `beforeunload` event strictly inside `WKContentWorld.pageWorld` so
+     * listeners registered by the page (`addEventListener('beforeunload', ...)` and
+     * `window.onbeforeunload`) run natively. Fails open (`false`) on error or teardown.
+     */
+    private fun checkBeforeUnload(
+        view: WKWebView,
+        cfg: WebContainerConfig,
+        check: WebBeforeUnloadCheck,
+        expectedGeneration: Int,
+    ) {
+        if (disposed || parkedForKeepAlive || !cfg.allowScripts || mainFrameLoadFailed) {
+            check.settle(false)
+            return
+        }
+        val dispatched =
+            runCatching {
+                view.evaluateJavaScript(
+                    WEB_BEFORE_UNLOAD_CHECK_SCRIPT,
+                    null,
+                    WKContentWorld.pageWorld,
+                ) { result, error ->
+                    if (
+                        error != null ||
+                        disposed ||
+                        parkedForKeepAlive ||
+                        !isSameObjCObject(view, webView) ||
+                        expectedGeneration != loadGeneration
+                    ) {
+                        check.settle(false)
+                    } else {
+                        check.settle(decodeWebBeforeUnloadResult(result as? String))
+                    }
+                }
+                true
+            }.getOrDefault(false)
+        if (!dispatched) {
+            check.settle(false)
         }
     }
 
@@ -2502,7 +2551,9 @@ internal class WebContainerIosHost(
             val defaultCancel =
                 when (kind) {
                     WebJsDialogKind.Alert -> WebJsDialogResult.AlertDismissed
-                    WebJsDialogKind.Confirm -> WebJsDialogResult.Confirm(confirmed = false)
+                    WebJsDialogKind.Confirm,
+                    WebJsDialogKind.BeforeUnload,
+                    -> WebJsDialogResult.Confirm(confirmed = false)
                     WebJsDialogKind.Prompt -> WebJsDialogResult.Prompt(value = null)
                 }
             runOnIosMainThread { deliverResult(defaultCancel) }

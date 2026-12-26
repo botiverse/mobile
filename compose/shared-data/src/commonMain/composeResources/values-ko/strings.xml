@@ -7635,6 +7635,10 @@
     <string name="in_app_browser_external_app_title">다른 앱에서 여시겠습니까?</string>
     <string name="in_app_browser_external_app_message">이 페이지가 다른 앱에서 "%1$s"을(를) 열려고 합니다.</string>
     <string name="in_app_browser_external_app_open">열기</string>
+    <string name="in_app_browser_leave_page_title">이 페이지에서 나가시겠습니까?</string>
+    <string name="in_app_browser_leave_page_body">변경사항이 저장되지 않을 수 있습니다.</string>
+    <string name="in_app_browser_leave_page_leave">나가기</string>
+    <string name="in_app_browser_leave_page_stay">머무르기</string>
     <string name="in_app_browser_close_page">페이지 닫기</string>
     <string name="in_app_browser_minimize_to_float">플로팅 창</string>
     <string name="in_app_browser_open_pages_title">열린 페이지 (%1$d)</string>

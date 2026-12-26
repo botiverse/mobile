@@ -7,7 +7,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.UIKitView
 import build.raft.app.thread.key
 import build.raft.webcontainer.IOS_MICROPHONE_USAGE_DESCRIPTION_KEY
+import build.raft.webcontainer.WEB_BEFORE_UNLOAD_CHECK_SCRIPT
 import build.raft.webcontainer.WEB_CONTAINER_SCROLL_FOCUSED_INPUT_SCRIPT
+import build.raft.webcontainer.WebBeforeUnloadCheck
 import build.raft.webcontainer.WebContainerAndroidInsetMode
 import build.raft.webcontainer.WebContainerIosKeepAlive
 import build.raft.webcontainer.WebContainerImeViewportScrollTracker
@@ -22,6 +24,7 @@ import build.raft.webcontainer.WebMediaCaptureAudioPermissionController
 import build.raft.webcontainer.WebMediaSilencerIos
 import build.raft.webcontainer.WebOsMicrophonePermissionStatus
 import build.raft.webcontainer.WebPageSafeAreaColors
+import build.raft.webcontainer.decodeWebBeforeUnloadResult
 import build.raft.webcontainer.decodeWebContainerSafeAreaColorProbe
 import build.raft.webcontainer.formatIosSecurityOriginForLog
 import build.raft.webcontainer.iosBundleHasUsageDescription
@@ -611,7 +614,10 @@ internal class RaftIosSandboxWebView(
         if (boundController === controller) return
         boundController?.unbindCommandDispatcher(this)
         boundController = controller
-        controller.bindCommandDispatcher(this) { command -> executeNavigationCommand(command) }
+        controller.bindCommandDispatcher(
+            owner = this,
+            onBeforeUnloadCheck = ::checkBeforeUnload,
+        ) { command -> executeNavigationCommand(command) }
     }
 
     fun layout() {
@@ -1140,6 +1146,39 @@ internal class RaftIosSandboxWebView(
                 events.onContentProbe(raftWebViewDecodeContentProbe(result as? String))
             }
         }
+    }
+
+    /**
+     * Dispatches a standard `beforeunload` event strictly inside `WKContentWorld.pageWorld` so
+     * page listeners (`addEventListener('beforeunload', ...)` and `window.onbeforeunload`) run
+     * natively. Fails open (`false`) on error, disabled scripts, navigation, or teardown.
+     */
+    private fun checkBeforeUnload(check: WebBeforeUnloadCheck): Boolean {
+        if (disposed || parkedForKeepAlive || !allowScripts || mainFrameLoadFailed) {
+            return false
+        }
+        val view = webView ?: return false
+        val expectedGen = loadGeneration
+        return runCatching {
+            view.evaluateJavaScript(
+                WEB_BEFORE_UNLOAD_CHECK_SCRIPT,
+                null,
+                WKContentWorld.pageWorld,
+            ) { result, error ->
+                if (
+                    error != null ||
+                    disposed ||
+                    parkedForKeepAlive ||
+                    !raftIsSameObjCObject(view, webView) ||
+                    expectedGen != loadGeneration
+                ) {
+                    check.settle(false)
+                } else {
+                    check.settle(decodeWebBeforeUnloadResult(result as? String))
+                }
+            }
+            true
+        }.getOrDefault(false)
     }
 
     /** Returns true when the source changed (state reset, load pending). */
@@ -1993,7 +2032,9 @@ internal class RaftIosSandboxWebView(
             val defaultCancel =
                 when (kind) {
                     WebJsDialogKind.Alert -> WebJsDialogResult.AlertDismissed
-                    WebJsDialogKind.Confirm -> WebJsDialogResult.Confirm(confirmed = false)
+                    WebJsDialogKind.Confirm,
+                    WebJsDialogKind.BeforeUnload,
+                    -> WebJsDialogResult.Confirm(confirmed = false)
                     WebJsDialogKind.Prompt -> WebJsDialogResult.Prompt(value = null)
                 }
             runOnIosMainThread { deliverResult(defaultCancel) }

@@ -1512,6 +1512,29 @@ internal class WebContainerAndroidView(
                         onCancel = { result.cancel() },
                     )
                 }
+
+                override fun onJsBeforeUnload(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    result: JsResult?,
+                ): Boolean {
+                    if (result == null) return false
+                    val visibleAndActive = isForegroundVisibleAndActive(configuredWebView)
+                    if (!isWebJsDialogPermitted(config.allowJsDialogs, visibleAndActive, events.onJsDialog != null)) {
+                        runCatching { result.confirm() }
+                        return true
+                    }
+                    return handleAndroidJsDialog(
+                        configuredWebView = configuredWebView,
+                        kind = WebJsDialogKind.BeforeUnload,
+                        url = url,
+                        message = null,
+                        defaultPromptText = null,
+                        onConfirm = { result.confirm() },
+                        onCancel = { result.cancel() },
+                    )
+                }
             }
 
         webView.webViewClient =
@@ -2943,7 +2966,10 @@ internal class WebContainerAndroidView(
     }
 
     private fun executeCommand(command: WebContainerCommand) {
-        if (destroyed) return
+        if (destroyed) {
+            (command as? WebContainerCommand.CheckBeforeUnload)?.check?.settle(false)
+            return
+        }
         when (command) {
             WebContainerCommand.GoBack ->
                 if (webView.canGoBack()) {
@@ -3068,6 +3094,7 @@ internal class WebContainerAndroidView(
                 webView.evaluateJavascript(command.script, null)
             }
             WebContainerCommand.ProbeContent -> probeDocumentContent(loadGeneration)
+            is WebContainerCommand.CheckBeforeUnload -> checkBeforeUnload(command.check, loadGeneration)
             is WebContainerCommand.EmitJsbEvent -> {
                 val script = jsbDispatcher?.buildEventDispatchScript(command.name, command.payload) ?: return
                 if (config.allowScripts) {
@@ -3152,6 +3179,36 @@ internal class WebContainerAndroidView(
                     nowMs(),
                 )
             handleWatchdogAction(action)
+        }
+    }
+
+    /**
+     * Dispatches a standard `beforeunload` event in the current top-level document and reports
+     * whether the page asks to confirm leaving. Always fails open (`false`) when unavailable,
+     * navigating away, or throwing.
+     */
+    private fun checkBeforeUnload(
+        check: WebBeforeUnloadCheck,
+        expectedGeneration: Int,
+    ) {
+        if (destroyed || parkedForKeepAlive || isolatedProfileUnavailable || !config.allowScripts || mainFrameLoadFailed) {
+            check.settle(false)
+            return
+        }
+        val activeView = webView
+        val dispatched =
+            runCatching {
+                activeView.evaluateJavascript(WEB_BEFORE_UNLOAD_CHECK_SCRIPT) { raw ->
+                    if (destroyed || parkedForKeepAlive || expectedGeneration != loadGeneration || activeView !== webView) {
+                        check.settle(false)
+                    } else {
+                        check.settle(decodeWebBeforeUnloadResult(raw))
+                    }
+                }
+                true
+            }.getOrDefault(false)
+        if (!dispatched) {
+            check.settle(false)
         }
     }
 

@@ -7635,6 +7635,10 @@
     <string name="in_app_browser_external_app_title">要開啟外部應用程式嗎？</string>
     <string name="in_app_browser_external_app_message">此頁面要求透過外部應用程式開啟「%1$s」。</string>
     <string name="in_app_browser_external_app_open">開啟</string>
+    <string name="in_app_browser_leave_page_title">要離開這個網頁嗎？</string>
+    <string name="in_app_browser_leave_page_body">你所做的變更可能不會儲存。</string>
+    <string name="in_app_browser_leave_page_leave">離開</string>
+    <string name="in_app_browser_leave_page_stay">留下</string>
     <string name="in_app_browser_close_page">關閉頁面</string>
     <string name="in_app_browser_minimize_to_float">浮動視窗</string>
     <string name="in_app_browser_open_pages_title">已開啟的頁面（%1$d）</string>

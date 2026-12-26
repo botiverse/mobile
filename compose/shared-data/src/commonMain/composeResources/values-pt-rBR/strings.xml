@@ -7635,6 +7635,10 @@
     <string name="in_app_browser_external_app_title">Abrir em outro app?</string>
     <string name="in_app_browser_external_app_message">Esta página quer abrir "%1$s" em outro app.</string>
     <string name="in_app_browser_external_app_open">Abrir</string>
+    <string name="in_app_browser_leave_page_title">Sair desta página?</string>
+    <string name="in_app_browser_leave_page_body">As alterações que você fez talvez não sejam salvas.</string>
+    <string name="in_app_browser_leave_page_leave">Sair</string>
+    <string name="in_app_browser_leave_page_stay">Ficar</string>
     <string name="in_app_browser_close_page">Fechar página</string>
     <string name="in_app_browser_minimize_to_float">Janela flutuante</string>
     <string name="in_app_browser_open_pages_title">Páginas abertas (%1$d)</string>

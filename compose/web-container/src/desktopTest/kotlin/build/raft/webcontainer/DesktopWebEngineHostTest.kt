@@ -32,7 +32,10 @@ class DesktopWebEngineHostTest {
         var lastVisible: Boolean? = null
         val loadedUrls = mutableListOf<String>()
         val evaluatedScripts = mutableListOf<String>()
+        val evaluatedIsolatedFlags = mutableListOf<Boolean>()
         var nextProbeResult: String? = "1"
+        var deferCallback: Boolean = false
+        var deferredCallback: ((String?) -> Unit)? = null
 
         override fun start() {
             started = true
@@ -58,8 +61,21 @@ class DesktopWebEngineHostTest {
             script: String,
             callback: ((String?) -> Unit)?,
         ) {
+            evaluateJavaScript(script, isolatedWorld = false, callback = callback)
+        }
+
+        override fun evaluateJavaScript(
+            script: String,
+            isolatedWorld: Boolean,
+            callback: ((String?) -> Unit)?,
+        ) {
             evaluatedScripts += script
-            callback?.invoke(nextProbeResult)
+            evaluatedIsolatedFlags += isolatedWorld
+            if (deferCallback) {
+                deferredCallback = callback
+            } else {
+                callback?.invoke(nextProbeResult)
+            }
         }
 
         override fun dispose() {
@@ -197,5 +213,72 @@ class DesktopWebEngineHostTest {
         val startupFail = telemetry.filterIsInstance<WebContainerTelemetryEvent.StartupFailed>().single()
         assertEquals("desktop_engine_unavailable", startupFail.reason)
         assertEquals("desktop_web", startupFail.engine)
+    }
+
+    @Test
+    fun desktopHostControllerCheckBeforeUnloadRunsInPageWorldAndFailsOpenWhenStaleOrDisabled() = runTest {
+        val fakeSession = FakeDesktopWebSession()
+        var capturedCallbacks: DesktopWebSessionCallbacks? = null
+        val host =
+            DesktopWebContainerHostController(
+                config = WebContainerConfig(url = "https://vault.example.com/keys/new", surfaceId = "in_app_browser"),
+                engine = DesktopWebEngine { _, callbacks ->
+                    capturedCallbacks = callbacks
+                    fakeSession
+                },
+                events = WebContainerEvents(),
+                scope = this,
+            )
+        val controller = WebContainerController()
+        host.bind(controller)
+        host.start()
+
+        // 1) Dirty page -> runs in page world (isolatedWorld == false) and resolves true.
+        fakeSession.nextProbeResult = "\"1\""
+        val dirtyResults = mutableListOf<Boolean>()
+        assertTrue(controller.checkBeforeUnload(WebBeforeUnloadCheck { dirtyResults += it }))
+        assertEquals(WEB_BEFORE_UNLOAD_CHECK_SCRIPT, fakeSession.evaluatedScripts.last())
+        assertEquals(false, fakeSession.evaluatedIsolatedFlags.last())
+        assertEquals(listOf(true), dirtyResults)
+
+        // 2) Clean page -> resolves false.
+        fakeSession.nextProbeResult = "\"0\""
+        val cleanResults = mutableListOf<Boolean>()
+        assertTrue(controller.checkBeforeUnload(WebBeforeUnloadCheck { cleanResults += it }))
+        assertEquals(listOf(false), cleanResults)
+
+        // 3) Stale async reply after a new navigation starts fails open (false).
+        fakeSession.deferCallback = true
+        val staleResults = mutableListOf<Boolean>()
+        assertTrue(controller.checkBeforeUnload(WebBeforeUnloadCheck { staleResults += it }))
+        val pendingCallback = requireNotNull(fakeSession.deferredCallback)
+        requireNotNull(capturedCallbacks).onLoadStarted("https://vault.example.com/other")
+        pendingCallback("\"1\"")
+        assertEquals(listOf(false), staleResults)
+
+        // 4) Disabled scripts fail open immediately without evaluating JS.
+        val noScriptSession = FakeDesktopWebSession()
+        val noScriptHost =
+            DesktopWebContainerHostController(
+                config =
+                    WebContainerConfig(
+                        url = "https://vault.example.com/keys/new",
+                        surfaceId = "in_app_browser",
+                        allowScripts = false,
+                    ),
+                engine = DesktopWebEngine { _, _ -> noScriptSession },
+                events = WebContainerEvents(),
+                scope = this,
+            )
+        val noScriptController = WebContainerController()
+        noScriptHost.bind(noScriptController)
+        noScriptHost.start()
+        val noScriptResults = mutableListOf<Boolean>()
+        noScriptController.checkBeforeUnload(WebBeforeUnloadCheck { noScriptResults += it })
+        assertEquals(listOf(false), noScriptResults)
+        assertTrue(noScriptSession.evaluatedScripts.isEmpty())
+
+        host.dispose()
+        noScriptHost.dispose()
     }
 }

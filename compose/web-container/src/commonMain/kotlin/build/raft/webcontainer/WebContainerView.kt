@@ -29,6 +29,9 @@ sealed interface WebContainerCommand {
     /** Non-queued read-only DOM visibility probe. */
     data object ProbeContent : WebContainerCommand
 
+    /** Non-queued standard `beforeunload` check executed in the page world before closing. */
+    data class CheckBeforeUnload(val check: WebBeforeUnloadCheck) : WebContainerCommand
+
     /** Non-queued host->web JSB event emission. */
     data class EmitJsbEvent(
         val name: String,
@@ -70,6 +73,9 @@ class WebContainerController(
 
     fun probeContent(): Boolean = send(WebContainerCommand.ProbeContent, queueIfUnbound = false)
 
+    fun checkBeforeUnload(check: WebBeforeUnloadCheck): Boolean =
+        send(WebContainerCommand.CheckBeforeUnload(check), queueIfUnbound = false)
+
     fun emitJsbEvent(
         name: String,
         payload: JsonElement = JsonObject(emptyMap()),
@@ -88,6 +94,7 @@ class WebContainerController(
         if (ownerToken === owner) {
             ownerToken = null
             dispatcher = null
+            cancelPendingChecks()
             pendingQueue.clear()
         }
     }
@@ -106,8 +113,9 @@ class WebContainerController(
         if (draining) {
             if (pendingQueue.size < maxCommandsPerDrain) {
                 pendingQueue.addLast(command)
+                return true
             }
-            return true
+            return false
         }
         pendingQueue.addLast(command)
         drain()
@@ -126,10 +134,19 @@ class WebContainerController(
                 activeDispatcher(next)
             }
             if (count >= maxCommandsPerDrain && pendingQueue.isNotEmpty()) {
+                cancelPendingChecks()
                 pendingQueue.clear()
             }
         } finally {
             draining = false
+        }
+    }
+
+    private fun cancelPendingChecks() {
+        for (item in pendingQueue) {
+            if (item is WebContainerCommand.CheckBeforeUnload) {
+                item.check.settle(false)
+            }
         }
     }
 }
