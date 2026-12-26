@@ -4860,10 +4860,15 @@ private fun ThreadComposerContentLeafBody(
                                 singleLine = false,
                             )
                         val mentionBackspaceInputTransformation =
-                            remember(mentionEditTracker) {
+                            remember(mentionEditTracker, fieldState, quoteController) {
                                 composerMentionAtomicBackspaceInputTransformation(
                                     enabled = { currentMentionNicknamesConfig != null && !quoteController.isSegmented },
-                                    isComposing = { fieldState.composition != null },
+                                    isComposing = {
+                                        normalizeThreadComposerCompositionRange(
+                                            fieldState.composition,
+                                            fieldState.text.length,
+                                        ) != null
+                                    },
                                     mentionUnits = { currentMentionNicknamesConfig?.units.orEmpty() },
                                     allHandles = { currentMentionNicknamesConfig?.allHandles.orEmpty() },
                                     activeTypedHandleStart = { mentionEditTracker.activeTypedHandleStart },

@@ -4,6 +4,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import build.raft.app.ComposerMentionAtomicBackspaceExpansion
+import build.raft.app.ComposerMentionAtomicBackspaceState
 import build.raft.app.ComposerMentionCandidate
 import build.raft.app.ComposerMentionEditTracker
 import build.raft.app.ComposerMentionUnit
@@ -318,6 +320,67 @@ class ComposerMentionNicknamesTest {
                 activeTypedHandleStart = tracker.activeTypedHandleStart,
             ),
         )
+    }
+
+    @Test
+    fun atomicBackspaceStateHandlesIosTwoStepTouchKeyboardAndGuardsCutAndReplace() {
+        val artin = ThreadSendMessageMention(type = ComposerStructuredMentionUserType, id = "u-artin", name = "artin")
+        val units =
+            buildComposerMentionUnits(
+                selectedMentions = listOf(artin),
+                candidates = listOf(candidate(artin, "artin")),
+                namesakeCandidates = listOf(MentionNamesakeCandidate(ComposerStructuredMentionUserType, artin.id, artin.name, "artin")),
+            )
+        val handles = setOf("artin")
+        val state = ComposerMentionAtomicBackspaceState()
+
+        // iOS BS1: trailing space removed in two steps (7-7 -> 6-7, then 6-7 -> 6-6); mention stays intact.
+        assertNull(state.resolveExpansion("@artin ", "@artin ", TextRange(7), TextRange(6, 7), units, handles, null))
+        assertNull(state.resolveExpansion("@artin ", "@artin", TextRange(6, 7), TextRange(6), units, handles, null))
+
+        // iOS BS2: two-step select-then-delete (6-6 -> 5-6, then 5-6 -> 5-5) expands to remove `@artin` atomically.
+        assertNull(state.resolveExpansion("@artin", "@artin", TextRange(6), TextRange(5, 6), units, handles, null))
+        val expansion = state.resolveExpansion("@artin", "@arti", TextRange(5, 6), TextRange(5), units, handles, null)
+        assertEquals(ComposerMentionAtomicBackspaceExpansion(deleteStart = 0, deleteEnd = 5), expansion)
+        assertEquals("", "@arti".removeRange(expansion!!.deleteStart, expansion.deleteEnd))
+
+        // Mid-sentence iOS two-step Backspace with reversed selection range (9-9 -> 9-8, then 9-8 -> 8-8).
+        val midSource = "hi @artin world"
+        val midAfterIme = "hi @arti world"
+        assertNull(state.resolveExpansion(midSource, midSource, TextRange(9), TextRange(9, 8), units, handles, null))
+        val midExpansion = state.resolveExpansion(midSource, midAfterIme, TextRange(9, 8), TextRange(8), units, handles, null)
+        assertEquals(ComposerMentionAtomicBackspaceExpansion(deleteStart = 3, deleteEnd = 8), midExpansion)
+        assertEquals("hi  world", midAfterIme.removeRange(midExpansion!!.deleteStart, midExpansion.deleteEnd))
+
+        // Direct single-code-point tail delete (even if step 1 bypassed InputTransformation) still expands.
+        val directState = ComposerMentionAtomicBackspaceState()
+        assertEquals(
+            ComposerMentionAtomicBackspaceExpansion(deleteStart = 0, deleteEnd = 5),
+            directState.resolveExpansion("@artin", "@arti", TextRange(5, 6), TextRange(5), units, handles, null),
+        )
+
+        // Android single-step collapsed Backspace continues to expand.
+        assertEquals(
+            ComposerMentionAtomicBackspaceExpansion(deleteStart = 0, deleteEnd = 5),
+            directState.resolveExpansion("@artin", "@arti", TextRange(6), TextRange(5), units, handles, null),
+        )
+
+        // Whole-mention Cut/Delete is already complete and must NOT expand further.
+        assertNull(directState.resolveExpansion("@artin", "", TextRange(0, 6), TextRange(0), units, handles, null))
+
+        // Manual multi-character partial selection Cut (`in` -> 4..6) without step 1 must NOT expand.
+        assertNull(directState.resolveExpansion("@artin", "@art", TextRange(4, 6), TextRange(4), units, handles, null))
+
+        // Replacing a selected tail char (`n` -> `x`) is not a deletion and must NOT expand.
+        assertNull(directState.resolveExpansion("@artin", "@artix", TextRange(5, 6), TextRange(6), units, handles, null))
+
+        // Active typed handle (user typed `@artin` without picking) deletes 1 char normally.
+        assertNull(directState.resolveExpansion("@artin", "@arti", TextRange(5, 6), TextRange(5), units, handles, activeTypedHandleStart = 0))
+
+        // Stale step-1 pending selection is cleared by an intervening cursor move.
+        assertNull(state.resolveExpansion("@artin", "@artin", TextRange(6), TextRange(4, 6), units, handles, null))
+        assertNull(state.resolveExpansion("@artin", "@artin", TextRange(4, 6), TextRange(4, 6), units, handles, null))
+        assertNull(state.resolveExpansion("@artin", "@art", TextRange(4, 6), TextRange(4), units, handles, null))
     }
 
     @Test
