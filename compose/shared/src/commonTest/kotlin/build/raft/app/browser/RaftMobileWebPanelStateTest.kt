@@ -996,6 +996,40 @@ class RaftMobileWebPanelStateTest {
     }
 
     @Test
+    fun jsDialogStateConfirmsBeforeUnloadWhenHiddenAndCancelsAlreadyShownOnVisibilityLoss() {
+        val state = RaftWebJsDialogState(initialVisible = false)
+        val hiddenResults = mutableListOf<WebJsDialogResult>()
+        val hiddenBeforeUnload =
+            WebJsDialogRequest(
+                kind = WebJsDialogKind.BeforeUnload,
+                originUrl = "https://docs.example.com",
+                message = "Leave?",
+                onResult = { hiddenResults += it },
+            )
+        state.show(hiddenBeforeUnload)
+        assertNull(state.activeRequest)
+        assertTrue(hiddenBeforeUnload.isSettled)
+        assertEquals(listOf<WebJsDialogResult>(WebJsDialogResult.Confirm(true)), hiddenResults)
+
+        state.onVisibilityChanged(true)
+        val shownResults = mutableListOf<WebJsDialogResult>()
+        val shownBeforeUnload =
+            WebJsDialogRequest(
+                kind = WebJsDialogKind.BeforeUnload,
+                originUrl = "https://docs.example.com",
+                message = "Leave?",
+                onResult = { shownResults += it },
+            )
+        state.show(shownBeforeUnload)
+        assertEquals(shownBeforeUnload, state.activeRequest)
+
+        state.onVisibilityChanged(false)
+        assertNull(state.activeRequest)
+        assertTrue(shownBeforeUnload.isSettled)
+        assertEquals(listOf<WebJsDialogResult>(WebJsDialogResult.Confirm(false)), shownResults)
+    }
+
+    @Test
     fun multiPageCoordinatorEnforcesFivePageCapTwoLiveLruHibernationAndSessionClear() {
         val releasedTokens = mutableListOf<String>()
         val evictedKeepAliveKeys = mutableListOf<String>()

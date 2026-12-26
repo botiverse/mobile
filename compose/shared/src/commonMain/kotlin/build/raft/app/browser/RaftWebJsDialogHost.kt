@@ -44,9 +44,11 @@ internal const val RAFT_WEB_LEAVE_PAGE_LEAVE_TAG = "raft_web_leave_page_leave"
  * `beforeunload`).
  *
  * Enforces the foreground-only rule: while [visible] is false (panel collapsed, hidden, or
- * covered by another modal), incoming requests are immediately cancelled without showing UI, and
- * transitioning [visible] from `true` to `false` immediately cancels any open dialog so WebKit /
- * Chromium never blocks waiting on a hidden page.
+ * covered by another modal), incoming `alert`/`confirm`/`prompt` requests are immediately
+ * cancelled without showing UI, while incoming `beforeunload` requests fail open (`confirm()`)
+ * so an unshown dialog never traps a page reload or navigation; transitioning [visible] from
+ * `true` to `false` immediately cancels any already-open dialog so WebKit / Chromium never blocks
+ * waiting on a hidden page.
  */
 internal class RaftWebJsDialogState(
     initialVisible: Boolean = true,
@@ -63,8 +65,13 @@ internal class RaftWebJsDialogState(
     }
 
     fun show(request: WebJsDialogRequest) {
-        if (!visible || request.isSettled) {
-            request.cancel()
+        if (request.isSettled) return
+        if (!visible) {
+            if (request.kind == WebJsDialogKind.BeforeUnload) {
+                request.confirm()
+            } else {
+                request.cancel()
+            }
             return
         }
         val previous = activeRequest
