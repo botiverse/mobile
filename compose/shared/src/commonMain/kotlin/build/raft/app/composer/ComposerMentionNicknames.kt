@@ -655,8 +655,8 @@ internal fun composerMentionAtomicBackspaceRange(
 }
 
 /**
- * Mobile touch-keyboard atomic Backspace [InputTransformation]: when the IME deletes the single
- * last character of a finished mention unit (`[unit.to - 1, unit.to)`) with no active composition,
+ * Mobile touch-keyboard atomic Backspace [InputTransformation]: when the IME deletes backward
+ * from the end of a finished mention unit (`[unit.from, unit.to)`) with no active composition,
  * expand the deletion to remove the whole `@handle` unit atomically.
  */
 internal fun composerMentionAtomicBackspaceInputTransformation(
@@ -671,13 +671,13 @@ internal fun composerMentionAtomicBackspaceInputTransformation(
     if (!origSel.collapsed) return@InputTransformation
     val origText = originalText.toString()
     val newText = asCharSequence().toString()
-    if (origText.length - newText.length != 1) return@InputTransformation
     val caret = origSel.start.coerceIn(0, origText.length)
-    if (caret <= 0) return@InputTransformation
-    val deletedIndex = caret - 1
-    // Confirm the edit was strictly a single-char backward delete at caret - 1.
-    if (!origText.regionMatches(0, newText, 0, deletedIndex)) return@InputTransformation
-    if (!origText.regionMatches(caret, newText, deletedIndex, origText.length - caret)) return@InputTransformation
+    val deletedLen = origText.length - newText.length
+    if (deletedLen <= 0 || deletedLen > caret) return@InputTransformation
+    val deletedStart = caret - deletedLen
+    // Confirm the edit was strictly a backward delete ending at caret.
+    if (!origText.regionMatches(0, newText, 0, deletedStart)) return@InputTransformation
+    if (!origText.regionMatches(caret, newText, deletedStart, origText.length - caret)) return@InputTransformation
     val range =
         composerMentionAtomicBackspaceRange(
             source = origText,
@@ -687,8 +687,10 @@ internal fun composerMentionAtomicBackspaceInputTransformation(
             composingRange = null,
             activeTypedHandleStart = activeTypedHandleStart(),
         ) ?: return@InputTransformation
-    if (range.first < deletedIndex && deletedIndex <= length) {
-        replace(range.first, deletedIndex, "")
+    // Only expand when the IME deleted inside the mention unit (e.g. 1 char or surrogate pair);
+    // if the IME already deleted up to or past range.first, leave it alone.
+    if (range.first < deletedStart && deletedStart <= length) {
+        replace(range.first, deletedStart, "")
         selection = TextRange(range.first.coerceIn(0, length))
     }
 }
@@ -801,12 +803,16 @@ internal class ComposerMentionEditTracker {
         val mentions: List<PlacedMention>,
     )
 
-    var activeTypedHandleStart: Int? = null
+    var activeTypedHandleStart: Int? by mutableStateOf(null)
         private set
 
     private val changedMentions = ArrayList<PlacedMention>()
     private val lostHistory = ArrayList<PlacedMention>()
     private var cutSnapshot: CutSnapshot? = null
+
+    fun clearActiveTypedHandle() {
+        activeTypedHandleStart = null
+    }
 
     fun forgetDraftState() {
         activeTypedHandleStart = null

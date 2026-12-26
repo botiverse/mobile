@@ -3190,9 +3190,13 @@ private fun ThreadComposerContentLeafBody(
         }.collect { snapshot ->
             if (snapshot == null) return@collect
             if (snapshot == editorOwner.lastObservedSnapshot) {
-                // Programmatic restore/clear already marked this snapshot observed: sync armed
-                // state without emitting a false first_char_latency sample.
+                // Programmatic restore/clear/suggestion-pick already marked this snapshot observed:
+                // sync armed state without emitting a false first_char_latency sample, and reconcile
+                // activeTypedHandleStart so accepting `@artin ` does not leave it stuck at `@`.
                 firstCharLatencyTracker.syncProgrammaticText(snapshot.text)
+                if (currentMentionNicknamesConfig != null) {
+                    mentionEditTracker.onSelectionChanged(snapshot.text, snapshot.selection)
+                }
                 return@collect
             }
             val previousText = editorOwner.lastPublishedText
@@ -3838,6 +3842,7 @@ private fun ThreadComposerContentLeafBody(
         if (!editorOwner.applyProgrammaticText(editorOwner.editorSessionId, edit.text, cursor = edit.cursor, publishAsSynced = true)) {
             return false
         }
+        mentionEditTracker.clearActiveTypedHandle()
         suggestionSelectionDispatcher.updateDraft(
             text = edit.text,
             selectionStart = edit.cursor,
@@ -4073,6 +4078,7 @@ private fun ThreadComposerContentLeafBody(
                 return@let
             }
             if (!editorOwner.applyProgrammaticText(editorSessionId, edit.text, cursor = edit.cursor, publishAsSynced = true)) return@let
+            mentionEditTracker.clearActiveTypedHandle()
             suggestionSelectionDispatcher.updateDraft(
                 text = edit.text,
                 selectionStart = edit.cursor,
@@ -4439,6 +4445,7 @@ private fun ThreadComposerContentLeafBody(
                     return@onCommit
                 }
                 if (!editorOwner.applyProgrammaticText(editorSessionId, edit.text, cursor = edit.cursor, publishAsSynced = true)) return@onCommit
+                mentionEditTracker.clearActiveTypedHandle()
                 suggestionSelectionDispatcher.updateDraft(
                     text = edit.text,
                     selectionStart = edit.cursor,
