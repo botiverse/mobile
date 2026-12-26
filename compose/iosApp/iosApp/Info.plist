@@ -84,6 +84,12 @@
                         <key>UISceneDelegateClassName</key>
                         <string>$(PRODUCT_MODULE_NAME).RaftIosSceneDelegate</string>
                     </dict>
+                    <dict>
+                        <key>UISceneConfigurationName</key>
+                        <string>Artifact Window Configuration</string>
+                        <key>UISceneDelegateClassName</key>
+                        <string>$(PRODUCT_MODULE_NAME).RaftIosArtifactSceneDelegate</string>
+                    </dict>
                 </array>
             </dict>
         </dict>
@@ -116,6 +122,7 @@
         <key>NSUserActivityTypes</key>
         <array>
             <string>INSendMessageIntent</string>
+            <string>build.raft.app.artifact.window</string>
         </array>
         <key>ITSAppUsesNonExemptEncryption</key>
         <false/>

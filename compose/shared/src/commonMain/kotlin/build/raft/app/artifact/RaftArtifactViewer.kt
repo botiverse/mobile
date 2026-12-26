@@ -56,6 +56,15 @@ import kotlinx.serialization.json.Json
  * sign-out or a switch, nothing reused for an unknown subject; a 403/404 replaces the screen and
  * drops the cached copy; a frame ticket is never held by the app at all.
  */
+/** Account-level subject shared across every server in the same environment/account. */
+internal data class RaftArtifactViewerAccountSubject(
+    val webOrigin: String,
+    val environmentId: String,
+    val accountId: String,
+)
+
+internal const val RAFT_ARTIFACT_VIEWER_STANDALONE_WINDOW_SLOT_SUFFIX = "|win=standalone"
+
 internal data class RaftArtifactViewerScope(
     /** `https://host[:port]` of the environment's web app. */
     val webOrigin: String,
@@ -63,6 +72,9 @@ internal data class RaftArtifactViewerScope(
     val accountId: String,
     val serverId: String,
 ) {
+    val accountSubject: RaftArtifactViewerAccountSubject
+        get() = RaftArtifactViewerAccountSubject(webOrigin, environmentId, accountId)
+
     /**
      * Server-wide keep-alive key: used by the legacy single-slot `RaftSandboxWebView` host
      * (`mobile_web_container_v1=false`) and as the shared prewarm slot (`raft-app-warm`) before a
@@ -76,20 +88,23 @@ internal data class RaftArtifactViewerScope(
     /**
      * Per-artifact keep-alive slot key for `compose/web-container`'s multi-slot LRU pool
      * (`#wg-mobile-feedback:#335`): isolates parked WebViews by scope, Artifact (`target.key`:
-     * canonical ID + optional pinned version), and the boot-latched embed context
-     * (`hostConversation`, `hostHead`, `lang`) so switching between Artifacts preserves each live
-     * React tree, Porthole sandbox iframe, and scroll position without reloading.
+     * canonical ID + optional pinned version), the boot-latched embed context
+     * (`hostConversation`, `hostHead`, `lang`), and standalone-window isolation
+     * (`|win=standalone`, `#proj-mobile:#742`) so standalone windows never collide with or steal
+     * main-window column WebViews.
      */
     fun artifactKeepAliveKey(
         target: ArtifactLinkTarget,
         conversationId: String? = null,
         hostHead: Int? = null,
         langTag: String? = null,
+        standaloneWindow: Boolean = false,
     ): String {
         val conv = raftArtifactViewerHostConversationOrNull(conversationId).orEmpty()
         val head = raftArtifactViewerHostHeadOrNull(hostHead)?.toString().orEmpty()
         val lang = raftEmbeddedWebLangOrNull(langTag).orEmpty()
-        return "$artifactKeepAlivePrefix${target.key}|conv=$conv|head=$head|lang=$lang"
+        val windowSuffix = if (standaloneWindow) RAFT_ARTIFACT_VIEWER_STANDALONE_WINDOW_SLOT_SUFFIX else ""
+        return "$artifactKeepAlivePrefix${target.key}|conv=$conv|head=$head|lang=$lang$windowSuffix"
     }
 
     companion object {
@@ -125,17 +140,22 @@ internal data class RaftArtifactViewerHeader(
 /**
  * The viewer's memory across opens: last headers, and per-slot metadata for kept WebView documents
  * (both legacy single-slot `scope.keepAliveKey` and multi-slot `scope.artifactKeepAliveKey(...)`).
- * One scope at a time: a different scope (another account, server or environment) clears everything
- * first, and a null scope (unknown subject) reads and writes nothing.
+ *
+ * Scoped by `(webOrigin, environmentId, accountId)` with per-server isolation (`#proj-mobile:#742`):
+ * switching servers within the same account preserves each server's cached headers and parked
+ * WebViews (so switching servers in the main window never evicts an open iPad Artifact window on
+ * another server), while switching account/environment/origin or signing out clears everything.
+ * A null scope (unknown subject) reads and writes nothing.
  */
 internal class RaftArtifactViewerCache(
     private val maxEntries: Int = 64,
-    /** Every kept document must be dropped (another scope, sign-out). */
+    /** Every kept document must be dropped (another account/origin/environment, sign-out). */
     private val onKeptDocumentDropped: () -> Unit = {},
     /** One specific kept slot must be dropped (403/404, load error, stale slot). */
     private val onKeptSlotDropped: (String) -> Unit = { onKeptDocumentDropped() },
 ) {
     private data class KeptSlotState(
+        val serverId: String,
         val document: RaftArtifactKeptDocument? = null,
         /** [raftArtifactViewerSessionMark] of the access token this slot was booted/synced with. */
         val sessionMark: Int? = null,
@@ -147,20 +167,23 @@ internal class RaftArtifactViewerCache(
         val langTag: String? = null,
         /** True once a viewer showing a real Artifact (not just `raft-app-warm`) was parked from this slot. */
         val renderedArtifact: Boolean = false,
+        /** True for a standalone iPad Artifact window slot (`|win=standalone`). */
+        val standaloneWindow: Boolean = false,
     )
 
-    private var scope: RaftArtifactViewerScope? = null
-    private val headers = LinkedHashMap<String, RaftArtifactViewerHeader>()
+    private var accountSubject: RaftArtifactViewerAccountSubject? = null
+    private val headers = LinkedHashMap<Pair<String, String>, RaftArtifactViewerHeader>()
     private val keptSlots = LinkedHashMap<String, KeptSlotState>()
 
     fun header(scope: RaftArtifactViewerScope?, id: String): RaftArtifactViewerHeader? =
-        if (scope == null || scope != this.scope) null else headers[id]
+        if (!matchesAccount(scope)) null else headers[scope!!.serverId to id]
 
     fun remember(scope: RaftArtifactViewerScope?, header: RaftArtifactViewerHeader) {
         if (scope == null || header.id.isBlank()) return
         adopt(scope)
-        headers.remove(header.id)
-        headers[header.id] = header
+        val key = scope.serverId to header.id
+        headers.remove(key)
+        headers[key] = header
         while (headers.size > maxEntries) headers.remove(headers.keys.first())
     }
 
@@ -183,12 +206,16 @@ internal class RaftArtifactViewerCache(
             dropKeptSlot(slotKey)
             return false
         }
-        val existing = keptSlots.remove(slotKey)
+        val existing = keptSlots.remove(slotKey)?.takeIf { it.serverId == scope.serverId }
         keptSlots[slotKey] =
-            (existing ?: KeptSlotState()).copy(
+            (existing ?: KeptSlotState(
+                serverId = scope.serverId,
+                standaloneWindow = slotKey.endsWith(RAFT_ARTIFACT_VIEWER_STANDALONE_WINDOW_SLOT_SUFFIX),
+            )).copy(
                 document = RaftArtifactKeptDocument(target, documentUrl),
                 sessionMark = raftArtifactViewerSessionMark(accessToken),
                 renderedArtifact = renderedArtifact ?: existing?.renderedArtifact ?: false,
+                standaloneWindow = existing?.standaloneWindow == true || slotKey.endsWith(RAFT_ARTIFACT_VIEWER_STANDALONE_WINDOW_SLOT_SUFFIX),
             )
         trimKeptSlots()
         return true
@@ -212,12 +239,14 @@ internal class RaftArtifactViewerCache(
         keptSlots.remove(slotKey)
         keptSlots[slotKey] =
             KeptSlotState(
+                serverId = scope.serverId,
                 document = null,
                 sessionMark = raftArtifactViewerSessionMark(accessToken),
                 conversation = raftArtifactViewerHostConversationOrNull(conversationId),
                 hostHead = raftArtifactViewerHostHeadOrNull(hostHead),
                 langTag = raftEmbeddedWebLangOrNull(langTag),
                 renderedArtifact = false,
+                standaloneWindow = slotKey.endsWith(RAFT_ARTIFACT_VIEWER_STANDALONE_WINDOW_SLOT_SUFFIX),
             )
         trimKeptSlots()
     }
@@ -230,8 +259,12 @@ internal class RaftArtifactViewerCache(
         langTag: String? = null,
         slotKey: String = scope?.keepAliveKey.orEmpty(),
     ) {
-        if (scope == null || scope != this.scope || slotKey.isBlank()) return
-        val existing = keptSlots.remove(slotKey) ?: KeptSlotState()
+        if (!matchesAccount(scope) || slotKey.isBlank()) return
+        val existing = keptSlots.remove(slotKey)?.takeIf { it.serverId == scope!!.serverId }
+            ?: KeptSlotState(
+                serverId = scope!!.serverId,
+                standaloneWindow = slotKey.endsWith(RAFT_ARTIFACT_VIEWER_STANDALONE_WINDOW_SLOT_SUFFIX),
+            )
         keptSlots[slotKey] =
             existing.copy(
                 conversation = raftArtifactViewerHostConversationOrNull(conversationId),
@@ -247,8 +280,7 @@ internal class RaftArtifactViewerCache(
         accessToken: String,
         slotKey: String = scope?.keepAliveKey.orEmpty(),
     ) {
-        if (scope == null || scope != this.scope || slotKey.isBlank()) return
-        val existing = keptSlots[slotKey] ?: return
+        val existing = slotFor(scope, slotKey) ?: return
         keptSlots[slotKey] = existing.copy(sessionMark = raftArtifactViewerSessionMark(accessToken))
     }
 
@@ -258,11 +290,14 @@ internal class RaftArtifactViewerCache(
         fromSlotKey: String,
         toSlotKey: String,
     ): Boolean {
-        if (scope == null || scope != this.scope || fromSlotKey.isBlank() || toSlotKey.isBlank()) return false
-        if (fromSlotKey == toSlotKey) return fromSlotKey in keptSlots
-        val existing = keptSlots.remove(fromSlotKey) ?: return false
+        if (!matchesAccount(scope) || fromSlotKey.isBlank() || toSlotKey.isBlank()) return false
+        if (fromSlotKey == toSlotKey) return slotFor(scope, fromSlotKey) != null
+        val existing = slotFor(scope, fromSlotKey) ?: return false
+        keptSlots.remove(fromSlotKey)
         keptSlots.remove(toSlotKey)
-        keptSlots[toSlotKey] = existing
+        keptSlots[toSlotKey] = existing.copy(
+            standaloneWindow = toSlotKey.endsWith(RAFT_ARTIFACT_VIEWER_STANDALONE_WINDOW_SLOT_SUFFIX),
+        )
         trimKeptSlots()
         return true
     }
@@ -273,14 +308,14 @@ internal class RaftArtifactViewerCache(
         target: ArtifactLinkTarget,
         slotKey: String = scope?.keepAliveKey.orEmpty(),
     ): Boolean =
-        scope != null && scope == this.scope && keptSlots[slotKey]?.document?.target?.key == target.key
+        slotFor(scope, slotKey)?.document?.target?.key == target.key
 
     /** Whether [slotKey] has already rendered and parked a real Artifact (not just `raft-app-warm`). */
     fun keptDocumentRenderedArtifact(
         scope: RaftArtifactViewerScope?,
         slotKey: String = scope?.keepAliveKey.orEmpty(),
     ): Boolean =
-        scope != null && scope == this.scope && keptSlots[slotKey]?.renderedArtifact == true
+        slotFor(scope, slotKey)?.renderedArtifact == true
 
     /** Whether [slotKey]'s recorded session token matches [accessToken]. */
     fun keptDocumentSessionMatches(
@@ -288,8 +323,7 @@ internal class RaftArtifactViewerCache(
         accessToken: String,
         slotKey: String = scope?.keepAliveKey.orEmpty(),
     ): Boolean {
-        if (scope == null || scope != this.scope) return false
-        val mark = keptSlots[slotKey]?.sessionMark ?: return false
+        val mark = slotFor(scope, slotKey)?.sessionMark ?: return false
         return mark == raftArtifactViewerSessionMark(accessToken)
     }
 
@@ -306,8 +340,7 @@ internal class RaftArtifactViewerCache(
         langTag: String? = null,
         slotKey: String = scope?.keepAliveKey.orEmpty(),
     ): Boolean {
-        if (scope == null || scope != this.scope) return false
-        val slot = keptSlots[slotKey] ?: return false
+        val slot = slotFor(scope, slotKey) ?: return false
         return slot.sessionMark != null &&
             slot.sessionMark == raftArtifactViewerSessionMark(accessToken) &&
             slot.conversation == raftArtifactViewerHostConversationOrNull(conversationId) &&
@@ -315,15 +348,37 @@ internal class RaftArtifactViewerCache(
             slot.langTag == raftEmbeddedWebLangOrNull(langTag)
     }
 
-    /** 403/404 (the Artifact is gone or not theirs): its header and any kept slots showing it go. */
+    /** 403/404 (the Artifact is gone or not theirs): its header and any kept slots showing it in [scope] go. */
     fun evict(scope: RaftArtifactViewerScope?, id: String) {
-        if (scope == null || scope != this.scope) return
+        if (!matchesAccount(scope)) return
+        val serverId = scope!!.serverId
         val canonical = artifactCanonicalId(id)
-        headers.remove(id)
-        headers.remove(canonical)
+        headers.remove(serverId to id)
+        headers.remove(serverId to canonical)
         val matchingSlots =
             keptSlots.entries
-                .filter { (_, slot) -> slot.document?.target?.canonicalId == canonical }
+                .filter { (_, slot) -> slot.serverId == serverId && slot.document?.target?.canonicalId == canonical }
+                .map { it.key }
+        for (slotKey in matchingSlots) {
+            dropKeptSlot(slotKey)
+        }
+    }
+
+    /**
+     * Drops any standalone-window keep-alive slots belonging to ([serverId], [canonicalArtifactId])
+     * without disturbing main-window slots or other servers (`#proj-mobile:#742`).
+     */
+    fun dropStandaloneSlots(serverId: String, canonicalArtifactId: String) {
+        val cleanServer = serverId.trim()
+        val canonical = artifactCanonicalId(canonicalArtifactId)
+        if (cleanServer.isEmpty() || canonical.isEmpty()) return
+        val matchingSlots =
+            keptSlots.entries
+                .filter { (_, slot) ->
+                    slot.standaloneWindow &&
+                        slot.serverId == cleanServer &&
+                        (slot.document == null || slot.document.target.canonicalId == canonical)
+                }
                 .map { it.key }
         for (slotKey in matchingSlots) {
             dropKeptSlot(slotKey)
@@ -338,7 +393,9 @@ internal class RaftArtifactViewerCache(
         scope: RaftArtifactViewerScope?,
         slotKey: String = scope?.keepAliveKey.orEmpty(),
     ) {
-        if (scope == null || scope != this.scope || slotKey.isBlank()) return
+        if (!matchesAccount(scope) || slotKey.isBlank()) return
+        val existing = keptSlots[slotKey]
+        if (existing != null && existing.serverId != scope!!.serverId) return
         dropKeptSlot(slotKey)
     }
 
@@ -347,24 +404,33 @@ internal class RaftArtifactViewerCache(
         scope: RaftArtifactViewerScope?,
         slotKey: String,
     ) {
-        if (scope == null || scope != this.scope || slotKey.isBlank()) return
+        if (slotFor(scope, slotKey) == null) return
         keptSlots.remove(slotKey)
     }
 
-    /** Sign-out, an account/server/environment switch. */
+    /** Sign-out, an account or environment switch. */
     fun clear() {
-        scope = null
+        accountSubject = null
         headers.clear()
         keptSlots.clear()
         onKeptDocumentDropped()
     }
 
+    private fun matchesAccount(scope: RaftArtifactViewerScope?): Boolean =
+        scope != null && scope.accountSubject == accountSubject
+
+    private fun slotFor(scope: RaftArtifactViewerScope?, slotKey: String): KeptSlotState? {
+        if (!matchesAccount(scope) || slotKey.isBlank()) return null
+        return keptSlots[slotKey]?.takeIf { it.serverId == scope!!.serverId }
+    }
+
     private fun adopt(next: RaftArtifactViewerScope) {
-        if (scope == next) return
-        // Another subject: nothing of the previous one survives (a first scope has nothing to drop;
-        // a WebView prewarmed for it is keyed by the same scope).
-        if (scope != null) clear()
-        scope = next
+        val nextAccount = next.accountSubject
+        if (accountSubject == nextAccount) return
+        // Another account/environment/origin: nothing of the previous subject survives.
+        // Same account across another server stays isolated per serverId without clearing.
+        if (accountSubject != null) clear()
+        accountSubject = nextAccount
     }
 
     private fun dropKeptSlot(slotKey: String) {
@@ -405,9 +471,12 @@ internal fun raftArtifactViewerSlotKey(
     hostHead: Int? = null,
     langTag: String? = null,
     useMultiSlot: Boolean = true,
+    standaloneWindow: Boolean = false,
 ): String =
     if (useMultiSlot) {
-        scope.artifactKeepAliveKey(target, conversationId, hostHead, langTag)
+        scope.artifactKeepAliveKey(target, conversationId, hostHead, langTag, standaloneWindow)
+    } else if (standaloneWindow) {
+        "${scope.keepAliveKey}$RAFT_ARTIFACT_VIEWER_STANDALONE_WINDOW_SLOT_SUFFIX"
     } else {
         scope.keepAliveKey
     }
@@ -526,9 +595,11 @@ internal fun raftArtifactViewerInitialWarmBarReady(
     desktopModeOffered: Boolean? = null,
     /** Whether the float window is offered here ([raftArtifactViewerOffersFloatWindow]); checked with [desktopModeOffered]. */
     floatWindowOffered: Boolean = true,
+    /** True when hosted in an independent standalone iPad Artifact window (`|win=standalone`). */
+    standaloneWindow: Boolean = false,
 ): Boolean {
     if (reloadIfShowsTarget || scope == null || accessToken.isNullOrBlank()) return false
-    val slotKey = raftArtifactViewerSlotKey(scope, target, conversationId, hostHead, langTag, useMultiSlot)
+    val slotKey = raftArtifactViewerSlotKey(scope, target, conversationId, hostHead, langTag, useMultiSlot, standaloneWindow)
     val kept = readKept(slotKey) ?: return false
     if (!raftArtifactViewerKeptDocumentHasEmbedContract(kept)) return false
     if (desktopModeOffered != null && !raftArtifactViewerKeptDocumentHostMenuMatches(kept, desktopModeOffered, floatWindowOffered)) return false
@@ -560,15 +631,16 @@ internal fun resolveRaftArtifactViewerKeptSlot(
     promoteKept: (fromKey: String, toKey: String) -> Boolean = ::raftWebViewKeepAlivePromote,
     dropKept: (String) -> Unit = ::raftWebViewKeepAliveDrop,
     onDroppedReason: (String) -> Unit = {},
-    /**
-     * Whether Desktop Mode is offered where it opens: a kept or warm document booted with the other `hostMenu`
+    /** Whether Desktop Mode is offered where it opens: a kept or warm document booted with the other `hostMenu`
      * ([raftArtifactViewerKeptDocumentHostMenuMatches]) is dropped; null: not checked.
      */
     desktopModeOffered: Boolean? = null,
     /** Whether the float window is offered where it opens ([raftArtifactViewerOffersFloatWindow]); checked with [desktopModeOffered]. */
     floatWindowOffered: Boolean = true,
+    /** True when hosted in an independent standalone iPad Artifact window (`|win=standalone`). */
+    standaloneWindow: Boolean = false,
 ): RaftArtifactKeptResolution {
-    val primarySlotKey = raftArtifactViewerSlotKey(scope, target, conversationId, hostHead, langTag, useMultiSlot)
+    val primarySlotKey = raftArtifactViewerSlotKey(scope, target, conversationId, hostHead, langTag, useMultiSlot, standaloneWindow)
     val directCandidate = readKept(primarySlotKey)
     if (directCandidate != null) {
         if (!raftArtifactViewerKeptDocumentHasEmbedContract(directCandidate)) {
@@ -611,7 +683,7 @@ internal fun resolveRaftArtifactViewerKeptSlot(
         }
     }
 
-    if (useMultiSlot) {
+    if (useMultiSlot && !standaloneWindow) {
         val prewarmKey = scope.keepAliveKey
         val warmCandidate = readKept(prewarmKey)
         if (warmCandidate != null) {
@@ -846,11 +918,15 @@ internal fun raftArtifactViewerHostMenu(
 
 /**
  * Whether the float window is offered for a viewer: not in the Artifact column (the column has no float window; the
- * App ignores `#host=float-window` there), and only where the platform has the in-app browser it floats in. Only what
- * is known when the document boots: `hostMenu` is latched then.
+ * App ignores `#host=float-window` there), not in a standalone Artifact window (`#proj-mobile:#742`), and only where
+ * the platform has the in-app browser it floats in. Only what is known when the document boots: `hostMenu` is latched then.
  */
-internal fun raftArtifactViewerOffersFloatWindow(inColumn: Boolean, supportsInAppBrowser: Boolean): Boolean =
-    !inColumn && supportsInAppBrowser
+internal fun raftArtifactViewerOffersFloatWindow(
+    inColumn: Boolean,
+    supportsInAppBrowser: Boolean,
+    standaloneWindow: Boolean = false,
+): Boolean =
+    !inColumn && !standaloneWindow && supportsInAppBrowser
 
 /**
  * The App items the `hostMenu` in [url]'s query names (empty: none). The commas may come back encoded (`%2C`) from an
