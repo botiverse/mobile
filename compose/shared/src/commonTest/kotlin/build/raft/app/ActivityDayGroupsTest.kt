@@ -124,15 +124,27 @@ class ActivityDayGroupsTest {
         assertEquals(ActivityRowTime.Hours(1), activityRowTime("2026-11-05T10:01:00Z", ctx))
         assertEquals(ActivityRowTime.Hours(11), activityRowTime("2026-11-05T00:30:00Z", ctx))
         assertEquals(
-            ActivityRowTime.Older(clock = "17:20", day = ActivityRowTimeDay.Yesterday),
+            ActivityRowTime.Older(
+                clock = "17:20",
+                day = ActivityRowTimeDay.Yesterday,
+                shortDate = ActivityRowShortDate.MonthDay(month = 11, day = 4),
+            ),
             activityRowTime("2026-11-04T17:20:00Z", ctx),
         )
         assertEquals(
-            ActivityRowTime.Older(clock = "9:05", day = ActivityRowTimeDay.Weekday(day(2026, 11, 1))),
+            ActivityRowTime.Older(
+                clock = "9:05",
+                day = ActivityRowTimeDay.Weekday(day(2026, 11, 1)),
+                shortDate = ActivityRowShortDate.MonthDay(month = 11, day = 1),
+            ),
             activityRowTime("2026-11-01T09:05:00Z", ctx),
         )
         assertEquals(
-            ActivityRowTime.Older(clock = "9:05", day = ActivityRowTimeDay.Date(ActivityDayLabel.Date(day(2025, 10, 21), withYear = true))),
+            ActivityRowTime.Older(
+                clock = "9:05",
+                day = ActivityRowTimeDay.Date(ActivityDayLabel.Date(day(2025, 10, 21), withYear = true)),
+                shortDate = ActivityRowShortDate.IsoDate("2025-10-21"),
+            ),
             activityRowTime("2025-10-21T09:05:00Z", ctx),
         )
         assertNull(activityRowTime("not a time", ctx))
@@ -140,8 +152,76 @@ class ActivityDayGroupsTest {
     }
 
     @Test
+    fun datedPinnedRowTimeUsesShortDateSameYearIsoEarlierYearAndStaysVisibleAtRest() {
+        // Under 1 hour across midnight stays Minutes even when dated = true.
+        val justAfterMidnight = context(nowEpochMillis = epochMillis("2026-11-05T00:04:00Z"))
+        assertEquals(ActivityRowTime.Minutes(6), activityRowTime("2026-11-04T23:58:00Z", justAfterMidnight))
+
+        // Jan 1 looking back at Dec 31 (yesterday, earlier year) uses ISO date for shortDate.
+        val newYearsDay = context(nowEpochMillis = epochMillis("2026-01-01T12:00:00Z"))
+        assertEquals(
+            ActivityRowTime.Older(
+                clock = "17:20",
+                day = ActivityRowTimeDay.Yesterday,
+                shortDate = ActivityRowShortDate.IsoDate("2025-12-31"),
+            ),
+            activityRowTime("2025-12-31T17:20:00Z", newYearsDay),
+        )
+
+        val older =
+            ActivityRowTime.Older(
+                clock = "17:20",
+                day = ActivityRowTimeDay.Yesterday,
+                shortDate = ActivityRowShortDate.MonthDay(month = 11, day = 4),
+            )
+        // With a day heading (dated = false), fine pointer reveals the clock only on hover.
+        assertFalse(older.shown(RaftPointerInput.Fine, pointerHovering = false, dated = false))
+        assertTrue(older.shown(RaftPointerInput.Fine, pointerHovering = true, dated = false))
+        // Without a day heading (dated = true, pinned group), the short date shows at rest on every input.
+        assertTrue(older.shown(RaftPointerInput.Fine, pointerHovering = false, dated = true))
+        assertTrue(older.shown(RaftPointerInput.Touch, pointerHovering = false, dated = true))
+
+        // Per-instant DST offset: EST winter viewer looking back at EDT July 4 00:15 local.
+        val nyWinter =
+            RaftTimeContext(
+                localOffsetMinutes = -5 * 60,
+                timeFormat = "24h",
+                timeZoneId = "America/New_York",
+            ).refreshedAt(epochMillis("2026-12-26T15:00:00Z"))
+        assertEquals(
+            ActivityRowTime.Older(
+                clock = "0:15",
+                day = ActivityRowTimeDay.Date(ActivityDayLabel.Date(day(2026, 7, 4), withYear = false)),
+                shortDate = ActivityRowShortDate.MonthDay(month = 7, day = 4),
+            ),
+            activityRowTime("2026-07-04T04:15:00Z", nyWinter),
+        )
+
+        // Southern Hemisphere DST across New Year: AEST winter viewer looking back at AEDT Jan 1 00:30 local.
+        val sydneyWinter =
+            RaftTimeContext(
+                localOffsetMinutes = 10 * 60,
+                timeFormat = "24h",
+                timeZoneId = "Australia/Sydney",
+            ).refreshedAt(epochMillis("2026-07-01T00:00:00Z"))
+        assertEquals(
+            ActivityRowTime.Older(
+                clock = "0:30",
+                day = ActivityRowTimeDay.Date(ActivityDayLabel.Date(day(2026, 1, 1), withYear = false)),
+                shortDate = ActivityRowShortDate.MonthDay(month = 1, day = 1),
+            ),
+            activityRowTime("2025-12-31T13:30:00Z", sydneyWinter),
+        )
+    }
+
+    @Test
     fun anEarlierDaysClockShowsAlwaysWithAFingerAndOnlyOnHoverWithAMouse() {
-        val older = ActivityRowTime.Older(clock = "23:15", day = ActivityRowTimeDay.Yesterday)
+        val older =
+            ActivityRowTime.Older(
+                clock = "23:15",
+                day = ActivityRowTimeDay.Yesterday,
+                shortDate = ActivityRowShortDate.MonthDay(month = 11, day = 4),
+            )
         // A finger cannot hover (Jasper, #proj-raft-ui:#274): the clock is always there.
         assertTrue(older.shown(RaftPointerInput.Touch, pointerHovering = false))
         assertTrue(older.shown(RaftPointerInput.Touch, pointerHovering = true))

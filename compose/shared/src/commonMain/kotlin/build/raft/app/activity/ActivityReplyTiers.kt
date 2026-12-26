@@ -310,6 +310,7 @@ private fun Modifier.drawReplyTierGuide(color: Color, isFirst: Boolean, isLast: 
 internal fun ActivityReplyTiers(
     replyTiers: ActivityConversationReplyTiers,
     timeContext: RaftTimeContext?,
+    dated: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
@@ -375,6 +376,7 @@ internal fun ActivityReplyTiers(
                 isFirst = moreText == null,
                 isLast = false,
                 timeContext = timeContext,
+                dated = dated,
             )
         }
         ActivityReplyTierRow(
@@ -383,6 +385,7 @@ internal fun ActivityReplyTiers(
             isFirst = moreText == null && replyTiers.previous == null,
             isLast = true,
             timeContext = timeContext,
+            dated = dated,
         )
     }
 }
@@ -394,6 +397,7 @@ private fun ActivityReplyTierRow(
     isFirst: Boolean,
     isLast: Boolean,
     timeContext: RaftTimeContext?,
+    dated: Boolean = false,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -493,6 +497,7 @@ private fun ActivityReplyTierRow(
         ActivityReplyTierTime(
             createdAt = reply.createdAt,
             timeContext = timeContext,
+            dated = dated,
             modifier = Modifier.padding(start = ActivityReplyTierTimeGap),
         )
     }
@@ -502,11 +507,12 @@ private fun ActivityReplyTierRow(
 private fun ActivityReplyTierTime(
     createdAt: String,
     timeContext: RaftTimeContext?,
+    dated: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val effectiveContext = currentRaftTimeContext(timeContext)
     val rowTime = activityRowTime(createdAt, effectiveContext) ?: return
-    val shownLabel = rowTime.shownLabel()
+    val shownLabel = rowTime.shownLabel(dated = dated)
     val words = rowTime.words()
     RaftText(
         text = shownLabel,

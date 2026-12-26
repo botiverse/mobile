@@ -36,6 +36,7 @@ import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftHoverTier
+import build.raft.designsystem.components.RaftInboxItemLeadingDefaults
 import build.raft.designsystem.components.RaftQuietUnreadDot
 import build.raft.designsystem.components.RaftReorderDefaults
 import build.raft.designsystem.components.RaftUnreadCount
@@ -47,6 +48,7 @@ import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
+import build.raft.designsystem.tokens.RaftStroke
 import kotlin.math.abs
 
 /** Pins shown before the "Show N more" toggle (web `ACTIVITY_PINS_SHOWN`). */
@@ -408,13 +410,17 @@ private fun ActivityPinnedRows(
                 } else {
                     stringResource(Res.string.activity_pins_more, pins.size - shownPins.size)
                 }
+            // Align the Ghost Md button's label text with the row title column:
+            // title starts at (horizontalPadding + Slot + 12dp gap), and RaftButton(Ghost, Md)
+            // insets its label by (12dp paddingX + RaftStroke.Control) from the button's start edge.
+            val moreButtonStartPadding =
+                (horizontalPadding + RaftInboxItemLeadingDefaults.Slot - RaftStroke.Control).coerceAtLeast(0.dp)
             Row(
                 modifier =
                     Modifier
                         .fillMaxWidth()
                         .raftSafeAreaHorizontalPadding()
-                        // Align start with the row title column (margin + 35dp leading + 12dp gap).
-                        .padding(start = horizontalPadding + 47.dp, end = horizontalPadding, top = 2.dp, bottom = 2.dp),
+                        .padding(start = moreButtonStartPadding, end = horizontalPadding, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {

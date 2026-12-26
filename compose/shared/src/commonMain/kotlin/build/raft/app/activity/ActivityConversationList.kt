@@ -1259,14 +1259,8 @@ internal fun ActivityMemberFace(
 /** The avatar / tile inside raft-ui's 36dp `InboxItemLeading` slot is the 35dp md step. */
 private val ConversationLeadingAvatar = 35.dp
 
-/** Compact pinned row leading avatar/tile (27dp sm step inside the 35dp leading slot). */
-private val ConversationCompactLeadingAvatar = 27.dp
-
 /** The glyph inside the 35dp channel / DM tile. */
 private val ConversationTileGlyph = 18.dp
-
-/** The glyph inside the 27dp compact pinned channel / DM tile. */
-private val ConversationCompactTileGlyph = 14.dp
 
 /** `before:left-16`: the hairline starts where the text column starts. */
 private val ConversationDividerStart = 64.dp
@@ -1465,8 +1459,18 @@ internal fun ActivityConversationListRow(
     accessibilityActionIds: List<String> = emptyList(),
     onAccessibilityAction: (actionId: String) -> Unit = {},
     layout: ActivityRowLayout = activityRowLayout,
-    /** Drawn inside Activity's Pinned group: compact 1-line row without timestamp, latest preview, or reply tiers. */
-    inPinnedGroup: Boolean = false,
+    /**
+     * Drawn outside a day heading (Activity's Pinned group, `#triage:#1033`, web `InboxRow` `dated`):
+     * identical layout to ordinary Activity rows, except older timestamps (and reply-tier timestamps)
+     * show a short date ("Dec 22" / "2025-10-21") at rest instead of a clock.
+     */
+    dated: Boolean = false,
+    /**
+     * True when this pinned row has no live Activity entry (e.g. muted or no messages yet,
+     * [build.raft.app.data.ActivityPinRow.placeholder]): omits timestamp and message line, showing
+     * only the name, marks, and (for threads/tasks) place label.
+     */
+    placeholder: Boolean = false,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -1494,12 +1498,27 @@ internal fun ActivityConversationListRow(
                 true
             }
         }
+    val hasNoActivity =
+        placeholder || (
+            dated &&
+                item.activityRowTimeValue().isNullOrBlank() &&
+                model.preview == null &&
+                model.sender == null &&
+                !model.latestHiddenForMe &&
+                model.replyTiers == null
+            )
     val loungeTitle = model.lounge?.let { agentLoungeTitle(it.agentName) }
-    val threadChannelText =
+    val rawThreadChannelLabel =
         (loungeTitle?.takeIf { model.threadChannelLabel != null && model.taskConversation.not() } ?: model.threadChannelLabel)
-            ?.let { stringResource(Res.string.activity_list_thread_channel, it) }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    val threadChannelText =
+        rawThreadChannelLabel?.let { label ->
+            if (hasNoActivity) label else stringResource(Res.string.activity_list_thread_channel, label)
+        }
     // A DM thread's face says the peer, so its line drops "@peer ·"; screen readers still hear it.
     val visibleThreadChannelText = threadChannelText?.takeIf { model.threadChannelLabelVisible }
+    val showBodyLine = !hasNoActivity || visibleThreadChannelText != null
     val untitledObject = stringResource(Res.string.artifacts_activity_untitled)
     val fallback =
         when (item.kind) {
@@ -1594,13 +1613,6 @@ internal fun ActivityConversationListRow(
                     .raftSafeAreaHorizontalPadding(),
             contentAlignment = Alignment.CenterStart,
         ) {
-            val effectiveMinHeight =
-                if (inPinnedGroup) {
-                    if (RaftTheme.pointerInput == RaftPointerInput.Fine) 0.dp else 44.dp
-                } else {
-                    layout.minHeight
-                }
-            val effectivePadY = if (inPinnedGroup) 6.dp else layout.padY
             Row(
                 modifier =
                     Modifier
@@ -1625,25 +1637,24 @@ internal fun ActivityConversationListRow(
                             }
                             if (accessibilityActions.isNotEmpty()) customActions = accessibilityActions
                         }
-                        .heightIn(min = effectiveMinHeight)
-                        .padding(start = layout.contentPadX, end = layout.contentPadX + doneRoom, top = effectivePadY, bottom = effectivePadY),
+                        .heightIn(min = layout.minHeight)
+                        .padding(start = layout.contentPadX, end = layout.contentPadX + doneRoom, top = layout.padY, bottom = layout.padY),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = if (inPinnedGroup) Alignment.CenterVertically else Alignment.Top,
+                verticalAlignment = if (showBodyLine) Alignment.Top else Alignment.CenterVertically,
             ) {
                 ActivityConversationLeading(
                     model = model,
                     fallbackLabel = item.channelName,
                     agentStatusResolver = agentStatusResolver,
-                    compact = inPinnedGroup,
                     modifier =
                         when {
-                            !inPinnedGroup && layout.leadingTopPadding > 0.dp -> Modifier.padding(top = layout.leadingTopPadding)
+                            showBodyLine && layout.leadingTopPadding > 0.dp -> Modifier.padding(top = layout.leadingTopPadding)
                             else -> Modifier
                         },
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    // Line 1: title (+ task badge) and, at its end, either the compact pinned marks
-                    // (no timestamp/preview) or the time (ordinary Activity rows).
+                    // Line 1: title (+ task badge) and, at its end, either the timestamp (normal
+                    // rows) or marks when there is no second line (channel/DM/object placeholder pin).
                     Row(
                         modifier = Modifier.height(titleLine),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1680,7 +1691,7 @@ internal fun ActivityConversationListRow(
                                 )
                             }
                         }
-                        if (inPinnedGroup) {
+                        if (!showBodyLine) {
                             ActivityConversationMarks(
                                 model = model,
                                 marksHeight = titleLine,
@@ -1688,151 +1699,170 @@ internal fun ActivityConversationListRow(
                                 taskWaitingPixelOnly = narrowRow,
                                 timeContext = timeContext,
                             )
-                        } else {
-                            ActivityConversationTime(item, timeContext, pointerHovering || hoverPreview)
+                        } else if (!hasNoActivity) {
+                            ActivityConversationTime(item, timeContext, pointerHovering || hoverPreview, dated = dated)
                         }
                     }
-                    if (inPinnedGroup) {
-                        val pinnedPlaceSubtitle =
-                            when {
-                                item.kind == InboxItemKind.Object -> model.objectLine?.home
-                                model.threadChannelLabelVisible ->
-                                    loungeTitle?.takeIf { model.threadChannelLabel != null && !model.taskConversation }
-                                        ?: model.threadChannelLabel
-                                else -> null
-                            }?.trim()?.takeIf { it.isNotEmpty() }
-                        if (pinnedPlaceSubtitle != null) {
-                            RaftText(
-                                text = pinnedPlaceSubtitle,
-                                style = typography.caption,
-                                color = colors.foregroundHint,
+                    if (!showBodyLine && threadChannelText != null) {
+                        // DM-thread placeholder: keep "@peer" in merged text semantics after the
+                        // title without setting contentDescription on the merged Row (which would
+                        // shadow the title on TalkBack).
+                        Box(Modifier.semantics { text = AnnotatedString(threadChannelText) })
+                    }
+                    if (showBodyLine) {
+                        val channelStyle = if (layout.twoLinePreview) SpanStyle(color = colors.foregroundHint) else null
+                        if (hasNoActivity) {
+                            // Thread / task placeholder pin: place label + marks only, no message line.
+                            val placeText =
+                                buildAnnotatedString {
+                                    val place = visibleThreadChannelText.orEmpty()
+                                    if (channelStyle != null) {
+                                        withStyle(channelStyle) { append(place) }
+                                    } else {
+                                        append(place)
+                                    }
+                                }
+                            ActivityExcerptBesideMarks(
+                                text = placeText,
+                                style = typography.callout,
+                                color = colors.foregroundMuted,
+                                inlineContent = emptyMap(),
+                                lineHeight = bodyLine,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                reserveLines = false,
+                                restExtraWidth = doneRoom,
+                                marks = {
+                                    ActivityConversationMarks(
+                                        model = model,
+                                        marksHeight = bodyLine,
+                                        taskStatusPixelOnly = layout.twoLinePreview,
+                                        taskWaitingPixelOnly = narrowRow,
+                                        timeContext = timeContext,
+                                    )
+                                },
                             )
-                        }
-                    }
-                    if (!inPinnedGroup) {
-                    // One AnnotatedString for "#channel · [face] Sender: preview" so the line truncates as a
-                    // whole like web's InboxItemBody: a long channel name ellipsizes the line instead of
-                    // starving the preview to zero width. The sender face rides inline as a placeholder.
-                    // A joint sender from the other server: named (and faced) once the actor resolves.
-                    val jointSender = model.sender as? ActivityConversationSender.JointActor
-                    val jointSenderName =
-                        activityJointSenderName(
-                            rememberRaftJointActor(
-                                memberAvatarResolver = LocalActivityAvatarSource.current.memberAvatarResolver,
-                                kind = jointSender?.avatar?.senderKind,
-                                memberId = jointSender?.avatar?.senderId,
-                                enabled = jointSender != null,
-                            )
-                        )
-                    val senderAvatar =
-                        when (val sender = model.sender) {
-                            is ActivityConversationSender.Named -> sender.avatar
-                            is ActivityConversationSender.Self -> sender.avatar
-                            is ActivityConversationSender.JointActor -> sender.avatar.takeIf { jointSenderName != null }
-                            else -> model.objectLine?.avatar
-                        }
-                    val density = LocalDensity.current
-                    val inlineContent =
-                        remember(senderAvatar, density) {
-                            senderAvatar?.let { identity ->
-                                val width = with(density) { (ConversationSenderAvatar + 4.dp).toSp() }
-                                val height = with(density) { ConversationSenderAvatar.toSp() }
-                                mapOf(
-                                    ActivityConversationSenderAvatarInlineId to
-                                        InlineTextContent(
-                                            Placeholder(width, height, PlaceholderVerticalAlign.TextCenter)
-                                        ) {
-                                            ActivityMemberFace(
-                                                identity = identity,
-                                                avatarSize = ConversationSenderAvatar,
-                                                modifier = Modifier.padding(end = 4.dp),
-                                            )
-                                        }
+                        } else {
+                            // One AnnotatedString for "#channel · [face] Sender: preview" so the line truncates as a
+                            // whole like web's InboxItemBody: a long channel name ellipsizes the line instead of
+                            // starving the preview to zero width. The sender face rides inline as a placeholder.
+                            // A joint sender from the other server: named (and faced) once the actor resolves.
+                            val jointSender = model.sender as? ActivityConversationSender.JointActor
+                            val jointSenderName =
+                                activityJointSenderName(
+                                    rememberRaftJointActor(
+                                        memberAvatarResolver = LocalActivityAvatarSource.current.memberAvatarResolver,
+                                        kind = jointSender?.avatar?.senderKind,
+                                        memberId = jointSender?.avatar?.senderId,
+                                        enabled = jointSender != null,
+                                    )
                                 )
-                            }.orEmpty()
-                        }
-                    // Line 2+: the excerpt, up to [ActivityRowLayout.previewLines] lines (height follows
-                    // content when `!layout.reservePreviewLines`), the marks beside its first line only so
-                    // line 2 uses full width.
-                    val senderText =
-                        when (val sender = model.sender) {
-                            ActivityConversationSender.System -> systemLabel
-                            is ActivityConversationSender.Self -> delegatedPreviewSender(selfLabel, model.delegatedBy)
-                            is ActivityConversationSender.Named -> delegatedPreviewSender(sender.name, model.delegatedBy)
-                            is ActivityConversationSender.JointActor -> jointSenderName?.let { delegatedPreviewSender(it, model.delegatedBy) }
-                            null -> null
-                        }
-                    val senderStyle = SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.foreground)
-                    val channelStyle = if (layout.twoLinePreview) SpanStyle(color = colors.foregroundHint) else null
-                    val hiddenForMePreview =
-                        if (model.latestHiddenForMe) stringResource(Res.string.message_hidden_placeholder) else null
-                    val previewText =
-                        hiddenForMePreview?.let(::AnnotatedString)
-                            ?: model.preview?.toAnnotatedString()
-                            ?: AnnotatedString(fallback)
-                    val bodyText =
-                        model.objectLine?.let { line -> activityObjectBodyText(line, senderStyle) }
-                            ?: activityConversationBodyText(
-                                channelLabel = visibleThreadChannelText,
-                                channelStyle = channelStyle,
-                                sender = senderText,
-                                preview = previewText,
-                                senderStyle = senderStyle,
-                                senderAvatar = senderAvatar != null,
-                            )
-                    // raft-ui InboxItemStatus (0.109.5) / web TaskWaitingStatus (slock #17783): where the
-                    // status's word would leave the message less than its place and sender with 4em more
-                    // (and 10rem), the marks show the status's pixel instead.
-                    val statusWordShown =
-                        model.taskStatusMark != null &&
-                            if (model.taskWaiting != null) !narrowRow else !layout.twoLinePreview
-                    val prefixLength =
-                        if (model.objectLine == null) (bodyText.length - previewText.length).coerceAtLeast(0) else 0
-                    val statusPixelMarks: @Composable () -> Unit = {
-                        ActivityConversationMarks(
-                            model = model,
-                            marksHeight = bodyLine,
-                            taskStatusPixelOnly = true,
-                            taskWaitingPixelOnly = true,
-                            timeContext = timeContext,
-                        )
-                    }
-                    ActivityExcerptBesideMarks(
-                        text = bodyText,
-                        accessibilityText =
-                            if (threadChannelText != null && visibleThreadChannelText == null) {
-                                activityConversationAccessibilityBody(
-                                    threadChannelText,
-                                    senderText,
-                                    hiddenForMePreview ?: model.preview?.text ?: fallback,
+                            val senderAvatar =
+                                when (val sender = model.sender) {
+                                    is ActivityConversationSender.Named -> sender.avatar
+                                    is ActivityConversationSender.Self -> sender.avatar
+                                    is ActivityConversationSender.JointActor -> sender.avatar.takeIf { jointSenderName != null }
+                                    else -> model.objectLine?.avatar
+                                }
+                            val density = LocalDensity.current
+                            val inlineContent =
+                                remember(senderAvatar, density) {
+                                    senderAvatar?.let { identity ->
+                                        val width = with(density) { (ConversationSenderAvatar + 4.dp).toSp() }
+                                        val height = with(density) { ConversationSenderAvatar.toSp() }
+                                        mapOf(
+                                            ActivityConversationSenderAvatarInlineId to
+                                                InlineTextContent(
+                                                    Placeholder(width, height, PlaceholderVerticalAlign.TextCenter)
+                                                ) {
+                                                    ActivityMemberFace(
+                                                        identity = identity,
+                                                        avatarSize = ConversationSenderAvatar,
+                                                        modifier = Modifier.padding(end = 4.dp),
+                                                    )
+                                                }
+                                        )
+                                    }.orEmpty()
+                                }
+                            // Line 2+: the excerpt, up to [ActivityRowLayout.previewLines] lines (height follows
+                            // content when `!layout.reservePreviewLines`), the marks beside its first line only so
+                            // line 2 uses full width.
+                            val senderText =
+                                when (val sender = model.sender) {
+                                    ActivityConversationSender.System -> systemLabel
+                                    is ActivityConversationSender.Self -> delegatedPreviewSender(selfLabel, model.delegatedBy)
+                                    is ActivityConversationSender.Named -> delegatedPreviewSender(sender.name, model.delegatedBy)
+                                    is ActivityConversationSender.JointActor -> jointSenderName?.let { delegatedPreviewSender(it, model.delegatedBy) }
+                                    null -> null
+                                }
+                            val senderStyle = SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.foreground)
+                            val hiddenForMePreview =
+                                if (model.latestHiddenForMe) stringResource(Res.string.message_hidden_placeholder) else null
+                            val previewText =
+                                hiddenForMePreview?.let(::AnnotatedString)
+                                    ?: model.preview?.toAnnotatedString()
+                                    ?: AnnotatedString(fallback)
+                            val bodyText =
+                                model.objectLine?.let { line -> activityObjectBodyText(line, senderStyle) }
+                                    ?: activityConversationBodyText(
+                                        channelLabel = visibleThreadChannelText,
+                                        channelStyle = channelStyle,
+                                        sender = senderText,
+                                        preview = previewText,
+                                        senderStyle = senderStyle,
+                                        senderAvatar = senderAvatar != null,
+                                    )
+                            // raft-ui InboxItemStatus (0.109.5) / web TaskWaitingStatus (slock #17783): where the
+                            // status's word would leave the message less than its place and sender with 4em more
+                            // (and 10rem), the marks show the status's pixel instead.
+                            val statusWordShown =
+                                model.taskStatusMark != null &&
+                                    if (model.taskWaiting != null) !narrowRow else !layout.twoLinePreview
+                            val prefixLength =
+                                if (model.objectLine == null) (bodyText.length - previewText.length).coerceAtLeast(0) else 0
+                            val statusPixelMarks: @Composable () -> Unit = {
+                                ActivityConversationMarks(
+                                    model = model,
+                                    marksHeight = bodyLine,
+                                    taskStatusPixelOnly = true,
+                                    taskWaitingPixelOnly = true,
+                                    timeContext = timeContext,
                                 )
-                            } else {
-                                null
-                            },
-                        style = typography.callout,
-                        color = if (hiddenForMePreview != null) colors.foregroundHint else bodyColor,
-                        inlineContent = inlineContent,
-                        lineHeight = bodyLine,
-                        maxLines = effectivePreviewLines,
-                        reserveLines = effectiveReservePreviewLines,
-                        prefixLength = prefixLength,
-                        restExtraWidth = doneRoom,
-                        marksWithStatusPixel = statusPixelMarks.takeIf { statusWordShown },
-                        marks = {
-                            ActivityConversationMarks(
-                                model = model,
-                                marksHeight = bodyLine,
-                                taskStatusPixelOnly = layout.twoLinePreview,
-                                taskWaitingPixelOnly = narrowRow,
-                                timeContext = timeContext,
+                            }
+                            ActivityExcerptBesideMarks(
+                                text = bodyText,
+                                accessibilityText =
+                                    if (threadChannelText != null && visibleThreadChannelText == null) {
+                                        activityConversationAccessibilityBody(
+                                            threadChannelText,
+                                            senderText,
+                                            hiddenForMePreview ?: model.preview?.text ?: fallback,
+                                        )
+                                    } else {
+                                        null
+                                    },
+                                style = typography.callout,
+                                color = if (hiddenForMePreview != null) colors.foregroundHint else bodyColor,
+                                inlineContent = inlineContent,
+                                lineHeight = bodyLine,
+                                maxLines = effectivePreviewLines,
+                                reserveLines = effectiveReservePreviewLines,
+                                prefixLength = prefixLength,
+                                restExtraWidth = doneRoom,
+                                marksWithStatusPixel = statusPixelMarks.takeIf { statusWordShown },
+                                marks = {
+                                    ActivityConversationMarks(
+                                        model = model,
+                                        marksHeight = bodyLine,
+                                        taskStatusPixelOnly = layout.twoLinePreview,
+                                        taskWaitingPixelOnly = narrowRow,
+                                        timeContext = timeContext,
+                                    )
+                                },
                             )
-                        },
-                    )
-                    model.replyTiers?.let { replyTiers ->
-                        ActivityReplyTiers(replyTiers = replyTiers, timeContext = timeContext)
-                    }
+                            model.replyTiers?.let { replyTiers ->
+                                ActivityReplyTiers(replyTiers = replyTiers, timeContext = timeContext, dated = dated)
+                            }
+                        }
                     }
                 }
             }
@@ -1987,32 +2017,25 @@ internal fun ActivityConversationLeading(
     fallbackLabel: String,
     agentStatusResolver: RaftAgentStatusResolver,
     modifier: Modifier = Modifier,
-    compact: Boolean = false,
 ) {
     val colors = RaftTheme.colors
-    val avatarSize = if (compact) ConversationCompactLeadingAvatar else ConversationLeadingAvatar
-    val tileSize = if (compact) RaftIconTileSize.Sm else RaftIconTileSize.Md
-    val tileGlyphSize = if (compact) ConversationCompactTileGlyph else ConversationTileGlyph
-    val statusDotSize = if (compact) 8.dp else 9.dp
+    val avatarSize = ConversationLeadingAvatar
+    val tileSize = RaftIconTileSize.Md
+    val tileGlyphSize = ConversationTileGlyph
+    val statusDotSize = 9.dp
     // Draft (cindyz, icon flip): a thread or task in a channel leads with the thread / task mark in the
     // tile and the channel's glyph in the corner badge. A thread in a DM keeps its peer's face with the
     // thread badge (DM rows unchanged).
     val flipped = model.leadingThreadBadge && model.dmPeer == null && !model.threadInDirectMessage
     val threadBadge: (@Composable () -> Unit)? =
         if (flipped) {
-            if (compact) {
-                // #proj-chat:#78 (Kirby): compact pinned rows already name their channel/lounge on
-                // line 2, so omit the duplicate place corner badge on the small tile (matches web).
-                null
-            } else {
-                {
-                    RaftInboxItemLeadingBadge {
-                        if (model.lounge != null) {
-                            // Agent Lounge v0: a thread in a Lounge wears the Lounge mark as its place badge.
-                            RaftContentLucideIcon(AgentLoungeIcon, size = RaftInboxItemLeadingDefaults.BadgeIcon)
-                        } else {
-                            HomeSidebarChannelGlyph(model.channelSymbol, size = RaftInboxItemLeadingDefaults.BadgeIcon)
-                        }
+            {
+                RaftInboxItemLeadingBadge {
+                    if (model.lounge != null) {
+                        // Agent Lounge v0: a thread in a Lounge wears the Lounge mark as its place badge.
+                        RaftContentLucideIcon(AgentLoungeIcon, size = RaftInboxItemLeadingDefaults.BadgeIcon)
+                    } else {
+                        HomeSidebarChannelGlyph(model.channelSymbol, size = RaftInboxItemLeadingDefaults.BadgeIcon)
                     }
                 }
             }
@@ -2100,38 +2123,58 @@ internal fun ActivityConversationLeading(
     }
 }
 
+internal const val ActivityConversationTimeTag = "conversation-card-timestamp"
+
+internal val ActivityConversationTimeShownKey = SemanticsPropertyKey<String>("ActivityConversationTimeShown")
+private var SemanticsPropertyReceiver.activityConversationTimeShown by ActivityConversationTimeShownKey
+
+internal val ActivityConversationTimeVisibleKey = SemanticsPropertyKey<Boolean>("ActivityConversationTimeVisible")
+private var SemanticsPropertyReceiver.activityConversationTimeVisible by ActivityConversationTimeVisibleKey
+
 /**
  * The time at the end of the row's first line, in a list grouped by day (web ActivityRowTime, slock
- * #13030): today's rows and any row under an hour old show it short ("now", "3m", "2h"); an earlier
- * day's row, whose heading names the day, shows its clock alone ("23:15"): while a mouse or trackpad
- * hovers it when one is in use, and always with a finger, which cannot hover (Jasper,
- * #proj-raft-ui:#274). Screen readers hear it in words on every row ("yesterday at 17:20").
+ * #13030 / #20217): today's rows and any row under an hour old show it short ("now", "3m", "2h");
+ * an earlier day's row under a day heading shows its clock alone ("23:15") while a mouse or
+ * trackpad hovers it and always with a finger (Jasper, #proj-raft-ui:#274); when [dated] is true
+ * (pinned group, no day heading above it), an earlier day's row shows its short date ("Dec 22" /
+ * "2025-10-21") at rest on every device. Screen readers hear it in words on every row ("yesterday
+ * at 17:20").
  */
 @Composable
 private fun ActivityConversationTime(
     item: InboxItem,
     timeContext: RaftTimeContext?,
     pointerHovering: Boolean,
+    dated: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val timeValue = item.activityRowTimeValue()?.trim().orEmpty()
+    if (timeValue.isEmpty()) return
     val effectiveContext = currentRaftTimeContext(timeContext)
-    val rowTime = activityRowTime(item.activityRowTimeValue(), effectiveContext)
+    val rowTime = activityRowTime(timeValue, effectiveContext)
     if (rowTime == null) {
         ActivityConversationTimeFallback(item, timeContext, modifier)
         return
     }
     val words = rowTime.words()
-    val shown = rowTime.shown(RaftTheme.pointerInput, pointerHovering)
+    val shown = rowTime.shown(RaftTheme.pointerInput, pointerHovering, dated = dated)
+    val shownLabel = rowTime.shownLabel(dated = dated)
     RaftText(
-        text = rowTime.shownLabel(),
+        text = shownLabel,
         modifier =
             modifier
                 .widthIn(max = 96.dp)
+                .testTag(ActivityConversationTimeTag)
                 .then(if (shown) Modifier else Modifier.alpha(0f))
-                .clearAndSetSemantics { contentDescription = words },
+                .clearAndSetSemantics {
+                    contentDescription = words
+                    activityConversationTimeShown = shownLabel
+                    activityConversationTimeVisible = shown
+                },
         style = RaftTheme.typography.monoMeta.copy(fontFeatureSettings = "tnum"),
         color = RaftTheme.colors.foregroundHint,
         maxLines = 1,
+        softWrap = false,
         overflow = TextOverflow.Ellipsis,
     )
 }
@@ -2145,6 +2188,7 @@ private fun ActivityConversationTimeFallback(item: InboxItem, timeContext: RaftT
         style = RaftTheme.typography.monoMeta.copy(fontFeatureSettings = "tnum"),
         color = RaftTheme.colors.foregroundHint,
         maxLines = 1,
+        softWrap = false,
         overflow = TextOverflow.Ellipsis,
         clampFuture = true,
         // Web InboxItemTimestamp is plain text: a tap near the time opens the row.

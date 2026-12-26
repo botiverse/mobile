@@ -16,6 +16,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.InboxItem
+import build.raft.app.data.offsetMinutesAt
 import build.raft.app.localized
 import build.raft.app.members.localized
 import build.raft.app.model.MillisPerDay
@@ -26,6 +27,7 @@ import build.raft.app.model.civilDateFromEpochDay
 import build.raft.app.model.floorDiv
 import build.raft.app.model.floorMod
 import build.raft.app.model.formatRaftClock
+import build.raft.app.model.formatRaftLocalIsoDate
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.resources.*
 import build.raft.app.thread.key
@@ -269,10 +271,30 @@ internal sealed interface ActivityRowTimeDay {
 }
 
 /**
+ * Short date shown at rest on an older Activity row when no day heading stands over it (a pinned
+ * row, web `formatCompactDate` inside `formatRowTime(..., { dated: true })`): same year as today ->
+ * localized month + day ("Dec 22", "12月22日"); earlier year -> ISO date ("2025-10-21").
+ */
+internal sealed interface ActivityRowShortDate {
+    data class MonthDay(val month: Int, val day: Int) : ActivityRowShortDate
+
+    data class IsoDate(val text: String) : ActivityRowShortDate
+}
+
+@Composable
+internal fun ActivityRowShortDate.localized(): String =
+    when (this) {
+        is ActivityRowShortDate.MonthDay ->
+            stringResource(Res.string.settings_compact_month_day, raftLocalizedShortMonth(month), day)
+        is ActivityRowShortDate.IsoDate -> text
+    }
+
+/**
  * A row's time in a list grouped by day (web `formatRowTime`): "now" under a minute, whole minutes
- * under an hour on any day, whole hours while it is still today; an earlier day's row shows only its
- * clock, since its heading names the day ([shown]: to a hovering pointer, or always with a finger). Counts whole steps down
- * (1h 59m is 1h). Null without a clock or a readable time.
+ * under an hour on any day, whole hours while it is still today; an earlier day's row shows its
+ * clock under a day heading ([shown]: to a hovering pointer, or always with a finger), or its short
+ * date at rest when no day heading stands over it (`dated = true`, e.g. Activity's Pinned group).
+ * Counts whole steps down (1h 59m is 1h). Null without a clock or a readable time.
  */
 internal sealed interface ActivityRowTime {
     data object Now : ActivityRowTime
@@ -281,21 +303,26 @@ internal sealed interface ActivityRowTime {
 
     data class Hours(val count: Int) : ActivityRowTime
 
-    data class Older(val clock: String, val day: ActivityRowTimeDay) : ActivityRowTime
+    data class Older(
+        val clock: String,
+        val day: ActivityRowTimeDay,
+        val shortDate: ActivityRowShortDate,
+    ) : ActivityRowTime
 }
 
 internal fun activityRowTime(value: String?, timeContext: RaftTimeContext?): ActivityRowTime? {
     val context = timeContext ?: return null
     val now = context.nowEpochMillis ?: return null
-    val offset = context.localOffsetMinutes
-    val at = parseRaftTimestampEpochMillisOrNull(value, offset) ?: return null
+    val nowOffset = context.offsetMinutesAt(now)
+    val at = parseRaftTimestampEpochMillisOrNull(value, nowOffset) ?: return null
     val elapsed = (now - at).coerceAtLeast(0L)
     if (elapsed < MillisPerMinute) return ActivityRowTime.Now
     if (elapsed < MillisPerHour) return ActivityRowTime.Minutes((elapsed / MillisPerMinute).toInt())
-    val today = activityLocalEpochDay(now, offset)
-    val day = activityLocalEpochDay(at, offset)
-    if (day == today) return ActivityRowTime.Hours((elapsed / MillisPerHour).toInt())
-    val minuteOfDay = floorMod(at + offset * MillisPerMinute, MillisPerDay) / MillisPerMinute
+    val atOffset = context.offsetMinutesAt(at)
+    val today = activityLocalEpochDay(now, nowOffset)
+    val day = activityLocalEpochDay(at, atOffset)
+    if (day >= today) return ActivityRowTime.Hours((elapsed / MillisPerHour).toInt())
+    val minuteOfDay = floorMod(at + atOffset * MillisPerMinute, MillisPerDay) / MillisPerMinute
     // web formatRowClock: the person's 12h / 24h choice, no leading zero ("9:05", "5:20 PM").
     val clock = formatRaftClock((minuteOfDay / 60).toInt(), (minuteOfDay % 60).toInt(), null, context.timeFormat).removePrefix("0")
     val rowDay =
@@ -304,25 +331,41 @@ internal fun activityRowTime(value: String?, timeContext: RaftTimeContext?): Act
             today - day < 7L -> ActivityRowTimeDay.Weekday(day)
             else -> ActivityRowTimeDay.Date(activityDayLabel(day, today) as ActivityDayLabel.Date)
         }
-    return ActivityRowTime.Older(clock, rowDay)
+    val civilDate = civilDateFromEpochDay(day)
+    val todayDate = civilDateFromEpochDay(today)
+    val shortDate =
+        if (civilDate.year == todayDate.year) {
+            ActivityRowShortDate.MonthDay(civilDate.month, civilDate.day)
+        } else {
+            ActivityRowShortDate.IsoDate(formatRaftLocalIsoDate(at, atOffset))
+        }
+    return ActivityRowTime.Older(clock, rowDay, shortDate)
 }
 
 /**
- * Whether the row shows its time (Jasper, #proj-raft-ui:#274): a recent row always does. An earlier
- * day's row shows its clock only while a mouse or trackpad hovers it when one is in use
- * ([RaftPointerInput.Fine]); with a finger, which never hovers, it always shows the clock.
+ * Whether the row shows its time (Jasper, #proj-raft-ui:#274; Kirby, #triage:#1033): a recent row
+ * or a `dated` row (pinned group, no day heading above it) always shows at rest. An earlier day's
+ * row under a day heading shows its clock only while a mouse or trackpad hovers it when one is in
+ * use ([RaftPointerInput.Fine]); with a finger, which never hovers, it always shows the clock.
  */
-internal fun ActivityRowTime.shown(pointerInput: RaftPointerInput, pointerHovering: Boolean): Boolean =
-    this !is ActivityRowTime.Older || pointerInput != RaftPointerInput.Fine || pointerHovering
+internal fun ActivityRowTime.shown(
+    pointerInput: RaftPointerInput,
+    pointerHovering: Boolean,
+    dated: Boolean = false,
+): Boolean =
+    dated || this !is ActivityRowTime.Older || pointerInput != RaftPointerInput.Fine || pointerHovering
 
-/** What the row shows: the short time, or an earlier day's clock alone ("23:15", "11:15 PM"). */
+/**
+ * What the row shows: the short time, an earlier day's clock alone ("23:15", "11:15 PM") under a
+ * day heading, or its short date ("Dec 22", "2025-10-21") when [dated] is true.
+ */
 @Composable
-internal fun ActivityRowTime.shownLabel(): String =
+internal fun ActivityRowTime.shownLabel(dated: Boolean = false): String =
     when (this) {
         ActivityRowTime.Now -> stringResource(Res.string.activity_list_time_now)
         is ActivityRowTime.Minutes -> stringResource(Res.string.activity_list_time_minutes, count)
         is ActivityRowTime.Hours -> stringResource(Res.string.activity_list_time_hours, count)
-        is ActivityRowTime.Older -> clock
+        is ActivityRowTime.Older -> if (dated) shortDate.localized() else clock
     }
 
 /** The time in words, for the row's screen-reader name: "2 hours ago", "yesterday at 17:20". */

@@ -38,15 +38,20 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Phone-width Activity Pinned group (`screens.activity.pinned-group`, `#proj-chat:#78`):
- * - Pinned threads/tasks/objects show full-width title + trailing marks on line 1 and the channel
- *   name in caption hint text on line 2.
- * - Pinned channels and DMs stay single-line.
- * - Followed by the Today day heading and regular Activity rows.
+ * Phone-width Activity Pinned group (`screens.activity.pinned-group`, `#proj-chat:#78`,
+ * `#triage:#1033`, `botiverse/slock#20217`):
+ * - Pinned rows reuse the exact ordinary Activity row layout (35dp tile + corner badge, latest
+ *   message preview, marks, and timestamp).
+ * - Recent pinned rows (< 1h) show relative minutes ("15m"); earlier-day pinned rows show short
+ *   dates ("Oct 20", "Oct 15") at rest since no day heading stands over them.
+ * - Placeholder pins (no Activity row yet) show only name + marks (plus parent channel for threads
+ *   and tasks), with no timestamp and no message line.
+ * - Keeps the collapsible `"Pinned N ▾"` heading, `"Show 1 more"` + hidden unread badge past 5,
+ *   and is followed by the Today heading and a regular Activity row for direct scale comparison.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "w390dp-h560dp-xxhdpi")
+@Config(sdk = [34], qualifiers = "w390dp-h660dp-xxhdpi")
 class ActivityPinnedGroupScreenshotTest {
     @get:org.junit.Rule
     val activities = RobolectricComposeActivityRule()
@@ -117,28 +122,10 @@ private fun ActivityPinnedGroupVisualContent() {
             parentChannelName = "launch",
             parentChannelKind = ConversationKind.Channel,
             parentMessagePreview = "Launch checklist: everything that must land before freeze",
-            latestActivityPreview = "Staging check is green.",
+            latestActivityPreview = "Staging check is green, pricing copy still needs review.",
             latestActivitySenderName = "Lagoon",
             latestActivitySenderKind = MemberKind.Agent,
-            latestActivityAt = "2026-10-22T01:50:00Z",
-            isFollowing = true,
-        )
-    val pinnedThreadCustomers =
-        InboxItem(
-            key = "thread:pin-thread-2",
-            kind = InboxItemKind.Thread,
-            channelId = ChannelId("pin-thread-2"),
-            channelName = "customers",
-            unreadCount = 0,
-            threadChannelId = ChannelId("pin-thread-2"),
-            parentChannelId = ChannelId("customers"),
-            parentChannelName = "customers",
-            parentChannelKind = ConversationKind.Channel,
-            parentMessagePreview = "Contract questions from Bluebird",
-            latestActivityPreview = "Sent updated terms.",
-            latestActivitySenderName = "Maya",
-            latestActivitySenderKind = MemberKind.Human,
-            latestActivityAt = "2026-10-22T01:20:00Z",
+            latestActivityAt = "2026-10-20T09:30:00Z",
             isFollowing = true,
         )
     val pinnedChannelRelease =
@@ -151,9 +138,36 @@ private fun ActivityPinnedGroupVisualContent() {
             lastMessageSenderName = "Volta",
             lastMessageSenderKind = MemberKind.Agent,
             lastMessagePreview = "Play production 100% live.",
-            lastMessageAt = "2026-10-22T01:10:00Z",
+            lastMessageAt = "2026-10-15T08:10:00Z",
         )
-    val pinnedChannelAlerts =
+    val pinnedPlaceholderChannel =
+        InboxItem(
+            key = "channel:ops-quiet",
+            kind = InboxItemKind.Channel,
+            channelId = ChannelId("ops-quiet"),
+            channelName = "ops-quiet",
+            unreadCount = 0,
+            lastMessagePreview = "",
+            lastMessageAt = null,
+            latestActivityAt = null,
+        )
+    val pinnedPlaceholderThread =
+        InboxItem(
+            key = "thread:pin-thread-2",
+            kind = InboxItemKind.Thread,
+            channelId = ChannelId("pin-thread-2"),
+            channelName = "customers",
+            unreadCount = 0,
+            threadChannelId = ChannelId("pin-thread-2"),
+            parentChannelId = ChannelId("customers"),
+            parentChannelName = "customers",
+            parentChannelKind = ConversationKind.Channel,
+            parentMessagePreview = "Contract questions from Bluebird",
+            latestActivityAt = null,
+            lastMessageAt = null,
+            isFollowing = true,
+        )
+    val pinnedHiddenAlerts =
         InboxItem(
             key = "channel:ops-alerts",
             kind = InboxItemKind.Channel,
@@ -163,15 +177,16 @@ private fun ActivityPinnedGroupVisualContent() {
             lastMessageSenderName = "Otto",
             lastMessageSenderKind = MemberKind.Agent,
             lastMessagePreview = "No new alerts in the last hour.",
-            lastMessageAt = "2026-10-22T01:05:00Z",
+            lastMessageAt = "2026-10-14T06:00:00Z",
         )
     val pins =
         listOf(
             ActivityPinRow(key = pinnedTask.key, item = pinnedTask, placeholder = false),
             ActivityPinRow(key = pinnedThreadLaunch.key, item = pinnedThreadLaunch, placeholder = false),
-            ActivityPinRow(key = pinnedThreadCustomers.key, item = pinnedThreadCustomers, placeholder = false),
             ActivityPinRow(key = pinnedChannelRelease.key, item = pinnedChannelRelease, placeholder = false),
-            ActivityPinRow(key = pinnedChannelAlerts.key, item = pinnedChannelAlerts, placeholder = false),
+            ActivityPinRow(key = pinnedPlaceholderChannel.key, item = pinnedPlaceholderChannel, placeholder = true),
+            ActivityPinRow(key = pinnedPlaceholderThread.key, item = pinnedPlaceholderThread, placeholder = true),
+            ActivityPinRow(key = pinnedHiddenAlerts.key, item = pinnedHiddenAlerts, placeholder = false),
         )
     val todayRow =
         InboxItem(
@@ -187,11 +202,13 @@ private fun ActivityPinnedGroupVisualContent() {
         )
     val context =
         ActivityConversationListContext(
+            mutedChannelIds = setOf("ops-quiet"),
             channelSymbolsByChannelId =
                 mapOf(
                     "launch" to "#",
                     "customers" to "#",
                     "release-1-45" to "#",
+                    "ops-quiet" to "#",
                     "ops-alerts" to "#",
                     "support" to "#",
                 ),
@@ -229,7 +246,8 @@ private fun ActivityPinnedGroupVisualContent() {
                 onOpen = {},
                 onOpenMenu = {},
                 layout = layout,
-                inPinnedGroup = true,
+                dated = true,
+                placeholder = pin.placeholder,
                 modifier = pinModifier,
             )
         }
