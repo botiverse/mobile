@@ -354,10 +354,33 @@ private fun ReplyPreview.toActivityLiveMessage(event: ThreadUpdated): Message {
 private data class ActivityRealtimeCatchUpTarget(
     val channelId: ChannelId,
     val seq: String,
+    val reopen: Boolean = false,
+    val thread: Boolean = false,
     val revivedKey: String? = null,
     val messageId: MessageId? = null,
     val messageAtMillis: Long? = null,
     val isJoint: Boolean = false,
+)
+
+/**
+ * #wg-mobile-sync:#619 (slock #20071, web `inboxPressedDone.ts`): a Done sent `asPressed` (a
+ * system line arrived during the 8 s Undo wait) may cover less than the row showed, so unread is
+ * cleared only once `activity_done:updated` names a canonical stored `position` that reaches every
+ * seq this store knows for the conversation.
+ */
+private data class ActivityPressedDoneAwaiting(
+    val generation: Long,
+    val owner: ActivityOverlayOwner,
+    val channelId: ChannelId,
+    val shownLatestActivitySeq: String?,
+    val taskId: build.raft.app.model.TaskId?,
+    val unreadCount: Int,
+    val followedRow: InboxItem?,
+)
+
+private data class ActivityDoneUpdatedOutcome(
+    val reconcileJob: Job?,
+    val settledPressedDone: ActivityPressedDoneAwaiting?,
 )
 
 /**
@@ -944,10 +967,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * events raise it, they never add reads (web inboxStore `inboxCatchUpTarget`, slock #11208).
      */
     private var realtimeCatchUpTarget: ActivityRealtimeCatchUpTarget? = null
-    /** Re-reads already spent on [realtimeCatchUpTarget]; bounded by [ActivityRealtimeCatchUpRetryDelaysMillis]. */
+    /** Re-reads already spent on [realtimeCatchUpTarget]; bounded by [ActivityRealtimeCatchUpRetryDelaysMillis] / [ActivityReopenCatchUpRetryDelaysMillis]. */
     private var realtimeCatchUpRetries = 0
     /** The one pending catch-up re-read. */
     private var realtimeCatchUpRetryJob: Job? = null
+    /** #wg-mobile-sync:#619 (slock #20071): as-pressed Done writes waiting on `activity_done:updated` position before clearing unread (guarded by realtimeOwnerLock). */
+    private val pressedDoneAwaitingPosition = mutableMapOf<String, ActivityPressedDoneAwaiting>()
+    private var nextPressedDoneGeneration = 0L
+    /** #wg-mobile-sync:#619 (slock #20071): highest live `message:new` / `thread:updated` seq seen per scope on the current server (guarded by realtimeOwnerLock). */
+    private val latestLiveActivitySeqByScope = LinkedHashMap<String, String>()
     // task #399: DM-parent thread rows whose peer could not be resolved from the
     // last DM list fetch; retried only when a NEW unresolved id appears.
     private var unresolvedDmPeerChannelIds: Set<ChannelId> = emptySet()
@@ -1920,6 +1948,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             channelAccessGenerations.clear()
             clearRealtimeHighWaterLocked()
             resetRealtimeCatchUpLocked()
+            pressedDoneAwaitingPosition.clear()
+            latestLiveActivitySeqByScope.clear()
             resetInPlaceReconcileLocked()
             pendingThreadFollowMutations = emptySet()
             deferredThreadFollows = emptyMap()
@@ -1975,6 +2005,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             readOverlay.clear()
             absentLive.clear()
             doneOverlay.clear()
+            pressedDoneAwaitingPosition.clear()
+            latestLiveActivitySeqByScope.clear()
             threadFollowOverlay.clear()
             doneFrontierHold.clear()
             unreadFlipTrace.reset()
@@ -2584,6 +2616,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 }
                 clearRealtimeHighWaterLocked()
                 resetRealtimeCatchUpLocked()
+                pressedDoneAwaitingPosition.clear()
+                latestLiveActivitySeqByScope.clear()
                 resetInPlaceReconcileLocked()
                 // #raft-architecture:#81: a list-recovery round belongs to the server it started on.
                 listRecoveryRound = null
@@ -2682,8 +2716,17 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
 
     private fun applyRealtimeEventImmediately(intent: SharedActivityIntent.ApplyRealtimeEvent) {
         enqueueReadOnArrival(intent.event)
-        val reconcileJob = synchronized(realtimeOwnerLock) { applyRealtimeEventLocked(intent) }
-        reconcileJob?.start()
+        val outcome =
+            synchronized(realtimeOwnerLock) {
+                val event = intent.event
+                if (event is ActivityDoneUpdated) {
+                    applyActivityDoneUpdatedLocked(event, intent)
+                } else {
+                    ActivityDoneUpdatedOutcome(applyRealtimeEventLocked(intent), settledPressedDone = null)
+                }
+            }
+        publishSettledPressedDone(outcome.settledPressedDone)
+        outcome.reconcileJob?.start()
         ensureDmPeerNames()
     }
 
@@ -2738,7 +2781,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             return null
         }
         if (event is ActivityDoneUpdated) {
-            return applyActivityDoneUpdatedLocked(event, intent)
+            return applyActivityDoneUpdatedLocked(event, intent).reconcileJob
         }
         if (event is ThreadFollowersUpdated) {
             // A task conversation row shows the reader's follow state (Unfollow / Follow). The frame
@@ -2793,14 +2836,21 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             // Not past a mute (the shell's allowLocalPatch): the served row stops there. In place,
             // the shown row a target names is patched instead of re-read, so nothing is caught up.
             is MessageNew -> {
+                noteLiveActivitySeqLocked(event)
                 releaseDoneFrontierHoldForLiveEvent(event, _state.value)
                 if (!isMessageEcho) noteLiveCountedForReadHoldLocked(event.message, event.systemProvenance, intent)
                 if (!isMessageEcho) acceptMessageNewFreshness(event.message)
-                if (intent.allowLocalPatch && inPlace == null) raiseRealtimeCatchUpTargetLocked(event.message)
+                if (intent.allowLocalPatch && inPlace == null) {
+                    raiseRealtimeCatchUpTargetLocked(event.message, event.systemProvenance)
+                }
             }
             is ThreadUpdated -> {
+                noteLiveActivitySeqLocked(event)
                 releaseDoneFrontierHoldForLiveEvent(event, _state.value)
                 applyThreadUpdatedToLatestRepliesLocked(event, intent.activeConversationId, intent)
+                if (intent.allowLocalPatch && inPlace == null) {
+                    raiseThreadReopenCatchUpTargetLocked(event)
+                }
             }
             is MessageUpdated -> {
                 acceptMessageUpdatedFreshness(event.message)
@@ -2904,7 +2954,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         noteInPlaceAbsentLocked(event)
                         rememberAbsentLiveLocked(intent)
                         requestSyncPullLocked(if (event is ThreadUpdated) "thread_reply_absent" else "message_absent")
-                        if (syncInboxRowsOnLocked()) null else scheduleRealtimeBackgroundReconcileLocked(trigger)
+                        if (syncInboxRowsOnLocked()) {
+                            null
+                        } else {
+                            if (intent.allowLocalPatch) noteDoneReopenCatchUpForAbsentLocked(event)
+                            scheduleRealtimeBackgroundReconcileLocked(trigger)
+                        }
                     }
                     RealtimeRowPatch.NeedsRead -> scheduleRealtimeBackgroundReconcileLocked(trigger)
                     RealtimeRowPatch.ReplyGapRead -> scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.ReplyGap)
@@ -3018,6 +3073,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             ActivityRealtimeCatchUpTarget(
                 channelId = streamChannelId,
                 seq = seq,
+                reopen = true,
+                thread = kept.kind == InboxItemKind.Thread,
                 revivedKey = kept.key,
                 messageId = message.id,
                 messageAtMillis = parseRaftTimestampEpochMillisOrNull(message.timestampLabel),
@@ -6599,11 +6656,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     activityMuted = activityMuted,
                     primarySurfaceVisible = primarySurfaceVisible,
                 )
-            val reconcileJob = synchronized(realtimeOwnerLock) { applyActivityDoneUpdatedLocked(event, summaryIntent) }
-            reconcileJob?.start()
+            val outcome = synchronized(realtimeOwnerLock) { applyActivityDoneUpdatedLocked(event, summaryIntent) }
+            publishSettledPressedDone(outcome.settledPressedDone)
+            outcome.reconcileJob?.start()
             return
         }
         if (event is MessageNew || event is ThreadUpdated) {
+            synchronized(realtimeOwnerLock) { noteLiveActivitySeqLocked(event) }
             releaseDoneFrontierHoldForLiveEvent(event, _state.value)
         }
         if (event is ThreadUpdated) {
@@ -7421,6 +7480,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 }
                                 clearRealtimeHighWaterLocked()
                                 resetRealtimeCatchUpLocked()
+                                pressedDoneAwaitingPosition.clear()
+                                latestLiveActivitySeqByScope.clear()
                                 resetSelectedReadFollowupsLocked()
                                 silentPullGateOwnerToken += 1L
                                 silentPullJob?.cancel()
@@ -7660,8 +7721,25 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                     false
                                 } else {
                                     if (!effectiveBackgroundRefresh) setLoadError("activity_network", append = !refresh)
-                                    // A failed read ends the realtime catch-up (web parity, slock #11208).
-                                    if (refresh) resetRealtimeCatchUpLocked()
+                                    // #wg-mobile-sync:#619 (slock #20058): a failed read settles catch-up instead
+                                    // of blindly cancelling a Done-reopen chase; ordinary targets still end. When
+                                    // stale/transient recovery is active, reschedule staleRecovery so a thrown
+                                    // recovery read cannot wedge `readRunning = true` without a timer.
+                                    if (refresh) {
+                                        val latest = _state.value
+                                        val recoveryArmed = latest.stale || transientFailureRecovery
+                                        if (recoveryArmed) {
+                                            staleRecovery.schedule(null) { recoverStaleActivity() }
+                                        }
+                                        settleRealtimeCatchUpVerdictLocked(
+                                            behind = true,
+                                            clean = false,
+                                            recoveryArmed = recoveryArmed,
+                                            servedSeq = null,
+                                            stale = latest.stale,
+                                            resultIsContent = false,
+                                        )
+                                    }
                                     true
                                 }
                             }
@@ -7949,7 +8027,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         )
         if (!append && settle) {
             settleStaleRecovery(nextState, result)
-            settleRealtimeCatchUpLocked(nextState, result)
+            settleRealtimeCatchUpLocked(nextState, result, keepShownOverStale)
             // #proj-mobile:#437: settle any pending Activity-target deferred push open (reminders/notices/tests).
             val landingOk = result is DataResult.Content || result is DataResult.Empty
             val landingUnread =
@@ -7967,42 +8045,205 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         return keepShownOverStale
     }
 
-    private fun raiseRealtimeCatchUpTargetLocked(message: Message) {
-        // Only a message on a channel/DM row this list shows. A thread or task reply carries its
-        // own conversation as `channelId` (web skips channelType thread/task before
-        // noteInboxCatchUpTarget, inboxStore.ts:2117-2122); as a target it would name no served
-        // channel row, read as "not behind" and end the catch-up of the channel just before it.
-        val contextKind = message.conversationContext?.channelKind
-        if (contextKind == ConversationKind.Thread || contextKind == ConversationKind.Task) return
-        if (message.conversationContext?.parentMessageId != null || message.parentMessageId != null) return
-        val channelId = message.channelId ?: return
-        val shown = _state.value.snapshot?.items.orEmpty()
-        val shownRow = shown.firstOrNull { item -> item.isChannelOrDmRow() && item.channelId == channelId } ?: return
-        val incoming = message.seq?.takeIf { it >= 0L }?.toString() ?: return
-        val incomingAtMillis = parseRaftTimestampEpochMillisOrNull(message.timestampLabel)
+    private fun noteLiveActivitySeqLocked(event: RealtimeEvent) {
+        val pair =
+            when (event) {
+                is MessageNew -> {
+                    val scopeId = (event.message.channelId ?: event.message.threadChannelId)?.value
+                    val seq = event.message.seq?.takeIf { it >= 0L }?.toString()
+                    if (scopeId != null && seq != null) scopeId to seq else null
+                }
+                is ThreadUpdated -> {
+                    val seq = event.latestReply?.seq?.takeIf { it >= 0L }?.toString()
+                    if (seq != null) event.threadChannelId.value to seq else null
+                }
+                else -> null
+            } ?: return
+        val (scopeId, seq) = pair
+        val existing = latestLiveActivitySeqByScope[scopeId]
+        if (existing != null && compareActivitySeq(seq, existing) <= 0) return
+        latestLiveActivitySeqByScope.remove(scopeId)
+        latestLiveActivitySeqByScope[scopeId] = seq
+        while (latestLiveActivitySeqByScope.size > 512) {
+            val oldest = latestLiveActivitySeqByScope.keys.firstOrNull() ?: break
+            latestLiveActivitySeqByScope.remove(oldest)
+        }
+    }
+
+    private fun noteRealtimeCatchUpTargetLocked(
+        channelId: ChannelId,
+        seq: String,
+        reopen: Boolean,
+        thread: Boolean,
+        messageId: MessageId?,
+        messageAtMillis: Long?,
+        isJoint: Boolean,
+    ) {
         val target = realtimeCatchUpTarget
         if (target != null) {
-            if (shownRow.isJointActivityRow() || target.isJoint) {
+            if (isJoint || target.isJoint) {
                 if (target.channelId == channelId) {
-                    if (target.messageId == message.id) return
+                    if (target.messageId == messageId) return
                     val targetAt = target.messageAtMillis
-                    if (incomingAtMillis != null && targetAt != null && incomingAtMillis <= targetAt) return
+                    if (messageAtMillis != null && targetAt != null && messageAtMillis <= targetAt) return
                 }
-            } else if (compareActivitySeq(incoming, target.seq) <= 0) {
+            } else if (compareActivitySeq(seq, target.seq) <= 0) {
                 return
             }
         }
-        // A later message on a row brought back unread keeps it brought back.
+        val keptRevivedKey = target?.revivedKey?.takeIf { target.channelId == channelId }
         realtimeCatchUpTarget =
             ActivityRealtimeCatchUpTarget(
                 channelId = channelId,
+                seq = seq,
+                reopen = reopen || keptRevivedKey != null,
+                thread = thread || keptRevivedKey?.startsWith("thread:") == true,
+                revivedKey = keptRevivedKey,
+                messageId = messageId,
+                messageAtMillis = messageAtMillis,
+                isJoint = isJoint,
+            )
+        realtimeCatchUpRetries = 0
+    }
+
+    private fun raiseRealtimeCatchUpTargetLocked(
+        message: Message,
+        provenance: MessageSystemProvenance? = null,
+    ) {
+        val current = _state.value
+        val snapshot = current.snapshot ?: return
+        val incoming = message.seq?.takeIf { it >= 0L }?.toString() ?: return
+        val incomingAtMillis = parseRaftTimestampEpochMillisOrNull(message.timestampLabel)
+        val contextKind = message.conversationContext?.channelKind
+        val isThreadOrTask =
+            contextKind == ConversationKind.Thread ||
+                contextKind == ConversationKind.Task ||
+                message.conversationContext?.parentMessageId != null ||
+                message.parentMessageId != null
+        val streamChannelId = message.channelId ?: message.threadChannelId ?: return
+        if (isThreadOrTask) {
+            if (snapshot.threadRowIndex(streamChannelId) >= 0) return
+            val owner = overlayOwner(current) ?: return
+            val viewerId = current.ownerUserId?.trim()?.takeIf { it.isNotBlank() }
+            val rowKind = if (contextKind == ConversationKind.Task) ActivityUnreadRowKind.Task else ActivityUnreadRowKind.Thread
+            if (systemLineLeavesDoneThread(message, provenance, viewerId, rowKind, fullRule = peopleActivityRowsOn(current.ownerServerId))) {
+                return
+            }
+            val match = doneOverlay.reopenedDoneHold(owner, listOf("thread:${streamChannelId.value}"), incoming, message.id, incomingAtMillis)
+                ?: return
+            noteRealtimeCatchUpTargetLocked(
+                channelId = streamChannelId,
                 seq = incoming,
-                revivedKey = target?.revivedKey?.takeIf { target.channelId == channelId },
+                reopen = true,
+                thread = true,
+                messageId = message.id,
+                messageAtMillis = incomingAtMillis,
+                isJoint = match.isJoint,
+            )
+            return
+        }
+        val channelId = message.channelId ?: return
+        val shownRow = snapshot.items.firstOrNull { item -> item.isChannelOrDmRow() && item.channelId == channelId }
+        if (shownRow != null) {
+            noteRealtimeCatchUpTargetLocked(
+                channelId = channelId,
+                seq = incoming,
+                reopen = false,
+                thread = false,
                 messageId = message.id,
                 messageAtMillis = incomingAtMillis,
                 isJoint = shownRow.isJointActivityRow(),
             )
-        realtimeCatchUpRetries = 0
+            return
+        }
+        val owner = overlayOwner(current) ?: return
+        val viewerId = current.ownerUserId?.trim()?.takeIf { it.isNotBlank() }
+        val fullRule = peopleActivityRowsOn(current.ownerServerId)
+        val channelMatch =
+            doneOverlay.reopenedDoneHold(
+                owner = owner,
+                keys = listOf("channel:${channelId.value}", "dm:${channelId.value}"),
+                seq = incoming,
+                messageId = message.id,
+                messageAtMillis = incomingAtMillis,
+            )
+        if (channelMatch != null) {
+            val rowKind =
+                if (channelMatch.key.startsWith("dm:") || contextKind == ConversationKind.DirectMessage) {
+                    ActivityUnreadRowKind.Dm
+                } else {
+                    ActivityUnreadRowKind.Channel
+                }
+            if (quietLineLeavesRow(message, provenance, viewerId, rowKind, fullRule = fullRule)) return
+            noteRealtimeCatchUpTargetLocked(
+                channelId = channelId,
+                seq = incoming,
+                reopen = true,
+                thread = false,
+                messageId = message.id,
+                messageAtMillis = incomingAtMillis,
+                isJoint = channelMatch.isJoint,
+            )
+            return
+        }
+        val threadMatch =
+            doneOverlay.reopenedDoneHold(
+                owner = owner,
+                keys = listOf("thread:${channelId.value}"),
+                seq = incoming,
+                messageId = message.id,
+                messageAtMillis = incomingAtMillis,
+            ) ?: return
+        if (systemLineLeavesDoneThread(message, provenance, viewerId, ActivityUnreadRowKind.Thread, fullRule = fullRule)) return
+        noteRealtimeCatchUpTargetLocked(
+            channelId = channelId,
+            seq = incoming,
+            reopen = true,
+            thread = true,
+            messageId = message.id,
+            messageAtMillis = incomingAtMillis,
+            isJoint = threadMatch.isJoint,
+        )
+    }
+
+    private fun raiseThreadReopenCatchUpTargetLocked(event: ThreadUpdated) {
+        val current = _state.value
+        val snapshot = current.snapshot ?: return
+        if (snapshot.threadRowIndex(event.threadChannelId) >= 0) return
+        val owner = overlayOwner(current) ?: return
+        val reply = event.latestReply?.toActivityLiveMessage(event) ?: return
+        val incoming = reply.seq?.takeIf { it >= 0L }?.toString() ?: return
+        val incomingAtMillis = parseRaftTimestampEpochMillisOrNull(reply.timestampLabel)
+        val viewerId = current.ownerUserId?.trim()?.takeIf { it.isNotBlank() }
+        val rowKind = if (event.latestReplyChannelType == "task") ActivityUnreadRowKind.Task else ActivityUnreadRowKind.Thread
+        if (systemLineLeavesDoneThread(reply, provenance = null, viewerId = viewerId, rowKind = rowKind, fullRule = peopleActivityRowsOn(current.ownerServerId))) {
+            return
+        }
+        val match =
+            doneOverlay.reopenedDoneHold(
+                owner = owner,
+                keys = listOf("thread:${event.threadChannelId.value}"),
+                seq = incoming,
+                messageId = reply.id,
+                messageAtMillis = incomingAtMillis,
+            ) ?: return
+        noteRealtimeCatchUpTargetLocked(
+            channelId = event.threadChannelId,
+            seq = incoming,
+            reopen = true,
+            thread = true,
+            messageId = reply.id,
+            messageAtMillis = incomingAtMillis,
+            isJoint = match.isJoint,
+        )
+    }
+
+    private fun noteDoneReopenCatchUpForAbsentLocked(event: RealtimeEvent) {
+        when (event) {
+            is MessageNew -> raiseRealtimeCatchUpTargetLocked(event.message, event.systemProvenance)
+            is ThreadUpdated -> raiseThreadReopenCatchUpTargetLocked(event)
+            else -> Unit
+        }
     }
 
     private fun resetRealtimeCatchUpLocked() {
@@ -8012,61 +8253,107 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         realtimeCatchUpRetries = 0
     }
 
+    private fun isCatchUpRowBehind(servedRow: InboxItem, target: ActivityRealtimeCatchUpTarget): Boolean =
+        if (target.isJoint || servedRow.isJointActivityRow()) {
+            val carriesTargetMessage =
+                target.messageId != null &&
+                    (servedRow.lastMessageId == target.messageId || servedRow.latestActivityMessageId == target.messageId)
+            val servedAtMillis = parseRaftTimestampEpochMillisOrNull(servedRow.jointLatestMessageAt())
+            val targetAtMillis = target.messageAtMillis
+            val passedByTime =
+                servedAtMillis != null && targetAtMillis != null && servedAtMillis > targetAtMillis
+            !carriesTargetMessage && !passedByTime
+        } else {
+            compareActivitySeq(servedRow.latestActivitySeq, target.seq) < 0
+        }
+
     /**
-     * #triage 84d44d75 (web `settleInboxCatchUp`, slock #11208): `GET /channels/inbox` lags the
-     * write by ~1-2 s, so the read a `message:new` triggers can still serve that channel's row one
-     * message behind. While a clean answer serves the target channel's row behind the target seq,
-     * the list is re-read after [ActivityRealtimeCatchUpRetryDelaysMillis] (at most twice), each
-     * through the realtime throttle, then the catch-up stops. A row the answer does not contain is
-     * not behind (the filter may leave it out). A stale (`X-Raft-Stale`) or failed answer, 503
-     * `rw_overloaded` included, ends it: [settleStaleRecovery] then re-reads at Retry-After pace.
+     * #triage 84d44d75 + #wg-mobile-sync:#619 (web `settleInboxCatchUp`, slock #11208 / #20039 /
+     * #20046 / #20058): `GET /channels/inbox` lags the write by ~1-2 s, so the read a live message
+     * triggers can still serve that row behind (or omit a Done-reopened / Unread-revived row).
+     * - Ordinary rows: re-read after [ActivityRealtimeCatchUpRetryDelaysMillis] (1.5 s, 3 s); a
+     *   stale or failed answer ends it so [settleStaleRecovery] paces recovery.
+     * - Reopened / revived rows (`target.reopen`): re-read after
+     *   [ActivityReopenCatchUpRetryDelaysMillis] (1.5 s, 3 s, 10 s); another read's answer never
+     *   cancels an already-waiting re-read (#20046); a stale/outage answer that arms
+     *   [staleRecovery] pauses the wait and gives one attempt back instead of ending it (#20058);
+     *   a refusal that does not arm recovery continues on the reopen schedule.
      */
-    private fun settleRealtimeCatchUpLocked(nextState: SharedActivityState, result: DataResult<InboxSnapshot>) {
+    private fun settleRealtimeCatchUpLocked(
+        nextState: SharedActivityState,
+        result: DataResult<InboxSnapshot>,
+        keptShownOverStale: Boolean,
+    ) {
         val target = realtimeCatchUpTarget ?: return
         val revivedKey = target.revivedKey?.takeIf { it in nextState.retainedReadRowKeys }
+        val matchRow: (InboxItem) -> Boolean = { item ->
+            when {
+                revivedKey != null -> item.key == revivedKey
+                target.thread -> item.kind == InboxItemKind.Thread && item.threadChannelId == target.channelId
+                else -> item.isChannelOrDmRow() && item.channelId == target.channelId
+            }
+        }
+        val clean = !nextState.stale && (result is DataResult.Content || result is DataResult.Empty)
         val servedRow =
             (result as? DataResult.Content)
-                ?.takeIf { !nextState.stale }
+                ?.takeIf { !keptShownOverStale }
                 ?.data?.items
-                ?.firstOrNull { item ->
-                    if (revivedKey != null) item.key == revivedKey else item.isChannelOrDmRow() && item.channelId == target.channelId
-                }
-        val servedSeq = servedRow?.latestActivitySeq
-        // #244: a clean answer without the row brought back unread is behind (web keepRevivedRowShown).
-        val clean = !nextState.stale && (result is DataResult.Content || result is DataResult.Empty)
+                ?.firstOrNull(matchRow)
         val behind =
             when {
-                servedRow != null && (target.isJoint || servedRow.isJointActivityRow()) -> {
-                    // #raft-architecture:#67: never compare seqs on a joint row; catch-up ends when the
-                    // served row carries the target message id or a strictly newer server createdAt.
-                    val carriesTargetMessage =
-                        target.messageId != null &&
-                            (servedRow.lastMessageId == target.messageId || servedRow.latestActivityMessageId == target.messageId)
-                    val servedAtMillis = parseRaftTimestampEpochMillisOrNull(servedRow.jointLatestMessageAt())
-                    val targetAtMillis = target.messageAtMillis
-                    val passedByTime =
-                        servedAtMillis != null && targetAtMillis != null && servedAtMillis > targetAtMillis
-                    !carriesTargetMessage && !passedByTime
-                }
-                servedRow != null -> compareActivitySeq(servedSeq, target.seq) < 0
-                else -> clean && revivedKey != null
+                servedRow != null -> isCatchUpRowBehind(servedRow, target)
+                result is DataResult.Content && !keptShownOverStale -> target.reopen || revivedKey != null
+                result is DataResult.Empty -> target.reopen || revivedKey != null
+                else -> true
             }
-        if (!behind || realtimeCatchUpRetries >= ActivityRealtimeCatchUpRetryDelaysMillis.size) {
-            if (behind || nextState.stale || result !is DataResult.Content) {
+        settleRealtimeCatchUpVerdictLocked(
+            behind = behind,
+            clean = clean,
+            recoveryArmed = nextState.stale || transientFailureRecovery,
+            servedSeq = servedRow?.latestActivitySeq,
+            stale = nextState.stale,
+            resultIsContent = result is DataResult.Content,
+        )
+    }
+
+    private fun settleRealtimeCatchUpVerdictLocked(
+        behind: Boolean,
+        clean: Boolean,
+        recoveryArmed: Boolean,
+        servedSeq: String?,
+        stale: Boolean,
+        resultIsContent: Boolean,
+    ) {
+        val target = realtimeCatchUpTarget ?: return
+        // slock #20058: recovery's one clean answer may still lack a hidden row; an answer that
+        // hands over to staleRecovery only pauses the reopen wait and gives one re-read back.
+        if (behind && recoveryArmed && target.reopen) {
+            realtimeCatchUpRetries = maxOf(0, realtimeCatchUpRetries - 1)
+            realtimeCatchUpRetryJob?.cancel()
+            realtimeCatchUpRetryJob = null
+            return
+        }
+        val delays =
+            if (target.reopen) ActivityReopenCatchUpRetryDelaysMillis else ActivityRealtimeCatchUpRetryDelaysMillis
+        // slock #20046: nothing shows a reopened row meanwhile, so another list read must not
+        // cancel its waiting re-read (including the last 10 s re-read).
+        val lastReReadWaits = target.reopen && realtimeCatchUpRetryJob != null
+        if (!behind || (!clean && !target.reopen) || (realtimeCatchUpRetries >= delays.size && !lastReReadWaits)) {
+            if (behind || stale || !resultIsContent) {
                 diagnosticsLogger(
                     "store_load domain=activity phase=catch_up_end target=${target.seq} " +
-                        "behind=$behind stale=${nextState.stale} retries=$realtimeCatchUpRetries"
+                        "behind=$behind stale=$stale retries=$realtimeCatchUpRetries reopen=${target.reopen}"
                 )
             }
             resetRealtimeCatchUpLocked()
             return
         }
         if (realtimeCatchUpRetryJob != null) return
-        val waitMillis = ActivityRealtimeCatchUpRetryDelaysMillis[realtimeCatchUpRetries]
+        val waitMillis = delays[realtimeCatchUpRetries]
         realtimeCatchUpRetries += 1
         diagnosticsLogger(
             "store_load domain=activity phase=catch_up_scheduled target=${target.seq} served=$servedSeq " +
-                "attempt=$realtimeCatchUpRetries waitMs=$waitMillis"
+                "attempt=$realtimeCatchUpRetries waitMs=$waitMillis reopen=${target.reopen}"
         )
         realtimeCatchUpRetryJob =
             scope.launch {
@@ -9147,12 +9434,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             return
         }
         if (previous.snapshot == null && !sameListAccount) return
-        // Web inboxStore.markDone (slock 1bb70cbeb, inboxStore.ts:1417-1470):
-        // bind Done to the row this store currently holds and name its
-        // storage-space frontier. A row from a server that predates
-        // `doneFrontierSeq` takes the legacy body; a present-but-unusable
-        // frontier (or a row no longer held without same-owner capture) refreshes and writes nothing.
-        val item = heldItem ?: requestedItem.takeIf { sameListAccount }
+        // Web inboxStore.markDone (slock 1bb70cbeb + #20071): bind Done to the row this store
+        // currently holds and name its storage-space frontier — except when `asPressed` is true
+        // (a system line arrived during the Undo wait), which writes the pressed row as it was
+        // without naming a position the viewer never saw.
+        val item =
+            if (intent.asPressed) {
+                requestedItem.takeIf { heldItem != null || sameListAccount }
+            } else {
+                heldItem ?: requestedItem.takeIf { sameListAccount }
+            }
         val frontier = item?.activityDoneRequestFrontier()?.toInboxDoneFrontier()
         if (item == null || frontier == null) {
             diagnosticsLogger(
@@ -9234,13 +9525,40 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         } else {
             doneReappearTrace.forgetUnheld(item.key)
         }
-        if (heldItem != null) removeItemOptimistically(heldItem)
+        if (heldItem != null) removeItemOptimistically(heldItem, clearFollowedUnread = !intent.asPressed)
         val pressedBy = intent.listOwnerUserId ?: previous.ownerUserId
         val queueServerId = intent.listOwnerServerId ?: activeServerId
+        val pressedOwner =
+            traceServerId?.let { serverId ->
+                ActivityOverlayOwner(
+                    serverId = serverId,
+                    userId = overlayOwner?.userId ?: intent.listOwnerUserId ?: previous.ownerUserId,
+                )
+            }
+        val pressedDoneGeneration =
+            if (pressedOwner != null) {
+                synchronized(realtimeOwnerLock) {
+                    if (intent.asPressed) {
+                        val shownRow = if (heldItem != null && heldItem.kind == item.kind) heldItem else item
+                        notePressedDoneLocked(
+                            owner = pressedOwner,
+                            channelId = targetChannelId,
+                            shownRow = shownRow,
+                            taskId = item.taskConversation?.taskId,
+                        )
+                    } else {
+                        forgetPressedDoneLocked(targetChannelId.value, generation = null)
+                        null
+                    }
+                }
+            } else {
+                null
+            }
         activityPinsStore?.onLocalDoneCommitted(queueServerId, item.key)
         scope.launch {
             withOverlaySettlement(doneOverlay, overlayOwner, doneGenerations) {
                 var frontierHoldSettled = false
+                var pressedDoneKeptWaiting = false
                 try {
                     // #triage:#823 (slock #18914 / #18915): through this server's Done queue, sent
                     // as the person who pressed; the holds' caps run from the send.
@@ -9270,6 +9588,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         when (outcome) {
                             is ActivityDoneWriteOutcome.Sent -> outcome.result
                             ActivityDoneWriteOutcome.NotSentWriterChanged -> {
+                                if (pressedDoneGeneration != null) {
+                                    synchronized(realtimeOwnerLock) {
+                                        forgetPressedDoneLocked(targetChannelId.value, pressedDoneGeneration)
+                                    }
+                                }
                                 doneReappearTrace.forget(item.key)
                                 doneOverlay.forgetAll(overlayOwner, doneGenerations)
                                 diagnosticsLogger("activity_mark_done result=not_sent reason=writer_changed key=${item.key}")
@@ -9294,22 +9617,29 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             } else if (markerNullDone) {
                                 doneReappearTrace.commitUnheld(item.key, item, frontierHeld = frontierHeld)
                             }
-                            recordVersionedBadgeLocalLowering(
-                                serverId = traceServerId,
-                                loweredUnreadCount = item.unreadCount,
-                                isTimeOnlyAction = true,
-                            )
-                            publishLocalViewerStateWrite(
-                                serverId = traceServerId,
-                                userId = overlayOwner?.userId ?: intent.listOwnerUserId ?: previous.ownerUserId,
-                            ) { writeOwner ->
-                                SyncCoreViewerStateWrite.MarkedDone(
-                                    owner = writeOwner,
-                                    channelId = targetChannelId,
-                                    taskId = item.taskConversation?.taskId,
+                            if (intent.asPressed) {
+                                // slock #20071: an as-pressed Done clears unread only once
+                                // `activity_done:updated` names a stored position covering every
+                                // message this store knows for the conversation.
+                                pressedDoneKeptWaiting = true
+                            } else {
+                                recordVersionedBadgeLocalLowering(
+                                    serverId = traceServerId,
+                                    loweredUnreadCount = item.unreadCount,
+                                    isTimeOnlyAction = true,
                                 )
+                                publishLocalViewerStateWrite(
+                                    serverId = traceServerId,
+                                    userId = overlayOwner?.userId ?: intent.listOwnerUserId ?: previous.ownerUserId,
+                                ) { writeOwner ->
+                                    SyncCoreViewerStateWrite.MarkedDone(
+                                        owner = writeOwner,
+                                        channelId = targetChannelId,
+                                        taskId = item.taskConversation?.taskId,
+                                    )
+                                }
+                                onUnreadCountsChanged()
                             }
-                            onUnreadCountsChanged()
                             if (sameListServer && previous.snapshot != null) {
                                 // Web refreshes after a confirmed Done with the hold still armed.
                                 load(refresh = true, pullRefresh = false, backgroundRefresh = true, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
@@ -9319,6 +9649,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             // botiverse/slock #17352 (9b5c5c4f5): a deleted conversation cannot be marked
                             // Done again; keep the row off Activity with the Done hold armed, skip
                             // done_failed & noteCommitted, and refresh in background.
+                            if (pressedDoneGeneration != null) {
+                                synchronized(realtimeOwnerLock) {
+                                    forgetPressedDoneLocked(targetChannelId.value, pressedDoneGeneration)
+                                }
+                            }
                             doneReappearTrace.forget(item.key)
                             doneOverlay.confirmAll(overlayOwner, doneGenerations)
                             if (overlayOwner != null && frontierHoldGeneration != null) {
@@ -9348,6 +9683,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         else -> {
                             // 409/412 (frontier moved / space required) land here too: like
                             // web, drop the hold and take the refreshed row; never replay.
+                            if (pressedDoneGeneration != null) {
+                                synchronized(realtimeOwnerLock) {
+                                    forgetPressedDoneLocked(targetChannelId.value, pressedDoneGeneration)
+                                }
+                            }
                             doneReappearTrace.forget(item.key)
                             doneOverlay.forgetAll(overlayOwner, doneGenerations)
                             if (overlayOwner != null && frontierHoldGeneration != null) {
@@ -9378,6 +9718,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 } finally {
                     if (!frontierHoldSettled && overlayOwner != null && frontierHoldGeneration != null) {
                         doneFrontierHold.forget(overlayOwner, item.key, frontierHoldGeneration)
+                    }
+                    if (!pressedDoneKeptWaiting && pressedDoneGeneration != null) {
+                        synchronized(realtimeOwnerLock) {
+                            forgetPressedDoneLocked(targetChannelId.value, pressedDoneGeneration)
+                        }
                     }
                 }
             }
@@ -11229,8 +11574,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         return mine < theirs
     }
 
-    private fun removeItemOptimistically(item: InboxItem) {
-        synchronized(realtimeOwnerLock) { rememberFollowedThreadLocked(item, unreadCleared = true) }
+    private fun removeItemOptimistically(item: InboxItem, clearFollowedUnread: Boolean = true) {
+        if (clearFollowedUnread) {
+            synchronized(realtimeOwnerLock) { rememberFollowedThreadLocked(item, unreadCleared = true) }
+        }
         val current = _state.value
         val snapshot = current.snapshot ?: return
         val alreadyLeftCount =
@@ -11302,116 +11649,261 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      *   and inserts it without reloading the whole list. For `object` rows, schedules a single
      *   throttled refresh unless one (e.g. from the paired `activity:changed`) is already running.
      */
-    private fun applyActivityDoneUpdatedLocked(
+    private fun notePressedDoneLocked(
+        owner: ActivityOverlayOwner,
+        channelId: ChannelId,
+        shownRow: InboxItem,
+        taskId: build.raft.app.model.TaskId?,
+    ): Long {
+        val generation = ++nextPressedDoneGeneration
+        pressedDoneAwaitingPosition[channelId.value] =
+            ActivityPressedDoneAwaiting(
+                generation = generation,
+                owner = owner,
+                channelId = channelId,
+                shownLatestActivitySeq = shownRow.latestActivitySeq?.takeIf(::isCanonicalActivitySeq),
+                taskId = taskId,
+                unreadCount = shownRow.unreadCount,
+                followedRow = shownRow.takeIf { it.kind == InboxItemKind.Thread },
+            )
+        return generation
+    }
+
+    private fun forgetPressedDoneLocked(scopeId: String, generation: Long?) {
+        val existing = pressedDoneAwaitingPosition[scopeId] ?: return
+        if (generation != null && existing.generation != generation) return
+        pressedDoneAwaitingPosition.remove(scopeId)
+    }
+
+    private fun knownSeqsForScopeLocked(scopeId: String): List<String> {
+        val state = _state.value
+        val result = mutableListOf<String>()
+        latestLiveActivitySeqByScope[scopeId]?.takeIf(::isCanonicalActivitySeq)?.let(result::add)
+        knownFollowedThreads[scopeId]?.latestActivitySeq?.takeIf(::isCanonicalActivitySeq)?.let(result::add)
+        for (item in state.items) {
+            if (item.kind != InboxItemKind.MentionAction && item.kind != InboxItemKind.Object && item.activityRowScopeId() == scopeId) {
+                item.latestActivitySeq?.takeIf(::isCanonicalActivitySeq)?.let(result::add)
+            }
+        }
+        for (snap in state.filterSnapshots.values) {
+            for (item in snap.items) {
+                if (item.kind != InboxItemKind.MentionAction && item.kind != InboxItemKind.Object && item.activityRowScopeId() == scopeId) {
+                    item.latestActivitySeq?.takeIf(::isCanonicalActivitySeq)?.let(result::add)
+                }
+            }
+        }
+        for (key in listOf("channel:$scopeId", "dm:$scopeId", "thread:$scopeId")) {
+            realtimeHighWater[key]?.seq?.takeIf(::isCanonicalActivitySeq)?.let(result::add)
+        }
+        return result
+    }
+
+    private fun settlePressedDoneLocked(serverId: String, scopeId: String, position: String?): ActivityPressedDoneAwaiting? {
+        val awaiting = pressedDoneAwaitingPosition[scopeId] ?: return null
+        if (awaiting.owner.serverId != serverId) return null
+        val canonicalPosition = position?.takeIf(::isCanonicalActivitySeq)
+        if (canonicalPosition == null) {
+            pressedDoneAwaitingPosition.remove(scopeId)
+            return null
+        }
+        val known = buildList {
+            awaiting.shownLatestActivitySeq?.let(::add)
+            addAll(knownSeqsForScopeLocked(scopeId))
+        }
+        // slock #20071: keep waiting if any known seq is newer than `position` (this may be an
+        // older Done's position while a newer Done of the same conversation is still in flight).
+        if (known.any { seq -> compareActivitySeq(seq, canonicalPosition) > 0 }) return null
+        pressedDoneAwaitingPosition.remove(scopeId)
+        awaiting.followedRow?.let { rememberFollowedThreadLocked(it, unreadCleared = true) }
+        return awaiting
+    }
+
+    /** Publishes cross-store unread clears for a settled as-pressed Done OUTSIDE [realtimeOwnerLock]. */
+    private fun publishSettledPressedDone(settled: ActivityPressedDoneAwaiting?) {
+        val awaiting = settled ?: return
+        recordVersionedBadgeLocalLowering(
+            serverId = awaiting.owner.serverId,
+            loweredUnreadCount = awaiting.unreadCount,
+            isTimeOnlyAction = true,
+        )
+        publishLocalViewerStateWrite(
+            serverId = awaiting.owner.serverId,
+            userId = awaiting.owner.userId,
+        ) { writeOwner ->
+            SyncCoreViewerStateWrite.MarkedDone(
+                owner = writeOwner,
+                channelId = awaiting.channelId,
+                taskId = awaiting.taskId,
+            )
+        }
+        onUnreadCountsChanged()
+    }
+
+    private fun applyActivityDoneEventLocked(
         event: ActivityDoneUpdated,
+        current: SharedActivityState,
+        keys: Set<String>,
         intent: SharedActivityIntent,
     ): Job? {
-        val current = _state.value
-        val serverId = current.ownerServerId ?: current.snapshot?.server?.id?.value
-        if (serverId == null || serverId != event.serverId.value) return null
-        val keys = event.activityDoneRowKeys()
-        if (keys.isEmpty()) return null
-        doneReappearTrace.noteDoneEventElsewhere(keys, done = event.done)
-        if (event.done) {
-            val snapshot = current.snapshot ?: return null
-            val listed = snapshot.items.filter { it.key in keys }
-            if (listed.isEmpty()) {
-                val alreadyLocallyDone =
-                    overlayOwner(current)?.let { owner ->
-                        keys.any { doneOverlay.contains(owner, it) || doneFrontierHold.contains(owner, it) }
-                    } == true
-                val mayAffectUnlistedUnread =
-                    !alreadyLocallyDone &&
-                        if (event.rowKind == ActivityDoneRowKind.Object) {
-                            snapshot.hasMore && (snapshot.objectCounts?.objectUnreadCount ?: 0) > 0
-                        } else {
-                            current.mayHaveUnlistedUnread(snapshot)
+        val snapshot = current.snapshot
+        val listed = snapshot?.items?.filter { it.key in keys }.orEmpty()
+        if (listed.isEmpty()) {
+            // #wg-mobile-sync:#619 (slock #20069): on the device that pressed Done the row is
+            // already gone, but the server may have stored Done past unseen system lines; move
+            // the local Done hold forward to `event.position` so lagging list reads stay hidden.
+            if (event.rowKind != ActivityDoneRowKind.Object && event.position != null) {
+                val isThreadRow =
+                    event.rowKind == ActivityDoneRowKind.Thread || event.rowKind == ActivityDoneRowKind.Task
+                overlayOwner(current)?.let { owner ->
+                    keys.forEach { key ->
+                        if (!doneOverlay.advanceDoneHoldIfBehind(owner, key, event.position) &&
+                            doneFrontierHold.releaseIfBehind(owner, key, event.position)
+                        ) {
+                            doneOverlay.rememberAtPosition(
+                                owner = owner,
+                                key = key,
+                                position = event.position,
+                                isThread = isThreadRow,
+                            )
                         }
-                diagnosticsLogger(
-                    "activity_done_event action=done rowKind=${event.rowKind.wireValue} rowId=${event.rowId} " +
-                        "outcome=${if (mayAffectUnlistedUnread) "not_listed_reconcile" else "not_listed"}"
-                )
-                return if (mayAffectUnlistedUnread) {
-                    scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.RemoteDoneOffpage)
-                } else {
-                    null
-                }
-            }
-            val objects = listed.filter { it.kind == InboxItemKind.Object }
-            val conversations =
-                listed.filter { item ->
-                    item.kind != InboxItemKind.Object &&
-                        item.kind != InboxItemKind.MentionAction &&
-                        item.activityRowScopeId() == event.rowId
-                }
-            if (objects.isEmpty() && conversations.isEmpty()) {
-                diagnosticsLogger(
-                    "activity_done_event action=done rowKind=${event.rowKind.wireValue} rowId=${event.rowId} outcome=not_listed"
-                )
-                return null
-            }
-            if (event.position != null && conversations.any { it.isJointActivityRow() }) {
-                diagnosticsLogger(
-                    "activity_done_event action=done rowKind=${event.rowKind.wireValue} rowId=${event.rowId} outcome=joint"
-                )
-                return null
-            }
-            fun covers(seq: String?): Boolean =
-                event.position == null ||
-                    (seq != null && isCanonicalActivitySeq(seq) && compareActivitySeq(seq, event.position) <= 0)
-            val allCovered =
-                objects.all { covers(it.activityObject?.doneFrontierSeq) } &&
-                    conversations.all { covers(it.latestActivitySeq) }
-            if (!allCovered) {
-                diagnosticsLogger(
-                    "activity_done_event action=done rowKind=${event.rowKind.wireValue} rowId=${event.rowId} outcome=newer"
-                )
-                return null
-            }
-            overlayOwner(current)?.let { owner ->
-                listed.forEach { row ->
-                    doneOverlay.remember(owner, row)?.let { generation ->
-                        doneOverlay.confirm(owner, row.key, generation)
                     }
                 }
             }
-            conversations.forEach { row -> rememberFollowedThreadLocked(row, unreadCleared = true) }
-            val droppedKeys = listed.mapTo(HashSet()) { it.key }
-            val droppedConvCount =
-                conversations.count { item ->
-                    val alreadyLeftCount =
-                        !current.selectedFilter.keepsReadActivityRows() &&
-                            item.key in current.retainedReadRowKeys &&
-                            !item.showsUnread
-                    !alreadyLeftCount
-                }
-            val droppedConvUnread = conversations.sumOf { it.unreadCount }
-            var nextObjectCounts = snapshot.objectCounts
-            for (obj in objects) {
-                nextObjectCounts = nextObjectCounts?.withoutDoneObjectRow(obj)
-            }
-            reduceState(
-                intent = intent,
-                nextState =
-                    current.copy(
-                        snapshot =
-                            snapshot.copy(
-                                items = snapshot.items.filterNot { it.key in droppedKeys },
-                                totalCount = maxOf(0, snapshot.totalCount - droppedConvCount),
-                                totalUnreadCount = maxOf(0, snapshot.totalUnreadCount - droppedConvUnread),
-                                objectCounts = nextObjectCounts,
-                            ),
-                        retainedReadRowKeys = current.retainedReadRowKeys - droppedKeys,
-                        pendingDeferredHide = current.pendingDeferredHide?.takeUnless { it.itemKey in droppedKeys },
-                    ),
-                summarySource = "activity_done_event",
-                invalidateOtherFilters = true,
-            )
+            if (snapshot == null) return null
+            val alreadyLocallyDone =
+                overlayOwner(current)?.let { owner ->
+                    keys.any { doneOverlay.contains(owner, it) || doneFrontierHold.contains(owner, it) }
+                } == true
+            val mayAffectUnlistedUnread =
+                !alreadyLocallyDone &&
+                    if (event.rowKind == ActivityDoneRowKind.Object) {
+                        snapshot.hasMore && (snapshot.objectCounts?.objectUnreadCount ?: 0) > 0
+                    } else {
+                        current.mayHaveUnlistedUnread(snapshot)
+                    }
             diagnosticsLogger(
-                "activity_done_event action=done rowKind=${event.rowKind.wireValue} rowId=${event.rowId} outcome=dropped rows=${listed.size}"
+                "activity_done_event action=done rowKind=${event.rowKind.wireValue} rowId=${event.rowId} " +
+                    "outcome=${if (mayAffectUnlistedUnread) "not_listed_reconcile" else "not_listed"}"
+            )
+            return if (mayAffectUnlistedUnread) {
+                scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.RemoteDoneOffpage)
+            } else {
+                null
+            }
+        }
+        val activeSnapshot = snapshot ?: return null
+        val objects = listed.filter { it.kind == InboxItemKind.Object }
+        val conversations =
+            listed.filter { item ->
+                item.kind != InboxItemKind.Object &&
+                    item.kind != InboxItemKind.MentionAction &&
+                    item.activityRowScopeId() == event.rowId
+            }
+        if (objects.isEmpty() && conversations.isEmpty()) {
+            diagnosticsLogger(
+                "activity_done_event action=done rowKind=${event.rowKind.wireValue} rowId=${event.rowId} outcome=not_listed"
             )
             return null
         }
+        if (event.position != null && conversations.any { it.isJointActivityRow() }) {
+            diagnosticsLogger(
+                "activity_done_event action=done rowKind=${event.rowKind.wireValue} rowId=${event.rowId} outcome=joint"
+            )
+            return null
+        }
+        fun covers(seq: String?): Boolean =
+            event.position == null ||
+                (seq != null && isCanonicalActivitySeq(seq) && compareActivitySeq(seq, event.position) <= 0)
+        val allCovered =
+            objects.all { covers(it.activityObject?.doneFrontierSeq) } &&
+                conversations.all { covers(it.latestActivitySeq) }
+        if (!allCovered) {
+            diagnosticsLogger(
+                "activity_done_event action=done rowKind=${event.rowKind.wireValue} rowId=${event.rowId} outcome=newer"
+            )
+            return null
+        }
+        overlayOwner(current)?.let { owner ->
+            listed.forEach { row ->
+                doneOverlay.remember(owner, row)?.let { generation ->
+                    doneOverlay.confirm(owner, row.key, generation)
+                    if (event.rowKind != ActivityDoneRowKind.Object && event.position != null) {
+                        doneOverlay.advanceDoneHoldIfBehind(owner, row.key, event.position)
+                    }
+                }
+            }
+        }
+        conversations.forEach { row -> rememberFollowedThreadLocked(row, unreadCleared = true) }
+        val droppedKeys = listed.mapTo(HashSet()) { it.key }
+        val droppedConvCount =
+            conversations.count { item ->
+                val alreadyLeftCount =
+                    !current.selectedFilter.keepsReadActivityRows() &&
+                        item.key in current.retainedReadRowKeys &&
+                        !item.showsUnread
+                !alreadyLeftCount
+            }
+        val droppedConvUnread = conversations.sumOf { it.unreadCount }
+        var nextObjectCounts = activeSnapshot.objectCounts
+        for (obj in objects) {
+            nextObjectCounts = nextObjectCounts?.withoutDoneObjectRow(obj)
+        }
+        reduceState(
+            intent = intent,
+            nextState =
+                current.copy(
+                    snapshot =
+                        activeSnapshot.copy(
+                            items = activeSnapshot.items.filterNot { it.key in droppedKeys },
+                            totalCount = maxOf(0, activeSnapshot.totalCount - droppedConvCount),
+                            totalUnreadCount = maxOf(0, activeSnapshot.totalUnreadCount - droppedConvUnread),
+                            objectCounts = nextObjectCounts,
+                        ),
+                    retainedReadRowKeys = current.retainedReadRowKeys - droppedKeys,
+                    pendingDeferredHide = current.pendingDeferredHide?.takeUnless { it.itemKey in droppedKeys },
+                ),
+            summarySource = "activity_done_event",
+            invalidateOtherFilters = true,
+        )
+        diagnosticsLogger(
+            "activity_done_event action=done rowKind=${event.rowKind.wireValue} rowId=${event.rowId} outcome=dropped rows=${listed.size}"
+        )
+        return null
+    }
+
+    private fun applyActivityDoneUpdatedLocked(
+        event: ActivityDoneUpdated,
+        intent: SharedActivityIntent,
+    ): ActivityDoneUpdatedOutcome {
+        val current = _state.value
+        val serverId = current.ownerServerId ?: current.snapshot?.server?.id?.value
+        if (serverId == null || serverId != event.serverId.value) {
+            return ActivityDoneUpdatedOutcome(reconcileJob = null, settledPressedDone = null)
+        }
+        val keys = event.activityDoneRowKeys()
+        if (keys.isEmpty()) return ActivityDoneUpdatedOutcome(reconcileJob = null, settledPressedDone = null)
+        doneReappearTrace.noteDoneEventElsewhere(keys, done = event.done)
+        if (event.done) {
+            val reconcileJob = applyActivityDoneEventLocked(event, current, keys, intent)
+            val settled =
+                if (event.rowKind != ActivityDoneRowKind.Object) {
+                    settlePressedDoneLocked(serverId = serverId, scopeId = event.rowId, position = event.position)
+                } else {
+                    null
+                }
+            return ActivityDoneUpdatedOutcome(reconcileJob = reconcileJob, settledPressedDone = settled)
+        }
+        return ActivityDoneUpdatedOutcome(
+            reconcileJob = applyActivityUndoneEventLocked(event, current, keys),
+            settledPressedDone = null,
+        )
+    }
+
+    private fun applyActivityUndoneEventLocked(
+        event: ActivityDoneUpdated,
+        current: SharedActivityState,
+        keys: Set<String>,
+    ): Job? {
         var releasedHold = false
         overlayOwner(current)?.let { owner ->
             keys.forEach { key ->
@@ -12549,6 +13041,7 @@ sealed interface SharedActivityIntent {
         val waitMs: Long = 0L,
         val wasUnreadAtClick: Boolean? = null,
         val frontierCaughtUp: Boolean = false,
+        val asPressed: Boolean = false,
     ) : SharedActivityIntent
     /**
      * Reports a UI-side Activity Done trace event (`undo`, `calloff_newer_activity`,

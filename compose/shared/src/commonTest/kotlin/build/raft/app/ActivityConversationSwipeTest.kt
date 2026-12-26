@@ -5,11 +5,14 @@ import build.raft.app.data.ActivityReappearCause
 import build.raft.app.data.ActivitySeqChange
 import build.raft.app.data.InboxItem
 import build.raft.app.data.RaftActivityMarkAction
+import build.raft.app.data.TaskWaitingOnYou
+import build.raft.app.data.TaskWaitingVia
 import build.raft.app.data.isUnfollowedActivityThread
 import build.raft.app.data.SharedActivityIntent
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.InboxItemKind
+import build.raft.app.model.MemberKind
 import build.raft.app.model.MessageId
 import build.raft.app.thread.key
 import kotlin.test.Test
@@ -155,6 +158,83 @@ class ActivityConversationSwipeTest {
             ActivitySwipeDoneDecision.CallOff(ActivityReappearCause.CalloffNewerActivity, ActivitySeqChange.Both),
             evaluateActivitySwipeDone(swiped, swiped.copy(latestActivitySeq = "13", doneFrontierSeq = "13")),
         )
+    }
+
+    @Test
+    fun systemLineDuringUndoWaitCommitsAsPressedUnlessMentionOrWaitingOrJointOrMismatch() {
+        val channelSwiped =
+            row("ch", seq = "10").copy(
+                unreadCount = 1,
+                latestActivitySeq = "10",
+                readStateLatestActivitySeq = "10",
+                doneFrontierSeq = "10",
+                doneFrontierSeqPresent = true,
+            )
+        val channelSystemLine =
+            channelSwiped.copy(
+                latestActivitySeq = "11",
+                readStateLatestActivitySeq = "11",
+                doneFrontierSeq = "11",
+                lastMessageSenderKind = MemberKind.System,
+                hasMention = false,
+            )
+        assertTrue(activitySwipeDoneOnlySystemLine(channelSwiped, channelSystemLine))
+        assertFalse(activitySwipeDoneOnlySystemLine(channelSwiped, channelSystemLine.copy(lastMessageSenderKind = MemberKind.Human)))
+        assertFalse(activitySwipeDoneOnlySystemLine(channelSwiped, channelSystemLine.copy(hasMention = true)))
+        assertFalse(
+            activitySwipeDoneOnlySystemLine(
+                channelSwiped.copy(channelKind = ConversationKind.Joint, channelType = "joint"),
+                channelSystemLine.copy(channelKind = ConversationKind.Joint, channelType = "joint"),
+            ),
+        )
+        assertFalse(activitySwipeDoneOnlySystemLine(channelSwiped.copy(doneFrontierSeq = "9"), channelSystemLine))
+        assertFalse(activitySwipeDoneOnlySystemLine(channelSwiped.copy(readStateLatestActivitySeq = "9"), channelSystemLine))
+        assertFalse(
+            activitySwipeDoneOnlySystemLine(
+                channelSwiped.copy(latestActivitySeq = "0", doneFrontierSeq = "0", readStateLatestActivitySeq = "0"),
+                channelSystemLine,
+            ),
+            "non-positive seq 0 is rejected to match activityDoneRequestFrontier()",
+        )
+
+        val threadSwiped =
+            thread("t1", following = true).copy(
+                latestActivitySeq = "20",
+                readStateLatestActivitySeq = "20",
+                doneFrontierSeq = "20",
+                doneFrontierSeqPresent = true,
+                taskWaiting = TaskWaitingOnYou(since = "2026-12-25T10:00:00Z", via = TaskWaitingVia.Assign),
+            )
+        val threadSystemLine =
+            threadSwiped.copy(
+                latestActivitySeq = "21",
+                readStateLatestActivitySeq = "21",
+                doneFrontierSeq = "21",
+                latestActivitySenderKind = MemberKind.System,
+                hasMention = false,
+            )
+        assertTrue(activitySwipeDoneOnlySystemLine(threadSwiped, threadSystemLine))
+        assertFalse(
+            activitySwipeDoneOnlySystemLine(
+                threadSwiped,
+                threadSystemLine.copy(taskWaiting = TaskWaitingOnYou(since = "2026-12-25T10:05:00Z", via = TaskWaitingVia.Assign)),
+            ),
+            "new task waiting assignment calls off Done",
+        )
+
+        val pending = ActivitySwipeDoneUndoState().swipe(threadSwiped, clickedAtMillis = 2_000L).state.pending!!
+        val intent =
+            activitySwipeDeferredCommitIntent(
+                pending = pending,
+                current = threadSystemLine,
+                trigger = ActivityDoneCommitTrigger.SystemLine,
+                nowMillis = 3_500L,
+            ) as SharedActivityIntent.MarkDone
+        assertSame(threadSwiped, intent.item, "system_line commits the pressed row, not the unseen system line")
+        assertEquals(ActivityDoneCommitTrigger.SystemLine, intent.commitTrigger)
+        assertEquals(1_500L, intent.waitMs)
+        assertFalse(intent.frontierCaughtUp)
+        assertTrue(intent.asPressed)
     }
 
     private fun thread(key: String, following: Boolean?) =

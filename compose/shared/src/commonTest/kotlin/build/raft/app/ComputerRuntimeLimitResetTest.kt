@@ -23,10 +23,12 @@ import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * slock #13504 web `useRuntimeUsageCard` / `RuntimeLimitResetDialog` / `limitResetOutcome.ts`:
@@ -57,6 +59,70 @@ class ComputerRuntimeLimitResetTest {
         // The reset is the main action while the account is rate-limited.
         assertEquals(true, computerRuntimeLimitResetOffer(usage("1", health = "rate_limited"), actor, RuntimeAccountUsageProvider.Codex)?.primary)
         assertEquals(true, computerRuntimeLimitResetOffer(usage("1", windowStatus = "limit_reached"), actor, RuntimeAccountUsageProvider.Codex)?.primary)
+    }
+
+    @Test
+    fun claudeResetsLinkOfferedFollowsEightyPercentDefaultAccountAndExcludesOAuthApps() {
+        val claudeActor =
+            RuntimeAuthView(canAct = true, availability = RuntimeAuthAvailability.Ok, status = mapOf(RuntimeAuthRuntime.Claude to RuntimeAuthStatus.LoggedIn()))
+        val offlineClaudeActor = claudeActor.copy(availability = RuntimeAuthAvailability.ComputerOffline)
+
+        fun claudeLoad(
+            health: String = "ok",
+            windowsJson: String,
+            provider: String = "claude",
+            agentIdsJson: String = "",
+        ): RuntimeAccountUsageLoad {
+            val body =
+                """{"state":"fresh","snapshot":{"protocolVersion":2,"provider":"$provider","collectedAt":"2026-11-07T10:00:00.000Z","staleAfter":"2026-11-07T10:30:00.000Z","collectorVersion":"test","accounts":[{"accountKey":"${"c".repeat(64)}","maskedLabel":"cla****e@example.com","planLabel":"Max","health":"$health",$agentIdsJson"windows":[$windowsJson]}]}}"""
+            return RuntimeAccountUsageLoad.Loaded(assertNotNull(Json.parseToJsonElement(body).toRuntimeAccountUsageRead()))
+        }
+
+        val below80 = claudeLoad(windowsJson = """{"id":"five_hour","label":"5-hour limit","status":"ok","usedRatio":0.79,"resetsAt":"2026-11-07T12:00:00.000Z"}""")
+        val at80 = claudeLoad(windowsJson = """{"id":"five_hour","label":"5-hour limit","status":"ok","usedRatio":0.8,"resetsAt":"2026-11-07T12:00:00.000Z"}""")
+        val limitReached = claudeLoad(windowsJson = """{"id":"five_hour","label":"5-hour limit","status":"limit_reached","usedRatio":1,"resetsAt":"2026-11-07T12:00:00.000Z"}""")
+        val rateLimited = claudeLoad(health = "rate_limited", windowsJson = """{"id":"five_hour","label":"5-hour limit","status":"ok","usedRatio":0.2,"resetsAt":"2026-11-07T12:00:00.000Z"}""")
+        val oauthAppsOnly =
+            claudeLoad(
+                health = "rate_limited",
+                windowsJson =
+                    """{"id":"five_hour","label":"5-hour limit","status":"ok","usedRatio":0.5,"resetsAt":"2026-11-07T12:00:00.000Z"},{"id":"seven_day_oauth_apps","label":"Current week (OAuth apps)","status":"limit_reached","usedRatio":1,"resetsAt":"2026-11-12T12:00:00.000Z"}""",
+            )
+        val modelScoped85 =
+            claudeLoad(
+                windowsJson =
+                    """{"id":"five_hour","label":"5-hour limit","status":"ok","usedRatio":0.3,"resetsAt":"2026-11-07T12:00:00.000Z"},{"id":"seven_day_sonnet","label":"Sonnet only","status":"ok","usedRatio":0.85,"resetsAt":"2026-11-12T12:00:00.000Z","scope":{"kind":"model","name":"Sonnet"}}""",
+            )
+        val nonDefaultAccount =
+            claudeLoad(
+                windowsJson = """{"id":"five_hour","label":"5-hour limit","status":"ok","usedRatio":0.95,"resetsAt":"2026-11-07T12:00:00.000Z"}""",
+                agentIdsJson = """"agentIds":["agent-1"],""",
+            )
+        val codex95 =
+            claudeLoad(
+                provider = "codex",
+                windowsJson = """{"id":"five_hour","label":"5-hour limit","status":"ok","usedRatio":0.95,"resetsAt":"2026-11-07T12:00:00.000Z"}""",
+            )
+
+        assertFalse(computerRuntimeClaudeResetsLinkOffered(below80, claudeActor))
+        assertTrue(computerRuntimeClaudeResetsLinkOffered(at80, claudeActor))
+        assertTrue(computerRuntimeClaudeResetsLinkOffered(at80, offlineClaudeActor), "offline Computer still lets an actor open claude.ai")
+        assertTrue(computerRuntimeClaudeResetsLinkOffered(limitReached, claudeActor))
+        assertTrue(computerRuntimeClaudeResetsLinkOffered(rateLimited, claudeActor))
+        assertFalse(computerRuntimeClaudeResetsLinkOffered(oauthAppsOnly, claudeActor), "OAuth apps window alone does not trigger link")
+        assertTrue(computerRuntimeClaudeResetsLinkOffered(modelScoped85, claudeActor), "model-scoped window >= 80% triggers link")
+        assertFalse(computerRuntimeClaudeResetsLinkOffered(nonDefaultAccount, claudeActor), "agent folder account does not trigger link")
+        assertFalse(computerRuntimeClaudeResetsLinkOffered(codex95, claudeActor), "non-Claude provider does not trigger link")
+        assertFalse(computerRuntimeClaudeResetsLinkOffered(at80, claudeActor.copy(canAct = false)), "viewer who cannot act sees no link")
+        assertFalse(computerRuntimeClaudeResetsLinkOffered(at80, null), "missing authView shows no link")
+        assertFalse(
+            computerRuntimeClaudeResetsLinkOffered(
+                load = at80,
+                authView = claudeActor,
+                claudeLimitResetOffer = ComputerRuntimeClaudeLimitResetOffer(canUse = true, primary = false),
+            ),
+            "legacy in-card Claude reset offer suppresses duplicate external link",
+        )
     }
 
     @Test

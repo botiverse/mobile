@@ -3749,6 +3749,7 @@
     <string name="settings_computers_runtime_usage_limit_resets_left_other">リセット残り %1$d 回</string>
     <string name="settings_computers_runtime_usage_limit_resets_none">リセットは残っていません</string>
     <string name="settings_computers_runtime_usage_limit_reset_action">リセットを使用</string>
+    <string name="settings_computers_runtime_usage_claude_resets_link">claude.ai でリセットを確認</string>
     <string name="settings_computers_runtime_usage_limit_reset_callout_on_credits">リセットするとクレジットを使わなくなります。</string>
     <string name="settings_computers_runtime_usage_limit_reset_title">上限リセットを使用しますか？</string>
     <string name="settings_computers_runtime_usage_limit_reset_description_one">%1$s のリセットを 1 回使って、%2$s の使用量の上限を今すぐ回復します。リセットは残り %3$d 回です。</string>

@@ -3746,6 +3746,7 @@
     <string name="settings_computers_runtime_usage_limit_resets_left_other">Осталось сбросов: %1$d</string>
     <string name="settings_computers_runtime_usage_limit_resets_none">Сбросов не осталось</string>
     <string name="settings_computers_runtime_usage_limit_reset_action">Использовать сброс</string>
+    <string name="settings_computers_runtime_usage_claude_resets_link">Посмотреть сбросы на claude.ai</string>
     <string name="settings_computers_runtime_usage_limit_reset_callout_on_credits">Сброс остановит расход кредитов.</string>
     <string name="settings_computers_runtime_usage_limit_reset_title">Использовать сброс лимита?</string>
     <string name="settings_computers_runtime_usage_limit_reset_description_one">Сейчас %1$s использует один из своих сбросов, чтобы сразу восстановить лимиты %2$s. Остался %3$d сброс.</string>

@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.isJointActivityRow
 import build.raft.app.model.InboxItemKind
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -48,6 +49,7 @@ import kotlinx.atomicfu.locks.synchronized
         val messageId: String?,
         val generation: Long,
         val untilMillis: Long,
+        val joint: Boolean = false,
     )
 
     private val lock = SynchronizedObject()
@@ -81,6 +83,7 @@ import kotlinx.atomicfu.locks.synchronized
                     messageId = item.activityDoneFrontierLatestMessageId(),
                     generation = generation,
                     untilMillis = untilMillis,
+                    joint = item.isJointActivityRow(),
                 )
             generation
         }
@@ -122,6 +125,27 @@ import kotlinx.atomicfu.locks.synchronized
 
     fun contains(owner: ActivityOverlayOwner, key: String): Boolean =
         synchronized(lock) { entries[owner]?.containsKey(key) == true }
+
+    /**
+     * #wg-mobile-sync:#619 (slock #20069): if an armed frontier hold for [key] is strictly behind
+     * [position], drop it and return true so the caller can replace it with a confirmed marker hold
+     * at [position].
+     */
+    fun releaseIfBehind(owner: ActivityOverlayOwner, key: String, position: String): Boolean =
+        synchronized(lock) {
+            val canonical = position.takeIf(::isCanonicalActivitySeq) ?: return@synchronized false
+            val scoped = entries[owner] ?: return@synchronized false
+            val entry = scoped[key] ?: return@synchronized false
+            if (nowMillis() > entry.untilMillis) {
+                removeLocked(owner, key)
+                return@synchronized false
+            }
+            if (entry.joint) return@synchronized false
+            val held = entry.frontier.takeIf(::isCanonicalActivitySeq) ?: return@synchronized false
+            if (compareActivitySeq(canonical, held) <= 0) return@synchronized false
+            removeLocked(owner, key)
+            true
+        }
 
     /** Sweeps expired entries and returns whether [owner] currently has any active frontier hold. */
     fun hasEntries(owner: ActivityOverlayOwner): Boolean =

@@ -52,6 +52,7 @@ import kotlinx.serialization.json.put
     NextRow("next_row"),
     PageHidden("page_hidden"),
     NoToast("no_toast"),
+    SystemLine("system_line"),
     FrontierCatchUp("frontier_catch_up"),
 }
 

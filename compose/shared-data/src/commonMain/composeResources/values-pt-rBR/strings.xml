@@ -3746,6 +3746,7 @@
     <string name="settings_computers_runtime_usage_limit_resets_left_other">%1$d redefinições restantes</string>
     <string name="settings_computers_runtime_usage_limit_resets_none">Nenhuma redefinição restante</string>
     <string name="settings_computers_runtime_usage_limit_reset_action">Usar uma redefinição</string>
+    <string name="settings_computers_runtime_usage_claude_resets_link">Ver redefinições no claude.ai</string>
     <string name="settings_computers_runtime_usage_limit_reset_callout_on_credits">Uma redefinição faz com que pare de gastar créditos.</string>
     <string name="settings_computers_runtime_usage_limit_reset_title">Usar uma redefinição de limite?</string>
     <string name="settings_computers_runtime_usage_limit_reset_description_one">Isso usa uma das redefinições disponíveis para %1$s e restaura agora os limites de uso do %2$s. Resta %3$d redefinição.</string>
