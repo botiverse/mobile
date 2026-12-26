@@ -93,10 +93,26 @@ private val ActivityInPlaceUnjudgedResults =
 
 /**
  * #raft-architecture:#67 (Tenny 8797581b): `;sent_read_seq=` (the highest read this device has sent for the row's
- * scope) and `;served_read_seq=` (the read seq in the server's answer for the row), each only when known.
+ * scope), `;served_read_seq=` (the read seq in the server's answer for the row), and `;pending_replay=1` when the
+ * highest sent read sits in the persisted outbox awaiting backoff replay (5s / 15s / 45s after a retryable failure),
+ * each only when applicable.
  */
-@RaftCoreInternalApi fun activityReadSeqDetail(sentReadSeq: Long?, servedReadSeq: String?): String =
-    (sentReadSeq?.let { ";sent_read_seq=$it" } ?: "") + (servedReadSeq?.let { ";served_read_seq=$it" } ?: "")
+@RaftCoreInternalApi fun activityReadSeqDetail(
+    sentReadSeq: Long?,
+    servedReadSeq: String?,
+    pendingReplay: Boolean = false,
+): String =
+    (sentReadSeq?.let { ";sent_read_seq=$it" } ?: "") +
+        (servedReadSeq?.let { ";served_read_seq=$it" } ?: "") +
+        if (pendingReplay) ";pending_replay=1" else ""
+
+/**
+ * #raft-architecture:#67 (Tenny condition 3): `arrival_read_dropped` values when a held read on arrival is
+ * voluntarily dropped before sending (`missed_messages` for an unfilled gap timeout/leave, or `marked_unread`
+ * when Mark as Unread arrived during the coalesce window).
+ */
+@RaftCoreInternalApi const val ActivityArrivalReadDroppedMissedMessages = "missed_messages"
+@RaftCoreInternalApi const val ActivityArrivalReadDroppedMarkedUnread = "marked_unread"
 
 /**
  * #raft-architecture:#67 (Tenny 8797581b, Scout's edge case as web): a re-check's answer is from a read model behind
@@ -668,6 +684,11 @@ private fun InboxItem.isConversationRow(): Boolean =
          * scope's accepted read (the read landed before the message), `;read_before=1`; absent otherwise.
          */
         val readBefore: Boolean = false,
+        /**
+         * #raft-architecture:#67 (Tenny condition 3): a held read on arrival for this scope was voluntarily dropped
+         * before sending (`missed_messages` or `marked_unread`), `;arrival_read_dropped=<reason>`.
+         */
+        var arrivalReadDropped: String? = null,
     )
 
     private class PendingServedAheadFollowup(
@@ -780,7 +801,21 @@ private fun InboxItem.isConversationRow(): Boolean =
 
     /** #raft-architecture:#67 (report-android §7.2): this device's read of [scopeId] was acked at [maxReadSeq] (`;ack=`). */
     fun noteReadAck(scopeId: String, maxReadSeq: Long) {
-        expectations[scopeId]?.ack = maxReadSeq
+        val expected = expectations[scopeId] ?: return
+        expected.ack = maxReadSeq
+        val targetSeq = expected.seq?.toLongOrNull()
+        if (targetSeq != null && maxReadSeq >= targetSeq) {
+            expected.arrivalReadDropped = null
+        }
+    }
+
+    /**
+     * #raft-architecture:#67 (Tenny condition 3): a held read on arrival for [scopeId] was voluntarily dropped
+     * before sending (`missed_messages` or `marked_unread`). Marks the pending expectation so its next check
+     * carries `;arrival_read_dropped=<reason>` and is always emitted (sample rate 1).
+     */
+    fun noteArrivalReadDropped(scopeId: String, reason: String) {
+        expectations[scopeId]?.arrivalReadDropped = reason
     }
 
     /** A live message for a row the list does not show: the re-read brings it; note whether it came. */
@@ -819,6 +854,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 readState = earlier?.readState == true,
                 readStateSeq = earlier?.readStateSeq,
                 readBefore = expected.readBefore,
+                arrivalReadDropped = earlier?.arrivalReadDropped,
             )
         if (expectations.size <= ActivityInPlaceExpectationsCap) return
         expectations.entries.removeAll { (_, known) -> now > known.until }
@@ -1179,6 +1215,7 @@ private fun InboxItem.isConversationRow(): Boolean =
         read: ActivityInPlaceRead = ActivityInPlaceRead(),
         liveMoved: (InboxItem) -> Boolean = { false },
         jointNoAnchor: Set<String> = emptySet(),
+        readSeqsFor: (scopeId: String, servedReadSeq: String?) -> String = { _, _ -> "" },
     ): List<ActivityInPlaceCheck> {
         if (!hasPendingWork) return emptyList()
         val now = nowMillis()
@@ -1262,7 +1299,8 @@ private fun InboxItem.isConversationRow(): Boolean =
                         ";order=$localIndex/$servedIndex" +
                         ";ahead=${ahead.size}" +
                         ";behind=$behindCount" +
-                        if (servedAheadOnly) ";served_ahead=1" else ""
+                        (if (servedAheadOnly) ";served_ahead=1" else "") +
+                        readSeqsFor(scopeId, servedRow.readStateMaxReadSeq)
             }
             iterator.remove()
             if (servedAheadDrift) {
@@ -1315,8 +1353,8 @@ private fun InboxItem.isConversationRow(): Boolean =
                     (result == "appeared" && expected.reread != ActivityInPlaceRereadUnfollowed)
             val entityId = localRow?.key ?: servedRow?.key ?: scopeId
             // Every conflict; one agreement in ActivityInPlaceNoopSample (counted, so exact over a session),
-            // unless the row waits for its full judgment after an `_up_to_answer` check.
-            val sampled = agrees && !awaitsFullJudgment(entityId)
+            // unless the row waits for its full judgment after an `_up_to_answer` check or had an arrival read dropped.
+            val sampled = agrees && expected.arrivalReadDropped == null && !awaitsFullJudgment(entityId)
             if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) continue
             val conflictField = if (agrees) null else classifyInPlaceDriftField(driftList)
             val readAnchor = readAnchorOrNull(scopeId in jointNoAnchor)
@@ -1455,7 +1493,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             result == "match" ||
                 (result == "appeared" && expected.reread != ActivityInPlaceRereadUnfollowed)
         val entityId = localRow?.key ?: servedRow.key
-        val sampled = agrees && !awaitsFullJudgment(entityId)
+        val sampled = agrees && expected.arrivalReadDropped == null && !awaitsFullJudgment(entityId)
         if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) return null
         val conflictField = if (agrees) null else classifyInPlaceDriftField(driftList)
         val readAnchor = readAnchorOrNull(jointNoAnchor)
@@ -1489,6 +1527,7 @@ private fun InboxItem.isConversationRow(): Boolean =
      */
     private fun webListSuffix(expected: Expectation, now: Long, readBehindAlways: Boolean): String =
         (expected.reread?.let { ";reread=$it" } ?: "") + expected.cause +
+            (expected.arrivalReadDropped?.let { ";arrival_read_dropped=$it" } ?: "") +
             ";age_ms=${now - expected.at};read_state=${if (expected.readState) 1 else 0}" +
             (if (readBehindAlways || expected.readBehind > 0) ";read_behind=${expected.readBehind}" else "") +
             (if (expected.readBefore) ";read_before=1" else "") +
@@ -1564,6 +1603,8 @@ private fun InboxItem.isConversationRow(): Boolean =
         sentReadSeq: Long? = null,
         /** The read seq of the server's answer as it came (before the store's holds and the ledger). */
         servedReadSeq: String? = null,
+        /** #raft-architecture:#67: true when [sentReadSeq] sits in the persisted outbox awaiting backoff replay. */
+        pendingReplay: Boolean = false,
     ): Pair<ActivityInPlaceCheck?, ActivityAuditFollowupAsk?> {
         val localSeq = local.latestActivitySeq
         val servedSeq = served.latestActivitySeq
@@ -1574,7 +1615,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             ";unread=${local.unreadCount}/${served.unreadCount}" +
                 ";mention=${if (local.hasMention) 1 else 0}/${if (served.hasMention) 1 else 0}" +
                 ";position=${localSeq ?: "-"}/${servedSeq ?: "-"}$followup${audit?.cause.orEmpty()}" +
-                activityReadSeqDetail(sentReadSeq, servedReadSeq)
+                activityReadSeqDetail(sentReadSeq, servedReadSeq, pendingReplay = pendingReplay)
         if (audit?.moved == true) {
             if (audit.followup == null) return null to ActivityAuditFollowupAsk(ActivityAuditFollowupOrigin.Moved, detail)
             return notJudged(local, ActivityAuditNotJudgedCause.Moved, backend, detail) to null
@@ -1878,6 +1919,7 @@ private fun String.outcomeDetailField(key: String): String? {
     localMentionNow: Boolean? = null,
     localPositionNow: String? = null,
     sentReadSeq: Long? = null,
+    pendingReplay: Boolean = false,
     followupReason: String = ActivitySelectedReadFollowupReason,
     /** #raft-architecture:#67 (Tenny c8f9177b): which re-check of the conflict this is (1 for the first). */
     recheckAttempt: Int = 1,
@@ -1933,7 +1975,7 @@ private fun String.outcomeDetailField(key: String): String? {
             ";unread=$localUnread/$servedUnread" +
             ";mention=${if (localMention) 1 else 0}/${if (servedMention) 1 else 0}" +
             ";position=${initialPosition ?: "-"}/${servedSeq ?: "-"}" +
-            "$extraDetail${activityReadSeqDetail(sentReadSeq, served.readStateMaxReadSeq)}" +
+            "$extraDetail${activityReadSeqDetail(sentReadSeq, served.readStateMaxReadSeq, pendingReplay = pendingReplay)}" +
             "${readAnchorDetail(readAnchor)}$rereadPart$initialScopePart" +
             ";initial_served_unread=$initialServedUnread" +
             ";selected_followup=1;followup_reason=$followupReason;recheck_attempt=$recheckAttempt" +
