@@ -233,9 +233,13 @@ private class ServerExactDiagnosticFeatureFlagConsumer(
                             exactScopeMatched = false,
                         )
                 }
-            val changed = expired || lastDecision != decision || observedScope != normalized
+            // Recording consumer evidence (`observedScope` / `lastDecision`) must not bump
+            // `revisionFor(key)`: Compose sites key `remember` on that flow and evaluate central
+            // flags during composition, so bumping on evidence changes would ping-pong
+            // recomposition across windows open on servers with different serverEffective values.
+            // Only an override expiration changes the effective override state during `decide()`.
             lastDecision = decision
-            decision to changed
+            decision to expired
         }
         if (changed) onChanged()
         return decision

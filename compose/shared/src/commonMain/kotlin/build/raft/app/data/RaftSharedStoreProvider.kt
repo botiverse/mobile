@@ -531,17 +531,28 @@ internal fun CoroutineScope.observeProcessReadReceiptAuthLifecycle(
  * Keys whose diagnostic override is resolved centrally inside [SharedServerFeatureFlags] rather
  * than by a dedicated consumer wrapper.
  *
- * The keys currently in [DiagnosticFeatureFlagOverrideRegistry.supportedKeys]
+ * `activity_pins_v0` and `mention_nicknames_v0` are read through [SharedServerFeatureFlags]
+ * (`isActivityPinsEnabled` / `isMentionNicknamesEnabled`) across both Compose and non-Compose
+ * stores (`SharedActivityPinsStore`, `SharedActivityStore`, shell-level flag refresh prefetch),
+ * so resolving their process-local Diagnostics override centrally keeps every consumer consistent.
+ *
+ * All other keys in [DiagnosticFeatureFlagOverrideRegistry.supportedKeys]
  * (`sync_core_read_state_v1`, `mobile_activity_stable_order_v1`,
  * `thread_markdown_single_paragraph_light_v0`, `mobile_web_container_v1`,
- * `mobile_realtime_pull_refresh_off_v0`, `mobile_text_autospace_v0`) read raw server state via
+ * `mobile_realtime_pull_refresh_off_v0`, `mobile_text_autospace_v0`,
+ * `activity_reply_line_v0`, `agent_profile_v2`, `mobile_ios_native_text_input_v0`,
+ * `video_send_compression_v0`, `reminder_runs_v0`, `agent_dm_policy_v0`,
+ * `dictation_voice_processing_v0`) read raw server state via
  * [SharedServerFeatureFlags.isEnabled] and invoke [DiagnosticFeatureFlagOverrideRegistry.decide]
- * at their own consumer sites (including channel-exact `sync_core_read_state_v1`). Applying the
- * override centrally for them would double-apply decisions and overwrite recorded `serverEffective`
- * evidence with the overridden boolean. (`mobile_unified_message_store_v0` was retired in 1.41.)
+ * or `snapshot()` at their own consumer sites (including channel-exact `sync_core_read_state_v1`).
+ * Applying the override centrally for them would double-apply decisions and overwrite recorded
+ * `serverEffective` evidence with the overridden boolean.
  */
 internal val SERVER_FEATURE_FLAG_CENTRAL_DIAGNOSTIC_OVERRIDE_KEYS: Set<String> =
-    emptySet()
+    setOf(
+        ACTIVITY_PINS_FEATURE_FLAG_KEY,
+        MENTION_NICKNAMES_FEATURE_FLAG_KEY,
+    )
 
 internal fun createServerFeatureFlagDiagnosticOverride(
     registry: DiagnosticFeatureFlagOverrideRegistry,

@@ -5,6 +5,7 @@ package build.raft.app.data
 import build.raft.app.model.ServerId
 import build.raft.app.network.RaftAppIdentity
 import build.raft.app.network.RaftAppIdentityRegistry
+import build.raft.app.network.sync.DIAGNOSTIC_FEATURE_FLAG_OVERRIDE_TTL_MILLIS
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMutationResult
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
@@ -1605,7 +1606,10 @@ class SharedServerFeatureFlagsTest {
                 nowMillis = { now },
                 readStateController = ReadStateV1DiagnosticOverrideController { now },
             )
-        assertTrue(SERVER_FEATURE_FLAG_CENTRAL_DIAGNOSTIC_OVERRIDE_KEYS.isEmpty())
+        assertEquals(
+            setOf(ACTIVITY_PINS_FEATURE_FLAG_KEY, MENTION_NICKNAMES_FEATURE_FLAG_KEY),
+            SERVER_FEATURE_FLAG_CENTRAL_DIAGNOSTIC_OVERRIDE_KEYS,
+        )
         assertFalse("mobile_unified_message_store_v0" in registry.supportedKeys)
         val centralKey = MOBILE_REALTIME_PULL_REFRESH_OFF_FEATURE_FLAG_KEY
         var currentAccount: String? = "acct-qa1"
@@ -1723,6 +1727,131 @@ class SharedServerFeatureFlagsTest {
         assertTrue(flags.isEnabled(server, SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY))
         assertNull(registry.snapshot(MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY).lastDecision)
         assertNull(registry.snapshot(SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY).lastDecision)
+    }
+
+    @Test
+    fun centralDiagnosticOverridesApplyToActivityPinsAndMentionNicknamesWithoutBumpingRevisionOnReads() = runTest {
+        var now = 1_000L
+        val registry =
+            DiagnosticFeatureFlagOverrideRegistry(
+                nowMillis = { now },
+                readStateController = ReadStateV1DiagnosticOverrideController { now },
+            )
+        val serverOff = ServerId("s-off")
+        val serverOn = ServerId("s-on")
+        val api =
+            object : RaftFeatureFlagsApi {
+                override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse {
+                    val enabled = serverId == serverOn
+                    return ok(
+                        """{"evaluations":[
+                            {"key":"$ACTIVITY_PINS_FEATURE_FLAG_KEY","enabled":$enabled,"reason":"server_rule"},
+                            {"key":"$MENTION_NICKNAMES_FEATURE_FLAG_KEY","enabled":$enabled,"reason":"server_rule"}
+                        ]}""",
+                    )
+                }
+            }
+        val flags =
+            SharedServerFeatureFlags(
+                api = api,
+                diagnosticOverride =
+                    createServerFeatureFlagDiagnosticOverride(
+                        registry = registry,
+                        currentEnvironmentId = { "https://api-aws-staging.botiverse.dev/api/" },
+                        currentAccountId = { "acct-qa1" },
+                    ),
+            )
+        flags.prefetch(serverOff)
+        flags.prefetch(serverOn)
+        registry.configureEntitlement(true)
+
+        // Default Server mode preserves per-server values and never bumps revisionFor when two
+        // windows read different servers in composition.
+        val mentionRevBefore = registry.revisionFor(MENTION_NICKNAMES_FEATURE_FLAG_KEY).value
+        val pinsRevBefore = registry.revisionFor(ACTIVITY_PINS_FEATURE_FLAG_KEY).value
+        repeat(3) {
+            assertFalse(flags.isMentionNicknamesEnabled(serverOff))
+            assertTrue(flags.isMentionNicknamesEnabled(serverOn))
+            assertFalse(flags.isActivityPinsEnabled(serverOff))
+            assertTrue(flags.isActivityPinsEnabled(serverOn))
+        }
+        assertEquals(mentionRevBefore, registry.revisionFor(MENTION_NICKNAMES_FEATURE_FLAG_KEY).value)
+        assertEquals(pinsRevBefore, registry.revisionFor(ACTIVITY_PINS_FEATURE_FLAG_KEY).value)
+
+        // Force ON overrides remote OFF and bumps revisionFor so Compose sites recompose immediately,
+        // while subsequent alternating cross-server reads under the active override stay flat.
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(MENTION_NICKNAMES_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn),
+        )
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(ACTIVITY_PINS_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn),
+        )
+        val mentionRevForceOn = registry.revisionFor(MENTION_NICKNAMES_FEATURE_FLAG_KEY).value
+        val pinsRevForceOn = registry.revisionFor(ACTIVITY_PINS_FEATURE_FLAG_KEY).value
+        assertTrue(mentionRevForceOn > mentionRevBefore)
+        assertTrue(pinsRevForceOn > pinsRevBefore)
+        repeat(3) {
+            assertTrue(flags.isMentionNicknamesEnabled(serverOff))
+            assertTrue(flags.isMentionNicknamesEnabled(serverOn))
+            assertTrue(flags.isActivityPinsEnabled(serverOff))
+            assertTrue(flags.isActivityPinsEnabled(serverOn))
+        }
+        assertEquals(mentionRevForceOn, registry.revisionFor(MENTION_NICKNAMES_FEATURE_FLAG_KEY).value)
+        assertEquals(pinsRevForceOn, registry.revisionFor(ACTIVITY_PINS_FEATURE_FLAG_KEY).value)
+        assertTrue(flags.isMentionNicknamesEnabled(serverOff))
+        val mentionForceOnSnap = registry.snapshot(MENTION_NICKNAMES_FEATURE_FLAG_KEY)
+        assertFalse(mentionForceOnSnap.lastDecision!!.serverEffective)
+        assertTrue(mentionForceOnSnap.lastDecision!!.finalEffective)
+
+        // Lazy TTL expiry inside decide() reverts to serverEffective, bumps revisionFor once,
+        // and stays flat on subsequent reads.
+        now += DIAGNOSTIC_FEATURE_FLAG_OVERRIDE_TTL_MILLIS
+        assertFalse(flags.isMentionNicknamesEnabled(serverOff))
+        assertFalse(flags.isActivityPinsEnabled(serverOff))
+        val mentionRevAfterExpiry = registry.revisionFor(MENTION_NICKNAMES_FEATURE_FLAG_KEY).value
+        val pinsRevAfterExpiry = registry.revisionFor(ACTIVITY_PINS_FEATURE_FLAG_KEY).value
+        assertTrue(mentionRevAfterExpiry > mentionRevForceOn)
+        assertTrue(pinsRevAfterExpiry > pinsRevForceOn)
+        assertFalse(flags.isMentionNicknamesEnabled(serverOff))
+        assertTrue(flags.isMentionNicknamesEnabled(serverOn))
+        assertFalse(flags.isActivityPinsEnabled(serverOff))
+        assertTrue(flags.isActivityPinsEnabled(serverOn))
+        assertEquals(mentionRevAfterExpiry, registry.revisionFor(MENTION_NICKNAMES_FEATURE_FLAG_KEY).value)
+        assertEquals(pinsRevAfterExpiry, registry.revisionFor(ACTIVITY_PINS_FEATURE_FLAG_KEY).value)
+
+        // Force OFF overrides remote ON while keeping serverEffective = true in evidence,
+        // and cross-server reads under Force OFF never bump revisionFor.
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(MENTION_NICKNAMES_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff),
+        )
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(ACTIVITY_PINS_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff),
+        )
+        val mentionRevForceOff = registry.revisionFor(MENTION_NICKNAMES_FEATURE_FLAG_KEY).value
+        val pinsRevForceOff = registry.revisionFor(ACTIVITY_PINS_FEATURE_FLAG_KEY).value
+        repeat(2) {
+            assertFalse(flags.isMentionNicknamesEnabled(serverOff))
+            assertFalse(flags.isMentionNicknamesEnabled(serverOn))
+            assertFalse(flags.isActivityPinsEnabled(serverOff))
+            assertFalse(flags.isActivityPinsEnabled(serverOn))
+        }
+        assertEquals(mentionRevForceOff, registry.revisionFor(MENTION_NICKNAMES_FEATURE_FLAG_KEY).value)
+        assertEquals(pinsRevForceOff, registry.revisionFor(ACTIVITY_PINS_FEATURE_FLAG_KEY).value)
+        val pinsForceOffSnap = registry.snapshot(ACTIVITY_PINS_FEATURE_FLAG_KEY)
+        assertTrue(pinsForceOffSnap.lastDecision!!.serverEffective)
+        assertFalse(pinsForceOffSnap.lastDecision!!.finalEffective)
+
+        // Returning to Server restores authentic per-server behavior.
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(MENTION_NICKNAMES_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.Server),
+        )
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(ACTIVITY_PINS_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.Server),
+        )
+        assertFalse(flags.isMentionNicknamesEnabled(serverOff))
+        assertTrue(flags.isMentionNicknamesEnabled(serverOn))
+        assertFalse(flags.isActivityPinsEnabled(serverOff))
+        assertTrue(flags.isActivityPinsEnabled(serverOn))
     }
 
     @Test
