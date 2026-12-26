@@ -7634,6 +7634,10 @@
     <string name="in_app_browser_external_app_title">Открыть в другом приложении?</string>
     <string name="in_app_browser_external_app_message">Эта страница хочет открыть «%1$s» в другом приложении.</string>
     <string name="in_app_browser_external_app_open">Открыть</string>
+    <string name="in_app_browser_leave_page_title">Покинуть эту страницу?</string>
+    <string name="in_app_browser_leave_page_body">Внесенные изменения могут не сохраниться.</string>
+    <string name="in_app_browser_leave_page_leave">Покинуть</string>
+    <string name="in_app_browser_leave_page_stay">Остаться</string>
     <string name="in_app_browser_close_page">Закрыть страницу</string>
     <string name="in_app_browser_minimize_to_float">Плавающее окно</string>
     <string name="in_app_browser_open_pages_title">Открытые страницы (%1$d)</string>

@@ -34,6 +34,8 @@ import androidx.core.view.ViewCompat
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebMessageCompat
+import build.raft.webcontainer.WEB_BEFORE_UNLOAD_CHECK_SCRIPT
+import build.raft.webcontainer.WebBeforeUnloadCheck
 import build.raft.webcontainer.WebContainerAndroidAudioPermissionController
 import build.raft.webcontainer.WebContainerAndroidFullscreenController
 import build.raft.webcontainer.WebContainerAndroidInsetMode
@@ -51,6 +53,7 @@ import build.raft.webcontainer.WEB_MEDIA_PAUSE_SCRIPT
 import build.raft.webcontainer.WebMediaFramePauseListenerAndroid
 import build.raft.webcontainer.WebMediaSilencerAndroid
 import build.raft.webcontainer.WebPageSafeAreaColors
+import build.raft.webcontainer.decodeWebBeforeUnloadResult
 import build.raft.webcontainer.decodeWebContainerSafeAreaColorProbe
 import build.raft.webcontainer.extractAndroidHitTestLinkUrl
 import build.raft.webcontainer.filterWebContainerAndroidInsets
@@ -875,7 +878,10 @@ internal class RaftAndroidSandboxWebView(
         if (boundController === controller) return
         boundController?.unbindCommandDispatcher(this)
         boundController = controller
-        controller.bindCommandDispatcher(this) { command -> executeNavigationCommand(command) }
+        controller.bindCommandDispatcher(
+            owner = this,
+            onBeforeUnloadCheck = ::checkBeforeUnload,
+        ) { command -> executeNavigationCommand(command) }
     }
 
     fun destroy() {
@@ -1192,6 +1198,30 @@ internal class RaftAndroidSandboxWebView(
                         message = message,
                         defaultPromptText = defaultValue,
                         onConfirm = { value -> result.confirm(value ?: "") },
+                        onCancel = { result.cancel() },
+                    )
+                }
+
+                override fun onJsBeforeUnload(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    result: JsResult?,
+                ): Boolean {
+                    if (result == null) return false
+                    val visibleAndActive =
+                        !destroyed && !parkedForKeepAlive && configuredWebView === webView && isForegroundWindow()
+                    if (!isWebJsDialogPermitted(allowJsDialogs, visibleAndActive, events.onJsDialog != null)) {
+                        runCatching { result.confirm() }
+                        return true
+                    }
+                    return handleLegacyAndroidJsDialog(
+                        configuredWebView = configuredWebView,
+                        kind = WebJsDialogKind.BeforeUnload,
+                        url = url,
+                        message = null,
+                        defaultPromptText = null,
+                        onConfirm = { result.confirm() },
                         onCancel = { result.cancel() },
                     )
                 }
@@ -1874,6 +1904,36 @@ internal class RaftAndroidSandboxWebView(
         target.evaluateJavascript(RaftWebViewContentProbeScript) { value ->
             if (!destroyed && target === webView) events.onContentProbe(raftWebViewDecodeContentProbe(value))
         }
+    }
+
+    /**
+     * Dispatches a standard `beforeunload` event in the current top-level document and settles
+     * [check] with whether the page asks to confirm leaving. Always fails open (`false`) on error,
+     * disabled scripts, navigation, or teardown.
+     */
+    private fun checkBeforeUnload(check: WebBeforeUnloadCheck): Boolean {
+        if (
+            destroyed ||
+            parkedForKeepAlive ||
+            isolatedProfileUnavailable ||
+            !allowScripts ||
+            mainFrameLoadFailed ||
+            pendingRenderProcessRestore != null
+        ) {
+            return false
+        }
+        val target = webView ?: return false
+        val expectedGen = loadGeneration
+        return runCatching {
+            target.evaluateJavascript(WEB_BEFORE_UNLOAD_CHECK_SCRIPT) { value ->
+                if (destroyed || parkedForKeepAlive || target !== webView || expectedGen != loadGeneration) {
+                    check.settle(false)
+                } else {
+                    check.settle(decodeWebBeforeUnloadResult(value))
+                }
+            }
+            true
+        }.getOrDefault(false)
     }
 
     private fun flushPendingRuntimeJavaScript() {

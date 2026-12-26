@@ -1,10 +1,11 @@
 package build.raft.webcontainer
 
-/** Kind of JavaScript modal requested by a web page (`window.alert` / `confirm` / `prompt`). */
+/** Kind of JavaScript modal requested by a web page (`alert` / `confirm` / `prompt` / `beforeunload`). */
 enum class WebJsDialogKind {
     Alert,
     Confirm,
     Prompt,
+    BeforeUnload,
 }
 
 /** Terminal outcome delivered back to the WebView engine for a [WebJsDialogRequest]. */
@@ -98,12 +99,14 @@ class WebJsDialogRequest(
         }
     }
 
-    /** Confirms the dialog (`OK`); for [WebJsDialogKind.Prompt], delivers [promptValue]. */
+    /** Confirms the dialog (`OK` / `Leave`); for [WebJsDialogKind.Prompt], delivers [promptValue]. */
     fun confirm(promptValue: String? = null): Boolean {
         val outcome =
             when (kind) {
                 WebJsDialogKind.Alert -> WebJsDialogResult.AlertDismissed
-                WebJsDialogKind.Confirm -> WebJsDialogResult.Confirm(confirmed = true)
+                WebJsDialogKind.Confirm,
+                WebJsDialogKind.BeforeUnload,
+                -> WebJsDialogResult.Confirm(confirmed = true)
                 WebJsDialogKind.Prompt ->
                     WebJsDialogResult.Prompt(
                         value = sanitizeWebJsDialogText(promptValue ?: "", WEB_JS_DIALOG_MAX_PROMPT_CHARS),
@@ -112,12 +115,14 @@ class WebJsDialogRequest(
         return settleOnce(outcome)
     }
 
-    /** Cancels or dismisses the dialog (`Cancel`, backdrop tap, hidden page, or teardown). */
+    /** Cancels or dismisses the dialog (`Cancel` / `Stay`, backdrop tap, hidden page, or teardown). */
     fun cancel(): Boolean {
         val outcome =
             when (kind) {
                 WebJsDialogKind.Alert -> WebJsDialogResult.AlertDismissed
-                WebJsDialogKind.Confirm -> WebJsDialogResult.Confirm(confirmed = false)
+                WebJsDialogKind.Confirm,
+                WebJsDialogKind.BeforeUnload,
+                -> WebJsDialogResult.Confirm(confirmed = false)
                 WebJsDialogKind.Prompt -> WebJsDialogResult.Prompt(value = null)
             }
         return settleOnce(outcome)

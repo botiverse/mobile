@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -48,6 +49,7 @@ import build.raft.app.shell.raftOwnLinkShellOpener
 import build.raft.app.shell.rememberRaftLinkNavigator
 import build.raft.app.thread.icon
 import build.raft.designsystem.gesture.RaftBlockBackSwipe
+import build.raft.designsystem.gesture.RaftTakeBackSwipe
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.webcontainer.WebContainerSafeAreaColorMode
 import build.raft.webcontainer.WebContainerSafeAreaPolicy
@@ -292,13 +294,48 @@ internal fun RaftMobileWebPanelBrowserBody(
             pendingExternalAppLaunch = null
         }
     }
-    val jsDialogsEnabled =
+    val latestPageVisible by rememberUpdatedState(pageVisible)
+    val latestOnClose by rememberUpdatedState(onClose)
+    val latestOnPushOutboundChild by rememberUpdatedState(onPushOutboundChild)
+    val latestOnOpenInstalledApp by rememberUpdatedState(onOpenInstalledApp)
+    val latestOnNavigationMetadataChanged by rememberUpdatedState(onNavigationMetadataChanged)
+
+    val beforeUnloadCoordinator =
+        remember(sessionKey, controller, coroutineScope) {
+            RaftMobileWebPanelBeforeUnloadCoordinator(
+                scope = coroutineScope,
+                dispatchCheck = { check -> controller.checkBeforeUnload(check) },
+                onCloseConfirmed = { latestOnClose() },
+            )
+        }
+    DisposableEffect(beforeUnloadCoordinator) {
+        onDispose { beforeUnloadCoordinator.onHostHiddenOrDisposed() }
+    }
+    val hasOverlayBlockingBeforeUnload =
+        forwardUrlToSend != null ||
+            signInUiState.sheet != null ||
+            pendingExternalAppLaunch != null ||
+            (!isOutboundChild && (signInUiState.declinedAuthorizeUrl != null || signInUiState.resolving))
+    LaunchedEffect(pageVisible, closing, hasOverlayBlockingBeforeUnload) {
+        if (!pageVisible || closing || hasOverlayBlockingBeforeUnload) {
+            beforeUnloadCoordinator.onHostHiddenOrDisposed()
+        }
+    }
+    LaunchedEffect(loadError) {
+        if (loadError != null) {
+            beforeUnloadCoordinator.onLoadFailed()
+        }
+    }
+
+    val jsDialogsBaseEnabled =
         pageVisible &&
             forwardUrlToSend == null &&
             signInUiState.sheet == null &&
             pendingExternalAppLaunch == null
+    val jsDialogsEnabled = jsDialogsBaseEnabled && !beforeUnloadCoordinator.isBusyOrPrompting
     val jsDialogState = remember(sessionKey) { RaftWebJsDialogState(initialVisible = jsDialogsEnabled) }
-    LaunchedEffect(jsDialogState, jsDialogsEnabled) {
+    var jsDialogSyncTick by remember(sessionKey) { mutableIntStateOf(0) }
+    LaunchedEffect(jsDialogState, jsDialogsEnabled, jsDialogSyncTick) {
         jsDialogState.onVisibilityChanged(jsDialogsEnabled)
     }
 
@@ -311,14 +348,24 @@ internal fun RaftMobileWebPanelBrowserBody(
     val currentUrl =
         navigationState.url.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
             ?: effectiveLaunchUrl.orEmpty()
-    val latestPageVisible by rememberUpdatedState(pageVisible)
-    val latestOnPushOutboundChild by rememberUpdatedState(onPushOutboundChild)
-    val latestOnOpenInstalledApp by rememberUpdatedState(onOpenInstalledApp)
-    val latestOnNavigationMetadataChanged by rememberUpdatedState(onNavigationMetadataChanged)
 
-    // On iOS, block native stack swipe-back only while WebView has web history so left-edge swipe
-    // navigates web history first and natively pops/suspends back to chat at the root entry.
-    RaftBlockBackSwipe(enabled = !inColumn && navigationState.canGoBack)
+    val canCheckBeforeUnload =
+        canCheckRaftMobileWebPanelBeforeUnload(
+            closing = closing,
+            pageVisible = pageVisible,
+            hasLaunchUrl = effectiveLaunchUrl != null,
+            webViewAttachReady = webViewAttachReady,
+            hasCommittedDocument = hasCommittedDocument,
+            hasVisualCommit = hasVisualCommit,
+            hasLoadError = loadError != null,
+            hasDeclinedSignIn = !isOutboundChild && signInUiState.declinedAuthorizeUrl != null,
+            isSignInResolving = !isOutboundChild && signInUiState.resolving,
+        )
+
+    // On iOS, block native stack swipe-back while WebView has web history or a beforeunload check/
+    // confirmation dialog is active, so left-edge swipe navigates web history first and never pops
+    // out from under an active unsaved-changes check.
+    RaftBlockBackSwipe(enabled = !inColumn && (navigationState.canGoBack || beforeUnloadCoordinator.isBusyOrPrompting))
 
     fun routeRaftHostOut(targetUrl: String, closeOnHandoff: Boolean) {
         if (entryContext != null || !appStoreBillingRules) {
@@ -411,30 +458,61 @@ internal fun RaftMobileWebPanelBrowserBody(
         bridge.briefToast(copiedLabel)
     }
 
+    fun requestGuardedClose() {
+        if (canCheckBeforeUnload) {
+            // Suppress page JS modals synchronously before dispatching beforeunload so a handler
+            // calling alert()/confirm() cannot pop a modal before Compose recomposes.
+            jsDialogState.onVisibilityChanged(false)
+            jsDialogSyncTick += 1
+        }
+        beforeUnloadCoordinator.requestClose(
+            canCheck = canCheckBeforeUnload,
+            loadGeneration = navigationState.loadGeneration,
+        )
+        if (!beforeUnloadCoordinator.isBusyOrPrompting) {
+            jsDialogState.onVisibilityChanged(jsDialogsBaseEnabled)
+        }
+    }
+
     fun handleExitToHost() {
-        onClose()
+        requestGuardedClose()
     }
 
     fun handleNavigateBack() {
+        if (beforeUnloadCoordinator.isBusyOrPrompting) return
         when (resolveRaftAppBrowserBackAction(navigationState.canGoBack, isOutboundChild)) {
             RaftAppBrowserBackAction.WebGoBack -> {
                 loadError = null
                 controller.goBack()
             }
             RaftAppBrowserBackAction.PopOutboundChild,
-            RaftAppBrowserBackAction.CloseAppPage -> onClose()
+            RaftAppBrowserBackAction.CloseAppPage -> requestGuardedClose()
         }
     }
 
-    // Android Back / gesture & top-bar ←: WebView back if history exists, else close cleanly.
+    // Android Back / gesture & top-bar ←: WebView back if history exists, else check beforeunload and close.
     RaftBackHandler(
         enabled = !inColumn && pageVisible,
         label = if (isOutboundChild) "in_app_browser_outbound" else "in_app_browser_app",
         blocksBackSwipe = false,
-        onBack = ::handleNavigateBack,
+        onBack = { handleNavigateBack() },
     )
+    // iOS interactive back-swipe at root entry (canGoBack == false): route through handleNavigateBack
+    // so committed pages still run the standard beforeunload check instead of popping silently.
+    RaftTakeBackSwipe(
+        enabled =
+            raftMobileWebPanelTakesBackSwipe(
+                inColumn = inColumn,
+                pageVisible = pageVisible,
+                canGoBack = navigationState.canGoBack,
+                canCheckBeforeUnload = canCheckBeforeUnload,
+            ),
+    ) {
+        handleNavigateBack()
+    }
 
     fun reloadCurrentPage() {
+        beforeUnloadCoordinator.onHostHiddenOrDisposed()
         loadError = null
         if (!isOutboundChild && signInUiState.declinedAuthorizeUrl != null) {
             signInHost.session.dismissDeclinedNotice()
@@ -465,7 +543,7 @@ internal fun RaftMobileWebPanelBrowserBody(
             appLogoUrl = if (isOutboundChild) null else entryContext?.appLogoUrl ?: fallbackAppLogoUrl,
             signedInAsName = if (isOutboundChild) null else signInHost.signedInAsName,
             onBack = ::handleNavigateBack,
-            onClosePage = onClose,
+            onClosePage = ::handleExitToHost,
             onReload = ::reloadCurrentPage,
             onShare = ::shareCurrentUrl,
             onCopyLink = ::copyCurrentUrl,
@@ -473,12 +551,27 @@ internal fun RaftMobileWebPanelBrowserBody(
             inColumn = inColumn,
             canGoBack = navigationState.canGoBack,
             onExitToHost = ::handleExitToHost,
-            onMinimizeToFloat = if (!isOutboundChild && !inColumn) onSuspend else null,
+            onMinimizeToFloat =
+                if (!isOutboundChild && !inColumn && onSuspend != null) {
+                    {
+                        beforeUnloadCoordinator.onHostHiddenOrDisposed()
+                        onSuspend()
+                    }
+                } else {
+                    null
+                },
             openTabCount = openTabCount,
-            onOpenSwitcher = onOpenSwitcher,
+            onOpenSwitcher =
+                onOpenSwitcher?.let { openSwitcher ->
+                    {
+                        beforeUnloadCoordinator.onHostHiddenOrDisposed()
+                        openSwitcher()
+                    }
+                },
             onForwardToRaft =
                 if (authSnapshot.session?.servers?.isNotEmpty() == true && canForwardWebPageUrl(currentUrl)) {
                     {
+                        beforeUnloadCoordinator.onHostHiddenOrDisposed()
                         forwardUrlToSend = currentUrl
                         forwardTitleToSend = navigationState.title
                     }
@@ -567,8 +660,12 @@ internal fun RaftMobileWebPanelBrowserBody(
                                 lastObservedUrl = cleanObserved
                             }
                         },
-                        onContentProcessGone = { onContentProcessGone?.invoke() },
+                        onContentProcessGone = {
+                            beforeUnloadCoordinator.onContentProcessGone()
+                            onContentProcessGone?.invoke()
+                        },
                         onLoadCommit = {
+                            val hadCommittedBefore = hasCommittedDocument
                             hasVisualCommit = true
                             hasCommittedDocument = true
                             val observed =
@@ -577,6 +674,10 @@ internal fun RaftMobileWebPanelBrowserBody(
                                 committedDocumentUrl = observed
                             }
                             lastCommittedGeneration = navigationState.loadGeneration
+                            beforeUnloadCoordinator.onDocumentNavigated(
+                                hadCommittedBefore = hadCommittedBefore,
+                                loadGeneration = navigationState.loadGeneration,
+                            )
                             pendingExternalAppLaunch = null
                             if (!isOutboundChild) signInHost.session.onPageCommitted()
                         },
@@ -758,6 +859,16 @@ internal fun RaftMobileWebPanelBrowserBody(
     }
 
     RaftWebJsDialogHost(state = jsDialogState)
+
+    if (beforeUnloadCoordinator.isConfirmingLeave) {
+        RaftWebLeavePageDialog(
+            onStay = {
+                beforeUnloadCoordinator.stay()
+                jsDialogState.onVisibilityChanged(jsDialogsBaseEnabled)
+            },
+            onLeave = { beforeUnloadCoordinator.confirmLeave() },
+        )
+    }
 
     RaftExternalAppLaunchDialogHost(
         request = pendingExternalAppLaunch,

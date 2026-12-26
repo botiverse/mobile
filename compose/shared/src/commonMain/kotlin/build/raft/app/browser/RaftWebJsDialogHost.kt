@@ -35,9 +35,13 @@ internal const val RAFT_WEB_JS_DIALOG_MESSAGE_TAG = "raft_web_js_dialog_message"
 internal const val RAFT_WEB_JS_DIALOG_INPUT_TAG = "raft_web_js_dialog_input"
 internal const val RAFT_WEB_JS_DIALOG_OK_TAG = "raft_web_js_dialog_ok"
 internal const val RAFT_WEB_JS_DIALOG_CANCEL_TAG = "raft_web_js_dialog_cancel"
+internal const val RAFT_WEB_LEAVE_PAGE_DIALOG_TAG = "raft_web_leave_page_dialog"
+internal const val RAFT_WEB_LEAVE_PAGE_STAY_TAG = "raft_web_leave_page_stay"
+internal const val RAFT_WEB_LEAVE_PAGE_LEAVE_TAG = "raft_web_leave_page_leave"
 
 /**
- * Compose UI state holder for web page JavaScript modals (`alert`, `confirm`, `prompt`).
+ * Compose UI state holder for web page JavaScript modals (`alert`, `confirm`, `prompt`, and
+ * `beforeunload`).
  *
  * Enforces the foreground-only rule: while [visible] is false (panel collapsed, hidden, or
  * covered by another modal), incoming requests are immediately cancelled without showing UI, and
@@ -103,6 +107,14 @@ internal fun RaftWebJsDialogHost(
     }
     val request = state.activeRequest ?: return
     if (request.isSettled) return
+
+    if (request.kind == WebJsDialogKind.BeforeUnload) {
+        RaftWebLeavePageDialog(
+            onStay = { state.dismissActive() },
+            onLeave = { state.confirmActive() },
+        )
+        return
+    }
 
     val hostTitle =
         remember(request.id, request.originUrl) {
@@ -176,4 +188,43 @@ internal fun RaftWebJsDialogHost(
             }
         }
     }
+}
+
+/**
+ * Confirmation modal shown when a web page's standard `beforeunload` handler reports unsaved
+ * changes before closing or leaving the page (`#proj-mobile:#759`, Chrome-aligned copy matching
+ * desktop `webPreviewCopy.ts`). Always displays Raft's own localized wording rather than untrusted
+ * page text; outside tap and system Back safely keep the user on the page.
+ */
+@Composable
+internal fun RaftWebLeavePageDialog(
+    onStay: () -> Unit,
+    onLeave: () -> Unit,
+) {
+    RaftDialog(
+        onDismissRequest = onStay,
+        title = stringResource(Res.string.in_app_browser_leave_page_title),
+        description = stringResource(Res.string.in_app_browser_leave_page_body),
+        modifier = Modifier.testTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG),
+        size = RaftDialogSize.Sm,
+        dismissOnClickOutside = true,
+        showClose = false,
+        closeLabel = stringResource(Res.string.common_close),
+        footer = {
+            RaftButton(
+                text = stringResource(Res.string.in_app_browser_leave_page_stay),
+                onClick = onStay,
+                variant = RaftButtonVariant.Ghost,
+                size = RaftButtonSize.Lg,
+                modifier = Modifier.testTag(RAFT_WEB_LEAVE_PAGE_STAY_TAG),
+            )
+            RaftButton(
+                text = stringResource(Res.string.in_app_browser_leave_page_leave),
+                onClick = onLeave,
+                variant = RaftButtonVariant.Danger,
+                size = RaftButtonSize.Lg,
+                modifier = Modifier.testTag(RAFT_WEB_LEAVE_PAGE_LEAVE_TAG),
+            )
+        },
+    )
 }

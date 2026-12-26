@@ -8,6 +8,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
@@ -32,6 +34,11 @@ import build.raft.app.settings.RAFT_WEB_PAGE_LOADING_BAR_TAG
 import build.raft.app.settings.RaftWebPageLoadingBar
 import build.raft.app.settings.raftWebPageLoadState
 import build.raft.designsystem.components.LocalRaftSpinnerStillStep
+import build.raft.designsystem.gesture.LocalRaftBackSwipeRegions
+import build.raft.designsystem.gesture.RaftBackSwipeRegions
+import build.raft.designsystem.gesture.RaftTakeBackSwipe
+import build.raft.webcontainer.WEB_BEFORE_UNLOAD_TIMEOUT_MS
+import build.raft.webcontainer.WebBeforeUnloadCheck
 import build.raft.webcontainer.WebJsDialogKind
 import build.raft.webcontainer.WebJsDialogRequest
 import build.raft.webcontainer.WebJsDialogResult
@@ -39,6 +46,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -709,5 +717,282 @@ class RaftMobileWebPanelUiTest {
         runOnIdle { sheetState = sheetState.copy(requestId = "req-sign-in-2", appName = null) }
         waitForIdle()
         onNodeWithText("Sign in to the app").assertIsDisplayed()
+    }
+
+    @Test
+    fun leavePageDialogAndJsDialogBeforeUnloadRenderLocalizedCopyAndSettle() = runRobolectricComposeUiTest {
+        val state = RaftWebJsDialogState(initialVisible = true)
+        val outcomes = mutableListOf<WebJsDialogResult>()
+
+        setContent {
+            RaftDesignSystemTheme {
+                RaftWebJsDialogHost(state = state)
+            }
+        }
+
+        // BeforeUnload ignores untrusted page message and displays Raft's Leave/Stay wording.
+        runOnIdle {
+            state.show(
+                WebJsDialogRequest(
+                    kind = WebJsDialogKind.BeforeUnload,
+                    originUrl = "https://vault.example.com/keys/new",
+                    message = "Spoofed custom prompt text",
+                    onResult = { outcomes += it },
+                ),
+            )
+        }
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertIsDisplayed()
+        onNodeWithText("Leave this page?").assertIsDisplayed()
+        onNodeWithText("Changes you made may not be saved.").assertIsDisplayed()
+        onNodeWithText("Spoofed custom prompt text").assertDoesNotExist()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_STAY_TAG).assertIsDisplayed().performClick()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertDoesNotExist()
+
+        runOnIdle {
+            state.show(
+                WebJsDialogRequest(
+                    kind = WebJsDialogKind.BeforeUnload,
+                    originUrl = "https://vault.example.com/keys/new",
+                    message = null,
+                    onResult = { outcomes += it },
+                ),
+            )
+        }
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_LEAVE_TAG).assertIsDisplayed().performClick()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertDoesNotExist()
+
+        assertEquals(
+            listOf<WebJsDialogResult>(
+                WebJsDialogResult.Confirm(false),
+                WebJsDialogResult.Confirm(true),
+            ),
+            outcomes,
+        )
+    }
+
+    @Test
+    fun webPanelCloseControlsRunBeforeUnloadCheckPromptStayLeaveAndFailOpenOnTimeout() = runRobolectricComposeUiTest {
+        var canGoBack by mutableStateOf(false)
+        var pageMode by mutableStateOf("dirty")
+        var closeCount = 0
+        var webBackCount = 0
+        var checkCount = 0
+
+        setContent {
+            RaftDesignSystemTheme {
+                val scope = rememberCoroutineScope()
+                val coordinator =
+                    remember(scope) {
+                        RaftMobileWebPanelBeforeUnloadCoordinator(
+                            scope = scope,
+                            timeoutMs = WEB_BEFORE_UNLOAD_TIMEOUT_MS,
+                            dispatchCheck = { check: WebBeforeUnloadCheck ->
+                                checkCount += 1
+                                when (pageMode) {
+                                    "dirty" -> {
+                                        check.settle(true)
+                                        true
+                                    }
+                                    "clean" -> {
+                                        check.settle(false)
+                                        true
+                                    }
+                                    "hang" -> true
+                                    else -> false
+                                }
+                            },
+                            onCloseConfirmed = { closeCount += 1 },
+                        )
+                    }
+                fun requestClose() = coordinator.requestClose(canCheck = true)
+                fun handleBack() {
+                    if (coordinator.isBusyOrPrompting) return
+                    when (resolveRaftAppBrowserBackAction(canGoBack = canGoBack, isOutboundChild = false)) {
+                        RaftAppBrowserBackAction.WebGoBack -> webBackCount += 1
+                        RaftAppBrowserBackAction.PopOutboundChild,
+                        RaftAppBrowserBackAction.CloseAppPage -> requestClose()
+                    }
+                }
+                RaftAppBrowserTopBar(
+                    isRaftApp = true,
+                    isOutboundChild = false,
+                    currentUrl = "https://vault.example.com/keys/new",
+                    appName = "Vault",
+                    appLogoUrl = null,
+                    signedInAsName = "artin",
+                    canGoBack = canGoBack,
+                    onBack = ::handleBack,
+                    onExitToHost = ::requestClose,
+                    onClosePage = ::requestClose,
+                    onReload = {},
+                    onShare = {},
+                    onCopyLink = {},
+                    onOpenInBrowser = {},
+                )
+                if (coordinator.isConfirmingLeave) {
+                    RaftWebLeavePageDialog(
+                        onStay = { coordinator.stay() },
+                        onLeave = { coordinator.confirmLeave() },
+                    )
+                }
+            }
+        }
+
+        // 1) Root page (canGoBack == false) dirty -> tapping ← prompts Leave/Stay; Stay keeps open.
+        onNodeWithTag(RAFT_APP_BROWSER_BACK_NAV_TAG).performClick()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertIsDisplayed()
+        assertEquals(0, closeCount)
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_STAY_TAG).performClick()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertDoesNotExist()
+        assertEquals(0, closeCount)
+
+        // 2) Tapping ← again and choosing Leave closes once.
+        onNodeWithTag(RAFT_APP_BROWSER_BACK_NAV_TAG).performClick()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_LEAVE_TAG).performClick()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertDoesNotExist()
+        assertEquals(1, closeCount)
+
+        // 3) Deep page (canGoBack == true): ← goes back in web history without beforeunload close prompt,
+        //    whereas compact × and ⋮ -> Close page both prompt Leave/Stay.
+        runOnIdle { canGoBack = true }
+        onNodeWithTag(RAFT_APP_BROWSER_BACK_NAV_TAG).performClick()
+        assertEquals(1, webBackCount)
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertDoesNotExist()
+
+        onNodeWithTag(RAFT_APP_BROWSER_EXIT_NAV_TAG).performClick()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertIsDisplayed()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_LEAVE_TAG).performClick()
+        assertEquals(2, closeCount)
+
+        onNodeWithTag(RAFT_WEB_PANEL_MORE_BUTTON_TAG).performClick()
+        onNodeWithText("Close page").performClick()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertIsDisplayed()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_LEAVE_TAG).performClick()
+        assertEquals(3, closeCount)
+
+        // 4) Clean page closes immediately without showing a dialog.
+        runOnIdle {
+            canGoBack = false
+            pageMode = "clean"
+        }
+        onNodeWithTag(RAFT_APP_BROWSER_BACK_NAV_TAG).performClick()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertDoesNotExist()
+        assertEquals(4, closeCount)
+
+        // 5) Unresponsive page fails open after 250ms and closes automatically without trapping user.
+        runOnIdle { pageMode = "hang" }
+        onNodeWithTag(RAFT_APP_BROWSER_BACK_NAV_TAG).performClick()
+        assertEquals(4, closeCount)
+        mainClock.advanceTimeBy(WEB_BEFORE_UNLOAD_TIMEOUT_MS + 50L)
+        waitForIdle()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertDoesNotExist()
+        assertEquals(5, closeCount)
+        assertEquals(6, checkCount)
+    }
+
+    @Test
+    fun iosBackSwipeAtRootAndWideColumnCloseTriggerBeforeUnloadGuard() = runRobolectricComposeUiTest {
+        val regions = RaftBackSwipeRegions()
+        var inColumn by mutableStateOf(false)
+        var canGoBack by mutableStateOf(false)
+        var canCheck by mutableStateOf(true)
+        var closeCount = 0
+
+        setContent {
+            RaftDesignSystemTheme {
+                CompositionLocalProvider(LocalRaftBackSwipeRegions provides regions) {
+                    val scope = rememberCoroutineScope()
+                    val coordinator =
+                        remember(scope) {
+                            RaftMobileWebPanelBeforeUnloadCoordinator(
+                                scope = scope,
+                                timeoutMs = WEB_BEFORE_UNLOAD_TIMEOUT_MS,
+                                dispatchCheck = { check ->
+                                    check.settle(true)
+                                    true
+                                },
+                                onCloseConfirmed = { closeCount += 1 },
+                            )
+                        }
+                    fun requestClose() = coordinator.requestClose(canCheck = canCheck)
+                    fun handleBack() {
+                        if (coordinator.isBusyOrPrompting) return
+                        when (resolveRaftAppBrowserBackAction(canGoBack = canGoBack, isOutboundChild = false)) {
+                            RaftAppBrowserBackAction.WebGoBack -> Unit
+                            RaftAppBrowserBackAction.PopOutboundChild,
+                            RaftAppBrowserBackAction.CloseAppPage -> requestClose()
+                        }
+                    }
+                    RaftTakeBackSwipe(
+                        enabled =
+                            raftMobileWebPanelTakesBackSwipe(
+                                inColumn = inColumn,
+                                pageVisible = true,
+                                canGoBack = canGoBack,
+                                canCheckBeforeUnload = canCheck,
+                            ),
+                    ) {
+                        handleBack()
+                    }
+                    RaftAppBrowserTopBar(
+                        isRaftApp = true,
+                        isOutboundChild = false,
+                        currentUrl = "https://vault.example.com/keys/new",
+                        appName = "Vault",
+                        appLogoUrl = null,
+                        signedInAsName = "artin",
+                        inColumn = inColumn,
+                        canGoBack = canGoBack,
+                        onBack = { handleBack() },
+                        onExitToHost = { requestClose() },
+                        onClosePage = { requestClose() },
+                        onReload = {},
+                        onShare = {},
+                        onCopyLink = {},
+                        onOpenInBrowser = {},
+                    )
+                    if (coordinator.isConfirmingLeave) {
+                        RaftWebLeavePageDialog(
+                            onStay = { coordinator.stay() },
+                            onLeave = { coordinator.confirmLeave() },
+                        )
+                    }
+                }
+            }
+        }
+        waitForIdle()
+
+        // 1) Root committed stack page takes iOS back-swipe and prompts Leave/Stay instead of popping silently.
+        assertTrue(regions.takeBackSwipe())
+        waitForIdle()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertIsDisplayed()
+        assertEquals(0, closeCount)
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_STAY_TAG).performClick()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertDoesNotExist()
+
+        // 2) With web history (canGoBack == true), RaftTakeBackSwipe releases so WKWebView handles swipe.
+        runOnIdle { canGoBack = true }
+        waitForIdle()
+        assertFalse(regions.takeBackSwipe())
+
+        // 3) Uncommitted root page (canCheck == false) releases to native interactive pop.
+        runOnIdle {
+            canGoBack = false
+            canCheck = false
+        }
+        waitForIdle()
+        assertFalse(regions.takeBackSwipe())
+
+        // 4) Wide side-column (inColumn == true) never takes back-swipe, and trailing × runs beforeunload.
+        runOnIdle {
+            inColumn = true
+            canCheck = true
+        }
+        waitForIdle()
+        assertFalse(regions.takeBackSwipe())
+        onNodeWithContentDescription("Close").assertIsDisplayed().performClick()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertIsDisplayed()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_LEAVE_TAG).performClick()
+        assertEquals(1, closeCount)
     }
 }

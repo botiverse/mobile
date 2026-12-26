@@ -7635,6 +7635,10 @@
     <string name="in_app_browser_external_app_title">是否打开外部应用？</string>
     <string name="in_app_browser_external_app_message">当前页面请求打开外部应用「%1$s」。</string>
     <string name="in_app_browser_external_app_open">打开</string>
+    <string name="in_app_browser_leave_page_title">离开此页？</string>
+    <string name="in_app_browser_leave_page_body">你所做的更改可能不会保存。</string>
+    <string name="in_app_browser_leave_page_leave">离开</string>
+    <string name="in_app_browser_leave_page_stay">留下</string>
     <string name="in_app_browser_close_page">关闭页面</string>
     <string name="in_app_browser_minimize_to_float">浮窗</string>
     <string name="in_app_browser_open_pages_title">已打开的页面（%1$d）</string>

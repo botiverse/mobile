@@ -21,6 +21,7 @@ import build.raft.designsystem.components.RaftStatusBarBackdropClaim
 import build.raft.designsystem.components.raftPaneGridNoFade
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.webcontainer.LocalWebContainerHostInsets
+import build.raft.webcontainer.WebBeforeUnloadCheck
 import build.raft.webcontainer.WebContainerAndroidInsetMode
 import build.raft.webcontainer.WebContainerHostWindowInsets
 import build.raft.webcontainer.WebContainerSafeAreaFrame
@@ -133,7 +134,8 @@ internal class RaftWebViewNavigationStateRelay(
 internal class RaftWebViewController {
     private data class CommandBinding(
         val owner: Any,
-        val dispatch: (String) -> Unit
+        val dispatch: (String) -> Unit,
+        val onBeforeUnloadCheck: ((WebBeforeUnloadCheck) -> Boolean)? = null,
     )
 
     private var commandBinding: CommandBinding? = null
@@ -174,6 +176,18 @@ internal class RaftWebViewController {
     }
 
     /**
+     * Dispatches a standard `beforeunload` check to the currently attached renderer's page world.
+     * Never queued across detach/recreate. Returns `true` when handed to an active host (which will
+     * settle [check]), or `false` when unbound / unsupported so callers can fail open immediately.
+     */
+    fun checkBeforeUnload(check: WebBeforeUnloadCheck): Boolean {
+        if (flushingCommands) return false
+        val binding = commandBinding ?: return false
+        val handler = binding.onBeforeUnloadCheck ?: return false
+        return runCatching { handler(check) }.getOrDefault(false)
+    }
+
+    /**
      * Loads [url] in the currently attached renderer (e.g. an OAuth answer or denial URL in the
      * in-app browser, #proj-workspace:#356 §5). Never queued across detach/recreate so a one-time
      * credential URL can never replay into a replacement WebView. Returns whether it was sent.
@@ -211,8 +225,22 @@ internal class RaftWebViewController {
         }
     }
 
-    internal fun bindCommandDispatcher(owner: Any, dispatch: (String) -> Unit) {
-        commandBinding = CommandBinding(owner = owner, dispatch = dispatch)
+    internal fun bindCommandDispatcher(
+        owner: Any,
+        dispatch: (String) -> Unit,
+    ) = bindCommandDispatcher(owner = owner, onBeforeUnloadCheck = null, dispatch = dispatch)
+
+    internal fun bindCommandDispatcher(
+        owner: Any,
+        onBeforeUnloadCheck: ((WebBeforeUnloadCheck) -> Boolean)?,
+        dispatch: (String) -> Unit,
+    ) {
+        commandBinding =
+            CommandBinding(
+                owner = owner,
+                dispatch = dispatch,
+                onBeforeUnloadCheck = onBeforeUnloadCheck,
+            )
         flushPendingCommands()
     }
 

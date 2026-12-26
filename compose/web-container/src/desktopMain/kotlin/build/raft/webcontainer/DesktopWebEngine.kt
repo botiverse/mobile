@@ -172,7 +172,8 @@ interface DesktopWebSession {
     /**
      * Evaluates [script] inside an isolated engine content world (e.g. macOS
      * `WKContentWorld.defaultClientWorld`) when [isolatedWorld] is `true`. Engines without
-     * content-world separation fall back to [evaluateJavaScript].
+     * content-world separation fall back to [evaluateJavaScript]. Callbacks are expected to run
+     * on the host UI/EDT thread.
      */
     fun evaluateJavaScript(
         script: String,
@@ -868,8 +869,15 @@ class DesktopWebContainerHostController(
     }
 
     private fun executeCommand(command: WebContainerCommand) {
-        if (disposed) return
-        val activeSession = session ?: return
+        if (disposed) {
+            (command as? WebContainerCommand.CheckBeforeUnload)?.check?.settle(false)
+            return
+        }
+        val activeSession = session
+        if (activeSession == null) {
+            (command as? WebContainerCommand.CheckBeforeUnload)?.check?.settle(false)
+            return
+        }
         when (command) {
             WebContainerCommand.GoBack -> if (currentState.canGoBack) activeSession.goBack()
             WebContainerCommand.GoForward -> if (currentState.canGoForward) activeSession.goForward()
@@ -914,6 +922,7 @@ class DesktopWebContainerHostController(
                 activeSession.evaluateJavaScript(command.script, null)
             }
             WebContainerCommand.ProbeContent -> probeContent(loadGeneration)
+            is WebContainerCommand.CheckBeforeUnload -> checkBeforeUnload(activeSession, command.check, loadGeneration)
             is WebContainerCommand.EmitJsbEvent -> {
                 val script = jsbDispatcher?.buildEventDispatchScript(command.name, command.payload) ?: return
                 if (config.allowScripts) {
@@ -937,6 +946,31 @@ class DesktopWebContainerHostController(
             handleWatchdogAction(
                 watchdog.onEvent(WebContainerWatchdogEvent.DomProbeResult(expectedGen, hasContent), nowMs()),
             )
+        }
+    }
+
+    private fun checkBeforeUnload(
+        activeSession: DesktopWebSession,
+        check: WebBeforeUnloadCheck,
+        expectedGen: Int,
+    ) {
+        if (disposed || parkedForKeepAlive || !config.allowScripts || mainFrameLoadFailed) {
+            check.settle(false)
+            return
+        }
+        val dispatched =
+            runCatching {
+                activeSession.evaluateJavaScript(WEB_BEFORE_UNLOAD_CHECK_SCRIPT, isolatedWorld = false) { raw ->
+                    if (disposed || parkedForKeepAlive || expectedGen != loadGeneration) {
+                        check.settle(false)
+                    } else {
+                        check.settle(decodeWebBeforeUnloadResult(raw))
+                    }
+                }
+                true
+            }.getOrDefault(false)
+        if (!dispatched) {
+            check.settle(false)
         }
     }
 

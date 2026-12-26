@@ -73,6 +73,30 @@ class WebJsDialogTest {
         assertTrue(promptCancel.cancel())
         assertFalse(promptCancel.confirm("ignored"))
         assertEquals(listOf<WebJsDialogResult>(WebJsDialogResult.Prompt(null)), promptCancelResults)
+
+        val beforeUnloadLeaveResults = mutableListOf<WebJsDialogResult>()
+        val beforeUnloadLeave =
+            WebJsDialogRequest(
+                kind = WebJsDialogKind.BeforeUnload,
+                originUrl = "https://vault.example.com/keys/new",
+                message = "Ignored page message",
+                onResult = { beforeUnloadLeaveResults += it },
+            )
+        assertTrue(beforeUnloadLeave.confirm())
+        assertFalse(beforeUnloadLeave.cancel())
+        assertEquals(listOf<WebJsDialogResult>(WebJsDialogResult.Confirm(true)), beforeUnloadLeaveResults)
+
+        val beforeUnloadStayResults = mutableListOf<WebJsDialogResult>()
+        val beforeUnloadStay =
+            WebJsDialogRequest(
+                kind = WebJsDialogKind.BeforeUnload,
+                originUrl = "https://vault.example.com/keys/new",
+                message = "Ignored page message",
+                onResult = { beforeUnloadStayResults += it },
+            )
+        assertTrue(beforeUnloadStay.cancel())
+        assertFalse(beforeUnloadStay.confirm())
+        assertEquals(listOf<WebJsDialogResult>(WebJsDialogResult.Confirm(false)), beforeUnloadStayResults)
     }
 
     @Test

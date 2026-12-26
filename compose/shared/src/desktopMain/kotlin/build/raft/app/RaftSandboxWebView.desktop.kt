@@ -21,6 +21,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import build.raft.app.settings.stripRaftOwnWebPageEmbedParams
+import build.raft.webcontainer.WEB_BEFORE_UNLOAD_CHECK_SCRIPT
+import build.raft.webcontainer.WebBeforeUnloadCheck
+import build.raft.webcontainer.decodeWebBeforeUnloadResult
 import java.awt.Component
 import javax.swing.SwingUtilities
 import kotlinx.coroutines.delay
@@ -260,7 +263,10 @@ internal class RaftDesktopWryWebView(
 
     fun bind(controller: RaftWebViewController) {
         boundController = controller
-        controller.bindCommandDispatcher(this) { command -> execute(command) }
+        controller.bindCommandDispatcher(
+            owner = this,
+            onBeforeUnloadCheck = ::checkBeforeUnload,
+        ) { command -> execute(command) }
     }
 
     fun unbind(controller: RaftWebViewController) {
@@ -510,6 +516,25 @@ internal class RaftDesktopWryWebView(
             else -> return
         }
         notifyState(force = forceNotify)
+    }
+
+    private fun checkBeforeUnload(check: WebBeforeUnloadCheck): Boolean {
+        if (disposed) return false
+        val expectedGen = loadGeneration
+        return runCatching {
+            bridge.evaluateJavaScript(WEB_BEFORE_UNLOAD_CHECK_SCRIPT) { result ->
+                val decoded =
+                    decodeWebBeforeUnloadResult(
+                        RaftDesktopWebViewPolicy.decodeEvaluatedString(result) ?: result,
+                    )
+                if (disposed || expectedGen != loadGeneration) {
+                    check.settle(false)
+                } else {
+                    check.settle(decoded)
+                }
+            }
+            true
+        }.getOrDefault(false)
     }
 
     private fun notifyState(force: Boolean) {
