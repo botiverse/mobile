@@ -6096,8 +6096,8 @@
     <string name="member_removal_impact_computer_agents_with_others_one">%1$s，其中 %2$d 個屬於其他人</string>
     <string name="member_removal_impact_computer_agents_with_others_other">%1$s，其中 %2$d 個屬於其他人</string>
     <string name="member_removal_impact_delete_computer">刪除電腦</string>
-    <string name="member_removal_impact_remove_disconnects">確認後會先中斷上面列出的電腦，再移除 %1$s。上面的 Agent 會留在原處並離線，需要移到另一台電腦上。</string>
-    <string name="member_removal_impact_computer_no_reconnect">中斷後無法重新連線：重新設定會加入一台新的電腦。</string>
+    <string name="member_removal_impact_remove_disconnects">確認後會先中斷上面列出的電腦的連線，再移除 %1$s。上面的 Agent 會留在原處並離線，直到所在的電腦重新連線，或它們被移到另一台電腦上。</string>
+    <string name="member_removal_impact_computer_reconnect_later">之後，擁有者或管理員可以在那台電腦上讓它重新連線。</string>
     <string name="member_removal_impact_others_agents_one">上面有 %1$d 個 Agent 屬於別人，也會一起離線。</string>
     <string name="member_removal_impact_others_agents_other">上面有 %1$d 個 Agent 屬於別人，也會一起離線。</string>
     <string name="member_removal_impact_with_others_agents">%1$s%2$s</string>

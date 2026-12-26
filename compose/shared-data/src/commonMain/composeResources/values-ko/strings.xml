@@ -6096,8 +6096,8 @@
     <string name="member_removal_impact_computer_agents_with_others_one">%1$s, 그중 %2$d개는 다른 사람 것</string>
     <string name="member_removal_impact_computer_agents_with_others_other">%1$s, 그중 %2$d개는 다른 사람 것</string>
     <string name="member_removal_impact_delete_computer">컴퓨터 삭제</string>
-    <string name="member_removal_impact_remove_disconnects">확인하면 위의 컴퓨터 연결을 끊은 뒤 %1$s 님을 제거해요. 그 에이전트는 오프라인 상태로 남고, 다른 컴퓨터로 옮겨야 해요.</string>
-    <string name="member_removal_impact_computer_no_reconnect">연결을 끊은 뒤에는 다시 연결할 수 없어요. 다시 설정하면 새 컴퓨터로 추가돼요.</string>
+    <string name="member_removal_impact_remove_disconnects">확인하면 위의 컴퓨터 연결을 끊은 뒤 %1$s 님을 제거해요. 그 에이전트는 컴퓨터를 다시 연결하거나 다른 컴퓨터로 옮길 때까지 오프라인 상태로 남아요.</string>
+    <string name="member_removal_impact_computer_reconnect_later">나중에 소유자 또는 관리자가 그 컴퓨터에서 다시 연결할 수 있어요.</string>
     <string name="member_removal_impact_others_agents_one">해당 컴퓨터에 있는 다른 사람의 에이전트 %1$d개도 함께 오프라인이 돼요.</string>
     <string name="member_removal_impact_others_agents_other">해당 컴퓨터에 있는 다른 사람의 에이전트 %1$d개도 함께 오프라인이 돼요.</string>
     <string name="member_removal_impact_with_others_agents">%1$s %2$s</string>

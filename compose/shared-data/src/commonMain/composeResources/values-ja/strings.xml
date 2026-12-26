@@ -6317,8 +6317,8 @@
     <string name="member_removal_impact_computer_agents_with_others_one">%1$s（うち %2$d 件は他の人のもの）</string>
     <string name="member_removal_impact_computer_agents_with_others_other">%1$s（うち %2$d 件は他の人のもの）</string>
     <string name="member_removal_impact_delete_computer">コンピューターを削除</string>
-    <string name="member_removal_impact_remove_disconnects">確定すると、上のコンピューターを切断してから %1$s を削除します。そのエージェントはオフラインのまま残り、別のコンピューターに移す必要があります。</string>
-    <string name="member_removal_impact_computer_no_reconnect">切断後は再接続できません。設定し直すと新しいコンピューターとして追加されます。</string>
+    <string name="member_removal_impact_remove_disconnects">確定すると、上のコンピューターを切断してから %1$s を削除します。そのエージェントは、コンピューターが再接続されるか別のコンピューターに移されるまで、オフラインのまま残ります。</string>
+    <string name="member_removal_impact_computer_reconnect_later">あとからオーナーまたは管理者が、そのコンピューター上で再接続できます。</string>
     <string name="member_removal_impact_others_agents_one">これらのコンピューター上の %1$d 個のエージェントはほかの人のもので、同じくオフラインになります。</string>
     <string name="member_removal_impact_others_agents_other">これらのコンピューター上の %1$d 個のエージェントはほかの人のもので、同じくオフラインになります。</string>
     <string name="member_removal_impact_with_others_agents">%1$s%2$s</string>

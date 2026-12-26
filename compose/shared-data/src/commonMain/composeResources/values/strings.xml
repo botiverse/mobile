@@ -6318,8 +6318,8 @@
     <string name="member_removal_impact_computer_agents_with_others_one">%1$s, %2$d of them someone else's</string>
     <string name="member_removal_impact_computer_agents_with_others_other">%1$s, %2$d of them other people's</string>
     <string name="member_removal_impact_delete_computer">Delete computer</string>
-    <string name="member_removal_impact_remove_disconnects">Confirming disconnects the Computers listed above, then removes %1$s. Their agents stay on them, offline, and have to be moved to another computer.</string>
-    <string name="member_removal_impact_computer_no_reconnect">Can't be reconnected afterwards: setting it up again adds a new Computer.</string>
+    <string name="member_removal_impact_remove_disconnects">Confirming disconnects the Computers listed above, then removes %1$s. Their agents stay on them, offline, until their Computer is reconnected or they're moved to another computer.</string>
+    <string name="member_removal_impact_computer_reconnect_later">An owner or admin can reconnect it later, on that computer.</string>
     <string name="member_removal_impact_others_agents_one">%1$d agent on them belongs to other people and goes offline too.</string>
     <string name="member_removal_impact_others_agents_other">%1$d agents on them belong to other people and go offline too.</string>
     <string name="member_removal_impact_with_others_agents">%1$s %2$s</string>

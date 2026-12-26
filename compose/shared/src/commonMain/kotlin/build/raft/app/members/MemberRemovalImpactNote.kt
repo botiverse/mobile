@@ -360,7 +360,8 @@ internal fun MemberRemovalImpactNote(
 /**
  * Web `BlockingComputerList`: the Computers in the way, one display-only row each — its name, its
  * agents and how many are other people's, and "Delete computer" (opens the Computer) in the Leave
- * dialog; in Remove member (`disconnects`), no link and each says it can't be reconnected afterwards.
+ * dialog; in Remove member (`disconnects`), no link and each says an owner or admin can reconnect
+ * it later, on that computer.
  */
 @Composable
 private fun BlockingComputerList(
@@ -368,7 +369,7 @@ private fun BlockingComputerList(
     disconnects: Boolean,
     onDeleteComputer: ((machineId: String) -> Unit)?,
 ) {
-    val noReconnect = if (disconnects) stringResource(Res.string.member_removal_impact_computer_no_reconnect) else null
+    val reconnectLater = if (disconnects) stringResource(Res.string.member_removal_impact_computer_reconnect_later) else null
     val deleteLabel = if (!disconnects && onDeleteComputer != null) stringResource(Res.string.member_removal_impact_delete_computer) else null
     RaftListRowGroup(modifier = Modifier.fillMaxWidth().testTag(MEMBER_REMOVAL_IMPACT_COMPUTERS_TAG)) {
         computers.forEachIndexed { index, computer ->
@@ -387,7 +388,7 @@ private fun BlockingComputerList(
                         color = LocalRaftListRowInks.current?.ink3 ?: RaftTheme.colors.foregroundHint,
                     )
                 },
-                description = noReconnect,
+                description = reconnectLater,
                 wrapDescription = disconnects,
                 trailing =
                     if (deleteLabel != null && onDeleteComputer != null && machineId != null) {

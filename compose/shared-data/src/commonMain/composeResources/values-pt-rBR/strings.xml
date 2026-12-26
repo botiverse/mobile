@@ -6096,8 +6096,8 @@
     <string name="member_removal_impact_computer_agents_with_others_one">%1$s, %2$d de outra pessoa</string>
     <string name="member_removal_impact_computer_agents_with_others_other">%1$s, %2$d de outras pessoas</string>
     <string name="member_removal_impact_delete_computer">Excluir computador</string>
-    <string name="member_removal_impact_remove_disconnects">Ao confirmar, os computadores acima são desconectados e depois %1$s é removido. Os agentes ficam neles, offline, e precisam ser movidos para outro computador.</string>
-    <string name="member_removal_impact_computer_no_reconnect">Não pode ser reconectado depois: configurá-lo de novo adiciona um computador novo.</string>
+    <string name="member_removal_impact_remove_disconnects">Ao confirmar, os computadores acima são desconectados e depois %1$s é removido. Os agentes ficam neles, offline, até o computador deles ser reconectado ou eles serem movidos para outro computador.</string>
+    <string name="member_removal_impact_computer_reconnect_later">Um proprietário ou administrador pode reconectá-lo depois, nesse computador.</string>
     <string name="member_removal_impact_others_agents_one">%1$d agente nesses computadores pertence a outras pessoas e também fica offline.</string>
     <string name="member_removal_impact_others_agents_other">%1$d agentes nesses computadores pertencem a outras pessoas e também ficam offline.</string>
     <string name="member_removal_impact_with_others_agents">%1$s %2$s</string>
