@@ -36,6 +36,7 @@ import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
+import build.raft.app.network.sync.ReadStateV1DiagnosticOverrideController
 import build.raft.app.thread.RaftThreadMemberItem
 import build.raft.app.thread.threadMarkdownMentionDisplayLabels
 import build.raft.app.threadComposerLiveMarkdownSpans
@@ -77,7 +78,11 @@ class ComposerMentionNicknamesTest {
         assertTrue(MENTION_NICKNAMES_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
         assertFalse(MENTION_NICKNAMES_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
         assertFalse(MENTION_NICKNAMES_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
-        val registry = DiagnosticFeatureFlagOverrideRegistry(nowMillis = { 1000L })
+        val registry =
+            DiagnosticFeatureFlagOverrideRegistry(
+                nowMillis = { 1000L },
+                readStateController = ReadStateV1DiagnosticOverrideController { 1000L },
+            )
         assertTrue(MENTION_NICKNAMES_FEATURE_FLAG_KEY in registry.supportedKeys)
     }
 
