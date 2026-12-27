@@ -132,6 +132,29 @@ interface SharedTasksRepository {
     ): TaskAmendResult = TaskAmendResult.Failed(ScreenError(code = "tasks_amend_unsupported", retryable = false))
 
     /**
+     * Add or remove tasks of its board that [taskId] starts after (`POST /tasks/:taskId/after`,
+     * TaskAfterApi.kt). [expectedRevision] is the OCC token; the default (fakes) refuses.
+     */
+    suspend fun updateTaskAfter(
+        serverId: ServerId,
+        taskId: TaskId,
+        add: List<Int> = emptyList(),
+        remove: List<Int> = emptyList(),
+        expectedRevision: Long? = null,
+    ): TaskAfterUpdateResult = TaskAfterUpdateResult.Failed(ScreenError(code = "tasks_after_unsupported", retryable = false))
+
+    /**
+     * Reads one task by channel & number (`GET /tasks/channel/:channelId/number/:taskNumber`) to
+     * refresh local state (e.g. after a 409 on dependency writes). The default (fakes) returns Empty.
+     */
+    suspend fun loadChannelTaskByNumber(
+        serverId: ServerId,
+        channelId: ChannelId,
+        taskNumber: Int,
+        priority: DataRequestPriority = DataRequestPriority.Visible,
+    ): DataResult<TaskActionResult> = DataResult.Empty(EmptyReason.NoTasks)
+
+    /**
      * Delete a task (`DELETE /tasks/:taskId`: its creator, or someone holding `deleteAnyTask`; the
      * server answers 403 otherwise). The default (fakes) refuses.
      */
@@ -296,6 +319,33 @@ class SharedTasksDataRepository(
         return result
     }
 
+    override suspend fun updateTaskAfter(
+        serverId: ServerId,
+        taskId: TaskId,
+        add: List<Int>,
+        remove: List<Int>,
+        expectedRevision: Long?,
+    ): TaskAfterUpdateResult {
+        val result = remoteDataSource.updateTaskAfter(serverId, taskId, add, remove, expectedRevision)
+        if (result is TaskAfterUpdateResult.Saved) {
+            localDataSource.upsertTask(serverId, result.task)
+        }
+        return result
+    }
+
+    override suspend fun loadChannelTaskByNumber(
+        serverId: ServerId,
+        channelId: ChannelId,
+        taskNumber: Int,
+        priority: DataRequestPriority,
+    ): DataResult<TaskActionResult> {
+        val result = remoteDataSource.loadChannelTaskByNumber(serverId, channelId, taskNumber, priority)
+        if (result is DataResult.Content) {
+            localDataSource.upsertTask(serverId, result.data.task)
+        }
+        return result
+    }
+
     override suspend fun deleteTask(serverId: ServerId, taskId: TaskId): DataResult<Unit> =
         remoteDataSource.deleteTask(serverId, taskId)
 
@@ -443,6 +493,29 @@ interface SharedTasksRemoteDataSource {
         patch: TaskAmendPatch,
         expectedRevision: Long?
     ): TaskAmendResult = TaskAmendResult.Failed(ScreenError(code = "tasks_amend_unsupported", retryable = false))
+
+    /**
+     * Add or remove tasks of its board that [taskId] starts after (`POST /tasks/:taskId/after`,
+     * TaskAfterApi.kt). [expectedRevision] is the OCC token; the default (fakes) refuses.
+     */
+    suspend fun updateTaskAfter(
+        serverId: ServerId,
+        taskId: TaskId,
+        add: List<Int> = emptyList(),
+        remove: List<Int> = emptyList(),
+        expectedRevision: Long? = null,
+    ): TaskAfterUpdateResult = TaskAfterUpdateResult.Failed(ScreenError(code = "tasks_after_unsupported", retryable = false))
+
+    /**
+     * Reads one task by channel & number (`GET /tasks/channel/:channelId/number/:taskNumber`) to
+     * refresh local state (e.g. after a 409 on dependency writes). The default (fakes) returns Empty.
+     */
+    suspend fun loadChannelTaskByNumber(
+        serverId: ServerId,
+        channelId: ChannelId,
+        taskNumber: Int,
+        priority: DataRequestPriority = DataRequestPriority.Visible,
+    ): DataResult<TaskActionResult> = DataResult.Empty(EmptyReason.NoTasks)
 
     /**
      * Delete a task (`DELETE /tasks/:taskId`: its creator, or someone holding `deleteAnyTask`; the

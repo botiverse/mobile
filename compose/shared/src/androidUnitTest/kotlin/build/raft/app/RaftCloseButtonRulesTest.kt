@@ -146,6 +146,7 @@ class RaftCloseButtonRulesTest {
                 "app/shell/RaftRailPlacesEditDialog.kt" to Allowed(1, "a rail place row's remove, $Remove"),
                 "app/tasks/SharedTasksPage.kt" to Allowed(1, "Clear all, $Clear"),
                 "app/tasks/SharedTasksQueryToolbar.kt" to Allowed(1, "Clear all, $Clear"),
+                "app/tasks/TaskAfterUi.kt" to Allowed(2, "a dependency chip's remove, $Remove; an error banner's dismiss, $Dismiss"),
                 "app/tasks/TaskCreateFromMessageDialog.kt" to Allowed(1, "a title row's remove, $Remove"),
                 "app/tasks/TaskHandoffReasonDialog.kt" to Allowed(1, "a suggested answer row's remove, $Remove"),
                 "app/thread/ActionCardQuestionCard.kt" to Allowed(1, "a question card's answerer close × (slock #16473), raft-ui icon-sm in the card header"),

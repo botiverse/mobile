@@ -178,11 +178,29 @@ import kotlinx.coroutines.launch
             // Nor, from an older frame or channel list row, `createdAt`, `sourceRecorded`, or omitted `conversationReplyCount`: kept once known.
             val createdKept = if (followKept.createdAt == null) followKept.copy(createdAt = previous?.createdAt) else followKept
             val sourceKept = if (createdKept.sourceRecorded == null) createdKept.copy(sourceRecorded = previous?.sourceRecorded) else createdKept
-            val kept =
+            val replyKept =
                 if (sourceKept.conversationReplyCount == null) {
                     sourceKept.copy(conversationReplyCount = previous?.conversationReplyCount)
                 } else {
                     sourceKept
+                }
+            val afterKept =
+                if (!replyKept.afterReported && previous?.afterReported == true) {
+                    replyKept.copy(after = previous.after, afterReported = true)
+                } else {
+                    replyKept
+                }
+            val kept =
+                if (!afterKept.beforeReported && previous?.beforeReported == true) {
+                    afterKept.copy(
+                        before = previous.before,
+                        beforeCount = afterKept.beforeCount ?: previous.beforeCount,
+                        beforeReported = true,
+                    )
+                } else if (afterKept.beforeCount == null && previous?.beforeCount != null) {
+                    afterKept.copy(beforeCount = previous.beforeCount)
+                } else {
+                    afterKept
                 }
             if (seen.id != ref?.taskId || older) this else copy(lastSeenTask = kept)
         }

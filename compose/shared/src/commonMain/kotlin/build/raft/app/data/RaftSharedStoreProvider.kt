@@ -553,6 +553,7 @@ internal val SERVER_FEATURE_FLAG_CENTRAL_DIAGNOSTIC_OVERRIDE_KEYS: Set<String> =
     setOf(
         ACTIVITY_PINS_FEATURE_FLAG_KEY,
         MENTION_NICKNAMES_FEATURE_FLAG_KEY,
+        TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY,
     )
 
 internal fun createServerFeatureFlagDiagnosticOverride(

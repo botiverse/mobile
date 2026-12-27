@@ -693,6 +693,7 @@ internal fun ThreadPageHeader(
                                 onViewTaskInChannel = taskConversationChrome?.onViewInChannel,
                                 sideCardToggles = sideCardToggles,
                                 onOpenTimeline = onOpenTimeline,
+                                onAddTaskDependency = taskConversationChrome?.onAddDependency,
                                 onDeleteTask = taskConversationChrome?.onDeleteTask,
                             ),
                         conversation = headerConversation,
@@ -732,6 +733,7 @@ internal fun ThreadPageHeader(
                 onViewTaskInChannel = taskConversationChrome?.onViewInChannel,
                 sideCardToggles = sideCardToggles,
                 onOpenTimeline = onOpenTimeline,
+                onAddTaskDependency = taskConversationChrome?.onAddDependency,
                 onDeleteTask = taskConversationChrome?.onDeleteTask,
             )
         } else {
@@ -1568,6 +1570,7 @@ internal fun ThreadPageHeader(
                                 onTimeline = onOpenTimeline,
                                 onViewInChannel = taskConversationChrome?.onViewInChannel.takeIf { taskConversation } ?: replyThreadViewInChannel,
                                 taskFollowLabels = taskConversation,
+                                onAddTaskDependency = taskConversationChrome?.onAddDependency.takeIf { taskConversation },
                                 onDeleteTask = taskConversationChrome?.onDeleteTask.takeIf { taskConversation },
                                 drawLocally = toggleFocus == null,
                                 notificationLevelTargetInput = notificationLevelTarget,
@@ -1884,6 +1887,7 @@ internal data class ThreadHeaderSideColumnLabels(
     val loungeLabel: String = "",
     val timelineLabel: String = "",
     val markUnreadLabel: String = "",
+    val addTaskDependencyLabel: String = "",
     val deleteTaskLabel: String = "",
     val focusLabel: String = "",
     val followLabel: String? = null,
@@ -1915,6 +1919,7 @@ internal fun threadHeaderSideColumnActionsForPayload(
     onViewTaskInChannel: (() -> Unit)? = null,
     sideCardActions: List<ThreadHeaderOwnActionSpec> = emptyList(),
     onOpenTimeline: (() -> Unit)? = null,
+    onAddTaskDependency: (() -> Unit)? = null,
     onDeleteTask: (() -> Unit)? = null,
 ): List<RaftSideAction> {
     val replyThreadMenu = surfaceKind == RaftThreadSurfaceKind.ReplyThread
@@ -1990,6 +1995,17 @@ internal fun threadHeaderSideColumnActionsForPayload(
             add(raftSideColumnLucideAction(VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID, labels.viewInChannelLabel, RaftLucideIconName.MapPin, onViewTaskInChannel))
         } else if (replyThreadMenu && parentReachable && payload.threadHeaderOpenInParentActionVisible()) {
             add(raftSideColumnLucideAction(VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID, labels.viewInChannelLabel, RaftLucideIconName.MapPin, onOpenInChannel))
+        }
+        if (taskConversation && onAddTaskDependency != null && labels.addTaskDependencyLabel.isNotBlank()) {
+            add(
+                raftSideColumnLucideAction(
+                    ADD_TASK_DEPENDENCY_MENU_ITEM_ID,
+                    labels.addTaskDependencyLabel,
+                    RaftLucideIconName.ListPlus,
+                    onAddTaskDependency,
+                    priority = -1,
+                )
+            )
         }
         if (taskConversation && onDeleteTask != null) {
             add(raftSideColumnLucideAction(DELETE_TASK_MENU_ITEM_ID, labels.deleteTaskLabel, RaftLucideIconName.Trash2, onDeleteTask, priority = -1))
@@ -2206,6 +2222,8 @@ private fun threadHeaderSideColumnActions(
     onViewTaskInChannel: (() -> Unit)?,
     sideCardToggles: ThreadHeaderSideCardToggles? = null,
     onOpenTimeline: (() -> Unit)? = null,
+    /** Task dependencies: Add dependency in the ⋯ menu (gated behind `task_dependencies_write`). */
+    onAddTaskDependency: (() -> Unit)? = null,
     /** Task v2: Delete task, the ⋯ menu's last row (web #14115); null for a reader who may not. */
     onDeleteTask: (() -> Unit)? = null,
 ): List<RaftSideAction> {
@@ -2267,6 +2285,7 @@ private fun threadHeaderSideColumnActions(
                 callLabel = callLabel,
                 timelineLabel = stringResource(Res.string.thread_outline_list_title),
                 markUnreadLabel = stringResource(Res.string.home_action_mark_as_unread),
+                addTaskDependencyLabel = stringResource(Res.string.task_after_menu_add),
                 deleteTaskLabel = stringResource(Res.string.task_delete_action),
                 focusLabel =
                     stringResource(if (focusModeActive) Res.string.tasks_task_column_restore else Res.string.tasks_task_column_expand),
@@ -2288,6 +2307,7 @@ private fun threadHeaderSideColumnActions(
         onViewTaskInChannel = onViewTaskInChannel,
         sideCardActions = sideCardActions,
         onOpenTimeline = onOpenTimeline,
+        onAddTaskDependency = onAddTaskDependency,
         onDeleteTask = onDeleteTask,
     )
 }
@@ -3059,6 +3079,7 @@ internal data class ThreadHeaderOverflowMenuLabels(
     val viewInChannelLabel: String = "",
     val notificationLevelLabel: String? = null,
     val notificationLevelIcon: RaftLucideIconName = RaftLucideIconName.Bell,
+    val addTaskDependencyLabel: String = "",
     val deleteTaskLabel: String = "",
 )
 
@@ -3085,6 +3106,7 @@ internal fun threadHeaderOverflowMenuItems(
     hasTimeline: Boolean = false,
     hasViewInChannel: Boolean = false,
     taskFollowLabels: Boolean = false,
+    hasAddTaskDependency: Boolean = false,
     hasDeleteTask: Boolean = false,
 ): List<RaftUiMenuItem> =
     buildList {
@@ -3186,6 +3208,18 @@ internal fun threadHeaderOverflowMenuItems(
                 )
             )
         }
+        // Task dependencies: Add dependency right before Delete task (web TaskConversationDialog).
+        if (hasAddTaskDependency && labels.addTaskDependencyLabel.isNotBlank()) {
+            add(
+                RaftUiMenuItem(
+                    id = ADD_TASK_DEPENDENCY_MENU_ITEM_ID,
+                    label = labels.addTaskDependencyLabel,
+                    icon = RaftLucideIconName.ListPlus,
+                    enabled = true,
+                    dividerBefore = isNotEmpty(),
+                )
+            )
+        }
         // Web: a separator, then Delete task (trash icon, no red in the menu).
         if (hasDeleteTask) {
             add(
@@ -3194,7 +3228,7 @@ internal fun threadHeaderOverflowMenuItems(
                     label = labels.deleteTaskLabel,
                     icon = RaftLucideIconName.Trash2,
                     enabled = true,
-                    dividerBefore = isNotEmpty(),
+                    dividerBefore = isNotEmpty() && !hasAddTaskDependency,
                 )
             )
         }
@@ -3225,6 +3259,8 @@ private fun ThreadHeaderFocusModeMenu(
     onViewInChannel: (() -> Unit)? = null,
     /** Task v2: the follow row reads Follow / Unfollow Task. */
     taskFollowLabels: Boolean = false,
+    /** Task dependencies: Add dependency before Delete task (gated by `task_dependencies_write`). */
+    onAddTaskDependency: (() -> Unit)? = null,
     /** Task v2: Delete task after a separator, the menu's last row (web #14115); null: not offered. */
     onDeleteTask: (() -> Unit)? = null,
     /**
@@ -3254,6 +3290,7 @@ private fun ThreadHeaderFocusModeMenu(
     val latestOnSearchInTask by rememberUpdatedState(onSearchInTask)
     val latestOnTimeline by rememberUpdatedState(onTimeline)
     val latestOnViewInChannel by rememberUpdatedState(onViewInChannel)
+    val latestOnAddTaskDependency by rememberUpdatedState(onAddTaskDependency)
     val latestOnDeleteTask by rememberUpdatedState(onDeleteTask)
     val followLabel =
         if (followed != null && onToggleFollow != null) {
@@ -3286,6 +3323,7 @@ private fun ThreadHeaderFocusModeMenu(
                     viewInChannelLabel = stringResource(Res.string.task_conversation_view_in_channel),
                     notificationLevelLabel = notificationLevelTarget?.let { notificationLevelLabel },
                     notificationLevelIcon = notificationLevelIcon,
+                    addTaskDependencyLabel = stringResource(Res.string.task_after_menu_add),
                     deleteTaskLabel = stringResource(Res.string.task_delete_action),
                 ),
             foldedActions = foldedActions,
@@ -3298,6 +3336,7 @@ private fun ThreadHeaderFocusModeMenu(
             hasTimeline = onTimeline != null,
             hasViewInChannel = onViewInChannel != null,
             taskFollowLabels = taskFollowLabels,
+            hasAddTaskDependency = onAddTaskDependency != null,
             hasDeleteTask = onDeleteTask != null,
         )
     // task #180: the menu is drawn by the SHELL, not here. This page is a Kuikly @Page whose visible
@@ -3351,6 +3390,7 @@ private fun ThreadHeaderFocusModeMenu(
                         SEARCH_IN_TASK_MENU_ITEM_ID -> latestOnSearchInTask?.let { latestOnMenuItemSelected?.invoke(selectedId); it() }
                         THREAD_TIMELINE_MENU_ITEM_ID -> latestOnTimeline?.let { latestOnMenuItemSelected?.invoke(selectedId); it() }
                         VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID -> latestOnViewInChannel?.let { latestOnMenuItemSelected?.invoke(selectedId); it() }
+                        ADD_TASK_DEPENDENCY_MENU_ITEM_ID -> latestOnAddTaskDependency?.invoke()
                         DELETE_TASK_MENU_ITEM_ID -> latestOnDeleteTask?.invoke()
                         NOTIFICATION_LEVEL_MENU_ITEM_ID -> notificationLevelDialogOpen = true
                         else -> latestFoldedActions.firstOrNull { it.id == selectedId }?.onClick?.invoke()
@@ -3440,6 +3480,7 @@ private fun ThreadHeaderFocusModeMenu(
                     SEARCH_IN_TASK_MENU_ITEM_ID -> latestOnSearchInTask?.let { latestOnMenuItemSelected?.invoke(id); it() }
                     THREAD_TIMELINE_MENU_ITEM_ID -> latestOnTimeline?.let { latestOnMenuItemSelected?.invoke(id); it() }
                     VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID -> latestOnViewInChannel?.let { latestOnMenuItemSelected?.invoke(id); it() }
+                    ADD_TASK_DEPENDENCY_MENU_ITEM_ID -> latestOnAddTaskDependency?.invoke()
                     DELETE_TASK_MENU_ITEM_ID -> latestOnDeleteTask?.invoke()
                     NOTIFICATION_LEVEL_MENU_ITEM_ID -> notificationLevelDialogOpen = true
                     else -> latestFoldedActions.firstOrNull { it.id == id }?.onClick?.invoke()
@@ -3469,6 +3510,7 @@ internal const val PIN_ACTIVITY_MENU_ITEM_ID = "thread-pin-activity"
 internal const val SEARCH_IN_TASK_MENU_ITEM_ID = "task-search"
 internal const val THREAD_TIMELINE_MENU_ITEM_ID = "thread-timeline"
 internal const val VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID = "task-view-in-channel"
+internal const val ADD_TASK_DEPENDENCY_MENU_ITEM_ID = "task-add-dependency"
 internal const val DELETE_TASK_MENU_ITEM_ID = "task-delete"
 internal const val NOTIFICATION_LEVEL_MENU_ITEM_ID = "thread-notification-level"
 internal const val THREAD_FOLLOWERS_MENU_ITEM_ID = "thread-followers"

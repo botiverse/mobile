@@ -81,6 +81,25 @@ class SharedTasksUseCase(
     ): TaskAmendResult =
         repository.amendTask(serverId, taskId, patch, expectedRevision)
 
+    /** Add or remove task dependencies (`POST /tasks/:taskId/after`); see [SharedTasksRepository.updateTaskAfter]. */
+    suspend fun updateTaskAfter(
+        serverId: ServerId,
+        taskId: TaskId,
+        add: List<Int> = emptyList(),
+        remove: List<Int> = emptyList(),
+        expectedRevision: Long? = null,
+    ): TaskAfterUpdateResult =
+        repository.updateTaskAfter(serverId, taskId, add, remove, expectedRevision)
+
+    /** Refresh one task by channel & number (`GET /tasks/channel/:channelId/number/:taskNumber`). */
+    suspend fun loadChannelTaskByNumber(
+        serverId: ServerId,
+        channelId: ChannelId,
+        taskNumber: Int,
+        priority: DataRequestPriority = DataRequestPriority.Visible,
+    ): DataResult<TaskActionResult> =
+        repository.loadChannelTaskByNumber(serverId, channelId, taskNumber, priority)
+
     suspend fun deleteTask(serverId: ServerId, taskId: TaskId): DataResult<Unit> =
         repository.deleteTask(serverId, taskId)
 

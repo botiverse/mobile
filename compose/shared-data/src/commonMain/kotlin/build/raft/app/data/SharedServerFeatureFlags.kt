@@ -697,6 +697,15 @@ const val AGENT_SERVER_MOVE_FEATURE_FLAG_KEY: String = "agent_server_move_v0"
  */
 const val COMPUTER_ALLOWED_USERS_FEATURE_FLAG_KEY: String = "computer_allowed_users_v0"
 
+/**
+ * Task dependencies write gate (`#wg-mobile-sync:#615`, botiverse/slock `#19962`/`#19969`,
+ * `TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or missing
+ * evaluates false; non-last-known). When OFF, the task head and overflow menu omit "Add" /
+ * "Add dependency" and make zero extra requests; existing dependencies still display and may be
+ * removed (the server refuses an add with 404 `unsupported_capability` while off).
+ */
+const val TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY: String = "task_dependencies_write"
+
 val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY,
     MOBILE_THREAD_PAGE_SIZE_FEATURE_FLAG_KEY,
@@ -814,6 +823,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     AGENT_SERVER_MOVE_FEATURE_FLAG_KEY,
     // Computer allowed-users placement controls (#wg-mobile-sync:#604, slock #19904/#19911, default OFF).
     COMPUTER_ALLOWED_USERS_FEATURE_FLAG_KEY,
+    // Task dependencies add gate (#wg-mobile-sync:#615, slock #19962/#19969, default OFF).
+    TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY,
 )
 
 /**
@@ -1623,6 +1634,15 @@ class SharedServerFeatureFlags(
      */
     fun isMentionNicknamesEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, MENTION_NICKNAMES_FEATURE_FLAG_KEY)
+
+    /**
+     * Task dependencies write gate (`#wg-mobile-sync:#615`, botiverse/slock
+     * `TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY`, `#19962`/`#19969`): per server, default OFF
+     * (unresolved or missing evaluates false). Gates adding a dependency; reads and removals remain
+     * unconditional.
+     */
+    fun isTaskDependenciesWriteEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY)
 
     /**
      * Activity 1-line latest reply preview under channel/DM rows (`#wg-mobile-sync:#556`,

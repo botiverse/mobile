@@ -26,12 +26,15 @@ import build.raft.app.base.BridgeModule
 import build.raft.app.canBeDeletedBy
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.ScreenError
+import build.raft.app.data.ScreenLoadState
 import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.SharedConversationIdentityProvider
 import build.raft.app.data.SharedServerChannelMembersSlice
 import build.raft.app.data.SharedServerMembersStore
+import build.raft.app.data.SharedTasksRouteIntent
 import build.raft.app.data.SharedTasksViewModel
 import build.raft.app.data.StoredAuthSession
+import build.raft.app.data.TaskAfterUpdateResult
 import build.raft.app.data.TaskAmendPatch
 import build.raft.app.data.TaskAmendResult
 import build.raft.app.data.TaskConversationDetailsState
@@ -39,6 +42,7 @@ import build.raft.app.data.TaskConversationDetailsViewModel
 import build.raft.app.data.TaskConversationHeaderState
 import build.raft.app.data.TaskConversationHeaderViewModel
 import build.raft.app.data.TasksUiState
+import build.raft.app.data.canEditTaskAfter
 import build.raft.app.data.canWriteTasksInChannel
 import build.raft.app.data.taskHeadSourceMessageId
 import build.raft.app.data.toSharedConversationDirectoryState
@@ -55,6 +59,7 @@ import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.parseConversationKindOrNull
 import build.raft.app.rememberTaskConversationHeadRow
+import build.raft.app.rememberTaskDependenciesWriteEnabled
 import build.raft.app.settings.buildAppShellThreadPayload
 import build.raft.app.taskChannelOpenRequest
 import build.raft.app.taskConversationHeaderChrome
@@ -144,6 +149,9 @@ internal data class ThreadTaskHeadRenderSnapshot(
     val serverId: String?,
     val viewerUserId: String?,
     val agentStatusResolver: RaftAgentStatusResolver?,
+    val boardTasks: List<TaskSummary> = emptyList(),
+    val boardLoaded: Boolean = false,
+    val taskDependenciesWriteEnabled: Boolean = false,
 )
 
 /**
@@ -169,6 +177,9 @@ internal class ThreadTaskHeadHost(
     var onRetryHistory: () -> Unit = {}
     var onAmend: (suspend (TaskSummary, TaskAmendPatch, Long?) -> TaskAmendResult)? = null
     var onDelete: (suspend (TaskSummary) -> ScreenError?)? = null
+    var onUpdateAfter: (suspend (TaskSummary, List<Int>, List<Int>) -> TaskAfterUpdateResult)? = null
+    var onOpenDependencyTask: ((TaskSummary) -> Unit)? = null
+    var onRequestBoardTasks: (() -> Unit)? = null
     var onOpenAssigneeProfile: (TaskHeadPerson) -> Unit = {}
 
     val dispatchUpdateStatus: (TaskStatus) -> Unit = { status ->
@@ -225,6 +236,21 @@ internal class ThreadTaskHeadHost(
     val dispatchOpenAssigneeProfile: (TaskHeadPerson) -> Unit = { person ->
         onOpenAssigneeProfile(person)
     }
+    val dispatchUpdateAfter: suspend (List<Int>, List<Int>) -> TaskAfterUpdateResult = { add, remove ->
+        val currentTask = snapshotState.value?.task
+        if (currentTask == null) {
+            TaskAfterUpdateResult.Failed(ScreenError(code = "task_head_no_store", retryable = false, traceId = null))
+        } else {
+            onUpdateAfter?.invoke(currentTask, add, remove)
+                ?: TaskAfterUpdateResult.Failed(ScreenError(code = "task_head_no_store", retryable = false, traceId = null))
+        }
+    }
+    val dispatchOpenDependencyTask: (TaskSummary) -> Unit = { target ->
+        onOpenDependencyTask?.invoke(target)
+    }
+    val dispatchRequestBoardTasks: () -> Unit = {
+        onRequestBoardTasks?.invoke()
+    }
 
     @Composable
     fun Render(placement: TaskHeadPlacement) {
@@ -252,8 +278,15 @@ internal class ThreadTaskHeadHost(
                 scrollState = scrollState,
                 // Typing on a phone: the pulled-down head goes back up. Read only by Page placement.
                 keyboardUp = keyboardUpState.value,
+                editable = current.editable,
+                canWriteChannel = current.canWriteChannel,
                 placement = TaskHeadPlacement.Page,
                 onDelete = deleteAction,
+                boardTasks = current.boardTasks,
+                boardLoaded = current.boardLoaded,
+                taskDependenciesWriteEnabled = current.taskDependenciesWriteEnabled,
+                onUpdateAfter = if (hasStore) dispatchUpdateAfter else null,
+                onRequestBoardTasks = dispatchRequestBoardTasks,
             )
             return
         }
@@ -284,6 +317,12 @@ internal class ThreadTaskHeadHost(
             viewerUserId = current.viewerUserId,
             agentStatusResolver = current.agentStatusResolver,
             onOpenAssigneeProfile = dispatchOpenAssigneeProfile,
+            boardTasks = current.boardTasks,
+            boardLoaded = current.boardLoaded,
+            taskDependenciesWriteEnabled = current.taskDependenciesWriteEnabled,
+            onUpdateAfter = if (hasStore) dispatchUpdateAfter else null,
+            onOpenDependencyTask = dispatchOpenDependencyTask,
+            onRequestBoardTasks = dispatchRequestBoardTasks,
         )
     }
 }
@@ -313,6 +352,7 @@ internal fun rememberThreadTaskConversationHead(
     taskConversationTask: TaskSummary?,
     taskConversationDetailsViewModel: TaskConversationDetailsViewModel?,
     taskConversationDetailsState: TaskConversationDetailsState,
+    onOpenTaskSummary: ((TaskSummary, String) -> Unit)? = null,
 ): ThreadTaskConversationHead {
     val adaptivePageKeyboardUp by remember(adaptivePageKeyboardInsetDpState) {
         derivedStateOf { adaptivePageKeyboardInsetDpState.value > 0f }
@@ -462,6 +502,12 @@ internal fun rememberThreadTaskConversationHead(
         taskHeadScrollState.closeFloat()
     }
     val hasTaskHead = taskConversationTask != null && taskConversationHeaderState != null && !taskConversationHeaderState.removed
+    val taskDependenciesWriteEnabled = rememberTaskDependenciesWriteEnabled(currentServerId)
+    val channelBoardTasks =
+        (taskConversationTasksState?.loadState as? ScreenLoadState.Content)?.data?.tasks.orEmpty()
+    val channelBoardLoaded =
+        taskConversationTasksState?.loadState is ScreenLoadState.Content ||
+            taskConversationTasksState?.loadState is ScreenLoadState.Empty
     val taskConversationChrome: TaskConversationHeaderChrome? =
         if (hasTaskHead) {
             taskConversationTask!!.taskConversationHeaderChrome(
@@ -478,6 +524,13 @@ internal fun rememberThreadTaskConversationHead(
                 viewerUserId = currentSession?.user?.id,
                 dmPeerName = taskDmPeerName,
                 channelNameOverride = taskConversationDirectorySnapshot.channelName,
+                onAddDependency =
+                    { taskHeadScrollState.afterPickerOpen = true }.takeIf {
+                        taskDependenciesWriteEnabled &&
+                            taskConversationTasksViewModel != null &&
+                            taskConversationTasksState?.standIn != true &&
+                            taskConversationTask.canEditTaskAfter(taskConversationChannelWritable)
+                    },
                 // Web #14115: the creator, or a server owner / admin (`deleteAnyTask`); asks first.
                 onDeleteTask =
                     { taskHeadScrollState.deleteConfirming = true }.takeIf {
@@ -511,6 +564,9 @@ internal fun rememberThreadTaskConversationHead(
                 serverId = currentServerId,
                 viewerUserId = currentSession?.user?.id,
                 agentStatusResolver = agentStatusResolver,
+                boardTasks = channelBoardTasks,
+                boardLoaded = channelBoardLoaded,
+                taskDependenciesWriteEnabled = taskDependenciesWriteEnabled,
             )
         } else {
             null
@@ -588,6 +644,17 @@ internal fun rememberThreadTaskConversationHead(
                 renderedTimelineSlice,
                 MemberDetailIdentity(MemberId(person.id), person.kind, currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)),
             )
+        }
+        host.onUpdateAfter = { task, add, remove ->
+            taskConversationTasksViewModel?.updateTaskAfter(task, add = add, remove = remove)
+                ?: TaskAfterUpdateResult.Failed(ScreenError(code = "task_head_no_store", retryable = false, traceId = null))
+        }
+        host.onOpenDependencyTask =
+            onOpenTaskSummary?.let { open ->
+                { target -> open(target, "task_dependency") }
+            }
+        host.onRequestBoardTasks = {
+            taskConversationTasksViewModel?.dispatch(SharedTasksRouteIntent.Refresh)
         }
     }
     val pageSlotContent: @Composable () -> Unit = remember(host) { { host.Render(TaskHeadPlacement.Page) } }

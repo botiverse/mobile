@@ -47,6 +47,7 @@ import build.raft.app.members.iconName
 import build.raft.app.raftArgbHex
 import build.raft.app.raftChannelKindGlyph
 import build.raft.app.settings.iconName
+import build.raft.app.thread.ADD_TASK_DEPENDENCY_MENU_ITEM_ID
 import build.raft.app.thread.DELETE_TASK_MENU_ITEM_ID
 import build.raft.app.thread.FOCUS_MODE_MENU_ITEM_ID
 import build.raft.app.thread.FOLLOW_THREAD_MENU_ITEM_ID
@@ -792,6 +793,7 @@ internal fun raftNativeNavBarSymbolFor(id: String): String? =
         THREAD_FOLLOWERS_MENU_ITEM_ID -> "person.2"
         FOLLOW_THREAD_MENU_ITEM_ID -> "bell.badge"
         PIN_ACTIVITY_MENU_ITEM_ID -> "pin"
+        ADD_TASK_DEPENDENCY_MENU_ITEM_ID -> "text.badge.plus"
         DELETE_TASK_MENU_ITEM_ID -> "trash"
         else -> null
     }

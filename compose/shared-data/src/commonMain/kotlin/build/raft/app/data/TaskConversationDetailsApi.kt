@@ -97,6 +97,10 @@ private val taskConversationDetailsJson = Json { ignoreUnknownKeys = true }
 
     data object Closed : TaskHistoryKind
 
+    data object AfterAdded : TaskHistoryKind
+
+    data object AfterRemoved : TaskHistoryKind
+
     data class Other(val eventType: String) : TaskHistoryKind
 }
 
@@ -132,6 +136,9 @@ private val taskConversationDetailsJson = Json { ignoreUnknownKeys = true }
     data class Assigned(val assigneeType: String, val assigneeId: String, val reason: String? = null) : TaskHistoryDetail
 
     data object Unassigned : TaskHistoryDetail
+
+    /** Task dependency added or removed: `#number`, or `#number was deleted` when `cause == "deleted"`. */
+    data class AfterTask(val taskNumber: Int, val deleted: Boolean = false) : TaskHistoryDetail
 
     /** Any other payload: `key: value` pairs joined with " · " (empty: no line). */
     data class Raw(val text: String) : TaskHistoryDetail
@@ -173,6 +180,8 @@ private fun taskHistoryKind(eventType: String): TaskHistoryKind =
         "assignee_changed" -> TaskHistoryKind.AssigneeChanged
         "reopened" -> TaskHistoryKind.Reopened
         "closed" -> TaskHistoryKind.Closed
+        "after_added" -> TaskHistoryKind.AfterAdded
+        "after_removed" -> TaskHistoryKind.AfterRemoved
         else -> TaskHistoryKind.Other(eventType)
     }
 
@@ -229,6 +238,21 @@ private fun TaskHistoryEvent.historyDetail(): TaskHistoryDetail {
                 }
             }
         )
+    }
+    if (eventType == "after_added" || eventType == "after_removed") {
+        val afterNum =
+            (payload["afterTaskNumber"] as? JsonPrimitive)
+                ?.takeIf { !it.isString }
+                ?.contentOrNull
+                ?.toDoubleOrNull()
+                ?.takeIf { it.isFinite() && it % 1.0 == 0.0 && it >= 1.0 && it <= Int.MAX_VALUE }
+                ?.toInt()
+        if (afterNum != null) {
+            return TaskHistoryDetail.AfterTask(
+                taskNumber = afterNum,
+                deleted = payload.stringOrNull("cause") == "deleted",
+            )
+        }
     }
     if (eventType == "assignee_changed") {
         val assigneeId = payload.displayValueOrNull("assigneeId") ?: return TaskHistoryDetail.Unassigned

@@ -16,6 +16,8 @@ import build.raft.app.data.SystemNotice
 import build.raft.app.data.SystemNoticeDurationParts
 import build.raft.app.data.SystemNoticeSegment
 import build.raft.app.data.SystemNoticeSubject
+import build.raft.app.data.TaskAfterNotice
+import build.raft.app.data.TaskAfterNoticeEvent
 import build.raft.app.data.TaskAmendNotice
 import build.raft.app.data.TaskAssignmentLine
 import build.raft.app.data.TaskCreatedFromMessageNotice
@@ -40,6 +42,7 @@ import build.raft.app.data.systemNoticeOf
 import build.raft.app.data.taskAmendNoticeOf
 import build.raft.app.data.taskAssignmentNoticeOf
 import build.raft.app.data.taskCreatedFromMessageNoticeOf
+import build.raft.app.data.taskAfterNoticeOf
 import build.raft.app.data.taskStatusNoticeGlyph
 import build.raft.app.data.taskStatusNoticeOf
 import build.raft.app.data.workerEndedNoticeOf
@@ -159,6 +162,52 @@ internal fun taskStatusNoticeLine(notice: TaskStatusNotice): String {
     val line = stringResource(Res.string.task_status_notice_moved, actorName, taskNumber, notice.title, statusLabel)
     val glyph = taskStatusNoticeGlyph(notice.status)
     return if (glyph != null) "$glyph $line" else line
+}
+
+/** The task dependency notice [this] system line carries; null for any other line. */
+internal fun RaftThreadMessageItem.taskAfterNotice(): TaskAfterNotice? =
+    if (isSystemMessage()) taskAfterNoticeOf(metadata) else null
+
+/**
+ * A task dependency line (`actionMetadata.kind == "task-after"`, botiverse/slock `#19962`/`#19969`,
+ * web `taskAfterNoticeLine`) in the reader's language. The glyphs match the record in every locale;
+ * the actor for `added`/`removed` resolves from the local server roster first, else fallback.
+ */
+@Composable
+internal fun taskAfterNoticeLine(notice: TaskAfterNotice): String {
+    val number = notice.taskNumber.toString()
+    val afterNumber = notice.afterTaskNumber.toString()
+    return when (notice.event) {
+        TaskAfterNoticeEvent.Unblocked ->
+            "\uD83D\uDD13 ${stringResource(Res.string.task_after_notice_unblocked, afterNumber, notice.afterTitle, number, notice.title)}"
+        TaskAfterNoticeEvent.Closed ->
+            "\u26D4 ${stringResource(Res.string.task_after_notice_closed, afterNumber, notice.afterTitle, number, notice.title)}"
+        TaskAfterNoticeEvent.Deleted -> {
+            val res =
+                if (notice.canStart) {
+                    Res.string.task_after_notice_deleted_can_start
+                } else {
+                    Res.string.task_after_notice_deleted
+                }
+            "\uD83D\uDDD1\uFE0F ${stringResource(res, afterNumber, notice.afterTitle, number, notice.title)}"
+        }
+        TaskAfterNoticeEvent.Added,
+        TaskAfterNoticeEvent.Removed -> {
+            val actor = notice.actor
+            val names = LocalThreadActionCardNames.current
+            val viewerServerId = LocalThreadViewerServerId.current
+            val actorName =
+                actor?.let { resolveTypedSystemNoticeEntityName(it.toEntityRef(), names, viewerServerId) }
+                    ?: ""
+            val res =
+                if (notice.event == TaskAfterNoticeEvent.Added) {
+                    Res.string.task_after_notice_added
+                } else {
+                    Res.string.task_after_notice_removed
+                }
+            stringResource(res, actorName, number, afterNumber, notice.afterTitle)
+        }
+    }
 }
 
 /**
@@ -389,6 +438,7 @@ private data class ParsedLocalizedSystemNotice(
     val taskCreatedFromMessage: TaskCreatedFromMessageNotice?,
     val taskAssignmentLine: TaskAssignmentLine?,
     val taskStatus: TaskStatusNotice?,
+    val taskAfter: TaskAfterNotice?,
     val workerEnded: WorkerEndedNotice?,
     val deliveryHold: DeliveryHoldNotice?,
     val systemNotice: SystemNotice?,
@@ -423,6 +473,7 @@ internal fun resolveLocalizedSystemNotice(
                 taskCreatedFromMessage = if (isSystem) taskCreatedFromMessageNoticeOf(metadata) else null,
                 taskAssignmentLine = if (isSystem) taskAssignmentNoticeOf(metadata)?.claimOrUnassignLine() else null,
                 taskStatus = if (isSystem) taskStatusNoticeOf(metadata) else null,
+                taskAfter = if (isSystem) taskAfterNoticeOf(metadata) else null,
                 workerEnded = if (isSystem) workerEndedNoticeOf(metadata) else null,
                 deliveryHold = deliveryHoldNoticeOf(metadata),
                 systemNotice = systemNotice,
@@ -475,6 +526,12 @@ internal fun resolveLocalizedSystemNotice(
     parsed.taskStatus?.let {
         return ResolvedLocalizedSystemNotice(
             text = taskStatusNoticeLine(it),
+            appendExpandedDetails = true,
+        )
+    }
+    parsed.taskAfter?.let {
+        return ResolvedLocalizedSystemNotice(
+            text = taskAfterNoticeLine(it),
             appendExpandedDetails = true,
         )
     }

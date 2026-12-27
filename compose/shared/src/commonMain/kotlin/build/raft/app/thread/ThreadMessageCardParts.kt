@@ -49,6 +49,7 @@ import build.raft.app.data.isChannelRenameNoticeMetadataKey
 import build.raft.app.data.isTaskAmendNoticeMetadataKey
 import build.raft.app.data.isTaskAssignmentNoticeMetadataKey
 import build.raft.app.data.isTaskCreatedFromMessageNoticeMetadataKey
+import build.raft.app.data.isTaskAfterNoticeMetadataKey
 import build.raft.app.data.isTaskStatusNoticeMetadataKey
 import build.raft.app.data.isWorkerEndedNoticeMetadataKey
 import build.raft.app.data.isDeliveryHoldNoticeMetadataKey
@@ -1707,7 +1708,7 @@ internal fun RaftThreadMessageItem.expandedSystemDetails(): String =
                 metadata[SystemNoticeMetadataKind] == CHANNEL_RENAME_NOTICE_KIND
         metadata.entries.sortedBy { it.key }.forEach { (key, value) ->
             if (typedSystemNotice && key in SystemNoticeShapeKeys) return@forEach
-            if (key.isNotBlank() && value.isNotBlank() && !isChannelAnnouncementNoticeMetadataKey(key) && !isChannelMembershipNoticeMetadataKey(key) && !isChannelRenameNoticeMetadataKey(key) && !isTaskAssignmentNoticeMetadataKey(key) && !isTaskAmendNoticeMetadataKey(key) && !isTaskCreatedFromMessageNoticeMetadataKey(key) && !isTaskStatusNoticeMetadataKey(key) && !isWorkerEndedNoticeMetadataKey(key) && !isDeliveryHoldNoticeMetadataKey(key) && !isDelegatedReceiptMetadataKey(key) && !isSystemNoticeMetadataKey(key) && !isMessageUiMetadataKey(key) && !isVoiceCallRecordMetadataKey(key)) {
+            if (key.isNotBlank() && value.isNotBlank() && !isChannelAnnouncementNoticeMetadataKey(key) && !isChannelMembershipNoticeMetadataKey(key) && !isChannelRenameNoticeMetadataKey(key) && !isTaskAssignmentNoticeMetadataKey(key) && !isTaskAmendNoticeMetadataKey(key) && !isTaskCreatedFromMessageNoticeMetadataKey(key) && !isTaskStatusNoticeMetadataKey(key) && !isTaskAfterNoticeMetadataKey(key) && !isWorkerEndedNoticeMetadataKey(key) && !isDeliveryHoldNoticeMetadataKey(key) && !isDelegatedReceiptMetadataKey(key) && !isSystemNoticeMetadataKey(key) && !isMessageUiMetadataKey(key) && !isVoiceCallRecordMetadataKey(key)) {
                 add("${key.sanitizeThreadSystemText()}: ${value.sanitizeThreadSystemText()}")
             }
         }

@@ -1887,6 +1887,69 @@ sealed interface TasksPresentationIntent {
     }
 
     /**
+     * Adds or removes tasks of its board that [task] starts after (`POST /tasks/:taskId/after`,
+     * web `updateTaskAfter`, botiverse/slock `#19969`). Not optimistic: waits for the server and
+     * folds the returned task into this list and the shared projection. On a 409 conflict (stale
+     * revision, cycle, closed prerequisite, max dependencies), re-reads the task from the server
+     * before returning so the head reflects what the server currently holds.
+     */
+    suspend fun updateTaskAfter(
+        task: TaskSummary,
+        add: List<Int> = emptyList(),
+        remove: List<Int> = emptyList(),
+    ): TaskAfterUpdateResult {
+        if (state.value.standIn) {
+            diagnosticsLogger("tasks_after_update_skip reason=offline_stand_in taskId=${task.id.value}")
+            return TaskAfterUpdateResult.Failed(ScreenError(code = "tasks_local_projection_missing", retryable = true, traceId = null))
+        }
+        return runtimeScope.async {
+            val serverId =
+                useCase.currentServerId()
+                    ?: return@async TaskAfterUpdateResult.Failed(ScreenError(code = "selected_server_missing", retryable = false, traceId = null))
+            val result =
+                try {
+                    useCase.updateTaskAfter(
+                        serverId = serverId,
+                        taskId = task.id,
+                        add = add,
+                        remove = remove,
+                        expectedRevision = task.revision,
+                    )
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Throwable) {
+                    TaskAfterUpdateResult.Failed(ScreenError(code = "tasks_after_network", retryable = true))
+                }
+            diagnosticsLogger(
+                "tasks_after taskId=${task.id.value} add=${add.size} remove=${remove.size} " +
+                    "expectedRevision=${task.revision ?: -1L} result=${result::class.simpleName}"
+            )
+            when (result) {
+                is TaskAfterUpdateResult.Saved -> applySavedTask(serverId, result.task)
+                is TaskAfterUpdateResult.Conflict -> {
+                    val channelId = task.channelId
+                    val taskNumber = task.taskNumber
+                    if (channelId != null && taskNumber != null) {
+                        val refreshed =
+                            try {
+                                useCase.loadChannelTaskByNumber(serverId, channelId, taskNumber)
+                            } catch (cancellation: CancellationException) {
+                                throw cancellation
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        if (refreshed is DataResult.Content && refreshed.data.task.id == task.id) {
+                            applySavedTask(serverId, refreshed.data.task)
+                        }
+                    }
+                }
+                is TaskAfterUpdateResult.Failed -> Unit
+            }
+            result
+        }.await()
+    }
+
+    /**
      * Deletes [task] (web `useTaskDeleteMenu`, slock #14115): not optimistic, the confirmation waits
      * for the server. Null once deleted (the task leaves this list and the shared projection), else
      * the refusal with the server's sentence and trace ID. Runs in this store's scope.
@@ -2404,7 +2467,11 @@ fun TasksUiState.reduce(intent: SharedTasksIntent): TasksUiState =
                     assignUpdatingTaskIds = nextAssignUpdating,
                 )
             } else {
-                val rest = contentState.data.tasks.filterNot { it.id.value == intent.taskId }
+                val removed = contentState.data.tasks.firstOrNull { it.id.value == intent.taskId }
+                val rest =
+                    contentState.data.tasks
+                        .filterNot { it.id.value == intent.taskId }
+                        .map { row -> if (removed != null) row.withoutRemovedTaskDependency(removed) else row }
                 copy(
                     loadState = ScreenLoadState.Content(contentState.data.copy(tasks = rest, summaryCounts = rest.summaryCounts())),
                     selectedTaskIds = nextSelection,
