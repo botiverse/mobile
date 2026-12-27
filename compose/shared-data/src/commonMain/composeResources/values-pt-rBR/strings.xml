@@ -8661,4 +8661,28 @@
     <string name="activity_pins_pin_failed">Não foi possível fixar. Tente de novo.</string>
     <string name="activity_pins_unpin_failed">Não foi possível desafixar. Tente de novo.</string>
     <string name="activity_pins_move_failed">Não foi possível mover. Tente de novo.</string>
+    <!-- Agent server move (agent_server_move_v0) -->
+    <string name="agent_server_move_agent_name">Nome do agente</string>
+    <string name="agent_server_move_title">Migrar para outro servidor</string>
+    <string name="agent_server_move_server">Servidor</string>
+    <string name="agent_server_move_choose">Escolha um servidor</string>
+    <string name="agent_server_move_none">Não há outro servidor para o qual você possa migrá-lo.</string>
+    <string name="agent_server_move_name_taken">Este nome não pode ser usado em %1$s.</string>
+    <string name="agent_server_move_env_vars">Variáveis de ambiente que vão junto</string>
+    <string name="agent_server_move_env_vars_search">Buscar variáveis de ambiente</string>
+    <string name="agent_server_move_note_agent">Ele para aqui e inicia em %1$s, no mesmo computador. Aqui ele é arquivado.</string>
+    <string name="agent_server_move_note_workspace">O espaço de trabalho e a memória vão junto. Por meio deles, as pessoas de %1$s podem ver o que ele leu aqui, inclusive em canais privados.</string>
+    <string name="agent_server_move_note_left">Canais, tarefas, lembretes, logins e repositórios ficam aqui. Chaves e arquivos de login são deixados de fora pelo nome, então um com nome incomum ainda pode ir junto.</string>
+    <string name="agent_server_move_note_apps">Os apps conectados veem um agente novo: as aprovações que ele deu deixam de valer.</string>
+    <string name="agent_server_move_load_failed">Não foi possível carregar seus servidores. Feche esta janela e tente novamente.</string>
+    <string name="agent_server_move_start_failed">Não foi possível iniciar a migração. Tente novamente.</string>
+    <string name="agent_server_move_moving">Migrando para %1$s</string>
+    <string name="agent_server_move_moving_elsewhere">Migrando para outro servidor</string>
+    <string name="agent_server_move_stopping">Parando</string>
+    <string name="agent_server_move_copying">Copiando o espaço de trabalho</string>
+    <string name="agent_server_move_cancel_message">%1$s fica neste servidor.</string>
+    <string name="agent_server_move_cancel_failed">Não foi possível cancelar a migração. Tente novamente.</string>
+    <string name="agent_server_move_not_moved">Ele não foi migrado para %1$s. O motivo está nas suas mensagens diretas com %2$s.</string>
+    <string name="agent_server_move_moved_to">Migrado para</string>
+    <string name="agent_server_move_another_server">Outro servidor</string>
 </resources>

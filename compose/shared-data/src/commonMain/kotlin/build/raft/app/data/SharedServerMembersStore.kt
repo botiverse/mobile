@@ -2892,7 +2892,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
      * Records a realtime `agent:migration-updated` event in [movingTracker] and patches the stored
      * agent row in place when [AgentMoveEventDecision.moving] is non-null. Returns `null` when the
      * event changes nothing, or a decision with `moving == null` when an unknown move ended and the
-     * caller must re-read `GET /api/agents/:id` and settle via [applyAgentRecordMoving].
+     * caller must re-read the server's agent list (web `agentRowSocket.ts`, slock#19923).
      */
     @RaftCoreInternalApi fun applyAgentMigrationUpdated(
         serverId: ServerId,
@@ -2907,7 +2907,9 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
 
     /**
      * Reconciles a single-agent `GET /api/agents/:id` answer (`moving`) requested at [since]
-     * against newer `agent:migration-updated` events (`settleMove` + `withMovesSince`, slock#19917).
+     * against newer `agent:migration-updated` events (`withMovesSince`, web `agentErrorRecordRefresh.ts`,
+     * slock#19923). Does not settle an open unknown-move `moving == null` state — only a full
+     * server list refresh settles that.
      */
     @RaftCoreInternalApi fun applyAgentRecordMoving(
         serverId: ServerId,
@@ -2918,7 +2920,6 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         val serverKey = serverId.value.trim()
         val agentKey = agentId.value.trim()
         if (serverKey.isBlank() || agentKey.isBlank()) return
-        movingTracker.settleMove(serverKey, agentKey, moving, since)
         val probe =
             MemberProfile(
                 id = MemberId(agentKey),

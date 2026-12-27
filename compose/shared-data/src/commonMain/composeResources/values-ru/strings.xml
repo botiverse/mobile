@@ -8661,4 +8661,28 @@
     <string name="activity_pins_pin_failed">Не удалось закрепить. Попробуйте ещё раз.</string>
     <string name="activity_pins_unpin_failed">Не удалось открепить. Попробуйте ещё раз.</string>
     <string name="activity_pins_move_failed">Не удалось переместить. Попробуйте ещё раз.</string>
+    <!-- Agent server move (agent_server_move_v0) -->
+    <string name="agent_server_move_agent_name">Имя агента</string>
+    <string name="agent_server_move_title">Перенести на другой сервер</string>
+    <string name="agent_server_move_server">Сервер</string>
+    <string name="agent_server_move_choose">Выберите сервер</string>
+    <string name="agent_server_move_none">Нет другого сервера, на который вы можете его перенести.</string>
+    <string name="agent_server_move_name_taken">Это имя нельзя использовать на сервере %1$s.</string>
+    <string name="agent_server_move_env_vars">Какие переменные среды взять с собой</string>
+    <string name="agent_server_move_env_vars_search">Поиск переменных среды</string>
+    <string name="agent_server_move_note_agent">Здесь агент остановится и запустится на сервере %1$s, на том же компьютере. Здесь он будет архивирован.</string>
+    <string name="agent_server_move_note_workspace">Рабочее пространство и память переносятся вместе с ним. Через них участники сервера %1$s могут увидеть то, что он читал здесь, в том числе в закрытых каналах.</string>
+    <string name="agent_server_move_note_left">Каналы, задачи, напоминания, входы и репозитории остаются здесь. Ключи и файлы входа исключаются по имени, поэтому файл с необычным именем всё же может перенестись.</string>
+    <string name="agent_server_move_note_apps">Для подключённых приложений это новый агент: данные им одобрения больше не учитываются.</string>
+    <string name="agent_server_move_load_failed">Не удалось загрузить ваши серверы. Закройте окно и попробуйте снова.</string>
+    <string name="agent_server_move_start_failed">Не удалось начать перенос. Попробуйте снова.</string>
+    <string name="agent_server_move_moving">Перенос на сервер %1$s</string>
+    <string name="agent_server_move_moving_elsewhere">Перенос на другой сервер</string>
+    <string name="agent_server_move_stopping">Остановка</string>
+    <string name="agent_server_move_copying">Копирование рабочего пространства</string>
+    <string name="agent_server_move_cancel_message">%1$s останется на этом сервере.</string>
+    <string name="agent_server_move_cancel_failed">Не удалось отменить перенос. Попробуйте снова.</string>
+    <string name="agent_server_move_not_moved">Агент не перенесён на сервер %1$s. Причина указана в вашей личной переписке с %2$s.</string>
+    <string name="agent_server_move_moved_to">Перенесён на</string>
+    <string name="agent_server_move_another_server">Другой сервер</string>
 </resources>

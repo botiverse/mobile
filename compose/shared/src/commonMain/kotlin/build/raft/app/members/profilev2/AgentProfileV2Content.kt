@@ -29,6 +29,12 @@ import build.raft.app.AgentMigrationSectionInputs
 import build.raft.app.AgentRuntimeErrorDisplay
 import build.raft.app.agents.AgentRevealMoveEffect
 import build.raft.app.agents.AgentRevealMoveSignals
+import build.raft.app.agents.AgentServerMoveStatus
+import build.raft.app.data.AgentServerMoveDataSource
+import build.raft.app.data.AgentServerMoveView
+import build.raft.app.data.agentServerMoveTargetUrl
+import build.raft.app.data.isActiveServerMove
+import build.raft.app.data.isAgentServerMoveShown
 import build.raft.app.MemberDetailAccessMode
 import build.raft.app.MembersAgentLifecycleAction
 import build.raft.app.MembersExternalAgentConnectionCard
@@ -202,6 +208,7 @@ internal class AgentProfileV2Inputs(
     val agentProfileEditAuthority: MembersAgentProfileEditAuthority?,
     val canViewPrivate: Boolean,
     val canManage: Boolean,
+    val canManageArchive: Boolean = canManage,
     val runtimeEditorCanManage: Boolean,
     val deleted: Boolean,
     val isExternalAgent: Boolean,
@@ -267,6 +274,14 @@ internal class AgentProfileV2Inputs(
     val onRequestOpenRuntimeEditor: () -> Unit,
     val onRuntimeEditorOpenRequestHandled: () -> Unit,
     val reminderRuns: MembersAgentRemindersRunsInputs? = null,
+    val serverMoveOffered: Boolean = false,
+    val serverMoveEligible: Boolean = false,
+    val rowMoving: Boolean = false,
+    val serverMove: AgentServerMoveView? = null,
+    val serverMoveDataSource: AgentServerMoveDataSource? = null,
+    val onRefreshServerMove: () -> Unit = {},
+    val onOpenServerMove: (() -> Unit)? = null,
+    val serverMoveExpandComputerTick: Int = 0,
 )
 
 /**
@@ -445,9 +460,23 @@ internal fun AgentProfileV2Content(
             inputs.migrationVisible &&
             inputs.migrationBinding != null &&
             inputs.migrationState.agentId == member.id
+    val serverMoveShownNow =
+        isAgentServerMoveShown(
+            move = inputs.serverMove,
+            nowEpochMillis = inputs.timeContext.nowEpochMillis ?: defaultNowMillis(),
+        )
+    LaunchedEffect(inputs.serverMoveExpandComputerTick) {
+        if (inputs.serverMoveExpandComputerTick > 0) {
+            pushedPage = null
+            pushedReminderId = null
+            openRunsOnRow = AgentProfileV2ExpandingRow.Computer
+            writeRememberedAgentProfileV2OpenRow(AgentProfileV2ExpandingRow.Computer)
+            revealMovePending = true
+        }
+    }
     AgentRevealMoveEffect(
         agentId = member.id.value,
-        ready = showMigrationInRunsOn,
+        ready = showMigrationInRunsOn || serverMoveShownNow,
     ) {
         pushedPage = null
         pushedReminderId = null
@@ -915,7 +944,7 @@ private fun ColumnScope.AgentProfileV2RootPage(
                 Box(modifier = Modifier.padding(horizontal = MembersAgentProfileInset)) {
                     MembersAgentArchiveSection(
                         agentId = member.id,
-                        canManage = inputs.canManage,
+                        canManage = inputs.canManageArchive,
                         fallbackArchivedAt = summary?.deletedAt,
                         timeContext = inputs.timeContext,
                         inputs = buildArchiveInputs(inputs),
@@ -988,11 +1017,31 @@ private fun ColumnScope.AgentProfileV2RootPage(
                                     } else {
                                         null
                                     },
-                                hasMigration = showMigrationInRunsOn,
+                                hasMigration =
+                                    showMigrationInRunsOn ||
+                                        isAgentServerMoveShown(
+                                            move = inputs.serverMove,
+                                            nowEpochMillis = inputs.timeContext.nowEpochMillis ?: defaultNowMillis(),
+                                        ),
                                 migrationContent = { computerExpanded ->
+                                    val liveTime = currentRaftTimeContextProvider
+                                    val nowMs = inputs.timeContext.nowEpochMillis ?: run {
+                                        liveTime?.current
+                                        defaultNowMillis()
+                                    }
+                                    val activeServerMove = inputs.serverMove
+                                    val movingToServer = isActiveServerMove(activeServerMove)
+                                    if (computerExpanded && activeServerMove != null && isAgentServerMoveShown(activeServerMove, nowMs)) {
+                                        AgentServerMoveStatus(
+                                            agentId = member.id,
+                                            agentName = member.displayName.ifBlank { member.handle },
+                                            move = activeServerMove,
+                                            dataSource = inputs.serverMoveDataSource,
+                                            onChanged = inputs.onRefreshServerMove,
+                                        )
+                                    }
                                     val binding = inputs.migrationBinding
-                                    if (showMigrationInRunsOn && binding != null) {
-                                        val liveTime = currentRaftTimeContextProvider
+                                    if (!movingToServer && showMigrationInRunsOn && binding != null) {
                                         AgentMigrationSection(
                                             state = inputs.migrationState,
                                             inputs =
@@ -1046,6 +1095,7 @@ private fun ColumnScope.AgentProfileV2RootPage(
                 actionsCard =
                     if (!remoteProfile) {
                         {
+                            val movingToServer = isActiveServerMove(inputs.serverMove)
                             AgentProfileV2ActionsGroup(
                                 canManage = inputs.canManage,
                                 deleted = inputs.deleted,
@@ -1057,12 +1107,18 @@ private fun ColumnScope.AgentProfileV2RootPage(
                                 diagnosticActionState = inputs.effectiveDiagnosticActionState,
                                 reportIssueOffered = inputs.reportIssueOffered,
                                 onMove =
-                                    if (showMigrationInRunsOn && !inputs.isExternalAgent) {
+                                    if (showMigrationInRunsOn && !inputs.isExternalAgent && !movingToServer) {
                                         {
                                             if (!migrationController.open()) {
                                                 onExpandComputerRow()
                                             }
                                         }
+                                    } else {
+                                        null
+                                    },
+                                onMoveToServer =
+                                    if (inputs.serverMoveEligible && inputs.serverMoveOffered && !inputs.rowMoving && !movingToServer) {
+                                        inputs.onOpenServerMove
                                     } else {
                                         null
                                     },
@@ -1465,6 +1521,11 @@ private fun buildArchiveInputs(inputs: AgentProfileV2Inputs): MembersAgentArchiv
                     ?.firstOrNull { it.id.value == userId }
                     ?.displayName
             }
+        },
+        serverMoveEnabled = inputs.serverMoveOffered,
+        loadServerMove = inputs.serverMoveDataSource?.let { ds -> { id -> ds.fetchServerMove(id) } },
+        onOpenMovedAgent = { to ->
+            agentServerMoveTargetUrl(inputs.externalSetupServerUrl, to)?.let(inputs.actions.onOpenUrl)
         },
     )
 

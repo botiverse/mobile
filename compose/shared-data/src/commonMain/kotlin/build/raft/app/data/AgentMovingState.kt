@@ -38,8 +38,8 @@ import kotlinx.atomicfu.locks.synchronized
  * - [moving] == `true`: agent is now moving.
  * - [moving] == `false`: a move this session had seen running has now ended/canceled.
  * - [moving] == `null`: a move this session never saw running has ended/canceled — caller must
- *   re-read `GET /api/agents/:id` and settle via [AgentMovingTracker.settleMove] because another
- *   move may already be running.
+ *   re-read the server's agent list because another move (computer migration or server move) may
+ *   already be running (web `agentRowSocket.ts`, botiverse/slock #19923).
  */
 @RaftCoreInternalApi data class AgentMoveEventDecision(
     val serverId: String,
@@ -73,7 +73,7 @@ import kotlinx.atomicfu.locks.synchronized
     private val seenByKey = mutableMapOf<Pair<String, String>, SeenMoves>()
     private var eventsTaken: Long = 0L
 
-    /** Pass to [withMovesSince] / [settleMove] with the answer of a request started now. */
+    /** Pass to [withMovesSince] / [withMoveSince] with the answer of a request started now. */
     fun moveEventsSoFar(): Long = synchronized(lock) { eventsTaken }
 
     fun takeMoveEvent(
@@ -108,23 +108,6 @@ import kotlinx.atomicfu.locks.synchronized
                 agentId = cleanAgent,
                 moving = seen.moving,
             )
-        }
-    }
-
-    /** The agent's record, requested after [since], settles what an unknown-ref end left open (`moving == null`). */
-    fun settleMove(
-        serverId: String,
-        agentId: String,
-        moving: Boolean,
-        since: Long,
-    ) {
-        val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanAgent = agentId.trim().takeIf { it.isNotEmpty() } ?: return
-        synchronized(lock) {
-            val seen = seenByKey[cleanServer to cleanAgent] ?: return
-            if (seen.moving == null && seen.seq <= since) {
-                seen.moving = moving
-            }
         }
     }
 

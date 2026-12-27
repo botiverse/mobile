@@ -22,7 +22,15 @@ import build.raft.app.currentRaftTimeContextProvider
 import build.raft.app.data.AccountDescriptionUpdateResult
 import build.raft.app.agents.AgentRevealMoveEffect
 import build.raft.app.agents.AgentRevealMoveSignals
+import build.raft.app.agents.AgentServerMoveDialog
+import build.raft.app.agents.AgentServerMoveStatus
 import build.raft.app.agents.LocalAgentMigrationReadHub
+import build.raft.app.agents.rememberAgentServerMoveState
+import build.raft.app.data.AgentServerMoveDataSource
+import build.raft.app.data.AgentServerMoveErrorCodes
+import build.raft.app.data.agentServerMoveTargetUrl
+import build.raft.app.data.isActiveServerMove
+import build.raft.app.data.isAgentServerMoveShown
 import build.raft.app.data.AgentMigrationIntent
 import build.raft.app.data.AgentMigrationReadHub
 import build.raft.app.data.AgentMigrationState
@@ -327,7 +335,9 @@ internal class MembersAgentRemoteControls(
     /** Bottega Screen view (`agent_runtime_oar_bottega` on for a Bottega agent): Activity › Screen store; null when off. */
     val screenStore: AgentScreenStore? = null,
     /** The Apps tab's Revoke access and per-grant Revoke (web AgentAppAccessTab); null offers neither. */
-    val appAccess: MembersAgentAppAccessBinding? = null
+    val appAccess: MembersAgentAppAccessBinding? = null,
+    /** Server-move API (`agent_server_move_v0`, slock #19920/#19923); null hides/disables server moves. */
+    val serverMoveDataSource: AgentServerMoveDataSource? = null,
 )
 
 /** The Apps tab's revoke store, pending request actions, Grant access callbacks, MCP Apps host, and who may use them (web AgentDetailPanel `canManageAgentAccess`). */
@@ -461,6 +471,8 @@ internal class MembersAgentDetailPresentation(
     val agentProfileV2Enabled: Boolean = false,
     /** `agent_dm_policy_v0` on for this server: Channels & DMs shows the agent's Can send / Can receive. */
     val agentDmPolicyEnabled: Boolean = false,
+    /** `agent_server_move_v0` on for this server: Move to another server entry & archived Moved to row. */
+    val agentServerMoveEnabled: Boolean = false,
 )
 
 @Composable
@@ -575,6 +587,8 @@ internal fun MembersDetailContent(
     val diagnosticsCopied = stringResource(Res.string.member_action_diagnostics_copied)
     val startFailedFallback = stringResource(Res.string.member_error_start_agent)
     val stopFailedFallback = stringResource(Res.string.member_error_stop_agent)
+    val archiveMigrationActiveFallback = stringResource(Res.string.member_archive_error_migration_active)
+    val archiveFailedFallback = stringResource(Res.string.member_archive_error_generic)
     val copyDiagnosticsFailed = stringResource(Res.string.member_error_copy_diagnostic_info)
     val issueReported = stringResource(Res.string.member_action_issue_reported)
     val issueReportTitle = stringResource(Res.string.member_report_issue_title_for_agent, member.displayName)
@@ -656,7 +670,8 @@ internal fun MembersDetailContent(
     val agentStatusObservedState =
         if (isExternalAgent) agentStatusIndicatorState else managedAgentStatusObservedState
     val canViewPrivate = member.kind == MemberKind.Agent && canViewPrivateAgentSurfaces(member, detail)
-    val canManage = member.kind == MemberKind.Agent && !deleted && canManageAgent(member, detail)
+    val canManageArchive = member.kind == MemberKind.Agent && canManageAgent(member, detail)
+    val canManage = canManageArchive && !deleted
     // An open runtime editor reads permission from the last loaded detail while a refresh is in
     // flight or failed: `detail` is null then, which would read a creator's right as revoked.
     val lastContentDetailHolder = remember(member.id.value) { arrayOfNulls<AgentDetailSnapshot>(1) }
@@ -1342,6 +1357,26 @@ internal fun MembersDetailContent(
                                 )
                         }
                 }
+                MembersAgentLifecycleAction.Delete -> {
+                    if (error != null) {
+                        val isMigrationActive =
+                            error.serverCode == AgentServerMoveErrorCodes.ArchiveMigrationActive ||
+                                error.code == AgentServerMoveErrorCodes.ArchiveMigrationActive
+                        panelNotice =
+                            MembersAgentPanelNotice(
+                                agentId = targetAgentId,
+                                kind = MembersAgentPanelNoticeKind.Other,
+                                message =
+                                    when {
+                                        isMigrationActive -> archiveMigrationActiveFallback
+                                        !error.serverMessage.isNullOrBlank() -> error.serverMessage
+                                        else -> archiveFailedFallback
+                                    },
+                                traceId = error.traceId,
+                                error = error,
+                            )
+                    }
+                }
                 else -> Unit
             }
             actionState =
@@ -1636,6 +1671,34 @@ internal fun MembersDetailContent(
             )
         )
     }
+    val serverMoveMachineId = detail?.summary?.machineId ?: member.membersComputerId
+    val rowMoving =
+        member.agentMoving ||
+            detail?.summary?.moving == true ||
+            agentStatusIndicatorState?.agentMoving == true ||
+            agentStatusObservedState?.agentMoving == true
+    val serverMoveDataSource = remoteControls?.serverMoveDataSource
+    val serverMoveOffered = presentation.agentServerMoveEnabled
+    val serverMoveEligible =
+        member.kind == MemberKind.Agent &&
+            canManage &&
+            !deleted &&
+            !isExternalAgent &&
+            !isBoundedPublicProjection &&
+            !managedByApp &&
+            !serverMoveMachineId.isNullOrBlank() &&
+            serverMoveDataSource != null
+    val serverMoveWatch =
+        rememberAgentServerMoveState(
+            agentId = member.id,
+            enabled = serverMoveEligible && (serverMoveOffered || rowMoving),
+            rowMoving = rowMoving,
+            dataSource = serverMoveDataSource,
+        )
+    val serverMove = serverMoveWatch.move
+    val movingToServer = isActiveServerMove(serverMove)
+    var serverMoveDialogFor by remember(member.id.value) { mutableStateOf<String?>(null) }
+    var serverMoveExpandComputerTick by remember(member.id.value) { mutableStateOf(0) }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1665,6 +1728,7 @@ internal fun MembersDetailContent(
                             agentProfileEditAuthority = agentProfileEditAuthority,
                             canViewPrivate = canViewPrivate,
                             canManage = canManage,
+                            canManageArchive = canManageArchive,
                             runtimeEditorCanManage = runtimeEditorCanManage,
                             deleted = deleted,
                             isExternalAgent = isExternalAgent,
@@ -1732,6 +1796,14 @@ internal fun MembersDetailContent(
                             onRequestOpenRuntimeEditor = { runtimeEditorOpenRequested = true },
                             onRuntimeEditorOpenRequestHandled = { runtimeEditorOpenRequested = false },
                             reminderRuns = presentation.reminderRuns,
+                            serverMoveOffered = serverMoveOffered,
+                            serverMoveEligible = serverMoveEligible,
+                            rowMoving = rowMoving,
+                            serverMove = serverMove,
+                            serverMoveDataSource = serverMoveDataSource,
+                            onRefreshServerMove = serverMoveWatch.refresh,
+                            onOpenServerMove = { serverMoveDialogFor = member.id.value },
+                            serverMoveExpandComputerTick = serverMoveExpandComputerTick,
                         ),
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -2055,7 +2127,13 @@ internal fun MembersDetailContent(
                                                             ?.firstOrNull { it.id.value == userId }
                                                             ?.displayName
                                                     }
-                                                }
+                                                },
+                                                serverMoveEnabled = serverMoveOffered,
+                                                loadServerMove = serverMoveDataSource?.let { ds -> { id -> ds.fetchServerMove(id) } },
+                                                onOpenMovedAgent = { to ->
+                                                    agentServerMoveTargetUrl(externalSetupServerUrl, to)?.let(onOpenUrl)
+                                                },
+                                                canManageOverride = canManageArchive,
                                             ),
                                             externalSetupServerUrl = externalSetupServerUrl,
                                             cardOrigin = MembersAgentCardOriginInputs(
@@ -2193,6 +2271,27 @@ internal fun MembersDetailContent(
                             }
                             if (
                                 pageTab == MembersAgentDetailTab.Profile &&
+                                serverMove != null &&
+                                isAgentServerMoveShown(
+                                    move = serverMove,
+                                    nowEpochMillis = timeContext.nowEpochMillis ?: defaultNowMillis(),
+                                )
+                            ) {
+                                item(key = "member-detail-${member.id.value}-server-move") {
+                                    Box(modifier = Modifier.padding(horizontal = MembersAgentProfileInset)) {
+                                        AgentServerMoveStatus(
+                                            agentId = member.id,
+                                            agentName = member.displayName.ifBlank { member.handle },
+                                            move = serverMove,
+                                            dataSource = serverMoveDataSource,
+                                            onChanged = serverMoveWatch.refresh,
+                                        )
+                                    }
+                                }
+                            }
+                            if (
+                                pageTab == MembersAgentDetailTab.Profile &&
+                                !movingToServer &&
                                 migrationVisible &&
                                 effectiveMigrationBinding != null &&
                                 migrationState.agentId == member.id
@@ -2262,6 +2361,12 @@ internal fun MembersDetailContent(
                                         reportIssueOffered = reportIssueOffered,
                                         modifier = Modifier.padding(horizontal = MembersAgentProfileInset),
                                         cloudPause = cloudPause,
+                                        onMoveToServer =
+                                            if (serverMoveEligible && serverMoveOffered && !rowMoving && !movingToServer) {
+                                                { serverMoveDialogFor = member.id.value }
+                                            } else {
+                                                null
+                                            },
                                     )
                                 }
                             }
@@ -2535,6 +2640,7 @@ internal fun MembersDetailContent(
                         ?: stringResource(Res.string.member_archive_unknown_computer),
                     archiveWorkspaceChoice = archiveWorkspaceChoice,
                     onArchiveWorkspaceChoiceChange = { archiveWorkspaceChoice = it },
+                    archiveBlockedByMove = action == MembersAgentLifecycleAction.Delete && (rowMoving || movingToServer),
                     onConfirm = { runLifecycleAction(action, confirmed = true, workspaceChoice = archiveWorkspaceChoice) },
                     onCancel = {
                         if (sharedAgentDetailStore != null) {
@@ -2546,6 +2652,19 @@ internal fun MembersDetailContent(
                     }
                 )
             }
+        }
+        if (serverMoveDialogFor == member.id.value && serverMoveEligible && serverMoveDataSource != null) {
+            AgentServerMoveDialog(
+                agentId = member.id,
+                agentHandle = detail?.summary?.name?.takeIf { it.isNotBlank() } ?: member.handle,
+                dataSource = serverMoveDataSource,
+                onClose = { serverMoveDialogFor = null },
+                onStarted = {
+                    serverMoveDialogFor = null
+                    serverMoveWatch.refresh()
+                    serverMoveExpandComputerTick += 1
+                },
+            )
         }
     }
 }

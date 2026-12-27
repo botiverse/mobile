@@ -8662,4 +8662,28 @@
     <string name="activity_pins_pin_failed">ピン留めできませんでした。もう一度お試しください。</string>
     <string name="activity_pins_unpin_failed">ピン留めを解除できませんでした。もう一度お試しください。</string>
     <string name="activity_pins_move_failed">移動できませんでした。もう一度お試しください。</string>
+    <!-- Agent server move (agent_server_move_v0) -->
+    <string name="agent_server_move_agent_name">エージェント名</string>
+    <string name="agent_server_move_title">別のサーバーに移行</string>
+    <string name="agent_server_move_server">サーバー</string>
+    <string name="agent_server_move_choose">サーバーを選択</string>
+    <string name="agent_server_move_none">移行できる別のサーバーがありません。</string>
+    <string name="agent_server_move_name_taken">この名前は %1$s では使えません。</string>
+    <string name="agent_server_move_env_vars">一緒に移行する環境変数</string>
+    <string name="agent_server_move_env_vars_search">環境変数を検索</string>
+    <string name="agent_server_move_note_agent">ここで停止し、同じコンピューター上の %1$s で起動します。ここではアーカイブされます。</string>
+    <string name="agent_server_move_note_workspace">ワークスペースとメモリも移行されます。%1$s のメンバーは、それを通じて、プライベートチャンネルを含め、ここで読んだ内容を見る可能性があります。</string>
+    <string name="agent_server_move_note_left">チャンネル、タスク、リマインダー、ログイン情報、リポジトリは移行されません。キーとログイン用のファイルは名前で判別して除外するため、変わった名前のものは移行されることがあります。</string>
+    <string name="agent_server_move_note_apps">連携アプリからは新しいエージェントに見えます。これまでに行った承認は無効になります。</string>
+    <string name="agent_server_move_load_failed">サーバーを読み込めませんでした。閉じてからもう一度お試しください。</string>
+    <string name="agent_server_move_start_failed">移行を開始できませんでした。もう一度お試しください。</string>
+    <string name="agent_server_move_moving">%1$s に移行中</string>
+    <string name="agent_server_move_moving_elsewhere">別のサーバーに移行中</string>
+    <string name="agent_server_move_stopping">停止中</string>
+    <string name="agent_server_move_copying">ワークスペースをコピー中</string>
+    <string name="agent_server_move_cancel_message">%1$s はこのサーバーに残ります。</string>
+    <string name="agent_server_move_cancel_failed">移行をキャンセルできませんでした。もう一度お試しください。</string>
+    <string name="agent_server_move_not_moved">%1$s に移行されませんでした。理由は %2$s とのダイレクトメッセージに記載されています。</string>
+    <string name="agent_server_move_moved_to">移行先</string>
+    <string name="agent_server_move_another_server">別のサーバー</string>
 </resources>

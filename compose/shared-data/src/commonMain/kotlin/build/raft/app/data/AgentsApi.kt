@@ -596,8 +596,16 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
     suspend fun resetAgent(agentId: MemberId, body: String): DataResult<AgentCommandResult> =
         transport.resetAgent(agentId, body).mapAgentsCommand("agent_reset_contract_mismatch", diagnosticsLogger)
 
-    suspend fun deleteAgent(agentId: MemberId, body: String): DataResult<AgentCommandResult> =
-        transport.deleteAgent(agentId, body).mapAgentsCommand("agent_delete_contract_mismatch", diagnosticsLogger)
+    suspend fun deleteAgent(agentId: MemberId, body: String): DataResult<AgentCommandResult> {
+        val response = transport.deleteAgent(agentId, body)
+        val mapped = response.mapAgentsCommand("agent_delete_contract_mismatch", diagnosticsLogger)
+        val serverCode = response.serverErrorCodeOrNull()
+        return if (mapped is DataResult.Error && serverCode != null) {
+            DataResult.Error(mapped.error.copy(serverCode = serverCode))
+        } else {
+            mapped
+        }
+    }
 
     /**
      * task #517 (web `fetchAgentArchive` parity): `GET /agents/:id/archive`.

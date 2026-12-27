@@ -8661,4 +8661,28 @@
     <string name="activity_pins_pin_failed">釘選失敗，請重試。</string>
     <string name="activity_pins_unpin_failed">取消釘選失敗，請重試。</string>
     <string name="activity_pins_move_failed">移動失敗，請重試。</string>
+    <!-- Agent server move (agent_server_move_v0) -->
+    <string name="agent_server_move_agent_name">Agent 名稱</string>
+    <string name="agent_server_move_title">遷移到另一個伺服器</string>
+    <string name="agent_server_move_server">伺服器</string>
+    <string name="agent_server_move_choose">選擇伺服器</string>
+    <string name="agent_server_move_none">沒有其他可以遷過去的伺服器。</string>
+    <string name="agent_server_move_name_taken">這個名稱在 %1$s 不能用。</string>
+    <string name="agent_server_move_env_vars">要帶走的環境變數</string>
+    <string name="agent_server_move_env_vars_search">搜尋環境變數</string>
+    <string name="agent_server_move_note_agent">它會在這裡停止並封存，然後在 %1$s 啟動，仍在同一台電腦上。</string>
+    <string name="agent_server_move_note_workspace">工作區和記憶會一起帶走。%1$s 的人可能從中看到它在這裡讀過的內容，包括私人頻道裡的。</string>
+    <string name="agent_server_move_note_left">頻道、任務、提醒、登入和程式碼儲存庫不會帶走。金鑰和登入檔案依檔名排除，名稱特殊的仍可能被帶走。</string>
+    <string name="agent_server_move_note_apps">在已連接的應用程式裡，它是一個新的 Agent：以前給出的核准不再算數。</string>
+    <string name="agent_server_move_load_failed">無法載入你的伺服器。請關閉後重試。</string>
+    <string name="agent_server_move_start_failed">無法開始遷移。請重試。</string>
+    <string name="agent_server_move_moving">正在遷移到 %1$s</string>
+    <string name="agent_server_move_moving_elsewhere">正在遷移到另一個伺服器</string>
+    <string name="agent_server_move_stopping">正在停止</string>
+    <string name="agent_server_move_copying">正在複製工作區</string>
+    <string name="agent_server_move_cancel_message">%1$s 會留在這個伺服器。</string>
+    <string name="agent_server_move_cancel_failed">無法取消遷移。請重試。</string>
+    <string name="agent_server_move_not_moved">沒有遷移到 %1$s。原因在你和 %2$s 的私訊裡。</string>
+    <string name="agent_server_move_moved_to">已遷移到</string>
+    <string name="agent_server_move_another_server">另一個伺服器</string>
 </resources>

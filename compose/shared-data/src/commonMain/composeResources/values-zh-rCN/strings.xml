@@ -8662,4 +8662,28 @@
     <string name="activity_pins_pin_failed">置顶失败，请重试。</string>
     <string name="activity_pins_unpin_failed">取消置顶失败，请重试。</string>
     <string name="activity_pins_move_failed">移动失败，请重试。</string>
+    <!-- Agent server move (agent_server_move_v0) -->
+    <string name="agent_server_move_agent_name">Agent 名称</string>
+    <string name="agent_server_move_title">迁移到另一个服务器</string>
+    <string name="agent_server_move_server">服务器</string>
+    <string name="agent_server_move_choose">选择一个服务器</string>
+    <string name="agent_server_move_none">没有其他可以迁过去的服务器。</string>
+    <string name="agent_server_move_name_taken">这个名称在 %1$s 不能用。</string>
+    <string name="agent_server_move_env_vars">要带走的环境变量</string>
+    <string name="agent_server_move_env_vars_search">搜索环境变量</string>
+    <string name="agent_server_move_note_agent">它会在这里停止并归档，然后在 %1$s 启动，仍在同一台计算机上。</string>
+    <string name="agent_server_move_note_workspace">工作区和记忆会一起带走。%1$s 的人可能从中看到它在这里读过的内容，包括私有频道里的。</string>
+    <string name="agent_server_move_note_left">频道、任务、提醒、登录和代码仓库不会带走。密钥和登录文件按文件名排除，名字特殊的仍可能被带走。</string>
+    <string name="agent_server_move_note_apps">在已连接的应用里，它是一个新的 Agent：以前给出的批准不再算数。</string>
+    <string name="agent_server_move_load_failed">无法加载你的服务器。请关闭后重试。</string>
+    <string name="agent_server_move_start_failed">无法开始迁移。请重试。</string>
+    <string name="agent_server_move_moving">正在迁移到 %1$s</string>
+    <string name="agent_server_move_moving_elsewhere">正在迁移到另一个服务器</string>
+    <string name="agent_server_move_stopping">正在停止</string>
+    <string name="agent_server_move_copying">正在复制工作区</string>
+    <string name="agent_server_move_cancel_message">%1$s 会留在这个服务器。</string>
+    <string name="agent_server_move_cancel_failed">无法取消迁移。请重试。</string>
+    <string name="agent_server_move_not_moved">没有迁移到 %1$s。原因在你和 %2$s 的私信里。</string>
+    <string name="agent_server_move_moved_to">已迁移到</string>
+    <string name="agent_server_move_another_server">另一个服务器</string>
 </resources>

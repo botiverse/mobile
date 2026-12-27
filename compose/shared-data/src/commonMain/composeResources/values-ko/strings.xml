@@ -8661,4 +8661,28 @@
     <string name="activity_pins_pin_failed">고정하지 못했어요. 다시 시도해 주세요.</string>
     <string name="activity_pins_unpin_failed">고정을 해제하지 못했어요. 다시 시도해 주세요.</string>
     <string name="activity_pins_move_failed">옮기지 못했어요. 다시 시도해 주세요.</string>
+    <!-- Agent server move (agent_server_move_v0) -->
+    <string name="agent_server_move_agent_name">에이전트 이름</string>
+    <string name="agent_server_move_title">다른 서버로 옮기기</string>
+    <string name="agent_server_move_server">서버</string>
+    <string name="agent_server_move_choose">서버 선택</string>
+    <string name="agent_server_move_none">옮길 수 있는 다른 서버가 없어요.</string>
+    <string name="agent_server_move_name_taken">%1$s에서는 이 이름을 사용할 수 없어요.</string>
+    <string name="agent_server_move_env_vars">함께 가져갈 환경 변수</string>
+    <string name="agent_server_move_env_vars_search">환경 변수 검색</string>
+    <string name="agent_server_move_note_agent">여기서 멈추고 같은 컴퓨터의 %1$s에서 시작해요. 여기에서는 보관돼요.</string>
+    <string name="agent_server_move_note_workspace">워크스페이스와 메모리가 함께 옮겨져요. %1$s의 사람들이 이를 통해 비공개 채널을 포함해 여기서 읽은 내용을 볼 수 있어요.</string>
+    <string name="agent_server_move_note_left">채널, 작업, 리마인더, 로그인, 저장소는 옮겨지지 않아요. 키와 로그인 파일은 이름으로 구분해 제외하므로, 이름이 특이한 파일은 함께 옮겨질 수 있어요.</string>
+    <string name="agent_server_move_note_apps">연결된 앱에서는 새 에이전트로 보여요. 이전에 한 승인은 더 이상 인정되지 않아요.</string>
+    <string name="agent_server_move_load_failed">서버를 불러오지 못했어요. 창을 닫고 다시 시도하세요.</string>
+    <string name="agent_server_move_start_failed">옮기기를 시작하지 못했어요. 다시 시도하세요.</string>
+    <string name="agent_server_move_moving">%1$s(으)로 옮기는 중</string>
+    <string name="agent_server_move_moving_elsewhere">다른 서버로 옮기는 중</string>
+    <string name="agent_server_move_stopping">중지하는 중</string>
+    <string name="agent_server_move_copying">워크스페이스 복사 중</string>
+    <string name="agent_server_move_cancel_message">%1$s은(는) 이 서버에 남아요.</string>
+    <string name="agent_server_move_cancel_failed">옮기기를 취소하지 못했어요. 다시 시도하세요.</string>
+    <string name="agent_server_move_not_moved">%1$s(으)로 옮겨지지 않았어요. 이유는 %2$s와(과)의 다이렉트 메시지에 있어요.</string>
+    <string name="agent_server_move_moved_to">옮긴 곳</string>
+    <string name="agent_server_move_another_server">다른 서버</string>
 </resources>

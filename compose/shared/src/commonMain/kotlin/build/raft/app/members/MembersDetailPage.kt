@@ -1528,6 +1528,13 @@ internal fun MemberDetailPageContent(
                             accountId = current.currentUserId.orEmpty(),
                             serverId = current.server.id.value,
                         )
+                    val agentServerMoveEnabled =
+                        rememberAgentServerMoveFlag(
+                            serverFeatureFlags = provider.serverFeatureFlags,
+                            environmentId = provider.apiEnvironmentStore.current().apiBaseUrl,
+                            accountId = current.currentUserId.orEmpty(),
+                            serverId = current.server.id.value,
+                        )
                     val reminderRunsEnabled =
                         rememberReminderRunsFlag(
                             serverFeatureFlags = provider.serverFeatureFlags,
@@ -1823,7 +1830,8 @@ internal fun MemberDetailPageContent(
                                                 null
                                             }
                                         },
-                                )
+                                ),
+                            serverMoveDataSource = provider.agentControlsApi,
                         ),
                         agentProfileEditAuthority = agentProfileEditAuthority,
                         canViewPrivateAgentSurfaces = { _, detail -> current.viewerSeesPrivateAgentSurfaces(detail) },
@@ -2027,6 +2035,7 @@ internal fun MemberDetailPageContent(
                             agentProfileV2Enabled = agentProfileV2Enabled,
                             // The agent's DM settings: only where the reader may see the private tabs.
                             agentDmPolicyEnabled = agentDmPolicyEnabled && current.accessMode.allowsPrivateAgentSurfaces,
+                            agentServerMoveEnabled = agentServerMoveEnabled && current.accessMode.allowsPrivateAgentSurfaces,
                             onAgentPanelTabOrderChange = { orderedTabs ->
                                 val previousOrder = agentPanelTabOrder
                                 val nextOrder = orderedTabs.toMembersAgentPanelTabOrderWireKeys()
