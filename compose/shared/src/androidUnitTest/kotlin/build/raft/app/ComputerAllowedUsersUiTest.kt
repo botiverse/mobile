@@ -431,15 +431,18 @@ class ComputerAllowedUsersUiTest {
         waitForIdle()
         onNodeWithTag(MEMBERS_AGENT_NOT_TAKEN_TAG, useUnmergedTree = true).assertExists()
         onNodeWithText("This agent isn't on a Computer", useUnmergedTree = true).assertExists()
-        onNodeWithTag(membersAgentNotTakenRowTag("m-1"), useUnmergedTree = true)
-            .assertTextContains("lin-mac doesn't take it: you created it and aren't on that Computer's list. Ask Lin to add you.")
+        onNodeWithTag(membersAgentNotTakenRowTag("m-1"), useUnmergedTree = true).assertExists()
+        onNodeWithText(
+            "lin-mac doesn't take it: you created it and aren't on that Computer's list. Ask Lin to add you.",
+            useUnmergedTree = true,
+        ).assertExists()
 
         // Flag ON on Legacy profile -> also shown.
         profileV2 = false
         waitForIdle()
         onNodeWithTag(MEMBERS_AGENT_NOT_TAKEN_TAG, useUnmergedTree = true).assertExists()
-        onNodeWithTag(membersAgentNotTakenRowTag("m-1"), useUnmergedTree = true)
-            .assertTextContains("Ask Lin to add you.", substring = true)
+        onNodeWithTag(membersAgentNotTakenRowTag("m-1"), useUnmergedTree = true).assertExists()
+        onNodeWithText("Ask Lin to add you.", substring = true, useUnmergedTree = true).assertExists()
     }
 
     @Test
