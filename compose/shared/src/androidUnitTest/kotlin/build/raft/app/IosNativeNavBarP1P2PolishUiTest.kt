@@ -70,7 +70,6 @@ import build.raft.app.thread.FOLLOW_THREAD_MENU_ITEM_ID
 import build.raft.app.thread.LocalThreadAgentFollowersFoldSlot
 import build.raft.app.thread.MARK_THREAD_UNREAD_MENU_ITEM_ID
 import build.raft.app.thread.NOTIFICATION_LEVEL_MENU_ITEM_ID
-import build.raft.app.core.RaftTaskConversationChannelKind
 import build.raft.app.thread.PIN_ACTIVITY_MENU_ITEM_ID
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.SEARCH_IN_TASK_MENU_ITEM_ID
