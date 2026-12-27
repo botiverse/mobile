@@ -23,9 +23,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.base.Utils
 import build.raft.app.compat.module.RouterModule
@@ -53,6 +55,8 @@ import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftStatusBarBackdropClaim
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.theme.RaftTheme
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 
 internal const val RAFT_IN_APP_BROWSER_PAGE = "compose_in_app_browser"
 internal const val RAFT_IN_APP_BROWSER_URL_KEY = "url"
@@ -198,6 +202,80 @@ internal fun classifyRaftInAppBrowserObservedNavigation(
     return RaftInAppBrowserObservedNavAction.Deflect
 }
 
+/**
+ * Whether [RaftInAppBrowserScreen] should auto-close because its managed Raft App tab disappeared
+ * externally (e.g. logout, server switch, or dropped rail app).
+ *
+ * Returns `false` once the page has already been explicitly closed or suspended so tab removal
+ * performed by an explicit close never triggers a second `closePage()` pop (`#proj-mobile:#769`).
+ */
+internal fun shouldCloseInAppBrowserOnExternalTabRemoval(
+    isOutboundChild: Boolean,
+    currentTabId: Long?,
+    hasActiveTab: Boolean,
+    explicitlyClosed: Boolean,
+    explicitlySuspended: Boolean,
+): Boolean =
+    !isOutboundChild &&
+        currentTabId != null &&
+        !hasActiveTab &&
+        !explicitlyClosed &&
+        !explicitlySuspended
+
+/**
+ * Single-shot router close gate for [ComposeRaftInAppBrowserPage]: ensures `RouterModule.closePage()`
+ * executes at most once per page instance even when multiple close paths or async callbacks race
+ * before the host removes the page (`#proj-mobile:#769`).
+ */
+internal class RaftInAppBrowserCloseGate(
+    private val dispatchClosePage: () -> Unit,
+) {
+    private val lock = SynchronizedObject()
+    private var dispatched = false
+
+    val hasDispatched: Boolean
+        get() = synchronized(lock) { dispatched }
+
+    fun closeOnce(): Boolean {
+        val shouldDispatch =
+            synchronized(lock) {
+                if (dispatched) {
+                    false
+                } else {
+                    dispatched = true
+                    true
+                }
+            }
+        if (shouldDispatch) {
+            dispatchClosePage()
+        }
+        return shouldDispatch
+    }
+}
+
+internal data class RaftInAppBrowserBodySlot(
+    val launchUrl: String?,
+    val appEntryToken: String?,
+    val entryClaimUrl: String?,
+    val fallbackAppName: String?,
+    val fallbackAppLogoUrl: String?,
+    val sessionKey: Any,
+    val entryOwnerId: String,
+    val isOutboundChild: Boolean,
+    val inColumn: Boolean,
+    val closing: Boolean,
+    val keepAliveKey: String?,
+    val openTabCount: Int,
+    val onOpenSwitcher: (() -> Unit)?,
+    val onPushOutboundChild: (String) -> Unit,
+    val onOpenInstalledApp: (url: String, match: RaftInstalledAppOriginMatch, serverId: String) -> Unit,
+    val onNavigationMetadataChanged: (url: String, title: String?) -> Unit,
+    val onSuspend: (() -> Unit)?,
+    val onClose: () -> Unit,
+    val onContentProcessGone: (() -> Unit)?,
+    val modifier: Modifier,
+)
+
 @Page(RAFT_IN_APP_BROWSER_PAGE, supportInLocal = true)
 internal class ComposeRaftInAppBrowserPage : build.raft.app.base.BasePager() {
     override fun willInit() {
@@ -222,6 +300,7 @@ private fun RaftInAppBrowserScreen() {
     val pager = LocalActivity.current.getPager() as Pager
     val bridge = remember(pager.pagerId) { Utils.bridgeModule(pager.pagerId) }
     val coordinator = RaftMobileWebPanelCoordinator.process
+    val floatingWindowCoordinator = RaftFloatingWindowCoordinator.process
     val inColumn = LocalRaftArtifactViewerInColumn.current
     val initialUrl =
         remember(pager.pageData.params.toString()) {
@@ -242,12 +321,108 @@ private fun RaftInAppBrowserScreen() {
     val storeScope = remember(pager.pageData.params.toString()) { pager.pageData.params.raftShellStoreScopeOrNull() }
     val topSafeArea = if (inColumn) 0.dp else raftPageWindowTopSafeAreaPadding()
 
+    RaftInAppBrowserPageHost(
+        pagerId = pager.pagerId,
+        initialUrl = initialUrl,
+        initialAppEntryToken = initialAppEntryToken,
+        initialTabId = initialTabId,
+        isOutboundChild = isOutboundChild,
+        inColumn = inColumn,
+        topSafeArea = topSafeArea,
+        coordinator = coordinator,
+        floatingWindowCoordinator = floatingWindowCoordinator,
+        onClosePage = { pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage() },
+        evictKeepAlive = ::raftWebViewKeepAliveEvict,
+        onOpenOutboundChildPage = { targetUrl ->
+            if (!raftPlatformSupportsIsolatedWebViewProfile()) {
+                bridge.openUrl(targetUrl, systemInAppBrowser = true)
+                false
+            } else if (inColumn) {
+                true
+            } else {
+                pager.openRaftInAppBrowserOutboundChild(
+                    rawUrl = targetUrl,
+                    storeScopeOverride = storeScope,
+                )
+                false
+            }
+        },
+        onRegisterInstalledAppTab = { url, match, serverId ->
+            val sharedStores = RaftSharedStoreRegistry.get(bridge)
+            val env = sharedStores.apiEnvironmentStore.current()
+            val envKey = "${env.webUrl}|${env.apiBaseUrl}"
+            val accountId = runCatching { sharedStores.authStore.readCommittedSessionSnapshot()?.user?.id }.getOrNull()
+            val request =
+                RaftAppEntryRequest(
+                    scopeOrigin = match.origin,
+                    appName = match.appName,
+                    preferredServerId = serverId,
+                    appLogoUrl = match.logoUrl,
+                )
+            val token = RaftAppEntryRegistry.process.register(url, request)
+            coordinator.openOrActivateApp(
+                launchUrl = url,
+                appEntryToken = token,
+                request = request,
+                accountId = accountId,
+                serverId = serverId,
+                environmentKey = envKey,
+            ).tab.tabId
+        },
+        browserBody = { slot ->
+            RaftMobileWebPanelBrowserBody(
+                pager = pager,
+                bridge = bridge,
+                launchUrl = slot.launchUrl,
+                appEntryToken = slot.appEntryToken,
+                entryClaimUrl = slot.entryClaimUrl,
+                fallbackAppName = slot.fallbackAppName,
+                fallbackAppLogoUrl = slot.fallbackAppLogoUrl,
+                storeScope = storeScope,
+                sessionKey = slot.sessionKey,
+                entryOwnerId = slot.entryOwnerId,
+                isOutboundChild = slot.isOutboundChild,
+                inColumn = slot.inColumn,
+                closing = slot.closing,
+                keepAliveKey = slot.keepAliveKey,
+                openTabCount = slot.openTabCount,
+                onOpenSwitcher = slot.onOpenSwitcher,
+                onPushOutboundChild = slot.onPushOutboundChild,
+                onOpenInstalledApp = slot.onOpenInstalledApp,
+                onNavigationMetadataChanged = slot.onNavigationMetadataChanged,
+                onSuspend = slot.onSuspend,
+                onClose = slot.onClose,
+                onContentProcessGone = slot.onContentProcessGone,
+                bottomInsetDp = 0.dp,
+                modifier = slot.modifier,
+            )
+        },
+    )
+}
+
+@Composable
+internal fun RaftInAppBrowserPageHost(
+    pagerId: String,
+    initialUrl: String?,
+    initialAppEntryToken: String?,
+    initialTabId: Long?,
+    isOutboundChild: Boolean,
+    inColumn: Boolean,
+    topSafeArea: Dp,
+    coordinator: RaftMobileWebPanelCoordinator,
+    floatingWindowCoordinator: RaftFloatingWindowCoordinator,
+    onClosePage: () -> Unit,
+    evictKeepAlive: (String) -> Unit = ::raftWebViewKeepAliveEvict,
+    onOpenOutboundChildPage: (String) -> Boolean = { inColumn },
+    onRegisterInstalledAppTab: (url: String, match: RaftInstalledAppOriginMatch, serverId: String) -> Long? = { _, _, _ -> null },
+    browserBody: @Composable (RaftInAppBrowserBodySlot) -> Unit,
+) {
     val tabsState by coordinator.state.collectAsState()
-    var currentTabId by remember(pager.pagerId, initialTabId) { mutableStateOf(initialTabId) }
-    var explicitlyClosed by remember(pager.pagerId) { mutableStateOf(false) }
-    var explicitlySuspended by remember(pager.pagerId) { mutableStateOf(false) }
-    var switcherOpen by remember(pager.pagerId) { mutableStateOf(false) }
-    var inColumnOutboundUrl by remember(pager.pagerId, currentTabId) { mutableStateOf<String?>(null) }
+    var currentTabId by remember(pagerId, initialTabId) { mutableStateOf(initialTabId) }
+    var explicitlyClosed by remember(pagerId) { mutableStateOf(false) }
+    var explicitlySuspended by remember(pagerId) { mutableStateOf(false) }
+    var switcherOpen by remember(pagerId) { mutableStateOf(false) }
+    var inColumnOutboundUrl by remember(pagerId, currentTabId) { mutableStateOf<String?>(null) }
 
     val activeTab =
         if (!isOutboundChild && currentTabId != null) {
@@ -255,15 +430,22 @@ private fun RaftInAppBrowserScreen() {
         } else {
             null
         }
-    val missingManagedTab = !isOutboundChild && currentTabId != null && activeTab == null
+    val hasActiveTab = activeTab != null
+    val missingManagedTab = !isOutboundChild && currentTabId != null && !hasActiveTab
     val isClosing = explicitlyClosed || missingManagedTab
-    var lastKeepAliveKey by remember(pager.pagerId, currentTabId) { mutableStateOf(activeTab?.keepAliveKey) }
+    var lastKeepAliveKey by remember(pagerId, currentTabId) { mutableStateOf(activeTab?.keepAliveKey) }
     if (activeTab?.keepAliveKey != null && lastKeepAliveKey != activeTab.keepAliveKey) {
         lastKeepAliveKey = activeTab.keepAliveKey
     }
 
+    val latestOnClosePage by rememberUpdatedState(onClosePage)
+    val closeGate =
+        remember(pagerId) {
+            RaftInAppBrowserCloseGate { latestOnClosePage() }
+        }
+
     fun closePage() {
-        pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage()
+        closeGate.closeOnce()
     }
 
     // Keep coordinator activeTabId synced while this App stack page is mounted. Under default-close
@@ -272,26 +454,26 @@ private fun RaftInAppBrowserScreen() {
     // warm WebView in the keep-alive pool. Declared before the WebView body so onDispose runs after
     // child onRelease and immediately evicts any container parked by WebContainerPlatformHost.
     val activeTabKeepAliveKey = activeTab?.keepAliveKey
-    DisposableEffect(isOutboundChild, currentTabId) {
+    DisposableEffect(coordinator, floatingWindowCoordinator, isOutboundChild, currentTabId) {
         val tabId = if (!isOutboundChild) currentTabId else null
         val keepAliveKey = if (!isOutboundChild) activeTabKeepAliveKey else null
         if (tabId != null) {
             coordinator.activateTab(tabId)
-            RaftFloatingWindowCoordinator.process.onAppTabActivatedFullScreen(tabId)
+            floatingWindowCoordinator.onAppTabActivatedFullScreen(tabId)
         }
         onDispose {
             if (tabId != null) {
                 if (explicitlySuspended) {
                     coordinator.suspendTab(tabId)
                 } else if (!explicitlyClosed && coordinator.state.value.activeTabId == tabId) {
-                    RaftFloatingWindowCoordinator.process.closeAppTab(tabId)
+                    floatingWindowCoordinator.closeAppTab(tabId)
                 }
                 if (
                     keepAliveKey != null &&
                     !explicitlySuspended &&
                     (explicitlyClosed || !coordinator.isKeepAliveEligible(keepAliveKey))
                 ) {
-                    raftWebViewKeepAliveEvict(keepAliveKey)
+                    evictKeepAlive(keepAliveKey)
                 }
             }
         }
@@ -299,13 +481,21 @@ private fun RaftInAppBrowserScreen() {
 
     LaunchedEffect(isClosing, lastKeepAliveKey) {
         if (isClosing) {
-            lastKeepAliveKey?.let(::raftWebViewKeepAliveEvict)
+            lastKeepAliveKey?.let(evictKeepAlive)
         }
     }
 
     // If the managed tab was removed externally (e.g. logout, server switch, dropped rail app), close page.
-    LaunchedEffect(isOutboundChild, currentTabId, activeTab) {
-        if (!isOutboundChild && currentTabId != null && activeTab == null) {
+    LaunchedEffect(isOutboundChild, currentTabId, hasActiveTab, explicitlyClosed, explicitlySuspended) {
+        if (
+            shouldCloseInAppBrowserOnExternalTabRemoval(
+                isOutboundChild = isOutboundChild,
+                currentTabId = currentTabId,
+                hasActiveTab = hasActiveTab,
+                explicitlyClosed = explicitlyClosed,
+                explicitlySuspended = explicitlySuspended,
+            )
+        ) {
             explicitlyClosed = true
             closePage()
         }
@@ -331,56 +521,27 @@ private fun RaftInAppBrowserScreen() {
         }
     val effectiveEntryOwnerId =
         when {
-            isOutboundChild -> pager.pagerId
+            isOutboundChild -> pagerId
             activeTab != null -> activeTab.entryOwnerId
-            else -> pager.pagerId
+            else -> pagerId
         }
     val effectiveSessionKey: Any =
         when {
-            isOutboundChild -> "${pager.pagerId}:outbound"
+            isOutboundChild -> "${pagerId}:outbound"
             activeTab != null -> "app-tab:${activeTab.tabId}"
-            else -> pager.pagerId
+            else -> pagerId
         }
 
     fun openOutboundChild(targetUrl: String) {
-        if (!raftPlatformSupportsIsolatedWebViewProfile()) {
-            bridge.openUrl(targetUrl, systemInAppBrowser = true)
-            return
-        }
-        if (inColumn) {
+        if (onOpenOutboundChildPage(targetUrl)) {
             inColumnOutboundUrl = targetUrl
-        } else {
-            pager.openRaftInAppBrowserOutboundChild(
-                rawUrl = targetUrl,
-                storeScopeOverride = storeScope,
-            )
         }
     }
 
     fun openAnotherInstalledApp(url: String, match: RaftInstalledAppOriginMatch, serverId: String) {
-        val sharedStores = RaftSharedStoreRegistry.get(bridge)
-        val env = sharedStores.apiEnvironmentStore.current()
-        val envKey = "${env.webUrl}|${env.apiBaseUrl}"
-        val accountId = runCatching { sharedStores.authStore.readCommittedSessionSnapshot()?.user?.id }.getOrNull()
-        val request =
-            RaftAppEntryRequest(
-                scopeOrigin = match.origin,
-                appName = match.appName,
-                preferredServerId = serverId,
-                appLogoUrl = match.logoUrl,
-            )
-        val token = RaftAppEntryRegistry.process.register(url, request)
-        val result =
-            coordinator.openOrActivateApp(
-                launchUrl = url,
-                appEntryToken = token,
-                request = request,
-                accountId = accountId,
-                serverId = serverId,
-                environmentKey = envKey,
-            )
+        val nextTabId = onRegisterInstalledAppTab(url, match, serverId) ?: return
         inColumnOutboundUrl = null
-        currentTabId = result.tab.tabId
+        currentTabId = nextTabId
     }
 
     RaftDesignSystemTheme {
@@ -394,61 +555,59 @@ private fun RaftInAppBrowserScreen() {
                     Spacer(modifier = Modifier.weight(1f).fillMaxWidth().background(RaftTheme.colors.layerCanvas))
                 } else {
                     key(effectiveSessionKey) {
-                        RaftMobileWebPanelBrowserBody(
-                            pager = pager,
-                            bridge = bridge,
-                            launchUrl = effectiveLaunchUrl,
-                            appEntryToken = effectiveEntryToken,
-                            entryClaimUrl = effectiveClaimUrl,
-                            fallbackAppName = activeTab?.appName,
-                            fallbackAppLogoUrl = activeTab?.appLogoUrl,
-                            storeScope = storeScope,
-                            sessionKey = effectiveSessionKey,
-                            entryOwnerId = effectiveEntryOwnerId,
-                            isOutboundChild = isOutboundChild,
-                            inColumn = inColumn,
-                            closing = isClosing,
-                            keepAliveKey = activeTab?.takeIf { !explicitlyClosed && it.isLive }?.keepAliveKey,
-                            openTabCount = if (isOutboundChild) 1 else tabsState.tabs.size,
-                            onOpenSwitcher =
-                                if (!isOutboundChild && tabsState.tabs.size >= 2) {
-                                    { switcherOpen = true }
-                                } else {
-                                    null
-                                },
-                            onPushOutboundChild = ::openOutboundChild,
-                            onOpenInstalledApp = ::openAnotherInstalledApp,
-                            onNavigationMetadataChanged = { url, title ->
-                                activeTab?.let { tab ->
-                                    coordinator.updateTabNavigation(tab.tabId, currentUrl = url, pageTitle = title)
-                                }
-                            },
-                            onSuspend =
-                                if (!isOutboundChild && !inColumn) {
-                                    {
-                                        if (!explicitlyClosed && !explicitlySuspended) {
-                                            explicitlySuspended = true
-                                            activeTab?.let {
-                                                RaftFloatingWindowCoordinator.process.floatAppTabInMiniWindow(it.tabId)
-                                            }
-                                            closePage()
-                                        }
+                        browserBody(
+                            RaftInAppBrowserBodySlot(
+                                launchUrl = effectiveLaunchUrl,
+                                appEntryToken = effectiveEntryToken,
+                                entryClaimUrl = effectiveClaimUrl,
+                                fallbackAppName = activeTab?.appName,
+                                fallbackAppLogoUrl = activeTab?.appLogoUrl,
+                                sessionKey = effectiveSessionKey,
+                                entryOwnerId = effectiveEntryOwnerId,
+                                isOutboundChild = isOutboundChild,
+                                inColumn = inColumn,
+                                closing = isClosing,
+                                keepAliveKey = activeTab?.takeIf { !explicitlyClosed && it.isLive }?.keepAliveKey,
+                                openTabCount = if (isOutboundChild) 1 else tabsState.tabs.size,
+                                onOpenSwitcher =
+                                    if (!isOutboundChild && tabsState.tabs.size >= 2) {
+                                        { switcherOpen = true }
+                                    } else {
+                                        null
+                                    },
+                                onPushOutboundChild = ::openOutboundChild,
+                                onOpenInstalledApp = ::openAnotherInstalledApp,
+                                onNavigationMetadataChanged = { url, title ->
+                                    activeTab?.let { tab ->
+                                        coordinator.updateTabNavigation(tab.tabId, currentUrl = url, pageTitle = title)
                                     }
-                                } else {
-                                    null
                                 },
-                            onClose = {
-                                if (!explicitlyClosed && !explicitlySuspended) {
-                                    explicitlyClosed = true
-                                    activeTab?.let { RaftFloatingWindowCoordinator.process.closeAppTab(it.tabId) }
-                                    closePage()
-                                }
-                            },
-                            onContentProcessGone = {
-                                activeTab?.let { coordinator.onTabContentProcessGone(it.tabId) }
-                            },
-                            bottomInsetDp = 0.dp,
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                                onSuspend =
+                                    if (!isOutboundChild && !inColumn) {
+                                        {
+                                            if (!explicitlyClosed && !explicitlySuspended) {
+                                                explicitlySuspended = true
+                                                activeTab?.let {
+                                                    floatingWindowCoordinator.floatAppTabInMiniWindow(it.tabId)
+                                                }
+                                                closePage()
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                onClose = {
+                                    if (!explicitlyClosed && !explicitlySuspended) {
+                                        explicitlyClosed = true
+                                        activeTab?.let { floatingWindowCoordinator.closeAppTab(it.tabId) }
+                                        closePage()
+                                    }
+                                },
+                                onContentProcessGone = {
+                                    activeTab?.let { coordinator.onTabContentProcessGone(it.tabId) }
+                                },
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            ),
                         )
                     }
                 }
@@ -465,29 +624,29 @@ private fun RaftInAppBrowserScreen() {
             ) {
                 if (columnChildUrl != null) {
                     key(columnChildUrl) {
-                        RaftMobileWebPanelBrowserBody(
-                            pager = pager,
-                            bridge = bridge,
-                            launchUrl = columnChildUrl,
-                            appEntryToken = null,
-                            fallbackAppName = null,
-                            fallbackAppLogoUrl = null,
-                            storeScope = storeScope,
-                            sessionKey = "${pager.pagerId}:column-outbound:$columnChildUrl",
-                            entryOwnerId = "${pager.pagerId}:column-outbound",
-                            isOutboundChild = true,
-                            inColumn = true,
-                            keepAliveKey = null,
-                            openTabCount = 1,
-                            onOpenSwitcher = null,
-                            onPushOutboundChild = { nestedUrl -> inColumnOutboundUrl = nestedUrl },
-                            onOpenInstalledApp = ::openAnotherInstalledApp,
-                            onNavigationMetadataChanged = { _, _ -> },
-                            onSuspend = null,
-                            onClose = { inColumnOutboundUrl = null },
-                            onContentProcessGone = null,
-                            bottomInsetDp = 0.dp,
-                            modifier = Modifier.fillMaxSize(),
+                        browserBody(
+                            RaftInAppBrowserBodySlot(
+                                launchUrl = columnChildUrl,
+                                appEntryToken = null,
+                                entryClaimUrl = columnChildUrl,
+                                fallbackAppName = null,
+                                fallbackAppLogoUrl = null,
+                                sessionKey = "${pagerId}:column-outbound:$columnChildUrl",
+                                entryOwnerId = "${pagerId}:column-outbound",
+                                isOutboundChild = true,
+                                inColumn = true,
+                                closing = false,
+                                keepAliveKey = null,
+                                openTabCount = 1,
+                                onOpenSwitcher = null,
+                                onPushOutboundChild = { nestedUrl -> inColumnOutboundUrl = nestedUrl },
+                                onOpenInstalledApp = ::openAnotherInstalledApp,
+                                onNavigationMetadataChanged = { _, _ -> },
+                                onSuspend = null,
+                                onClose = { inColumnOutboundUrl = null },
+                                onContentProcessGone = null,
+                                modifier = Modifier.fillMaxSize(),
+                            ),
                         )
                     }
                 }
@@ -506,30 +665,34 @@ private fun RaftInAppBrowserScreen() {
                         }
                     },
                     onCloseTab = { tabId ->
-                        val closingCurrent = tabId == currentTabId
-                        if (closingCurrent && tabsState.tabs.size <= 1) {
-                            switcherOpen = false
-                            explicitlyClosed = true
-                        }
-                        RaftFloatingWindowCoordinator.process.closeAppTab(tabId)
-                        if (closingCurrent) {
-                            val nextTab = coordinator.state.value.tabs.firstOrNull()
-                            if (nextTab != null) {
-                                coordinator.activateTab(nextTab.tabId)
-                                RaftFloatingWindowCoordinator.process.onAppTabActivatedFullScreen(nextTab.tabId)
-                                currentTabId = nextTab.tabId
-                            } else {
+                        if (!explicitlyClosed && !explicitlySuspended) {
+                            val closingCurrent = tabId == currentTabId
+                            if (closingCurrent && tabsState.tabs.size <= 1) {
                                 switcherOpen = false
                                 explicitlyClosed = true
-                                closePage()
+                            }
+                            floatingWindowCoordinator.closeAppTab(tabId)
+                            if (closingCurrent) {
+                                val nextTab = coordinator.state.value.tabs.firstOrNull()
+                                if (nextTab != null) {
+                                    coordinator.activateTab(nextTab.tabId)
+                                    floatingWindowCoordinator.onAppTabActivatedFullScreen(nextTab.tabId)
+                                    currentTabId = nextTab.tabId
+                                } else {
+                                    switcherOpen = false
+                                    explicitlyClosed = true
+                                    closePage()
+                                }
                             }
                         }
                     },
                     onCloseAll = {
-                        switcherOpen = false
-                        explicitlyClosed = true
-                        RaftFloatingWindowCoordinator.process.closeAll()
-                        closePage()
+                        if (!explicitlyClosed && !explicitlySuspended) {
+                            switcherOpen = false
+                            explicitlyClosed = true
+                            floatingWindowCoordinator.closeAll()
+                            closePage()
+                        }
                     },
                     onDismiss = { switcherOpen = false },
                 )

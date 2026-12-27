@@ -1,15 +1,19 @@
 package build.raft.app
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
@@ -47,6 +51,7 @@ import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -994,5 +999,425 @@ class RaftMobileWebPanelUiTest {
         onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertIsDisplayed()
         onNodeWithTag(RAFT_WEB_LEAVE_PAGE_LEAVE_TAG).performClick()
         assertEquals(1, closeCount)
+    }
+
+    private fun openTestBrowserTab(
+        coordinator: RaftMobileWebPanelCoordinator,
+        index: Int,
+        accountId: String = "acct-1",
+        serverId: String = "srv-1",
+        envKey: String = "https://app.raft.build|https://api.raft.build/api",
+    ): RaftAppBrowserTab =
+        coordinator.openOrActivateApp(
+            launchUrl = "https://app$index.example/home",
+            appEntryToken = "tok-$index",
+            request =
+                RaftAppEntryRequest(
+                    scopeOrigin = "https://app$index.example",
+                    appName = "App $index",
+                    preferredServerId = serverId,
+                ),
+            accountId = accountId,
+            serverId = serverId,
+            environmentKey = envKey,
+        ).tab
+
+    @Test
+    fun inAppBrowserExplicitClosePathsInvokeClosePageExactlyOnce() = runRobolectricComposeUiTest {
+        // Case 1: explicit onClose (plus duplicate async callback) closes tab & invokes closePage once.
+        val coordinator1 = RaftMobileWebPanelCoordinator(releaseEntryToken = { _, _ -> }, evictKeepAlive = {})
+        val floating1 = RaftFloatingWindowCoordinator(webPanelCoordinator = coordinator1, evictArtifactKeepAlive = { _, _ -> })
+        val tab1 = openTestBrowserTab(coordinator1, 1)
+        var closeCount1 = 0
+        var capturedOnClose1: (() -> Unit)? = null
+
+        var scenario by mutableStateOf(1)
+
+        // Case 2: onCloseTab on 2 tabs -> closing first switches without closing page; closing last closes once.
+        val coordinator2 = RaftMobileWebPanelCoordinator(releaseEntryToken = { _, _ -> }, evictKeepAlive = {})
+        val floating2 = RaftFloatingWindowCoordinator(webPanelCoordinator = coordinator2, evictArtifactKeepAlive = { _, _ -> })
+        val tab2a = openTestBrowserTab(coordinator2, 1)
+        val tab2b = openTestBrowserTab(coordinator2, 2)
+        var closeCount2 = 0
+
+        // Case 3: onCloseAll removes all tabs & invokes closePage once.
+        val coordinator3 = RaftMobileWebPanelCoordinator(releaseEntryToken = { _, _ -> }, evictKeepAlive = {})
+        val floating3 = RaftFloatingWindowCoordinator(webPanelCoordinator = coordinator3, evictArtifactKeepAlive = { _, _ -> })
+        val tab3a = openTestBrowserTab(coordinator3, 1)
+        openTestBrowserTab(coordinator3, 2)
+        var closeCount3 = 0
+
+        // Case 4: onSuspend (Float window) followed by external removal while still composed invokes closePage once.
+        val coordinator4 = RaftMobileWebPanelCoordinator(releaseEntryToken = { _, _ -> }, evictKeepAlive = {})
+        val floating4 = RaftFloatingWindowCoordinator(webPanelCoordinator = coordinator4, evictArtifactKeepAlive = { _, _ -> })
+        val tab4 = openTestBrowserTab(coordinator4, 1)
+        var closeCount4 = 0
+        var capturedOnSuspend4: (() -> Unit)? = null
+
+        setContent {
+            when (scenario) {
+                1 ->
+                    RaftInAppBrowserPageHost(
+                        pagerId = "pager-close-1",
+                        initialUrl = tab1.launchUrl,
+                        initialAppEntryToken = tab1.appEntryToken,
+                        initialTabId = tab1.tabId,
+                        isOutboundChild = false,
+                        inColumn = false,
+                        topSafeArea = 0.dp,
+                        coordinator = coordinator1,
+                        floatingWindowCoordinator = floating1,
+                        onClosePage = { closeCount1 += 1 },
+                        evictKeepAlive = {},
+                    ) { slot ->
+                        capturedOnClose1 = slot.onClose
+                        RaftAppBrowserTopBar(
+                            isRaftApp = true,
+                            isOutboundChild = false,
+                            currentUrl = slot.launchUrl.orEmpty(),
+                            appName = slot.fallbackAppName,
+                            appLogoUrl = null,
+                            signedInAsName = null,
+                            onBack = slot.onClose,
+                            onClosePage = slot.onClose,
+                            onReload = {},
+                            onShare = {},
+                            onCopyLink = {},
+                            onOpenInBrowser = null,
+                        )
+                    }
+                2 ->
+                    RaftInAppBrowserPageHost(
+                        pagerId = "pager-close-2",
+                        initialUrl = tab2a.launchUrl,
+                        initialAppEntryToken = tab2a.appEntryToken,
+                        initialTabId = tab2a.tabId,
+                        isOutboundChild = false,
+                        inColumn = false,
+                        topSafeArea = 0.dp,
+                        coordinator = coordinator2,
+                        floatingWindowCoordinator = floating2,
+                        onClosePage = { closeCount2 += 1 },
+                        evictKeepAlive = {},
+                    ) { slot ->
+                        RaftAppBrowserTopBar(
+                            isRaftApp = true,
+                            isOutboundChild = false,
+                            currentUrl = slot.launchUrl.orEmpty(),
+                            appName = slot.fallbackAppName,
+                            appLogoUrl = null,
+                            signedInAsName = null,
+                            openTabCount = slot.openTabCount,
+                            onOpenSwitcher = slot.onOpenSwitcher,
+                            onBack = slot.onClose,
+                            onClosePage = slot.onClose,
+                            onReload = {},
+                            onShare = {},
+                            onCopyLink = {},
+                            onOpenInBrowser = null,
+                        )
+                    }
+                3 ->
+                    RaftInAppBrowserPageHost(
+                        pagerId = "pager-close-3",
+                        initialUrl = tab3a.launchUrl,
+                        initialAppEntryToken = tab3a.appEntryToken,
+                        initialTabId = tab3a.tabId,
+                        isOutboundChild = false,
+                        inColumn = false,
+                        topSafeArea = 0.dp,
+                        coordinator = coordinator3,
+                        floatingWindowCoordinator = floating3,
+                        onClosePage = { closeCount3 += 1 },
+                        evictKeepAlive = {},
+                    ) { slot ->
+                        RaftAppBrowserTopBar(
+                            isRaftApp = true,
+                            isOutboundChild = false,
+                            currentUrl = slot.launchUrl.orEmpty(),
+                            appName = slot.fallbackAppName,
+                            appLogoUrl = null,
+                            signedInAsName = null,
+                            openTabCount = slot.openTabCount,
+                            onOpenSwitcher = slot.onOpenSwitcher,
+                            onBack = slot.onClose,
+                            onClosePage = slot.onClose,
+                            onReload = {},
+                            onShare = {},
+                            onCopyLink = {},
+                            onOpenInBrowser = null,
+                        )
+                    }
+                4 ->
+                    RaftInAppBrowserPageHost(
+                        pagerId = "pager-close-4",
+                        initialUrl = tab4.launchUrl,
+                        initialAppEntryToken = tab4.appEntryToken,
+                        initialTabId = tab4.tabId,
+                        isOutboundChild = false,
+                        inColumn = false,
+                        topSafeArea = 0.dp,
+                        coordinator = coordinator4,
+                        floatingWindowCoordinator = floating4,
+                        onClosePage = { closeCount4 += 1 },
+                        evictKeepAlive = {},
+                    ) { slot ->
+                        capturedOnSuspend4 = slot.onSuspend
+                        Box(modifier = slot.modifier)
+                    }
+            }
+        }
+
+        // 1) Explicit onClose: tapping ← removes tab, recomposes with activeTab == null, and calls closePage ONCE.
+        waitForIdle()
+        onNodeWithTag(RAFT_APP_BROWSER_BACK_NAV_TAG).performClick()
+        waitForIdle()
+        assertEquals(1, closeCount1)
+        assertTrue(coordinator1.state.value.tabs.isEmpty())
+        // Duplicate async onClose invocation must remain a no-op.
+        runOnIdle { capturedOnClose1?.invoke() }
+        waitForIdle()
+        assertEquals(1, closeCount1)
+
+        // 2) Switcher onCloseTab: closing current of 2 tabs switches cleanly (0 closes); closing last tab closes ONCE.
+        runOnIdle { scenario = 2 }
+        waitForIdle()
+        onNodeWithTag(RAFT_APP_BROWSER_SWITCHER_BUTTON_TAG).performClick()
+        waitForIdle()
+        onNodeWithTag(raftAppBrowserSwitcherCloseTag(tab2a.tabId)).performClick()
+        waitForIdle()
+        assertEquals(0, closeCount2)
+        assertEquals(listOf(tab2b.tabId), coordinator2.state.value.tabs.map { it.tabId })
+        onNodeWithTag(raftAppBrowserSwitcherCloseTag(tab2b.tabId)).performClick()
+        waitForIdle()
+        assertEquals(1, closeCount2)
+        assertTrue(coordinator2.state.value.tabs.isEmpty())
+
+        // 3) Switcher onCloseAll: clears all tabs and calls closePage ONCE.
+        runOnIdle { scenario = 3 }
+        waitForIdle()
+        onNodeWithTag(RAFT_APP_BROWSER_SWITCHER_BUTTON_TAG).performClick()
+        waitForIdle()
+        onNodeWithTag(RAFT_APP_BROWSER_SWITCHER_CLOSE_ALL_TAG).performClick()
+        waitForIdle()
+        assertEquals(1, closeCount3)
+        assertTrue(coordinator3.state.value.tabs.isEmpty())
+
+        // 4) Explicit onSuspend (Float window) + external removal while still mounted -> closePage called ONCE.
+        runOnIdle { scenario = 4 }
+        waitForIdle()
+        runOnIdle { assertNotNull(capturedOnSuspend4).invoke() }
+        waitForIdle()
+        assertEquals(1, closeCount4)
+        runOnIdle { coordinator4.closeAll() }
+        waitForIdle()
+        assertEquals(1, closeCount4)
+    }
+
+    @Test
+    fun inAppBrowserExternalTabRemovalAutoClosesPageOnce() = runRobolectricComposeUiTest {
+        val logoutCoordinator = RaftMobileWebPanelCoordinator(releaseEntryToken = { _, _ -> }, evictKeepAlive = {})
+        val logoutFloating = RaftFloatingWindowCoordinator(webPanelCoordinator = logoutCoordinator, evictArtifactKeepAlive = { _, _ -> })
+        val logoutTab = openTestBrowserTab(logoutCoordinator, 1, accountId = "acct-1", serverId = "srv-1")
+        var logoutCloseCount = 0
+
+        val droppedCoordinator = RaftMobileWebPanelCoordinator(releaseEntryToken = { _, _ -> }, evictKeepAlive = {})
+        val droppedFloating = RaftFloatingWindowCoordinator(webPanelCoordinator = droppedCoordinator, evictArtifactKeepAlive = { _, _ -> })
+        val droppedTab = openTestBrowserTab(droppedCoordinator, 2, accountId = "acct-1", serverId = "srv-1")
+        var droppedCloseCount = 0
+
+        var scenario by mutableStateOf(1)
+
+        setContent {
+            when (scenario) {
+                1 ->
+                    RaftInAppBrowserPageHost(
+                        pagerId = "pager-ext-logout",
+                        initialUrl = logoutTab.launchUrl,
+                        initialAppEntryToken = logoutTab.appEntryToken,
+                        initialTabId = logoutTab.tabId,
+                        isOutboundChild = false,
+                        inColumn = false,
+                        topSafeArea = 0.dp,
+                        coordinator = logoutCoordinator,
+                        floatingWindowCoordinator = logoutFloating,
+                        onClosePage = { logoutCloseCount += 1 },
+                        evictKeepAlive = {},
+                    ) { slot ->
+                        Box(modifier = slot.modifier)
+                    }
+                2 ->
+                    RaftInAppBrowserPageHost(
+                        pagerId = "pager-ext-drop",
+                        initialUrl = droppedTab.launchUrl,
+                        initialAppEntryToken = droppedTab.appEntryToken,
+                        initialTabId = droppedTab.tabId,
+                        isOutboundChild = false,
+                        inColumn = false,
+                        topSafeArea = 0.dp,
+                        coordinator = droppedCoordinator,
+                        floatingWindowCoordinator = droppedFloating,
+                        onClosePage = { droppedCloseCount += 1 },
+                        evictKeepAlive = {},
+                    ) { slot ->
+                        Box(modifier = slot.modifier)
+                    }
+            }
+        }
+
+        // External removal via logout/server switch while explicitlyClosed == false closes page once.
+        waitForIdle()
+        assertEquals(0, logoutCloseCount)
+        runOnIdle {
+            logoutCoordinator.onSessionContextChanged(accountId = null, serverId = null, environmentKey = null)
+        }
+        waitForIdle()
+        assertEquals(1, logoutCloseCount)
+
+        // External removal via dropped rail app while explicitlyClosed == false closes page once.
+        runOnIdle { scenario = 2 }
+        waitForIdle()
+        assertEquals(0, droppedCloseCount)
+        runOnIdle {
+            droppedCoordinator.closeByDroppedRailApp(origin = droppedTab.scopeOrigin, appName = droppedTab.appName)
+        }
+        waitForIdle()
+        assertEquals(1, droppedCloseCount)
+    }
+
+    @Test
+    fun inAppBrowserRootBackAndBeforeUnloadLeaveClosePageExactlyOnce() = runRobolectricComposeUiTest {
+        val guardedCoordinator = RaftMobileWebPanelCoordinator(releaseEntryToken = { _, _ -> }, evictKeepAlive = {})
+        val guardedFloating = RaftFloatingWindowCoordinator(webPanelCoordinator = guardedCoordinator, evictArtifactKeepAlive = { _, _ -> })
+        val guardedTab = openTestBrowserTab(guardedCoordinator, 1)
+        var guardedCloseCount = 0
+        var guardedCheckCount = 0
+
+        val unguardedCoordinator = RaftMobileWebPanelCoordinator(releaseEntryToken = { _, _ -> }, evictKeepAlive = {})
+        val unguardedFloating = RaftFloatingWindowCoordinator(webPanelCoordinator = unguardedCoordinator, evictArtifactKeepAlive = { _, _ -> })
+        val unguardedTab = openTestBrowserTab(unguardedCoordinator, 2)
+        var unguardedCloseCount = 0
+        var unguardedCheckCount = 0
+
+        var scenario by mutableStateOf(1)
+        var backDispatcher: OnBackPressedDispatcher? = null
+
+        setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            key(scenario) {
+                val activeCoord = if (scenario == 1) guardedCoordinator else unguardedCoordinator
+                val activeFloating = if (scenario == 1) guardedFloating else unguardedFloating
+                val activeTab = if (scenario == 1) guardedTab else unguardedTab
+                val canCheckGuard = scenario == 1
+
+                RaftInAppBrowserPageHost(
+                    pagerId = "pager-back-guard-$scenario",
+                    initialUrl = activeTab.launchUrl,
+                    initialAppEntryToken = activeTab.appEntryToken,
+                    initialTabId = activeTab.tabId,
+                    isOutboundChild = false,
+                    inColumn = false,
+                    topSafeArea = 0.dp,
+                    coordinator = activeCoord,
+                    floatingWindowCoordinator = activeFloating,
+                    onClosePage = {
+                        if (scenario == 1) guardedCloseCount += 1 else unguardedCloseCount += 1
+                    },
+                    evictKeepAlive = {},
+                ) { slot ->
+                    val scope = rememberCoroutineScope()
+                    val latestOnClose by rememberUpdatedState(slot.onClose)
+                    val beforeUnload =
+                        remember(slot.sessionKey, scope) {
+                            RaftMobileWebPanelBeforeUnloadCoordinator(
+                                scope = scope,
+                                timeoutMs = WEB_BEFORE_UNLOAD_TIMEOUT_MS,
+                                dispatchCheck = { check ->
+                                    if (scenario == 1) guardedCheckCount += 1 else unguardedCheckCount += 1
+                                    check.settle(true)
+                                    true
+                                },
+                                onCloseConfirmed = { latestOnClose() },
+                            )
+                        }
+                    fun requestGuardedClose() {
+                        if (slot.closing) return
+                        beforeUnload.requestClose(canCheck = canCheckGuard)
+                    }
+                    fun handleNavigateBack() {
+                        if (beforeUnload.isBusyOrPrompting) return
+                        when (resolveRaftAppBrowserBackAction(canGoBack = false, isOutboundChild = slot.isOutboundChild)) {
+                            RaftAppBrowserBackAction.WebGoBack -> Unit
+                            RaftAppBrowserBackAction.PopOutboundChild,
+                            RaftAppBrowserBackAction.CloseAppPage -> requestGuardedClose()
+                        }
+                    }
+                    RaftBackHandler(
+                        enabled = !slot.inColumn,
+                        label = "test_in_app_browser_back_$scenario",
+                        blocksBackSwipe = false,
+                        onBack = { handleNavigateBack() },
+                    )
+                    RaftAppBrowserTopBar(
+                        isRaftApp = true,
+                        isOutboundChild = false,
+                        currentUrl = slot.launchUrl.orEmpty(),
+                        appName = slot.fallbackAppName,
+                        appLogoUrl = null,
+                        signedInAsName = null,
+                        canGoBack = false,
+                        onBack = ::handleNavigateBack,
+                        onClosePage = ::requestGuardedClose,
+                        onReload = {},
+                        onShare = {},
+                        onCopyLink = {},
+                        onOpenInBrowser = null,
+                    )
+                    if (beforeUnload.isConfirmingLeave) {
+                        RaftWebLeavePageDialog(
+                            onStay = { beforeUnload.stay() },
+                            onLeave = { beforeUnload.confirmLeave() },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 1) Root page (canGoBack == false) with active beforeunload guard:
+        //    tapping ← prompts Leave/Stay; Stay keeps page open and closePageCount == 0.
+        waitForIdle()
+        onNodeWithTag(RAFT_APP_BROWSER_BACK_NAV_TAG).performClick()
+        waitForIdle()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertIsDisplayed()
+        assertEquals(0, guardedCloseCount)
+        assertEquals(1, guardedCheckCount)
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_STAY_TAG).performClick()
+        waitForIdle()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertDoesNotExist()
+        assertEquals(0, guardedCloseCount)
+
+        // 2) Android system Back at root with active beforeunload guard also prompts Leave/Stay;
+        //    confirming Leave removes tab and calls closePage strictly ONCE (no double pop).
+        runOnIdle { assertNotNull(backDispatcher).onBackPressed() }
+        waitForIdle()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertIsDisplayed()
+        assertEquals(0, guardedCloseCount)
+        assertEquals(2, guardedCheckCount)
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_LEAVE_TAG).performClick()
+        waitForIdle()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertDoesNotExist()
+        assertEquals(1, guardedCloseCount)
+        assertTrue(guardedCoordinator.state.value.tabs.isEmpty())
+
+        // 3) Root page (canGoBack == false) with inactive beforeunload guard (canCheck == false):
+        //    Android system Back skips beforeunload JS check and closes immediately ONCE.
+        runOnIdle { scenario = 2 }
+        waitForIdle()
+        runOnIdle { assertNotNull(backDispatcher).onBackPressed() }
+        waitForIdle()
+        onNodeWithTag(RAFT_WEB_LEAVE_PAGE_DIALOG_TAG).assertDoesNotExist()
+        assertEquals(0, unguardedCheckCount)
+        assertEquals(1, unguardedCloseCount)
+        assertTrue(unguardedCoordinator.state.value.tabs.isEmpty())
     }
 }

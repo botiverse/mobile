@@ -459,6 +459,7 @@ internal fun RaftMobileWebPanelBrowserBody(
     }
 
     fun requestGuardedClose() {
+        if (closing) return
         if (canCheckBeforeUnload) {
             // Suppress page JS modals synchronously before dispatching beforeunload so a handler
             // calling alert()/confirm() cannot pop a modal before Compose recomposes.
