@@ -6428,7 +6428,7 @@ private fun RaftAppShellReadyContent(
                         ) == key,
                 )
                 if (duoWideVerticalTabs) {
-                    railInlineSecondaryDestination = null
+                    shellDestinationState.value = shellDestinationState.value.closeRailInline()
                     if (sidebarCollapse.expandRailClickedColumn(navRailActive, key, selectedHomeDestination)) {
                         bridge.log("app_shell_sidebar_toggle tab=$key hidden=false from=vertical_tab")
                     }
@@ -6554,7 +6554,7 @@ private fun RaftAppShellReadyContent(
                                 )
                                 // Like a rail tab: Settings replaces an inline destination (Computers,
                                 // Apps) even when Settings is the tab under it.
-                                railInlineSecondaryDestination = null
+                                shellDestinationState.value = shellDestinationState.value.closeRailInline()
                                 onAppShellTabSelected(key)
                             },
                             sidebarToggle =
