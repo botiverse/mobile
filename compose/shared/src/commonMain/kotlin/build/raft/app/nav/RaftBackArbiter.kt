@@ -8,12 +8,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import build.raft.app.RaftBackHandler
 import build.raft.app.shell.RaftArtifactColumnPane
 import build.raft.app.shell.RaftProfileColumnPanes
+import build.raft.designsystem.components.LocalRaftPaneGridColumnShown
 
 /**
  * Deterministic wide-screen Back / Esc / `Cmd+[` arbitration step (#proj-mobile:#774 PR 5).
  *
  * Precedence (after top-page internal handlers such as dialogs, inline editors, and WebView history,
- * which register inside the active page after the enclosing arbiter):
+ * which register inside the active page after the cell's persistent [RaftSupportingCellBackHandler]):
  * 1. [ExitArtifactFullscreen] — exit in-window Artifact fullscreen
  * 2. [RestoreRowExpand] — restore an expanded `RaftPaneGrid` row
  * 3. [PopArtifactColumn] / [PopProfileColumn] — pop/close the top visible Supporting pane
@@ -73,45 +74,72 @@ internal fun raftArbitrateWideBack(state: RaftBackArbiterState): RaftBackArbiter
 }
 
 /**
- * Single wide-screen [RaftBackHandler] governed by [raftArbitrateWideBack].
+ * Returns [RaftBackArbiterAction.ExitArtifactFullscreen] or [RaftBackArbiterAction.RestoreRowExpand]
+ * when [raftArbitrateWideBack] resolves to an outer overlay/expand step; null otherwise.
+ */
+internal fun raftArbitrateWideOverlayBack(state: RaftBackArbiterState): RaftBackArbiterAction? =
+    when (val action = raftArbitrateWideBack(state)) {
+        RaftBackArbiterAction.ExitArtifactFullscreen,
+        RaftBackArbiterAction.RestoreRowExpand -> action
+        else -> null
+    }
+
+/**
+ * Outer wide-screen overlay/expand [RaftBackHandler] governed by [raftArbitrateWideBack].
  *
- * Composed BEFORE `RaftPaneGrid` / pane content so top-page internal handlers (dialogs, inline
- * editors, WebView history) naturally run first. Re-keys on the resolved [RaftBackArbiterAction]
- * when active so escalating into fullscreen or row-expand reliably takes priority over older
- * non-modal handlers in the main pane, while any modal opened afterward still wins Step 1.
+ * Handles ONLY [RaftBackArbiterAction.ExitArtifactFullscreen] and
+ * [RaftBackArbiterAction.RestoreRowExpand]. Re-keys on [action] while active so activating
+ * fullscreen or row-expand always takes priority over older non-modal handlers in the row, and
+ * disposes cleanly on restore without ever re-registering supporting-pane handlers above open
+ * in-page steps.
  */
 @Composable
-internal fun RaftBackArbiter(
+internal fun RaftWideOverlayBackArbiter(
     state: () -> RaftBackArbiterState,
     onExitArtifactFullscreen: () -> Unit = {},
     onRestoreRowExpand: () -> Unit = {},
-    onPopArtifactColumn: () -> Unit = {},
-    onPopProfileColumn: () -> Unit = {},
-    onPopDetailSubStack: () -> Unit = {},
     labelPrefix: String = "raft_back_arbiter",
 ) {
     val currentState by rememberUpdatedState(state)
     val currentExitFullscreen by rememberUpdatedState(onExitArtifactFullscreen)
     val currentRestoreExpand by rememberUpdatedState(onRestoreRowExpand)
-    val currentPopArtifact by rememberUpdatedState(onPopArtifactColumn)
-    val currentPopProfile by rememberUpdatedState(onPopProfileColumn)
-    val currentPopDetail by rememberUpdatedState(onPopDetailSubStack)
-    val action = raftArbitrateWideBack(state())
-    if (action == RaftBackArbiterAction.Existing) return
+    val action = raftArbitrateWideOverlayBack(state()) ?: return
     key(action) {
         RaftBackHandler(
             enabled = true,
             label = "${labelPrefix}_${action.diagnosticsName}",
             blocksBackSwipe = false,
         ) {
-            when (raftArbitrateWideBack(currentState())) {
+            when (raftArbitrateWideOverlayBack(currentState())) {
                 RaftBackArbiterAction.ExitArtifactFullscreen -> currentExitFullscreen()
                 RaftBackArbiterAction.RestoreRowExpand -> currentRestoreExpand()
-                RaftBackArbiterAction.PopArtifactColumn -> currentPopArtifact()
-                RaftBackArbiterAction.PopProfileColumn -> currentPopProfile()
-                RaftBackArbiterAction.PopDetailSubStack -> currentPopDetail()
-                RaftBackArbiterAction.Existing -> Unit
+                else -> Unit
             }
         }
     }
+}
+
+/**
+ * Persistent supporting-cell [RaftBackHandler] composed inside a supporting pane cell BEFORE
+ * [RaftPaneNavDisplay] / page content.
+ *
+ * Enabled strictly by `active && LocalRaftPaneGridColumnShown.current` (never re-keyed and never
+ * toggled by row-expand, fullscreen, or sibling-column open/close) so any in-page step mounted
+ * inside the cell's page content stays registered AFTER this handler across expand/restore,
+ * row-tab switches, and sibling Artifact open/close. On press, invokes [onArbitrateBack] which
+ * evaluates [raftArbitrateWideBack] on live state.
+ */
+@Composable
+internal fun RaftSupportingCellBackHandler(
+    active: Boolean,
+    label: String,
+    onArbitrateBack: () -> Unit,
+) {
+    val shown = LocalRaftPaneGridColumnShown.current
+    RaftBackHandler(
+        enabled = active && shown,
+        label = label,
+        blocksBackSwipe = false,
+        onBack = onArbitrateBack,
+    )
 }

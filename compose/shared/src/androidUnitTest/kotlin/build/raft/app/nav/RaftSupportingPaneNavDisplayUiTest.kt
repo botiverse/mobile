@@ -626,4 +626,129 @@ class RaftSupportingPaneNavDisplayUiTest {
             click("covering-back")
             assertFalse(cellPane.isOpen, "tapping leading Back closes the covering viewer")
         }
+
+    /**
+     * Regression test (PR #7244 review): with Details at `depth = 2` and an open in-page step
+     * (`RaftBackHandler` inside the `depth = 2` page), expanding another region and restoring it
+     * must NOT re-register the supporting-pane Back handler above the in-page step.
+     * Back #1 closes ONLY the in-page step (`details.entries.size == 2`); Back #2 pops `2 -> 1`.
+     */
+    @Test
+    fun inPageStepStillBeatsSupportingPaneBackAfterExpandAndRestore() =
+        runRobolectricComposeUiTest {
+            rowWidth = 1280f
+            threadOpen = true
+            val back = mountWorkspace()
+
+            click("open-details")
+            click("push-members")
+            click("open-in-page-dialog")
+            assertEquals(2, panes.details.entries.size)
+            assertTrue(inPageDialogOpen)
+
+            // Expand another column (Thread), then restore it.
+            runOnIdle { expand.expand("thread") }
+            waitForIdle()
+            assertEquals("thread", expand.region)
+            runOnIdle { expand.restore() }
+            waitForIdle()
+            assertNull(expand.region)
+
+            // Back #1: closes ONLY the in-page step; Details stays at depth = 2.
+            back()
+            assertFalse(inPageDialogOpen, "Back #1 must close only the open in-page step after expand/restore")
+            assertEquals(listOf(CHANNEL_SETTINGS_PAGE, THREAD_MEMBERS_PAGE), panes.details.entries.map { it.pageName })
+            assertEquals(0, pageBacks)
+
+            // Back #2: pops Details depth 2 -> 1.
+            back()
+            assertEquals(listOf(CHANNEL_SETTINGS_PAGE), panes.details.entries.map { it.pageName })
+            assertEquals(0, pageBacks)
+        }
+
+    /**
+     * Regression test (PR #7244 review): with Details at `depth = 2` and an open in-page step,
+     * folding into row tabs, switching away from Details, and switching back to Details must keep
+     * the in-page step registered AFTER the cell's Back handler.
+     * Back #1 closes ONLY the in-page step (`details.entries.size == 2`); Back #2 pops `2 -> 1`.
+     */
+    @Test
+    fun inPageStepStillBeatsSupportingPaneBackAfterRowTabSwitchAwayAndBack() =
+        runRobolectricComposeUiTest {
+            rowWidth = 1280f
+            threadOpen = true
+            val back = mountWorkspace()
+
+            click("open-details")
+            click("push-members")
+            click("open-in-page-dialog")
+            assertEquals(2, panes.details.entries.size)
+            assertTrue(inPageDialogOpen)
+
+            // Fold into row tabs so Details starts hidden behind the Thread tab.
+            runOnIdle { rowWidth = 420f }
+            waitForIdle()
+            assertFalse(profileShown, "Details folded behind Thread row tab")
+
+            // Switch to the Details tab -> both cell Back handler and in-page step re-enable in tree order.
+            onNodeWithText("Details", useUnmergedTree = true).performSemanticsAction(SemanticsActions.OnClick)
+            waitForIdle()
+            assertTrue(profileShown, "Details tab active")
+
+            // Switch away to Thread tab, then switch back to Details tab.
+            onNodeWithText("Thread", useUnmergedTree = true).performSemanticsAction(SemanticsActions.OnClick)
+            waitForIdle()
+            assertFalse(profileShown, "switched away from Details tab")
+
+            onNodeWithText("Details", useUnmergedTree = true).performSemanticsAction(SemanticsActions.OnClick)
+            waitForIdle()
+            assertTrue(profileShown, "switched back to Details tab")
+
+            // Back #1: closes ONLY the in-page step; Details stays at depth = 2.
+            back()
+            assertFalse(inPageDialogOpen, "Back #1 must close only the open in-page step after row-tab switch")
+            assertEquals(listOf(CHANNEL_SETTINGS_PAGE, THREAD_MEMBERS_PAGE), panes.details.entries.map { it.pageName })
+            assertEquals(0, pageBacks)
+
+            // Back #2: pops Details depth 2 -> 1.
+            back()
+            assertEquals(listOf(CHANNEL_SETTINGS_PAGE), panes.details.entries.map { it.pageName })
+            assertEquals(0, pageBacks)
+        }
+
+    /**
+     * Regression test (PR #7244 review): with Details at `depth = 2` and an open in-page step,
+     * opening the Artifact column and then closing it must NOT re-register the Details cell Back
+     * handler above the open in-page step.
+     * Back #1 closes ONLY the in-page step (`details.entries.size == 2`); Back #2 pops `2 -> 1`.
+     */
+    @Test
+    fun inPageStepStillBeatsSupportingPaneBackAfterOpeningAndClosingArtifactColumn() =
+        runRobolectricComposeUiTest {
+            rowWidth = 1280f
+            val back = mountWorkspace()
+
+            click("open-details")
+            click("push-members")
+            click("open-in-page-dialog")
+            assertEquals(2, panes.details.entries.size)
+            assertTrue(inPageDialogOpen)
+
+            // Open the Artifact column beside Details, then close the Artifact column.
+            click("open-artifact")
+            assertTrue(artifact.isOpen)
+            click("close:$RAFT_ARTIFACT_VIEWER_PAGE")
+            assertFalse(artifact.isOpen)
+
+            // Back #1: closes ONLY the in-page step; Details stays at depth = 2.
+            back()
+            assertFalse(inPageDialogOpen, "Back #1 must close only the open in-page step after Artifact open/close")
+            assertEquals(listOf(CHANNEL_SETTINGS_PAGE, THREAD_MEMBERS_PAGE), panes.details.entries.map { it.pageName })
+            assertEquals(0, pageBacks)
+
+            // Back #2: pops Details depth 2 -> 1.
+            back()
+            assertEquals(listOf(CHANNEL_SETTINGS_PAGE), panes.details.entries.map { it.pageName })
+            assertEquals(0, pageBacks)
+        }
 }

@@ -10,9 +10,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import build.raft.app.cmp.host.LocalRaftHost
-import build.raft.app.nav.RaftBackArbiter
+import build.raft.app.nav.RaftBackArbiterAction
 import build.raft.app.nav.RaftBackArbiterState
 import build.raft.app.nav.RaftSupportingPaneSlot
+import build.raft.app.nav.RaftWideOverlayBackArbiter
+import build.raft.app.nav.raftArbitrateWideBack
 import build.raft.app.resources.*
 import build.raft.app.shell.LocalRaftArtifactFullscreen
 import build.raft.app.shell.RAFT_ARTIFACT_COLUMN_CELL
@@ -100,25 +102,34 @@ internal fun ArtifactsHomeSplitLayout(
     val artifactFullscreenOwner = remember { Any() }
     val artifactOpen = artifact().isOpen
     val artifactFilling = artifactOpen && fullscreen?.isOwner(artifactFullscreenOwner) == true
-    // Single Back arbiter (#proj-mobile:#774 PR 5): Artifact fullscreen -> row expand -> visible Artifact column.
-    RaftBackArbiter(
-        state = {
-            val now = currentArtifact()
-            val fullscreenActive = now.isOpen && currentFullscreen?.isOwner(artifactFullscreenOwner) == true
-            RaftBackArbiterState(
-                active = currentActive,
-                artifactFullscreenActive = fullscreenActive,
-                rowExpanded = expand.region != null,
-                artifact = now,
-                artifactShown = artifactShownCells.isShown,
-            )
-        },
+    val backArbiterState: () -> RaftBackArbiterState = {
+        val now = currentArtifact()
+        val fullscreenActive = now.isOpen && currentFullscreen?.isOwner(artifactFullscreenOwner) == true
+        RaftBackArbiterState(
+            active = currentActive,
+            artifactFullscreenActive = fullscreenActive,
+            rowExpanded = expand.region != null,
+            artifact = now,
+            artifactShown = artifactShownCells.isShown,
+        )
+    }
+    val arbitrateSupportingBack: () -> Unit = {
+        when (raftArbitrateWideBack(backArbiterState())) {
+            RaftBackArbiterAction.ExitArtifactFullscreen -> currentFullscreen?.exitIf(artifactFullscreenOwner)
+            RaftBackArbiterAction.RestoreRowExpand -> expand.restore()
+            RaftBackArbiterAction.PopArtifactColumn -> {
+                currentFullscreen?.exitIf(artifactFullscreenOwner)
+                changeArtifact(currentArtifact().cleared())
+            }
+            else -> Unit
+        }
+    }
+    // Outer overlay/expand Back arbiter (#proj-mobile:#774 PR 5): handles ONLY Artifact fullscreen
+    // and row expand; the Artifact cell's persistent RaftSupportingCellBackHandler handles column close.
+    RaftWideOverlayBackArbiter(
+        state = backArbiterState,
         onExitArtifactFullscreen = { currentFullscreen?.exitIf(artifactFullscreenOwner) },
         onRestoreRowExpand = { expand.restore() },
-        onPopArtifactColumn = {
-            currentFullscreen?.exitIf(artifactFullscreenOwner)
-            changeArtifact(currentArtifact().cleared())
-        },
         labelPrefix = "artifacts_home_split",
     )
     val artifactColumn =
@@ -133,13 +144,13 @@ internal fun ArtifactsHomeSplitLayout(
                         RaftArtifactColumnCell(
                             pane = artifact,
                             active = active,
-                            backOn = { false },
                             onChange = changeArtifact,
                             openArtifact = openArtifact,
                             openSupporting = { name, data -> shellHost.navigator.openPage(name, data) },
                             fullscreenOwner = artifactFullscreenOwner,
                             onEnterFullscreen = { expand.restore() },
-                            handlesBack = false,
+                            handlesOverlayBack = false,
+                            onArbitrateBack = arbitrateSupportingBack,
                             page = page,
                         )
                     }

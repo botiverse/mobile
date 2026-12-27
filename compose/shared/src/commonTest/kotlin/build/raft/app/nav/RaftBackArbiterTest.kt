@@ -48,53 +48,48 @@ class RaftBackArbiterTest {
         val artifact = RaftArtifactColumnPane().open(RAFT_ARTIFACT_VIEWER_PAGE, data, profile)
 
         // 1. Artifact fullscreen wins over row expand, supporting panes, and detail sub-stack.
-        assertEquals(
-            RaftBackArbiterAction.ExitArtifactFullscreen,
-            raftArbitrateWideBack(
-                RaftBackArbiterState(
-                    artifactFullscreenActive = true,
-                    rowExpanded = true,
-                    profile = profile,
-                    profileShown = true,
-                    artifact = artifact,
-                    artifactShown = true,
-                    detailSubStackDepth = 3,
-                    detailSubStackShown = true,
-                ),
-            ),
-        )
+        val fullscreenState =
+            RaftBackArbiterState(
+                artifactFullscreenActive = true,
+                rowExpanded = true,
+                profile = profile,
+                profileShown = true,
+                artifact = artifact,
+                artifactShown = true,
+                detailSubStackDepth = 3,
+                detailSubStackShown = true,
+            )
+        assertEquals(RaftBackArbiterAction.ExitArtifactFullscreen, raftArbitrateWideBack(fullscreenState))
+        assertEquals(RaftBackArbiterAction.ExitArtifactFullscreen, raftArbitrateWideOverlayBack(fullscreenState))
 
         // 2. Row expand wins over supporting panes and detail sub-stack once fullscreen is off.
-        assertEquals(
-            RaftBackArbiterAction.RestoreRowExpand,
-            raftArbitrateWideBack(
-                RaftBackArbiterState(
-                    artifactFullscreenActive = false,
-                    rowExpanded = true,
-                    profile = profile,
-                    profileShown = true,
-                    artifact = artifact,
-                    artifactShown = true,
-                    detailSubStackDepth = 3,
-                    detailSubStackShown = true,
-                ),
-            ),
-        )
+        val expandState =
+            RaftBackArbiterState(
+                artifactFullscreenActive = false,
+                rowExpanded = true,
+                profile = profile,
+                profileShown = true,
+                artifact = artifact,
+                artifactShown = true,
+                detailSubStackDepth = 3,
+                detailSubStackShown = true,
+            )
+        assertEquals(RaftBackArbiterAction.RestoreRowExpand, raftArbitrateWideBack(expandState))
+        assertEquals(RaftBackArbiterAction.RestoreRowExpand, raftArbitrateWideOverlayBack(expandState))
 
-        // 3. Top visible supporting pane wins over detail sub-stack (Artifact opened after profile).
-        assertEquals(
-            RaftBackArbiterAction.PopArtifactColumn,
-            raftArbitrateWideBack(
-                RaftBackArbiterState(
-                    profile = profile,
-                    profileShown = true,
-                    artifact = artifact,
-                    artifactShown = true,
-                    detailSubStackDepth = 3,
-                    detailSubStackShown = true,
-                ),
-            ),
-        )
+        // 3. Top visible supporting pane wins over detail sub-stack (Artifact opened after profile);
+        //    overlay arbiter returns null so supporting cell handlers stay ordered below in-page steps.
+        val artifactSupportingState =
+            RaftBackArbiterState(
+                profile = profile,
+                profileShown = true,
+                artifact = artifact,
+                artifactShown = true,
+                detailSubStackDepth = 3,
+                detailSubStackShown = true,
+            )
+        assertEquals(RaftBackArbiterAction.PopArtifactColumn, raftArbitrateWideBack(artifactSupportingState))
+        assertEquals(null, raftArbitrateWideOverlayBack(artifactSupportingState))
 
         // 3b. Once Artifact is closed, visible profile/details supporting column pops next.
         assertEquals(

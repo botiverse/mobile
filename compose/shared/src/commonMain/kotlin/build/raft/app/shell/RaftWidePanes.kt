@@ -32,13 +32,16 @@ import build.raft.app.cmp.host.RaftCmpNavigator
 import build.raft.app.cmp.host.RaftPageOpenTransition
 import build.raft.app.compat.pager.RaftPageRegistry
 import build.raft.app.nav.LocalRaftPaneContext
-import build.raft.app.nav.RaftBackArbiter
+import build.raft.app.nav.RaftBackArbiterAction
 import build.raft.app.nav.RaftBackArbiterState
 import build.raft.app.nav.RaftPagePresentation
 import build.raft.app.nav.RaftPaneContext
 import build.raft.app.nav.RaftPaneNavDisplay
 import build.raft.app.nav.RaftPanePlacement
+import build.raft.app.nav.RaftSupportingCellBackHandler
 import build.raft.app.nav.RaftSupportingPaneSlot
+import build.raft.app.nav.RaftWideOverlayBackArbiter
+import build.raft.app.nav.raftArbitrateWideBack
 import build.raft.app.nav.raftEffectivePaneContext
 import build.raft.app.nav.raftPagePresentation
 import build.raft.app.nav.raftPaneHeadChrome
@@ -561,8 +564,11 @@ internal fun raftProfileColumn(
  * - [RaftPagePresentation.FullWindow] (including outbound browser), [RaftPagePresentation.DialogLightbox],
  *   and [RaftPagePresentation.DetailSubStack] escape cleanly to the outer window navigator.
  *
- * When hosted inside [RaftWorkspaceDetailGrid], [handlesBack] is `false` because the enclosing
- * [RaftBackArbiter] governs Back across sibling columns.
+ * Back handling registers a persistent [RaftSupportingCellBackHandler] inside this cell BEFORE
+ * [RaftPaneNavDisplay], enabled strictly by `active && LocalRaftPaneGridColumnShown.current` so
+ * in-page steps (e.g., Add Member) stay ordered above it across expand/restore, row-tab switches,
+ * and sibling Artifact open/close. On press, it delegates to [onArbitrateBack] (running
+ * [raftArbitrateWideBack] on live state).
  */
 @Composable
 internal fun RaftProfileColumnCellStack(
@@ -573,10 +579,10 @@ internal fun RaftProfileColumnCellStack(
     openDetail: (String, JsonObject) -> Boolean = { _, _ -> false },
     /** An Artifact opened from the cell: the Artifact column where there is one, else the platform stack. */
     openArtifact: ((String, JsonObject) -> Unit)? = null,
-    /** Whether Back is the column's at all (used only when [handlesBack] is true). */
+    /** Whether Back is the column's at all (used only when [onArbitrateBack] is null). */
     backOn: () -> Boolean = { true },
-    /** True only when hosted standalone without an enclosing [RaftBackArbiter]. */
-    handlesBack: Boolean = false,
+    /** Shared [raftArbitrateWideBack] dispatcher supplied by the enclosing [RaftWorkspaceDetailGrid]. */
+    onArbitrateBack: (() -> Unit)? = null,
     /** The tab an agent's profile page of the profile cell shows, by its entry id ([LocalRaftProfileAgentTabReport]). */
     onAgentTab: ((Long, String) -> Unit)? = null,
     page: @Composable (entry: RaftPaneEntry, active: Boolean) -> Unit = { entry, pageActive ->
@@ -597,26 +603,36 @@ internal fun RaftProfileColumnCellStack(
     val currentOpenArtifact by rememberUpdatedState(openArtifact)
     val currentOnAgentTab by rememberUpdatedState(onAgentTab)
     val currentBackOn by rememberUpdatedState(backOn)
+    val currentOnArbitrateBack by rememberUpdatedState(onArbitrateBack)
     val currentActive by rememberUpdatedState(active)
     val reportsAgentTab = cell == RaftProfileColumnCell.Profile && onAgentTab != null
     val platform = LocalRaftHost.current.navigator
     val shown = LocalRaftPaneGridColumnShown.current
     val currentShown by rememberUpdatedState(shown)
-    if (handlesBack) {
-        RaftBackArbiter(
-            state = {
-                val now = currentPanes()
-                RaftBackArbiterState(
-                    active = currentActive,
-                    profile = now,
-                    profileShown = currentShown && now.backCell == cell && currentBackOn(),
-                )
-            },
-            onPopProfileColumn = { currentOnChange(currentPanes().back()) },
-            labelPrefix = "wide_profile_cell_${cell.id}",
-        )
-    }
     val stack = panes().stack(cell)
+    RaftSupportingCellBackHandler(
+        active = active && stack.isOpen,
+        label = "wide_profile_cell_${cell.id}",
+        onArbitrateBack = {
+            val shared = currentOnArbitrateBack
+            if (shared != null) {
+                shared()
+            } else {
+                val now = currentPanes()
+                val action =
+                    raftArbitrateWideBack(
+                        RaftBackArbiterState(
+                            active = currentActive,
+                            profile = now,
+                            profileShown = currentShown && now.backCell == cell && currentBackOn(),
+                        ),
+                    )
+                if (action == RaftBackArbiterAction.PopProfileColumn) {
+                    currentOnChange(now.back())
+                }
+            }
+        },
+    )
     RaftPaneNavDisplay(
         entries = stack.entries,
         placement = RaftPanePlacement.Supporting,
@@ -732,16 +748,18 @@ internal fun raftArtifactColumn(content: @Composable () -> Unit): RaftPaneGridCo
  *   in place, [RaftSupportingPaneSlot.Profile]/[RaftSupportingPaneSlot.Details] exit fullscreen and
  *   delegate to [openSupporting], and outbound `RAFT_IN_APP_BROWSER_PAGE` / `DialogLightbox` /
  *   `FullWindow` escape cleanly to the outer window navigator.
- * - Pass `handlesBack = false` when an enclosing [RaftBackArbiter] ([RaftWorkspaceDetailGrid],
- *   `ArtifactsHomeSplitLayout`) governs Back across sibling columns; standalone callers
- *   (`RaftActivityArtifactDetailPane`) leave `handlesBack = true` so this cell mounts a single
- *   [RaftBackArbiter] for fullscreen + column close.
+ * - Registers a persistent [RaftSupportingCellBackHandler] BEFORE [RaftPaneNavDisplay], enabled
+ *   strictly by `active && LocalRaftPaneGridColumnShown.current`, invoking [onArbitrateBack] (or
+ *   [raftArbitrateWideBack] standalone) so in-page dialogs always beat column close.
+ * - Pass `handlesOverlayBack = false` when an enclosing [RaftWideOverlayBackArbiter]
+ *   ([RaftWorkspaceDetailGrid], `ArtifactsHomeSplitLayout`) already owns fullscreen + row-expand;
+ *   standalone callers (`RaftActivityArtifactDetailPane`) leave `handlesOverlayBack = true`.
  */
 @Composable
 internal fun RaftArtifactColumnCell(
     pane: () -> RaftArtifactColumnPane,
     active: Boolean,
-    backOn: () -> Boolean,
+    backOn: () -> Boolean = { true },
     onChange: (RaftArtifactColumnPane) -> Unit,
     /** Another Artifact opened from the viewer: in its place, above the profile column's pages as they are now. */
     openArtifact: (String, JsonObject) -> Unit,
@@ -752,8 +770,10 @@ internal fun RaftArtifactColumnCell(
     fullscreenOwner: Any = remember { Any() },
     /** Called when entering in-window full screen (e.g. to clear any active row-level expand first). */
     onEnterFullscreen: (() -> Unit)? = null,
-    /** False when an enclosing [RaftBackArbiter] owns Back across sibling columns; true for standalone callers. */
-    handlesBack: Boolean = true,
+    /** False when an enclosing [RaftWideOverlayBackArbiter] owns fullscreen/row-expand; true for standalone callers. */
+    handlesOverlayBack: Boolean = true,
+    /** Shared [raftArbitrateWideBack] dispatcher supplied by the enclosing grid; null for standalone callers. */
+    onArbitrateBack: (() -> Unit)? = null,
     page: @Composable (entry: RaftPaneEntry, active: Boolean) -> Unit,
 ) {
     val currentPane by rememberUpdatedState(pane)
@@ -762,6 +782,7 @@ internal fun RaftArtifactColumnCell(
     val currentOpenSupporting by rememberUpdatedState(openSupporting)
     val currentOnEnterFullscreen by rememberUpdatedState(onEnterFullscreen)
     val currentBackOn by rememberUpdatedState(backOn)
+    val currentOnArbitrateBack by rememberUpdatedState(onArbitrateBack)
     val currentActive by rememberUpdatedState(active)
     val platform = LocalRaftHost.current.navigator
     val shown = LocalRaftPaneGridColumnShown.current
@@ -780,8 +801,9 @@ internal fun RaftArtifactColumnCell(
     LaunchedEffect(fullscreen, fullscreenOwner, active, entry != null) {
         if (!active || entry == null) fullscreen?.exitIf(fullscreenOwner)
     }
-    if (handlesBack) {
-        RaftBackArbiter(
+    if (entry == null) return
+    if (handlesOverlayBack) {
+        RaftWideOverlayBackArbiter(
             state = {
                 val now = currentPane()
                 val fullscreenActive = now.isOpen && currentActive && currentFullscreen?.isOwner(currentFullscreenOwner) == true
@@ -793,14 +815,33 @@ internal fun RaftArtifactColumnCell(
                 )
             },
             onExitArtifactFullscreen = { currentFullscreen?.exitIf(currentFullscreenOwner) },
-            onPopArtifactColumn = {
-                currentFullscreen?.exitIf(currentFullscreenOwner)
-                currentOnChange(currentPane().cleared())
-            },
             labelPrefix = "wide_artifact_cell",
         )
     }
-    if (entry == null) return
+    RaftSupportingCellBackHandler(
+        active = active,
+        label = "wide_artifact_cell",
+        onArbitrateBack = {
+            val shared = currentOnArbitrateBack
+            if (shared != null) {
+                shared()
+            } else {
+                val now = currentPane()
+                val action =
+                    raftArbitrateWideBack(
+                        RaftBackArbiterState(
+                            active = currentActive,
+                            artifact = now,
+                            artifactShown = currentShown && currentBackOn(),
+                        ),
+                    )
+                if (action == RaftBackArbiterAction.PopArtifactColumn) {
+                    currentFullscreen?.exitIf(currentFullscreenOwner)
+                    currentOnChange(now.cleared())
+                }
+            }
+        },
+    )
     val expandControl =
         if (fullscreen != null) {
             RaftArtifactExpandControl(
@@ -964,35 +1005,44 @@ internal fun RaftWorkspaceDetailGrid(
             }
         }
     val openArtifact: (String, JsonObject) -> Unit = remember { { name: String, data: JsonObject -> changeArtifact(currentArtifact().open(name, data, currentPanes())) } }
-    // Single wide-screen Back arbiter (#proj-mobile:#774 PR 5): governs Artifact fullscreen ->
-    // row expand -> top visible Supporting pane (last-opened across Artifact vs Profile/Details,
-    // filtered by LocalRaftPaneGridColumnShown). Composed before RaftPaneGrid so top-page internal
-    // handlers (dialogs, inline editors, WebView history) naturally run first.
-    RaftBackArbiter(
-        state = {
-            val currentArtifactValue = currentArtifact()
-            val currentPanesValue = currentPanes()
-            val fullscreenActive =
-                currentArtifactDeclared &&
-                    currentArtifactValue.isOpen &&
-                    currentArtifactFullscreen?.isOwner(artifactFullscreenOwner) == true
-            RaftBackArbiterState(
-                active = currentActive,
-                artifactFullscreenActive = fullscreenActive,
-                rowExpanded = expand.region != null,
-                profile = currentPanesValue,
-                profileShown = currentProfileDeclared && profileShownCells.isShown,
-                artifact = currentArtifactValue,
-                artifactShown = currentArtifactDeclared && artifactShownCells.isShown,
-            )
-        },
+    val backArbiterState: () -> RaftBackArbiterState = {
+        val currentArtifactValue = currentArtifact()
+        val currentPanesValue = currentPanes()
+        val fullscreenActive =
+            currentArtifactDeclared &&
+                currentArtifactValue.isOpen &&
+                currentArtifactFullscreen?.isOwner(artifactFullscreenOwner) == true
+        RaftBackArbiterState(
+            active = currentActive,
+            artifactFullscreenActive = fullscreenActive,
+            rowExpanded = expand.region != null,
+            profile = currentPanesValue,
+            profileShown = currentProfileDeclared && profileShownCells.isShown,
+            artifact = currentArtifactValue,
+            artifactShown = currentArtifactDeclared && artifactShownCells.isShown,
+        )
+    }
+    val arbitrateSupportingBack: () -> Unit = {
+        when (raftArbitrateWideBack(backArbiterState())) {
+            RaftBackArbiterAction.ExitArtifactFullscreen -> currentArtifactFullscreen?.exitIf(artifactFullscreenOwner)
+            RaftBackArbiterAction.RestoreRowExpand -> expand.restore()
+            RaftBackArbiterAction.PopArtifactColumn -> {
+                currentArtifactFullscreen?.exitIf(artifactFullscreenOwner)
+                changeArtifact(currentArtifact().cleared())
+            }
+            RaftBackArbiterAction.PopProfileColumn -> change(currentPanes().back())
+            RaftBackArbiterAction.PopDetailSubStack,
+            RaftBackArbiterAction.Existing -> Unit
+        }
+    }
+    // Outer overlay/expand Back arbiter (#proj-mobile:#774 PR 5): handles ONLY Artifact fullscreen
+    // and row expand so restoring never re-registers supporting-pane handlers above open in-page steps.
+    // Supporting cells register their own persistent RaftSupportingCellBackHandler BEFORE their
+    // RaftPaneNavDisplay and invoke arbitrateSupportingBack (powered by raftArbitrateWideBack).
+    RaftWideOverlayBackArbiter(
+        state = backArbiterState,
         onExitArtifactFullscreen = { currentArtifactFullscreen?.exitIf(artifactFullscreenOwner) },
         onRestoreRowExpand = { expand.restore() },
-        onPopArtifactColumn = {
-            currentArtifactFullscreen?.exitIf(artifactFullscreenOwner)
-            changeArtifact(currentArtifact().cleared())
-        },
-        onPopProfileColumn = { change(currentPanes().back()) },
         labelPrefix = "wide_detail_grid",
     )
     // The columns' pages are the shell's, not the conversation's: they get this host, not the pane wrapper below.
@@ -1012,7 +1062,7 @@ internal fun RaftWorkspaceDetailGrid(
                             onChange = change,
                             openDetail = openDetail,
                             openArtifact = openArtifact,
-                            handlesBack = false,
+                            onArbitrateBack = arbitrateSupportingBack,
                             onAgentTab = onAgentTab,
                             page = page,
                         )
@@ -1031,13 +1081,13 @@ internal fun RaftWorkspaceDetailGrid(
                         RaftArtifactColumnCell(
                             pane = artifact,
                             active = active,
-                            backOn = { false },
                             openArtifact = openArtifact,
                             onChange = changeArtifact,
                             openSupporting = { name, data -> change(currentPanes().open(name, data)) },
                             fullscreenOwner = artifactFullscreenOwner,
                             onEnterFullscreen = { expand.restore() },
-                            handlesBack = false,
+                            handlesOverlayBack = false,
+                            onArbitrateBack = arbitrateSupportingBack,
                             page = page,
                         )
                     }
