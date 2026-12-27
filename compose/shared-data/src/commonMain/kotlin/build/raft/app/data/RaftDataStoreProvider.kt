@@ -4,6 +4,9 @@ import build.raft.app.RaftCoreInternalApi
 import build.raft.app.model.AgentStatus
 import build.raft.app.model.MemberId
 import build.raft.app.model.ServerId
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 import kotlin.concurrent.Volatile
 
@@ -21,6 +24,7 @@ import kotlin.concurrent.Volatile
     val avatarCacheRuntime: RaftAvatarCacheRuntime
     val apiEnvironmentStore: SharedApiEnvironmentStore
     val channelAuthorityStore: SharedChannelAuthorityStore
+    val channelEntityStore: SharedChannelEntityStore
 
     fun ensureServerModelLabelCatalog(serverId: String)
 
@@ -44,11 +48,29 @@ import kotlin.concurrent.Volatile
  */
 @RaftCoreInternalApi object RaftDataStoreRegistry {
     @Volatile
-    private var currentProvider: () -> RaftDataStoreProvider? = { null }
+    private var currentProviderAccessor: () -> RaftDataStoreProvider? = { null }
 
-    fun bindCurrentProvider(provider: () -> RaftDataStoreProvider?) {
-        currentProvider = provider
+    private val mutableCurrentProvider = MutableStateFlow<RaftDataStoreProvider?>(null)
+
+    /**
+     * Live observable reference to the active [RaftDataStoreProvider] so root Compose wrappers
+     * (e.g. `ProvideProcessChannelEntityStore`) can subscribe without eagerly creating the
+     * provider on unauthenticated pages or tests.
+     */
+    val currentProvider: StateFlow<RaftDataStoreProvider?> = mutableCurrentProvider.asStateFlow()
+
+    fun bindCurrentProvider(
+        provider: () -> RaftDataStoreProvider?,
+        initial: RaftDataStoreProvider? = null,
+    ) {
+        currentProviderAccessor = provider
+        mutableCurrentProvider.value = initial
     }
 
-    fun currentOrNull(): RaftDataStoreProvider? = currentProvider()
+    /** Called by `RaftSharedStoreRegistry` when the process provider is created or cleared in tests. */
+    fun notifyProviderChanged(provider: RaftDataStoreProvider?) {
+        mutableCurrentProvider.value = provider
+    }
+
+    fun currentOrNull(): RaftDataStoreProvider? = currentProviderAccessor()
 }

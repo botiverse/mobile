@@ -69,6 +69,11 @@ private object SharedHomeIdentityPersistSpec :
             return reduced
         }
         val pruned = snapshot.pruneForHomeIdentityPersist()
+        RaftDataStoreRegistry.currentOrNull()?.channelEntityStore?.seedOffline(
+            serverId = serverId,
+            entities = pruned.channels.mapNotNull { it.toCanonicalChannelEntity(serverId) },
+            onlyIfAbsent = true,
+        )
         return reduced.copy(
             content =
                 SharedHomeContentState.Content(

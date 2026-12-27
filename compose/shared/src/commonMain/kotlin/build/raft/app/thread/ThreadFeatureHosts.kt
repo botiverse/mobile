@@ -10,7 +10,9 @@ import build.raft.app.LocalPendingMentionTargetMap
 import build.raft.app.LocalRaftArtifactOpenConversation
 import build.raft.app.members.LocalRaftChannelJointServers
 import build.raft.app.LocalRaftBridgeSyncAudience
+import build.raft.app.LocalChannelEntityStore
 import build.raft.app.LocalRaftChannelKinds
+import build.raft.app.rememberChannelEntityComposeSourceOrAmbient
 import build.raft.app.rememberRaftBridgeSyncAudienceState
 import build.raft.app.members.LocalRaftJointActorSurface
 import build.raft.app.members.LocalRaftMemberAppBotResolver
@@ -714,6 +716,7 @@ internal fun rememberThreadProvidedValues(
             // One channel-kind glyph per channel (forward targets, composer suggestions). Read
             // from values this lambda already captures (see the JVM-limit note below).
             LocalRaftChannelKinds provides rememberRaftChannelKindsState(sharedHomeStore.homeStateForPage()),
+            LocalChannelEntityStore provides rememberChannelEntityComposeSourceOrAmbient(sharedStores.channelEntityStore),
             LocalRaftBridgeSyncAudience provides rememberRaftBridgeSyncAudienceState(sharedHomeStore.homeStateForPage()),
             LocalRaftMemberPreviewCardSource provides memberPreviewCardSource,
             LocalThreadAppLinkPreviewHost provides appLinkPreviewHost,

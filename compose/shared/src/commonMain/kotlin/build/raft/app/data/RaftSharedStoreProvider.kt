@@ -406,6 +406,7 @@ internal class RaftSharedStoreFactoryBindingHandle internal constructor(
 internal class RaftSharedStoreRegistryState<T : Any, A>(
     private val defaultFactory: (A) -> T,
     private val updateExisting: (T, A) -> Unit,
+    private val onInstanceChanged: ((T?) -> Unit)? = null,
 ) {
     private data class BoundFactory<A, T : Any>(
         val token: Any,
@@ -462,6 +463,7 @@ internal class RaftSharedStoreRegistryState<T : Any, A>(
     private fun create(arguments: A): T {
         val created = (boundFactory?.factory ?: defaultFactory)(arguments)
         instance = created
+        onInstanceChanged?.invoke(created)
         return created
     }
 
@@ -470,6 +472,7 @@ internal class RaftSharedStoreRegistryState<T : Any, A>(
         synchronized(lock) {
             instance = null
             boundFactory = null
+            onInstanceChanged?.invoke(null)
         }
     }
 }
@@ -477,8 +480,9 @@ internal class RaftSharedStoreRegistryState<T : Any, A>(
 internal class RaftSharedStoreRegistryAccess<T : Any, A>(
     defaultFactory: (A) -> T,
     updateExisting: (T, A) -> Unit,
+    onInstanceChanged: ((T?) -> Unit)? = null,
 ) {
-    private val state = RaftSharedStoreRegistryState(defaultFactory, updateExisting)
+    private val state = RaftSharedStoreRegistryState(defaultFactory, updateExisting, onInstanceChanged)
 
     fun currentOrNull(): T? = state.currentOrNull()
 
@@ -785,6 +789,15 @@ internal class RaftSharedStoreProvider private constructor(
                 applyChannelAuthorityRefreshedToHomeStores(serverId, channelId, authority)
             },
             logger = sharedInfoLogger("SlockChannelAuthority", "channel_authority"),
+        )
+    /**
+     * Process-wide canonical channel entity store (`#proj-mobile:#778`), sibling to
+     * [channelAuthorityStore]: single source of truth for non-DM channel metadata across Home,
+     * Thread headers, Channel Settings, Activity, Tasks, Search/Saved, and Artifacts.
+     */
+    override val channelEntityStore: SharedChannelEntityStore =
+        SharedChannelEntityStore(
+            logger = sharedInfoLogger("SlockChannelEntity", "channel_entity"),
         )
     /**
      * Activity's "To answer" store (`botiverse/slock#17252/#17261`, behind `to_answer_list`):
@@ -1527,6 +1540,7 @@ internal class RaftSharedStoreProvider private constructor(
                 artifactsHomeSnapshotCache.clear()
                 build.raft.app.settings.SettingsFeedbackTicketSummaryCache.clear()
                 channelAuthorityStore.clear()
+                channelEntityStore.clear()
                 build.raft.app.data.realtime.RealtimeSyncResumeRefresh.resetAll()
             },
             logger = sharedInfoLogger("CanonicalMessageV2Store", "canonical_v2_access_evict"),
@@ -2754,7 +2768,18 @@ internal class RaftSharedStoreProvider private constructor(
                         updateDescription = update.updateDescription,
                         channelType = update.channelType,
                         guestVisible = update.guestVisible,
+                        archived = update.archived,
                     )
+                }
+            }
+
+            override suspend fun applyChannelDeletes(
+                serverId: String,
+                channelIds: Set<ChannelId>,
+            ) {
+                val targetServerId = ServerId(serverId)
+                channelIds.forEach { channelId ->
+                    channelEntityStore.evictIfUnarchived(targetServerId, channelId)
                 }
             }
 
@@ -4089,6 +4114,7 @@ internal class RaftSharedStoreProvider private constructor(
                 }
                 shellConversationIdentityHubs.entries().forEach { (_, hub) -> hub.clear() }
                 channelAuthorityStore.clear()
+                channelEntityStore.clear()
                 toAnswerStore.clear()
                 activityPinsStore.clear()
                 shellPeerReadReceiptStores.entries().forEach { (_, store) ->
@@ -4158,15 +4184,29 @@ internal class RaftSharedStoreProvider private constructor(
         // Drop the Tasks tab unread dot on sign-out, account switch, or environment change (#triage:#757).
         threadSendScope.launch {
             var seenInitial = false
+            var previousUserId: String? = null
+            var previousEnvKey: String? = null
             combine(
                 raftStoredSessionFlow(authStore.authSessionEvents) { authStore.readSession() }.map { it?.user?.id },
                 apiEnvironmentStore.state.map { it.apiBaseUrl.trim().trimEnd('/') },
             ) { userId, envKey -> userId to envKey }
                 .distinctUntilChanged()
-                .collect { (userId, _) ->
+                .collect { (userId, envKey) ->
                     if (seenInitial || userId == null) {
                         followedTaskUnreadStore.clear()
                     }
+                    // Clear canonical channel entities on sign-out, account switch, or environment
+                    // change, never on fresh sign-in (`null -> userId` within the same environment),
+                    // which would race and drop the newly signed-in user's first `GET /channels`.
+                    val shouldClearChannelEntities =
+                        userId == null ||
+                            (previousUserId != null && previousUserId != userId) ||
+                            (previousEnvKey != null && previousEnvKey != envKey)
+                    if (shouldClearChannelEntities) {
+                        channelEntityStore.clear()
+                    }
+                    previousUserId = userId
+                    previousEnvKey = envKey
                     seenInitial = true
                 }
         }
@@ -4241,6 +4281,7 @@ internal class RaftSharedStoreProvider private constructor(
                 // Step 4: the server's conversation identities (names, avatars, DM peers) in every shell.
                 shellConversationIdentityHubs.entries().forEach { (_, hub) -> hub.dropServer(grant.serverId) }
                 channelAuthorityStore.resetServer(grant.serverId)
+                channelEntityStore.resetServer(grant.serverId)
                 toAnswerStore.resetServer(grant.serverId)
                 activityPinsStore.resetServer(grant.serverId)
                 shellPeerReadReceiptStores.entries().forEach { (_, store) ->
@@ -4423,6 +4464,7 @@ internal class RaftSharedStoreProvider private constructor(
                     build.raft.app.data.realtime.ProcessRaftSocketDowntime.reset()
                     shellConversationIdentityHubs.entries().forEach { (_, hub) -> hub.clear() }
                     channelAuthorityStore.clear()
+                    channelEntityStore.clear()
                     toAnswerStore.clear()
                     activityPinsStore.clear()
                     clearActiveServerSelectionsIfUnchanged(receipts)
@@ -4566,6 +4608,9 @@ internal class RaftSharedStoreProvider private constructor(
             val detail = storedConversationDetails.read(owner, channelId) ?: continue
             // The account / selection may have moved while the row was read.
             if (captureThreadReplyCacheIdentity(scope) != identity) return published
+            detail.toCanonicalChannelEntity(ServerId(identity.serverId))?.let { entity ->
+                channelEntityStore.seedOffline(ServerId(identity.serverId), listOf(entity), onlyIfAbsent = true)
+            }
             if (storedConversationDetails.restore(owner, channelId, conversationIdentityHub(scope), detail)) {
                 published += 1
             }
@@ -6119,15 +6164,31 @@ internal class RaftSharedStoreProvider private constructor(
         updateDescription: Boolean = false,
         channelType: String? = null,
         guestVisible: Boolean? = null,
+        archived: Boolean? = null,
+        hasAnnouncement: Boolean? = null,
     ) {
         val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
         val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
         val cleanName = name?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
         val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
         val cleanType = channelType.normalizedNonDmChannelTypeOrNull()
-        if (cleanName == null && !updateDescription && cleanType == null && guestVisible == null) return
         val normalizedServerId = ServerId(cleanServerId)
         val normalizedChannelId = ChannelId(cleanChannelId)
+        channelEntityStore.applyPatch(
+            serverId = normalizedServerId,
+            channelId = normalizedChannelId,
+            patch =
+                ChannelEntityPatch(
+                    name = cleanName,
+                    description = cleanDescription,
+                    updateDescription = updateDescription,
+                    channelType = cleanType,
+                    visitorVisible = guestVisible,
+                    archived = archived,
+                    hasAnnouncement = hasAnnouncement,
+                ),
+        )
+        if (cleanName == null && !updateDescription && cleanType == null && guestVisible == null) return
         val oldName =
             if (cleanName != null) {
                 homeStores.entries().firstNotNullOfOrNull { (_, store) ->
@@ -7750,6 +7811,8 @@ internal class RaftSharedStoreProvider private constructor(
                                 updateDescription = event.channelDescriptionPresent,
                                 channelType = event.channelType,
                                 guestVisible = event.channelGuestVisible,
+                                archived = event.channelArchived,
+                                hasAnnouncement = event.channelAnnouncement?.let { !it.artifactId.isNullOrBlank() },
                             )
                         }
                         owner.installTaskUpdatedSink { serverId, previous, task ->
@@ -8027,14 +8090,6 @@ internal class AppShellActivePagerOwner {
 private object ProcessServerThemeFollowKey
 
 internal object RaftSharedStoreRegistry {
-    init {
-        RaftDataStoreRegistry.bindCurrentProvider(::currentOrNull)
-        RaftImageCacheHooks.clearImageCaches = ::raftClearImageCaches
-        RaftImageCacheHooks.evictAttachmentImageCaches = ::raftEvictAttachmentImageCaches
-        RaftImageCacheHooks.clearAttachmentImageCaches = ::raftClearAttachmentImageCaches
-        RaftWebViewAuthStorageHooks.clearAuthStorage = { build.raft.app.raftClearWebViewAuthStorage() }
-    }
-
     private val productionFactory =
         RaftSharedStoreProviderFactory { request ->
             RaftSharedStoreProvider.create(
@@ -8049,7 +8104,16 @@ internal object RaftSharedStoreRegistry {
             updateExisting = { provider, request ->
                 provider.updateEventBus(request.eventBus, request.source)
             },
+            onInstanceChanged = RaftDataStoreRegistry::notifyProviderChanged,
         )
+
+    init {
+        RaftDataStoreRegistry.bindCurrentProvider(provider = ::currentOrNull, initial = null)
+        RaftImageCacheHooks.clearImageCaches = ::raftClearImageCaches
+        RaftImageCacheHooks.evictAttachmentImageCaches = ::raftEvictAttachmentImageCaches
+        RaftImageCacheHooks.clearAttachmentImageCaches = ::raftClearAttachmentImageCaches
+        RaftWebViewAuthStorageHooks.clearAuthStorage = { build.raft.app.raftClearWebViewAuthStorage() }
+    }
 
     fun currentOrNull(): RaftSharedStoreProvider? = access.currentOrNull()
 

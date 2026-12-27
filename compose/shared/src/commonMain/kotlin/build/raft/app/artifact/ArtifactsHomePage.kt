@@ -376,6 +376,7 @@ internal fun ArtifactsHomeRoute(pageVisibleResumeTick: Int = 0, pageVisible: Boo
         LocalArtifactScreenshotReader provides screenshots,
         LocalArtifactsLiveAgentNames provides liveAgentNames,
         LocalArtifactPinHost provides artifactPinHost,
+        LocalChannelEntityStore provides rememberChannelEntityComposeSourceOrAmbient(sharedStores.channelEntityStore),
     ) {
         ArtifactsHomeSplitLayout(
             wide = wide,

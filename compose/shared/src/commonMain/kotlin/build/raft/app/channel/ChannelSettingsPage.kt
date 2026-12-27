@@ -1029,6 +1029,7 @@ private fun ChannelSettingsPageScreen() {
         )
     }
     val imBridgeState by settingsStore.imBridge.state.collectAsState()
+    ProvideChannelEntityStore(sharedStores.channelEntityStore) {
     Box(modifier = Modifier.fillMaxSize()) {
         ChannelSettingsScaffold(
             refreshing =
@@ -1255,6 +1256,7 @@ private fun ChannelSettingsPageScreen() {
                 onClose = { sosStore = null }
             )
         }
+    }
     }
 }
 
