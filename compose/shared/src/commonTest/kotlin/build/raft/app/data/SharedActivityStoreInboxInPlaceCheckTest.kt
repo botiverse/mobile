@@ -983,14 +983,15 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         //    its ~30s re-check is the audit's one check, still trigger position_audit (`audits scheduled == checks with
         //    trigger position_audit`).
         val baseRow = channelRow.copy(readStateLatestActivitySeq = "10")
-        val auditServedUnread = baseRow.copy(latestActivitySeq = "15", readStateLatestActivitySeq = "15", unreadCount = 1)
-        val convergedAt15 = baseRow.copy(latestActivitySeq = "15", readStateLatestActivitySeq = "15", unreadCount = 0)
+        val auditSeq = (10L + ActivityPositionAuditEvery).toString()
+        val auditServedUnread = baseRow.copy(latestActivitySeq = auditSeq, readStateLatestActivitySeq = auditSeq, unreadCount = 1)
+        val convergedAtAuditSeq = baseRow.copy(latestActivitySeq = auditSeq, readStateLatestActivitySeq = auditSeq, unreadCount = 0)
         val auditFixture =
             loadedStoreWithRows(
                 listAnswers = listOf(listOf(baseRow)),
                 rowAnswers = listOf(
                     DataResult.Content(snapshot(listOf(auditServedUnread))),
-                    DataResult.Content(snapshot(listOf(convergedAt15))),
+                    DataResult.Content(snapshot(listOf(convergedAtAuditSeq))),
                 ),
                 readingOnSight = { setOf("channel-1") },
                 rowPosition = true,
@@ -1070,11 +1071,17 @@ class SharedActivityStoreInboxInPlaceCheckTest {
         val dedupeShown = dedupe.store.state.value.snapshot!!.items.first { it.key == channelRow.key }
         assertEquals("${dedupeShown.unreadCount}/0", dedupe.sent.last().check.fields()["unread"])
 
-        // 3. sync_inbox_rows conflict (scope=sync_row) also triggers a 30s follow-up.
+        // 3. sync_inbox_rows conflict (scope=sync_row) also triggers a 30s follow-up
+        //    (with ActivityPositionAuditEvery = 1, the 2s position audit also reads once before the 30s follow-up).
+        val convergedAt11 = baseRow.copy(latestActivitySeq = "11", unreadCount = 0)
         val syncFixture =
             loadedStoreWithRows(
                 listAnswers = listOf(listOf(baseRow)),
-                rowAnswers = listOf(DataResult.Content(snapshot(listOf(baseRow.copy(latestActivitySeq = "11", unreadCount = 0))))),
+                rowAnswers =
+                    listOf(
+                        DataResult.Content(snapshot(listOf(convergedAt11))),
+                        DataResult.Content(snapshot(listOf(convergedAt11))),
+                    ),
                 readingOnSight = { setOf("channel-1") },
                 rowPosition = true,
             )
@@ -1092,7 +1099,7 @@ class SharedActivityStoreInboxInPlaceCheckTest {
 
         advanceTimeBy(ActivitySelectedReadFollowupDelayMillis)
         runCurrent()
-        assertEquals(1, syncFixture.inbox.rowReads.size)
+        assertEquals(2, syncFixture.inbox.rowReads.size)
         val syncFollowup = syncFixture.sent.last().check
         assertEquals("match", syncFollowup.result)
         assertEquals("0/0", syncFollowup.fields()["unread"])

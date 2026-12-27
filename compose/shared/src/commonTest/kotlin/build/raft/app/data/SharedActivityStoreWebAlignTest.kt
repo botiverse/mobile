@@ -206,7 +206,7 @@ class SharedActivityStoreWebAlignTest {
                 """"latestActivitySeq":"21","replyCount":3,"unreadCount":1,"hasMention":false,"isFollowing":true}"""
         val outcome = store.applySyncInboxRows("server-1", syncChanges(syncInboxRowUpsert(5, "thread-new", syncRow)))
         assertEquals(setOf("thread-new"), assertIs<RaftSyncInboxRowsOutcome.Applied>(outcome).settledIds)
-        val judged = checks.single()
+        val judged = checks.single { it.scope == ActivityInPlaceScopeSyncRow }
         assertEquals("thread:thread-new", judged.entityId)
         assertEquals(false, judged.rowExisted)
         assertEquals(ActivityInPlaceRereadInserted, judged.reread)
@@ -500,7 +500,8 @@ class SharedActivityStoreWebAlignTest {
         advanceTimeBy(ActivityInPlaceCheckTtlMillis + 5_000L)
         store.dispatch(SharedActivityIntent.PullRefresh)
         runCurrent()
-        assertEquals(1, checks.size, "consumed expectation must not expire later")
+        assertTrue(checks.none { it.result == "expired" }, "consumed expectation must not expire later")
+        assertEquals(1, checks.count { it.scope == ActivityInPlaceScopeSyncRow }, "consumed sync_row expectation must not re-fire")
 
         // Mismatched sync upsert emits conflict (sampleRate = 1).
         store.dispatch(SharedActivityIntent.ApplyRealtimeEvent(MessageNew(message("m-12", channelId = "ch-1", seq = 12L))))

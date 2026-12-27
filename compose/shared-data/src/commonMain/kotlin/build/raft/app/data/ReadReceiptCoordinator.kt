@@ -223,6 +223,49 @@ class ReadReceiptCoordinator(
         }
 
     /**
+     * #raft-architecture:#67: atomic per-channel snapshot of queued/in-flight, persisted outbox replay,
+     * acknowledged read seqs, and unread mark under a single lock acquisition (avoids calling into
+     * [ReadReceiptCoordinator] from under another lock or allocating full-server maps).
+     */
+    @RaftCoreInternalApi fun channelStateSnapshot(
+        owner: ReadReceiptOwner,
+        channelId: ChannelId,
+    ): ReadReceiptChannelStateSnapshot =
+        synchronized(lock) {
+            val key = ReadReceiptKey(owner, channelId)
+            val acked = acknowledgedSeqs[key]
+            val queue = channels[key]
+            val queued =
+                queue?.let { q ->
+                    listOfNotNull(q.inFlight, q.pending)
+                        .mapNotNull { req -> (req.prediction.target as? ReadReceiptTarget.ToSeq)?.seq }
+                        .maxOrNull()
+                }
+            val saved = pendingStore?.seq(owner, channelId)
+            val replaySeq =
+                if (saved != null && (acked == null || acked < saved)) {
+                    val freshCovering =
+                        queue != null &&
+                            listOfNotNull(queue.inFlight, queue.pending).any { req ->
+                                if (req.replay) return@any false
+                                when (val target = req.prediction.target) {
+                                    ReadReceiptTarget.All -> true
+                                    is ReadReceiptTarget.ToSeq -> target.seq >= saved
+                                }
+                            }
+                    if (!freshCovering) saved else null
+                } else {
+                    null
+                }
+            ReadReceiptChannelStateSnapshot(
+                queuedSeq = queued,
+                replaySeq = replaySeq,
+                ackedSeq = acked,
+                unreadMark = unreadMarks[key] ?: 0L,
+            )
+        }
+
+    /**
      * #raft-architecture:#67: atomic per-channel snapshot of the highest read seq sent for
      * ([owner], [channelId]) across acknowledged reads, in-memory queued/in-flight reads, and persisted
      * outbox reads, plus whether that highest seq sits in the outbox awaiting backoff replay (or is
@@ -725,6 +768,14 @@ data class ReadReceiptFailure(
 )
 
 data class ReadReceiptOwnerRevocation(val owner: ReadReceiptOwner)
+
+/** #raft-architecture:#67: atomic per-channel read-receipt state snapshot from [ReadReceiptCoordinator.channelStateSnapshot]. */
+@RaftCoreInternalApi data class ReadReceiptChannelStateSnapshot(
+    val queuedSeq: Long?,
+    val replaySeq: Long?,
+    val ackedSeq: Long?,
+    val unreadMark: Long,
+)
 
 /** #raft-architecture:#67: atomic per-channel sent-read snapshot from [ReadReceiptCoordinator.sentReadSeqSnapshot]. */
 @RaftCoreInternalApi data class ReadReceiptSentSeqSnapshot(

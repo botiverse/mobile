@@ -140,13 +140,11 @@ class SharedActivityStorePositionAuditTest {
     private val servedAt15 = channelRow.copy(unreadCount = 5, latestActivitySeq = "15", readStateLatestActivitySeq = "15")
 
     @Test
-    fun theFifthAppliedLiveMessageAuditsItsRowOnce() = runTest {
+    fun everyAppliedLiveMessageAuditsItsRowAndCoalescesBurstsBeforeDispatch() = runTest {
+        assertEquals(1, ActivityPositionAuditEvery, "1.47.0 full position audit (#raft-architecture:#67)")
         val f = loadedStore(listOf(snapshot(listOf(channelRow))))
-        applyLive(f, 4)
-        untilRowRead()
-        assertEquals(emptyList(), f.inbox.rowReads, "1 in 5: the 4 before read nothing")
-
-        applyLive(f, 1, from = 15L)
+        // A burst of 5 messages arriving within the reread delay coalesces into 1 audit at seq 15 (no spurious moved).
+        applyLive(f, 5)
         untilRowRead()
         assertEquals(
             listOf(Read(InboxFetchReason.PositionAudit, InboxRefreshTriggerCount(InboxRefreshTrigger.PositionAudit), listOf("channel-1"))),
@@ -176,13 +174,14 @@ class SharedActivityStorePositionAuditTest {
             check
         )
 
-        // The 10th audits again; the 6th..9th do not.
-        applyLive(f, 4, from = 16L)
-        untilRowRead()
-        assertEquals(1, f.inbox.rowReads.size)
-        applyLive(f, 1, from = 20L)
+        // With 1-in-1 full auditing, the very next single live message after the prior audit completes audits again.
+        applyLive(f, 1, from = 16L)
         untilRowRead()
         assertEquals(2, f.inbox.rowReads.size)
+        f.inbox.rowAnswer!!.complete(DataResult.Content(snapshot(listOf(servedAt16))))
+        runCurrent()
+        assertEquals(2, f.audits.size)
+        assertEquals("match", f.audits.last().result)
     }
 
     @Test
@@ -647,16 +646,12 @@ class SharedActivityStorePositionAuditTest {
         assertEquals(emptyList(), f.inbox.rowReads, "background patches must not schedule audits")
         assertEquals(emptyList(), f.audits, "background patches must not emit page_hidden")
 
-        // Return to foreground with Activity visible: sampling resumes cleanly on the 5th visible patch.
+        // Return to foreground with Activity visible: full 1-in-1 auditing resumes cleanly on the first visible patch.
         f.foreground.value = true
         runCurrent()
-        applyLive(f, 4, from = 61L)
+        applyLive(f, 1, from = 61L)
         untilRowRead()
-        assertEquals(emptyList(), f.inbox.rowReads, "first 4 visible patches wait for the 5th")
-
-        applyLive(f, 1, from = 65L)
-        untilRowRead()
-        assertEquals(1, f.inbox.rowReads.size, "5th visible patch schedules audit")
+        assertEquals(1, f.inbox.rowReads.size, "first visible patch schedules full position audit")
         assertEquals(InboxFetchReason.PositionAudit, f.inbox.rowReads.single().reason)
     }
 

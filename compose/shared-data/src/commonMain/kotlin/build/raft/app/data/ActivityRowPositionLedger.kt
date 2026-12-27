@@ -25,9 +25,10 @@ import kotlinx.atomicfu.locks.synchronized
 
 /**
  * One live message in this many applied in place with no re-read is audited (web `POSITION_AUDIT_EVERY`, a counter).
- * 5 from 1.44.0 (#raft-architecture:#67, Tenny 590bd425): 20 gave too few judgements a week to decide on.
+ * 1 from 1.47.0 (#raft-architecture:#67, Tenny 5e7692cf / 2a490857): full position audit without lowering the
+ * 765-sample weekly gate threshold.
  */
-@RaftCoreInternalApi const val ActivityPositionAuditEvery: Int = 5
+@RaftCoreInternalApi const val ActivityPositionAuditEvery: Int = 1
 
 /**
  * #raft-architecture:#67: an audit of a message read on arrival waits for the page's read of that conversation
