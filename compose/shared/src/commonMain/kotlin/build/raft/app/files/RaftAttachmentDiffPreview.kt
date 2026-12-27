@@ -634,7 +634,7 @@ internal fun RaftFilePreviewDiffPanel(
                 ) {
                     // QA-CONTROL-E: rows grouped into items (single-variable on item granularity; DO NOT MERGE).
                     // qaEItemGroupRows: 1 = original per-row items; visualLines.size = single big item; 20 = twenty rows per item.
-                    val qaEItemGroupRows = visualLines.size.coerceAtLeast(1) // SINGLE-BIG-ITEM variant
+                    val qaEItemGroupRows = 20 // QA-CONTROL-F: 20 rows per item variant
                     val qaEGroups = visualLines.chunked(qaEItemGroupRows)
                     itemsIndexed(qaEGroups, key = { index, _ -> index }) { _, group ->
                         Column {
