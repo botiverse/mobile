@@ -467,17 +467,15 @@ internal fun RaftButtonBox(
             )
             .then(
                 if (onLongClick != null) {
-                    Modifier
-                        .combinedClickable(
-                            interactionSource = source,
-                            indication = null,
-                            enabled = enabled,
-                            role = Role.Button,
-                            onLongClickLabel = onLongClickLabel,
-                            onLongClick = { if (!loading) onLongClick() },
-                            onClick = { if (!loading) onClick() },
-                        )
-                        .raftSecondaryClick(enabled = enabled, onSecondaryClick = { if (!loading) onLongClick() })
+                    Modifier.combinedClickable(
+                        interactionSource = source,
+                        indication = null,
+                        enabled = enabled,
+                        role = Role.Button,
+                        onLongClickLabel = onLongClickLabel,
+                        onLongClick = { if (!loading) onLongClick() },
+                        onClick = { if (!loading) onClick() },
+                    )
                 } else {
                     Modifier.clickable(
                         interactionSource = source,
