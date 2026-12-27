@@ -99,9 +99,6 @@ object RaftPageRegistry {
 
     fun hasPage(pageName: String): Boolean = factories.containsKey(pageName)
 
-    /** Where [pageName] opens on the wide layout ([raftPagePaneRoles]; [RaftPaneRole.Window] if unlisted). */
-    fun paneRole(pageName: String): RaftPaneRole = raftPagePaneRoles[pageName] ?: RaftPaneRole.Window
-
     /** Typed wide-screen presentation contract for [pageName] and optional launch [pageData] (#proj-mobile:#774). */
     fun presentation(
         pageName: String,

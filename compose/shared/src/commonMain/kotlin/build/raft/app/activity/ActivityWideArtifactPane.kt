@@ -155,10 +155,11 @@ internal fun openActivityWideArtifactInShell(
 
 /**
  * Activity's right-pane Artifact viewer (beside the Activity list in [RaftAdaptiveListDetailSplit]
- * or `HomeActivityRouterContent`): reuses [RaftArtifactColumnCell] so `LocalRaftArtifactViewerInColumn`,
- * `LocalRaftSidePanePage`, `LocalRaftArtifactViewerColumnWidthDp`, `RaftPaneHost` (in-place switch
- * for Artifact links and `closePage` closing this pane), and `RaftBackHandler` all match the wide
- * viewer contract, wrapped in [RaftFocusRegion.SupportingPane] so closing releases focus cleanly.
+ * or `HomeActivityRouterContent`): reuses [RaftArtifactColumnCell] (backed by `RaftPaneNavDisplay`
+ * and `RaftBackArbiter`) so `LocalRaftArtifactViewerInColumn`, `LocalRaftPaneContext`,
+ * `LocalRaftArtifactViewerColumnWidthDp`, in-place switching for Artifact links, and wide Back
+ * arbitration all match the wide viewer contract, wrapped in [RaftFocusRegion.SupportingPane] so
+ * closing releases focus cleanly.
  */
 @Composable
 internal fun RaftActivityArtifactDetailPane(

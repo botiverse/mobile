@@ -10,10 +10,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onNodeWithTag
+import build.raft.app.nav.RaftBackArbiterAction
+import build.raft.app.nav.RaftBackArbiterState
+import build.raft.app.nav.raftArbitrateWideBack
 import build.raft.app.shell.RaftProfileColumnPanes
 import build.raft.app.shell.RaftSupportingPaneShownReport
-import build.raft.app.shell.RaftWideBackStep
-import build.raft.app.shell.raftWideBackStep
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -46,7 +47,15 @@ class RaftSupportingPaneBackUiTest {
         var historyBacks = 0
 
         fun back() {
-            if (raftWideBackStep(panes, paneShown, overlayOpen = overlayOpen) == RaftWideBackStep.PopProfileColumn) {
+            val action =
+                raftArbitrateWideBack(
+                    RaftBackArbiterState(
+                        overlayOpen = overlayOpen,
+                        profile = panes,
+                        profileShown = paneShown,
+                    ),
+                )
+            if (action == RaftBackArbiterAction.PopProfileColumn) {
                 panes = panes.back()
             } else {
                 historyBacks++

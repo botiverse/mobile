@@ -31,7 +31,7 @@ import build.raft.app.settings.matches
  *   ([raftBesideConversationOf]). Not Activity's or Search's detail slot, Saved, Drafts or the Tasks page; nothing on a
  *   phone or the narrow layout.
  *
- * A computer's profile is not a kind here: no computer page opens beside a conversation (RaftPaneRoles.kt).
+ * A computer's profile is not a kind here: no computer page opens beside a conversation (RaftPagePresentation.kt).
  */
 
 /** The kinds of thing open beside a conversation, front to back where nothing says otherwise (web `BESIDE_KINDS`). */

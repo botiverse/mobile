@@ -54,6 +54,7 @@ import build.raft.app.shell.LocalRaftTopSafeAreaConsumed
 import build.raft.app.shell.RAFT_APP_SHELL_SERVER_PAGE
 import build.raft.app.shell.RAFT_CLEAR_TO_SHELL_ROOT
 import build.raft.app.shell.RaftChildPage
+import build.raft.app.shell.RaftSidePanePage
 import build.raft.app.thread.THREAD_PAGE
 import build.raft.app.toKuiklyJson
 import build.raft.designsystem.components.LocalRaftPaneGridColumnShown
@@ -429,7 +430,7 @@ private val RaftPaneNoMotionTransform: ContentTransform =
     EnterTransition.None togetherWith ExitTransition.None
 
 /**
- * Wide-screen in-pane Navigation 3 sub-stack host (#proj-mobile:#774 PR 4).
+ * Wide-screen in-pane Navigation 3 sub-stack host (#proj-mobile:#774 PR 4 & PR 5).
  *
  * Wraps ONLY the pane cell content (never a column-declaring shell/page), uses zero slide
  * transition animation so pane headers never overlap, disables `NavDisplay`'s built-in Back
@@ -437,12 +438,16 @@ private val RaftPaneNoMotionTransform: ContentTransform =
  * columns via [LocalRaftPaneGridColumnShown], caps covered entries via [RaftStackPageActivity],
  * scopes ViewModels per entry via [RaftStackPageViewModels], and supplies unified
  * [LocalRaftPaneContext] + pane-scoped [LocalRaftHost] to every entry.
+ *
+ * Set [handlesBack] to `false` when an enclosing [RaftBackArbiter] owns Back arbitration across
+ * sibling columns.
  */
 @Composable
 internal fun RaftPaneNavDisplay(
     stack: RaftPaneSubStack,
     modifier: Modifier = Modifier,
     active: Boolean = true,
+    handlesBack: Boolean = true,
     topBarCleared: Boolean =
         LocalRaftTopSafeAreaConsumed.current ||
             LocalRaftTopSafeAreaClearedAbovePage.current ||
@@ -453,35 +458,137 @@ internal fun RaftPaneNavDisplay(
     pageContent: @Composable (RaftStackPage) -> Unit = { page -> RaftPaneDefaultPageContent(page) },
 ) {
     if (stack.pages.isEmpty()) return
+    val currentParentHost by rememberUpdatedState(LocalRaftHost.current)
+    val currentOnRootClose by rememberUpdatedState(onRootClose)
+    val currentAcceptsOpen by rememberUpdatedState(acceptsOpen)
+    RaftPaneNavDisplay(
+        entries = stack.pages,
+        placement = stack.placement,
+        entryContentKey = { it.contentKey },
+        entryPageName = { it.args.pageName },
+        entryPageData = { it.key.pageData },
+        onOpenPage = { from, pageName, pageData ->
+            val matcher = currentAcceptsOpen
+            if (matcher != null) {
+                stack.open(
+                    pageName = pageName,
+                    pageData = pageData,
+                    from = from,
+                    outerOpenPage = currentParentHost.navigator::openPage,
+                    acceptsOpen = matcher,
+                )
+            } else {
+                stack.open(
+                    pageName = pageName,
+                    pageData = pageData,
+                    from = from,
+                    outerOpenPage = currentParentHost.navigator::openPage,
+                )
+            }
+        },
+        onCloseEntry = { page ->
+            stack.close(page, onRootClose = { currentOnRootClose?.invoke() })
+        },
+        modifier = modifier,
+        active = active,
+        handlesBack = handlesBack,
+        onBack = { stack.back() },
+        topBarCleared = topBarCleared,
+        onClosePane = onClosePane,
+        openTransition = { from, pageName, pageData ->
+            val fromRoot = from === stack.pages.firstOrNull()
+            val staysInPane =
+                currentAcceptsOpen?.invoke(pageName, pageData, fromRoot)
+                    ?: raftPaneSubStackAcceptsOpen(
+                        placement = stack.placement,
+                        pageName = pageName,
+                        pageData = pageData,
+                        fromRoot = fromRoot,
+                    )
+            if (staysInPane) {
+                RaftPageOpenTransition.Untimed
+            } else {
+                currentParentHost.navigator.openTransition(pageName, pageData)
+            }
+        },
+        pageContent = { page, _ -> pageContent(page) },
+    )
+}
+
+/**
+ * Shared Navigation 3 in-pane host for both [RaftPaneSubStack] (`DetailSubStack`) and externally
+ * held supporting-pane stacks (`RaftProfileColumnPanes` / `RaftArtifactColumnPane`), where stack
+ * state lives outside `RaftPaneGrid` so drag-resize, column reordering, row-tab switching, and
+ * wide-narrow transitions never lose stack history.
+ */
+@Composable
+internal fun <T : Any> RaftPaneNavDisplay(
+    entries: List<T>,
+    placement: RaftPanePlacement,
+    entryContentKey: (T) -> Any,
+    entryPageName: (T) -> String,
+    entryPageData: (T) -> JsonObject,
+    onOpenPage: (from: T, pageName: String, pageData: JsonObject) -> Unit,
+    onCloseEntry: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = true,
+    handlesBack: Boolean = true,
+    onBack: (() -> Unit)? = null,
+    topBarCleared: Boolean =
+        LocalRaftTopSafeAreaConsumed.current ||
+            LocalRaftTopSafeAreaClearedAbovePage.current ||
+            LocalRaftPaneContext.current.topBarCleared,
+    onClosePane: (() -> Unit)? = null,
+    openTransition: ((from: T, pageName: String, pageData: JsonObject) -> RaftPageOpenTransition)? = null,
+    pageContent: @Composable (entry: T, active: Boolean) -> Unit,
+) {
+    if (entries.isEmpty()) return
     val columnShown = LocalRaftPaneGridColumnShown.current
     val parentHost = LocalRaftHost.current
-    val currentOnRootClose by rememberUpdatedState(onRootClose)
+    val currentActive by rememberUpdatedState(active)
+    val currentPlacement by rememberUpdatedState(placement)
+    val currentTopBarCleared by rememberUpdatedState(topBarCleared)
+    val currentHasClosePane by rememberUpdatedState(
+        placement != RaftPanePlacement.DetailSubStack &&
+            placement != RaftPanePlacement.FullWindow &&
+            onClosePane != null,
+    )
+    val currentParentHost by rememberUpdatedState(parentHost)
+    val currentEntries by rememberUpdatedState(entries)
+    val currentEntryContentKey by rememberUpdatedState(entryContentKey)
+    val currentEntryPageName by rememberUpdatedState(entryPageName)
+    val currentEntryPageData by rememberUpdatedState(entryPageData)
+    val currentOnOpenPage by rememberUpdatedState(onOpenPage)
+    val currentOnCloseEntry by rememberUpdatedState(onCloseEntry)
     val currentOnClosePane by rememberUpdatedState(onClosePane)
-    val currentAcceptsOpen by rememberUpdatedState(acceptsOpen)
-    val sceneStrategy = remember { RaftPaneStackSceneStrategy<RaftStackPage>() }
+    val currentOnBack by rememberUpdatedState(onBack)
+    val currentOpenTransition by rememberUpdatedState(openTransition)
+    val currentPageContent by rememberUpdatedState(pageContent)
+    val sceneStrategy = remember { RaftPaneStackSceneStrategy<T>() }
     val focusManager = LocalFocusManager.current
 
     // Clear focus from covered entries before composing the newly active top entry.
-    val topContentKey = stack.top?.contentKey
+    val topContentKey = entryContentKey(entries.last())
     DisposableEffect(topContentKey) {
         focusManager.clearFocus(force = true)
         onDispose {}
     }
 
-    // Registered BEFORE NavDisplay so top-page internal back handlers (dialogs, WebView history,
-    // inline editors) run first; disabled whenever this pane is inactive, hidden behind a
-    // RaftPaneGrid row tab, or at depth 1.
-    RaftBackHandler(
-        enabled = raftPaneNavHandlesBack(active = active, columnShown = columnShown, depth = stack.depth),
-        label = "raft_pane_nav_${stack.placement.name.lowercase()}",
-        blocksBackSwipe = false,
-    ) {
-        stack.back()
+    // Registered BEFORE NavDisplay when this pane owns its own Back (standalone DetailSubStack);
+    // disabled when an enclosing RaftBackArbiter governs Back across sibling columns.
+    if (handlesBack) {
+        RaftBackHandler(
+            enabled = raftPaneNavHandlesBack(active = active, columnShown = columnShown, depth = entries.size),
+            label = "raft_pane_nav_${placement.name.lowercase()}",
+            blocksBackSwipe = false,
+        ) {
+            currentOnBack?.invoke() ?: currentEntries.lastOrNull()?.let { currentOnCloseEntry(it) }
+        }
     }
 
     Box(modifier) {
         NavDisplay(
-            backStack = stack.pages,
+            backStack = entries,
             // Built-in NavDisplay back handling is explicitly disabled inside panes (alongside
             // RaftPaneStackScene.previousEntries = emptyList()) so outer Back arbitration wins.
             onBack = {},
@@ -489,55 +596,47 @@ internal fun RaftPaneNavDisplay(
             transitionSpec = { RaftPaneNoMotionTransform },
             popTransitionSpec = { RaftPaneNoMotionTransform },
             predictivePopTransitionSpec = { RaftPaneNoMotionTransform },
-            entryProvider = { page ->
+            entryProvider = { entry ->
+                val contentKey = entryContentKey(entry)
+                val pageName = entryPageName(entry)
+                val pageData = entryPageData(entry)
                 NavEntry(
-                    key = page,
-                    contentKey = page.contentKey,
-                    metadata = raftPaneRoleMetadata(page.args.pageName, page.key.pageData),
+                    key = entry,
+                    contentKey = contentKey,
+                    metadata = raftPagePresentationMetadata(pageName, pageData),
                 ) {
-                    val index = stack.pages.indexOf(page)
-                    val depth = (if (index >= 0) index else stack.pages.lastIndex.coerceAtLeast(0)) + 1
-                    val isTop = stack.pages.lastOrNull() === page
-                    val entryActive = active && columnShown && isTop
+                    val currentEntry by rememberUpdatedState(entry)
+                    val entryColumnShown = LocalRaftPaneGridColumnShown.current
+                    val liveActive = currentActive
+                    val livePlacement = currentPlacement
+                    val liveTopBarCleared = currentTopBarCleared
+                    val liveHasClosePane = currentHasClosePane
+                    val liveParentHost = currentParentHost
+                    val index = currentEntries.indexOfFirst { currentEntryContentKey(it) == contentKey }
+                    val depth = (if (index >= 0) index else currentEntries.lastIndex.coerceAtLeast(0)) + 1
+                    val isTop = currentEntries.lastOrNull()?.let { currentEntryContentKey(it) == contentKey } == true
+                    val entryActive = liveActive && entryColumnShown && isTop
                     val entryHost =
-                        remember(parentHost, stack, page) {
-                            val closeThisPage: () -> Unit = {
-                                stack.close(page, onRootClose = { currentOnRootClose?.invoke() })
-                            }
+                        remember(liveParentHost, contentKey) {
+                            val closeThisPage: () -> Unit = { currentOnCloseEntry(currentEntry) }
                             val wrappedTransport =
-                                parentHost.bridgeTransport?.let { transport ->
+                                liveParentHost.bridgeTransport?.let { transport ->
                                     RaftPanePageBridgeTransport(
                                         delegate = transport,
                                         onClosePage = closeThisPage,
-                                        isPageOpen = { stack.contains(page) },
+                                        isPageOpen = { currentEntries.any { currentEntryContentKey(it) == contentKey } },
                                     )
                                 }
                             val wrappedCapabilities =
-                                if (wrappedTransport != null && parentHost.capabilities is BridgeWireHostCapabilities) {
+                                if (wrappedTransport != null && liveParentHost.capabilities is BridgeWireHostCapabilities) {
                                     BridgeWireHostCapabilities(wrappedTransport)
                                 } else {
-                                    parentHost.capabilities
+                                    liveParentHost.capabilities
                                 }
                             val navigator =
                                 object : RaftCmpNavigator {
                                     override fun openPage(pageName: String, pageData: JsonObject) {
-                                        val matcher = currentAcceptsOpen
-                                        if (matcher != null) {
-                                            stack.open(
-                                                pageName = pageName,
-                                                pageData = pageData,
-                                                from = page,
-                                                outerOpenPage = parentHost.navigator::openPage,
-                                                acceptsOpen = matcher,
-                                            )
-                                        } else {
-                                            stack.open(
-                                                pageName = pageName,
-                                                pageData = pageData,
-                                                from = page,
-                                                outerOpenPage = parentHost.navigator::openPage,
-                                            )
-                                        }
+                                        currentOnOpenPage(currentEntry, pageName, pageData)
                                     }
 
                                     override fun closePage() = closeThisPage()
@@ -545,62 +644,63 @@ internal fun RaftPaneNavDisplay(
                                     override fun openTransition(
                                         pageName: String,
                                         pageData: JsonObject,
-                                    ): RaftPageOpenTransition {
-                                        val fromRoot = page === stack.pages.firstOrNull()
-                                        val staysInPane =
-                                            currentAcceptsOpen?.invoke(pageName, pageData, fromRoot)
-                                                ?: raftPaneSubStackAcceptsOpen(
-                                                    placement = stack.placement,
-                                                    pageName = pageName,
-                                                    pageData = pageData,
-                                                    fromRoot = fromRoot,
-                                                )
-                                        return if (staysInPane) {
-                                            RaftPageOpenTransition.Untimed
-                                        } else {
-                                            parentHost.navigator.openTransition(pageName, pageData)
-                                        }
-                                    }
+                                    ): RaftPageOpenTransition =
+                                        currentOpenTransition?.invoke(currentEntry, pageName, pageData)
+                                            ?: liveParentHost.navigator.openTransition(pageName, pageData)
 
                                     override fun topPage(): RaftCmpPageArgs? =
-                                        stack.top?.let { RaftCmpPageArgs(it.key.pageName, it.key.pageData) }
-                                            ?: parentHost.navigator.topPage()
+                                        currentEntries.lastOrNull()?.let {
+                                            RaftCmpPageArgs(currentEntryPageName(it), currentEntryPageData(it))
+                                        } ?: liveParentHost.navigator.topPage()
                                 }
                             RaftCmpHost(
                                 capabilities = wrappedCapabilities,
                                 navigator = navigator,
                                 bridgeTransport = wrappedTransport,
-                                events = parentHost.events,
-                                childPageLoads = parentHost.childPageLoads,
+                                events = liveParentHost.events,
+                                childPageLoads = liveParentHost.childPageLoads,
                             )
                         }
                     val paneContext =
-                        remember(stack, page, depth, topBarCleared, stack.placement, onClosePane != null) {
+                        remember(contentKey, depth, liveTopBarCleared, livePlacement, liveHasClosePane) {
                             RaftPaneContext(
-                                placement = stack.placement,
+                                placement = livePlacement,
                                 depth = depth,
-                                topBarCleared = topBarCleared,
-                                onNavigateBack = if (depth > 1) ({ stack.close(page) }) else null,
+                                topBarCleared = liveTopBarCleared,
+                                onNavigateBack =
+                                    when {
+                                        livePlacement == RaftPanePlacement.FullWindow -> ({ currentOnCloseEntry(currentEntry) })
+                                        depth > 1 -> ({ currentOnCloseEntry(currentEntry) })
+                                        else -> null
+                                    },
                                 onClosePane =
-                                    if (stack.placement == RaftPanePlacement.DetailSubStack || onClosePane == null) {
-                                        null
-                                    } else {
+                                    if (liveHasClosePane) {
                                         { currentOnClosePane?.invoke() }
+                                    } else {
+                                        null
                                     },
                             )
                         }
+                    val sidePaneBridge =
+                        remember(livePlacement, depth, liveHasClosePane) {
+                            if (livePlacement == RaftPanePlacement.Supporting && liveHasClosePane) {
+                                RaftSidePanePage(depth = depth) { currentOnClosePane?.invoke() }
+                            } else {
+                                null
+                            }
+                        }
                     RaftStackPageViewModels {
                         RaftStackPageActivity(
-                            resumed = active && isTop,
+                            resumed = liveActive && isTop,
                             active = entryActive,
                             toastAvoidActive = entryActive,
                         ) {
                             CompositionLocalProvider(
                                 LocalRaftHost provides entryHost,
                                 LocalRaftPaneContext provides paneContext,
-                                LocalRaftSidePanePage provides null,
+                                LocalRaftSidePanePage provides sidePaneBridge,
                             ) {
-                                pageContent(page)
+                                currentPageContent(entry, entryActive)
                             }
                         }
                     }
