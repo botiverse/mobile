@@ -2,6 +2,7 @@
 type: added
 area: agents
 platforms: [android, ios, desktop]
+pull_request: 7251
 rollout: flag:agent_server_move_v0
 ---
 
