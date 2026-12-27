@@ -440,7 +440,7 @@ import build.raft.app.rememberRaftBridgeSyncAudienceState
 import build.raft.app.members.LocalRaftProfileDescriptionArtifacts
 import build.raft.app.shell.LocalRaftAppShellBodyTopBanner
 import build.raft.app.shell.LocalRaftAppShellTopLevelPage
-import build.raft.app.shell.LocalRaftSidePanePage
+import build.raft.app.shell.ProvideRaftSidePanePage
 import build.raft.app.shell.LocalRaftStackShellTabs
 import build.raft.app.LocalRaftTasksListShown
 import build.raft.app.LocalRaftTimeContextProvider
@@ -7114,7 +7114,7 @@ private fun RaftAppShellReadyContent(
                                                         region = RaftFocusRegion.SideThread,
                                                         modifier = Modifier.fillMaxSize(),
                                                     ) {
-                                                        CompositionLocalProvider(LocalRaftSidePanePage provides sideThreadPane) {
+                                                        ProvideRaftSidePanePage(sidePane = sideThreadPane) {
                                                             RaftChildPage(
                                                                 pageName = THREAD_PAGE,
                                                                 pageData = sideThreadPageData,

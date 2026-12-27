@@ -11,7 +11,7 @@ import build.raft.designsystem.components.raftPaneGridHeadShownActions
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
 import build.raft.app.shell.LocalRaftNativeNavBar
-import build.raft.app.shell.LocalRaftSidePanePage
+import build.raft.app.nav.raftEffectivePaneContext
 import build.raft.app.shell.RaftNativeNavBarAction
 import build.raft.app.shell.raftNativeNavBarPublish
 import build.raft.app.shell.raftSidePaneShowsBack
@@ -170,8 +170,9 @@ private val MembersHeaderContentMargin = 16.dp
 /**
  * The human profile head (web HumanDetailPanel `PanelHeader`): Back, the `md` avatar sticker,
  * the name (PanelTitle) over the `@handle` (Space Mono 12/16 hint), and the Message action
- * as a ghost PanelAction. In the wide layout's profile column (a side pane, [LocalRaftSidePanePage])
- * the head ends in the pane's Close and has Back only over a page of the cell's own stack.
+ * as a ghost PanelAction. In the wide layout's profile column (a closable supporting pane via
+ * [raftEffectivePaneContext]) the head ends in the pane's Close and has Back only over a page of
+ * the cell's own stack.
  */
 @Composable
 internal fun MembersHumanDetailHeader(
@@ -199,7 +200,7 @@ internal fun MembersHumanDetailHeader(
             sidePaneShowsBack = raftSidePaneShowsBack(),
             inWideSplit = LocalRaftMembersWideSplitDetail.current,
         )
-    val paneCloses = LocalRaftSidePanePage.current != null
+    val paneCloses = raftEffectivePaneContext().resolveCloseAction() != null
     val headRowTabs = LocalRaftPaneGridHeadTabs.current
     val messageButton: @Composable () -> Unit = {
         RaftIconButton(
@@ -425,7 +426,7 @@ internal fun MembersDetailHeader(
     // The web head's Start / Stop and Restart / Reset sit in the More menu at phone width.
     // In the wide layout's profile column (a side pane) the actions end in the pane's Close, and
     // Back shows only over a page of the cell's own stack (raftSidePaneHeadButtons).
-    val paneCloses = LocalRaftSidePanePage.current != null
+    val paneCloses = raftEffectivePaneContext().resolveCloseAction() != null
     // The web's names on the head's parts (raft-ui `data-slot`, page `data-testid`), for the
     // visual-testing component comparison.
     Column(

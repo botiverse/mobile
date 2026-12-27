@@ -1,10 +1,13 @@
 package build.raft.app.nav
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import build.raft.app.shell.LocalRaftSidePanePage
+import build.raft.app.shell.RaftSidePanePage
 
 /**
  * Unified pane-hosting context supplied to every page by its enclosing Navigation 3 stack or
@@ -189,4 +192,43 @@ internal fun raftEffectivePaneContext(): RaftPaneContext {
         )
     }
     return context
+}
+
+/**
+ * Increments the active pane depth by 1 while [pushed] is true (for an in-page sub-step such as
+ * Add Member or WebView history back), updating both [LocalRaftPaneContext] (via
+ * [RaftPaneContext.withPushedDepth]) and legacy [LocalRaftSidePanePage] when present so `‹` and
+ * `×` stay in sync whether the host provides [LocalRaftPaneContext], legacy [LocalRaftSidePanePage],
+ * or both (#proj-mobile:#774 PR 2.5).
+ */
+@Composable
+internal fun ProvideRaftPushedPaneDepth(
+    pushed: Boolean,
+    onNavigateBack: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val rawContext = LocalRaftPaneContext.current
+    val effectiveContext = raftEffectivePaneContext()
+    val legacySidePane = LocalRaftSidePanePage.current
+    val targetContext =
+        remember(pushed, rawContext, effectiveContext, onNavigateBack) {
+            if (pushed) {
+                effectiveContext.withPushedDepth(onNavigateBack = onNavigateBack ?: effectiveContext.onNavigateBack)
+            } else {
+                rawContext
+            }
+        }
+    val targetLegacySidePane =
+        remember(pushed, legacySidePane) {
+            if (pushed && legacySidePane != null) {
+                RaftSidePanePage(depth = legacySidePane.depth.coerceAtLeast(1) + 1, close = legacySidePane.close)
+            } else {
+                legacySidePane
+            }
+        }
+    CompositionLocalProvider(
+        LocalRaftPaneContext provides targetContext,
+        LocalRaftSidePanePage provides targetLegacySidePane,
+        content = content,
+    )
 }

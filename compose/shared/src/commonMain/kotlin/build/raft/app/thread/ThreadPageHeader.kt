@@ -221,7 +221,7 @@ import build.raft.app.members.EmptyRaftMemberAvatarResolver
 import build.raft.app.shell.LocalRaftNativeNavBar
 import build.raft.app.shell.LocalRaftNativeNavBarScript
 import build.raft.app.shell.LocalRaftResultsListFoldBack
-import build.raft.app.shell.LocalRaftSidePanePage
+import build.raft.app.nav.raftEffectivePaneContext
 import build.raft.app.LocalRaftTaskColumnHead
 import build.raft.app.shell.LocalRaftWindowHorizontalSafeArea
 import build.raft.app.MemberDetailIdentity
@@ -587,10 +587,12 @@ internal fun ThreadPageHeader(
         } else {
             LocalRaftTaskColumnHead.current?.takeIf { !it.taskConversationOnly || taskConversation }
         }
-    // The reply thread's column on the wide layout (a side pane, LocalRaftSidePanePage; web ThreadPanelHeader
-    // presentation "side"): Close ends the head and closes the column only, the channel staying; no Back, the
-    // column holds no page under the thread (raftSidePaneHeadButtons).
-    val paneCloses = LocalRaftSidePanePage.current != null
+    // The reply thread's column on the wide layout (a closable supporting pane via
+    // raftEffectivePaneContext(); web ThreadPanelHeader presentation "side"): Close ends the head
+    // and closes the column only, the channel staying; no Back, the column holds no page under the
+    // thread (raftSidePaneHeadButtons).
+    val paneCloseAction = raftEffectivePaneContext().resolveCloseAction()
+    val paneCloses = paneCloseAction != null
     // iPhone Duo (raft-design #859): beside the system's side column, Back and the page's actions
     // are the column's (Back first, two actions, the rest in its ⋯); the header keeps the title
     // and the subtitle, from the 16dp margin, without Back and without icon buttons.
@@ -837,7 +839,6 @@ internal fun ThreadPageHeader(
     val headerDensity = LocalDensity.current
     var headerWidthDp by remember { mutableStateOf(0f) }
     val headRowTabs = LocalRaftPaneGridHeadTabs.current
-    val sidePane = LocalRaftSidePanePage.current
     RaftTopPageHeader(
         title = nativeHeaderTitle,
         modifier =
@@ -1330,13 +1331,13 @@ internal fun ThreadPageHeader(
                                     )
                                 )
                             }
-                            if (fit.closeInMenu && sidePane != null) {
+                            if (fit.closeInMenu && paneCloseAction != null) {
                                 add(
                                     ThreadHeaderOwnActionSpec(
                                         id = "thread-pane-close",
                                         label = stringResource(Res.string.common_close),
                                         icon = RaftLucideIconName.X,
-                                        onClick = sidePane.close,
+                                        onClick = paneCloseAction,
                                     )
                                 )
                             }
