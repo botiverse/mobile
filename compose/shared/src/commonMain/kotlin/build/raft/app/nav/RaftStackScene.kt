@@ -18,6 +18,7 @@ import androidx.navigation3.scene.SceneStrategyScope
 import build.raft.app.compat.pager.RaftPageRegistry
 import build.raft.app.compat.pager.RaftPaneRole
 import build.raft.designsystem.components.LocalRaftToastAvoidanceActive
+import kotlinx.serialization.json.JsonObject
 
 /**
  * A window's one scene: the whole back stack, the top entry drawn full-window and every
@@ -67,13 +68,32 @@ class RaftStackSceneStrategy<T : Any> : SceneStrategy<T> {
 }
 
 /**
- * The page's [RaftPaneRole] (#3953) as Navigation 3 entry metadata. The stack scene does not read
- * it yet (on the wide layout the shell already keeps Supporting pages in its own pane); a
- * supporting-pane scene strategy placed before [RaftStackSceneStrategy] will.
+ * The page's [RaftPaneRole] (#3953) as Navigation 3 entry metadata. Preserved for compatibility
+ * with existing callers while [RaftPagePresentationKey] carries the full typed presentation contract.
  */
 data object RaftPaneRoleKey : NavMetadataKey<RaftPaneRole>
 
-fun raftPaneRoleMetadata(pageName: String): Map<String, Any> =
-    metadata { put(RaftPaneRoleKey, RaftPageRegistry.paneRole(pageName)) }
+/**
+ * The page's [RaftPagePresentation] (#proj-mobile:#774) as Navigation 3 entry metadata.
+ */
+data object RaftPagePresentationKey : NavMetadataKey<RaftPagePresentation>
+
+fun raftPagePresentationMetadata(
+    pageName: String,
+    pageData: JsonObject = JsonObject(emptyMap()),
+): Map<String, Any> =
+    metadata { put(RaftPagePresentationKey, RaftPageRegistry.presentation(pageName, pageData)) }
+
+fun raftPaneRoleMetadata(
+    pageName: String,
+    pageData: JsonObject = JsonObject(emptyMap()),
+): Map<String, Any> =
+    metadata {
+        put(RaftPaneRoleKey, RaftPageRegistry.paneRole(pageName))
+        put(RaftPagePresentationKey, RaftPageRegistry.presentation(pageName, pageData))
+    }
 
 fun NavEntry<*>.raftPaneRole(): RaftPaneRole = metadata[RaftPaneRoleKey] ?: RaftPaneRole.Window
+
+fun NavEntry<*>.raftPagePresentation(): RaftPagePresentation =
+    metadata[RaftPagePresentationKey] ?: RaftPagePresentation.FullWindow

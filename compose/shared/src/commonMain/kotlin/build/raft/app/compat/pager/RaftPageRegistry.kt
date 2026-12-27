@@ -5,7 +5,10 @@ import build.raft.app.data.RaftAppFontSizeRuntime
 import build.raft.app.data.RaftProvideAppFontScale
 import build.raft.app.cmp.host.RaftPageRouteIdentities
 import build.raft.app.cmp.host.RaftPageRouteIdentity
+import build.raft.app.nav.RaftPagePresentation
+import build.raft.app.nav.raftPagePresentation
 import build.raft.app.nav.raftPageRouteIdentity
+import kotlinx.serialization.json.JsonObject
 import build.raft.app.raftLogInfo
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.union
@@ -98,6 +101,12 @@ object RaftPageRegistry {
 
     /** Where [pageName] opens on the wide layout ([raftPagePaneRoles]; [RaftPaneRole.Window] if unlisted). */
     fun paneRole(pageName: String): RaftPaneRole = raftPagePaneRoles[pageName] ?: RaftPaneRole.Window
+
+    /** Typed wide-screen presentation contract for [pageName] and optional launch [pageData] (#proj-mobile:#774). */
+    fun presentation(
+        pageName: String,
+        pageData: JsonObject = JsonObject(emptyMap()),
+    ): RaftPagePresentation = raftPagePresentation(pageName, pageData)
 
     /** Creates a fresh page instance for [pageName] (null if unknown). */
     fun factory(pageName: String): (() -> Pager)? = factories[pageName]

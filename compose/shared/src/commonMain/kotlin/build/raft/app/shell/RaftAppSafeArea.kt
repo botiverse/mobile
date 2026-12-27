@@ -33,6 +33,7 @@ import build.raft.app.RaftAppSpacing
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.IPagerEventObserver
 import build.raft.app.compat.pager.Pager
+import build.raft.app.nav.LocalRaftPaneContext
 import build.raft.app.get
 import build.raft.app.has
 import build.raft.app.optBoolean
@@ -272,7 +273,7 @@ internal fun raftNativeNavBarLiveTop(): Dp? {
  */
 @Composable
 internal fun raftTopSafeAreaPadding(): Dp {
-    if (LocalRaftTopSafeAreaConsumed.current || LocalRaftTopSafeAreaClearedAbovePage.current) return 0.dp
+    if (LocalRaftTopSafeAreaConsumed.current || LocalRaftTopSafeAreaClearedAbovePage.current || LocalRaftPaneContext.current.topBarCleared) return 0.dp
     return raftWindowTopSafeAreaPadding()
 }
 

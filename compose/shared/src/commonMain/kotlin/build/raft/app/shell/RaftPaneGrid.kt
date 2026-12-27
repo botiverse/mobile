@@ -32,6 +32,9 @@ import build.raft.app.paneGridArrangement
 import build.raft.app.raftColumnMoves
 import build.raft.app.raftNativeDispatchCapture
 import build.raft.app.raftPlatformHasFinePointer
+import build.raft.app.nav.RaftPaneContext
+import build.raft.app.nav.raftEffectivePaneContext
+import build.raft.app.nav.raftPaneColumnHeadSpec
 import build.raft.app.resources.*
 import build.raft.app.thread.key
 import build.raft.designsystem.components.LocalRaftPaneGridArrangement
@@ -41,6 +44,7 @@ import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.LocalRaftPaneGridColumnControls
+import build.raft.designsystem.components.RaftBackButton
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftPaneGridColumnControls
 import build.raft.designsystem.components.RaftPaneGridColumnHead
@@ -421,4 +425,64 @@ internal fun RaftPaneGridCellScope.RaftPaneGridCard(
         )
         Box(Modifier.weight(1f).fillMaxWidth()) { body() }
     }
+}
+
+/**
+ * Pane-context-aware wrapper around [RaftPaneGridColumnHead] (#proj-mobile:#774): derives Back (`‹`),
+ * Close (`×`), and `leadButtons` deterministically from [paneContext] and [collapseLead] without
+ * adding new parameters or API surface to `RaftPaneGridColumnHead`:
+ * - Leading Back (`‹`) is composed inside `RaftPaneGridColumnHead`'s existing `lead` slot.
+ * - When both [collapseLead] and Back (`‹`) are rendered, `leadButtons = 2` so narrow-pane head-fit
+ *   math accounts for both leading bar buttons.
+ */
+@Composable
+internal fun RaftPaneContextColumnHead(
+    title: String,
+    modifier: Modifier = Modifier,
+    cellId: String? = null,
+    closeLabel: String? = null,
+    paneContext: RaftPaneContext = raftEffectivePaneContext(),
+    onBack: (() -> Unit)? = null,
+    onClose: (() -> Unit)? = null,
+    collapseLead: (@Composable () -> Unit)? = null,
+    ownActions: List<RaftPaneGridHeadAction> = emptyList(),
+    menuItems: List<RaftPaneGridHeadAction> = emptyList(),
+    expandable: Boolean = true,
+) {
+    val hasCollapse = collapseLead != null
+    val spec =
+        raftPaneColumnHeadSpec(
+            paneContext = paneContext,
+            hasCollapseButton = hasCollapse,
+            pageOnBack = onBack,
+            fallbackOnClose = onClose,
+        )
+    val leadSlot: (@Composable () -> Unit)? =
+        if (hasCollapse || spec.showBack) {
+            {
+                if (collapseLead != null) collapseLead()
+                val backAction = spec.onBack
+                if (spec.showBack && backAction != null) {
+                    RaftBackButton(
+                        onClick = backAction,
+                        label = stringResource(Res.string.common_back),
+                    )
+                }
+            }
+        } else {
+            null
+        }
+    RaftPaneGridColumnHead(
+        title = title,
+        labels = raftPaneGridHeadLabels(),
+        modifier = modifier,
+        cellId = cellId,
+        closeLabel = closeLabel,
+        onClose = spec.onClose,
+        lead = leadSlot,
+        leadButtons = spec.leadButtons,
+        ownActions = ownActions,
+        menuItems = menuItems,
+        expandable = expandable,
+    )
 }
