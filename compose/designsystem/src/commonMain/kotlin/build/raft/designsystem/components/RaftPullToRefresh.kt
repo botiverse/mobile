@@ -153,12 +153,30 @@ private fun RaftMaterialPullToRefreshBox(
     // #proj-mobile:#512: observe unconsumed downward overscroll without consuming it so Android's
     // native stretch overscroll (rubber-band) remains intact; on release past threshold, invoke
     // silent debounced sync with no spinner, no haptic, and no hold gap.
+    // #proj-mobile:#773: track mouse/trackpad scroll on Initial pass so wheel scrolls never pull
+    // to refresh or stretch-overscroll at the top, matching Cupertino/desktop.
+    val pointerScrolling = remember { BooleanArray(1) }
     val silentOverscroll = remember { FloatArray(1) }
     LaunchedEffect(silent) {
         if (!silent) silentOverscroll[0] = 0f
     }
+    val pointerScrollGate =
+        remember(pointerScrolling) {
+            object : NestedScrollConnection {
+                override fun onPostScroll(
+                    consumed: Offset,
+                    available: Offset,
+                    source: NestedScrollSource,
+                ): Offset =
+                    if (pointerScrolling[0] && source == NestedScrollSource.UserInput && available.y > 0f) {
+                        Offset(0f, available.y)
+                    } else {
+                        Offset.Zero
+                    }
+            }
+        }
     val silentConnection =
-        remember(silentOverscroll) {
+        remember(silentOverscroll, pointerScrolling) {
             object : NestedScrollConnection {
                 override fun onPostScroll(
                     consumed: Offset,
@@ -166,6 +184,7 @@ private fun RaftMaterialPullToRefreshBox(
                     source: NestedScrollSource,
                 ): Offset {
                     if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                        if (pointerScrolling[0]) return Offset(0f, available.y)
                         silentOverscroll[0] += available.y
                     }
                     return Offset.Zero
@@ -174,6 +193,7 @@ private fun RaftMaterialPullToRefreshBox(
                 override suspend fun onPreFling(available: Velocity): Velocity {
                     val pulled = silentOverscroll[0]
                     silentOverscroll[0] = 0f
+                    if (pointerScrolling[0]) return Velocity.Zero
                     val effectivePull = pulled * 0.5f
                     when {
                         !latestEnabled ->
@@ -191,12 +211,22 @@ private fun RaftMaterialPullToRefreshBox(
     val boxModifier =
         if (silent) {
             modifier
-                // Observe upward finger drag on Initial pass before AndroidEdgeEffectOverscrollEffect
-                // consumes it to un-stretch, and reset on every fresh Press so stale overscroll never leaks.
-                .pointerInput(silentOverscroll) {
+                // Observe pointer type & upward finger drag on Initial pass before
+                // AndroidEdgeEffectOverscrollEffect consumes it to un-stretch, and reset on every
+                // fresh Press or wheel scroll so stale overscroll never leaks.
+                .pointerInput(silentOverscroll, pointerScrolling) {
                     awaitPointerEventScope {
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val pointerType = event.changes.firstOrNull()?.type
+                            if (pointerType != null) {
+                                pointerScrolling[0] =
+                                    raftPullToRefreshPointerScrolling(pointerScrolling[0], event.type, pointerType)
+                            }
+                            if (pointerScrolling[0]) {
+                                silentOverscroll[0] = 0f
+                                continue
+                            }
                             when (event.type) {
                                 PointerEventType.Press -> silentOverscroll[0] = 0f
                                 PointerEventType.Move ->
@@ -214,12 +244,24 @@ private fun RaftMaterialPullToRefreshBox(
                 }
                 .nestedScroll(silentConnection)
         } else {
-            modifier.pullToRefresh(
-                isRefreshing = if (standardEnabled) isRefreshing else false,
-                state = state,
-                enabled = standardEnabled,
-                onRefresh = onRefresh,
-            )
+            modifier
+                .pointerInput(pointerScrolling) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val pointerType = event.changes.firstOrNull()?.type ?: continue
+                            pointerScrolling[0] =
+                                raftPullToRefreshPointerScrolling(pointerScrolling[0], event.type, pointerType)
+                        }
+                    }
+                }
+                .pullToRefresh(
+                    isRefreshing = if (standardEnabled) isRefreshing else false,
+                    state = state,
+                    enabled = standardEnabled,
+                    onRefresh = onRefresh,
+                )
+                .nestedScroll(pointerScrollGate)
         }
     Box(
         boxModifier,

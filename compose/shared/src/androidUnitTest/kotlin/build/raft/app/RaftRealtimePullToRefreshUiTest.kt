@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
@@ -324,5 +325,73 @@ class RaftRealtimePullToRefreshUiTest {
         assertEquals(0, pulls)
         assertEquals(0, silentPulls)
         assertEquals(listOf("disabled"), ignored)
+    }
+
+    @Test
+    fun androidMouseWheelScrollAtTopNeverTriggersStandardOrSilentPullToRefresh() = runRobolectricComposeUiTest {
+        var standardPulls = 0
+        var silentPulls = 0
+        val ignored = mutableListOf<String>()
+        var silent by mutableStateOf(false)
+        show(flagOn = false) {
+            val list = rememberLazyListState()
+            RaftPullToRefresh(
+                isRefreshing = false,
+                onRefresh = { standardPulls += 1 },
+                modifier = Modifier.fillMaxSize(),
+                enabled = true,
+                silent = silent,
+                onSilentRefresh = { silentPulls += 1 },
+                onPullIgnored = { reason -> ignored += reason },
+            ) {
+                LazyColumn(Modifier.fillMaxSize().testTag("wheel-pull-list"), state = list) {
+                    items((0 until 20).toList()) { index ->
+                        Box(Modifier.fillMaxWidth().height(56.dp)) { BasicText("Row $index") }
+                    }
+                }
+            }
+        }
+        // Standard Material pull-to-refresh: mouse wheel at top must not trigger refresh (either sign).
+        repeat(6) {
+            onRoot().performMouseInput {
+                moveTo(center)
+                scroll(-15f)
+            }
+        }
+        repeat(6) {
+            onRoot().performMouseInput {
+                moveTo(center)
+                scroll(15f)
+            }
+        }
+        mainClock.advanceTimeBy(1_000)
+        assertEquals(0, standardPulls, "mouse wheel scroll at top must not trigger Material pull-to-refresh")
+
+        // Touch pull right after wheel scroll still works normally.
+        pullDown()
+        assertEquals(1, standardPulls, "touch pull-to-refresh must still work after mouse wheel scroll")
+
+        // Silent Material mode: mouse wheel at top must not trigger silent sync or ignored callbacks.
+        silent = true
+        mainClock.advanceTimeBy(500)
+        repeat(6) {
+            onRoot().performMouseInput {
+                moveTo(center)
+                scroll(-15f)
+            }
+        }
+        repeat(6) {
+            onRoot().performMouseInput {
+                moveTo(center)
+                scroll(15f)
+            }
+        }
+        mainClock.advanceTimeBy(1_000)
+        assertEquals(0, silentPulls, "mouse wheel scroll at top must not trigger silent pull sync")
+        assertEquals(emptyList(), ignored, "mouse wheel scroll at top must not emit pull-ignored telemetry")
+
+        // Touch pull in silent mode still works after wheel scroll.
+        pullDown()
+        assertEquals(1, silentPulls, "touch silent pull must still work after mouse wheel scroll")
     }
 }
