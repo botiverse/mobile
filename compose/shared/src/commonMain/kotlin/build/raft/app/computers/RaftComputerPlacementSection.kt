@@ -28,11 +28,11 @@ import build.raft.app.data.ComputerPlacementPerson
 import build.raft.app.data.ComputerPlacementRepository
 import build.raft.app.data.DataResult
 import build.raft.app.data.RealtimeGuardedActiveThreadSink
-import build.raft.app.data.RealtimeRefreshRequired
-import build.raft.app.data.RealtimeRefreshScope
 import build.raft.app.data.SharedRealtimeDomainEventOwner
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
+import build.raft.app.model.RealtimeRefreshRequired
+import build.raft.app.model.RealtimeRefreshScope
 import build.raft.app.model.ServerId
 import build.raft.app.model.avatarWireValueForAvatarSlot
 import build.raft.app.resources.*
@@ -650,16 +650,17 @@ private fun PlacementNotTakenList(
                 val agentMember = membersById[entry.agentId]
                 val agentTitle =
                     agentMember?.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: entry.name
+                val creator = entry.creator
                 val description =
                     when {
                         entry.reason == ComputerNotTakenReason.NoCreator ->
                             stringResource(Res.string.settings_computers_placement_not_taken_no_creator)
-                        entry.creator == null ->
+                        creator == null ->
                             stringResource(Res.string.settings_computers_placement_not_taken_creator_unknown)
-                        currentUserId != null && entry.creator.userId == currentUserId ->
+                        currentUserId != null && creator.userId == currentUserId ->
                             stringResource(Res.string.settings_computers_placement_not_taken_creator_you)
                         else ->
-                            stringResource(Res.string.settings_computers_placement_not_taken_creator, personName(entry.creator))
+                            stringResource(Res.string.settings_computers_placement_not_taken_creator, personName(creator))
                     }
                 RaftListRow(
                     title = agentTitle,

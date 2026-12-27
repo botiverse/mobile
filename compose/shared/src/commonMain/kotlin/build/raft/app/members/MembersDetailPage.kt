@@ -82,8 +82,8 @@ import build.raft.app.data.HomeDirectMessageRow
 import build.raft.app.data.MemberRepository
 import build.raft.app.data.OpenDirectMessageResult
 import build.raft.app.data.RealtimeGuardedActiveThreadSink
-import build.raft.app.data.RealtimeRefreshRequired
-import build.raft.app.data.RealtimeRefreshScope
+import build.raft.app.model.RealtimeRefreshRequired
+import build.raft.app.model.RealtimeRefreshScope
 import build.raft.app.data.SharedAgentDetailActions
 import build.raft.app.data.SharedAgentDetailIntent
 import build.raft.app.data.SharedAgentDetailLoadStatus
