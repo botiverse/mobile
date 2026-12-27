@@ -966,7 +966,7 @@ class ChannelRenamePropagationTest {
         assertEquals("channel", threadRow.withServedChannelNames(threadRow.copy(parentChannelType = "channel")).parentChannelType)
         assertEquals("dm", dmRow.withServedChannelNames(dmRow.copy(channelType = "channel")).channelType)
 
-        val unlistedPin =
+        val listedChannelPin =
             ActivityPinRow(
                 key = "channel:ch-1",
                 item = channelRow.copy(unreadCount = 0),
@@ -979,10 +979,31 @@ class ChannelRenamePropagationTest {
                         channelType = "private",
                     ),
             )
+        val unlistedTaskPin =
+            ActivityPinRow(
+                key = threadPinKey("task-conv-unlisted"),
+                item =
+                    threadRow.copy(
+                        key = threadPinKey("task-conv-unlisted"),
+                        channelId = ChannelId("task-conv-unlisted"),
+                        threadChannelId = ChannelId("task-conv-unlisted"),
+                        unreadCount = 0,
+                    ),
+                placeholder = true,
+                place =
+                    ActivityPinPlace(
+                        kind = "task",
+                        threadChannelId = "task-conv-unlisted",
+                        parentChannelId = "ch-1",
+                        parentChannelName = "secret",
+                        parentChannelType = "private",
+                        taskNumber = 9,
+                    ),
+            )
         val pinsRepo =
             object : ActivityPinsRepository {
                 override suspend fun listPins(serverId: ServerId, priority: DataRequestPriority): DataResult<List<ActivityPinRow>> =
-                    DataResult.Content(listOf(unlistedPin))
+                    DataResult.Content(listOf(listedChannelPin, unlistedTaskPin))
                 override suspend fun pin(serverId: ServerId, ref: ActivityPinRef): DataResult<Unit> = DataResult.Content(Unit)
                 override suspend fun unpin(serverId: ServerId, ref: ActivityPinRef): DataResult<Unit> = DataResult.Content(Unit)
                 override suspend fun reorder(serverId: ServerId, pins: List<ActivityPinRef>): DataResult<Unit> = DataResult.Content(Unit)
@@ -1001,9 +1022,10 @@ class ChannelRenamePropagationTest {
         assertEquals("thread", activityItems[threadPinKey("th-1")]?.channelType)
         assertEquals("channel", activityItems[threadPinKey("th-1")]?.parentChannelType)
         assertEquals("dm", activityItems["dm:dm-1"]?.channelType)
-        val pin = pinsStore.state.value.pins.single()
-        assertEquals("channel", pin.item.channelType)
-        assertEquals("channel", pin.place?.channelType)
+        val pinsByKey = pinsStore.state.value.pins.associateBy { it.key }
+        assertEquals("channel", pinsByKey["channel:ch-1"]?.item?.channelType)
+        assertEquals("channel", pinsByKey[threadPinKey("task-conv-unlisted")]?.item?.parentChannelType)
+        assertEquals("channel", pinsByKey[threadPinKey("task-conv-unlisted")]?.place?.parentChannelType)
 
         // Tasks
         val tasksStore = SharedTasksDataStore()

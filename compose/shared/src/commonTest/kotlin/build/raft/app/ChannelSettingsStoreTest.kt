@@ -316,7 +316,18 @@ class ChannelSettingsStoreTest {
 
     @Test
     fun makePublicMakePrivateAndVisitorVisiblePublishMetadataAndObserveRemoteUpdates() = runTest {
-        val privateSnapshot = snapshot().let { it.copy(channel = it.channel.copy(channelType = "private", guestVisible = false)) }
+        val capabilities = ChannelCapabilities(changeChannelVisibility = true, manageVisitorAccess = true)
+        val privateSnapshot =
+            snapshot().let {
+                it.copy(
+                    channel =
+                        it.channel.copy(
+                            channelType = "private",
+                            guestVisible = false,
+                            channelCapabilities = capabilities,
+                        )
+                )
+            }
         val dataSource = FakeChannelSettingsDataSource(loadResult = DataResult.Content(privateSnapshot))
         val cache = ChannelSettingsSnapshotCache()
         val published = mutableListOf<Triple<ChannelId, String?, Boolean?>>()
