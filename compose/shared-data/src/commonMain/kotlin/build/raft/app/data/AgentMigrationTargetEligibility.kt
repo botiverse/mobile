@@ -62,6 +62,11 @@ private val migrationTargetsJson = Json { ignoreUnknownKeys = true }
     val blocking: Boolean
     val owner: AgentMigrationTargetReasonOwner
 
+    data class TargetComputerNotAllowed(override val owner: AgentMigrationTargetReasonOwner) : AgentMigrationTargetReason {
+        override val code = AgentMigrationErrorCodes.TargetComputerNotAllowed
+        override val blocking = true
+    }
+
     data class TargetComputerOffline(override val owner: AgentMigrationTargetReasonOwner) : AgentMigrationTargetReason {
         override val code = "TARGET_COMPUTER_OFFLINE"
         override val blocking = true
@@ -178,6 +183,8 @@ private fun parseTargetReason(obj: JsonObject?): AgentMigrationTargetReason? {
     val blocking = obj.booleanFieldOrNull("blocking") ?: return null
     val owner = parseTargetReasonOwner(obj["owner"] as? JsonObject) ?: return null
     return when (code) {
+        AgentMigrationErrorCodes.TargetComputerNotAllowed ->
+            if (blocking) AgentMigrationTargetReason.TargetComputerNotAllowed(owner) else null
         "TARGET_COMPUTER_OFFLINE" ->
             if (blocking) AgentMigrationTargetReason.TargetComputerOffline(owner) else null
         "MIGRATION_RESUMABLE_CAPABILITY_REQUIRED" ->

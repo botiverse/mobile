@@ -1039,7 +1039,9 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
      */
     val runtimeConfigVersion: Int? = null,
     val runtimeConfigEnvVars: Map<String, String>? = null,
-    val orderedEnvVars: Map<String, String> = emptyMap()
+    val orderedEnvVars: Map<String, String> = emptyMap(),
+    /** `GET /agents/:id` `notTakenBy` (slock #19904/#19911, `computer_allowed_users_v0`); empty when absent. */
+    val notTakenBy: List<AgentNotTakenBy> = emptyList()
 )
 
 @RaftCoreInternalApi fun AgentSummary.toAgentDetailSummary(): AgentDetailSummary =
@@ -1107,7 +1109,8 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
         moving = moving,
         modelLimitsDefaultsReported = modelLimitsDefaultsReported,
         runningRuntime = runningRuntime,
-        runningModel = runningModel
+        runningModel = runningModel,
+        notTakenBy = notTakenBy
     )
 @RaftCoreInternalApi fun parseAgentMovingFromDetailBody(
     bodyText: String,
@@ -1232,14 +1235,31 @@ private fun <T> HomeNetworkResponse.toAgentsDataError(): DataResult<T> {
                     serverMessage = serverMessage
                 )
             )
-        403 ->
-            DataResult.NoPermission(
-                PermissionBlocker(
-                    code = "server_forbidden",
-                    requiredCapability = "server_access",
-                    serverMessage = serverMessage
+        403 -> {
+            // Computer allowed-users refusal (slock #19904/#19911, docs/contracts/computer-placement.md):
+            // `computer_not_allowed` has no client copy of its own; Create shows the server's sentence.
+            val serverCode = serverErrorCodeOrNull()
+            if (serverCode == "computer_not_allowed") {
+                DataResult.Error(
+                    ScreenError(
+                        code = serverCode,
+                        retryable = false,
+                        serverMessage = serverMessage,
+                        serverCode = serverCode,
+                        httpStatus = httpStatus,
+                    )
                 )
-            )
+            } else {
+                DataResult.NoPermission(
+                    PermissionBlocker(
+                        code = "server_forbidden",
+                        requiredCapability = "server_access",
+                        serverMessage = serverMessage,
+                        serverCode = serverCode,
+                    )
+                )
+            }
+        }
         in 500..599 ->
             DataResult.Error(
                 ScreenError(
@@ -1454,7 +1474,9 @@ private data class AgentWireDto(
     /** `GET /agents/:id` `moving: true` (botiverse/slock #19915/#19917): only for viewers who may read its move. */
     val moving: Boolean = false,
     val modelLimits: AgentModelLimitsWireDto? = null,
-    val hostedRuntime: AgentHostedRuntimeWireDto? = null
+    val hostedRuntime: AgentHostedRuntimeWireDto? = null,
+    /** `GET /agents/:id` `notTakenBy` (slock #19904/#19911, `agentNotTakenBySchema`): leniently parsed. */
+    val notTakenBy: JsonElement? = null
 )
 
 /** `cardOrigin` of `GET /agents/:id` (shared `ExternalAgentCardOriginView`); an unknown `loginState` reads as none. */
@@ -1619,7 +1641,8 @@ private fun AgentWireDto.toSummary(): AgentSummary? {
         runningModel = currentProfile?.model?.trim()?.takeIf { it.isNotEmpty() },
         runtimeConfigVersion = runtimeConfig?.version,
         runtimeConfigEnvVars = runtimeConfig?.envVars?.toOrderedAgentEnvVars(),
-        orderedEnvVars = envVars.toOrderedAgentEnvVars()
+        orderedEnvVars = envVars.toOrderedAgentEnvVars(),
+        notTakenBy = parseAgentNotTakenByList(notTakenBy)
     )
 }
 

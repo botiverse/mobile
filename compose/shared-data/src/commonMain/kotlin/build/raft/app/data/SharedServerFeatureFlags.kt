@@ -687,6 +687,16 @@ const val MENTION_NICKNAMES_FEATURE_FLAG_KEY: String = "mention_nicknames_v0"
  */
 const val AGENT_SERVER_MOVE_FEATURE_FLAG_KEY: String = "agent_server_move_v0"
 
+/**
+ * Computer allowed-users placement controls (`#wg-mobile-sync:#604`, `#wg-agent-migration:#53`,
+ * botiverse/slock `#19904`/`#19911`, `docs/contracts/computer-placement.md`,
+ * `COMPUTER_ALLOWED_USERS_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or missing
+ * evaluates false; non-last-known; not client-default-on). When OFF, the Computer detail page
+ * hides the "Who can put agents here" section and makes zero `/placement` requests, agent profiles
+ * hide the refused-agent notice, and Create/Move pickers behave unchanged.
+ */
+const val COMPUTER_ALLOWED_USERS_FEATURE_FLAG_KEY: String = "computer_allowed_users_v0"
+
 val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY,
     MOBILE_THREAD_PAGE_SIZE_FEATURE_FLAG_KEY,
@@ -802,6 +812,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MENTION_NICKNAMES_FEATURE_FLAG_KEY,
     // Move an agent to another server on the same Computer (#wg-mobile-sync:#603, slock #19920/#19923, default OFF).
     AGENT_SERVER_MOVE_FEATURE_FLAG_KEY,
+    // Computer allowed-users placement controls (#wg-mobile-sync:#604, slock #19904/#19911, default OFF).
+    COMPUTER_ALLOWED_USERS_FEATURE_FLAG_KEY,
 )
 
 /**
@@ -1658,6 +1670,14 @@ class SharedServerFeatureFlags(
      */
     fun isAgentServerMoveEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, AGENT_SERVER_MOVE_FEATURE_FLAG_KEY)
+
+    /**
+     * Computer allowed-users placement controls (`#wg-mobile-sync:#604`, botiverse/slock
+     * `computer_allowed_users_v0`, `#19904`/`#19911`): per server, default OFF (unresolved or
+     * missing evaluates false).
+     */
+    fun isComputerAllowedUsersEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, COMPUTER_ALLOWED_USERS_FEATURE_FLAG_KEY)
 
     /**
      * Composer streaming voice dictation gate (`#wg-mobile-sync:#334`, botiverse/slock

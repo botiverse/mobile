@@ -38,6 +38,7 @@ import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.AgentDetailSummary
+import build.raft.app.data.AgentNotTakenBy
 import build.raft.app.data.AgentProfileUpdateRequest
 import build.raft.app.data.DataResult
 import build.raft.app.data.observeRuntimeCatalogIsDeprecated
@@ -1560,6 +1561,12 @@ internal class MembersAgentLifecycleInputs(
     val onRevealMove: (() -> Unit)? = null,
     /** Cloud Computer asleep / waking hold for the agent's status chip (slock #20235). */
     val computerHold: AgentComputerHold = AgentComputerHold.None,
+    /** Computers that refused to take this agent (`computer_allowed_users_v0`, slock #19911). */
+    val notTakenBy: List<AgentNotTakenBy> = emptyList(),
+    val canEditMachines: Boolean = false,
+    val notTakenCurrentUserId: String? = null,
+    val notTakenServerMembers: List<MemberProfile> = emptyList(),
+    val onOpenComputerById: ((String) -> Unit)? = null,
 )
 
 /**
@@ -2718,6 +2725,16 @@ private fun MembersAgentProfileIdentity(
                     timeContext = lifecycle.timeContext,
                     onOpenComputer = lifecycle.onOpenComputer,
                     onCopyCommand = lifecycle.onCopyComputerCommand,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+            }
+            if (lifecycle.notTakenBy.isNotEmpty()) {
+                MembersAgentNotTakenNotice(
+                    entries = lifecycle.notTakenBy,
+                    currentUserId = lifecycle.notTakenCurrentUserId,
+                    canEditMachines = lifecycle.canEditMachines,
+                    serverMembers = lifecycle.notTakenServerMembers,
+                    onOpenComputerById = lifecycle.onOpenComputerById,
                     modifier = Modifier.padding(bottom = 4.dp),
                 )
             }

@@ -281,6 +281,7 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                         readiness = it.readiness,
                         runtimeDetectionPending = it.runtimeDetection?.status == SettingsComputerRuntimeDetectionStatus.Pending,
                         offlineObservedAtMs = slice.offlineObservedAtMs[it.id],
+                        canPlaceAgents = it.canPlaceAgents,
                     )
                 }
             }
@@ -788,8 +789,8 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                                         ?: if (machine.workerRuntimesTurnedOn == null) previous?.workerRuntimesChangeBy else null
                                 // Note: `voiceWorker` is live capability state emitted on sync rows by `buildMachineList`
                                 // (slock #18055), so it always takes `machine.voiceWorker` and is never carried over from `previous`;
-                                // `codexRealtimeVoice` (slock agentCodexRealtime.ts) and `cloudState` (slock #20235) are the
-                                // same kind of live state and follow the same rule.
+                                // `codexRealtimeVoice` (slock agentCodexRealtime.ts), `cloudState` (slock #20235), and
+                                // `canPlaceAgents` (slock #19911) are the same kind of live state and follow the same rule.
                             )
                         }
                 val kept = current.machines.filterNot { it.id in deletes }
@@ -1340,7 +1341,9 @@ private fun RaftComputersDurableRecord.toServerSlice(): SharedComputersServerSli
                     // Same for Codex Realtime voice calls: a cold cache never offers a Call button.
                     codexRealtimeVoice = false,
                     // Live Cloud Computer state (slock #20235): never restored stale from cold cache.
-                    cloudState = null
+                    cloudState = null,
+                    // Live placement refusal hint (slock #19911): default allowed on cold cache until live refresh.
+                    canPlaceAgents = true
                 )
             },
         machineCount = machineCount,
@@ -1396,6 +1399,10 @@ private fun List<ComputerSummary>.toCreateAgentMachineOptions(userId: String?): 
             runtimeDetection = machine.runtimeDetection,
             controlledByCurrentUser = machine.controlledByCurrentUser,
             cloudState = machine.cloudState,
+            canPlaceAgents = machine.canPlaceAgents,
+            creatorName =
+                machine.creator?.displayName?.takeIf { it.isNotBlank() }
+                    ?: machine.creator?.name?.takeIf { it.isNotBlank() },
         )
     }
 

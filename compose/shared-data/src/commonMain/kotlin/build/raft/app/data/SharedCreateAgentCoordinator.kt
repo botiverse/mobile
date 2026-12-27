@@ -126,6 +126,11 @@ import build.raft.app.model.canonicalizeRuntimeModelPresentation
                         computerVersion = m.computerVersion ?: m.daemonVersion,
                         runtimeDetection = m.runtimeDetection,
                         controlledByCurrentUser = m.controlledByCurrentUser,
+                        cloudState = m.cloudState,
+                        canPlaceAgents = m.canPlaceAgents,
+                        creatorName =
+                            m.creator?.displayName?.takeIf { it.isNotBlank() }
+                                ?: m.creator?.name?.takeIf { it.isNotBlank() },
                     )
                 }
                 DataResult.Content(opts)

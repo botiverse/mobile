@@ -1294,9 +1294,9 @@ internal fun agentMigrationResolvedTarget(
     targets: List<AgentMigrationComputer>,
     hostedAvailable: Boolean
 ): String? =
-    // Web `selectableTargetComputers`: only an online computer can be chosen (the server refuses an
-    // offline target, TARGET_COMPUTER_OFFLINE); one that goes offline falls back to the first online.
-    targets.filter { it.online }.let { selectable ->
+    // Web `selectableTargetComputers`: only an online computer that lets this viewer place agents
+    // can be chosen (the server refuses an offline or disallowed target); otherwise fall back.
+    targets.filter { it.online && it.canPlaceAgents }.let { selectable ->
         when {
             hostedAvailable && (choice == HOSTED_TARGET_CHOICE || selectable.isEmpty()) -> HOSTED_TARGET_CHOICE
             selectable.any { it.id == choice } -> choice
@@ -1322,7 +1322,7 @@ internal fun AgentMigrationStartDialog(
     val targets = remember(inputs.computers, inputs.sourceMachineId) { agentMigrationTargets(inputs) }
     val statusRefreshKey =
         remember(targets) {
-            targets.joinToString(",") { "${it.id}:${if (it.online) "online" else "offline"}" }
+            targets.joinToString(",") { "${it.id}:${if (it.online) "online" else "offline"}:${it.canPlaceAgents}" }
         }
     LaunchedEffect(state.agentId, inputs.placesWithoutSource) {
         if (state.agentId != null && !inputs.placesWithoutSource) {

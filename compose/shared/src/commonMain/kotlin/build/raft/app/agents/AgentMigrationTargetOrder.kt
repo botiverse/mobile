@@ -247,6 +247,10 @@ internal class AgentMigrationTargetReasonCopy(
     val canFixSelf: String,
     val canFixOther: (name: String) -> String,
     val formatDuration: (unit: AgentMigrationDurationUnit, count: Int) -> String,
+    val placementRefusesYou: String = "Only people on its list",
+    val placementCanAddYouSelf: String = "you can add yourself",
+    val placementCanAddYouOther: (name: String) -> String = { "$it can add you" },
+    val placementAdminCanAddYou: String = "an owner or admin can add you",
 )
 
 private fun ownerNameOrNull(owner: AgentMigrationTargetReasonOwner): String? =
@@ -328,6 +332,12 @@ internal fun agentMigrationTargetReasonText(
             }
         is AgentMigrationTargetReason.TargetNeedsOwnerAction ->
             formatOwnerAction(reason.owner, copy.canFixSelf, copy.canFixOther) ?: copy.needsAction
+        is AgentMigrationTargetReason.TargetComputerNotAllowed -> {
+            val actor =
+                formatOwnerAction(reason.owner, copy.placementCanAddYouSelf, copy.placementCanAddYouOther)
+                    ?: copy.placementAdminCanAddYou
+            copy.withActor(copy.placementRefusesYou, actor)
+        }
     }
 
 /**
