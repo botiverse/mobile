@@ -560,10 +560,14 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
         toastAvoidHook(![self raftIsPresentedAsSheetInWindow:window]);
     }
     [self raftNotifyOverlayStatusBarAppearanceForWindow:window];
-    // PROTOTYPE: a native-bar page shows the real bar (animated with the push / pop); every other
-    // page keeps it hidden and draws its own head, as before.
-    [self.navigationController setNavigationBarHidden:![self raftShowsNativeNavBar]
-                                             animated:self.raftUsesNativeNavBar ? animated : NO];
+    // PROTOTYPE: a native-bar page shows the real bar (animated with the push / pop); when
+    // transitioning between a mapped page and an unmapped page, pass `animated` so UIKit slides
+    // the bar smoothly instead of snapping at frame 0. Root/initial appearance (`!animated`)
+    // stays instant.
+    UINavigationController *nav = self.navigationController;
+    BOOL shouldHideNavBar = ![self raftShowsNativeNavBar];
+    BOOL animateNavBar = animated && (self.raftUsesNativeNavBar || (nav != nil && !nav.isNavigationBarHidden));
+    [nav setNavigationBarHidden:shouldHideNavBar animated:animateNavBar];
     [self raftNotifyVerticalBarNavigationChange];
 }
 
@@ -625,10 +629,29 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     }];
 }
 
+/// PROTOTYPE: true when this page owns a visible native UINavigationBar (not declined/hidden).
+- (BOOL)raftUsesVisibleNativeNavBar {
+    return self.raftUsesNativeNavBar && !self.raftNativeNavBarHeadHidden;
+}
+
 /// PROTOTYPE: the real bar shows for a native-bar page while one of its heads publishes. It also
 /// shows while it holds the Duo side column's buttons (RaftIosSideActionHost).
 - (BOOL)raftShowsNativeNavBar {
-    return (self.raftUsesNativeNavBar && !self.raftNativeNavBarHeadHidden) || self.raftSideActionsShown;
+    return [self raftUsesVisibleNativeNavBar] || self.raftSideActionsShown;
+}
+
+- (void)raftSyncNativeNavBarPopGestures {
+    self.fd_prefersNavigationBarHidden = ![self raftShowsNativeNavBar];
+    // The system interactive pop gesture swipes a visible native-bar page back; whenever a mapped
+    // page declines or hides the native bar, hand swipe-back back to FDFullscreenPopGesture
+    // instead of leaving both pop gestures disabled.
+    self.fd_interactivePopDisabled = [self raftUsesVisibleNativeNavBar];
+    if (RaftNativeNavProto.enabled) {
+        UINavigationController *nav = self.navigationController;
+        if (nav != nil && nav.topViewController == self && nav.transitionCoordinator == nil) {
+            nav.interactivePopGestureRecognizer.enabled = [self raftShouldEnableSystemInteractivePopGesture];
+        }
+    }
 }
 
 - (void)setRaftSideActionsShown:(BOOL)raftSideActionsShown {
@@ -645,11 +668,11 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
 
 - (void)setRaftNativeNavBarHeadHidden:(BOOL)raftNativeNavBarHeadHidden {
     _raftNativeNavBarHeadHidden = raftNativeNavBarHeadHidden;
-    self.fd_prefersNavigationBarHidden = ![self raftShowsNativeNavBar];
+    [self raftSyncNativeNavBarPopGestures];
 }
 
 - (BOOL)raftShouldEnableSystemInteractivePopGesture {
-    return self.raftUsesNativeNavBar && !self.raftNativeNavBarInterceptsBack;
+    return [self raftUsesVisibleNativeNavBar] && !self.raftNativeNavBarInterceptsBack;
 }
 
 - (void)setRaftNativeNavBarInterceptsBack:(BOOL)raftNativeNavBarInterceptsBack {
@@ -657,19 +680,12 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
         return;
     }
     _raftNativeNavBarInterceptsBack = raftNativeNavBarInterceptsBack;
-    if (RaftNativeNavProto.enabled) {
-        UINavigationController *nav = self.navigationController;
-        if (nav != nil && nav.topViewController == self && nav.transitionCoordinator == nil) {
-            nav.interactivePopGestureRecognizer.enabled = [self raftShouldEnableSystemInteractivePopGesture];
-        }
-    }
+    [self raftSyncNativeNavBarPopGestures];
 }
 
 - (void)setRaftUsesNativeNavBar:(BOOL)raftUsesNativeNavBar {
     _raftUsesNativeNavBar = raftUsesNativeNavBar;
-    self.fd_prefersNavigationBarHidden = !raftUsesNativeNavBar;
-    // The system interactive pop gesture swipes a native-bar page back, not FD's pan.
-    self.fd_interactivePopDisabled = raftUsesNativeNavBar;
+    [self raftSyncNativeNavBarPopGestures];
 }
 
 // Page visibility: the embedded Compose controller receives these appearance callbacks (automatic

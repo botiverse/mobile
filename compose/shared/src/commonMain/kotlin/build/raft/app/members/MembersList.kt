@@ -301,6 +301,8 @@ internal fun MembersListContent(
     // slock #13127: the tabs (All, Humans, Agents) and the search filter one population, A-Z by name.
     var membersTab by remember(payload.instanceId) { mutableStateOf(initialTab) }
     var membersQuery by remember(payload.instanceId) { mutableStateOf("") }
+    var toolbarSearchOpen by remember(payload.instanceId) { mutableStateOf(false) }
+    var toolbarSearchOverTabs by remember(payload.instanceId) { mutableStateOf(false) }
     val tabs = membersVisibleTabs(payload.showHumanDirectory)
     val tab = membersTab.takeIf { it in tabs } ?: MembersTab.All
     val allAgents = remember(groupedMembers) { membersByName(groupedMembers[payload.labels.agents].orEmpty()) }
@@ -445,6 +447,7 @@ internal fun MembersListContent(
         // Web Members: no counts while the members load (the counts come with the members).
         val membersLoaded = payload.members.isNotEmpty()
         if (!underTopBar) {
+            val interceptToolbarSearch = toolbarSearchOverTabs && onBack != null
             MembersPageHeader(
                 title = displayTitle,
                 refreshing =
@@ -453,7 +456,15 @@ internal fun MembersListContent(
                         pullRefreshing = pullRefreshing,
                         hasDisplayedMembers = membersLoaded,
                     ),
-                onBack = onBack
+                onBack =
+                    if (interceptToolbarSearch) {
+                        {
+                            if (membersQuery.isNotEmpty()) membersQuery = "" else toolbarSearchOpen = false
+                        }
+                    } else {
+                        onBack
+                    },
+                nativeInterceptsBack = interceptToolbarSearch,
             )
         }
         val allCount = (if (payload.showHumanDirectory) allHumans.size else 0) + allAgents.size
@@ -481,6 +492,10 @@ internal fun MembersListContent(
                 onTab = { membersTab = it },
                 query = membersQuery,
                 onQuery = { membersQuery = it },
+                searchOpen = toolbarSearchOpen,
+                onSearchOpenChange = { toolbarSearchOpen = it },
+                searchOverTabs = toolbarSearchOverTabs,
+                onSearchOverTabsChange = { toolbarSearchOverTabs = it },
                 // The Group menu is the Agents tab's only (web `tab === "agents"`).
                 grouping = effectiveGrouping.takeIf { tab == MembersTab.Agents },
                 groupingOptions = groupingOptions,
@@ -844,13 +859,15 @@ internal fun resolveAgentGroupCollapsed(
 internal fun MembersPageHeader(
     title: String,
     refreshing: Boolean = false,
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    nativeInterceptsBack: Boolean = false,
 ) {
     RaftMainTabPageHeader(
         title = title,
         subtitle = null,
         refreshing = refreshing,
-        onBack = onBack
+        onBack = onBack,
+        nativeInterceptsBack = nativeInterceptsBack,
     )
 }
 
@@ -921,6 +938,10 @@ private fun MembersToolbar(
     onTab: (MembersTab) -> Unit,
     query: String,
     onQuery: (String) -> Unit,
+    searchOpen: Boolean,
+    onSearchOpenChange: (Boolean) -> Unit,
+    searchOverTabs: Boolean,
+    onSearchOverTabsChange: (Boolean) -> Unit,
     grouping: MembersAgentsGrouping?,
     groupingOptions: List<MembersAgentsGrouping> = MembersAgentsGrouping.entries,
     onGrouping: (MembersAgentsGrouping) -> Unit,
@@ -947,13 +968,10 @@ private fun MembersToolbar(
     val createLabel = stringResource(Res.string.members_create_agent)
     val createMoreLabel = stringResource(Res.string.members_create_agent_more)
     val externalLabel = stringResource(Res.string.members_create_agent_external)
-    // A search given way to a button, opened over the tabs: system Back closes it (AGENTS.md).
-    var searchOpen by remember { mutableStateOf(false) }
-    var searchOverTabs by remember { mutableStateOf(false) }
     // As Esc: text first, then the search itself. Only while it covers the tabs, so Back is never
     // swallowed by an inline search (a wide toolbar).
     RaftBackHandler(enabled = searchOverTabs, label = "members_toolbar_search") {
-        if (query.isNotEmpty()) onQuery("") else searchOpen = false
+        if (query.isNotEmpty()) onQuery("") else onSearchOpenChange(false)
     }
     RaftFitToolbar(
         scope =
@@ -972,8 +990,8 @@ private fun MembersToolbar(
                 clearLabel = stringResource(Res.string.list_toolbar_clear_search),
                 testTag = MembersSearchTestTag,
                 open = searchOpen,
-                onOpenChange = { searchOpen = it },
-                onShownOverScopeChange = { searchOverTabs = it },
+                onOpenChange = onSearchOpenChange,
+                onShownOverScopeChange = onSearchOverTabsChange,
             ),
         display =
             if (grouping == null) {

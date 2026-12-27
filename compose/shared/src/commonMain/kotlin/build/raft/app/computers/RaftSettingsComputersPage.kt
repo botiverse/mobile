@@ -3555,12 +3555,17 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
         settingsState.actionState?.let {
             it.action == COMPUTER_ACTION_SCAN_WORKSPACES && it.itemId == target.machineId && it.inProgress
         } == true
+    val detailBackState = remember(target.machineId) { RaftComputerDetailBackState() }
     SettingsDetailShell(
         title = (liveModel as? RaftComputerDetailModel.Content)?.computer?.name
             ?: stringResource(Res.string.settings_computers_detail_computer),
         subtitle = "",
-        onBack = ::closePage,
+        onBack = {
+            if (!detailBackState.handleBack()) closePage()
+        },
+        nativeInterceptsBack = detailBackState.interceptsBack,
     ) {
+        CompositionLocalProvider(LocalRaftComputerDetailBackState provides detailBackState) {
         val detailPullMode =
             rememberRaftRealtimePagePullToRefreshMode(pageEnabled = liveModel !is RaftComputerDetailModel.Loading)
         RaftStorePullToRefreshBox(
@@ -3666,6 +3671,7 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
             )
         }
         }
+        }
     }
     if (createAgentOwner != null && createAgentOpen) {
         RaftComputerCreateAgentDialog(
@@ -3700,6 +3706,29 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
     // A new machine key with two-step verification on (RotateComputerKey): "Verify it's you".
     SettingsSecondFactorStepUpHost(settingsState.secondFactorStepUp, settingsViewModel::dispatch)
 }
+
+private class RaftComputerDetailBackState {
+    var clearBulkSelection by mutableStateOf<(() -> Unit)?>(null)
+    var cancelInlineEdit by mutableStateOf<(() -> Unit)?>(null)
+
+    val interceptsBack: Boolean
+        get() = clearBulkSelection != null || cancelInlineEdit != null
+
+    fun handleBack(): Boolean {
+        cancelInlineEdit?.let {
+            it()
+            return true
+        }
+        clearBulkSelection?.let {
+            it()
+            return true
+        }
+        return false
+    }
+}
+
+private val LocalRaftComputerDetailBackState =
+    staticCompositionLocalOf<RaftComputerDetailBackState?> { null }
 
 @Composable
 internal fun RaftSettingsComputerDetailContent(
@@ -3929,7 +3958,22 @@ private fun RaftComputerDetailBody(
         bulkState.selected = bulkState.selected.filterTo(mutableSetOf()) { it in agentIds }
     }
     // Back leaves select mode first.
-    RaftBackHandler(enabled = bulk != null && bulkState.selectionMode, label = "computer_agents_select") { bulkState.clearSelection() }
+    val detailBackState = LocalRaftComputerDetailBackState.current
+    val bulkSelecting = bulk != null && bulkState.selectionMode
+    DisposableEffect(detailBackState, bulkSelecting, bulkState) {
+        if (detailBackState != null && bulkSelecting) {
+            val clear: () -> Unit = { bulkState.clearSelection() }
+            detailBackState.clearBulkSelection = clear
+            onDispose {
+                if (detailBackState.clearBulkSelection === clear) {
+                    detailBackState.clearBulkSelection = null
+                }
+            }
+        } else {
+            onDispose {}
+        }
+    }
+    RaftBackHandler(enabled = bulkSelecting, label = "computer_agents_select") { bulkState.clearSelection() }
     val showResourcesSection = raftComputerDetailShowsResourcesSection(computer)
     LazyColumn(Modifier.fillMaxSize().raftSafeAreaHorizontalPadding()) {
         item(key = "header") { RaftComputerDetailHeader(computer, model.sameMachinePeerNames, onOpenMigrationLog) }
@@ -4765,7 +4809,22 @@ private fun RaftComputerEditableSection(
         wasSaving = saving
     }
     val showEditor = canEdit && editing
-    RaftBackHandler(enabled = showEditor && !saving, label = "settings_computer_edit_field") { editing = false }
+    val detailBackState = LocalRaftComputerDetailBackState.current
+    val editInterceptsBack = showEditor && !saving
+    DisposableEffect(detailBackState, editInterceptsBack, key) {
+        if (detailBackState != null && editInterceptsBack) {
+            val cancel: () -> Unit = { editing = false }
+            detailBackState.cancelInlineEdit = cancel
+            onDispose {
+                if (detailBackState.cancelInlineEdit === cancel) {
+                    detailBackState.cancelInlineEdit = null
+                }
+            }
+        } else {
+            onDispose {}
+        }
+    }
+    RaftBackHandler(enabled = editInterceptsBack, label = "settings_computer_edit_field") { editing = false }
     RaftSection(
         title = title,
         titleAction =

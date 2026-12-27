@@ -1924,6 +1924,7 @@ internal fun ThreadMembersPageContent(
                         bodyShowsLoadingState = membersLoading,
                     ),
                 onBack = onHeaderBack,
+                nativeInterceptsBack = addDialogVisible,
             )
         }
         if (addDialogVisible && canAddMembers) {

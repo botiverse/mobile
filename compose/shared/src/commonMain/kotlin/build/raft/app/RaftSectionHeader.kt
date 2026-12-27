@@ -875,6 +875,7 @@ internal fun RaftMainTabPageHeader(
     leadingContent: (@Composable BoxScope.() -> Unit)? = null,
     // PROTOTYPE (native nav bar): a title tap on the host bar (the head's own modifier click).
     nativeOnTitleClick: (() -> Unit)? = null,
+    nativeInterceptsBack: Boolean = false,
     inlineSubtitleStyle: TextStyle = RaftType.Caption,
 ) {
     // Wide main tabs sit under the wide top bar / beside the rail on the canvas surface (matching
@@ -892,6 +893,7 @@ internal fun RaftMainTabPageHeader(
         refreshing = refreshing,
         leadingContent = leadingContent,
         nativeOnTitleClick = nativeOnTitleClick,
+        nativeInterceptsBack = nativeInterceptsBack,
         inlineSubtitleStyle = inlineSubtitleStyle,
         topLevelPage = true,
     )

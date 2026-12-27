@@ -1410,6 +1410,21 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                     } else {
                         null
                     }
+                val taskHeadFloatOpen = data.taskConversationHead?.floatOpen == true
+                val threadOutlineOpen = threadOutline?.let { it.cardOpen || it.listOpen } == true
+                val inPlaceSelectionHost = LocalThreadInPlaceTextSelectionHost.current
+                val inPlaceTextSelectionOpen = inPlaceSelectionHost?.hasActiveSelection == true
+                val voiceCallRecordViewerHost = LocalThreadVoiceCallRecordViewerHost.current
+                val voiceCallRecordViewerOpen = voiceCallRecordViewerHost?.target != null
+                val nativeBackIntercepts =
+                    originalPullController.isOpen ||
+                        (sideCards.anyOpen && !sideCardsBeside) ||
+                        shareSelectionActive ||
+                        inlineSearchVisible ||
+                        taskHeadFloatOpen ||
+                        threadOutlineOpen ||
+                        inPlaceTextSelectionOpen ||
+                        voiceCallRecordViewerOpen
                 ThreadPageHeader(
                     onOpenTimeline =
                         threadOutline?.openTimelineAction(
@@ -1434,11 +1449,36 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                     headerStatus = threadHeaderStatus.text,
                     headerStatusShowDelayMillis = threadHeaderStatus.showDelayMillis,
                     showBack = !threadInSplitDetailPane() || LocalRaftResultsListFoldBack.current != null,
-                    // Task v2 & reply thread pull-down: header Back closes the covering panel first, then leaves the page.
+                    // Task v2, reply thread pull-down, and active transient overlays: header Back
+                    // dismisses the active in-page overlay/mode first before leaving the conversation.
                     onBack =
                         run {
                             val foldBack = LocalRaftResultsListFoldBack.current
                             when {
+                                voiceCallRecordViewerOpen -> {
+                                    {
+                                        voiceCallRecordViewerHost?.close()
+                                        Unit
+                                    }
+                                }
+                                inPlaceTextSelectionOpen -> {
+                                    {
+                                        inPlaceSelectionHost?.clearSelection()
+                                        Unit
+                                    }
+                                }
+                                threadOutlineOpen -> {
+                                    {
+                                        threadOutline?.closeAll()
+                                        Unit
+                                    }
+                                }
+                                taskHeadFloatOpen -> {
+                                    {
+                                        data.taskConversationHead?.closeFloat()
+                                        Unit
+                                    }
+                                }
                                 originalPullController.isOpen -> {
                                     {
                                         originalPullController.state.close()
@@ -1446,11 +1486,17 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                                     }
                                 }
                                 sideCards.anyOpen && !sideCardsBeside -> sideCardsStore::closeAll
+                                shareSelectionActive -> clearShareSelection
+                                inlineSearchVisible -> {
+                                    {
+                                        threadFind.store.dispatch(ThreadFindIntent.Close)
+                                    }
+                                }
                                 foldBack != null -> foldBack
                                 else -> onBack
                             }
                         },
-                    nativeBackIntercepts = originalPullController.isOpen || (sideCards.anyOpen && !sideCardsBeside),
+                    nativeBackIntercepts = nativeBackIntercepts,
                     onOpenInChannel = {
                         onThreadEvent("openParentMessage", payload.originParentMessageId, null, null)
                     },

@@ -83,6 +83,7 @@ import build.raft.app.RaftColor
 import build.raft.app.RaftInstalledAppOriginMatch
 import build.raft.app.RaftLucideIconName
 import build.raft.app.shell.RaftNativeNavBarAction
+import build.raft.app.shell.RaftNativeNavBarDecline
 import build.raft.app.RaftSettingsComputersRoute
 import build.raft.app.RaftTopPageHeader
 import build.raft.app.RaftType
@@ -606,6 +607,9 @@ internal fun SettingsWebViewPageScaffold(
     )
 
     if (!showHeader) {
+        // Chromeless WebView pages / tabs omit RaftTopPageHeader; decline the iOS native nav bar
+        // so cold launch or state restore never leaves an empty UINavigationBar stuck on screen.
+        RaftNativeNavBarDecline()
         Box(modifier = Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) {
             content(webViewController) { update ->
                 navigationState = update.state
@@ -633,6 +637,7 @@ internal fun SettingsWebViewPageScaffold(
                     backgroundColor = RaftTheme.colors.layerCanvas,
                     applyTopSafeArea = !paneContext.topBarCleared,
                     onBack = if (settingsWebViewHandlesBack(suppressRootBack, navigationState.canGoBack)) ::goBackOrClose else null,
+                    nativeInterceptsBack = navigationState.canGoBack,
                     trailingContent = trailingContent,
                     nativeActions = nativeActions,
                     topLevelPage = LocalRaftAppShellTopLevelPage.current,

@@ -2,6 +2,7 @@
 #import <SafariServices/SafariServices.h>
 #import "../iosApp/Cmp/RaftPageRouter.h"
 #import "../iosApp/Cmp/RaftPageViewController.h"
+#import "../iosApp/FDFullscreenPopGesture/UINavigationController+FDFullscreenPopGesture.h"
 
 // Keep real UIKit containment without attaching the navigation stack to a
 // window or loading a page view. These tests count transition requests; they do
@@ -10,10 +11,20 @@
 @property (nonatomic, assign) NSUInteger replacementCount;
 @property (nonatomic, assign) NSUInteger pushCount;
 @property (nonatomic, assign) BOOL lastRequestedAnimation;
+@property (nonatomic, assign) BOOL lastNavBarHidden;
+@property (nonatomic, assign) BOOL lastNavBarHiddenAnimated;
+@property (nonatomic, assign) NSUInteger navBarHiddenCallCount;
 - (void)seedViewControllers:(NSArray<UIViewController *> *)viewControllers;
 @end
 
 @implementation RaftRouterRecordingNavigationController
+
+- (void)setNavigationBarHidden:(BOOL)hidden animated:(BOOL)animated {
+    self.navBarHiddenCallCount += 1;
+    self.lastNavBarHidden = hidden;
+    self.lastNavBarHiddenAnimated = animated;
+    [super setNavigationBarHidden:hidden animated:NO];
+}
 
 - (void)seedViewControllers:(NSArray<UIViewController *> *)viewControllers {
     [super setViewControllers:viewControllers animated:NO];
@@ -502,6 +513,47 @@
     page.raftNativeNavBarInterceptsBack = NO;
     XCTAssertTrue([page raftShouldEnableSystemInteractivePopGesture],
                   @"Clearing Back interception must restore UIKit interactive pop");
+
+    // Declining/hiding the native nav bar on a mapped page must re-enable FDFullscreenPopGesture
+    // and disable UIKit's system interactive pop instead of leaving both swipe gestures dead.
+    XCTAssertTrue(page.fd_interactivePopDisabled,
+                  @"Visible native-bar page disables FD full-screen pop in favor of UIKit edge pop");
+    page.raftNativeNavBarHeadHidden = YES;
+    XCTAssertFalse(page.fd_interactivePopDisabled,
+                   @"Hiding/declining the native bar must hand swipe-back back to FDFullscreenPopGesture");
+    XCTAssertFalse([page raftShouldEnableSystemInteractivePopGesture],
+                   @"Hidden native bar must not claim UIKit system interactive pop");
+
+    page.raftNativeNavBarHeadHidden = NO;
+    XCTAssertTrue(page.fd_interactivePopDisabled,
+                  @"Restoring the native bar must re-disable FD full-screen pop");
+    XCTAssertTrue([page raftShouldEnableSystemInteractivePopGesture],
+                  @"Restoring the native bar must re-enable UIKit system interactive pop");
+}
+
+- (void)testUnmappedPageViewWillAppearAnimatesBarHideWhenComingFromVisibleNativeBar {
+    RaftPageViewController *mappedRoot = [self renderPage:@"compose_thread"];
+    mappedRoot.raftUsesNativeNavBar = YES;
+    RaftPageViewController *unmappedDetail = [self renderPage:@"compose_file_preview"];
+
+    RaftRouterRecordingNavigationController *nav =
+        [[RaftRouterRecordingNavigationController alloc] initWithRootViewController:mappedRoot];
+    [nav setNavigationBarHidden:NO animated:NO];
+    [nav seedViewControllers:@[mappedRoot, unmappedDetail]];
+    nav.navBarHiddenCallCount = 0;
+
+    // Animated push from a visible native nav bar onto an unmapped page animates hiding the bar.
+    [unmappedDetail viewWillAppear:YES];
+    XCTAssertTrue(nav.lastNavBarHidden);
+    XCTAssertTrue(nav.lastNavBarHiddenAnimated,
+                  @"Pushing an unmapped page from a visible native nav bar must animate hiding the bar");
+
+    // Non-animated appearance (e.g. root/initial restore) stays instant.
+    [nav setNavigationBarHidden:NO animated:NO];
+    [unmappedDetail viewWillAppear:NO];
+    XCTAssertTrue(nav.lastNavBarHidden);
+    XCTAssertFalse(nav.lastNavBarHiddenAnimated,
+                   @"Non-animated appearance must not animate navigation bar visibility");
 }
 
 - (void)testStatusBarScrollToTopTrapLifecycleUniquenessAndRepeatTaps {

@@ -389,6 +389,15 @@ internal class ThreadOutlineState(
 
     /** The sheet from the ⋯ menu's Timeline is open. */
     var listOpen by mutableStateOf(false)
+
+    /** The touch popover card opened by tapping the outline rail is open. */
+    var cardOpen by mutableStateOf(false)
+
+    /** Closes any open outline card or sheet. */
+    fun closeAll() {
+        cardOpen = false
+        listOpen = false
+    }
     private var newestRead = 0
     /** One older read at a time (web `olderReads`): a second caller waits for it, then reads on from there. */
     private val olderReads = Mutex()
@@ -556,7 +565,14 @@ internal fun ThreadOutlineRail(
     val currentIndex = position.currentIndex
     val currentId = items.getOrNull(currentIndex)?.id
     val finePointer = RaftTheme.pointerInput == RaftPointerInput.Fine
-    var open by remember(state) { mutableStateOf(false) }
+    var open: Boolean
+        get() = state.cardOpen
+        set(value) {
+            state.cardOpen = value
+        }
+    DisposableEffect(state) {
+        onDispose { state.cardOpen = false }
+    }
     val scope = rememberCoroutineScope()
     var timer by remember { mutableStateOf<Job?>(null) }
     var pointerInside by remember { mutableStateOf(false) }
