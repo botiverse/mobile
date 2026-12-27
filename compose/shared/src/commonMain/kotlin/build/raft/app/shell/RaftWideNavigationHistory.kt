@@ -6,7 +6,6 @@ import build.raft.app.WireThreadLaunchPayload
 import build.raft.app.get
 import build.raft.app.settings.appShellDmsTabShowsDetail
 import build.raft.app.settings.appShellSharedDetailSurfaceVisible
-import build.raft.app.settings.retainedAppShellSelectedTab
 import build.raft.app.settle
 import build.raft.app.thread.key
 
@@ -219,30 +218,19 @@ internal fun raftWideNavEntryOf(
     conversationRoute: WireThreadLaunchPayload?,
     member: MemberDetailIdentity?,
     activityArtifact: build.raft.app.data.ArtifactLinkTarget? = null,
-): RaftWideNavEntry? {
-    val server = serverId?.trim()?.takeIf(String::isNotBlank) ?: return null
-    val tab = retainedAppShellSelectedTab(selectedTab)
-    if (railInlineSecondaryDestination == null && tab == "home" && selectedHomeDestination != null) return null
-    val surface = railInlineSecondaryDestination ?: tab
-    val sharedDetailShows =
-        appShellSharedDetailSurfaceVisible(
-            pageVisible = true,
-            selectedTab = tab,
-            selectedHomeDestination = selectedHomeDestination,
-            railInlineSecondaryDestination = railInlineSecondaryDestination,
-            tasksDetailColumnOpen = tasksDetailColumnOpen,
-        ) &&
-            (surface != "dms" || appShellDmsTabShowsDetail(conversation?.surfaceKind, conversationRoute?.parentSurfaceKind))
-    val detail =
-        when {
-            surface == "members" -> member?.let(RaftWideNavDetail::Member)
-            surface == "activity" && activityArtifact != null -> RaftWideNavDetail.Artifact(activityArtifact)
-            sharedDetailShows && conversation != null && conversation.serverId == server && conversationRoute != null ->
-                RaftWideNavDetail.Conversation(conversation, conversationRoute.toRaftWideNavRoute())
-            else -> null
-        }
-    return RaftWideNavEntry(serverId = server, surface = surface, detail = detail)
-}
+): RaftWideNavEntry? =
+    RaftShellDestination.fromLegacy(
+        selectedTab = selectedTab,
+        selectedHomeDestination = selectedHomeDestination,
+        railInlineSecondaryDestination = railInlineSecondaryDestination,
+    ).toWideNavEntry(
+        serverId = serverId,
+        tasksDetailColumnOpen = tasksDetailColumnOpen,
+        conversation = conversation,
+        conversationRoute = conversationRoute,
+        member = member,
+        activityArtifact = activityArtifact,
+    )
 
 /**
  * The launch route a history entry keeps: identity and intent only. The origin preview, composer

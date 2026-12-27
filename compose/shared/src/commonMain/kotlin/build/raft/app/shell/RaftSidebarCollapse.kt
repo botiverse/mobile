@@ -74,16 +74,26 @@ internal class RaftSidebarCollapseState(private val store: KeyValueChatLayoutPre
 
     fun activeCollapsibleColumn(
         navRailActive: Boolean,
+        destination: RaftShellDestination,
+    ): RaftCollapsibleColumn? =
+        destination.collapsibleColumn(navRailActive)
+            ?.takeUnless { it == RaftCollapsibleColumn.ActivityList && resultsListFolded }
+
+    fun activeCollapsibleColumn(
+        navRailActive: Boolean,
         selectedTab: String,
         selectedHomeDestination: String?,
         railInlineSecondaryDestination: String?,
     ): RaftCollapsibleColumn? =
-        appShellCollapsibleColumn(
+        activeCollapsibleColumn(
             navRailActive = navRailActive,
-            selectedTab = selectedTab,
-            selectedHomeDestination = selectedHomeDestination,
-            railInlineSecondaryDestination = railInlineSecondaryDestination,
-        )?.takeUnless { it == RaftCollapsibleColumn.ActivityList && resultsListFolded }
+            destination =
+                RaftShellDestination.fromLegacy(
+                    selectedTab = selectedTab,
+                    selectedHomeDestination = selectedHomeDestination,
+                    railInlineSecondaryDestination = railInlineSecondaryDestination,
+                ),
+        )
 }
 
 /**
@@ -193,15 +203,12 @@ internal fun appShellCollapsibleColumn(
     selectedTab: String,
     selectedHomeDestination: String?,
     railInlineSecondaryDestination: String?,
-): RaftCollapsibleColumn? {
-    if (!navRailActive || railInlineSecondaryDestination != null) return null
-    return when (retainedAppShellSelectedTab(selectedTab)) {
-        "home" -> RaftCollapsibleColumn.Sidebar.takeIf { selectedHomeDestination == null }
-        "settings", "more" -> RaftCollapsibleColumn.Sidebar
-        "activity" -> RaftCollapsibleColumn.ActivityList
-        else -> null
-    }
-}
+): RaftCollapsibleColumn? =
+    RaftShellDestination.fromLegacy(
+        selectedTab = selectedTab,
+        selectedHomeDestination = selectedHomeDestination,
+        railInlineSecondaryDestination = railInlineSecondaryDestination,
+    ).collapsibleColumn(navRailActive)
 
 /**
  * Whether [collapsibleColumn] can visually collapse right now: mirrors [RaftAdaptiveListDetailSplit]'s

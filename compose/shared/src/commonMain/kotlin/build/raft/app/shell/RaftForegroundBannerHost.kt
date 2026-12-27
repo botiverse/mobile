@@ -7,7 +7,6 @@ import build.raft.app.resources.format
 import build.raft.app.resources.localized
 import build.raft.app.settings.iconName
 import build.raft.app.settings.matches
-import build.raft.app.settings.retainedAppShellSelectedTab
 import build.raft.app.shownAuthorName
 import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.thread.shownAuthorName
@@ -658,12 +657,10 @@ internal fun appShellVisibleForegroundConversationKey(
     selectedHomeDestination: String?,
     selectedConversationId: String?
 ): String? =
-    selectedConversationId
-        ?.takeIf { it.isNotBlank() }
-        ?.takeIf {
-            retainedAppShellSelectedTab(selectedTab) == "home" &&
-                selectedHomeDestination == null
-        }
+    RaftShellDestination.fromLegacy(
+        selectedTab = selectedTab,
+        selectedHomeDestination = selectedHomeDestination,
+    ).visibleForegroundConversationKey(selectedConversationId)
 
 @Suppress("UNUSED_PARAMETER")
 internal fun appShellForegroundVisibleHomeConversationId(

@@ -69,6 +69,8 @@ import build.raft.app.shell.RaftMoreAttention
 import build.raft.app.shell.RaftNavBadgeInputs
 import build.raft.app.shell.RaftNavPresentation
 import build.raft.app.shell.RaftServerMenuModel
+import build.raft.app.shell.RaftShellDestination
+import build.raft.app.shell.RaftShellRailInline
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ServerSetupAdmissionState
 import build.raft.app.shell.appShellMoreChildBackTarget
@@ -107,23 +109,11 @@ internal const val AppShellRailAssistantKey = "rail_assistant"
 
 /** The inline key a rail page destination opens as on the wide layout, or null. */
 internal fun appShellRailInlinePageKey(destination: RaftAppDestination?): String? =
-    when (destination) {
-        RaftAppDestination.Computers -> AppShellRailComputersKey
-        RaftAppDestination.Apps -> AppShellRailAppsKey
-        RaftAppDestination.Artifacts -> AppShellRailArtifactsKey
-        RaftAppDestination.Assistant -> AppShellRailAssistantKey
-        else -> null
-    }
+    RaftShellRailInline.fromRailAppDestinationOrNull(destination)?.inlineKey
 
 /** The rail entry an inline page key highlights ("computers" / "apps"), or null for none / a list pane. */
 internal fun appShellRailInlinePageRailId(railInlineSecondaryDestination: String?): String? =
-    when (railInlineSecondaryDestination) {
-        AppShellRailComputersKey -> RaftAppDestination.Computers.id
-        AppShellRailAppsKey -> RaftAppDestination.Apps.id
-        AppShellRailArtifactsKey -> RaftAppDestination.Artifacts.id
-        AppShellRailAssistantKey -> RaftAppDestination.Assistant.id
-        else -> null
-    }
+    RaftShellRailInline.fromInlineKeyOrNull(railInlineSecondaryDestination)?.railDestinationId
 
 /**
  * The page an inline page key shows in the content area: the page its Settings row shows in the
@@ -144,10 +134,6 @@ internal fun appShellRailInlinePage(
         AppShellRailAssistantKey -> ASSISTANT_PAGE to assistantPageData(storeScope, timeContext)
         else -> null
     }
-
-/** An inline rail destination that is a list pane (Search, Saved, Drafts) hosting the shared detail beside it. */
-private fun appShellRailInlineListPane(railInlineSecondaryDestination: String?): Boolean =
-    railInlineSecondaryDestination != null && appShellRailInlinePageRailId(railInlineSecondaryDestination) == null
 
 /**
  * The phone bottom bar (stdrc 2026-10-21): Home · Activity · Tasks · Search · More for
@@ -377,17 +363,14 @@ internal fun appShellSharedDetailSurfaceVisible(
     railInlineSecondaryDestination: String?,
     tasksDetailColumnOpen: Boolean = false,
 ): Boolean =
-    pageVisible &&
-        (
-            (retainedAppShellSelectedTab(selectedTab) == "home" && selectedHomeDestination == null) ||
-                retainedAppShellSelectedTab(selectedTab) == "activity" ||
-                // task #33: the Slack-nav DMs tab hosts the same list + detail split.
-                retainedAppShellSelectedTab(selectedTab) == "dms" ||
-                // task #34: the Tasks page hosts the detail in its task column while a task
-                // opened from the page is showing.
-                (retainedAppShellSelectedTab(selectedTab) == "tasks" && tasksDetailColumnOpen) ||
-                appShellRailInlineListPane(railInlineSecondaryDestination)
-        )
+    RaftShellDestination.fromLegacy(
+        selectedTab = selectedTab,
+        selectedHomeDestination = selectedHomeDestination,
+        railInlineSecondaryDestination = railInlineSecondaryDestination,
+    ).sharedDetailSurfaceVisible(
+        pageVisible = pageVisible,
+        tasksDetailColumnOpen = tasksDetailColumnOpen,
+    )
 
 /**
  * task #33: the DMs tab only shows a DM (or a reply thread inside a DM) in its detail pane. A
@@ -409,13 +392,13 @@ internal fun appShellRailSurfaceBackDismissesDetailFirst(
     selectionPresent: Boolean,
     tasksDetailColumnOpen: Boolean = false,
 ): Boolean =
-    selectionPresent &&
-        (
-            appShellRailInlineListPane(railInlineSecondaryDestination) ||
-                retainedAppShellSelectedTab(selectedTab) == "activity" ||
-                retainedAppShellSelectedTab(selectedTab) == "dms" ||
-                (retainedAppShellSelectedTab(selectedTab) == "tasks" && tasksDetailColumnOpen)
-        )
+    RaftShellDestination.fromLegacy(
+        selectedTab = selectedTab,
+        railInlineSecondaryDestination = railInlineSecondaryDestination,
+    ).backDismissesDetailFirst(
+        selectionPresent = selectionPresent,
+        tasksDetailColumnOpen = tasksDetailColumnOpen,
+    )
 
 /**
  * task #34: on a wide desktop-mode screen a task opened from the Tasks page shows its thread in a
@@ -460,10 +443,13 @@ internal fun appShellTasksPendingColumnAllowed(
     selectedTab: String,
     railInlineSecondaryDestination: String? = null,
 ): Boolean =
-    desktopModeOnLargeScreen &&
-        dualPane &&
-        retainedAppShellSelectedTab(selectedTab) == "tasks" &&
-        railInlineSecondaryDestination == null
+    RaftShellDestination.fromLegacy(
+        selectedTab = selectedTab,
+        railInlineSecondaryDestination = railInlineSecondaryDestination,
+    ).tasksPendingColumnAllowed(
+        desktopModeOnLargeScreen = desktopModeOnLargeScreen,
+        dualPane = dualPane,
+    )
 
 /**
  * LS-07 / web TasksRoute: whether the Tasks page's right-hand task column is currently showing a
@@ -685,36 +671,11 @@ internal fun appShellForegroundResumePlan(
     pageVisible: Boolean,
     selectedTab: String,
     selectedHomeDestination: String?
-): AppShellForegroundResumePlan? {
-    if (!pageVisible) return null
-    return when (retainedAppShellSelectedTab(selectedTab)) {
-        "home" ->
-            when {
-                selectedHomeDestination.isNullOrBlank() ->
-                    AppShellForegroundResumePlan(
-                        refreshVisibleRoute = true,
-                        refreshActivityUnreadSummary = true,
-                        refreshServerMembers = true
-                    )
-                // task #383: Activity destination joins the visible-route
-                // refresh; unread summary and members stay scoped to Home.
-                retainedHomeSecondaryDestination(selectedHomeDestination) == HomeDestinationActivity ->
-                    AppShellForegroundResumePlan(
-                        refreshVisibleRoute = true,
-                        refreshActivityUnreadSummary = false,
-                        refreshServerMembers = false
-                    )
-                else ->
-                    null
-            }
-        else ->
-            AppShellForegroundResumePlan(
-                refreshVisibleRoute = true,
-                refreshActivityUnreadSummary = false,
-                refreshServerMembers = false
-            )
-    }
-}
+): AppShellForegroundResumePlan? =
+    RaftShellDestination.fromLegacy(
+        selectedTab = selectedTab,
+        selectedHomeDestination = selectedHomeDestination,
+    ).foregroundResumePlan(pageVisible = pageVisible)
 
 internal enum class AppShellVisibleRefreshSignal {
     Lifecycle,
@@ -987,14 +948,13 @@ internal fun appShellBottomTabsVisible(
     navRailActive: Boolean = false,
     phoneTabKeys: List<String> = AppShellPhoneBottomBarKeys,
 ): Boolean =
-    when (retainedAppShellSelectedTab(selectedTab)) {
-        // Home secondary destinations are native child pages. Keep the root tab bar mounted
-        // behind them so returning does not recreate it after the root is already visible.
-        "home" ->
-            selectedHomeDestination == null ||
-                retainedHomeSecondaryDestination(selectedHomeDestination) != null
-        else -> appShellMoreChildBackTarget(selectedTab, navRailActive, phoneTabKeys = phoneTabKeys) == null
-    }
+    RaftShellDestination.fromLegacy(
+        selectedTab = selectedTab,
+        selectedHomeDestination = selectedHomeDestination,
+    ).bottomTabsVisible(
+        navRailActive = navRailActive,
+        phoneTabKeys = phoneTabKeys,
+    )
 
 /**
  * Navigation rule on a window that shrank below the wide layout (a tablet turned to portrait, a

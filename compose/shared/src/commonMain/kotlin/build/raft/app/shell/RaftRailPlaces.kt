@@ -172,9 +172,11 @@ internal fun appShellChatDetailShown(
     selectedHomeDestination: String?,
     railInlineSecondaryDestination: String?,
 ): Boolean =
-    retainedAppShellSelectedTab(selectedTab) == RaftRailChatTab &&
-        selectedHomeDestination == null &&
-        railInlineSecondaryDestination == null
+    RaftShellDestination.fromLegacy(
+        selectedTab = selectedTab,
+        selectedHomeDestination = selectedHomeDestination,
+        railInlineSecondaryDestination = railInlineSecondaryDestination,
+    ).isChatDetailShown
 
 /**
  * Lets Chat's default landing pick again on [serverId] ([RaftRailLanding.DefaultLanding]). Any wide open settles it
