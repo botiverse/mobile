@@ -1,5 +1,6 @@
 package build.raft.app
 
+import androidx.compose.ui.text.TextRange
 import build.raft.app.data.InMemoryRaftKeyValueStore
 import build.raft.app.data.ThreadSendMessageMention
 import build.raft.app.data.toExternalMemberMentionSuggestions
@@ -125,5 +126,58 @@ class ComposerStructuredMentionsTest {
 
         reopened.dispatch(SharedThreadComposerDraftIntent.BeginSend)
         assertEquals(emptyList(), reopened.state.value.structuredMentions)
+    }
+
+    @Test
+    fun activeImeCompositionRightAfterMentionPreservesStructuredMentionUntilCommit() {
+        val bystander =
+            ThreadSendMessageMention(
+                type = "user",
+                id = "11111111-1111-4111-8111-111111111111",
+                name = "innout-r173",
+            )
+
+        assertTrue(composerStructuredMentionStillAppears("@innout-r173n", "innout-r173", TextRange(12, 13)))
+        assertTrue(composerStructuredMentionStillAppears("@innout-r173ni hao", "innout-r173", TextRange(12, 18)))
+        // Structured mentions have no left boundary in slock (`draft@Mona`, `草案@Mona`).
+        assertTrue(composerStructuredMentionStillAppears("draft@innout-r173n", "innout-r173", TextRange(17, 18)))
+        assertTrue(composerStructuredMentionStillAppears("草案@innout-r173n", "innout-r173", TextRange(14, 15)))
+        assertFalse(composerStructuredMentionStillAppears("@innout-r173n", "innout-r173", composingRange = null))
+        assertFalse(composerStructuredMentionStillAppears("> @innout-r173n", "innout-r173", TextRange(14, 15)))
+        assertFalse(composerStructuredMentionStillAppears("`@innout-r173n`", "innout-r173", TextRange(13, 14)))
+        assertFalse(composerStructuredMentionStillAppears("dm:@innout-r173n", "innout-r173", TextRange(15, 16)))
+        assertFalse(composerStructuredMentionStillAppears("lounge:@innout-r173n", "innout-r173", TextRange(19, 20)))
+
+        // Codec round-trip for composer `change` meta.
+        assertEquals("12:18", encodeThreadComposerCompositionMeta(TextRange(12, 18)))
+        assertEquals(TextRange(12, 18), decodeThreadComposerCompositionMeta("12:18"))
+        assertNull(encodeThreadComposerCompositionMeta(TextRange(12, 12)))
+        assertNull(decodeThreadComposerCompositionMeta(null))
+        assertNull(decodeThreadComposerCompositionMeta("12:12"))
+        assertNull(decodeThreadComposerCompositionMeta("bad"))
+
+        // Draft store preserves the picked mention across delete-space -> Pinyin preedit -> CJK commit,
+        // and prunes it once raw Latin text is finalized without composition.
+        val store = SharedThreadComposerDraftStore()
+        store.dispatch(SharedThreadComposerDraftIntent.Start(RaftThreadComposerPayload(instanceId = "c-1"), "draft-1"))
+        store.dispatch(SharedThreadComposerDraftIntent.Change(seedText = "@innout-r173 "))
+        store.dispatch(SharedThreadComposerDraftIntent.SelectMention(bystander))
+        store.dispatch(SharedThreadComposerDraftIntent.Change(seedText = "@innout-r173"))
+        assertEquals(listOf(bystander), store.state.value.structuredMentions)
+
+        store.dispatch(SharedThreadComposerDraftIntent.Change(seedText = "@innout-r173n", composingRange = TextRange(12, 13)))
+        assertEquals(listOf(bystander), store.state.value.structuredMentions)
+
+        store.dispatch(SharedThreadComposerDraftIntent.Change(seedText = "@innout-r173ni hao", composingRange = TextRange(12, 18)))
+        assertEquals(listOf(bystander), store.state.value.structuredMentions)
+
+        store.dispatch(SharedThreadComposerDraftIntent.Change(seedText = "@innout-r173你好", composingRange = null))
+        assertEquals(listOf(bystander), store.state.value.structuredMentions)
+
+        // Finalizing raw Latin without CJK prunes the mention cleanly.
+        store.dispatch(SharedThreadComposerDraftIntent.Change(seedText = "@innout-r173ni", composingRange = TextRange(12, 14)))
+        assertEquals(listOf(bystander), store.state.value.structuredMentions)
+        store.dispatch(SharedThreadComposerDraftIntent.Change(seedText = "@innout-r173ni", composingRange = null))
+        assertEquals(emptyList(), store.state.value.structuredMentions)
     }
 }

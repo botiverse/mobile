@@ -526,8 +526,88 @@ private data class MarkdownInlineSyntaxCacheKey(
 private data class MarkdownInlineTokenState(
     val valid: Boolean,
     val highlighted: Boolean,
-    val resolvedLabel: String?
+    val resolvedLabel: String?,
+    val resolvedTagLabel: String? = null,
 )
+
+private fun Int.isMarkdownMentionCjkSuffixStart(): Boolean =
+    this in 0x2E80..0x2FDF || this == 0x3005 || this == 0x3007 || this in 0x3021..0x3029 || this in 0x3038..0x303B ||
+        this in 0x3400..0x4DBF || this in 0x4E00..0x9FFF || this in 0xF900..0xFAFF || this in 0x20000..0x323AF ||
+        this in 0x3041..0x309F || this in 0x30A0..0x30FF || this in 0x31F0..0x31FF || this in 0xFF66..0xFF9F ||
+        this in 0x1100..0x11FF || this in 0x3130..0x318F || this in 0xA960..0xA97F || this in 0xAC00..0xD7FF ||
+        this in 0xFFA0..0xFFDC
+
+private fun Int.isMarkdownMentionNonCjkHandleEnd(): Boolean =
+    this == '_'.code ||
+        this == '-'.code ||
+        this in '0'.code..'9'.code ||
+        this in 'a'.code..'z'.code ||
+        this in 'A'.code..'Z'.code ||
+        this in 0x00C0..0x00D6 ||
+        this in 0x00D8..0x00F6 ||
+        this in 0x00F8..0x024F ||
+        this in 0x1E00..0x1EFF ||
+        this in 0x2C60..0x2C7F ||
+        this in 0xA720..0xA7FF ||
+        (this <= 0xFFFF && this.toChar().isDigit())
+
+private fun String.markdownCodePointAt(index: Int): Int {
+    val high = this[index]
+    if (high.isHighSurrogate() && index + 1 < length) {
+        val low = this[index + 1]
+        if (low.isLowSurrogate()) {
+            return ((high.code - 0xD800) shl 10) + (low.code - 0xDC00) + 0x10000
+        }
+    }
+    return high.code
+}
+
+/**
+ * Exact port of `botiverse/slock` `resolveRaftMentionHandle` (`packages/shared/src/raftRefs.ts`):
+ * resolves a free-text `@token` (without leading `@`) when a CJK suffix (Han, Hiragana, Katakana,
+ * Hangul) is glued directly after a Latin/digit/`_`/`-` handle (e.g. `@innout-r173你好` ->
+ * `innout-r173`, `@ops的` -> `ops`).
+ *
+ * - Exact match wins first.
+ * - Never splits inside one script (`@opsteam` never resolves to `ops`; `@小林子` never resolves
+ *   to `小林`).
+ * - Rejects ambiguous splits (multiple valid non-CJK->CJK split points, or a longer known handle
+ *   prefix such as both `ops` and `ops君` for `@ops君的`).
+ */
+internal fun resolveRaftMentionHandlePrefix(
+    token: String,
+    isKnownHandle: (String) -> Boolean,
+): String? {
+    if (token.isEmpty()) return null
+    if (isKnownHandle(token)) return token
+    val boundaries = ArrayList<Int>(token.length)
+    val codePoints = ArrayList<Int>(token.length)
+    var index = 0
+    while (index < token.length) {
+        boundaries += index
+        val cp = token.markdownCodePointAt(index)
+        codePoints += cp
+        index += if (cp > 0xFFFF) 2 else 1
+    }
+    if (codePoints.size < 2) return null
+    var matchedSplitIndex = -1
+    var matchedHandle: String? = null
+    for (i in 1 until codePoints.size) {
+        if (!codePoints[i - 1].isMarkdownMentionNonCjkHandleEnd()) continue
+        if (!codePoints[i].isMarkdownMentionCjkSuffixStart()) continue
+        val candidate = token.substring(0, boundaries[i])
+        if (isKnownHandle(candidate)) {
+            if (matchedSplitIndex >= 0) return null
+            matchedSplitIndex = i
+            matchedHandle = candidate
+        }
+    }
+    if (matchedSplitIndex < 0 || matchedHandle == null) return null
+    for (longer in (matchedSplitIndex + 1) until codePoints.size) {
+        if (isKnownHandle(token.substring(0, boundaries[longer]))) return null
+    }
+    return matchedHandle
+}
 
 private data class MarkdownInlineTokenPlanCacheKey(
     val syntaxKey: MarkdownInlineSyntaxCacheKey,
@@ -593,24 +673,39 @@ internal class RaftMarkdownInlineTokenPlanner(
         val tokenStates =
             tokenInputs.validatedTagMatches.map { match ->
                 val isExternal = match.tag.kind == ThreadMarkdownTagKind.ExternalMention
-                val valid = isExternal || isTagValid(match.tag)
+                val resolvedTag =
+                    when {
+                        isExternal -> match.tag
+                        isTagValid(match.tag) -> match.tag
+                        match.tag.kind == ThreadMarkdownTagKind.UserMention -> {
+                            val rawToken = match.tag.label.removePrefix("@")
+                            resolveRaftMentionHandlePrefix(rawToken) { candidate ->
+                                isTagValid(ThreadMarkdownTag("@$candidate", ThreadMarkdownTagKind.UserMention))
+                            }?.let { narrowed ->
+                                ThreadMarkdownTag("@$narrowed", ThreadMarkdownTagKind.UserMention)
+                            }
+                        }
+                        else -> null
+                    }
+                val valid = resolvedTag != null
                 MarkdownInlineTokenState(
                     valid = valid,
                     highlighted =
-                        valid &&
-                            match.tag.kind == ThreadMarkdownTagKind.UserMention &&
-                            highlightedMentionKeys.containsThreadMention(match.tag.label),
+                        resolvedTag != null &&
+                            resolvedTag.kind == ThreadMarkdownTagKind.UserMention &&
+                            highlightedMentionKeys.containsThreadMention(resolvedTag.label),
                     resolvedLabel =
                         when {
-                            !valid -> null
-                            isExternal -> match.tag.label
+                            resolvedTag == null -> null
+                            isExternal -> resolvedTag.label
                             else ->
                                 resolveTagLabel
-                                    ?.invoke(match.tag)
+                                    ?.invoke(resolvedTag)
                                     ?.trim()
                                     ?.takeIf { it.isNotBlank() }
-                                    ?: threadMarkdownTagDisplayLabel(match.tag.label)
-                        }
+                                    ?: threadMarkdownTagDisplayLabel(resolvedTag.label)
+                        },
+                    resolvedTagLabel = resolvedTag?.label?.takeIf { it != match.tag.label },
                 )
             }
         val planKey = MarkdownInlineTokenPlanCacheKey(syntaxKey = syntaxKey, tokenStates = tokenStates)
@@ -625,13 +720,24 @@ internal class RaftMarkdownInlineTokenPlanner(
                 .zip(tokenStates)
                 .mapNotNull { (match, state) ->
                     if (!state.valid) return@mapNotNull null
+                    val effectiveTag =
+                        state.resolvedTagLabel?.let { narrowedLabel ->
+                            ThreadMarkdownTag(narrowedLabel, match.tag.kind, match.tag.externalProjectionId)
+                        } ?: match.tag
+                    val effectiveRange =
+                        if (state.resolvedTagLabel != null) {
+                            match.range.first until
+                                (match.range.first + state.resolvedTagLabel.length).coerceAtMost(match.range.last + 1)
+                        } else {
+                            match.range
+                        }
                     MarkdownInlineToken(
                         id = match.id,
-                        kind = match.tag.kind.toMarkdownInlineTokenKind(),
-                        range = match.range,
-                        label = match.tag.label,
+                        kind = effectiveTag.kind.toMarkdownInlineTokenKind(),
+                        range = effectiveRange,
+                        label = effectiveTag.label,
                         resolvedLabel = state.resolvedLabel,
-                        tag = match.tag,
+                        tag = effectiveTag,
                         highlighted = state.highlighted
                     )
                 }
