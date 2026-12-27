@@ -2,6 +2,7 @@
 type: added
 area: computers
 platforms: [android, ios, desktop]
+pull_request: 7252
 rollout: flag:computer_allowed_users_v0
 ---
 
