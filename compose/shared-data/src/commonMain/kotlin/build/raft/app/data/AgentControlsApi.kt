@@ -240,7 +240,7 @@ private val agentControlsRequestJson = Json { explicitNulls = false }
 @RaftCoreInternalApi class RaftAgentControlsApi(
     private val networkClient: RaftNetworkClient,
     private val serverIdOverride: build.raft.app.model.ServerId? = null,
-) : ChannelSosDataSource, AgentMigrationDataSource {
+) : ChannelSosDataSource, AgentMigrationDataSource, AgentServerMoveDataSource {
     override suspend fun stopAll(channelId: ChannelId): DataResult<ChannelStopAllAgentsResult> =
         send(
             priority = DataRequestPriority.Foreground,
@@ -487,6 +487,64 @@ private val agentControlsRequestJson = Json { explicitNulls = false }
             is DataResult.Error -> result
             is DataResult.NoPermission -> result
         }
+
+    // ── Agent server move (`agent_server_move_v0`, slock #19920 / #19923) ──
+
+    override suspend fun fetchServerMove(
+        agentId: MemberId,
+        priority: DataRequestPriority,
+    ): DataResult<AgentServerMoveView?> =
+        send(
+            priority = priority,
+            path = "agents/${agentId.value}/server-move",
+            parse = ::parseSharedAgentServerMoveEnvelope,
+        ).map { it.move }
+
+    override suspend fun fetchServerMoveTargets(agentId: MemberId): DataResult<AgentServerMoveTargets> =
+        send(
+            priority = DataRequestPriority.Foreground,
+            path = "agents/${agentId.value}/server-move/targets",
+            parse = ::parseSharedAgentServerMoveTargets,
+        )
+
+    override suspend fun checkServerMove(
+        agentId: MemberId,
+        serverId: String,
+        name: String,
+    ): DataResult<AgentServerMoveCheck> =
+        send(
+            priority = DataRequestPriority.Visible,
+            path = "agents/${agentId.value}/server-move/check",
+            method = "POST",
+            bodyText = agentServerMoveCheckRequestBody(serverId = serverId, name = name),
+            parse = ::parseSharedAgentServerMoveCheck,
+        )
+
+    override suspend fun startServerMove(
+        agentId: MemberId,
+        serverId: String,
+        name: String,
+        envVarNames: List<String>,
+    ): DataResult<AgentServerMoveView?> =
+        send(
+            priority = DataRequestPriority.Foreground,
+            path = "agents/${agentId.value}/server-move",
+            method = "POST",
+            bodyText = agentServerMoveStartRequestBody(serverId = serverId, name = name, envVarNames = envVarNames),
+            parse = ::parseSharedAgentServerMoveEnvelope,
+        ).map { it.move }
+
+    override suspend fun cancelServerMove(
+        agentId: MemberId,
+        moveId: String,
+    ): DataResult<AgentServerMoveView?> =
+        send(
+            priority = DataRequestPriority.Foreground,
+            path = "agents/${agentId.value}/server-move/cancel",
+            method = "POST",
+            bodyText = agentServerMoveCancelRequestBody(moveId = moveId),
+            parse = ::parseSharedAgentServerMoveEnvelope,
+        ).map { it.move }
 
     /**
      * The server plan from `GET /billing/subscription` (web `serverStore.loadBilling`),

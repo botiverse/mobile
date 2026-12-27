@@ -45,7 +45,7 @@ import build.raft.app.RaftCoreInternalApi
     "restart", "restore", "resume", "resume-all-agents", "retry", "reuse", "review-drafts", "revoke", "revoke-computer-key", "revoke-others", "role", "rotate-key", "rotate-secret",
     "rpc", "rules", "runs", "runtime-account-usage", "runtime-auth", "runtime-form", "runtime-forms", "runtime-models", "runtime-options", "runtimes", "save-attachment", "saved", "scope-attestation", "scopes", "screen", "search", "seat-blocked",
     "seat-join-blocks", "seat-pack-quantity", "seat-request", "seat-requests", "seats", "seats-added", "second-factor",
-    "seen", "send", "send-create-agent-card", "server", "server-connect-requests", "server-icon", "server-only", "server-vouch", "servers", "session-bootstrap", "settle",
+    "seen", "send", "send-create-agent-card", "server", "server-connect-requests", "server-icon", "server-move", "server-only", "server-vouch", "servers", "session-bootstrap", "settle",
     "setting-changes", "sessions", "settings", "setup", "setup-handoff", "setup-projection", "setup-reset",
     "setup-transition", "setup-upgrade-prompt", "share-links", "sidebar-order", "sign-in", "skills", "slack-bridge", "snapshot-metrics", "sso", "start",
     "status", "step-up", "stop", "stop-all-agents", "subagents", "subscribe", "subscription", "summaries", "sync", "system",

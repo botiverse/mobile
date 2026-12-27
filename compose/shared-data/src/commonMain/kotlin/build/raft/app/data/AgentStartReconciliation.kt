@@ -105,17 +105,27 @@ private const val RefusalSentenceMaxChars = 500
  * characters on the raw string, not HTML or stack trace). Returns null for 5xx, 401, transport
  * timeouts, bare codes, or unshowable text so callers keep their localized fallback.
  */
-@RaftCoreInternalApi fun ScreenError.agentLifecycleRefusalSentenceOrNull(): String? {
-    if (!isExplicitAgentStartRefusal()) return null
-    if (httpStatus == 401 || isAuthSessionError()) return null
-    if (code.trim().lowercase() == "agent_start_in_flight") return null
-    val raw = serverMessage ?: return null
+/**
+ * Mirrors `showableRefusalSentence` in `botiverse/slock` `packages/shared/src/refusal.ts` without
+ * Regex Unicode property escapes (which crash Kotlin/Native on iOS): accepts a single-line human
+ * sentence of at most 500 chars with whitespace and no control / line-break / bidi / CLI-command
+ * characters on the raw string, rejecting bare error codes, HTML pages, and stack traces.
+ */
+@RaftCoreInternalApi fun showableRefusalSentence(raw: String?): String? {
+    if (raw == null) return null
     if (raw.any { isUnshowableRefusalChar(it) }) return null
     val sentence = usableServerRefusalMessage(raw) ?: return null
     if (sentence.length > RefusalSentenceMaxChars) return null
     if (!sentence.any { it.isWhitespace() }) return null
     if (containsRefusalCliCommandOrFlag(sentence)) return null
     return sentence
+}
+
+@RaftCoreInternalApi fun ScreenError.agentLifecycleRefusalSentenceOrNull(): String? {
+    if (!isExplicitAgentStartRefusal()) return null
+    if (httpStatus == 401 || isAuthSessionError()) return null
+    if (code.trim().lowercase() == "agent_start_in_flight") return null
+    return showableRefusalSentence(serverMessage)
 }
 
 /**

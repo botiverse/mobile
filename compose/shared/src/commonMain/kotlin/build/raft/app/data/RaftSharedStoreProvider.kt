@@ -1298,14 +1298,14 @@ internal class RaftSharedStoreProvider private constructor(
     }
 
     /**
-     * Realtime `agent:migration-updated` (`botiverse/slock#19917`):
+     * Realtime `agent:migration-updated` (`botiverse/slock#19917`, updated in `#19923`):
      * - Consumes the event ONCE in the process-wide [agentMovingTracker] so multi-shell fan-out
      *   never double-consumes or drops revisions.
      * - Nudges any active shared [AgentMigrationReadHub] watcher for the agent.
      * - Updates `agentMoving` across all member stores when [AgentMovingTracker.takeMoveEvent]
-     *   resolves `true`/`false`; on an unknown-ref end (`null`), re-reads `GET /api/agents/:id`
-     *   and settles via [AgentMovingTracker.settleMove] so another move already running is never
-     *   clobbered.
+     *   resolves `true`/`false`; on an unknown-ref end (`null`), reloads the server's agents list
+     *   (matching web `agentRowSocket.ts` `reloadAgentsAfterServerChange`) so another running move
+     *   (computer migration or server move) is never clobbered.
      */
     internal fun applyAgentMigrationUpdated(
         serverId: String,
@@ -1326,23 +1326,18 @@ internal class RaftSharedStoreProvider private constructor(
             }
             return
         }
-        val since = agentMovingTracker.moveEventsSoFar()
         val bindingBefore = currentAccountBindingOrNull()
         threadSendScope.launch {
-            val response =
-                runCatchingPreservingCancellation {
-                    networkClient.request(
-                        priority = DataRequestPriority.Background,
-                        path = "agents/$cleanAgentId",
-                        serverIdOverride = targetServer,
-                    )
-                }.getOrNull() ?: return@launch
             if (currentAccountBindingOrNull() != bindingBefore) return@launch
-            if (!response.isSuccessful) return@launch
-            val moving = parseAgentMovingFromDetailBody(response.bodyText.orEmpty(), expectedAgentId = cleanAgentId) ?: return@launch
-            agentMovingTracker.settleMove(cleanServerId, cleanAgentId, moving, since)
             allServerMembersStores().forEach { store ->
-                store.applyAgentRecordMoving(targetServer, targetAgent, moving, since)
+                runCatchingPreservingCancellation {
+                    store.refreshMembers(
+                        serverId = targetServer,
+                        priority = DataRequestPriority.Background,
+                        force = true,
+                        reason = "agent_migration_updated",
+                    )
+                }
             }
         }
     }

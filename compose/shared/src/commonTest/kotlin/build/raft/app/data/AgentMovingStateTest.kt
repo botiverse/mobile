@@ -143,21 +143,20 @@ class AgentMovingStateTest {
         val end2 = AgentMigrationUpdated(agentId, "mig_2", revision = 4, state = "completed")
         assertEquals(AgentMoveEventDecision("srv-1", "agent-1", false), tracker.takeMoveEvent("srv-1", end2))
 
-        // Ending a ref this session never saw returns moving=null until settled by GET /agents/:id.
+        // Ending a ref this session never saw returns moving=null (caller reloads the server's list).
         val tracker2 = AgentMovingTracker()
         val unknownEnd = AgentMigrationUpdated(agentId, "mig_unknown", revision = 3, state = "completed")
         assertEquals(AgentMoveEventDecision("srv-1", "agent-1", null), tracker2.takeMoveEvent("srv-1", unknownEnd))
-        val sinceEnd = tracker2.moveEventsSoFar()
-        tracker2.settleMove("srv-1", "agent-1", moving = false, since = sinceEnd)
         val agentMember = MemberProfile(id = agentId, displayName = "Ruby", handle = "ruby", kind = MemberKind.Agent, agentMoving = true)
-        assertFalse(tracker2.withMoveSince("srv-1", agentMember, since = 0L).agentMoving)
+        // With moving=null, withMovesSince/withMoveSince leaves the server list's moving flag intact.
+        assertTrue(tracker2.withMoveSince("srv-1", agentMember, since = 0L).agentMoving)
+        assertFalse(tracker2.withMoveSince("srv-1", agentMember.copy(agentMoving = false), since = 0L).agentMoving)
 
-        // If a new move starts while the unknown-ref settle read is in flight, settleMove must not clobber it.
+        // If a new move starts while a server list reload is in flight, withMoveSince keeps the newer moving=true.
         val tracker3 = AgentMovingTracker()
         assertEquals(AgentMoveEventDecision("srv-1", "agent-1", null), tracker3.takeMoveEvent("srv-1", unknownEnd))
         val sinceBeforeNewMove = tracker3.moveEventsSoFar()
         assertEquals(AgentMoveEventDecision("srv-1", "agent-1", true), tracker3.takeMoveEvent("srv-1", start2))
-        tracker3.settleMove("srv-1", "agent-1", moving = false, since = sinceBeforeNewMove)
         assertTrue(tracker3.withMoveSince("srv-1", agentMember.copy(agentMoving = false), since = sinceBeforeNewMove).agentMoving)
     }
 

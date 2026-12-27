@@ -50,6 +50,11 @@ import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.app.components.RaftCheckMarker
 import build.raft.app.components.RaftCheckMarkerShape
 import build.raft.app.components.RaftCheckMarkerTone
+import build.raft.app.data.AgentServerMoveDestinationView
+import build.raft.app.data.AgentServerMoveState
+import build.raft.app.data.AgentServerMoveView
+import build.raft.app.data.isActiveServerMove
+import build.raft.app.agents.AgentServerMoveTestTags
 import build.raft.app.data.AgentArchiveWorkspaceChoice
 import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.DataResult
@@ -127,6 +132,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -888,6 +894,7 @@ internal fun MembersLifecycleConfirmation(
     archiveComputerName: String = "",
     archiveWorkspaceChoice: AgentArchiveWorkspaceChoice = AgentArchiveWorkspaceChoice.Keep,
     onArchiveWorkspaceChoiceChange: (AgentArchiveWorkspaceChoice) -> Unit = {},
+    archiveBlockedByMove: Boolean = false,
     onConfirm: () -> Unit,
     onCancel: () -> Unit
 ) {
@@ -947,6 +954,13 @@ internal fun MembersLifecycleConfirmation(
                     text = stringResource(Res.string.member_archive_delete_warning)
                 )
             }
+            if (archiveBlockedByMove) {
+                MembersLifecycleWarningBanner(
+                    destructive = false,
+                    text = stringResource(Res.string.member_archive_error_migration_active),
+                    modifier = Modifier.testTag("agent-archive-moving-guard"),
+                )
+            }
         } else {
             MembersLifecycleWarningBanner(
                 destructive = destructive,
@@ -969,6 +983,7 @@ internal fun MembersLifecycleConfirmation(
                     else -> membersLifecycleConfirmTitle(action, agentName)
                 },
                 loading = busy,
+                enabled = !busy && !(isArchive && archiveBlockedByMove),
                 // Web ConfirmDialog: confirmVariant danger for what cannot be undone, warning otherwise.
                 variant = if (destructive) RaftButtonVariant.Danger else RaftButtonVariant.Warning,
                 size = RaftButtonSize.Lg,
@@ -979,20 +994,26 @@ internal fun MembersLifecycleConfirmation(
                 } else {
                     null
                 },
+                modifier = Modifier.testTag("agent-lifecycle-confirm"),
                 onClick = onConfirm
             )
         }
     }
 }
 
+
 /** Banner row extracted so the archive flow can show it conditionally (web renders it only for the delete choice). */
 @Composable
-private fun MembersLifecycleWarningBanner(destructive: Boolean, text: String) {
+private fun MembersLifecycleWarningBanner(
+    destructive: Boolean,
+    text: String,
+    modifier: Modifier = Modifier,
+) {
     RaftBanner(
         description = text,
         status = if (destructive) RaftBannerStatus.Destructive else RaftBannerStatus.Warning,
         size = RaftBannerSize.Sm,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     )
 }
 
@@ -1009,7 +1030,15 @@ internal class MembersAgentArchiveInputs(
         DataResult.Error(ScreenError(code = "archive_unavailable", retryable = false))
     },
     /** Resolves `archivedByUserId` to a display name; null = render the date alone. */
-    val memberNameByUserId: (String) -> String? = { null }
+    val memberNameByUserId: (String) -> String? = { null },
+    /** `agent_server_move_v0` enabled on this server: read `GET /agents/:id/server-move` for "Moved to". */
+    val serverMoveEnabled: Boolean = false,
+    /** `GET /agents/:id/server-move` for archived agents (web `AgentArchiveSection.tsx`). */
+    val loadServerMove: (suspend (MemberId) -> DataResult<AgentServerMoveView?>)? = null,
+    /** Opens the moved agent in its destination server when `move.to != null`. */
+    val onOpenMovedAgent: ((AgentServerMoveDestinationView) -> Unit)? = null,
+    /** Optional manage-right override for callers whose live `canManage` excludes archived agents. */
+    val canManageOverride: Boolean? = null,
 )
 
 internal sealed interface MembersAgentArchiveUiState {
@@ -1046,8 +1075,8 @@ private fun membersArchiveLastErrorText(
  *  generic failure line (web `archiveRequestErrorMessage`). */
 @Composable
 private fun membersArchiveDeleteErrorText(error: ScreenError): String =
-    when (error.code) {
-        "archive_migration_active" ->
+    when {
+        error.serverCode == "archive_migration_active" || error.code == "archive_migration_active" ->
             stringResource(Res.string.member_archive_error_migration_active)
         else -> error.serverMessage?.takeIf { it.isNotBlank() }
             ?: stringResource(Res.string.member_archive_error_generic)
@@ -1067,11 +1096,24 @@ internal fun MembersAgentArchiveSection(
     var confirmDelete by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var deleteError by remember { mutableStateOf<ScreenError?>(null) }
+    var serverMove by remember(agentId) { mutableStateOf<AgentServerMoveView?>(null) }
 
     LaunchedEffect(agentId) {
         archiveState = when (val result = inputs.loadArchive(agentId)) {
             is DataResult.Content -> MembersAgentArchiveUiState.Loaded(result.data)
             else -> MembersAgentArchiveUiState.Failed
+        }
+    }
+
+    val effectiveCanManage = inputs.canManageOverride ?: canManage
+    LaunchedEffect(agentId, effectiveCanManage, inputs.serverMoveEnabled, inputs.loadServerMove) {
+        if (!effectiveCanManage || !inputs.serverMoveEnabled || inputs.loadServerMove == null) {
+            serverMove = null
+            return@LaunchedEffect
+        }
+        val result = runCatching { inputs.loadServerMove.invoke(agentId) }.getOrNull()
+        if (result is DataResult.Content) {
+            serverMove = result.data
         }
     }
 
@@ -1093,8 +1135,11 @@ internal fun MembersAgentArchiveSection(
         timeContext.formatTimestampLabel(it).ifBlank { it }
     }
     val archivedByName = archive?.archivedByUserId?.let(inputs.memberNameByUserId)
-    val canDeleteWorkspace = canManage && archive != null && archive.pendingOp == null &&
-        archive.workspaceState == build.raft.app.data.AgentArchiveWorkspaceState.OnComputer && !deleting
+    val canDeleteWorkspace = effectiveCanManage && archive != null && archive.pendingOp == null &&
+        archive.workspaceState == build.raft.app.data.AgentArchiveWorkspaceState.OnComputer &&
+        !isActiveServerMove(serverMove) && !deleting
+
+    val completedMove = serverMove?.takeIf { it.state == AgentServerMoveState.Completed }
 
     MembersDetailSection(
         title = stringResource(Res.string.member_archive_section_title)
@@ -1115,6 +1160,9 @@ internal fun MembersAgentArchiveSection(
                 stringResource(Res.string.member_label_deleted_at),
                 archivedAtIso.orDash()
             )
+            if (completedMove != null) {
+                MembersArchiveMovedToRow(completedMove, inputs.onOpenMovedAgent)
+            }
         } else {
             val byName = archivedByName
             MembersDetailField(
@@ -1125,6 +1173,9 @@ internal fun MembersAgentArchiveSection(
                     archivedAtText.orDash()
                 }
             )
+            if (completedMove != null) {
+                MembersArchiveMovedToRow(completedMove, inputs.onOpenMovedAgent)
+            }
             MembersDetailField(stringResource(Res.string.member_archive_workspace_label), workspaceText)
             if (archive.waitingForComputer) {
                 Text(
@@ -1221,6 +1272,53 @@ internal fun MembersAgentArchiveSection(
 }
 
 /**
+ * Shows the destination server row inside [MembersAgentArchiveSection] when an
+ * archived agent was archived by a completed server move (web `AgentArchiveSection.tsx`).
+ */
+@Composable
+private fun MembersArchiveMovedToRow(
+    move: AgentServerMoveView,
+    onOpenMovedAgent: ((AgentServerMoveDestinationView) -> Unit)?,
+) {
+    val colors = RaftTheme.colors
+    val typography = RaftTheme.typography
+    val destination = move.to
+    val label = stringResource(Res.string.agent_server_move_moved_to)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 24.dp)
+            .testTag(AgentServerMoveTestTags.ArchiveMovedTo),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RaftText(
+            text = label,
+            style = typography.caption,
+            color = colors.foregroundMuted,
+        )
+        if (destination != null && onOpenMovedAgent != null) {
+            RaftTextLink(
+                text = destination.server.name.ifBlank {
+                    stringResource(Res.string.agent_server_move_another_server)
+                },
+                onClick = { onOpenMovedAgent(destination) },
+                modifier = Modifier.testTag(AgentServerMoveTestTags.ArchiveMovedToLink),
+            )
+        } else {
+            RaftText(
+                text = destination?.server?.name?.takeIf { it.isNotBlank() }
+                    ?: stringResource(Res.string.agent_server_move_another_server),
+                style = typography.callout.copy(fontWeight = FontWeight.Medium),
+                color = colors.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
  * One workspace-disposition row of the archive dialog — web renders a
  * `RadioGroupItem` + 15px/600 label + 13px muted description; the closest
  * shared primitive is the circle `RaftCheckMarker` used by
@@ -1266,6 +1364,7 @@ private fun MembersArchiveWorkspaceOption(
         }
     }
 }
+
 
 @Composable
 internal fun MembersRestartResetDialog(
@@ -1362,6 +1461,7 @@ internal fun MembersRestartResetDialog(
     }
 }
 
+
 /**
  * Web `AgentDetailPanel` / `ConfirmDialog` (`variant="warning"`): confirms pausing another
  * member's personal assistant. Errors stay inside the dialog so the admin can retry or cancel.
@@ -1431,6 +1531,7 @@ internal fun MembersPauseAssistantDialog(
         }
     }
 }
+
 
 internal fun MembersAgentLifecycleAction.isRestartResetDialogAction(): Boolean =
     this == MembersAgentLifecycleAction.Restart ||
@@ -1558,6 +1659,7 @@ internal fun MembersAgentTabBar(
         }
     }
 }
+
 
 internal data class MembersAgentRuntimeErrorBannerState(
     val errorText: String,

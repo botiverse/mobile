@@ -677,6 +677,16 @@ const val ACTIVITY_PINS_FEATURE_FLAG_KEY: String = "activity_pins_v0"
  */
 const val MENTION_NICKNAMES_FEATURE_FLAG_KEY: String = "mention_nicknames_v0"
 
+/**
+ * Moving an agent to another server on the same Computer (`#wg-mobile-sync:#603`,
+ * botiverse/slock `#19920`/`#19923`, `docs/contracts/agent-server-move.md`,
+ * `AGENT_SERVER_MOVE_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or missing evaluates
+ * false; non-last-known; not client-default-on). When OFF, the Move to another server action is
+ * hidden and no `/server-move/targets` or `/server-move/check` requests are sent; a move already
+ * running (`agent.moving == true`) can still be watched and canceled.
+ */
+const val AGENT_SERVER_MOVE_FEATURE_FLAG_KEY: String = "agent_server_move_v0"
+
 val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY,
     MOBILE_THREAD_PAGE_SIZE_FEATURE_FLAG_KEY,
@@ -790,6 +800,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     ACTIVITY_PINS_FEATURE_FLAG_KEY,
     // Mentions by nickname in composer & sent messages (#proj-mobile:#755, slock #19931, default OFF).
     MENTION_NICKNAMES_FEATURE_FLAG_KEY,
+    // Move an agent to another server on the same Computer (#wg-mobile-sync:#603, slock #19920/#19923, default OFF).
+    AGENT_SERVER_MOVE_FEATURE_FLAG_KEY,
 )
 
 /**
@@ -1638,6 +1650,14 @@ class SharedServerFeatureFlags(
      */
     fun isAgentDmPolicyEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, AGENT_DM_POLICY_FEATURE_FLAG_KEY)
+
+    /**
+     * Move an agent to another server on the same Computer (`#wg-mobile-sync:#603`, botiverse/slock
+     * `agent_server_move_v0`, `#19920`/`#19923`): per server, default OFF (unresolved or missing
+     * evaluates false).
+     */
+    fun isAgentServerMoveEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, AGENT_SERVER_MOVE_FEATURE_FLAG_KEY)
 
     /**
      * Composer streaming voice dictation gate (`#wg-mobile-sync:#334`, botiverse/slock

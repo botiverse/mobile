@@ -8675,4 +8675,28 @@
     <string name="activity_pins_pin_failed">Couldn't pin it. Try again.</string>
     <string name="activity_pins_unpin_failed">Couldn't unpin it. Try again.</string>
     <string name="activity_pins_move_failed">Couldn't move it. Try again.</string>
+    <!-- Agent server move (agent_server_move_v0) -->
+    <string name="agent_server_move_agent_name">Agent name</string>
+    <string name="agent_server_move_title">Move to another server</string>
+    <string name="agent_server_move_server">Server</string>
+    <string name="agent_server_move_choose">Choose a server</string>
+    <string name="agent_server_move_none">There is no other server you can move it to.</string>
+    <string name="agent_server_move_name_taken">This name can't be used on %1$s.</string>
+    <string name="agent_server_move_env_vars">Environment variables to take along</string>
+    <string name="agent_server_move_env_vars_search">Search environment variables</string>
+    <string name="agent_server_move_note_agent">It stops here and starts on %1$s, on the same Computer. Here it is archived.</string>
+    <string name="agent_server_move_note_workspace">Its workspace and memory go along. Through them, people on %1$s may see what it read here, including in private channels.</string>
+    <string name="agent_server_move_note_left">Channels, tasks, reminders, sign-ins and repositories stay behind. Keys and sign-in files are left out by name, so one with an unusual name can still go along.</string>
+    <string name="agent_server_move_note_apps">Connected apps see a new agent: approvals it gave no longer count.</string>
+    <string name="agent_server_move_load_failed">Couldn't load your servers. Close this and try again.</string>
+    <string name="agent_server_move_start_failed">Couldn't start the move. Try again.</string>
+    <string name="agent_server_move_moving">Moving to %1$s</string>
+    <string name="agent_server_move_moving_elsewhere">Moving to another server</string>
+    <string name="agent_server_move_stopping">Stopping</string>
+    <string name="agent_server_move_copying">Copying its workspace</string>
+    <string name="agent_server_move_cancel_message">%1$s stays on this server.</string>
+    <string name="agent_server_move_cancel_failed">Couldn't cancel the move. Try again.</string>
+    <string name="agent_server_move_not_moved">It was not moved to %1$s. The reason is in your direct messages with %2$s.</string>
+    <string name="agent_server_move_moved_to">Moved to</string>
+    <string name="agent_server_move_another_server">Another server</string>
 </resources>

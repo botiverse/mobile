@@ -115,6 +115,7 @@ class WorkspaceTerminologyResourceTest {
             listOf(
                 "member_",
                 "agent_migration_",
+                "agent_server_move_",
                 "agent_status_runtime_retired_detail_",
                 "raft_pro_migration_",
                 "settings_computers_",

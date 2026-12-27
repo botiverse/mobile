@@ -2803,6 +2803,7 @@ internal fun MembersAgentProfileActionsSection(
     computerOffline: Boolean = false,
     modifier: Modifier = Modifier,
     cloudPause: MachineCloudPause? = null,
+    onMoveToServer: (() -> Unit)? = null,
 ) {
     val summary = detail?.summary
     val deleted = summary?.deletedAt?.isNotBlank() == true
@@ -2847,16 +2848,30 @@ internal fun MembersAgentProfileActionsSection(
         MembersProfileFullBleedDivider()
         // The web's names on the card and its rows (data-testid), for the visual-testing component comparison.
         RaftListRowGroup(Modifier.fillMaxWidth().padding(vertical = MembersProfileSectionPaddingY).testTag("agent-actions-group")) {
+            var hasRow = false
+            if (onMoveToServer != null) {
+                MembersAgentActionRow(
+                    testTag = "agent-server-move-action",
+                    label = stringResource(Res.string.agent_server_move_title),
+                    iconName = RaftLucideIconName.Server,
+                    enabled = lifecycleInFlight == null,
+                    divider = hasRow,
+                    risk = null,
+                    onClick = onMoveToServer,
+                )
+                hasRow = true
+            }
             if (primaryAction != null) {
                 MembersAgentActionRow(
                     testTag = "agent-${primaryAction.actionKey}-action",
                     label = if (primaryBusy && !controls.startDisabled) primaryAction.localizedBusyLabel() else primaryLabel,
                     iconName = primaryAction.iconName,
                     enabled = primaryEnabled,
-                    divider = false,
+                    divider = hasRow,
                     risk = membersAgentProfileActionRisk(primaryAction),
                     onClick = { onRunLifecycleAction(primaryAction) }
                 )
+                hasRow = true
             }
             // Web `restartResetOffered(canControl, computerOffline)`.
             if (controls.restartReset) {
@@ -2865,17 +2880,18 @@ internal fun MembersAgentProfileActionsSection(
                     label = stringResource(Res.string.member_label_restart_reset),
                     iconName = RaftLucideIconName.RotateCcw,
                     enabled = lifecycleInFlight == null,
-                    divider = primaryAction != null,
+                    divider = hasRow,
                     risk = membersAgentProfileActionRisk(MembersAgentLifecycleAction.Restart),
                     onClick = onOpenRestartReset
                 )
+                hasRow = true
             }
             MembersAgentActionRow(
                 testTag = "agent-copy-diagnostic-action",
                 label = copyState?.successLabel ?: stringResource(Res.string.member_action_copy_diagnostic_info),
                 iconName = if (copyState?.successLabel != null) RaftLucideIconName.Check else RaftLucideIconName.Copy,
                 enabled = !diagnosticBusy,
-                divider = primaryAction != null || controls.restartReset,
+                divider = hasRow,
                 risk = null,
                 onClick = onCopyDiagnostics
             )

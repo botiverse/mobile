@@ -185,6 +185,15 @@ class AgentsApiTest {
         assertEquals(true, assertIs<DataResult.Content<AgentCommandResult>>(client.stopAgent(agentId)).data.ok)
         assertEquals(true, assertIs<DataResult.Content<AgentCommandResult>>(client.resetAgent(agentId, """{"mode":"session"}""")).data.ok)
         assertEquals(true, assertIs<DataResult.Content<AgentCommandResult>>(client.deleteAgent(agentId, AgentArchiveWorkspaceChoice.Delete.toRequestBody())).data.ok)
+        transport.deleteResponse =
+            HomeNetworkResponse(
+                code = 409,
+                bodyText = null,
+                errorBodyText = """{"error":"Wait until the move finishes before archiving.","code":"archive_migration_active"}""",
+            )
+        val blockedArchive = assertIs<DataResult.Error>(client.deleteAgent(agentId, AgentArchiveWorkspaceChoice.Keep.toRequestBody()))
+        assertEquals("archive_migration_active", blockedArchive.error.serverCode)
+        transport.deleteResponse = null
         assertEquals(true, assertIs<DataResult.Content<AgentCommandResult>>(client.assignMachine(agentId, """{"machineId":"machine-1"}""")).data.ok)
         assertEquals(1, assertIs<DataResult.Content<AgentDmPage>>(client.agentDirectMessages(agentId)).data.itemCount)
         assertEquals(1, assertIs<DataResult.Content<AgentActivityPage>>(client.agentActivityLog(agentId)).data.entryCount)
@@ -218,6 +227,7 @@ class AgentsApiTest {
                 "POST agents/agent-1/stop",
                 """POST agents/agent-1/reset body={"mode":"session"}""",
                 """DELETE agents/agent-1 body={"workspace":"delete"}""",
+                """DELETE agents/agent-1 body={"workspace":"keep"}""",
                 """POST agents/agent-1/assign-machine body={"machineId":"machine-1"}""",
                 "GET agents/agent-1/agent-dms",
                 "GET agents/agent-1/activity-log limit=50",
@@ -960,9 +970,11 @@ class AgentsApiTest {
             return ok(commandBody)
         }
 
+        var deleteResponse: HomeNetworkResponse? = null
+
         override suspend fun deleteAgent(agentId: MemberId, body: String): HomeNetworkResponse {
             calls += "DELETE agents/${agentId.value} body=$body"
-            return ok(commandBody)
+            return deleteResponse ?: ok(commandBody)
         }
 
         override suspend fun agentArchive(agentId: MemberId): HomeNetworkResponse {

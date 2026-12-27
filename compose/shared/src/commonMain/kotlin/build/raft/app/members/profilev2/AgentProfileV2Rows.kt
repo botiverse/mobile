@@ -637,6 +637,7 @@ internal fun AgentProfileV2ActionsGroup(
     reportIssueOffered: Boolean,
     onUpdateOfficialIdentity: (() -> Unit)? = null,
     onMove: (() -> Unit)? = null,
+    onMoveToServer: (() -> Unit)? = null,
     onPauseAssistant: (() -> Unit)? = null,
     pauseAssistantBusy: Boolean = false,
     onRunLifecycleAction: (MembersAgentLifecycleAction) -> Unit,
@@ -690,6 +691,18 @@ internal fun AgentProfileV2ActionsGroup(
                 divider = hasRow,
                 risk = null,
                 onClick = onMove,
+            )
+            hasRow = true
+        }
+        if (showManagerActions && onMoveToServer != null) {
+            MembersAgentActionRow(
+                testTag = "agent-server-move-action",
+                label = stringResource(Res.string.agent_server_move_title),
+                iconName = RaftLucideIconName.Server,
+                enabled = lifecycleInFlight == null,
+                divider = hasRow,
+                risk = null,
+                onClick = onMoveToServer,
             )
             hasRow = true
         }
