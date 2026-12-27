@@ -491,6 +491,8 @@ internal sealed interface MembersMachineRunLabel {
     data class DaemonVersion(val version: String) : MembersMachineRunLabel
     data object ComputerOnline : MembersMachineRunLabel
     data object DaemonOnline : MembersMachineRunLabel
+    data object ComputerAsleep : MembersMachineRunLabel
+    data object ComputerWaking : MembersMachineRunLabel
     data object ComputerOffline : MembersMachineRunLabel
     data object DaemonOffline : MembersMachineRunLabel
 }
@@ -516,10 +518,13 @@ internal sealed interface MembersMachineStatusRow {
 
 internal fun membersMachineRunLabel(machine: ComputerSummary): MembersMachineRunLabel {
     val online = machine.status == ComputerStatus.Online
+    val cloudState = machine.cloudState?.trim()?.lowercase()
     val version = (if (machine.isComputer) machine.computerVersion else machine.daemonVersion)
         ?.trim()
         ?.takeIf { it.isNotBlank() }
     return when {
+        !online && cloudState == "asleep" -> MembersMachineRunLabel.ComputerAsleep
+        !online && cloudState == "waking" -> MembersMachineRunLabel.ComputerWaking
         !online && machine.isComputer -> MembersMachineRunLabel.ComputerOffline
         !online -> MembersMachineRunLabel.DaemonOffline
         version != null && machine.isComputer -> MembersMachineRunLabel.ComputerVersion(version)

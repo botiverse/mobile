@@ -32,6 +32,8 @@ import build.raft.app.RaftPanelHeadAvatarRing
 import build.raft.app.RaftPanelHeadInlineMetaGap
 import build.raft.app.RaftSidePaneCloseButton
 import build.raft.app.components.RaftSlotIcon
+import build.raft.app.data.MachineCloudPause
+import build.raft.app.data.agentRuntimeControls
 import build.raft.app.members.EmptyRaftMemberAvatarResolver
 import build.raft.app.members.LocalRaftMembersWideSplitDetail
 import build.raft.app.members.MembersRaftAvatar
@@ -77,6 +79,7 @@ internal data class AgentProfileV2HeaderControls(
     val start: Boolean,
     val stop: Boolean,
     val restartReset: Boolean,
+    val startDisabled: Boolean = false,
 ) {
     val startStop: Boolean get() = start || stop
 }
@@ -89,12 +92,23 @@ internal fun agentProfileV2HeaderControls(
     online: Boolean?,
     computerOffline: Boolean,
     stoppedByPerson: Boolean,
+    cloudPause: MachineCloudPause? = null,
 ): AgentProfileV2HeaderControls {
     val canControl = canManage && !deleted && !appManaged && !isExternalAgent
+    val controls =
+        agentRuntimeControls(
+            canControl = canControl,
+            canStop = canControl,
+            online = online,
+            computerOffline = computerOffline,
+            stoppedByPerson = stoppedByPerson,
+            cloudPause = cloudPause,
+        )
     return AgentProfileV2HeaderControls(
-        start = canControl && online == false && !computerOffline,
-        stop = canControl && (online == true || (computerOffline && !stoppedByPerson)),
-        restartReset = canControl && !computerOffline,
+        start = controls.start,
+        stop = controls.stop,
+        restartReset = controls.restartReset,
+        startDisabled = controls.startDisabled,
     )
 }
 
@@ -326,10 +340,10 @@ private fun AgentProfileV2InlineActions(
             val action = if (controls.stop) MembersAgentLifecycleAction.Stop else MembersAgentLifecycleAction.Start
             RaftIconButton(
                 onClick = onStartStop,
-                tooltip = action.headerLabel(),
+                tooltip = controls.startStopHeaderLabel(),
                 variant = RaftButtonVariant.Ghost,
                 size = RaftIconButtonSize.Lg,
-                enabled = !lifecycleBusy,
+                enabled = !lifecycleBusy && !controls.startDisabled,
                 modifier = Modifier.testTag("agent-profile-inline-start-stop"),
             ) {
                 RaftContentLucideIcon(action.iconName, size = RaftTheme.controls.barIconSize)
@@ -413,12 +427,12 @@ private fun AgentProfileV2OverflowMenu(
             if (controls.startStop) {
                 val action = if (controls.stop) MembersAgentLifecycleAction.Stop else MembersAgentLifecycleAction.Start
                 RaftMenuItem(
-                    text = action.headerLabel(),
+                    text = controls.startStopHeaderLabel(),
                     onClick = {
                         menuOpen = false
                         onStartStop()
                     },
-                    enabled = !lifecycleBusy,
+                    enabled = !lifecycleBusy && !controls.startDisabled,
                     leadingIcon = { RaftSlotIcon(action.iconName) },
                     modifier = Modifier.testTag("agent-profile-overflow-start-stop"),
                 )
@@ -440,11 +454,11 @@ private fun AgentProfileV2OverflowMenu(
 }
 
 @Composable
-private fun MembersAgentLifecycleAction.headerLabel(): String =
-    if (this == MembersAgentLifecycleAction.Stop) {
-        stringResource(Res.string.member_action_stop_agent)
-    } else {
-        stringResource(Res.string.member_action_start_agent)
+private fun AgentProfileV2HeaderControls.startStopHeaderLabel(): String =
+    when {
+        stop -> stringResource(Res.string.member_action_stop_agent)
+        startDisabled -> stringResource(Res.string.agent_detail_computer_waking)
+        else -> stringResource(Res.string.member_action_start_agent)
     }
 
 /**

@@ -81,8 +81,14 @@ import build.raft.app.data.SharedAgentDetailActions
 import build.raft.app.data.SharedAgentDetailIntent
 import build.raft.app.data.SharedAgentDetailStore
 import build.raft.app.data.SharedAgentIssueReportRequest
+import build.raft.app.data.CloudComputerWakeAskedStore
+import build.raft.app.data.MachineCloudPause
+import build.raft.app.data.agentComputerHold
+import build.raft.app.data.agentRuntimeControls
+import build.raft.app.data.cloudPause
 import build.raft.app.data.isAuthSessionBlocker
 import build.raft.app.data.isMachineOfflineRefusal
+import build.raft.app.data.isStartPendingRefusal
 import build.raft.app.data.reconcileAgentStartResult
 import build.raft.app.data.ScreenError
 import build.raft.app.data.SettingsServerActionResult
@@ -1295,6 +1301,10 @@ internal fun MembersDetailContent(
                 }
             if (latestMemberId != targetAgentId) return@launch
             val error = result.membersLifecycleError(action)
+            val startPendingRefusal = action == MembersAgentLifecycleAction.Start && error?.isStartPendingRefusal() == true
+            if (startPendingRefusal) {
+                CloudComputerWakeAskedStore.noteWakeAsked(detail?.summary?.machineId ?: member.membersComputerId)
+            }
             if (error == null && action.isRestartResetDialogAction()) {
                 restartResetDialogOpen = false
                 restartResetSelection = MembersAgentLifecycleAction.Restart
@@ -1304,6 +1314,7 @@ internal fun MembersDetailContent(
                     panelNotice =
                         when {
                             error == null -> null
+                            startPendingRefusal -> null
                             error.code == "agent_start_in_flight" -> panelNotice
                             error.isMachineOfflineRefusal() && latestComputerOfflineCardHolder[0] != null -> null
                             else ->
@@ -1337,7 +1348,7 @@ internal fun MembersDetailContent(
                 MembersAgentActionState(
                     action = action,
                     inProgress = false,
-                    error = error,
+                    error = error.takeUnless { startPendingRefusal },
                     successLabel = action.successLabel.takeIf { error == null }
                 )
         }
@@ -1347,6 +1358,14 @@ internal fun MembersDetailContent(
     // no confirmation; "Failed to reset agent" when it does not go through.
     val retryRestartComputerOffline =
         (machineStatusRow(detail?.summary?.machineId) as? MembersMachineStatusRow.Machine)?.online == false
+    val cloudWakeAskedAtMs by CloudComputerWakeAskedStore.askedAtMs.collectAsState()
+    val agentMachineId = detail?.summary?.machineId ?: member.membersComputerId
+    val resolvedMachine =
+        agentMachineId?.trim()?.takeIf { it.isNotBlank() }?.let { id ->
+            offlineComputerInputs.machines.firstOrNull { it.id == id }
+        }
+    val cloudPause = resolvedMachine?.let { it.cloudPause(wakeAskedAtMs = cloudWakeAskedAtMs[it.id]) }
+    val computerHold = agentComputerHold(computerOffline = retryRestartComputerOffline, cloudPause = cloudPause)
     val computerOfflineCard =
         if (member.kind == MemberKind.Agent) {
             val serverMembers =
@@ -1354,7 +1373,7 @@ internal fun MembersDetailContent(
                     serverMembersState.entryFor(ServerId(serverId))?.members
                 }.orEmpty()
             resolveMembersAgentComputerOfflineCardState(
-                machineId = detail?.summary?.machineId ?: member.membersComputerId,
+                machineId = agentMachineId,
                 machines = offlineComputerInputs.machines,
                 offlineObservedAtMs = offlineComputerInputs.offlineObservedAtMs,
                 serverMembers = serverMembers,
@@ -1370,6 +1389,7 @@ internal fun MembersDetailContent(
                                 ?: member.profileProjection,
                     ),
                 offlineFromRefusalIds = offlineComputerInputs.offlineFromRefusalIds,
+                cloudWakeAskedAtMs = cloudWakeAskedAtMs,
             )
         } else {
             null
@@ -1896,6 +1916,7 @@ internal fun MembersDetailContent(
                                     lifecycleStatus = detail?.summary?.status ?: member.agentLifecycleStatus,
                                     external = member.isExternal || agentStatusObservedState?.external == true,
                                 ),
+                            computerHold = computerHold,
                             loadState = agentActivityLoadState,
                             overview = activityOverview,
                             onOpenComputer = onOpenComputer,
@@ -2109,6 +2130,7 @@ internal fun MembersDetailContent(
                                                     } else {
                                                         null
                                                     },
+                                                computerHold = computerHold,
                                             ),
                                             machineStatusRow = machineStatusRow,
                                             timeContext = timeContext,
@@ -2230,9 +2252,7 @@ internal fun MembersDetailContent(
                                         detail = detail,
                                         resolvedStatus = agentStatusIndicatorState,
                                         canManage = canManage,
-                                        computerOffline =
-                                            (machineStatusRow(detail?.summary?.machineId) as? MembersMachineStatusRow.Machine)
-                                                ?.online == false,
+                                        computerOffline = retryRestartComputerOffline,
                                         lifecycleInFlight = lifecycleInFlight,
                                         diagnosticActionState = effectiveDiagnosticActionState,
                                         onRunLifecycleAction = { runLifecycleAction(it) },
@@ -2240,7 +2260,8 @@ internal fun MembersDetailContent(
                                         onCopyDiagnostics = { copyDiagnostics() },
                                         onReportIssue = { openReportIssue() },
                                         reportIssueOffered = reportIssueOffered,
-                                        modifier = Modifier.padding(horizontal = MembersAgentProfileInset)
+                                        modifier = Modifier.padding(horizontal = MembersAgentProfileInset),
+                                        cloudPause = cloudPause,
                                     )
                                 }
                             }
@@ -2289,20 +2310,30 @@ internal fun MembersDetailContent(
         }
         val dropdownAnchor = managementMenuAnchor
         if (managementMenuOpen && member.kind == MemberKind.Agent && dropdownAnchor != null) {
-            val menuPrimary =
-                membersResolvedPrimaryLifecycleAction(
-                    resolvedStatus = agentStatusIndicatorState?.status,
-                    detailFallbackStatus = null,
-                    deleted = deleted,
-                    hasResolvedPresence = true
+            val menuControls =
+                agentRuntimeControls(
+                    canControl = canManage && !deleted && !isExternalAgent,
+                    canStop = canManage && !deleted && !isExternalAgent,
+                    online = membersRowAgentOnline(agentStatusIndicatorState?.status),
+                    computerOffline = retryRestartComputerOffline,
+                    stoppedByPerson = (detail?.summary?.status ?: member.agentLifecycleStatus) == "stopped",
+                    cloudPause = cloudPause,
                 )
+            val menuPrimary =
+                when {
+                    menuControls.stop -> MembersAgentLifecycleAction.Stop
+                    menuControls.start -> MembersAgentLifecycleAction.Start
+                    else -> null
+                }
             val menuItems =
                 buildMembersManagementMenuItems(
                     primaryAction = menuPrimary,
                     canManage = canManage,
                     canPauseAssistant = canPauseAssistant,
                     deleted = deleted,
-                    inProgress = lifecycleInFlight != null || pauseAssistantInFlight
+                    inProgress = lifecycleInFlight != null || pauseAssistantInFlight,
+                    computerOffline = retryRestartComputerOffline,
+                    startDisabled = menuControls.startDisabled,
                 ).map { item ->
                     RaftUiMenuItem(
                         id = item.id,
@@ -2550,7 +2581,9 @@ internal fun buildMembersManagementMenuItems(
     canManage: Boolean,
     deleted: Boolean,
     inProgress: Boolean,
-    canPauseAssistant: Boolean = false
+    canPauseAssistant: Boolean = false,
+    computerOffline: Boolean = false,
+    startDisabled: Boolean = false,
 ): List<MembersManagementMenuItemSpec> {
     // The agent More menu holds runtime controls (for managers) and Pause assistant (for server
     // owners/admins viewing another member's active assistant); there is no Stop Current Turn item.
@@ -2560,21 +2593,24 @@ internal fun buildMembersManagementMenuItems(
         if (primaryAction != null) {
             items += MembersManagementMenuItemSpec(
                 id = primaryAction.actionKey,
-                label = when (primaryAction) {
-                    MembersAgentLifecycleAction.Start -> Res.string.member_action_start_agent.desc()
-                    MembersAgentLifecycleAction.Stop -> Res.string.member_action_stop_agent.desc()
+                label = when {
+                    primaryAction == MembersAgentLifecycleAction.Start && startDisabled -> Res.string.agent_detail_computer_waking.desc()
+                    primaryAction == MembersAgentLifecycleAction.Start -> Res.string.member_action_start_agent.desc()
+                    primaryAction == MembersAgentLifecycleAction.Stop -> Res.string.member_action_stop_agent.desc()
                     else -> primaryAction.label.desc()
                 },
                 icon = primaryAction.iconName,
+                enabled = !inProgress && !(primaryAction == MembersAgentLifecycleAction.Start && startDisabled)
+            )
+        }
+        if (!computerOffline) {
+            items += MembersManagementMenuItemSpec(
+                id = MembersAgentLifecycleAction.Restart.actionKey,
+                label = Res.string.member_label_restart_reset.desc(),
+                icon = RaftLucideIconName.RotateCcw,
                 enabled = !inProgress
             )
         }
-        items += MembersManagementMenuItemSpec(
-            id = MembersAgentLifecycleAction.Restart.actionKey,
-            label = Res.string.member_label_restart_reset.desc(),
-            icon = RaftLucideIconName.RotateCcw,
-            enabled = !inProgress
-        )
     }
     if (canPauseAssistant) {
         items += MembersManagementMenuItemSpec(

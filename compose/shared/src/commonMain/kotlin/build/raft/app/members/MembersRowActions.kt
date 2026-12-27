@@ -1,6 +1,7 @@
 package build.raft.app.members
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -20,13 +21,19 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.data.AgentLifecycleActionResult
 import build.raft.app.data.AgentResetMode
 import build.raft.app.data.AgentResetRequest
+import build.raft.app.data.CloudComputerWakeAskedStore
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
+import build.raft.app.data.MachineCloudPause
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.RealChannelRepository
 import build.raft.app.data.RealMemberRepository
 import build.raft.app.data.ScreenError
+import build.raft.app.data.agentRuntimeControls
+import build.raft.app.data.cloudPause
+import build.raft.app.data.defaultNowMillis
+import build.raft.app.data.isStartPendingRefusal
 import build.raft.app.data.serverRoleCanControlAgentRuntime
 import build.raft.app.data.serverRoleCanStopAgents
 import build.raft.app.get
@@ -73,7 +80,12 @@ internal class MembersRowActions(
 )
 
 /** Web `agentRuntimeControls`: which of Start, Stop and Restart / reset the menu offers now. */
-internal data class MembersRowAgentControls(val start: Boolean, val stop: Boolean, val restartReset: Boolean) {
+internal data class MembersRowAgentControls(
+    val start: Boolean,
+    val stop: Boolean,
+    val restartReset: Boolean,
+    val startDisabled: Boolean = false,
+) {
     val any: Boolean get() = start || stop || restartReset
 }
 
@@ -128,6 +140,7 @@ internal fun membersRowAgentControls(
     currentServerId: String?,
     online: Boolean?,
     computerOffline: Boolean,
+    cloudPause: MachineCloudPause? = null,
 ): MembersRowAgentControls {
     val creator = member.membersRowCreatedBy(currentUserId)
     val canControl =
@@ -137,10 +150,20 @@ internal fun membersRowAgentControls(
             (serverRoleCanControlAgentRuntime(viewerRole?.trim()?.lowercase()) || creator)
     val canStop = canControl && (serverRoleCanStopAgents(viewerRole?.trim()?.lowercase()) || creator)
     val stoppedByPerson = member.agentLifecycleStatus == "stopped"
+    val controls =
+        agentRuntimeControls(
+            canControl = canControl,
+            canStop = canStop,
+            online = online,
+            computerOffline = computerOffline,
+            stoppedByPerson = stoppedByPerson,
+            cloudPause = cloudPause,
+        )
     return MembersRowAgentControls(
-        start = canControl && online == false && !computerOffline,
-        stop = canControl && canStop && (online == true || (computerOffline && !stoppedByPerson)),
-        restartReset = canControl && !computerOffline,
+        start = controls.start,
+        stop = controls.stop,
+        restartReset = controls.restartReset,
+        startDisabled = controls.startDisabled,
     )
 }
 
@@ -154,13 +177,27 @@ internal fun membersRowAgentOnline(status: AgentStatus?): Boolean? =
 
 /** Web `isMachineOffline`: the agent's computer is known and not online. */
 internal fun membersRowComputerOffline(member: MemberProfile, machines: List<SharedCreateAgentMachineOption>): Boolean {
-    val id =
-        member.permissionBadges.firstNotNullOfOrNull { badge ->
-            badge.removePrefix("computer-id:").takeIf { badge.startsWith("computer-id:") && it.isNotBlank() }
-        } ?: return false
+    val id = member.membersRowComputerId() ?: return false
     val machine = machines.firstOrNull { it.id == id } ?: return false
     return machine.status != "online"
 }
+
+/** Web `useMachineCloudPause` for a Members row: `asleep`, `waking`, or `error` while not connected. */
+internal fun membersRowComputerCloudPause(
+    member: MemberProfile,
+    machines: List<SharedCreateAgentMachineOption>,
+    wakeAskedAtMs: Map<String, Long> = emptyMap(),
+    nowMs: Long = defaultNowMillis(),
+): MachineCloudPause? {
+    val id = member.membersRowComputerId() ?: return null
+    val machine = machines.firstOrNull { it.id == id } ?: return null
+    return machine.cloudPause(wakeAskedAtMs = wakeAskedAtMs[id], nowMs = nowMs)
+}
+
+private fun MemberProfile.membersRowComputerId(): String? =
+    permissionBadges.firstNotNullOfOrNull { badge ->
+        badge.removePrefix("computer-id:").takeIf { badge.startsWith("computer-id:") && it.isNotBlank() }
+    }
 
 /** The Stop confirmation and the Restart / reset chooser a row's menu opens (one at a time, page-wide). */
 internal class MembersRowDialogState {
@@ -302,6 +339,9 @@ internal fun MembersRowMenu(
         if (isAgent) {
             val canEdit = membersRowCanEditAgent(member, actions)
             val status = rememberRaftAgentStatusIndicatorState(agentStatusResolver, member.id.value)?.status
+            val cloudWakeAskedAtMs by CloudComputerWakeAskedStore.askedAtMs.collectAsState()
+            val computerOffline = membersRowComputerOffline(member, machines)
+            val cloudPause = membersRowComputerCloudPause(member, machines, cloudWakeAskedAtMs)
             val controls =
                 membersRowAgentControls(
                     member = member,
@@ -309,7 +349,8 @@ internal fun MembersRowMenu(
                     currentUserId = actions.currentUserId,
                     currentServerId = actions.currentServerId,
                     online = membersRowAgentOnline(status ?: member.agentStatus),
-                    computerOffline = membersRowComputerOffline(member, machines),
+                    computerOffline = computerOffline,
+                    cloudPause = cloudPause,
                 )
             // Web MemberMenuTrigger: separator sits between Direct message and Edit agent / lifecycle controls.
             if (canEdit || controls.any) RaftMenuSeparator()
@@ -329,25 +370,31 @@ internal fun MembersRowMenu(
                 val latestActions by rememberUpdatedState(actions)
                 RaftMenuItem(
                     text =
-                        if (controls.stop) {
-                            stringResource(Res.string.member_action_stop_agent)
-                        } else {
-                            stringResource(Res.string.member_action_start_agent)
+                        when {
+                            controls.stop -> stringResource(Res.string.member_action_stop_agent)
+                            controls.startDisabled -> stringResource(Res.string.agent_detail_computer_waking)
+                            else -> stringResource(Res.string.member_action_start_agent)
                         },
                     leadingIcon = {
                         MembersMenuIcon(if (controls.stop) RaftLucideIconName.Square else RaftLucideIconName.Play)
                     },
+                    enabled = !controls.startDisabled,
                     onClick = {
                         onDismiss()
                         if (controls.stop) {
                             dialogs.stopTarget = member
-                        } else {
-                            // Start asks nothing (web `startAgent`); a refusal says why.
+                        } else if (!controls.startDisabled) {
+                            // Start asks nothing (web `startAgent`); a remembered Start wakes the Cloud Computer
+                            // quietly without an error toast (slock #20235); any other refusal says why.
                             val run = latestActions
                             scope.launch {
                                 val action = MembersAgentLifecycleAction.Start
                                 run.runSafely(member, action).membersRowError(action)?.let { error ->
-                                    run.onError(error.userFacingMessage(errorStrings), error)
+                                    if (error.isStartPendingRefusal()) {
+                                        CloudComputerWakeAskedStore.noteWakeAsked(member.membersRowComputerId())
+                                    } else {
+                                        run.onError(error.userFacingMessage(errorStrings), error)
+                                    }
                                 }
                             }
                         }

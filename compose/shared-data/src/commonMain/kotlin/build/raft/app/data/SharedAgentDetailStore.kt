@@ -683,11 +683,13 @@ import kotlinx.coroutines.flow.update
                 rawResult !== result &&
                 result is DataResult.Content &&
                 result.data.success
-        val error = result.lifecycleError(action)
+        val error =
+            result.lifecycleError(action)
+                ?.takeUnless { action == MembersAgentLifecycleAction.Start && it.isStartPendingRefusal() }
         dispatch(
             SharedAgentDetailIntent.FinishLifecycleAction(
                 actionKey = action.actionKey,
-                successLabel = action.successLabel.takeIf { error == null },
+                successLabel = action.successLabel.takeIf { result is DataResult.Content && result.data.success },
                 error = error,
                 reconciledStartedAgentId = agentId.takeIf { reconciledStarted },
             )

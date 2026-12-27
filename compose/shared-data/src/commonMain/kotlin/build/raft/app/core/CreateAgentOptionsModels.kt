@@ -25,6 +25,8 @@ package build.raft.app
     val runtimeDetection: build.raft.app.data.SettingsComputerRuntimeDetection? = null,
     /** Server `controlledByCurrentUser` (slock #15002); null from older servers. */
     val controlledByCurrentUser: Boolean? = null,
+    /** Cloud Computer state (`MachineCloudStateFields`, slock #20235): `asleep`, `waking`, `error`, `running`, etc.; null when absent. */
+    val cloudState: String? = null,
 )
 
 @RaftCoreInternalApi data class SharedCreateAgentRuntimeModelOption(

@@ -834,6 +834,59 @@ class AgentsApiTest {
         }
     }
 
+    @Test
+    fun startAgentParses409MachineOfflineStartPendingDistinctFromPlainOfflineAndOtherCodes() = runPortableCoroutineTest {
+        val pending =
+            assertIs<DataResult.Error>(
+                RaftAgentsApiClient(
+                    RecordingAgentsApi(
+                        startCode = 409,
+                        startErrorBody = """{"code":"machine_offline","error":"Machine is offline","startPending":true}""",
+                    )
+                ).startAgent(MemberId("agent-1"))
+            ).error
+        assertEquals(409, pending.httpStatus)
+        assertEquals("machine_offline", pending.serverCode)
+        assertTrue(pending.isMachineOfflineRefusal())
+        assertTrue(pending.isStartPendingRefusal())
+
+        val plainOffline =
+            assertIs<DataResult.Error>(
+                RaftAgentsApiClient(
+                    RecordingAgentsApi(
+                        startCode = 409,
+                        startErrorBody = """{"code":"machine_offline","error":"Machine is offline"}""",
+                    )
+                ).startAgent(MemberId("agent-1"))
+            ).error
+        assertTrue(plainOffline.isMachineOfflineRefusal())
+        assertFalse(plainOffline.isStartPendingRefusal())
+
+        val explicitFalse =
+            assertIs<DataResult.Error>(
+                RaftAgentsApiClient(
+                    RecordingAgentsApi(
+                        startCode = 409,
+                        startErrorBody = """{"code":"machine_offline","error":"Machine is offline","startPending":false}""",
+                    )
+                ).startAgent(MemberId("agent-1"))
+            ).error
+        assertTrue(explicitFalse.isMachineOfflineRefusal())
+        assertFalse(explicitFalse.isStartPendingRefusal())
+
+        val unavailable503 =
+            assertIs<DataResult.Error>(
+                RaftAgentsApiClient(
+                    RecordingAgentsApi(
+                        startCode = 503,
+                        startErrorBody = """{"code":"machine_affinity_unavailable","error":"Unavailable","startPending":true}""",
+                    )
+                ).startAgent(MemberId("agent-1"))
+            ).error
+        assertFalse(unavailable503.isMachineOfflineRefusal())
+        assertFalse(unavailable503.isStartPendingRefusal())
+    }
+
     private class RecordingAgentsApi(
         private val agentsBody: String = """[{"id":"agent-1","name":"Noel","status":"active"}]""",
         private val agentBody: String = """{"id":"agent-1","name":"Agent One","displayName":"Noel Bot","serverRole":"Admin","status":"active","model":"gpt-5","runtime":"codex","runtimeConfig":{"version":1,"runtime":"codex","model":{"kind":"preset","id":"gpt-5.6-sol"},"mode":{"kind":"default"}},"machineId":"machine-1","reasoningEffort":"medium","executionMode":"local","avatarUrl":"pixel:robot","creatorId":"user-1","creatorType":"human","creator":{"type":"human","id":"user-1","name":"artin","displayName":"Artin","avatarUrl":"pixel:user","gravatarHash":"hash-1"},"daemonVersion":"0.57.1","envVars":{"OPENAI_API_KEY":"configured","ANTHROPIC_API_KEY":"configured"},"createdAgents":[{"id":"agent-child","name":"helper","displayName":"Helper","runtime":"codex","status":"idle"}],"activity":"idle","activityDetail":"Ready","deletedAt":null}""",

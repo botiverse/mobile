@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.AgentResetMode
 import build.raft.app.data.AgentResetRequest
+import build.raft.app.data.CloudComputerWakeAskedStore
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
 import build.raft.app.data.MemberRepository
@@ -48,6 +49,7 @@ import build.raft.app.data.SharedCreateAgentCoordinator
 import build.raft.app.data.buildRaftBulkAgentModelUpdateBody
 import build.raft.app.data.classifyRaftBulkUnfinished
 import build.raft.app.data.isRaftBulkModelSelectableRuntime
+import build.raft.app.data.isStartPendingRefusal
 import build.raft.app.data.planRaftBulkModelChange
 import build.raft.app.data.raftBulkReasoningEffortOptions
 import build.raft.app.data.raftBulkReconcileReasoningEffort
@@ -121,6 +123,15 @@ internal class RaftComputerBulkAgentActions(
             }
         return when (result) {
             is DataResult.Content -> if (result.data.success) null else ScreenError(code = "agent_bulk_action_failed")
+            is DataResult.Error ->
+                // slock #20235: a 409 `machine_offline` with `startPending: true` means the server asked
+                // the Cloud Computer to wake and remembered this Start; do not count it as a failure.
+                if (action == RaftComputerBulkAction.Start && result.error.isStartPendingRefusal()) {
+                    CloudComputerWakeAskedStore.noteWakeAsked(machineId)
+                    null
+                } else {
+                    result.error
+                }
             else -> result.failure()
         }
     }

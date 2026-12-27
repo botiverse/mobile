@@ -1805,6 +1805,7 @@
     <string name="member_report_issue_transcript_not_attached">這份回報沒有附上工作階段記錄：Agent 所在的電腦沒有提供。</string>
     <string name="member_action_switch_runtime_config">切換執行環境設定</string>
     <string name="member_action_start_agent">啟動 Agent</string>
+    <string name="agent_detail_computer_waking">電腦正在喚醒…</string>
     <string name="member_action_stop_agent">停止 Agent</string>
     <string name="member_action_stop_agent_confirm_title">停止 Agent？</string>
     <string name="member_action_stop_confirm">停止</string>
@@ -2215,6 +2216,8 @@
     <string name="member_machine_run_computer_online">線上</string>
     <string name="member_machine_run_daemon_online">線上</string>
     <string name="member_machine_run_computer_offline">離線</string>
+    <string name="member_machine_run_computer_asleep">休眠中</string>
+    <string name="member_machine_run_computer_waking">喚醒中</string>
     <string name="member_machine_run_daemon_offline">離線</string>
     <string name="member_machine_no_computer_assigned">未指派電腦</string>
     <string name="member_label_created">建立時間</string>
@@ -5962,6 +5965,8 @@
     <string name="agent_revoked_move">或者把這個 Agent 遷到另一台電腦。</string>
     <string name="agent_status_computer_update_required">電腦需要更新</string>
     <string name="agent_status_computer_offline">電腦離線</string>
+    <string name="agent_status_computer_asleep">電腦休眠中</string>
+    <string name="agent_status_computer_waking">電腦喚醒中</string>
     <string name="agent_computer_offline_card_title">%1$s 自 %2$s 起離線</string>
     <string name="agent_computer_offline_card_title_no_time">%1$s 已離線</string>
     <string name="agent_computer_offline_step_power_owner">把 %1$s 的電腦「%2$s」打開，別讓它睡眠</string>

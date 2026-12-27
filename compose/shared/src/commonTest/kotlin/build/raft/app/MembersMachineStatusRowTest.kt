@@ -28,7 +28,8 @@ class MembersMachineStatusRowTest {
         status: ComputerStatus = ComputerStatus.Online,
         isComputer: Boolean = true,
         computerVersion: String? = "0.0.48",
-        daemonVersion: String? = "0.65.0"
+        daemonVersion: String? = "0.65.0",
+        cloudState: String? = null,
     ) = ComputerSummary(
         id = id,
         name = "machine-$id",
@@ -43,7 +44,8 @@ class MembersMachineStatusRowTest {
         os = null,
         description = null,
         lastHeartbeat = null,
-        createdAt = null
+        createdAt = null,
+        cloudState = cloudState,
     )
 
     // --- run label: the SIX-way choice from web machineRunLabel.ts ---------------------------
@@ -103,7 +105,30 @@ class MembersMachineStatusRowTest {
     }
 
     @Test
-    fun theSixLabelsMapToSixDistinctResources() {
+    fun cloudComputerRunLabelsShowAsleepAndWakingOnlyWhileOffline() {
+        assertEquals(
+            MembersMachineRunLabel.ComputerAsleep,
+            membersMachineRunLabel(machine(status = ComputerStatus.Offline, cloudState = "asleep"))
+        )
+        assertEquals(
+            MembersMachineRunLabel.ComputerWaking,
+            membersMachineRunLabel(machine(status = ComputerStatus.Offline, cloudState = "waking"))
+        )
+        for (state in listOf("error", "running", "provisioning", null)) {
+            assertEquals(
+                MembersMachineRunLabel.ComputerOffline,
+                membersMachineRunLabel(machine(status = ComputerStatus.Offline, cloudState = state)),
+                "cloudState=$state"
+            )
+        }
+        assertEquals(
+            MembersMachineRunLabel.ComputerVersion("0.0.48"),
+            membersMachineRunLabel(machine(status = ComputerStatus.Online, cloudState = "asleep"))
+        )
+    }
+
+    @Test
+    fun theEightLabelsMapToEightDistinctResources() {
         // A copy-paste that pointed two branches at one key would pass each single-branch test
         // above only if the wrong key were also the asserted one; this catches the pair colliding.
         val resources = listOf(
@@ -111,10 +136,14 @@ class MembersMachineStatusRowTest {
             MembersMachineRunLabel.DaemonVersion("x"),
             MembersMachineRunLabel.ComputerOnline,
             MembersMachineRunLabel.DaemonOnline,
+            MembersMachineRunLabel.ComputerAsleep,
+            MembersMachineRunLabel.ComputerWaking,
             MembersMachineRunLabel.ComputerOffline,
             MembersMachineRunLabel.DaemonOffline
         ).map { it.resource() }
-        assertEquals(6, resources.toSet().size)
+        assertEquals(8, resources.toSet().size)
+        assertSame(Res.string.member_machine_run_computer_asleep, MembersMachineRunLabel.ComputerAsleep.resource())
+        assertSame(Res.string.member_machine_run_computer_waking, MembersMachineRunLabel.ComputerWaking.resource())
     }
 
     // --- task #336: machineId-vs-server-list gate for the agent-detail Computer link ---------

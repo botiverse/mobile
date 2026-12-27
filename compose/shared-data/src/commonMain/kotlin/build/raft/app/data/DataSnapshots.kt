@@ -2777,7 +2777,9 @@ data class SettingsComputerSnapshot(
      */
     val voiceWorker: Boolean = false,
     /** Codex Realtime voice calls on this Computer (`MachineCodexRealtimeVoiceFields`): live machine state, false when absent. */
-    val codexRealtimeVoice: Boolean = false
+    val codexRealtimeVoice: Boolean = false,
+    /** Cloud Computer state (`MachineCloudStateFields`, slock #20235): `asleep`, `waking`, `error`, `running`, etc.; null when absent. */
+    val cloudState: String? = null
 )
 
 /**

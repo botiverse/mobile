@@ -1340,7 +1340,13 @@ sealed interface ComputerProcJobStopResult {
      * the Computer is online, and its daemon advertises `agent:codex-realtime-voice:v1`. Defaults to
      * false when absent. Live machine state, like [voiceWorker].
      */
-    val codexRealtimeVoice: Boolean = false
+    val codexRealtimeVoice: Boolean = false,
+    /**
+     * Cloud Computer state (`GET /api/servers/:id/machines` `cloudState`, shared `MachineCloudStateFields`,
+     * slock #20235): `asleep`, `waking`, `error`, `running`, etc. Present only for the server's Cloud
+     * Computer while `cloud_computer_v0` is on; absent (null) for every other machine and older servers.
+     */
+    val cloudState: String? = null
 )
 
 /**
@@ -1742,7 +1748,12 @@ private data class ComputerDto(
     // Codex Realtime voice calls (slock packages/shared/src/agentCodexRealtime.ts `MachineCodexRealtimeVoiceFields`,
     // routes/servers.ts buildMachineList): true while `codex_realtime_voice_v0` is on, the machine is online and its
     // daemon advertises `agent:codex-realtime-voice:v1`. Absent/null on older servers -> false.
-    val codexRealtimeVoice: Boolean? = null
+    val codexRealtimeVoice: Boolean? = null,
+    // Cloud Computer state (slock #20235, packages/shared/src/machineCloudState.ts `MachineCloudStateFields`,
+    // routes/servers.ts buildMachineList): `asleep`, `waking`, `error`, `running`, etc. Absent/null for every
+    // other machine, when `cloud_computer_v0` is off, and on older servers. Plain string so unknown future states
+    // decode cleanly and read as none.
+    val cloudState: String? = null
 )
 
 /** Outcome of `POST /servers/:id/machines/:machineId/runtimes/rescan` (slock #16477). */
@@ -2128,7 +2139,8 @@ private fun ComputerDto.toSummary(): ComputerSummary? {
         workerRuntimesChangeBy =
             workerRuntimesChangeBy?.trim()?.takeIf { it == "owner_or_admin" || it == "any_member" },
         voiceWorker = voiceWorker == true,
-        codexRealtimeVoice = codexRealtimeVoice == true
+        codexRealtimeVoice = codexRealtimeVoice == true,
+        cloudState = cloudState?.trim()?.takeIf { it.isNotBlank() }
     )
 }
 
