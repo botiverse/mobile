@@ -1208,13 +1208,17 @@ class SharedActivityStoreRowPositionTest {
         runCurrent()
         assertEquals("51", f.row(tailRow.key).latestActivitySeq)
 
-        // Second refresh omits tail-1 -> dropped immediately, no catch_up_retry row read.
+        // Second refresh omits tail-1 -> dropped immediately, no catch_up_retry row read
+        // (1-in-1 position audit from the earlier MessageNew may still run as PositionAudit).
         f.store.dispatch(SharedActivityIntent.Refresh)
         runCurrent()
         advanceTimeBy(ActivityRowRereadDelayMillis + 1L)
         runCurrent()
         assertEquals(listOf(other.key), f.store.state.value.items.map { it.key })
-        assertEquals(emptyList(), f.inbox.rowReads)
+        assertEquals(
+            emptyList(),
+            f.inbox.rowReads.filter { it.reason != InboxFetchReason.PositionAudit },
+        )
     }
 
     @Test
@@ -1251,7 +1255,10 @@ class SharedActivityStoreRowPositionTest {
         advanceTimeBy(ActivityRowRereadDelayMillis + 1L)
         runCurrent()
         assertEquals(listOf(other.key), f.store.state.value.items.map { it.key })
-        assertEquals(emptyList(), f.inbox.rowReads)
+        assertEquals(
+            emptyList(),
+            f.inbox.rowReads.filter { it.reason != InboxFetchReason.PositionAudit },
+        )
     }
 
     // #raft-architecture:#81 (AndyLok, iOS 1.43.0, 2026-12-22 18:53-18:55Z): a task conversation row. A chat
