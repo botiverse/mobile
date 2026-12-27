@@ -12,7 +12,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -22,9 +26,12 @@ import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
 import build.raft.app.SETTINGS_COMPUTERS_FILTER_ATTENTION
 import build.raft.app.SETTINGS_COMPUTERS_PAGE
+import build.raft.app.SettingsComputerRouteIdentity
 import build.raft.app.compat.json.JSONObject
+import build.raft.app.data.RaftCollapsibleColumn
 import build.raft.app.data.RaftListPaneKind
 import build.raft.app.data.RaftShellStoreScope
+import build.raft.app.data.StoredAuthSession
 import build.raft.app.iconName
 import build.raft.app.members.iconName
 import build.raft.app.nav.LocalRaftPaneContext
@@ -34,10 +41,14 @@ import build.raft.app.nav.RaftPanePlacement
 import build.raft.app.nav.RaftPaneSubStack
 import build.raft.app.nav.RaftStackPage
 import build.raft.app.raftArgbHex
+import build.raft.app.settingsComputerPageData
 import build.raft.app.settingsComputersPageData
 import build.raft.app.shell.LocalRaftAppShellTopLevelPage
 import build.raft.app.shell.RaftAdaptiveListDetailSplit
 import build.raft.app.shell.RaftListPaneWidths
+import build.raft.app.shell.RaftMoreAttention
+import build.raft.app.shell.RaftSidebarCollapseState
+import build.raft.app.shell.settingsWideAttentionRowKeys
 import build.raft.app.thread.key
 import build.raft.designsystem.components.LocalRaftPaneGridColumnShown
 import build.raft.designsystem.components.RaftSidebarGroupLabel
@@ -145,6 +156,182 @@ private fun settingsWideSectionPageWithoutAnchor(
             SettingsNativeDetailPage.fromKey(key)
                 ?.let { page -> settingsNativeDetailPageData(page, storeScope)?.let { SETTINGS_NATIVE_DETAIL_PAGE to it } }
     }
+
+/**
+ * Shell-owned state for wide-screen Settings navigation and its right-pane [RaftPaneSubStack].
+ *
+ * Kept outside `RaftAdaptiveListDetailSplit` / `RaftPaneGrid` (and outside `RaftAppShellReadyContent`
+ * to stay comfortably inside JVM bytecode limits) so sidebar collapse, resizing, or tab switches
+ * preserve sub-stack history cleanly.
+ */
+@Stable
+internal class SettingsWidePaneState(
+    log: (String) -> Unit = {},
+) {
+    var picked by mutableStateOf<String?>(null)
+    var anchor by mutableStateOf<Pair<String, SettingsSearchAnchorRequest>?>(null)
+    var computersAttention by mutableStateOf(false)
+    private var searchOpenNonce: Long = 0L
+
+    val paneStack: RaftPaneSubStack =
+        RaftPaneSubStack(
+            placement = RaftPanePlacement.DetailSubStack,
+            log = log,
+        )
+
+    fun nextSearchAnchor(settingId: String): SettingsSearchAnchorRequest =
+        SettingsSearchAnchorRequest(settingId, ++searchOpenNonce)
+
+    fun openSection(
+        key: String?,
+        requestAnchor: SettingsSearchAnchorRequest? = null,
+    ) {
+        picked = key
+        anchor = if (key != null && requestAnchor != null) key to requestAnchor else null
+        computersAttention = false
+    }
+
+    fun openFeedback() {
+        if (picked == SettingsDestinationHandsFeedback) {
+            paneStack.popToRoot()
+        } else {
+            openSection(SettingsDestinationHandsFeedback)
+        }
+    }
+
+    fun openComputers(attention: Boolean = false) {
+        picked = SettingsDestinationComputers
+        anchor = null
+        computersAttention = attention
+        paneStack.popToRoot()
+    }
+
+    fun openComputer(
+        storeScope: RaftShellStoreScope,
+        identity: SettingsComputerRouteIdentity?,
+    ) {
+        picked = SettingsDestinationComputers
+        anchor = null
+        computersAttention = false
+        paneStack.setRoot(
+            SETTINGS_COMPUTERS_PAGE,
+            settingsComputersPageData(storeScope),
+            forceReset = true,
+        )
+        if (identity != null) {
+            paneStack.push(
+                SETTINGS_COMPUTERS_PAGE,
+                settingsComputerPageData(storeScope, identity),
+            )
+        }
+    }
+
+    fun rootPage(
+        key: String,
+        storeScope: RaftShellStoreScope,
+    ): Pair<String, JSONObject>? {
+        val detailAnchor = anchor?.takeIf { it.first == key }?.second
+        return settingsWideSectionPage(
+            key = key,
+            storeScope = storeScope,
+            anchor = detailAnchor,
+            computersAttention = computersAttention && key == SettingsDestinationComputers,
+        )
+    }
+}
+
+/**
+ * Wide-screen Settings tab host extracted out of `RaftAppShellReadyContent` to keep its JVM method
+ * size well within budget.
+ */
+@Composable
+internal fun SettingsWideAppShellTab(
+    state: SettingsWidePaneState,
+    session: StoredAuthSession?,
+    imBridgesEnabled: Boolean,
+    labsEnabled: Boolean,
+    recap2026Enabled: Boolean,
+    moreAttention: Set<RaftMoreAttention>,
+    widths: RaftListPaneWidths,
+    active: Boolean,
+    storeScope: RaftShellStoreScope,
+    searchState: SettingsSearchState,
+    searchContext: RaftSettingsSearchContext,
+    searchServerName: String,
+    detailBottomInset: Dp,
+    bottomContentPadding: Dp,
+    topBarCleared: Boolean,
+    sidebarCollapse: RaftSidebarCollapseState,
+    collapsibleColumn: RaftCollapsibleColumn?,
+    onComputersOpened: () -> Unit,
+    onOpenSettingsRow: (String) -> Unit,
+    onOpenSettingsRowAt: (String, SettingsSearchAnchorRequest) -> Unit,
+    onSearchEverywhere: (String) -> Unit,
+    onResizingChange: (Boolean) -> Unit,
+    log: (String) -> Unit,
+) {
+    val wideSettingsPayload =
+        appShellSettingsHomePayload(
+            session,
+            imBridgesEnabled = imBridgesEnabled,
+            labsEnabled = labsEnabled,
+            recap2026Enabled = recap2026Enabled,
+        )
+            .withAttentionRows(settingsWideAttentionRowKeys(moreAttention))
+    val currentShowing = settingsWideSelectedKey(state.picked, wideSettingsPayload.items.map { it.key })
+    SettingsWidePaneHost(
+        payload = wideSettingsPayload,
+        widths = widths,
+        active = active,
+        picked = state.picked,
+        onPick = { key ->
+            if (settingsWideOpensInPane(key)) {
+                if (key == SettingsDestinationComputers) onComputersOpened()
+                log("settings_wide_pick row=$key")
+                if (key == currentShowing) state.paneStack.popToRoot()
+                state.openSection(key)
+            } else {
+                onOpenSettingsRow(key)
+            }
+        },
+        onBackToDefault = {
+            log("settings_wide_back from=${state.picked}")
+            state.openSection(null)
+        },
+        search =
+            SettingsSearchHost(
+                state = searchState,
+                context = searchContext,
+                serverName = searchServerName,
+                active = active,
+                selectedId = state.anchor?.takeIf { it.first == state.picked }?.second?.id,
+                onOpen = { setting ->
+                    val anchor = state.nextSearchAnchor(setting.id)
+                    log("settings_search_open id=${setting.id} row=${setting.rowKey} mode=wide")
+                    if (settingsWideOpensInPane(setting.rowKey)) {
+                        state.openSection(setting.rowKey, anchor)
+                    } else {
+                        onOpenSettingsRowAt(setting.rowKey, anchor)
+                    }
+                },
+                onSearchEverywhere = onSearchEverywhere,
+            ),
+        detailBottomInset = detailBottomInset,
+        bottomContentPadding = bottomContentPadding,
+        paneStack = state.paneStack,
+        topBarCleared = topBarCleared,
+        collapsed = sidebarCollapse.isHidden(RaftCollapsibleColumn.Sidebar),
+        onCollapsedChange =
+            RaftCollapsibleColumn.Sidebar.takeIf { it == collapsibleColumn }?.let { column ->
+                { hidden ->
+                    sidebarCollapse.setHidden(column, hidden)
+                    log("app_shell_sidebar_toggle column=$column hidden=$hidden from=handle")
+                }
+            },
+        onResizingChange = onResizingChange,
+        rootPage = { key -> state.rootPage(key, storeScope) },
+    )
+}
 
 /**
  * Wide-screen Settings split view: left Settings sidebar ([SettingsWideSidebarList]) + right-pane

@@ -19,6 +19,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.scene.Scene
@@ -403,7 +404,7 @@ internal class RaftPaneStackScene<T : Any>(override val entries: List<NavEntry<T
             val isTop = entry.contentKey == topKey
             key(entry.contentKey) {
                 CompositionLocalProvider(LocalRaftToastAvoidanceActive provides (parentAvoidanceActive && isTop)) {
-                    Box(if (isTop) Modifier.fillMaxSize() else Modifier.size(0.dp)) {
+                    Box(if (isTop) Modifier.fillMaxSize() else Modifier.size(0.dp).clearAndSetSemantics {}) {
                         entry.Content()
                     }
                 }

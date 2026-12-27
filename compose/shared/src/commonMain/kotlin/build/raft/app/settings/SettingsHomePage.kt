@@ -131,13 +131,10 @@ import build.raft.app.openArtifactsHomePage
 import build.raft.app.openAssistantPage
 import build.raft.app.openAuthProfileSetupReplacingCurrentPage
 import build.raft.app.shell.openRaftPage
-import build.raft.app.SETTINGS_COMPUTERS_PAGE
 import build.raft.app.nav.RaftPanePlacement
 import build.raft.app.nav.RaftPaneSubStack
 import build.raft.app.openSettingsComputerPage
 import build.raft.app.openSettingsComputersPage
-import build.raft.app.settingsComputerPageData
-import build.raft.app.settingsComputersPageData
 import build.raft.app.openTaskPendingPage
 import build.raft.app.optBoolean
 import build.raft.app.optDouble
@@ -2036,17 +2033,9 @@ private fun RaftAppShellReadyContent(
     // Wide Settings right-pane selection & sub-stack (#proj-mobile:#774 PR 4): held outside
     // RaftAdaptiveListDetailSplit / RaftPaneGrid so sidebar collapse, resizing, or tab switches
     // never lose sub-stack history.
-    var settingsWidePicked by remember { mutableStateOf<String?>(null) }
-    // The setting a Settings search result opened the picked section at (its row and the request).
-    var settingsWideAnchor by remember { mutableStateOf<Pair<String, SettingsSearchAnchorRequest>?>(null) }
-    var settingsWideComputersAttention by remember { mutableStateOf(false) }
-    var settingsSearchOpenNonce by remember { mutableStateOf(0L) }
-    val settingsWidePaneStack =
+    val settingsWideState =
         remember {
-            RaftPaneSubStack(
-                placement = RaftPanePlacement.DetailSubStack,
-                log = { line -> bridge.log("settings_pane_nav $line") },
-            )
+            SettingsWidePaneState(log = { line -> bridge.log("settings_pane_nav $line") })
         }
     val railInlinePaneStack =
         remember {
@@ -5864,7 +5853,7 @@ private fun RaftAppShellReadyContent(
         // A block the in-app page has (Account's `#two-step` / `#passkeys`, or an internal jump
         // such as the background-kill notice opening Notifications at keep-alive): opened at it,
         // located as a Settings search result is.
-        val anchor = (anchorOverride ?: link.inAppAnchor)?.let { SettingsSearchAnchorRequest(it, ++settingsSearchOpenNonce) }
+        val anchor = (anchorOverride ?: link.inAppAnchor)?.let(settingsWideState::nextSearchAnchor)
         bridge.log(
             "settings_link_open source=$source tab=${link.webTab ?: "home"} page=${key ?: "home"} " +
                 "section=${link.section != null} anchor=${anchor?.id ?: "none"} switched=${target.switchToServerId != null}"
@@ -5882,16 +5871,8 @@ private fun RaftAppShellReadyContent(
                 selectAppShellTab("settings", directChildSwitch = true, source = AppShellTabSwitchSource.User)
                 retainedAppShellTabs = retainedAppShellTabs + "settings"
                 when {
-                    key == null -> {
-                        settingsWidePicked = null
-                        settingsWideAnchor = null
-                        settingsWideComputersAttention = false
-                    }
-                    settingsWideOpensInPane(key) -> {
-                        settingsWidePicked = key
-                        settingsWideAnchor = anchor?.let { key to it }
-                        settingsWideComputersAttention = false
-                    }
+                    key == null -> settingsWideState.openSection(null)
+                    settingsWideOpensInPane(key) -> settingsWideState.openSection(key, anchor)
                     else -> openSettingsRowAt(key, anchor)
                 }
             }
@@ -6750,13 +6731,7 @@ private fun RaftAppShellReadyContent(
                                     mobileAppTabsController.deactivateToBuiltInTab()
                                     selectAppShellTab("settings", directChildSwitch = true, source = AppShellTabSwitchSource.User)
                                     retainedAppShellTabs = retainedAppShellTabs + "settings"
-                                    if (settingsWidePicked == SettingsDestinationHandsFeedback) {
-                                        settingsWidePaneStack.popToRoot()
-                                    } else {
-                                        settingsWidePicked = SettingsDestinationHandsFeedback
-                                        settingsWideAnchor = null
-                                        settingsWideComputersAttention = false
-                                    }
+                                    settingsWideState.openFeedback()
                                 } else {
                                     pager.openSettingsFeedbackPage(storeScope)
                                 }
@@ -8076,10 +8051,7 @@ private fun RaftAppShellReadyContent(
                                         writeComputerAttentionSeen(
                                             build.raft.app.data.raftComputerAttentionMarkSeen(computerAttentionSeen, currentComputerAttention)
                                         )
-                                        settingsWidePicked = SettingsDestinationComputers
-                                        settingsWideAnchor = null
-                                        settingsWideComputersAttention = false
-                                        settingsWidePaneStack.popToRoot()
+                                        settingsWideState.openComputers()
                                     } else {
                                         openComputersPage()
                                     }
@@ -8092,20 +8064,7 @@ private fun RaftAppShellReadyContent(
                                         writeComputerAttentionSeen(
                                             build.raft.app.data.raftComputerAttentionMarkSeen(computerAttentionSeen, currentComputerAttention)
                                         )
-                                        settingsWidePicked = SettingsDestinationComputers
-                                        settingsWideAnchor = null
-                                        settingsWideComputersAttention = false
-                                        settingsWidePaneStack.setRoot(
-                                            SETTINGS_COMPUTERS_PAGE,
-                                            settingsComputersPageData(storeScope),
-                                            forceReset = true,
-                                        )
-                                        if (identity != null) {
-                                            settingsWidePaneStack.push(
-                                                SETTINGS_COMPUTERS_PAGE,
-                                                settingsComputerPageData(storeScope, identity),
-                                            )
-                                        }
+                                        settingsWideState.openComputer(storeScope, identity)
                                     } else if (identity == null) {
                                         openComputersPage()
                                     } else {
@@ -8119,10 +8078,7 @@ private fun RaftAppShellReadyContent(
                                         writeComputerAttentionSeen(
                                             build.raft.app.data.raftComputerAttentionMarkSeen(computerAttentionSeen, currentComputerAttention)
                                         )
-                                        settingsWidePicked = SettingsDestinationComputers
-                                        settingsWideAnchor = null
-                                        settingsWideComputersAttention = true
-                                        settingsWidePaneStack.popToRoot()
+                                        settingsWideState.openComputers(attention = true)
                                     } else {
                                         openComputersPageWith(true)
                                     }
@@ -8462,86 +8418,34 @@ private fun RaftAppShellReadyContent(
                             }
                         val settingsSearchServerName = settingsSession?.settingsThemeServer()?.name.orEmpty()
                         if (navRailActive) {
-                            val wideSettingsPayload =
-                                appShellSettingsHomePayload(
-                                    settingsSession,
-                                    imBridgesEnabled = imBridgesEnabled,
-                                    labsEnabled = labsEnabled,
-                                    recap2026Enabled = recap2026Enabled,
-                                )
-                                    .withAttentionRows(settingsWideAttentionRowKeys(moreAttention))
-                            val currentShowing = settingsWideSelectedKey(settingsWidePicked, wideSettingsPayload.items.map { it.key })
-                            SettingsWidePaneHost(
-                                payload = wideSettingsPayload,
+                            SettingsWideAppShellTab(
+                                state = settingsWideState,
+                                session = settingsSession,
+                                imBridgesEnabled = imBridgesEnabled,
+                                labsEnabled = labsEnabled,
+                                recap2026Enabled = recap2026Enabled,
+                                moreAttention = moreAttention,
                                 widths = adaptiveListPaneWidths,
                                 active = active,
-                                picked = settingsWidePicked,
-                                onPick = { key ->
-                                    if (settingsWideOpensInPane(key)) {
-                                        if (key == SettingsDestinationComputers) {
-                                            writeComputerAttentionSeen(
-                                                build.raft.app.data.raftComputerAttentionMarkSeen(computerAttentionSeen, currentComputerAttention)
-                                            )
-                                        }
-                                        bridge.log("settings_wide_pick row=$key")
-                                        if (key == currentShowing) {
-                                            settingsWidePaneStack.popToRoot()
-                                        }
-                                        settingsWidePicked = key
-                                        settingsWideAnchor = null
-                                        settingsWideComputersAttention = false
-                                    } else {
-                                        openSettingsRow(key)
-                                    }
-                                },
-                                onBackToDefault = {
-                                    bridge.log("settings_wide_back from=$settingsWidePicked")
-                                    settingsWidePicked = null
-                                    settingsWideAnchor = null
-                                    settingsWideComputersAttention = false
-                                },
-                                search =
-                                    SettingsSearchHost(
-                                        state = settingsSearchState,
-                                        context = settingsSearchContext,
-                                        serverName = settingsSearchServerName,
-                                        active = active,
-                                        selectedId = settingsWideAnchor?.takeIf { it.first == settingsWidePicked }?.second?.id,
-                                        onOpen = { setting ->
-                                            val anchor = SettingsSearchAnchorRequest(setting.id, ++settingsSearchOpenNonce)
-                                            bridge.log("settings_search_open id=${setting.id} row=${setting.rowKey} mode=wide")
-                                            if (settingsWideOpensInPane(setting.rowKey)) {
-                                                settingsWidePicked = setting.rowKey
-                                                settingsWideAnchor = setting.rowKey to anchor
-                                                settingsWideComputersAttention = false
-                                            } else {
-                                                openSettingsRowAt(setting.rowKey, anchor)
-                                            }
-                                        },
-                                        onSearchEverywhere = { query -> openSearchEverywhere(query, "settings_search_everywhere") },
-                                    ),
+                                storeScope = storeScope,
+                                searchState = settingsSearchState,
+                                searchContext = settingsSearchContext,
+                                searchServerName = settingsSearchServerName,
                                 detailBottomInset = shellScope.embeddedChildBottomInset(showAppShellBottomTabs),
                                 bottomContentPadding = appShellBottomContentInset,
-                                paneStack = settingsWidePaneStack,
                                 topBarCleared = !railWithoutTopBar,
-                                collapsed = sidebarCollapse.isHidden(RaftCollapsibleColumn.Sidebar),
-                                onCollapsedChange =
-                                    RaftCollapsibleColumn.Sidebar.takeIf { it == collapsibleColumn }?.let { column ->
-                                        { hidden ->
-                                            sidebarCollapse.setHidden(column, hidden)
-                                            bridge.log("app_shell_sidebar_toggle column=$column hidden=$hidden from=handle")
-                                        }
-                                    },
-                                onResizingChange = { adaptiveListPaneResizing = it },
-                                rootPage = { key ->
-                                    val detailAnchor = settingsWideAnchor?.takeIf { it.first == key }?.second
-                                    settingsWideSectionPage(
-                                        key = key,
-                                        storeScope = storeScope,
-                                        anchor = detailAnchor,
-                                        computersAttention = settingsWideComputersAttention && key == SettingsDestinationComputers,
+                                sidebarCollapse = sidebarCollapse,
+                                collapsibleColumn = collapsibleColumn,
+                                onComputersOpened = {
+                                    writeComputerAttentionSeen(
+                                        build.raft.app.data.raftComputerAttentionMarkSeen(computerAttentionSeen, currentComputerAttention)
                                     )
                                 },
+                                onOpenSettingsRow = openSettingsRow,
+                                onOpenSettingsRowAt = openSettingsRowAt,
+                                onSearchEverywhere = { query -> openSearchEverywhere(query, "settings_search_everywhere") },
+                                onResizingChange = { adaptiveListPaneResizing = it },
+                                log = { line -> bridge.log(line) },
                             )
                         } else {
                         val stackPageClose = LocalAppShellServerStackPageClose.current
@@ -8572,7 +8476,7 @@ private fun RaftAppShellReadyContent(
                                     // The page is pushed; Back returns to the results with the query kept.
                                     onOpen = { setting ->
                                         bridge.log("settings_search_open id=${setting.id} row=${setting.rowKey} mode=push")
-                                        openSettingsRowAt(setting.rowKey, SettingsSearchAnchorRequest(setting.id, ++settingsSearchOpenNonce))
+                                        openSettingsRowAt(setting.rowKey, settingsWideState.nextSearchAnchor(setting.id))
                                     },
                                     onSearchEverywhere = { query ->
                                         // Settings may be a page over the shell (the server panel's): close it first.
