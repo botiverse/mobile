@@ -47,12 +47,14 @@ import build.raft.app.members.iconName
 import build.raft.app.raftArgbHex
 import build.raft.app.raftChannelKindGlyph
 import build.raft.app.settings.iconName
+import build.raft.app.thread.DELETE_TASK_MENU_ITEM_ID
 import build.raft.app.thread.FOCUS_MODE_MENU_ITEM_ID
 import build.raft.app.thread.FOLLOW_THREAD_MENU_ITEM_ID
 import build.raft.app.thread.MARK_THREAD_UNREAD_MENU_ITEM_ID
 import build.raft.app.thread.PIN_ACTIVITY_MENU_ITEM_ID
 import build.raft.app.thread.PhoneConversationHeaderPrimaryConfig
 import build.raft.app.thread.SEARCH_IN_TASK_MENU_ITEM_ID
+import build.raft.app.thread.THREAD_FOLLOWERS_MENU_ITEM_ID
 import build.raft.app.thread.THREAD_TIMELINE_MENU_ITEM_ID
 import build.raft.app.thread.VIEW_TASK_IN_CHANNEL_MENU_ITEM_ID
 import build.raft.app.thread.icon
@@ -228,8 +230,13 @@ sealed interface RaftNativeNavBarTitleLeading {
     /**
      * A server's avatar (raft-ui `type="server"`, the web switcher trigger's): [imageUrl] when it
      * is a plain http(s) image, else [label]'s initial in brand yellow on the sticker-ink tile.
+     * [hasOtherServerUnread] renders the other-server unread attention dot on the top-right corner.
      */
-    data class Server(val label: String, val imageUrl: String?) : RaftNativeNavBarTitleLeading
+    data class Server(
+        val label: String,
+        val imageUrl: String?,
+        val hasOtherServerUnread: Boolean = false,
+    ) : RaftNativeNavBarTitleLeading
 
     /**
      * B1 agent conversation switcher avatar (`botiverse/slock#16450`, `#17269`): the agent's avatar
@@ -269,6 +276,8 @@ data class RaftNativeNavBarTitleExtras(
     val status: String? = null,
     /** The chevron of a title whose tap ([RaftNativeNavBarHead.onTitleClick]) opens a page-drawn menu. */
     val chevron: RaftNativeNavBarTitleChevron? = null,
+    /** Text copied when the user long-presses the title (matching Compose `.raftCopyable`). */
+    val copyText: String? = null,
 )
 
 /** Everything one head publishes to the host bar. */
@@ -293,6 +302,8 @@ internal data class RaftNativeNavBarHead(
     val titleImage: RaftNativeTabBarAvatar? = null,
     /** A tap on the subtitle line (a reply thread's conversation name opens the parent message). */
     val onSubtitleClick: (() -> Unit)? = null,
+    /** Called when the user long-presses the title to copy [RaftNativeNavBarTitleExtras.copyText]. */
+    val onTitleCopy: ((String) -> Unit)? = null,
     /**
      * When true and [actions] is empty (e.g. a cold conversation's temporary LoadingShell before
      * FeatureSurfaces mounts), keeps any prefilled bar actions on screen so the buttons do not
@@ -456,6 +467,11 @@ class RaftNativeNavBarBridge {
                 head.onBack?.let { put(RaftNativeNavBarBackId, it) }
                 head.onTitleClick?.let { put(RaftNativeNavBarTitleId, it) }
                 head.onSubtitleClick?.takeUnless { head.subtitle.isNullOrBlank() }?.let { put(RaftNativeNavBarSubtitleId, it) }
+                val copyText = head.extras.copyText?.takeIf { it.isNotBlank() }
+                val onTitleCopy = head.onTitleCopy
+                if (copyText != null && onTitleCopy != null) {
+                    put(RaftNativeNavBarTitleCopyId) { onTitleCopy(copyText) }
+                }
             }
         val actionsJson = actions.toJsonArray().toString()
         val titleMenuJson = head.titleMenu.toJsonArray().toString()
@@ -563,6 +579,7 @@ private fun RaftNativeNavBarTitleExtras.toJson(): JsonObject =
                         put("kind", "server")
                         put("label", lead.label)
                         lead.imageUrl?.let { put("imageUrl", it) }
+                        if (lead.hasOtherServerUnread) put("attention", true)
                         put("fillArgb", raftArgbHex(RaftColor.StickerInk))
                         put("inkArgb", raftArgbHex(RaftColor.BrandYellow))
                     }
@@ -587,6 +604,7 @@ private fun RaftNativeNavBarTitleExtras.toJson(): JsonObject =
         if (refreshing) put("refreshing", true)
         status?.takeIf { it.isNotBlank() }?.let { put("status", it) }
         chevron?.let { put("chevron", it.wire) }
+        copyText?.takeIf { it.isNotBlank() }?.let { put("copyText", it) }
     }
 
 /** The handler id of a head's own Back ([RaftNativeNavBarHead.onBack]). */
@@ -597,6 +615,9 @@ internal const val RaftNativeNavBarTitleId = "title"
 
 /** The handler id of a subtitle tap ([RaftNativeNavBarHead.onSubtitleClick]); extras carry `"subtitleTap":true`. */
 internal const val RaftNativeNavBarSubtitleId = "subtitle"
+
+/** The handler id of a title long-press copy ([RaftNativeNavBarHead.onTitleCopy]); extras carry `"copyText"`. */
+internal const val RaftNativeNavBarTitleCopyId = "title-copy"
 
 /** The title view extras the host reads, with the title / subtitle taps it should wire. */
 internal fun RaftNativeNavBarHead.extrasJson(): JsonObject {
@@ -695,6 +716,7 @@ internal fun raftNativeNavBarPublish(
     onTitleClick: (() -> Unit)? = null,
     titleImage: RaftNativeTabBarAvatar? = null,
     onSubtitleClick: (() -> Unit)? = null,
+    onTitleCopy: ((String) -> Unit)? = null,
     preservePrefilledActions: Boolean = false,
 ): Boolean {
     val drawn = LocalRaftNativeNavBar.current
@@ -719,6 +741,7 @@ internal fun raftNativeNavBarPublish(
             onTitleClick = onTitleClick,
             titleImage = titleImage,
             onSubtitleClick = onSubtitleClick,
+            onTitleCopy = onTitleCopy,
             preservePrefilledActions = preservePrefilledActions,
         )
     SideEffect { if (active) bridge.publish(entry, head) }
@@ -766,8 +789,10 @@ internal fun raftNativeNavBarSymbolFor(id: String): String? =
         FOCUS_MODE_MENU_ITEM_ID -> "arrow.up.left.and.arrow.down.right"
         MARK_THREAD_UNREAD_MENU_ITEM_ID -> "message.badge"
         THREAD_TIMELINE_MENU_ITEM_ID -> "list.bullet"
+        THREAD_FOLLOWERS_MENU_ITEM_ID -> "person.2"
         FOLLOW_THREAD_MENU_ITEM_ID -> "bell.badge"
         PIN_ACTIVITY_MENU_ITEM_ID -> "pin"
+        DELETE_TASK_MENU_ITEM_ID -> "trash"
         else -> null
     }
 

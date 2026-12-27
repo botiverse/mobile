@@ -408,6 +408,7 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
     }
 
     private var lastTitleMenuJson = "[]"
+    private var lastCopyText: String?
     /// The title view's tile / avatar as the app drew it (RaftNativeNavBarTitleImageCapture).
     private var lastTitleImageSource: RaftNativeTabBarAvatar?
     private var lastTitleImage: UIImage?
@@ -451,6 +452,8 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
         // A title that opens a menu drawn by the page (Home's server switcher): its chevron,
         // "down" while closed, "up" while open.
         let chevron = lastExtras["chevron"] as? String
+        let copyText = (lastExtras["copyText"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        lastCopyText = copyText
         let titleMenu = RaftNativeNavBarHost.parseActions(lastTitleMenuJson)
         var subtitle = lastSubtitle
         let isTopController = owner.navigationController == nil || owner.navigationController?.topViewController === owner
@@ -465,8 +468,8 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
         // Left-aligned titles (artin, phase 2 review: the centred title reads wrong for Raft).
         // iOS 16+: the editor style puts the title (and its title menu chevron) right after Back,
         // with the system's own truncation. A head with extras (channel tile / avatar, count,
-        // spinner, status, a title tap) draws them in a leading title view instead (a custom-view bar
-        // item without the iOS 26 glass capsule), and the centred title is suppressed.
+        // spinner, status, a title tap, copyable title) draws them in a leading title view instead
+        // (a custom-view bar item without the iOS 26 glass capsule), and the centred title is suppressed.
         var editorStyle = false
         if #available(iOS 16.0, *) {
             item.style = .editor
@@ -485,21 +488,21 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
             if let badge, subtitle == nil { subtitle = badge }
         } else if !titleMenu.isEmpty && !hasAvatarMenu && editorStyle {
             item.titleView = nil
-        } else if (titleMenu.isEmpty || hasAvatarMenu) && (leading != nil || refreshing || status != nil || badge != nil || titleTap || subtitleTap || chevron != nil || needsSubtitleInTitleView || !editorStyle) {
+        } else if (titleMenu.isEmpty || hasAvatarMenu) && (leading != nil || refreshing || status != nil || badge != nil || titleTap || subtitleTap || chevron != nil || copyText != nil || needsSubtitleInTitleView || !editorStyle) {
             // A compact-height bar (landscape iPhone) has room for one line only.
             let compact = (owner.navigationController ?? owner).traitCollection.verticalSizeClass == .compact
             let avatarMenu = hasAvatarMenu ? UIMenu(children: menuElements(titleMenu)) : nil
             let view = RaftNativeNavTitleView(
                 title: lastTitle, subtitle: compact ? nil : lastSubtitle, leading: leading, leadingImage: lastTitleImage,
                 badge: badge, refreshing: refreshing, status: status, compact: compact, chevron: chevron,
-                avatarMenu: avatarMenu, avatarAccessibilityLabel: leading?["accessibilityLabel"] as? String
+                avatarMenu: avatarMenu, avatarAccessibilityLabel: leading?["accessibilityLabel"] as? String,
+                titleTap: titleTap, subtitleTap: subtitleTap
             )
             var subtitleTapGesture: UITapGestureRecognizer?
             if subtitleTap, let subtitleLabel = view.subtitleLabel {
                 subtitleLabel.isUserInteractionEnabled = true
                 let gesture = UITapGestureRecognizer(target: self, action: #selector(subtitleTapped))
                 subtitleLabel.addGestureRecognizer(gesture)
-                subtitleLabel.accessibilityTraits.insert(.button)
                 subtitleTapGesture = gesture
             }
             if titleTap {
@@ -512,7 +515,13 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
                     gesture.require(toFail: subtitleTapGesture)
                 }
                 tapTarget.addGestureRecognizer(gesture)
-                tapTarget.accessibilityTraits.insert(.button)
+            }
+            if copyText != nil {
+                let copyTarget: UIView = hasAvatarMenu ? (view.textStackView ?? view) : view
+                copyTarget.isUserInteractionEnabled = true
+                let longPress = UILongPressGestureRecognizer(target: self, action: #selector(titleLongPressed(_:)))
+                longPress.minimumPressDuration = 0.45
+                copyTarget.addGestureRecognizer(longPress)
             }
             leadingTitleView = view
             // An empty title view keeps UIKit from drawing the title a second time in the middle.
@@ -607,39 +616,82 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
         lastBarWidth = barWidth
         lastSideInsets = sideInsets
         hasLeadingTitleView = leadingTitleView != nil
+        let leadingActions = actions.filter { $0.placement == "leading" }
+        let trailingActions = actions.filter { $0.placement == "trailing" }
+        let overflow = actions.filter { $0.placement == "overflow" }
         if let leadingTitleView {
-            // Room left for it: the bar minus Back, the trailing buttons and the margins; it
-            // truncates its title inside that (recomputed when the bar's width changes).
-            // Guard owner.isViewLoaded so prefill before pushViewController does not trigger a
-            // premature loadView() or collapse maxWidth to 80pt.
-            let trailingCount = actions.filter { $0.placement == "trailing" }.count
-                + (actions.contains { $0.placement == "overflow" } ? 1 : 0)
-            // iOS 26 glass: each button is ~52pt in its group, a group adds ~16pt of padding, and
-            // the system drops a trailing button that does not fit (run 41186095424 lost Search).
-            var room = barWidth - 40 - CGFloat(trailingCount) * 52 - (trailingCount > 0 ? 16 : 0)
-            if !isStackRoot && !item.hidesBackButton { room -= 64 }
-            // Landscape: the bar's content stays inside the side safe areas (the sensor housing).
-            room -= sideInsets
-            if ownBackButton { room -= 60 }
-            leadingTitleView.maxWidth = max(80, room)
+            // Room left for it: the bar minus Back, extra leading actions, trailing buttons,
+            // overflow ⋯, and side safe areas; it truncates its title inside that (recomputed when
+            // the bar's width changes). Guard owner.isViewLoaded so prefill before pushViewController
+            // does not trigger a premature loadView() or collapse maxWidth to 80pt.
+            let isLiquidGlassBar: Bool
+            if #available(iOS 26.0, *) {
+                isLiquidGlassBar = true
+            } else {
+                isLiquidGlassBar = false
+            }
+            let trailingMetrics: [RaftNativeNavBarLayout.TrailingButtonMetric] = trailingActions.map { action in
+                let hasGlyph = RaftNativeNavIcon.image(asset: action.asset, symbol: action.symbol) != nil
+                let textWidth: CGFloat? = hasGlyph
+                    ? nil
+                    : (action.label as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 17)]).width
+                return RaftNativeNavBarLayout.TrailingButtonMetric(
+                    hasCount: action.count != nil && action.children.isEmpty && hasGlyph,
+                    textWidth: textWidth
+                )
+            }
+            leadingTitleView.maxWidth = RaftNativeNavBarLayout.titleMaxWidth(
+                barWidth: barWidth,
+                sideInsets: sideInsets,
+                isLiquidGlassBar: isLiquidGlassBar,
+                hasSystemBack: !isStackRoot && !item.hidesBackButton,
+                hasOwnBack: ownBackButton,
+                extraLeadingCount: leadingActions.count,
+                trailingButtons: trailingMetrics,
+                hasOverflow: !overflow.isEmpty,
+                hasLargeTitleSpinner: largeTitle && refreshing
+            )
             let titleItem = UIBarButtonItem(customView: leadingTitleView)
             if #available(iOS 26.0, *) {
                 titleItem.hidesSharedBackground = true
             }
             leadingItems.append(titleItem)
         }
-        leadingItems.append(contentsOf: actions.filter { $0.placement == "leading" }.map { barItem($0) })
+        leadingItems.append(contentsOf: leadingActions.map { barItem($0) })
         item.leftBarButtonItems = leadingItems.isEmpty ? nil : leadingItems
         item.leftItemsSupplementBackButton = true
 
         var barItems: [UIBarButtonItem] = []
-        let overflow = actions.filter { $0.placement == "overflow" }
         if !overflow.isEmpty {
             let menu = UIMenu(children: menuElements(overflow))
-            let more = UIBarButtonItem(
-                title: nil, image: RaftNativeNavIcon.image(asset: "lucide-ellipsis", symbol: "ellipsis"), primaryAction: nil, menu: menu
-            )
+            let overflowHasAttention = overflow.contains { $0.attention || (($0.badge ?? 0) > 0) }
+            let overflowBadgeSum = overflow.compactMap { $0.badge }.filter { $0 > 0 }.reduce(0, +)
+            let moreImage = RaftNativeNavIcon.image(asset: "lucide-ellipsis", symbol: "ellipsis")
+            let more: UIBarButtonItem
+            if #available(iOS 26.0, *) {
+                more = UIBarButtonItem(title: nil, image: moreImage, primaryAction: nil, menu: menu)
+                if overflowHasAttention {
+                    MainActor.assumeIsolated { more.badge = .indicator() }
+                }
+            } else if overflowHasAttention {
+                more = customBarItem(
+                    label: "More",
+                    image: moreImage,
+                    primaryAction: nil,
+                    menu: menu,
+                    enabled: true,
+                    checked: false,
+                    badge: nil,
+                    attention: true,
+                    accessibilityValue: overflowBadgeSum > 0 ? "\(overflowBadgeSum)" : "Attention"
+                )
+            } else {
+                more = UIBarButtonItem(title: nil, image: moreImage, primaryAction: nil, menu: menu)
+            }
             more.accessibilityLabel = "More"
+            if overflowHasAttention && more.accessibilityValue == nil {
+                more.accessibilityValue = overflowBadgeSum > 0 ? "\(overflowBadgeSum)" : "Attention"
+            }
             if #available(iOS 16.0, *) {
                 more.menuRepresentation = UIMenu(
                     title: more.accessibilityLabel ?? "More",
@@ -655,7 +707,7 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
         }
         // rightBarButtonItems run from the trailing edge in: the ⋯ outermost, then the buttons
         // so that they read in listed order.
-        barItems.append(contentsOf: actions.filter { $0.placement == "trailing" }.reversed().map { barItem($0) })
+        barItems.append(contentsOf: trailingActions.reversed().map { barItem($0) })
         if largeTitle && refreshing {
             let spinner = UIActivityIndicatorView(style: .medium)
             spinner.startAnimating()
@@ -682,6 +734,15 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
 
     @objc private func subtitleTapped() {
         _ = bridge.actionTapped(id: "subtitle")
+    }
+
+    @objc private func titleLongPressed(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began, let text = lastCopyText, !text.isEmpty else { return }
+        UIPasteboard.general.string = text
+        let haptic = UIImpactFeedbackGenerator(style: .light)
+        haptic.impactOccurred()
+        UIAccessibility.post(notification: .announcement, argument: "Copied")
+        _ = bridge.actionTapped(id: "title-copy")
     }
 
     private struct Action {
@@ -734,22 +795,7 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
     /// Groups menu rows into inline sections wherever `dividerBefore` is true, drawing UIKit's
     /// native menu separators between groups.
     private func menuElements(_ actions: [Action]) -> [UIMenuElement] {
-        guard actions.contains(where: { $0.dividerBefore }) else {
-            return actions.map { menuElement($0) }
-        }
-        var sections: [[Action]] = []
-        var current: [Action] = []
-        for action in actions {
-            if action.dividerBefore && !current.isEmpty {
-                sections.append(current)
-                current = []
-            }
-            current.append(action)
-        }
-        if !current.isEmpty { sections.append(current) }
-        return sections.map { group in
-            UIMenu(title: "", options: .displayInline, children: group.map { menuElement($0) })
-        }
+        RaftNativeNavBarMenuSections.build(actions, dividerBefore: { $0.dividerBefore }, element: { menuElement($0) })
     }
 
     /// A ⋯ / title-menu row (a submenu when it has children).
@@ -793,41 +839,128 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
     }
 
     /// A bar button: its design-system glyph, else its SF Symbol, else its label as text; a submenu
-    /// opens on tap; a count badge, or a plain count beside the glyph ([countBarItem]).
+    /// opens on tap; a count badge or attention dot, checked toggle state, or a plain count beside
+    /// the glyph ([countBarItem]).
     private func barItem(_ action: Action) -> UIBarButtonItem {
         let image = RaftNativeNavIcon.image(asset: action.asset, symbol: action.symbol)
         if let count = action.count, action.children.isEmpty, let image {
             return countBarItem(action, image: image, count: count)
         }
-        let button: UIBarButtonItem
-        if !action.children.isEmpty {
-            button = UIBarButtonItem(
-                title: image == nil ? action.label : nil,
-                image: image,
-                primaryAction: nil,
-                menu: UIMenu(title: action.label, children: action.children.map { menuElement($0) })
-            )
+        let submenu: UIMenu? = !action.children.isEmpty
+            ? UIMenu(title: action.label, children: menuElements(action.children))
+            : nil
+        let primaryAction: UIAction? = submenu == nil
+            ? UIAction { [weak self] _ in _ = self?.bridge.actionTapped(id: action.id) }
+            : nil
+        let badgeCount = (action.badge ?? 0) > 0 ? action.badge : nil
+        let hasBadgeOrAttention = badgeCount != nil || action.attention
+        let accessibilityValue: String? = {
+            if let badgeCount { return "\(badgeCount)" }
+            if action.attention { return "Attention" }
+            return nil
+        }()
+
+        // On iOS < 26, UIBarButtonItem has no native badge/attention indicator (and iOS 15 has no
+        // UIBarButtonItem.isSelected), so route badged/attention (or iOS 15 checked) items through
+        // RaftNativeNavBarButton so Home bell counts & indicators remain visible on all iOS versions.
+        let needsCustomButton: Bool
+        if #available(iOS 26.0, *) {
+            needsCustomButton = false
+        } else if #available(iOS 16.0, *) {
+            needsCustomButton = hasBadgeOrAttention
         } else {
-            button = UIBarButtonItem(
-                title: image == nil ? action.label : nil,
-                image: image,
-                primaryAction: UIAction { [weak self] _ in _ = self?.bridge.actionTapped(id: action.id) },
-                menu: nil
-            )
+            needsCustomButton = hasBadgeOrAttention || action.checked
         }
+        if needsCustomButton {
+            let item = customBarItem(
+                label: action.label,
+                image: image,
+                primaryAction: primaryAction,
+                menu: submenu,
+                enabled: action.enabled,
+                checked: action.checked,
+                badge: badgeCount,
+                attention: action.attention,
+                accessibilityValue: accessibilityValue
+            )
+            if #available(iOS 16.0, *) {
+                item.menuRepresentation = menuElement(action)
+            }
+            return item
+        }
+
+        let button = UIBarButtonItem(
+            title: image == nil ? action.label : nil,
+            image: image,
+            primaryAction: primaryAction,
+            menu: submenu
+        )
         button.isEnabled = action.enabled
         button.accessibilityLabel = action.label
+        button.accessibilityValue = accessibilityValue
         if #available(iOS 16.0, *) {
+            button.isSelected = action.checked
             button.menuRepresentation = menuElement(action)
         }
-        if let count = action.badge, count > 0 {
-            if #available(iOS 26.0, *) {
+        if action.checked {
+            button.accessibilityTraits.insert(.selected)
+        }
+        if #available(iOS 26.0, *) {
+            if let badgeCount {
                 // The bridge always calls on the main thread; the Badge factory is main-actor.
-                MainActor.assumeIsolated { button.badge = .count(count) }
+                MainActor.assumeIsolated { button.badge = .count(badgeCount) }
+            } else if action.attention {
+                MainActor.assumeIsolated { button.badge = .indicator() }
             }
-            button.accessibilityValue = "\(count)"
         }
         return button
+    }
+
+    /// Custom bar button item for iOS < 26 badge pills, attention dots, and checked toggles with
+    /// a >=44pt effective touch target.
+    private func customBarItem(
+        label: String,
+        image: UIImage?,
+        primaryAction: UIAction?,
+        menu: UIMenu?,
+        enabled: Bool,
+        checked: Bool,
+        badge: Int?,
+        attention: Bool,
+        accessibilityValue: String?
+    ) -> UIBarButtonItem {
+        var config = UIButton.Configuration.plain()
+        if let image {
+            config.image = image
+            config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
+        } else {
+            config.title = label
+            config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
+        }
+        config.baseForegroundColor = checked ? .tintColor : .label
+        let button = RaftNativeNavBarButton(configuration: config, primaryAction: primaryAction)
+        if let menu {
+            button.menu = menu
+            button.showsMenuAsPrimaryAction = true
+        }
+        button.isEnabled = enabled
+        button.accessibilityLabel = label
+        button.accessibilityValue = accessibilityValue
+        button.applyCheckedAppearance(checked)
+        button.applyBadge(count: badge, attention: attention)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
+        ])
+        let item = UIBarButtonItem(customView: button)
+        item.isEnabled = enabled
+        item.accessibilityLabel = label
+        item.accessibilityValue = accessibilityValue
+        if checked {
+            item.accessibilityTraits.insert(.selected)
+        }
+        return item
     }
 
     /// The Members button: its glyph and the member count beside it in muted text, as the web
@@ -837,24 +970,31 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
         var config = UIButton.Configuration.plain()
         config.image = image
         config.imagePadding = 4
-        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6)
-        config.baseForegroundColor = .label
+        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
+        config.baseForegroundColor = action.checked ? .tintColor : .label
         var title = AttributedString(count)
         // Space Mono: every figure is one width already (the web's tabular-nums).
         title.font = RaftNativeNavBarType.font(RaftNativeNavBarType.count, fallbackWeight: .bold)
-        title.foregroundColor = UIColor.secondaryLabel
+        title.foregroundColor = action.checked ? UIColor.tintColor : UIColor.secondaryLabel
         config.attributedTitle = title
-        let button = UIButton(
+        let button = RaftNativeNavBarButton(
             configuration: config,
             primaryAction: UIAction { [weak self] _ in _ = self?.bridge.actionTapped(id: action.id) }
         )
         button.isEnabled = action.enabled
         button.accessibilityLabel = action.label
         button.accessibilityValue = count
+        button.applyCheckedAppearance(action.checked)
+        if action.attention || (action.badge ?? 0) > 0 {
+            button.applyBadge(count: action.badge, attention: action.attention)
+        }
         let item = UIBarButtonItem(customView: button)
         item.isEnabled = action.enabled
         item.accessibilityLabel = action.label
         item.accessibilityValue = count
+        if action.checked {
+            item.accessibilityTraits.insert(.selected)
+        }
         if #available(iOS 16.0, *) {
             item.menuRepresentation = menuElement(action)
         }
@@ -1166,11 +1306,21 @@ enum RaftNativeNavBarType {
 /// shape (the sticker: 4pt corners, 1.5pt ink edge).
 final class RaftNativeNavTitleView: UIStackView {
     private let compact: Bool
+    private let titleTap: Bool
+    private let subtitleTap: Bool
+    private let hasAvatarMenu: Bool
+    private let titleText: String
+    private let statusText: String?
 
     /// The subtitle line, when there is one (the host makes it tappable).
     private(set) var subtitleLabel: UILabel?
     /// The title + subtitle stack (used as the tap target when the leading avatar owns a menu).
     private(set) var textStackView: UIStackView?
+    private weak var titleLabel: UILabel?
+    private weak var statusLabel: UILabel?
+    private weak var badgeLabel: UILabel?
+    private weak var dynamicLeadingBorderView: UIView?
+    private weak var dynamicLeadingAttentionDot: UIView?
 
     /// The app-drawn tile / avatar's size in points (shared RaftNativeNavBarTitleImageSize).
     static let leadingImagePoints: CGFloat = 28
@@ -1188,34 +1338,44 @@ final class RaftNativeNavTitleView: UIStackView {
     init(
         title: String, subtitle: String?, leading: [String: Any]?, leadingImage: UIImage? = nil, badge: String?,
         refreshing: Bool, status: String? = nil, compact: Bool = false, chevron: String? = nil,
-        avatarMenu: UIMenu? = nil, avatarAccessibilityLabel: String? = nil
+        avatarMenu: UIMenu? = nil, avatarAccessibilityLabel: String? = nil,
+        titleTap: Bool = false, subtitleTap: Bool = false
     ) {
         self.compact = compact
+        self.titleTap = titleTap
+        self.subtitleTap = subtitleTap
+        self.hasAvatarMenu = avatarMenu != nil
+        self.titleText = title
+        self.statusText = status.flatMap { $0.isEmpty ? nil : $0 }
         super.init(frame: .zero)
         axis = .horizontal
         alignment = .center
         spacing = 8
         let leadingSize: CGFloat = compact ? 22 : Self.leadingImagePoints
-        if let leading, let view = Self.leadingView(leading, image: leadingImage, size: leadingSize) {
+        if let leading, let built = Self.leadingView(leading, image: leadingImage, size: leadingSize) {
+            dynamicLeadingBorderView = built.dynamicBorderView
+            dynamicLeadingAttentionDot = built.attentionDotView
+            let leadingItem: UIView
             if let avatarMenu {
-                addArrangedSubview(
-                    Self.avatarMenuButton(
-                        avatarView: view,
-                        avatarSize: leadingSize,
-                        menu: avatarMenu,
-                        accessibilityLabel: avatarAccessibilityLabel
-                    )
+                leadingItem = Self.avatarMenuButton(
+                    avatarView: built.view,
+                    avatarSize: leadingSize,
+                    menu: avatarMenu,
+                    accessibilityLabel: avatarAccessibilityLabel
                 )
             } else {
-                addArrangedSubview(view)
+                leadingItem = built.view
             }
+            leadingItem.setContentCompressionResistancePriority(.required, for: .horizontal)
+            leadingItem.setContentHuggingPriority(.required, for: .horizontal)
+            addArrangedSubview(leadingItem)
         }
         let text = UIStackView()
         text.axis = .vertical
         text.alignment = .leading
         text.spacing = 0
-        let titleSpec = RaftNativeNavBarType.title
-        if let status, !status.isEmpty {
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        if let statusText {
             let row = UIStackView()
             row.axis = .horizontal
             row.alignment = .center
@@ -1229,32 +1389,25 @@ final class RaftNativeNavTitleView: UIStackView {
             if !UIAccessibility.isReduceMotionEnabled {
                 spinner.startAnimating()
             }
-            let statusLabel = UILabel()
-            statusLabel.attributedText = NSAttributedString(
-                string: status,
-                attributes: [.font: RaftNativeNavBarType.font(titleSpec, fallbackWeight: .bold), .kern: CGFloat(titleSpec.kern)]
-            )
-            statusLabel.textColor = .secondaryLabel
-            statusLabel.lineBreakMode = .byTruncatingTail
-            statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            let label = UILabel()
+            label.textColor = .secondaryLabel
+            label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             row.addArrangedSubview(spinner)
-            row.addArrangedSubview(statusLabel)
+            row.addArrangedSubview(label)
             text.addArrangedSubview(row)
+            statusLabel = label
         } else {
-            let titleLabel = UILabel()
-            titleLabel.attributedText = NSAttributedString(
-                string: title,
-                attributes: [.font: RaftNativeNavBarType.font(titleSpec, fallbackWeight: .bold), .kern: CGFloat(titleSpec.kern)]
-            )
-            titleLabel.textColor = .label
-            titleLabel.lineBreakMode = .byTruncatingTail
-            titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            text.addArrangedSubview(titleLabel)
+            let label = UILabel()
+            label.textColor = .label
+            label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            text.addArrangedSubview(label)
+            titleLabel = label
         }
         if let subtitle, !subtitle.isEmpty {
-            let sub = UILabel()
+            let sub = RaftNativeNavHitTargetLabel()
             sub.text = subtitle
-            sub.font = RaftNativeNavBarType.subtitleFont
             sub.textColor = .secondaryLabel
             sub.lineBreakMode = .byTruncatingTail
             sub.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1277,36 +1430,118 @@ final class RaftNativeNavTitleView: UIStackView {
             setCustomSpacing(4, after: text)
             addArrangedSubview(image)
         }
-        if let badge {
+        if let badge, !badge.isEmpty {
             let label = UILabel()
             label.text = " \(badge) "
-            label.font = RaftNativeNavBarType.font(RaftNativeNavBarType.subtitle, fallbackWeight: .semibold)
             label.textColor = .secondaryLabel
             label.layer.borderColor = UIColor.separator.cgColor
             label.layer.borderWidth = 1
             label.layer.cornerRadius = 9
             label.textAlignment = .center
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
+            label.setContentHuggingPriority(.required, for: .horizontal)
             label.heightAnchor.constraint(equalToConstant: 18).isActive = true
             label.widthAnchor.constraint(greaterThanOrEqualToConstant: 22).isActive = true
             addArrangedSubview(label)
+            badgeLabel = label
         }
-        if refreshing && status == nil {
+        if refreshing && statusText == nil {
             let spinner = UIActivityIndicatorView(style: .medium)
             spinner.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
+            spinner.setContentCompressionResistancePriority(.required, for: .horizontal)
+            spinner.setContentHuggingPriority(.required, for: .horizontal)
             spinner.startAnimating()
             addArrangedSubview(spinner)
         }
-        let titleAccessibilityLabel = [status ?? title, subtitle].compactMap { $0 }.joined(separator: ", ")
-        accessibilityLabel = titleAccessibilityLabel
-        text.accessibilityLabel = titleAccessibilityLabel
-        if chevron != nil {
-            accessibilityValue = chevron == "up" ? "expanded" : "collapsed"
+        applyDynamicTypography()
+
+        let primaryAccessibilityText = [statusText ?? title, badge].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        let fullAccessibilityLabel = [statusText ?? title, subtitle, badge].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        let chevronAccessibilityValue = chevron.map { $0 == "up" ? "expanded" : "collapsed" }
+        if !hasAvatarMenu && !subtitleTap {
+            isAccessibilityElement = true
+            accessibilityLabel = fullAccessibilityLabel
+            accessibilityTraits = titleTap ? .button : .header
+            accessibilityValue = chevronAccessibilityValue
+        } else {
+            isAccessibilityElement = false
+            if subtitleTap {
+                if let primaryLabel = statusLabel ?? titleLabel {
+                    primaryLabel.isAccessibilityElement = true
+                    primaryLabel.accessibilityLabel = primaryAccessibilityText
+                    primaryLabel.accessibilityTraits = titleTap ? .button : .header
+                    primaryLabel.accessibilityValue = chevronAccessibilityValue
+                }
+                if let subtitleLabel {
+                    subtitleLabel.isAccessibilityElement = true
+                    subtitleLabel.accessibilityTraits = .button
+                }
+            } else {
+                text.isAccessibilityElement = true
+                text.accessibilityLabel = fullAccessibilityLabel
+                text.accessibilityTraits = titleTap ? .button : .header
+                text.accessibilityValue = chevronAccessibilityValue
+            }
         }
     }
 
     @available(*, unavailable)
     required init(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard isUserInteractionEnabled || titleTap || subtitleTap || hasAvatarMenu else {
+            return super.point(inside: point, with: event)
+        }
+        return RaftNativeNavBarLayout.expandedHitBounds(bounds, minimumDimension: 44).contains(point)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            badgeLabel?.layer.borderColor = UIColor.separator.cgColor
+            dynamicLeadingBorderView?.layer.borderColor = UIColor.label.cgColor
+            dynamicLeadingAttentionDot?.layer.borderColor = UIColor.systemBackground.cgColor
+        }
+        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
+            applyDynamicTypography()
+            if maxWidth < .greatestFiniteMagnitude {
+                updateSizeConstraints()
+            }
+        }
+    }
+
+    private func applyDynamicTypography() {
+        let titleSpec = RaftNativeNavBarType.title
+        let titleBase = RaftNativeNavBarType.font(titleSpec, fallbackWeight: .bold)
+        let titleFont = UIFontMetrics(forTextStyle: .headline).scaledFont(
+            for: titleBase,
+            maximumPointSize: compact ? 18 : 22
+        )
+        let titleAttributes: [NSAttributedString.Key: Any] = [
+            .font: titleFont,
+            .kern: CGFloat(titleSpec.kern),
+        ]
+        if let statusLabel, let statusText {
+            statusLabel.attributedText = NSAttributedString(string: statusText, attributes: titleAttributes)
+        }
+        if let titleLabel {
+            titleLabel.attributedText = NSAttributedString(string: titleText, attributes: titleAttributes)
+        }
+        if let subtitleLabel {
+            subtitleLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+                for: RaftNativeNavBarType.subtitleFont,
+                maximumPointSize: compact ? 13 : 16
+            )
+        }
+        if let badgeLabel {
+            let badgeBase = RaftNativeNavBarType.font(RaftNativeNavBarType.subtitle, fallbackWeight: .semibold)
+            badgeLabel.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(
+                for: badgeBase,
+                maximumPointSize: compact ? 12 : 14
+            )
+        }
     }
 
     private var widthConstraint: NSLayoutConstraint?
@@ -1316,24 +1551,37 @@ final class RaftNativeNavTitleView: UIStackView {
     /// constraints: a bar item wider than its room makes UIKit drop the title and other buttons.
     var maxWidth: CGFloat = .greatestFiniteMagnitude {
         didSet {
-            invalidateIntrinsicContentSize()
-            let size = intrinsicContentSize
-            translatesAutoresizingMaskIntoConstraints = false
-            widthConstraint?.isActive = false
-            heightConstraint?.isActive = false
-            widthConstraint = widthAnchor.constraint(equalToConstant: size.width)
-            heightConstraint = heightAnchor.constraint(equalToConstant: min(size.height, compact ? 30 : 40))
-            widthConstraint?.isActive = true
-            heightConstraint?.isActive = true
-            frame.size = CGSize(width: size.width, height: min(size.height, compact ? 30 : 40))
+            updateSizeConstraints()
         }
+    }
+
+    private func updateSizeConstraints() {
+        invalidateIntrinsicContentSize()
+        let size = intrinsicContentSize
+        let targetHeight = min(size.height, compact ? 30 : 40)
+        translatesAutoresizingMaskIntoConstraints = false
+        widthConstraint?.isActive = false
+        heightConstraint?.isActive = false
+        widthConstraint = widthAnchor.constraint(equalToConstant: size.width)
+        heightConstraint = heightAnchor.constraint(equalToConstant: targetHeight)
+        widthConstraint?.isActive = true
+        heightConstraint?.isActive = true
+        frame.size = CGSize(width: size.width, height: targetHeight)
     }
 
     /// Its own fitting size up to [maxWidth], so the bar keeps it at the leading edge.
     override var intrinsicContentSize: CGSize {
         // Summed from the arranged views (asking the stack itself would recurse into this).
-        let sizes = arrangedSubviews.map { $0.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize) }
-        let width = sizes.reduce(0) { $0 + $1.width } + spacing * CGFloat(max(0, sizes.count - 1))
+        let views = arrangedSubviews
+        let sizes = views.map { $0.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize) }
+        var totalSpacing: CGFloat = 0
+        if views.count > 1 {
+            for index in 0..<(views.count - 1) {
+                let custom = customSpacing(after: views[index])
+                totalSpacing += (custom != UIStackView.spacingUseDefault && custom != UIStackView.spacingUseSystem) ? custom : spacing
+            }
+        }
+        let width = sizes.reduce(0) { $0 + $1.width } + totalSpacing
         return CGSize(width: min(ceil(width), maxWidth), height: ceil(sizes.map(\.height).max() ?? 0))
     }
 
@@ -1357,7 +1605,7 @@ final class RaftNativeNavTitleView: UIStackView {
         menu: UIMenu,
         accessibilityLabel: String?
     ) -> UIButton {
-        let button = UIButton(type: .system)
+        let button = RaftNativeNavBarButton(type: .system)
         button.menu = menu
         button.showsMenuAsPrimaryAction = true
         button.layer.cornerRadius = 6
@@ -1396,11 +1644,17 @@ final class RaftNativeNavTitleView: UIStackView {
         return button
     }
 
+    private struct BuiltLeadingView {
+        let view: UIView
+        let dynamicBorderView: UIView?
+        let attentionDotView: UIView?
+    }
+
     /// The tile / avatar: the app's drawing ([image]) when it has arrived, else a stand-in in the
     /// Compose head's shape (raft-ui sticker: 4pt corners, 1.5pt ink edge): the channel tile with
     /// its Lucide glyph, or the avatar's fill with the initials the app sent in Space Grotesk (none
     /// for an agent or a person, whose fallback face is the app's to draw: robot / placeholder).
-    private static func leadingView(_ leading: [String: Any], image: UIImage?, size: CGFloat) -> UIView? {
+    private static func leadingView(_ leading: [String: Any], image: UIImage?, size: CGFloat) -> BuiltLeadingView? {
         let kind = leading["kind"] as? String
         guard kind == "channel" || kind == "avatar" || kind == "server" || kind == "agent_conversation" else { return nil }
         if let image {
@@ -1411,12 +1665,13 @@ final class RaftNativeNavTitleView: UIStackView {
                 view.widthAnchor.constraint(equalToConstant: size),
                 view.heightAnchor.constraint(equalToConstant: size),
             ])
-            return view
+            return BuiltLeadingView(view: view, dynamicBorderView: nil, attentionDotView: nil)
         }
         // Pre-capture stand-in for the native Home title's server tile until Compose's Coil-backed
         // capture arrives (never downloads through URLSession.shared and never flashes the initial
         // letter when a server image URL is configured).
         if kind == "server" { return serverTile(leading, size: size) }
+        let hasExplicitInk = (leading["inkArgb"] as? String)?.isEmpty == false
         let ink = color(leading["inkArgb"], fallback: .label)
         let tile = UIView()
         tile.layer.cornerRadius = 4
@@ -1454,13 +1709,21 @@ final class RaftNativeNavTitleView: UIStackView {
             ]
         }
         NSLayoutConstraint.activate(constraints)
-        return tile
+        return BuiltLeadingView(
+            view: tile,
+            dynamicBorderView: hasExplicitInk ? nil : tile,
+            attentionDotView: nil
+        )
     }
 
-    private static func serverTile(_ leading: [String: Any], size: CGFloat) -> UIView {
+    private static func serverTile(_ leading: [String: Any], size: CGFloat) -> BuiltLeadingView {
         // raft-ui server avatar stand-in before the Coil-backed RaftNativeNavBarTitleImageCapture
         // bitmap arrives: shows the server initial only when no server image URL is configured,
         // otherwise keeps a neutral ink tile until the cached image lands.
+        let showAttention = (leading["attention"] as? Bool) == true
+        let container = UIView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        let tileSize = showAttention ? max(20, size - 3) : size
         let tile = UIView()
         tile.backgroundColor = color(leading["fillArgb"], fallback: .black)
         tile.layer.cornerRadius = 4
@@ -1468,10 +1731,24 @@ final class RaftNativeNavTitleView: UIStackView {
         tile.layer.borderColor = color(leading["fillArgb"], fallback: .black).cgColor
         tile.clipsToBounds = true
         tile.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(tile)
         var constraints: [NSLayoutConstraint] = [
-            tile.widthAnchor.constraint(equalToConstant: size),
-            tile.heightAnchor.constraint(equalToConstant: size),
+            container.widthAnchor.constraint(equalToConstant: size),
+            container.heightAnchor.constraint(equalToConstant: size),
+            tile.widthAnchor.constraint(equalToConstant: tileSize),
+            tile.heightAnchor.constraint(equalToConstant: tileSize),
         ]
+        if showAttention {
+            constraints += [
+                tile.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                tile.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            ]
+        } else {
+            constraints += [
+                tile.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+                tile.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            ]
+        }
         let hasImageUrl = ((leading["imageUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
         if !hasImageUrl {
             let label = UILabel()
@@ -1485,8 +1762,25 @@ final class RaftNativeNavTitleView: UIStackView {
                 label.centerYAnchor.constraint(equalTo: tile.centerYAnchor),
             ]
         }
+        var attentionDot: UIView?
+        if showAttention {
+            let dot = UIView()
+            dot.backgroundColor = .systemRed
+            dot.layer.cornerRadius = 4
+            dot.layer.borderWidth = 1
+            dot.layer.borderColor = UIColor.systemBackground.cgColor
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(dot)
+            constraints += [
+                dot.widthAnchor.constraint(equalToConstant: 8),
+                dot.heightAnchor.constraint(equalToConstant: 8),
+                dot.topAnchor.constraint(equalTo: container.topAnchor),
+                dot.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            ]
+            attentionDot = dot
+        }
         NSLayoutConstraint.activate(constraints)
-        return tile
+        return BuiltLeadingView(view: container, dynamicBorderView: nil, attentionDotView: attentionDot)
     }
 }
 

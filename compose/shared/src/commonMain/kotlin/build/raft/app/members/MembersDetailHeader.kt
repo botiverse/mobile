@@ -13,6 +13,12 @@ import build.raft.app.settings.iconName
 import build.raft.app.shell.LocalRaftNativeNavBar
 import build.raft.app.nav.raftEffectivePaneContext
 import build.raft.app.shell.RaftNativeNavBarAction
+import build.raft.app.shell.RaftNativeNavBarHeadSpacer
+import build.raft.app.shell.RaftNativeNavBarPlacement
+import build.raft.app.shell.RaftNativeNavBarTitleExtras
+import build.raft.app.shell.RaftNativeNavBarTitleImageCapture
+import build.raft.app.shell.RaftNativeNavBarTitleLeading
+import build.raft.app.shell.RaftNativeTabBarAvatar
 import build.raft.app.shell.raftNativeNavBarPublish
 import build.raft.app.shell.raftSidePaneShowsBack
 import build.raft.app.shell.raftTopSafeAreaPadding
@@ -131,6 +137,7 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import build.raft.designsystem.components.raftCopyable
+import build.raft.designsystem.components.rememberRaftCopyAction
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -214,13 +221,44 @@ internal fun MembersHumanDetailHeader(
             MembersHumanGlyph(RaftLucideIconName.DirectMessage, RaftTheme.controls.barIconSize)
         }
     }
+    val resolvedHumanAvatarWireValue = rememberRaftMemberAvatarWireValue(memberAvatarResolver, member.id.value)
+    val fallbackHumanAvatarWireValue =
+        remember(member.avatar, member.gravatarHash, member.kind, member.id) {
+            member.avatarWireValueForAvatarSlot()
+        }
+    val fullWindow = !LocalRaftMembersWideSplitDetail.current && !paneCloses
+    val nativeHumanLeading =
+        if (fullWindow) {
+            RaftNativeNavBarTitleLeading.Avatar(
+                label = member.raftAvatarName(),
+                avatarWireValue = resolvedHumanAvatarWireValue ?: fallbackHumanAvatarWireValue,
+                kind = raftAvatarKind(member.kind),
+            )
+        } else {
+            null
+        }
     RaftTopPageHeader(
         title = member.displayName,
-        // PROTOTYPE (native nav bar): the @handle under the name, Message as the bar button.
+        titleCopyText = member.displayName.takeIf { it.isNotBlank() },
+        // PROTOTYPE (native nav bar): the @handle under the name, avatar when full-window, Message as the bar button.
         nativeSubtitle = member.detailHandle,
+        nativeTitleExtras =
+            RaftNativeNavBarTitleExtras(
+                leading = nativeHumanLeading,
+                copyText = member.displayName.takeIf { it.isNotBlank() },
+            ),
         nativeActions =
             if (canMessage) {
-                listOf(RaftNativeNavBarAction("member-message", messageLabel, "message", onOpenDirectMessage, icon = RaftLucideIconName.DirectMessage))
+                listOf(
+                    RaftNativeNavBarAction(
+                        id = "member-message",
+                        label = messageLabel,
+                        systemSymbol = "message",
+                        onClick = onOpenDirectMessage,
+                        enabled = !directMessageOpening,
+                        icon = RaftLucideIconName.DirectMessage,
+                    )
+                )
             } else {
                 emptyList()
             },
@@ -367,47 +405,80 @@ internal fun MembersDetailHeader(
     val nativeMessageLabel = stringResource(Res.string.member_label_message)
     val nativeLoungeLabel = stringResource(Res.string.agent_lounge_label)
     val nativeMoreLabel = stringResource(Res.string.tab_more)
+    val nativeManageLabel = stringResource(Res.string.settings_title)
     val nativeBar = LocalRaftNativeNavBar.current
     val headRowTabs = LocalRaftPaneGridHeadTabs.current
+    val paneContext = raftEffectivePaneContext()
+    val paneCloses = paneContext.resolveCloseAction() != null
+    val fullWindow = !LocalRaftMembersWideSplitDetail.current && !paneContext.isEmbeddedInWidePane && !paneCloses
     val showsBack =
         raftMembersDetailShowsBack(
             sidePaneShowsBack = raftSidePaneShowsBack(),
             inWideSplit = LocalRaftMembersWideSplitDetail.current,
         )
+    val resolvedAvatarWireValue = rememberRaftMemberAvatarWireValue(memberAvatarResolver, member.id.value)
+    val fallbackAvatarWireValue =
+        remember(member.avatar, member.gravatarHash, member.kind, member.id) {
+            member.avatarWireValueForAvatarSlot()
+        }
+    val nativeTitleLeading =
+        if (fullWindow) {
+            RaftNativeNavBarTitleLeading.Avatar(
+                label = member.raftAvatarName(),
+                avatarWireValue = resolvedAvatarWireValue ?: fallbackAvatarWireValue,
+                kind = raftAvatarKind(member.kind),
+            )
+        } else {
+            null
+        }
+    var nativeTitleImage by remember(nativeTitleLeading) { mutableStateOf<RaftNativeTabBarAvatar?>(null) }
+    val nativeCopyAction = rememberRaftCopyAction()
+    val nativeActions =
+        membersDetailNativeNavBarActions(
+            callLabel = nativeCallLabel,
+            onStartCall = onStartCall,
+            loungeLabel = nativeLoungeLabel,
+            onOpenLounge = onOpenLounge,
+            loungeOpening = loungeOpening,
+            messageLabel = nativeMessageLabel,
+            onOpenDirectMessage =
+                onOpenDirectMessage.takeIf { directMessageEligibility != MembersDirectMessageEligibility.Unavailable },
+            directMessageOpening = directMessageOpening,
+            moreLabel = nativeMoreLabel,
+            manageLabel = nativeManageLabel,
+            onRequestManagementMenu =
+                if (member.kind == MemberKind.Agent && !deleted && (canManage || canPauseAssistant)) {
+                    { onRequestManagementMenu(threeDotButtonAnchorResolver.resolve()) }
+                } else {
+                    null
+                },
+        )
     if (
         headRowTabs == null &&
+        fullWindow &&
         nativeBar != null &&
         raftNativeNavBarPublish(
             title = member.displayName,
             subtitle = headerMetaLabel,
-            actions =
-                buildList {
-                    if (onStartCall != null) {
-                        add(RaftNativeNavBarAction("member-call", nativeCallLabel, "phone", onStartCall, icon = RaftLucideIconName.Phone))
-                    }
-                    if (onOpenLounge != null) {
-                        add(RaftNativeNavBarAction("member-lounge", nativeLoungeLabel, AgentLoungeSystemSymbol, onOpenLounge, icon = AgentLoungeIcon))
-                    }
-                    if (directMessageEligibility != MembersDirectMessageEligibility.Unavailable) {
-                        add(RaftNativeNavBarAction("member-message", nativeMessageLabel, "message", onOpenDirectMessage, icon = RaftLucideIconName.DirectMessage))
-                    }
-                    if (member.kind == MemberKind.Agent && !deleted && (canManage || canPauseAssistant)) {
-                        add(
-                            RaftNativeNavBarAction(
-                                "member-manage",
-                                nativeMoreLabel,
-                                "ellipsis",
-                                { onRequestManagementMenu(threeDotButtonAnchorResolver.resolve()) },
-                                // Web AgentProfileOverflowMenu: EllipsisVertical, as the Compose head.
-                                icon = RaftLucideIconName.EllipsisVertical,
-                            )
-                        )
-                    }
-                },
+            actions = nativeActions,
+            extras =
+                RaftNativeNavBarTitleExtras(
+                    leading = nativeTitleLeading,
+                    copyText = member.displayName.takeIf { it.isNotBlank() },
+                ),
             onBack = onBack.takeIf { showsBack },
+            titleImage = nativeTitleImage,
+            onTitleCopy = nativeCopyAction,
         )
     ) {
-        Box(Modifier.fillMaxWidth().height(topSafeArea)) {
+        RaftNativeNavBarHeadSpacer(
+            bridge = nativeBar,
+            modifier = Modifier.fillMaxWidth(),
+            liveTop = topSafeArea,
+        ) {
+            if (nativeTitleLeading != null) {
+                RaftNativeNavBarTitleImageCapture(nativeTitleLeading) { nativeTitleImage = it }
+            }
             Box(
                 Modifier
                     .align(Alignment.BottomEnd)
@@ -426,7 +497,6 @@ internal fun MembersDetailHeader(
     // The web head's Start / Stop and Restart / Reset sit in the More menu at phone width.
     // In the wide layout's profile column (a side pane) the actions end in the pane's Close, and
     // Back shows only over a page of the cell's own stack (raftSidePaneHeadButtons).
-    val paneCloses = raftEffectivePaneContext().resolveCloseAction() != null
     // The web's names on the head's parts (raft-ui `data-slot`, page `data-testid`), for the
     // visual-testing component comparison.
     Column(
@@ -635,6 +705,103 @@ internal fun MembersDetailHeader(
         }
         Box(Modifier.fillMaxWidth().height(RaftStroke.Hairline).background(colors.lineSeam))
     }
+}
+
+/**
+ * Pure builder for [MembersDetailHeader]'s iOS native navigation bar actions:
+ * - Preserves `enabled` state (`!directMessageOpening`, `!loungeOpening`).
+ * - Prevents `⋯`-inside-`⋯` nested overflow (and duplicate `⋯` buttons) when 3+ actions exist:
+ *   keeps the primary reach action (`Message`, else first available) on the bar and folds secondary
+ *   reach actions plus a non-ellipsis management entry (`Settings` after a divider) into the native
+ *   `⋯` menu. When at most 2 actions exist, both stay on the bar with no synthesized overflow `⋯`.
+ */
+internal fun membersDetailNativeNavBarActions(
+    callLabel: String,
+    onStartCall: (() -> Unit)?,
+    loungeLabel: String,
+    onOpenLounge: (() -> Unit)?,
+    loungeOpening: Boolean,
+    messageLabel: String,
+    onOpenDirectMessage: (() -> Unit)?,
+    directMessageOpening: Boolean,
+    moreLabel: String,
+    manageLabel: String,
+    onRequestManagementMenu: (() -> Unit)?,
+): List<RaftNativeNavBarAction> {
+    val reachActions =
+        buildList {
+            if (onStartCall != null) {
+                add(
+                    RaftNativeNavBarAction(
+                        id = "member-call",
+                        label = callLabel,
+                        systemSymbol = "phone",
+                        onClick = onStartCall,
+                        icon = RaftLucideIconName.Phone,
+                    )
+                )
+            }
+            if (onOpenLounge != null) {
+                add(
+                    RaftNativeNavBarAction(
+                        id = "member-lounge",
+                        label = loungeLabel,
+                        systemSymbol = AgentLoungeSystemSymbol,
+                        onClick = onOpenLounge,
+                        enabled = !loungeOpening,
+                        icon = AgentLoungeIcon,
+                    )
+                )
+            }
+            if (onOpenDirectMessage != null) {
+                add(
+                    RaftNativeNavBarAction(
+                        id = "member-message",
+                        label = messageLabel,
+                        systemSymbol = "message",
+                        onClick = onOpenDirectMessage,
+                        enabled = !directMessageOpening,
+                        priority = Int.MAX_VALUE,
+                        icon = RaftLucideIconName.DirectMessage,
+                    )
+                )
+            }
+        }
+    if (onRequestManagementMenu == null) return reachActions
+    // At most 1 reach action + Manage => 2 trailing buttons total, no native overflow ⋯ synthesized.
+    if (reachActions.size <= 1) {
+        return reachActions +
+            RaftNativeNavBarAction(
+                id = "member-manage",
+                label = moreLabel,
+                systemSymbol = "ellipsis",
+                onClick = onRequestManagementMenu,
+                icon = RaftLucideIconName.EllipsisVertical,
+            )
+    }
+    // 2+ reach actions + Manage => promote primary action (Message if present, else first) to Trailing
+    // and fold the remaining reach actions + Manage (styled as Settings after a divider) into native ⋯
+    // so UIKit never renders a `⋯` row inside `⋯` or two `⋯` buttons side-by-side.
+    val primaryId = if (onOpenDirectMessage != null) "member-message" else reachActions.first().id
+    val foldedReach =
+        reachActions.map { action ->
+            if (action.id == primaryId) {
+                action.copy(placement = RaftNativeNavBarPlacement.Trailing, priority = Int.MAX_VALUE)
+            } else {
+                action.copy(placement = RaftNativeNavBarPlacement.Overflow, priority = 0)
+            }
+        }
+    val hasOverflowReach = foldedReach.any { it.placement == RaftNativeNavBarPlacement.Overflow }
+    return foldedReach +
+        RaftNativeNavBarAction(
+            id = "member-manage",
+            label = manageLabel,
+            systemSymbol = "gearshape",
+            onClick = onRequestManagementMenu,
+            placement = RaftNativeNavBarPlacement.Overflow,
+            icon = RaftLucideIconName.Settings,
+            dividerBefore = hasOverflowReach,
+        )
 }
 
 /**

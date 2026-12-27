@@ -128,10 +128,15 @@ internal fun ArtifactsHomeScreen(
     /** Artifact currently open in the wide split viewer column; null when closed or on narrow viewports. */
     currentArtifactId: String? = null,
 ) {
+    val nativeCountSubtitle =
+        state.counts?.let { counts ->
+            artifactsHomeCountLine(counts.total, counts.filtered, state.countsNarrowed)
+        }
     RaftDesignSystemTheme {
         SettingsDetailShell(
             title = stringResource(Res.string.artifacts_dashboard_title),
             subtitle = "",
+            nativeSubtitle = nativeCountSubtitle,
             onBack = onBack,
             titleContent = { ArtifactsHomeTitle(state) },
             trailingContent = null,

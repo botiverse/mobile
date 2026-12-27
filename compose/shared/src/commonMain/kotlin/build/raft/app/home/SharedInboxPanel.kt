@@ -15,6 +15,7 @@ import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
 import build.raft.app.shell.AppShellScrollToTopRequestFence
+import build.raft.app.shell.LocalRaftNativeNavBar
 import build.raft.app.shell.RaftAppShellBodyTopBanner
 import build.raft.app.shell.RaftAppShellScope
 import build.raft.app.shell.rememberRaftAppShellScope
@@ -2321,6 +2322,15 @@ internal fun SharedActivityHeader(
         } else {
             null
         }
+    val nativeNavBarActive = LocalRaftNativeNavBar.current != null
+    val effectiveSubtitleContent = subtitleContent.takeUnless { nativeNavBarActive }
+    val nativeSubtitle = subtitle.takeUnless { it == RaftHeaderBlankSubtitle }
+    val nativeOnSubtitleClick: (() -> Unit)? =
+        if (interactiveCounts && totalUnreadCount != null) {
+            if (toAnswerCount > 0) onSelectToAnswerFilter else onSelectUnreadFilter
+        } else {
+            null
+        }
     val headerModifier = Modifier.testTag("inbox-header")
     if (mainTab && RaftTheme.scale == RaftScale.Wide) {
         // The wide layout's Activity column (web TabRootBar from `md` up, "the same head as every
@@ -2329,7 +2339,9 @@ internal fun SharedActivityHeader(
         RaftTopPageHeader(
             title = stringResource(Res.string.tab_activity),
             subtitle = subtitle,
-            subtitleContent = subtitleContent,
+            subtitleContent = effectiveSubtitleContent,
+            nativeSubtitle = nativeSubtitle,
+            nativeOnSubtitleClick = nativeOnSubtitleClick,
             backgroundColor = RaftColor.Canvas,
             modifier = headerModifier,
             topSafeAreaOverride = topSafeAreaPadding,
@@ -2353,7 +2365,9 @@ internal fun SharedActivityHeader(
         RaftTopPageHeader(
             title = stringResource(Res.string.tab_activity),
             subtitle = subtitle,
-            subtitleContent = subtitleContent,
+            subtitleContent = effectiveSubtitleContent,
+            nativeSubtitle = nativeSubtitle,
+            nativeOnSubtitleClick = nativeOnSubtitleClick,
             modifier = headerModifier,
             topSafeAreaOverride = topSafeAreaPadding,
             contentStartPadding = 16.dp,
@@ -2370,7 +2384,9 @@ internal fun SharedActivityHeader(
     RaftPanelBackHeader(
         title = stringResource(Res.string.home_nav_activity),
         subtitle = subtitle,
-        subtitleContent = subtitleContent,
+        subtitleContent = effectiveSubtitleContent,
+        nativeSubtitle = nativeSubtitle,
+        nativeOnSubtitleClick = nativeOnSubtitleClick,
         onBack = onClose,
         modifier = headerModifier,
         topSafeArea = topSafeAreaPadding,

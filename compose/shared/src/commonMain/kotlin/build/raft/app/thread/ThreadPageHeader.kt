@@ -40,6 +40,8 @@ import build.raft.app.RaftAgentStatusIndicatorState
 import build.raft.app.RaftAgentStatusResolver
 import build.raft.app.RaftAppAvatar
 import build.raft.app.members.RaftAppBotBadge
+import build.raft.app.members.RaftAppBotBadgeLabel
+import build.raft.app.members.raftAppBotBadgeLabel
 import build.raft.app.RaftAppRadius
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftAppStroke
@@ -742,49 +744,70 @@ internal fun ThreadPageHeader(
     if (nativeLevelDialogOpen && nativeLevelTarget != null) {
         RaftNotificationLevelDialog(target = nativeLevelTarget, onDismiss = { nativeLevelDialogOpen = false })
     }
+    val nativeNavBarDrawn = LocalRaftNativeNavBar.current != null
+    val nativeFollowersActive =
+        nativeNavBarDrawn &&
+            showHeaderActions &&
+            LocalRaftPaneGridHeadTabs.current == null &&
+            !controlsInColumn &&
+            !paneCloses &&
+            !raftEffectivePaneContext().isEmbeddedInWidePane
+    val nativeFollowersAnchorRef = remember { RaftLiveRootAnchorRef("thread_header_native_followers_fold") }
+    val nativeFollowersFoldSlot =
+        remember(nativeFollowersAnchorRef) {
+            ThreadAgentFollowersFoldSlot(nativeFollowersAnchorRef).apply { folded = true }
+        }
+    if (nativeFollowersActive) {
+        CompositionLocalProvider(LocalThreadAgentFollowersFoldSlot provides nativeFollowersFoldSlot) {
+            agentFollowersHeader()
+        }
+    }
+    val nativeFollowersAction =
+        if (nativeFollowersActive && nativeFollowersFoldSlot.hasFollowers) {
+            nativeFollowersFoldSlot.openFromMenu?.let { openFollowers ->
+                RaftNativeNavBarAction(
+                    id = THREAD_FOLLOWERS_MENU_ITEM_ID,
+                    label = stringResource(Res.string.thread_followers_title),
+                    systemSymbol = "person.2",
+                    onClick = openFollowers,
+                    placement = RaftNativeNavBarPlacement.Overflow,
+                    icon = RaftLucideIconName.Users,
+                )
+            }
+        } else {
+            null
+        }
+    val nativeLevelAction =
+        nativeLevelTarget?.let {
+            RaftNativeNavBarAction(
+                id = NOTIFICATION_LEVEL_MENU_ITEM_ID,
+                label = nativeLevelLabel,
+                systemSymbol = "bell",
+                onClick = { nativeLevelDialogOpen = true },
+                placement = RaftNativeNavBarPlacement.Overflow,
+                icon = nativeLevelIcon,
+            )
+        }
     val nativeNavBarActions =
         if (!showActions) {
             emptyList()
         } else {
-            val baseActions =
-                foldPhoneConversationNativeNavBarActions(
-                    actions =
-                        applyThreadHeaderNativeNavBarCheckedState(
-                            actions = nativeSideActions.toRaftNativeNavBarActions(),
-                            sideCardToggles = sideCardToggles,
-                            settingsOpen = settingsOpen,
-                        ),
-                    foldForPhone = !wideWindow && isTopLevelConversation,
-                    primaryConfig = phoneHeaderPrimaryConfig,
+            val arranged =
+                buildThreadHeaderNativeNavBarActions(
+                    sideActions = nativeSideActions.toRaftNativeNavBarActions(),
+                    isTopLevelConversation = isTopLevelConversation,
+                    taskConversation = taskConversation,
+                    wideWindow = wideWindow,
+                    sideCardToggles = sideCardToggles,
+                    settingsOpen = settingsOpen,
+                    phoneHeaderPrimaryConfig = phoneHeaderPrimaryConfig,
+                    followersAction = nativeFollowersAction,
+                    notificationLevelAction = nativeLevelAction,
                 )
-            val withLevel =
-                if (nativeLevelTarget == null) {
-                    baseActions
-                } else {
-                    val levelAction =
-                        RaftNativeNavBarAction(
-                            NOTIFICATION_LEVEL_MENU_ITEM_ID,
-                            nativeLevelLabel,
-                            "bell",
-                            { nativeLevelDialogOpen = true },
-                            placement = RaftNativeNavBarPlacement.Overflow,
-                            icon = nativeLevelIcon,
-                        )
-                    val deleteIndex = baseActions.indexOfFirst { it.id == DELETE_TASK_MENU_ITEM_ID }
-                    if (deleteIndex >= 0) {
-                        buildList {
-                            addAll(baseActions.subList(0, deleteIndex))
-                            add(levelAction)
-                            addAll(baseActions.subList(deleteIndex, baseActions.size))
-                        }
-                    } else {
-                        baseActions + levelAction
-                    }
-                }
             wrapThreadHeaderNativeNavBarActionsForAnalytics(
-                actions = withLevel,
+                actions = arranged,
                 conversation = headerConversation,
-                compact = baseCompact || withLevel.any { it.placement == RaftNativeNavBarPlacement.Overflow },
+                compact = baseCompact || arranged.any { it.placement == RaftNativeNavBarPlacement.Overflow },
                 settingsOpen = settingsOpen,
                 focusModeActive = focusModeActive,
                 threadFollowed = threadFollowed,
@@ -860,11 +883,56 @@ internal fun ThreadPageHeader(
             else -> null
         }
     val taskStatusBadgeLabel = taskConversationChrome?.status?.localizedLabel()
+    val dmAppBotBadgeLabel =
+        dmAppBot?.let { bot ->
+            when (val label = raftAppBotBadgeLabel(bot.appName, localizedHeaderTitle)) {
+                RaftAppBotBadgeLabel.Bot -> stringResource(Res.string.member_label_app)
+                is RaftAppBotBadgeLabel.BotWithApp -> stringResource(Res.string.member_label_app_with_app, label.appName)
+            }
+        }
+    val dmAgentNativeStatus =
+        if ((nativeNavBarDrawn || LocalRaftNativeNavBarScript.current != null) && dmAppBot == null && dmAgentActivity != null) {
+            val dmAgentId = headerDisplay.dmAgentActivityMemberId()
+            val dmAgentServerId =
+                headerDisplay.dmPeerIdentity?.sourceServerId?.value
+                    ?: LocalThreadViewerServerId.current
+            val openAgentMove: (() -> Unit)? =
+                headerDisplay.dmPeerIdentity?.let { identity ->
+                    {
+                        build.raft.app.agents.AgentRevealMoveSignals.requestRevealMove(identity.memberId.value)
+                        onOpenMemberProfile(identity)
+                    }
+                }
+            rememberThreadDmAgentNativeStatus(
+                state = dmAgentActivity,
+                agentName = localizedHeaderTitle,
+                onOpenComputer = onOpenComputer,
+                serverId = dmAgentServerId,
+                agentId = dmAgentId,
+                onOpenAgentMove = openAgentMove,
+            )
+        } else {
+            null
+        }
+    val effectiveNativeHeaderSubtitle =
+        nativeHeaderSubtitle?.takeIf { it.isNotBlank() } ?: dmAgentNativeStatus?.label
+    val nativeHeaderBadge =
+        taskStatusBadgeLabel
+            ?: dmAppBotBadgeLabel
+            ?: dmAgentNativeStatus?.label?.takeIf { !nativeHeaderSubtitle.isNullOrBlank() }
+    val nativeCopyText =
+        if (taskConversationChrome != null) {
+            null
+        } else {
+            loungeTitle?.takeIf { loungeHeader != null }
+                ?: threadHeaderCopyText(headerDisplay.title, headerDisplay.surfaceKind)
+        }
     val headerDensity = LocalDensity.current
     var headerWidthDp by remember { mutableStateOf(0f) }
     val headRowTabs = LocalRaftPaneGridHeadTabs.current
     RaftTopPageHeader(
         title = nativeHeaderTitle,
+        titleCopyText = nativeCopyText,
         modifier =
             Modifier.onSizeChanged { size ->
                 val measured = with(headerDensity) { size.width.toDp().value }
@@ -872,7 +940,7 @@ internal fun ThreadPageHeader(
             },
         headerStatus = headerStatus,
         headerStatusShowDelayMillis = headerStatusShowDelayMillis,
-        nativeSubtitle = nativeHeaderSubtitle,
+        nativeSubtitle = effectiveNativeHeaderSubtitle,
         nativeOnTitleClick = nativeHeaderTitleClick,
         nativeOnSubtitleClick =
             when {
@@ -888,7 +956,22 @@ internal fun ThreadPageHeader(
                         onOpenInChannel()
                     }
                 }
+                nativeHeaderSubtitle.isNullOrBlank() && dmAgentNativeStatus?.onClick != null -> dmAgentNativeStatus.onClick
                 else -> null
+            },
+        nativeSpacerOverlay =
+            if (nativeFollowersActive) {
+                {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 12.dp)
+                            .size(1.dp)
+                            .raftCaptureLiveRootAnchor(nativeFollowersAnchorRef)
+                    )
+                }
+            } else {
+                null
             },
         nativePreservePrefilledActions = preserveNativePrefilledActions,
         nativeOnBack = trackedBack.takeIf { showsBack && !controlsInColumn },
@@ -927,7 +1010,7 @@ internal fun ThreadPageHeader(
                             RaftNativeNavBarTitleLeading.Channel(headerDisplay.channelKindGlyph)
                         else -> null
                     },
-                badge = taskStatusBadgeLabel,
+                badge = nativeHeaderBadge,
                 refreshing = false,
                 chevron =
                     when {
@@ -937,6 +1020,7 @@ internal fun ThreadPageHeader(
                             if (pullOpen) RaftNativeNavBarTitleChevron.Up else RaftNativeNavBarTitleChevron.Down
                         else -> null
                     },
+                copyText = nativeCopyText,
             ),
         backgroundColor = RaftColor.Canvas,
         topSafeAreaOverride = topSafeArea,
@@ -1911,6 +1995,186 @@ internal fun threadHeaderSideColumnActionsForPayload(
             add(raftSideColumnLucideAction(DELETE_TASK_MENU_ITEM_ID, labels.deleteTaskLabel, RaftLucideIconName.Trash2, onDeleteTask, priority = -1))
         }
     }
+}
+
+/**
+ * Pure builder for [ThreadPageHeader]'s iOS native navigation bar actions:
+ * - Top-level conversations fold via [foldPhoneConversationNativeNavBarActions] on phone.
+ * - Reply threads and task conversations fold all non-Focus commands into `⋯` on phone (matching
+ *   Compose's `ThreadHeaderFocusModeMenu`), inserting [followersAction] and [notificationLevelAction]
+ *   with exact `dividerBefore` section separators and marking [DELETE_TASK_MENU_ITEM_ID] as
+ *   `destructive = true`.
+ */
+internal fun buildThreadHeaderNativeNavBarActions(
+    sideActions: List<RaftNativeNavBarAction>,
+    isTopLevelConversation: Boolean,
+    taskConversation: Boolean,
+    wideWindow: Boolean,
+    sideCardToggles: ThreadHeaderSideCardToggles?,
+    settingsOpen: Boolean,
+    phoneHeaderPrimaryConfig: PhoneConversationHeaderPrimaryConfig = PhoneConversationHeaderPrimaryConfig.Default,
+    followersAction: RaftNativeNavBarAction? = null,
+    notificationLevelAction: RaftNativeNavBarAction? = null,
+): List<RaftNativeNavBarAction> {
+    val checked =
+        applyThreadHeaderNativeNavBarCheckedState(
+            actions = sideActions,
+            sideCardToggles = sideCardToggles,
+            settingsOpen = settingsOpen,
+        )
+    if (isTopLevelConversation) {
+        val folded =
+            foldPhoneConversationNativeNavBarActions(
+                actions = checked,
+                foldForPhone = !wideWindow,
+                primaryConfig = phoneHeaderPrimaryConfig,
+            )
+        if (notificationLevelAction == null) return folded
+        val hasOverflowBefore = folded.any { it.placement == RaftNativeNavBarPlacement.Overflow }
+        return folded +
+            notificationLevelAction.copy(
+                placement = RaftNativeNavBarPlacement.Overflow,
+                dividerBefore = hasOverflowBefore,
+            )
+    }
+
+    val attentionIds =
+        setOf(
+            FOLLOW_THREAD_MENU_ITEM_ID,
+            MARK_THREAD_UNREAD_MENU_ITEM_ID,
+            PIN_ACTIVITY_MENU_ITEM_ID,
+        )
+    val baseArranged =
+        checked.map { action ->
+            val placement =
+                if (!wideWindow && action.id != FOCUS_MODE_MENU_ITEM_ID) {
+                    RaftNativeNavBarPlacement.Overflow
+                } else {
+                    action.placement
+                }
+            val destructive = action.destructive || action.id == DELETE_TASK_MENU_ITEM_ID
+            action.copy(placement = placement, destructive = destructive)
+        }
+    val deleteIndex = baseArranged.indexOfFirst { it.id == DELETE_TASK_MENU_ITEM_ID }
+    val withExtras =
+        buildList {
+            if (deleteIndex >= 0) {
+                addAll(baseArranged.subList(0, deleteIndex))
+                followersAction?.let { add(it.copy(placement = RaftNativeNavBarPlacement.Overflow)) }
+                notificationLevelAction?.let { add(it.copy(placement = RaftNativeNavBarPlacement.Overflow)) }
+                addAll(baseArranged.subList(deleteIndex, baseArranged.size))
+            } else {
+                addAll(baseArranged)
+                followersAction?.let { add(it.copy(placement = RaftNativeNavBarPlacement.Overflow)) }
+                notificationLevelAction?.let { add(it.copy(placement = RaftNativeNavBarPlacement.Overflow)) }
+            }
+        }
+    var seenOverflow = false
+    var seenAttentionInOverflow = false
+    var needConversationDivider = false
+    return withExtras.map { action ->
+        if (action.placement != RaftNativeNavBarPlacement.Overflow) {
+            action
+        } else {
+            val divider =
+                when (action.id) {
+                    in attentionIds -> {
+                        seenAttentionInOverflow = true
+                        if (!taskConversation) needConversationDivider = true
+                        false
+                    }
+                    NOTIFICATION_LEVEL_MENU_ITEM_ID,
+                    DELETE_TASK_MENU_ITEM_ID -> seenOverflow
+                    else -> {
+                        val useDivider = needConversationDivider && seenAttentionInOverflow
+                        needConversationDivider = false
+                        useDivider
+                    }
+                }
+            seenOverflow = true
+            action.copy(
+                dividerBefore = divider,
+                destructive = action.destructive || action.id == DELETE_TASK_MENU_ITEM_ID,
+            )
+        }
+    }
+}
+
+internal data class ThreadDmAgentNativeStatus(
+    val label: String,
+    val onClick: (() -> Unit)? = null,
+)
+
+/**
+ * Mirrors [ThreadDmAgentActivity]'s exact precedence for the iOS native navigation bar (tool stuck,
+ * retired runtime, readiness / offline computer link, sign-in needed, attention, delivery hold,
+ * moving link, and live status label / update-required computer link).
+ */
+@Composable
+internal fun rememberThreadDmAgentNativeStatus(
+    state: RaftAgentStatusIndicatorState,
+    agentName: String? = null,
+    onOpenComputer: ((String) -> Unit)? = null,
+    serverId: String? = null,
+    agentId: String? = null,
+    onOpenAgentMove: (() -> Unit)? = null,
+): ThreadDmAgentNativeStatus {
+    val toolStuck = state.visibleToolStuck()
+    if (toolStuck != null) {
+        return ThreadDmAgentNativeStatus(label = localizedAgentToolStuckText(toolStuck))
+    }
+    val runtimeRetired = rememberAgentRuntimeRetiredState(state)
+    if (runtimeRetired != null) {
+        return ThreadDmAgentNativeStatus(label = runtimeRetired.shortText)
+    }
+    val readinessCopy = rememberAgentReadinessDisplayCopy(state)
+    if (readinessCopy != null) {
+        val openComputerMachineId =
+            state.machineId?.trim()?.takeIf {
+                it.isNotEmpty() &&
+                    onOpenComputer != null &&
+                    (readinessCopy.code == "computer_offline" || readinessCopy.code == "computer_too_old")
+            }
+        return ThreadDmAgentNativeStatus(
+            label = readinessCopy.title,
+            onClick = openComputerMachineId?.let { id -> { onOpenComputer?.invoke(id) } },
+        )
+    }
+    val signInResolution = rememberAgentRuntimeSignInResolution(state, fallbackName = agentName)
+    val signIn = signInResolution.state
+    if (signIn != null) {
+        return ThreadDmAgentNativeStatus(label = signIn.shortText)
+    }
+    val effectiveState = state.withoutClearedLoginRequiredAttention(signInResolution.clearedByLiveLogin)
+    val attentionParts = rememberAgentAttentionParts(effectiveState)
+    if (attentionParts != null) {
+        return ThreadDmAgentNativeStatus(label = attentionParts.short)
+    }
+    val deliveryHold = rememberAgentDeliveryHoldView(effectiveState)
+    if (deliveryHold != null) {
+        return ThreadDmAgentNativeStatus(label = deliveryHold.shortText)
+    }
+    if (effectiveState.moving) {
+        val movingText =
+            build.raft.app.agents.rememberAgentMovingText(
+                serverId = serverId,
+                agentId = agentId,
+                moving = true,
+            )
+        return ThreadDmAgentNativeStatus(label = movingText, onClick = onOpenAgentMove)
+    }
+    val label = effectiveState.localizedMemberStatusLabel()
+    val openComputerMachineId =
+        effectiveState.machineId?.trim()?.takeIf {
+            it.isNotEmpty() &&
+                !effectiveState.external &&
+                onOpenComputer != null &&
+                effectiveState.blocked == AgentBlockedState.ComputerUpdateRequired
+        }
+    return ThreadDmAgentNativeStatus(
+        label = label,
+        onClick = openComputerMachineId?.let { id -> { onOpenComputer?.invoke(id) } },
+    )
 }
 
 /**

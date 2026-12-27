@@ -2,12 +2,21 @@
 
 package build.raft.app.shell
 
+import build.raft.app.AgentLoungeConversationSide
+import build.raft.app.AgentLoungeConversationSwitch
 import build.raft.app.CHANNEL_SETTINGS_PAGE
 import build.raft.app.RaftAvatarKind
 import build.raft.app.RaftThreadSurfaceKind
+import build.raft.app.SETTINGS_COMPUTER_ID
+import build.raft.app.SETTINGS_COMPUTERS_PAGE
+import build.raft.app.agentConversationNativeTitleMenu
 import build.raft.app.agentLoungeLookupChannelId
 import build.raft.app.agentLoungeTitleNow
+import build.raft.app.members.MEMBERS_PAGE
+import build.raft.app.members.MEMBER_DETAIL_PAGE
 import build.raft.app.members.appBotIdentityOrNull
+import build.raft.app.members.detailHandle
+import build.raft.app.members.toRaftMemberDetailPayload
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.data.AGENT_LOUNGE_FEATURE_FLAG_KEY
 import build.raft.app.data.RaftAgentLounge
@@ -19,20 +28,43 @@ import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.agentLoungeEnabled
 import build.raft.app.model.MemberKind
 import build.raft.app.model.ServerId
+import build.raft.app.model.avatarWireValueForAvatarSlot
 import build.raft.app.optString
 import build.raft.app.raftAvatarKind
+import build.raft.app.raftAvatarName
 import build.raft.app.resources.Res
 import build.raft.app.resources.agent_lounge_audience_notice
 import build.raft.app.resources.agent_lounge_label
 import build.raft.app.resources.agent_lounge_private_audience_notice
+import build.raft.app.resources.agent_lounge_private_chat_label
+import build.raft.app.resources.agent_lounge_view_profile
 import build.raft.app.resources.channel_details_open
 import build.raft.app.resources.channel_details_title
 import build.raft.app.resources.conversation_details_open
 import build.raft.app.resources.desc
+import build.raft.app.resources.drafts_title
 import build.raft.app.resources.format
+import build.raft.app.resources.home_nav_activity
 import build.raft.app.resources.raftCurrentUiLocaleTag
 import build.raft.app.resources.resolve
+import build.raft.app.resources.saved_title
+import build.raft.app.resources.settings_about_title
+import build.raft.app.resources.settings_account_title
+import build.raft.app.resources.settings_appearance_title
+import build.raft.app.resources.settings_computers_detail_computer
+import build.raft.app.resources.settings_computers_title
+import build.raft.app.resources.settings_developer_api_environment
+import build.raft.app.resources.settings_developer_title
+import build.raft.app.resources.settings_diagnostics_title
+import build.raft.app.resources.settings_feedback_tickets_new_feedback
+import build.raft.app.resources.settings_language_region_title
+import build.raft.app.resources.settings_notifications_title
+import build.raft.app.resources.settings_open_source_licenses_title
+import build.raft.app.resources.settings_server_profile_title
+import build.raft.app.resources.settings_storage_title
+import build.raft.app.resources.settings_theme_title
 import build.raft.app.resources.settings_title
+import build.raft.app.resources.settings_voice_dictation_title
 import build.raft.app.resources.task_conversation_search
 import build.raft.app.resources.task_conversation_view_in_channel
 import build.raft.app.resources.thread_action_search
@@ -45,8 +77,19 @@ import build.raft.app.resources.thread_members_heading
 import build.raft.app.resources.thread_reply_title
 import build.raft.app.resources.thread_side_card_files_open
 import build.raft.app.resources.thread_side_card_tasks_open
+import build.raft.app.settings.HOME_ACTIVITY_PAGE
+import build.raft.app.settings.HOME_DRAFTS_PAGE
+import build.raft.app.settings.HOME_SAVED_PAGE
+import build.raft.app.settings.SETTINGS_ACCOUNT_PAGE
+import build.raft.app.settings.SETTINGS_HANDS_FEEDBACK_PAGE
+import build.raft.app.settings.SETTINGS_HOME_PAGE
+import build.raft.app.settings.SETTINGS_NATIVE_DETAIL_PAGE
+import build.raft.app.settings.SETTINGS_STORAGE_PAGE
+import build.raft.app.settings.SettingsNativeDetailPage
+import build.raft.app.settings.settingsNativeDetailRoute
 import build.raft.app.shouldShowAgentLoungeConversationSwitch
 import build.raft.app.thread.ConversationSideCard
+import build.raft.app.thread.FOCUS_MODE_MENU_ITEM_ID
 import build.raft.app.thread.PhoneConversationHeaderPrimaryConfig
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.THREAD_MEMBERS_PAGE
@@ -114,7 +157,47 @@ internal data class RaftNativeNavBarPrefillStrings(
     val searchConversationLabel: String = searchLabel,
     val channelDetailsOpenLabel: String = settingsLabel,
     val conversationDetailsOpenLabel: String = settingsLabel,
+    val privateChatLabel: String = "Private chat",
+    val viewProfileLabel: String = "View profile",
+    val activityTitle: String = "Activity",
+    val savedTitle: String = "Saved",
+    val draftsTitle: String = "Drafts",
+    val accountTitle: String = "Account",
+    val storageTitle: String = "Storage",
+    val computersTitle: String = "Computers",
+    val computerDetailTitle: String = "Computer",
+    val handsFeedbackTitle: String = "Send feedback",
+    val nativeDetailTitleForPage: (SettingsNativeDetailPage, String?) -> String = ::defaultSettingsNativeDetailPrefillTitle,
 )
+
+private fun defaultSettingsNativeDetailPrefillTitle(
+    page: SettingsNativeDetailPage,
+    itemId: String?,
+): String =
+    when (page) {
+        SettingsNativeDetailPage.LanguageRegion -> Res.string.settings_language_region_title.desc().resolve()
+        SettingsNativeDetailPage.Appearance -> Res.string.settings_appearance_title.desc().resolve()
+        SettingsNativeDetailPage.Notifications,
+        SettingsNativeDetailPage.ServerNotifications -> Res.string.settings_notifications_title.desc().resolve()
+        SettingsNativeDetailPage.VoiceDictation -> Res.string.settings_voice_dictation_title.desc().resolve()
+        SettingsNativeDetailPage.Theme -> Res.string.settings_theme_title.desc().resolve()
+        SettingsNativeDetailPage.Server -> Res.string.settings_server_profile_title.desc().resolve()
+        SettingsNativeDetailPage.About -> Res.string.settings_about_title.desc().resolve()
+        SettingsNativeDetailPage.Developer -> Res.string.settings_developer_title.desc().resolve()
+        SettingsNativeDetailPage.OpenSourceLicenses -> Res.string.settings_open_source_licenses_title.desc().resolve()
+        SettingsNativeDetailPage.ApiEnvironment -> Res.string.settings_developer_api_environment.desc().resolve()
+        SettingsNativeDetailPage.Diagnostics -> Res.string.settings_diagnostics_title.desc().resolve()
+        SettingsNativeDetailPage.LocalFeatureOverrides -> "Local Feature Overrides"
+        SettingsNativeDetailPage.LocalFeatureOverride ->
+            itemId
+                .orEmpty()
+                .replace(Regex("_v[0-9]+$"), "")
+                .split('_')
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+                .replaceFirstChar { it.uppercase() }
+                .ifBlank { "Local Feature Override" }
+    }
 
 private object RaftNativeNavBarPrefillStringCache {
     private val lock = SynchronizedObject()
@@ -164,6 +247,16 @@ private fun defaultNativeNavBarPrefillStrings(): RaftNativeNavBarPrefillStrings 
             searchConversationLabel = Res.string.thread_action_search_conversation.desc().resolve(),
             channelDetailsOpenLabel = Res.string.channel_details_open.desc().resolve(),
             conversationDetailsOpenLabel = Res.string.conversation_details_open.desc().resolve(),
+            privateChatLabel = Res.string.agent_lounge_private_chat_label.desc().resolve(),
+            viewProfileLabel = Res.string.agent_lounge_view_profile.desc().resolve(),
+            activityTitle = Res.string.home_nav_activity.desc().resolve(),
+            savedTitle = Res.string.saved_title.desc().resolve(),
+            draftsTitle = Res.string.drafts_title.desc().resolve(),
+            accountTitle = Res.string.settings_account_title.desc().resolve(),
+            storageTitle = Res.string.settings_storage_title.desc().resolve(),
+            computersTitle = Res.string.settings_computers_title.desc().resolve(),
+            computerDetailTitle = Res.string.settings_computers_detail_computer.desc().resolve(),
+            handsFeedbackTitle = Res.string.settings_feedback_tickets_new_feedback.desc().resolve(),
         )
     }
 
@@ -171,31 +264,57 @@ internal fun buildNativeNavBarPrefillHead(
     pageName: String,
     pageDataJson: String,
     strings: RaftNativeNavBarPrefillStrings? = null,
-): RaftNativeNavBarHead? =
-    when (pageName) {
+): RaftNativeNavBarHead? {
+    val resolvedStrings by lazy { strings ?: defaultNativeNavBarPrefillStrings() }
+    fun simpleBackHead(
+        title: String,
+        onTitleClick: (() -> Unit)? = null,
+    ): RaftNativeNavBarHead =
+        RaftNativeNavBarHead(
+            title = title,
+            subtitle = null,
+            actions = emptyList(),
+            extras = RaftNativeNavBarTitleExtras(),
+            onBack = {},
+            onTitleClick = onTitleClick,
+        )
+    return when (pageName) {
         THREAD_PAGE ->
             buildThreadNativeNavBarPrefillFromPageData(
                 pageDataJson = pageDataJson,
-                strings = strings ?: defaultNativeNavBarPrefillStrings(),
+                strings = resolvedStrings,
             )
-        THREAD_MEMBERS_PAGE ->
-            RaftNativeNavBarHead(
-                title = (strings ?: defaultNativeNavBarPrefillStrings()).membersTitle,
-                subtitle = null,
-                actions = emptyList(),
-                extras = RaftNativeNavBarTitleExtras(),
-                onBack = {},
-            )
-        CHANNEL_SETTINGS_PAGE ->
-            RaftNativeNavBarHead(
-                title = (strings ?: defaultNativeNavBarPrefillStrings()).channelDetailsTitle,
-                subtitle = null,
-                actions = emptyList(),
-                extras = RaftNativeNavBarTitleExtras(),
-                onBack = {},
-            )
+        THREAD_MEMBERS_PAGE,
+        MEMBERS_PAGE -> simpleBackHead(resolvedStrings.membersTitle)
+        MEMBER_DETAIL_PAGE -> buildMemberDetailNativeNavBarPrefillFromPageData(pageDataJson = pageDataJson)
+        CHANNEL_SETTINGS_PAGE -> simpleBackHead(resolvedStrings.channelDetailsTitle)
+        HOME_ACTIVITY_PAGE -> simpleBackHead(resolvedStrings.activityTitle)
+        HOME_SAVED_PAGE -> simpleBackHead(resolvedStrings.savedTitle)
+        HOME_DRAFTS_PAGE -> simpleBackHead(resolvedStrings.draftsTitle)
+        SETTINGS_HOME_PAGE -> simpleBackHead(resolvedStrings.settingsLabel, onTitleClick = {})
+        SETTINGS_ACCOUNT_PAGE -> simpleBackHead(resolvedStrings.accountTitle)
+        SETTINGS_STORAGE_PAGE -> simpleBackHead(resolvedStrings.storageTitle)
+        SETTINGS_HANDS_FEEDBACK_PAGE -> simpleBackHead(resolvedStrings.handsFeedbackTitle)
+        SETTINGS_COMPUTERS_PAGE -> {
+            val machineId =
+                runCatching { JSONObject(pageDataJson).optString(SETTINGS_COMPUTER_ID).trim() }
+                    .getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+            simpleBackHead(if (machineId != null) resolvedStrings.computerDetailTitle else resolvedStrings.computersTitle)
+        }
+        SETTINGS_NATIVE_DETAIL_PAGE -> {
+            val route =
+                runCatching { settingsNativeDetailRoute(JSONObject(pageDataJson)) }
+                    .getOrNull()
+            val title =
+                if (route != null) {
+                    resolvedStrings.nativeDetailTitleForPage(route.page, route.itemId)
+                } else {
+                    resolvedStrings.settingsLabel
+                }
+            simpleBackHead(title)
+        }
         RAFT_APP_SHELL_SERVER_PAGE -> {
-            val resolvedStrings = strings ?: defaultNativeNavBarPrefillStrings()
             val tab =
                 runCatching { JSONObject(pageDataJson).optString(RAFT_APP_SHELL_SERVER_PAGE_TAB) }
                     .getOrNull()
@@ -207,12 +326,8 @@ internal fun buildNativeNavBarPrefillHead(
                     else -> null
                 }
             title?.let {
-                RaftNativeNavBarHead(
+                simpleBackHead(
                     title = it,
-                    subtitle = null,
-                    actions = emptyList(),
-                    extras = RaftNativeNavBarTitleExtras(),
-                    onBack = {},
                     // Settings wires the 7-tap developer unlock onto its native title (`SettingsHubPage`).
                     onTitleClick = ({}).takeIf { tab == AppShellServerTabKey },
                 )
@@ -220,6 +335,42 @@ internal fun buildNativeNavBarPrefillHead(
         }
         else -> null
     }
+}
+
+private fun buildMemberDetailNativeNavBarPrefillFromPageData(
+    pageDataJson: String,
+): RaftNativeNavBarHead? {
+    val params = runCatching { JSONObject(pageDataJson) }.getOrNull() ?: return null
+    val payload = runCatching { params.toRaftMemberDetailPayload() }.getOrNull() ?: return null
+    val identity = payload.identity ?: return null
+    val storeScope = params.raftConversationStoreScope(RaftShellStoreScope.Legacy.shellInstanceId)
+    val sharedStores = RaftSharedStoreRegistry.currentOrNull() ?: return null
+    val routeOwner = params.authenticatedRouteOwnerOrNull()
+    val liveOwner = sharedStores.currentAuthenticatedRouteOwner(storeScope)
+    val serverId =
+        identity.sourceServerId
+            ?: threadHeaderProjectionServerId(
+                sessionServerId = liveOwner?.serverId ?: routeOwner?.serverId,
+                scopeInitialServerId = storeScope.initialServerId,
+            )?.let(::ServerId)
+            ?: return null
+    val member = sharedStores.serverMembersStore(storeScope).memberProfile(serverId, identity.memberId.value) ?: return null
+    val displayName = member.displayName.trim().takeIf { it.isNotEmpty() } ?: return null
+    val handle = member.detailHandle.takeIf { it.isNotBlank() }
+    val leading =
+        RaftNativeNavBarTitleLeading.Avatar(
+            label = member.raftAvatarName(),
+            avatarWireValue = member.avatarWireValueForAvatarSlot(),
+            kind = raftAvatarKind(member.kind),
+        )
+    return RaftNativeNavBarHead(
+        title = displayName,
+        subtitle = handle,
+        actions = emptyList(),
+        extras = RaftNativeNavBarTitleExtras(leading = leading, copyText = displayName),
+        onBack = {},
+    )
+}
 
 private fun buildThreadNativeNavBarPrefillFromPageData(
     pageDataJson: String,
@@ -466,16 +617,50 @@ internal fun buildThreadNativeNavBarPrefillHead(
             sideCardActions = sideCardActions,
         ).toRaftNativeNavBarActions()
     val actions =
-        foldPhoneConversationNativeNavBarActions(
-            actions = rawActions,
-            foldForPhone = isTopLevelConversation,
-            primaryConfig = phoneHeaderPrimaryConfig,
-        )
+        if (isTopLevelConversation) {
+            foldPhoneConversationNativeNavBarActions(
+                actions = rawActions,
+                foldForPhone = true,
+                primaryConfig = phoneHeaderPrimaryConfig,
+            )
+        } else {
+            // Reply threads and task conversations place their commands inside `⋯` on phone
+            // (matching Compose's `ThreadHeaderFocusModeMenu`), avoiding a prefill button flash.
+            rawActions.map { action ->
+                if (action.id == FOCUS_MODE_MENU_ITEM_ID) {
+                    action
+                } else {
+                    action.copy(placement = RaftNativeNavBarPlacement.Overflow)
+                }
+            }
+        }
+    val prefillTitleMenu =
+        if (leading is RaftNativeNavBarTitleLeading.AgentConversation) {
+            val agentNameForAudience = leading.label.trim().ifEmpty { title }
+            agentConversationNativeTitleMenu(
+                switch =
+                    AgentLoungeConversationSwitch(
+                        activeSide =
+                            if (leading.isLounge) AgentLoungeConversationSide.Lounge else AgentLoungeConversationSide.Private,
+                        onSelectLounge = {},
+                        onSelectPrivate = {},
+                    ),
+                loungeLabel = resolvedStrings.loungeLabel,
+                loungeAudience = resolvedStrings.loungeAudienceSubtitle,
+                privateChatLabel = resolvedStrings.privateChatLabel,
+                privateAudience = resolvedStrings.privateAudienceSubtitleForAgent(agentNameForAudience),
+                viewProfileLabel = resolvedStrings.viewProfileLabel,
+                onViewProfile = {},
+            )
+        } else {
+            emptyList()
+        }
     return RaftNativeNavBarHead(
         title = title,
         subtitle = subtitle,
         actions = actions,
         extras = RaftNativeNavBarTitleExtras(leading = leading),
+        titleMenu = prefillTitleMenu,
         onSubtitleClick = ({}).takeIf { subtitleClickable },
     )
 }
