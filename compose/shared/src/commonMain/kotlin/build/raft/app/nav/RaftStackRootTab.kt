@@ -16,6 +16,7 @@ import build.raft.app.settings.AppShellRailDraftsKey
 import build.raft.app.settings.AppShellRailSavedKey
 import build.raft.app.settings.AppShellRailSearchKey
 import build.raft.app.settings.HOME_ACTIVITY_PAGE
+import build.raft.app.shell.RaftShellDestination
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.serialization.json.JsonObject
@@ -48,6 +49,12 @@ fun raftAppShellPageDataWithTab(pageData: JsonObject, tab: String?): JsonObject 
     if (launchTab == null || launchTab == "home") return pageData
     return JsonObject(pageData + (AppShellInitialTabKey to JsonPrimitive(launchTab)))
 }
+
+/** Typed [RaftShellDestination] trace surface projection (`mobile.frames.nav_transition`). */
+internal fun appShellTraceSurfaceOf(
+    destination: RaftShellDestination,
+    mobileAppTabVisible: Boolean = false,
+): String = destination.traceSurface(mobileAppTabVisible = mobileAppTabVisible)
 
 /**
  * Allowlisted frame-metrics surface (`mobile.frames.nav_transition` `from_surface` / `to_surface`)

@@ -56,6 +56,8 @@ import build.raft.app.shell.RaftAppDestination
 import build.raft.app.shell.RaftAppShellNetworkBannerGate
 import build.raft.app.shell.RaftAppShellNetworkStatus
 import build.raft.app.shell.RaftAppShellRootBackHandler
+import build.raft.app.shell.RaftShellDestination
+import build.raft.app.shell.RaftShellRailInline
 import build.raft.app.RaftArtifactOpenTrace
 import build.raft.app.shell.RaftLinkNavigator
 import build.raft.app.shell.RaftLinkOpenIntent
@@ -1361,12 +1363,11 @@ internal fun AppShellExternalLinkNavigationEffects(
 @NonRestartableComposable
 internal fun AppShellServerMenuEffects(
     pageVisibleTick: Int,
-    selectedTabState: MutableState<String>,
+    shellDestinationState: MutableState<RaftShellDestination>,
     serverMenuState: build.raft.designsystem.components.RaftMobileNavServerPopoverState,
     serverPageOriginState: MutableState<String?>,
     serverTabFocusPendingState: MutableState<Boolean>,
     serverTabFocusOnPageReturnState: MutableState<Boolean>,
-    railInlineSecondaryDestinationState: MutableState<String?>,
     bridge: build.raft.app.base.BridgeModule,
     authDataSource: SharedAuthDataSource,
     serverDrawerProgrammaticCloseFenceState: MutableState<((String) -> Unit)?>,
@@ -1377,18 +1378,18 @@ internal fun AppShellServerMenuEffects(
     serverMenuArtifactsShown: Boolean,
     activePhoneTabKeys: List<String> = AppShellPhoneBottomBarKeys,
 ) {
-    var selectedTab by selectedTabState
+    val selectedTab = shellDestinationState.value.activeTabKey
     var serverPageOrigin by serverPageOriginState
     var serverTabFocusPending by serverTabFocusPendingState
     var serverTabFocusOnPageReturn by serverTabFocusOnPageReturnState
-    var railInlineSecondaryDestination by railInlineSecondaryDestinationState
     var serverDrawerProgrammaticCloseFence by serverDrawerProgrammaticCloseFenceState
     var wideNavHistories by wideNavHistoriesState
     LaunchedEffect(serverMenuArtifactsShown, readyServerId) {
         if (serverMenuArtifactsShown) return@LaunchedEffect
         val serverId = readyServerId ?: return@LaunchedEffect
         wideNavHistories = wideNavHistories.withoutSurface(serverId, AppShellRailArtifactsKey)
-        if (railInlineSecondaryDestination == AppShellRailArtifactsKey) railInlineSecondaryDestination = null
+        shellDestinationState.value =
+            shellDestinationState.value.closeRailInlineIf(RaftShellRailInline.Artifacts)
     }
 
     // artin 10-23: a server switch that ends without the server's Home (dropped load, error,
@@ -1454,14 +1455,13 @@ internal fun AppShellServerMenuEffects(
 internal fun AppShellHomeStartEffects(
     pageVisible: Boolean,
     desktopModeOnLargeScreenState: MutableState<Boolean>,
-    selectedTabState: MutableState<String>,
+    shellDestination: RaftShellDestination,
     bridge: build.raft.app.base.BridgeModule,
     adaptiveWorkspaceStore: build.raft.app.data.SharedAdaptiveWorkspaceStore,
     appShellCoroutineScope: kotlinx.coroutines.CoroutineScope,
     appUpdateEvents: RaftAppUpdateEvents,
     homeShellStore: SharedHomeShellStore,
     homeState: SharedHomeState,
-    selectedHomeDestination: String?,
     readySession: StoredAuthSession?,
     readyServerId: String?,
     slackNavMode: Boolean,
@@ -1473,7 +1473,8 @@ internal fun AppShellHomeStartEffects(
     homeSurfaceVisible: Boolean,
 ) {
     var desktopModeOnLargeScreen by desktopModeOnLargeScreenState
-    var selectedTab by selectedTabState
+    val selectedTab = shellDestination.activeTabKey
+    val selectedHomeDestination = shellDestination.homeDestination
     val latestAuthoritativeHomeStartAllowed by latestAuthoritativeHomeStartAllowedState
     val parentShouldStartHome =
         authoritativeHomeStartAllowed &&
@@ -1568,11 +1569,10 @@ internal fun AppShellHomeStartEffects(
 @Composable
 @NonRestartableComposable
 internal fun AppShellBackAndTasksEffects(
-    selectedTabState: MutableState<String>,
+    shellDestination: RaftShellDestination,
     tasksSurfaceActive: Boolean,
     bridge: build.raft.app.base.BridgeModule,
     appShellServerMembersStore: SharedServerMembersStore,
-    selectedHomeDestination: String?,
     tasksFirstRenderLoggedKeyState: MutableState<String?>,
     readyServerId: String?,
     tasksRoute: build.raft.app.data.SharedTasksRouteSession,
@@ -1580,7 +1580,8 @@ internal fun AppShellBackAndTasksEffects(
     authoritativeHomeStartAllowed: Boolean,
     handleAppShellBackState: State<() -> Unit>,
 ) {
-    var selectedTab by selectedTabState
+    val selectedTab = shellDestination.activeTabKey
+    val selectedHomeDestination = shellDestination.homeDestination
     var tasksFirstRenderLoggedKey by tasksFirstRenderLoggedKeyState
     val handleAppShellBack by handleAppShellBackState
     RaftAppShellRootBackHandler(
@@ -1656,7 +1657,7 @@ internal fun AppShellBackAndTasksEffects(
 internal fun AppShellChildPagePrewarmEffects(
     pageVisibleTick: Int,
     pager: Pager,
-    selectedTabState: MutableState<String>,
+    shellDestinationState: State<RaftShellDestination>,
     retainedAppShellTabsState: MutableState<Set<String>>,
     prewarmedAppShellTabsState: MutableState<Set<String>>,
     prewarmAdmissionGate: PrewarmAdmissionGate,
@@ -1671,7 +1672,7 @@ internal fun AppShellChildPagePrewarmEffects(
     slackNavMode: Boolean,
     authoritativeHomeStartAllowed: Boolean,
 ) {
-    var selectedTab by selectedTabState
+    val selectedTab = shellDestinationState.value.activeTabKey
     var retainedAppShellTabs by retainedAppShellTabsState
     var prewarmedAppShellTabs by prewarmedAppShellTabsState
     val homeReadyForChildPagePrewarm =
@@ -1711,9 +1712,10 @@ internal fun AppShellChildPagePrewarmEffects(
             return@LaunchedEffect
         }
         while (prewarmedAppShellTabs.size < childPagePrewarmPolicy.maxControllers) {
+            val currentSelectedTab = shellDestinationState.value.activeTabKey
             val tab =
                 appShellChildPagePrewarmOrder(
-                    activeChildTab = appShellActiveChildPagerTab(selectedTab, slackNavTabKeys),
+                    activeChildTab = appShellActiveChildPagerTab(currentSelectedTab, slackNavTabKeys),
                     retainedTabs = retainedAppShellTabs,
                     prewarmedTabs = prewarmedAppShellTabs
                 ).firstOrNull() ?: return@LaunchedEffect
@@ -1724,8 +1726,9 @@ internal fun AppShellChildPagePrewarmEffects(
                 val lease = prewarmAdmissionGate.tryAcquire(stableGeneration)
                     ?: return@withKuiklyIdleContext
                 try {
+                    val liveTab = shellDestinationState.value.activeTabKey
                     if (
-                        tab != appShellActiveChildPagerTab(selectedTab, slackNavTabKeys) &&
+                        tab != appShellActiveChildPagerTab(liveTab, slackNavTabKeys) &&
                         tab !in retainedAppShellTabs &&
                         tab !in prewarmedAppShellTabs
                     ) {
@@ -1740,7 +1743,7 @@ internal fun AppShellChildPagePrewarmEffects(
             if (committed) {
                 bridge.log(
                     "app_shell_child_tab_idle_prewarm tab=$tab mode=${childPagePrewarmPolicy.mode} " +
-                        "waitMs=${waitStart.elapsedNow().inWholeMilliseconds} selectedTab=$selectedTab " +
+                        "waitMs=${waitStart.elapsedNow().inWholeMilliseconds} selectedTab=${shellDestinationState.value.activeTabKey} " +
                         "retained=$retainedAppShellTabs prewarmed=$prewarmedAppShellTabs"
                 )
             }
@@ -1850,7 +1853,7 @@ internal fun rememberAppShellRailAssistantShown(
     storeScope: RaftShellStoreScope,
     session: StoredAuthSession?,
     serverId: String?,
-    railInlineSecondaryDestinationState: MutableState<String?>,
+    shellDestinationState: MutableState<RaftShellDestination>,
     wideNavHistoriesState: MutableState<RaftWideNavHistories>,
 ): Boolean {
     if (!navRailActive) return false
@@ -1866,12 +1869,12 @@ internal fun rememberAppShellRailAssistantShown(
             userId = session?.user?.id,
             serverRole = session?.servers?.firstOrNull { it.id == server }?.role,
         )
-    var railInlineSecondaryDestination by railInlineSecondaryDestinationState
     var wideNavHistories by wideNavHistoriesState
     LaunchedEffect(shown, server) {
         if (shown || server == null) return@LaunchedEffect
         wideNavHistories = wideNavHistories.withoutSurface(server, AppShellRailAssistantKey)
-        if (railInlineSecondaryDestination == AppShellRailAssistantKey) railInlineSecondaryDestination = null
+        shellDestinationState.value =
+            shellDestinationState.value.closeRailInlineIf(RaftShellRailInline.Assistant)
     }
     return shown
 }
@@ -2029,7 +2032,7 @@ internal fun AppShellMobileRailPlacesEffects(
     artifactsEnabled: Boolean,
     isGuest: Boolean,
     hasExplicitInitialTab: Boolean,
-    selectedTabState: MutableState<String>,
+    shellDestinationState: State<RaftShellDestination>,
     retainedAppShellTabsState: MutableState<Set<String>>,
     userPickedTabServerIdState: MutableState<String?>,
     onSelectProgrammaticTab: (String) -> Unit,
@@ -2037,7 +2040,7 @@ internal fun AppShellMobileRailPlacesEffects(
 ) {
     val mobileRailPlacesState by mobileRailPlacesStateState
     val accountId = readySession?.user?.id
-    val selectedTab by selectedTabState
+    val selectedTab = shellDestinationState.value.activeTabKey
     var retainedAppShellTabs by retainedAppShellTabsState
     val latestOnSelectProgrammaticTab by rememberUpdatedState(onSelectProgrammaticTab)
     LaunchedEffect(mobileRailPlacesStore, accountId) {

@@ -29,6 +29,7 @@ import build.raft.app.shell.RaftAppShellScope
 import build.raft.app.shell.RaftAppShellTopBarState
 import build.raft.app.RaftLogLevel
 import build.raft.app.RaftPlatformLogHint
+import build.raft.app.shell.RaftShellDestination
 import build.raft.app.shell.RaftShellNavigationIntake
 import build.raft.app.RaftWhiteScreenStage
 import build.raft.app.ServerSetupAdmissionHost
@@ -41,7 +42,6 @@ import build.raft.app.ServerLastConversationRepository
 import build.raft.app.shell.SharedForegroundBannerStore
 import build.raft.app.TaskPendingDraftsFollowSessionEffect
 import build.raft.app.shell.appShellRailInlineProductPageView
-import build.raft.app.shell.appShellVisibleForegroundConversationKey
 import build.raft.app.appShellWhiteScreenStage
 import build.raft.app.data.SharedAdaptiveWorkspaceSession
 import build.raft.app.data.BridgeSettingsPlatformCapabilities
@@ -407,7 +407,7 @@ internal fun AppShellAppearanceEffects(
 internal fun AppShellForegroundBannerEffects(
     pager: Pager,
     suppressRestoreLanding: Boolean,
-    selectedTabState: MutableState<String>,
+    shellDestination: RaftShellDestination,
     childTabShellId: String,
     bridge: build.raft.app.base.BridgeModule,
     appShellServerMembersStore: SharedServerMembersStore,
@@ -416,7 +416,7 @@ internal fun AppShellForegroundBannerEffects(
     readyServerId: String?,
     authoritativeHomeStartAllowed: Boolean,
 ) {
-    var selectedTab by selectedTabState
+    val selectedTab = shellDestination.activeTabKey
     var authGateState by authGateStateState
     var foregroundMessageBannersEnabled by foregroundMessageBannersEnabledState
     LaunchedEffect(
@@ -445,29 +445,28 @@ internal fun AppShellForegroundBannerEffects(
 @NonRestartableComposable
 internal fun AppShellTabAndDesktopModeEffects(
     desktopModeOnLargeScreenState: MutableState<Boolean>,
-    selectedTabState: MutableState<String>,
+    shellDestinationState: MutableState<RaftShellDestination>,
     childTabSwitchEpochState: MutableState<Int>,
     appShellTabHistoryState: MutableState<AppShellTabHistory>,
     retainedAppShellTabsState: MutableState<Set<String>>,
-    railInlineSecondaryDestinationState: MutableState<String?>,
     railActivityReachedState: MutableState<Boolean>,
     bridge: build.raft.app.base.BridgeModule,
     shellScope: RaftAppShellScope,
     slackNavTabKeys: List<String>,
 ) {
     var desktopModeOnLargeScreen by desktopModeOnLargeScreenState
-    var selectedTab by selectedTabState
+    val shellDestination = shellDestinationState.value
+    val selectedTab = shellDestination.activeTabKey
+    val railInlineSecondaryDestination = shellDestination.railSecondaryDestination
     var childTabSwitchEpoch by childTabSwitchEpochState
     var appShellTabHistory by appShellTabHistoryState
     var retainedAppShellTabs by retainedAppShellTabsState
-    var railInlineSecondaryDestination by railInlineSecondaryDestinationState
     var railActivityReached by railActivityReachedState
     LaunchedEffect(
         slackNavTabKeys,
-        selectedTab,
+        shellDestination,
         desktopModeOnLargeScreen,
         shellScope.adaptivePane,
-        railInlineSecondaryDestination,
     ) {
         // task #13: while the wide rail is active, Activity is a first-class rail
         // destination even under the legacy tab order — the clamp must not evict it.
@@ -479,7 +478,7 @@ internal fun AppShellTabAndDesktopModeEffects(
                 paneState = shellScope.adaptivePane
             )
         if (
-            retainedAppShellSelectedTab(selectedTab) == "activity" &&
+            selectedTab == "activity" &&
             (railActive || railInlineSecondaryDestination != null)
         ) {
             railActivityReached = true
@@ -494,15 +493,16 @@ internal fun AppShellTabAndDesktopModeEffects(
         // While an inline secondary destination (Search) covers the middle pane, the
         // underlying rail tab is the host the cover returns to — clamping it now would
         // strand the exit path (e.g. Activity + Search -> Home after close).
-        if (railInlineSecondaryDestination != null) return@LaunchedEffect
-        if (retainedAppShellSelectedTab(selectedTab) !in allowedKeys) {
+        if (shellDestination is RaftShellDestination.RailInline) return@LaunchedEffect
+        val clamped = shellDestination.clampToAllowedTabs(allowedKeys)
+        if (clamped != shellDestination) {
             bridge.log(
                 "app_shell_slack_nav_tab_clamp selectedTab=$selectedTab keys=${slackNavTabKeys.joinToString(",")}"
             )
             childTabSwitchEpoch =
-                appShellNextChildTabSwitchEpoch(selectedTab, "home", childTabSwitchEpoch)
-            selectedTab = "home"
-            retainedAppShellTabs = retainedAppShellTabs + "home"
+                appShellNextChildTabSwitchEpoch(selectedTab, clamped.activeTabKey, childTabSwitchEpoch)
+            shellDestinationState.value = clamped
+            retainedAppShellTabs = retainedAppShellTabs + clamped.activeTabKey
         }
         // Back never returns to a tab that is no longer available.
         appShellTabHistory = appShellTabHistory.sanitized(allowedKeys)
@@ -521,12 +521,14 @@ internal fun AppShellTabAndDesktopModeEffects(
             desktopModeOffCleanupDecision(desktopModeOnLargeScreen, desktopModeCleanupArmed)
         desktopModeCleanupArmed = nextArmed
         if (shouldCleanup) {
+            val liveDestination = shellDestinationState.value
             bridge.log(
-                "desktop_mode_off_cleanup edge inline=${railInlineSecondaryDestination.orEmpty()} " +
-                    "selectedTab=$selectedTab"
+                "desktop_mode_off_cleanup edge inline=${liveDestination.railSecondaryDestination.orEmpty()} " +
+                    "selectedTab=${liveDestination.activeTabKey}"
             )
-            if (railInlineSecondaryDestination != null) {
-                railInlineSecondaryDestination = null
+            val closed = liveDestination.closeRailInline()
+            if (closed != liveDestination) {
+                shellDestinationState.value = closed
             }
         }
     }
@@ -723,7 +725,7 @@ internal fun AppShellWindowNavigationEventEffects(
 internal fun AppShellAdaptiveColumnEffects(
     adaptivePane: RaftAdaptivePaneState,
     desktopModeOnLargeScreenState: MutableState<Boolean>,
-    selectedTabState: MutableState<String>,
+    shellDestination: RaftShellDestination,
     bridge: build.raft.app.base.BridgeModule,
     adaptiveWorkspaceStore: build.raft.app.data.SharedAdaptiveWorkspaceStore,
     adaptiveWorkspaceSessionState: State<SharedAdaptiveWorkspaceSession>,
@@ -733,7 +735,7 @@ internal fun AppShellAdaptiveColumnEffects(
     listPaneResizeDefersFold: Boolean,
 ) {
     var desktopModeOnLargeScreen by desktopModeOnLargeScreenState
-    var selectedTab by selectedTabState
+    val selectedTab = shellDestination.activeTabKey
     val adaptiveWorkspaceSession by adaptiveWorkspaceSessionState
     var tasksDetailColumnActive by tasksDetailColumnActiveState
     var tasksDetailColumnExpanded by tasksDetailColumnExpandedState
@@ -843,23 +845,18 @@ internal fun AppShellChatLayoutEffect(
 internal fun AppShellTaskDraftsAndBannerEffects(
     sharedStores: RaftSharedStoreProvider,
     pager: Pager,
-    selectedTabState: MutableState<String>,
     selectedServerStore: build.raft.app.data.SelectedServerStore,
     authGateStateState: MutableState<SharedAuthGateState>,
-    selectedHomeDestination: String?,
     readySession: StoredAuthSession?,
-    latestSelectedTabState: State<String>,
-    latestSelectedHomeDestinationState: State<String?>,
+    latestShellDestinationState: State<RaftShellDestination>,
     latestAppShellConversationDirectoryState: State<SharedConversationDirectoryState>,
     homeConversationDirectoryFlow: kotlinx.coroutines.flow.Flow<SharedConversationDirectoryState>,
     homeShellStore: SharedHomeShellStore,
     latestSelectedHomeConversationIdState: State<String?>,
     foregroundBannerStore: SharedForegroundBannerStore,
 ) {
-    var selectedTab by selectedTabState
     var authGateState by authGateStateState
-    val latestSelectedTab by latestSelectedTabState
-    val latestSelectedHomeDestination by latestSelectedHomeDestinationState
+    val latestShellDestination by latestShellDestinationState
     val latestAppShellConversationDirectory by latestAppShellConversationDirectoryState
     val latestSelectedHomeConversationId by latestSelectedHomeConversationIdState
     // Keep a plain non-snapshot directory reference synced even while the shell is covered so
@@ -887,11 +884,7 @@ internal fun AppShellTaskDraftsAndBannerEffects(
             RaftVisibleConversationSnapshot(
                 currentServerId = selectedServerStore.selectedServerId.value,
                 visibleConversationKey =
-                    appShellVisibleForegroundConversationKey(
-                        selectedTab = latestSelectedTab,
-                        selectedHomeDestination = latestSelectedHomeDestination,
-                        selectedConversationId = latestSelectedHomeConversationId
-                    ),
+                    latestShellDestination.visibleForegroundConversationKey(latestSelectedHomeConversationId),
                 visibleRouteIdentity = foregroundBannerStore.visibleRouteIdentity(),
                 conversationDirectory = liveDirectory,
                 visibleRouteIdentities = foregroundBannerStore.visibleRouteIdentities(),
@@ -1027,11 +1020,10 @@ internal fun AppShellTopBarEffects(
 @NonRestartableComposable
 internal fun AppShellRailInlineProductPageEffect(
     pager: Pager,
-    railInlineSecondaryDestinationState: MutableState<String?>,
+    shellDestination: RaftShellDestination,
 ) {
-    var railInlineSecondaryDestination by railInlineSecondaryDestinationState
     val railInlineProductPageSlot = remember(pager.pagerId) { "${pager.pagerId}#rail-inline" }
-    val railInlineProductPageView = appShellRailInlineProductPageView(railInlineSecondaryDestination)
+    val railInlineProductPageView = appShellRailInlineProductPageView(shellDestination.railSecondaryDestination)
     DisposableEffect(railInlineProductPageSlot, railInlineProductPageView) {
         val pageViews = RaftProductEvents.pageViews
         if (railInlineProductPageView != null) {
@@ -1046,10 +1038,10 @@ internal fun AppShellRailInlineProductPageEffect(
 @Composable
 @NonRestartableComposable
 internal fun AppShellHomeShellStoreEffects(
-    selectedTabState: MutableState<String>,
+    shellDestination: RaftShellDestination,
     homeShellStore: SharedHomeShellStore,
 ) {
-    var selectedTab by selectedTabState
+    val selectedTab = shellDestination.activeTabKey
     DisposableEffect(homeShellStore) {
         onDispose { homeShellStore.clear() }
     }
@@ -1210,6 +1202,28 @@ internal fun AppShellCanonicalFinalSinkEffect(
 @Composable
 @NonRestartableComposable
 internal fun AppShellStackRootTabEffect(
+    shellDestinationState: State<RaftShellDestination>,
+    windowId: String = "",
+) {
+    val selectedTab = shellDestinationState.value.activeTabKey
+    val stackRootTab = build.raft.app.nav.LocalRaftStackRootTab.current
+    val cleanWindowId = windowId.trim()
+    SideEffect {
+        stackRootTab?.tab = selectedTab
+    }
+    DisposableEffect(cleanWindowId) {
+        onDispose {
+            if (cleanWindowId.isNotEmpty()) {
+                build.raft.app.nav.RaftAppShellTraceSurfaceRegistry.forget(cleanWindowId)
+            }
+        }
+    }
+}
+
+// Legacy overload kept for existing UI tests (`RaftStackRootCoverUiTest`).
+@Composable
+@NonRestartableComposable
+internal fun AppShellStackRootTabEffect(
     selectedTabState: MutableState<String>,
     windowId: String = "",
 ) {
@@ -1235,6 +1249,27 @@ internal fun AppShellStackRootTabEffect(
  * `RaftAppShellReadyContent` to preserve its JVM method budget; kept as the single writer on every
  * composition path so an unrelated parent recomposition never clobbers a refined surface.
  */
+@Composable
+internal fun AppShellTraceSurfaceEffect(
+    windowId: String,
+    destination: RaftShellDestination,
+    mobileAppTabsController: build.raft.app.shell.AppShellMobileAppTabController? = null,
+) {
+    val stackRootTab = build.raft.app.nav.LocalRaftStackRootTab.current
+    val cleanWindowId = windowId.trim()
+    val resolvedSurface =
+        build.raft.app.nav.appShellTraceSurfaceOf(
+            destination = destination,
+            mobileAppTabVisible = mobileAppTabsController?.state?.isOverlayVisible == true,
+        )
+    SideEffect {
+        stackRootTab?.traceSurface = resolvedSurface
+        if (cleanWindowId.isNotEmpty()) {
+            build.raft.app.nav.RaftAppShellTraceSurfaceRegistry.publish(cleanWindowId, resolvedSurface)
+        }
+    }
+}
+
 @Composable
 internal fun AppShellTraceSurfaceEffect(
     windowId: String,
@@ -1494,7 +1529,7 @@ internal fun AppShellFollowedTaskUnreadEffect(
 @Composable
 @NonRestartableComposable
 internal fun AppShellContentStageEffect(
-    selectedTabState: MutableState<String>,
+    shellDestination: RaftShellDestination,
     authGateStateState: MutableState<SharedAuthGateState>,
     appShellContentStageState: MutableState<RaftWhiteScreenStage?>,
     homeState: SharedHomeState,
@@ -1502,7 +1537,7 @@ internal fun AppShellContentStageEffect(
     setupAdmissionHost: ServerSetupAdmissionHost? = null,
     cachedRestoreUsable: Boolean = false,
 ) {
-    var selectedTab by selectedTabState
+    val selectedTab = shellDestination.activeTabKey
     var authGateState by authGateStateState
     var appShellContentStage by appShellContentStageState
     val setupAdmissionBlocking = setupAdmissionHost != null && !setupAdmissionHost.allowsHome && !cachedRestoreUsable
