@@ -131,8 +131,6 @@ import build.raft.app.openArtifactsHomePage
 import build.raft.app.openAssistantPage
 import build.raft.app.openAuthProfileSetupReplacingCurrentPage
 import build.raft.app.shell.openRaftPage
-import build.raft.app.nav.RaftPanePlacement
-import build.raft.app.nav.RaftPaneSubStack
 import build.raft.app.openSettingsComputerPage
 import build.raft.app.openSettingsComputersPage
 import build.raft.app.openTaskPendingPage
@@ -2034,21 +2032,10 @@ private fun RaftAppShellReadyContent(
     // RaftAdaptiveListDetailSplit / RaftPaneGrid so sidebar collapse, resizing, or tab switches
     // never lose sub-stack history.
     val settingsWideState =
-        remember {
-            SettingsWidePaneState(log = { line -> bridge.log("settings_pane_nav $line") })
-        }
-    val railInlinePaneStack =
-        remember {
-            RaftPaneSubStack(
-                placement = RaftPanePlacement.DetailSubStack,
-                log = { line -> bridge.log("rail_inline_pane_nav $line") },
-            )
-        }
-    LaunchedEffect(shellDestination.isRailInlineContentPage) {
-        if (!shellDestination.isRailInlineContentPage) {
-            railInlinePaneStack.clear()
-        }
-    }
+        rememberSettingsWidePaneState(
+            isRailInlineContentPage = shellDestination.isRailInlineContentPage,
+            log = { line -> bridge.log(line) },
+        )
     // A drag only defers the fold while it can still be in progress: desktop mode on, dual pane.
     // (The handle also reports the end when it goes inactive or leaves composition.)
     val listPaneResizeDefersFold =
@@ -5790,43 +5777,16 @@ private fun RaftAppShellReadyContent(
     val openSettingsRowAt: (String, SettingsSearchAnchorRequest?) -> Unit = { key, anchor ->
         prewarmAdmissionGate.invalidate("settings_open_page:$key")
         settingsHeaderTaps.reset()
-        when (key) {
-            SettingsDestinationAccount -> pager.openSettingsAccountPage(storeScope, anchor)
-            SettingsDestinationRecap2026 -> {
-                val webBase = sharedStores.apiEnvironmentStore.current().webUrl.trimEnd('/')
-                val recapUrl = "$webBase/recap/2026"
-                if (!pager.openRaftOwnWebPage(recapUrl, storeScope, activeWebBaseUrl = webBase)) {
-                    bridge.openUrl(recapUrl, inBrowser = true)
-                }
-            }
-            SettingsDestinationStorage -> pager.openSettingsStoragePage(storeScope)
-            SettingsDestinationReleaseNotes -> pager.openReleaseNotesPage(storeScope = storeScope)
-            SettingsDestinationDocumentation -> bridge.openUrl(RaftDocumentationUrl, inBrowser = true)
-            SettingsDestinationBilling -> pager.openSettingsBillingPage(storeScope, anchor)
-            SettingsDestinationComputers -> {
-                if (!navRailActive) {
-                    RaftProductEvents.navEntrySelected(
-                        destination = RaftNavDestination.Computers,
-                        surface = RaftNavSurface.MobileMore,
-                        wasActive = false,
-                    )
-                }
-                openComputersPage()
-            }
-            SettingsDestinationAdministration -> pager.openSettingsAdministrationPage(storeScope, anchor)
-            SettingsDestinationImBridges -> pager.openSettingsImBridgesPage(storeScope)
-            SettingsDestinationAppAuthorizations -> pager.openSettingsAppAuthorizationsPage(storeScope, anchor)
-            SettingsDestinationLabs -> pager.openSettingsLabsPage(storeScope)
-            SettingsDestinationConnectedApps -> pager.openSettingsMarketplacePage(storeScope)
-            // The native ticket list, on every platform.
-            SettingsDestinationHandsFeedback -> pager.openSettingsFeedbackPage(storeScope)
-            else -> {
-                val page = SettingsNativeDetailPage.fromKey(key)
-                if (page == null || !pager.openSettingsNativeDetailPage(page, storeScope, anchor = anchor)) {
-                    bridge.logWarn("settings_native_detail_rejected page=$key")
-                }
-            }
-        }
+        dispatchAppShellSettingsRowOpen(
+            key = key,
+            anchor = anchor,
+            navRailActive = navRailActive,
+            storeScope = storeScope,
+            sharedStores = sharedStores,
+            pager = pager,
+            bridge = bridge,
+            openComputersPage = openComputersPage,
+        )
     }
     val openSettingsRow: (String) -> Unit = { key -> openSettingsRowAt(key, null) }
 
@@ -6215,7 +6175,7 @@ private fun RaftAppShellReadyContent(
                         }
                         mobileAppTabsController.deactivateToBuiltInTab()
                         if (shellDestinationState.value.railInline == inlineTarget) {
-                            railInlinePaneStack.popToRoot()
+                            settingsWideState.railInlinePaneStack.popToRoot()
                         }
                         shellDestinationState.value = shellDestinationState.value.openRailInline(inlineTarget)
                     }
@@ -8732,7 +8692,7 @@ private fun RaftAppShellReadyContent(
                         if (inlinePage != null) {
                             RailInlinePaneNavHost(
                                 inlinePage = inlinePage,
-                                paneStack = railInlinePaneStack,
+                                paneStack = settingsWideState.railInlinePaneStack,
                                 active = pageVisible,
                                 topBarCleared = !railWithoutTopBar,
                                 onCloseRailInline = {
@@ -9115,6 +9075,58 @@ private fun RaftAppShellReadyContent(
         homeStore = homeStore,
         openExternalShareComposerFn = ::openExternalShareComposer,
     )
+}
+
+/**
+ * Dispatches opening a Settings row outside `RaftAppShellReadyContent` (JVM method size budget).
+ */
+private fun dispatchAppShellSettingsRowOpen(
+    key: String,
+    anchor: SettingsSearchAnchorRequest?,
+    navRailActive: Boolean,
+    storeScope: RaftShellStoreScope,
+    sharedStores: build.raft.app.data.RaftSharedStoreProvider,
+    pager: Pager,
+    bridge: build.raft.app.base.BridgeModule,
+    openComputersPage: () -> Unit,
+) {
+    when (key) {
+        SettingsDestinationAccount -> pager.openSettingsAccountPage(storeScope, anchor)
+        SettingsDestinationRecap2026 -> {
+            val webBase = sharedStores.apiEnvironmentStore.current().webUrl.trimEnd('/')
+            val recapUrl = "$webBase/recap/2026"
+            if (!pager.openRaftOwnWebPage(recapUrl, storeScope, activeWebBaseUrl = webBase)) {
+                bridge.openUrl(recapUrl, inBrowser = true)
+            }
+        }
+        SettingsDestinationStorage -> pager.openSettingsStoragePage(storeScope)
+        SettingsDestinationReleaseNotes -> pager.openReleaseNotesPage(storeScope = storeScope)
+        SettingsDestinationDocumentation -> bridge.openUrl(RaftDocumentationUrl, inBrowser = true)
+        SettingsDestinationBilling -> pager.openSettingsBillingPage(storeScope, anchor)
+        SettingsDestinationComputers -> {
+            if (!navRailActive) {
+                RaftProductEvents.navEntrySelected(
+                    destination = RaftNavDestination.Computers,
+                    surface = RaftNavSurface.MobileMore,
+                    wasActive = false,
+                )
+            }
+            openComputersPage()
+        }
+        SettingsDestinationAdministration -> pager.openSettingsAdministrationPage(storeScope, anchor)
+        SettingsDestinationImBridges -> pager.openSettingsImBridgesPage(storeScope)
+        SettingsDestinationAppAuthorizations -> pager.openSettingsAppAuthorizationsPage(storeScope, anchor)
+        SettingsDestinationLabs -> pager.openSettingsLabsPage(storeScope)
+        SettingsDestinationConnectedApps -> pager.openSettingsMarketplacePage(storeScope)
+        // The native ticket list, on every platform.
+        SettingsDestinationHandsFeedback -> pager.openSettingsFeedbackPage(storeScope)
+        else -> {
+            val page = SettingsNativeDetailPage.fromKey(key)
+            if (page == null || !pager.openSettingsNativeDetailPage(page, storeScope, anchor = anchor)) {
+                bridge.logWarn("settings_native_detail_rejected page=$key")
+            }
+        }
+    }
 }
 
 /**

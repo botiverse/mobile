@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -176,7 +177,13 @@ internal class SettingsWidePaneState(
     val paneStack: RaftPaneSubStack =
         RaftPaneSubStack(
             placement = RaftPanePlacement.DetailSubStack,
-            log = log,
+            log = { line -> log("settings_pane_nav $line") },
+        )
+
+    val railInlinePaneStack: RaftPaneSubStack =
+        RaftPaneSubStack(
+            placement = RaftPanePlacement.DetailSubStack,
+            log = { line -> log("rail_inline_pane_nav $line") },
         )
 
     fun nextSearchAnchor(settingId: String): SettingsSearchAnchorRequest =
@@ -238,6 +245,20 @@ internal class SettingsWidePaneState(
             computersAttention = computersAttention && key == SettingsDestinationComputers,
         )
     }
+}
+
+@Composable
+internal fun rememberSettingsWidePaneState(
+    isRailInlineContentPage: Boolean,
+    log: (String) -> Unit,
+): SettingsWidePaneState {
+    val state = remember { SettingsWidePaneState(log = log) }
+    LaunchedEffect(isRailInlineContentPage) {
+        if (!isRailInlineContentPage) {
+            state.railInlinePaneStack.clear()
+        }
+    }
+    return state
 }
 
 /**
