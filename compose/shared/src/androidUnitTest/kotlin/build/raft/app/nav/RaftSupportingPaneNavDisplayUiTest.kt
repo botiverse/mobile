@@ -690,6 +690,13 @@ class RaftSupportingPaneNavDisplayUiTest {
             waitForIdle()
             assertFalse(profileShown, "Details folded behind Thread row tab")
 
+            // While Details is hidden behind the Thread tab, neither its cell Back handler nor
+            // its in-page step may intercept Back.
+            back()
+            assertTrue(inPageDialogOpen, "Hidden row-tab in-page step must not intercept Back")
+            assertEquals(listOf(CHANNEL_SETTINGS_PAGE, THREAD_MEMBERS_PAGE), panes.details.entries.map { it.pageName })
+            assertEquals(1, pageBacks)
+
             // Switch to the Details tab -> both cell Back handler and in-page step re-enable in tree order.
             onNodeWithText("Details").performSemanticsAction(SemanticsActions.OnClick)
             waitForIdle()
@@ -708,12 +715,12 @@ class RaftSupportingPaneNavDisplayUiTest {
             back()
             assertFalse(inPageDialogOpen, "Back #1 must close only the open in-page step after row-tab switch")
             assertEquals(listOf(CHANNEL_SETTINGS_PAGE, THREAD_MEMBERS_PAGE), panes.details.entries.map { it.pageName })
-            assertEquals(0, pageBacks)
+            assertEquals(1, pageBacks)
 
             // Back #2: pops Details depth 2 -> 1.
             back()
             assertEquals(listOf(CHANNEL_SETTINGS_PAGE), panes.details.entries.map { it.pageName })
-            assertEquals(0, pageBacks)
+            assertEquals(1, pageBacks)
         }
 
     /**
