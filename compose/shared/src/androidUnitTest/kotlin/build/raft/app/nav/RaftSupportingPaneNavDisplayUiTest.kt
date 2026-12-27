@@ -433,7 +433,7 @@ class RaftSupportingPaneNavDisplayUiTest {
             assertEquals(1, pageBacks, "Back fell through to outer shell while Supporting column was hidden")
 
             // Switch the row tab to Details -> column becomes shown again with depth = 2 intact.
-            onNodeWithText("Details", useUnmergedTree = true).performSemanticsAction(SemanticsActions.OnClick)
+            onNodeWithText("Details").performSemanticsAction(SemanticsActions.OnClick)
             waitForIdle()
             assertTrue(profileShown, "selecting the Details row tab restores shown=true")
             assertEquals(listOf(CHANNEL_SETTINGS_PAGE, THREAD_MEMBERS_PAGE), panes.details.entries.map { it.pageName })
@@ -691,16 +691,16 @@ class RaftSupportingPaneNavDisplayUiTest {
             assertFalse(profileShown, "Details folded behind Thread row tab")
 
             // Switch to the Details tab -> both cell Back handler and in-page step re-enable in tree order.
-            onNodeWithText("Details", useUnmergedTree = true).performSemanticsAction(SemanticsActions.OnClick)
+            onNodeWithText("Details").performSemanticsAction(SemanticsActions.OnClick)
             waitForIdle()
             assertTrue(profileShown, "Details tab active")
 
             // Switch away to Thread tab, then switch back to Details tab.
-            onNodeWithText("Thread", useUnmergedTree = true).performSemanticsAction(SemanticsActions.OnClick)
+            onNodeWithText("Thread").performSemanticsAction(SemanticsActions.OnClick)
             waitForIdle()
             assertFalse(profileShown, "switched away from Details tab")
 
-            onNodeWithText("Details", useUnmergedTree = true).performSemanticsAction(SemanticsActions.OnClick)
+            onNodeWithText("Details").performSemanticsAction(SemanticsActions.OnClick)
             waitForIdle()
             assertTrue(profileShown, "switched back to Details tab")
 
