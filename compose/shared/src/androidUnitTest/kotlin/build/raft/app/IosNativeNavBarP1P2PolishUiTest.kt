@@ -22,7 +22,6 @@ import build.raft.app.data.ArtifactsHomeCounts
 import build.raft.app.data.ArtifactsHomeState
 import build.raft.app.data.ArtifactsHomeStatus
 import build.raft.app.data.ArtifactsHomeView
-import build.raft.app.data.RaftCoreInternalApi
 import build.raft.app.data.SharedConversationDirectoryProjection
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.members.LocalRaftMemberAppBotResolver
@@ -71,8 +70,8 @@ import build.raft.app.thread.FOLLOW_THREAD_MENU_ITEM_ID
 import build.raft.app.thread.LocalThreadAgentFollowersFoldSlot
 import build.raft.app.thread.MARK_THREAD_UNREAD_MENU_ITEM_ID
 import build.raft.app.thread.NOTIFICATION_LEVEL_MENU_ITEM_ID
+import build.raft.app.core.RaftTaskConversationChannelKind
 import build.raft.app.thread.PIN_ACTIVITY_MENU_ITEM_ID
-import build.raft.app.thread.RaftTaskConversationChannelKind
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.SEARCH_IN_TASK_MENU_ITEM_ID
 import build.raft.app.thread.THREAD_FOLLOWERS_MENU_ITEM_ID
@@ -326,7 +325,7 @@ class IosNativeNavBarP1P2PolishUiTest {
                 title = "Lagoon",
                 status = "content",
                 surfaceKind = RaftThreadSurfaceKind.DirectMessage,
-                peerIdentity = MemberDetailIdentity(MemberId(agentId), MemberKind.Agent, ServerId("srv-1")),
+                dmPeerIdentity = MemberDetailIdentity(MemberId(agentId), MemberKind.Agent, ServerId("srv-1")),
                 selectedTab = "chat",
             )
         val offlineState =
@@ -513,7 +512,7 @@ class IosNativeNavBarP1P2PolishUiTest {
                             ArtifactsHomeScreen(
                                 state =
                                     ArtifactsHomeState(
-                                        status = ArtifactsHomeStatus.Ready,
+                                        status = ArtifactsHomeStatus.Ok,
                                         rows = emptyList(),
                                         counts = ArtifactsHomeCounts(total = 24, filtered = 5, relevant = 5),
                                         countsNarrowed = true,
@@ -721,6 +720,7 @@ class IosNativeNavBarP1P2PolishUiTest {
                 aliases = setOf("dm-1"),
                 conversationKind = ConversationKind.DirectMessage,
                 surfaceKind = RaftThreadSurfaceKind.DirectMessage,
+                channelKind = "dm",
                 title = "Lagoon",
                 peerIdentity = dmPeer,
             )
@@ -734,7 +734,7 @@ class IosNativeNavBarP1P2PolishUiTest {
                         title = "Lagoon",
                         status = "loading",
                         surfaceKind = RaftThreadSurfaceKind.DirectMessage,
-                        peerIdentity = dmPeer,
+                        dmPeerIdentity = dmPeer,
                     ),
                 directoryProjection = dmProjection,
                 loungeSwitchVisible = true,
