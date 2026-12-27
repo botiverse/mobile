@@ -513,16 +513,15 @@ internal fun ThreadPageHeader(
     val nativeHeaderTitle =
         when {
             taskConversationChrome != null ->
-                headerDisplay.title
-                    .takeIf { it.isNotBlank() && it != ThreadReplyPageTitle }
-                    ?: taskConversationChrome.taskNumber?.let { stringResource(Res.string.tasks_detail_task_identifier, it) }
+                taskConversationChrome.taskNumber?.let { stringResource(Res.string.tasks_detail_task_identifier, it) }
                     ?: taskConversationChrome.ref.ifBlank { localizedHeaderTitle }
             shownOriginal != null -> threadHeaderOriginalTitleText(shownOriginal)
             else -> localizedHeaderTitle
         }
     val nativeHeaderSubtitle =
         when {
-            taskConversationChrome != null -> taskConversationChrome.ref.takeIf { it.isNotBlank() }
+            taskConversationChrome != null ->
+                taskConversationChrome.ref.takeIf { it.isNotBlank() && it != nativeHeaderTitle }
             else -> appendThreadTaskSummarySubtitle(headerSubtitle, activeTaskSummaryParts)
         }
     val focusManager = LocalFocusManager.current

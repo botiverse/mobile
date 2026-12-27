@@ -377,7 +377,7 @@ class IosNativeNavBarP0FixesUiTest {
         }
 
         waitForIdle()
-        assertEquals("Fix swipe-back", recorder.lastTitle)
+        assertEquals("Task #7", recorder.lastTitle)
         assertEquals("#general:#7", recorder.lastSubtitle)
         assertFalse(recorder.lastNested)
 
