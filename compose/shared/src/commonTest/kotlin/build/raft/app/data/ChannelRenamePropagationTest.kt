@@ -1083,27 +1083,26 @@ class ChannelRenamePropagationTest {
         val captured = mutableListOf<List<RaftSyncChannelProfileUpdate>>()
         val router =
             RaftSyncChangesStoreRouter(
-                targets =
-                    object : RaftSyncStoreTargets {
-                        override fun rosterServer(serverId: String): ServerSummary? = null
-                        override suspend fun supersedeRosterLoad(serverId: String, reason: String) = Unit
-                        override fun machineNames(serverId: String): Map<String, String> = emptyMap()
-                        override suspend fun applyRosterRows(serverId: String, upserts: List<MemberProfile>, deletes: List<Pair<MemberId, MemberKind>>) = Unit
-                        override suspend fun applyMachineRows(serverId: String, upserts: List<ComputerSummary>, deletes: Set<String>) = Unit
-                        override suspend fun applyChannelProfileRows(serverId: String, updates: List<RaftSyncChannelProfileUpdate>) {
-                            captured += updates
-                        }
-                        override fun refreshHome(serverId: String, reason: String) = Unit
-                        override fun refreshActivity(serverId: String, reason: String) = Unit
-                        override suspend fun applyRemoteDone(serverId: String, channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome =
-                            ActivityRemoteDoneOutcome.CannotTell
-                        override suspend fun refreshChannelMembers(serverId: String, channelIds: Set<String>?, reason: String): RaftSyncChannelMembersRefreshResult =
-                            RaftSyncChannelMembersRefreshResult.AllSucceeded
-                        override suspend fun reloadRoster(serverId: String, reason: String): RaftSyncSnapshotRead = RaftSyncSnapshotRead.Taken
-                        override suspend fun reloadMachines(serverId: String, reason: String): RaftSyncSnapshotRead = RaftSyncSnapshotRead.Taken
-                        override suspend fun applyMessageRows(serverId: String, messages: List<Message>) = Unit
-                    },
-                reloadLedger = RaftSyncReloadLedger(),
+                object : RaftSyncStoreTargets {
+                    override fun rosterServer(serverId: String): ServerSummary? = null
+                    override suspend fun supersedeRosterLoad(serverId: String, reason: String) = Unit
+                    override fun machineNames(serverId: String): Map<String, String> = emptyMap()
+                    override suspend fun applyRosterRows(serverId: String, upserts: List<MemberProfile>, deletes: List<Pair<MemberId, MemberKind>>) = Unit
+                    override suspend fun applyMachineRows(serverId: String, upserts: List<ComputerSummary>, deletes: Set<String>) = Unit
+                    override suspend fun applyChannelProfileRows(serverId: String, updates: List<RaftSyncChannelProfileUpdate>) {
+                        captured += updates
+                    }
+                    override fun refreshHome(serverId: String, reason: String) = Unit
+                    override fun refreshActivity(serverId: String, reason: String) = Unit
+                    override suspend fun applyRemoteDone(serverId: String, channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome =
+                        ActivityRemoteDoneOutcome.CannotTell
+                    override suspend fun refreshChannelMembers(serverId: String, channelIds: Set<String>?, reason: String): RaftSyncChannelMembersRefreshResult =
+                        RaftSyncChannelMembersRefreshResult.AllSucceeded
+                    override suspend fun reloadRoster(serverId: String, reason: String): RaftSyncSnapshotRead = RaftSyncSnapshotRead.Taken
+                    override suspend fun reloadMachines(serverId: String, reason: String): RaftSyncSnapshotRead = RaftSyncSnapshotRead.Taken
+                    override suspend fun applyMessageRows(serverId: String, messages: List<Message>) = Unit
+                },
+                RaftSyncReloadLedger(),
             )
         val syncPage =
             assertNotNull(

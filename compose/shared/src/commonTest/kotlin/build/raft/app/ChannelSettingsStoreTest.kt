@@ -340,18 +340,18 @@ class ChannelSettingsStoreTest {
         store.dispatch(ChannelSettingsIntent.MakePublic)
         runCurrent()
         assertEquals("channel", store.state.value.channel?.channelType)
-        assertEquals(listOf(Triple(ChannelId("channel-1"), "channel", false)), published)
+        assertEquals(listOf(Triple<ChannelId, String?, Boolean?>(ChannelId("channel-1"), "channel", false)), published)
 
         store.dispatch(ChannelSettingsIntent.SetVisitorVisible(true))
         runCurrent()
         assertEquals(true, store.state.value.channel?.guestVisible)
-        assertEquals(Triple(ChannelId("channel-1"), "channel", true), published.last())
+        assertEquals(Triple<ChannelId, String?, Boolean?>(ChannelId("channel-1"), "channel", true), published.last())
 
         store.dispatch(ChannelSettingsIntent.MakePrivate)
         runCurrent()
         assertEquals("private", store.state.value.channel?.channelType)
         assertEquals(false, store.state.value.channel?.guestVisible)
-        assertEquals(Triple(ChannelId("channel-1"), "private", false), published.last())
+        assertEquals(Triple<ChannelId, String?, Boolean?>(ChannelId("channel-1"), "private", false), published.last())
 
         // Remote visibility update (e.g. Web/Desktop) updates open settings store and cache in place.
         remoteEvents.tryEmit(
