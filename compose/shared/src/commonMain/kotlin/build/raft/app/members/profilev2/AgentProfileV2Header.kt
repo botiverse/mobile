@@ -41,6 +41,7 @@ import build.raft.app.members.MembersRaftAvatar
 import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.detailHandle
 import build.raft.app.members.iconName
+import build.raft.app.members.localizedLabel
 import build.raft.app.members.raftMembersDetailShowsBack
 import build.raft.app.members.rememberRaftMemberAvatarWireValue
 import build.raft.app.model.MemberProfile
@@ -200,7 +201,12 @@ internal fun AgentProfileV2RootHeader(
     val nativeLoungeLabel = stringResource(Res.string.agent_lounge_label)
     val nativeStartStopAction =
         if (runtime.stop) MembersAgentLifecycleAction.Stop else MembersAgentLifecycleAction.Start
-    val nativeStartStopLabel = nativeStartStopAction.headerLabel()
+    val nativeStartStopLabel =
+        if (runtime.startDisabled) {
+            stringResource(Res.string.agent_detail_computer_waking)
+        } else {
+            nativeStartStopAction.localizedLabel()
+        }
     val nativeRestartResetLabel = stringResource(Res.string.member_label_restart_reset)
     val nativeHasReachItems = call != null || lounge != null
     val nativeActions =

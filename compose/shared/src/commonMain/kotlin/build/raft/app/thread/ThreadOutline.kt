@@ -565,11 +565,6 @@ internal fun ThreadOutlineRail(
     val currentIndex = position.currentIndex
     val currentId = items.getOrNull(currentIndex)?.id
     val finePointer = RaftTheme.pointerInput == RaftPointerInput.Fine
-    var open: Boolean
-        get() = state.cardOpen
-        set(value) {
-            state.cardOpen = value
-        }
     DisposableEffect(state) {
         onDispose { state.cardOpen = false }
     }
@@ -580,7 +575,7 @@ internal fun ThreadOutlineRail(
         timer?.cancel()
         timer = scope.launch {
             delay(if (next) ThreadOutlineOpenDelayMs else ThreadOutlineCloseDelayMs)
-            open = next
+            state.cardOpen = next
         }
     }
     // Shares the pointer with the list under it: a drag over the rail still scrolls the list (and
@@ -591,29 +586,29 @@ internal fun ThreadOutlineRail(
                 pointerInside = inside
                 schedule(inside)
             },
-            onTap = if (finePointer) null else ({ open = true }),
+            onTap = if (finePointer) null else ({ state.cardOpen = true }),
             // Only the closed rail lets the list under it have the pointer too; the open card is a
             // popover of its own, over the layer that closes it on a press outside.
-            shareWithSiblings = !open,
+            shareWithSiblings = !state.cardOpen,
         )
     val jumpTo: (String) -> Unit = { messageId ->
         position.noteJump(messageId)
         // A finger's card closes on the jump; a mouse's stays open while the pointer is on it (web).
-        if (!finePointer || !pointerInside) open = false
+        if (!finePointer || !pointerInside) state.cardOpen = false
         onJump(messageId)
     }
     // A finger's card is a transient overlay: Back closes it first.
-    RaftBackHandler(enabled = open && !finePointer, label = "thread_outline_card", onBack = { open = false })
+    RaftBackHandler(enabled = state.cardOpen && !finePointer, label = "thread_outline_card", onBack = { state.cardOpen = false })
 
     val label = stringResource(Res.string.thread_outline_label)
     Box(modifier.fillMaxSize()) {
-        if (open && !finePointer) {
+        if (state.cardOpen && !finePointer) {
             // A press outside closes it, as a popover's does (not a stylus hovering or a mouse moving).
             Box(
                 Modifier.fillMaxSize().pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) {
-                            if (awaitPointerEvent(PointerEventPass.Main).type == PointerEventType.Press) open = false
+                            if (awaitPointerEvent(PointerEventPass.Main).type == PointerEventType.Press) state.cardOpen = false
                         }
                     }
                 }
@@ -629,12 +624,12 @@ internal fun ThreadOutlineRail(
                 // One stop for assistive tech and the keyboard: the rail is a button that opens the
                 // card (web: the rail is the one Tab stop; its focus opens the card).
                 .onFocusChanged { focus ->
-                    if (finePointer && focus.hasFocus) open = true
+                    if (finePointer && focus.hasFocus) state.cardOpen = true
                     else if (finePointer && !focus.hasFocus && !pointerInside) schedule(false)
                 },
             contentAlignment = Alignment.CenterEnd,
         ) {
-            if (open) {
+            if (state.cardOpen) {
                 ThreadOutlineCard(
                     state = state,
                     ownSenderIds = ownSenderIds,
@@ -651,8 +646,8 @@ internal fun ThreadOutlineRail(
                     currentIndex = currentIndex,
                     finePointer = finePointer,
                     label = label,
-                    onTickClick = { messageId -> if (finePointer) jumpTo(messageId) else open = true },
-                    onOpen = { open = true },
+                    onTickClick = { messageId -> if (finePointer) jumpTo(messageId) else state.cardOpen = true },
+                    onOpen = { state.cardOpen = true },
                     openLabel = openLabel,
                 )
             }
