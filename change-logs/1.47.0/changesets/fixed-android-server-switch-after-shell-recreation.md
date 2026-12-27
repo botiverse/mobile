@@ -2,7 +2,7 @@
 type: fixed
 area: general
 platforms: [android]
-pull_request: TBD
+pull_request: 7235
 rollout: full
 ---
 
