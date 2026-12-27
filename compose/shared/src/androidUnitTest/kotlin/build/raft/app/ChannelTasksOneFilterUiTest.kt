@@ -388,9 +388,9 @@ class ChannelTasksOneFilterUiTest {
                 nowEpochMillis = NOW_MILLIS,
             )
 
-        val viewer = MemberProfile(MemberId("u-me"), "Alex", "alex", MemberKind.Human, Presence.Active)
-        val cindy = MemberProfile(MemberId("cindy"), "Cindy", "cindy", MemberKind.Agent, Presence.Active)
-        val builder = MemberProfile(MemberId("builder"), "Builder", "builder", MemberKind.Agent, Presence.Active)
+        val viewer = MemberProfile(MemberId("u-me"), "Alex", "alex", MemberKind.Human, presence = Presence.Active)
+        val cindy = MemberProfile(MemberId("cindy"), "Cindy", "cindy", MemberKind.Agent, presence = Presence.Active)
+        val builder = MemberProfile(MemberId("builder"), "Builder", "builder", MemberKind.Agent, presence = Presence.Active)
 
         fun billingPeople(): List<MemberProfile> = listOf(viewer, cindy, builder)
 

@@ -42,7 +42,6 @@ import build.raft.app.thread.ConversationSideCard
 import build.raft.app.thread.ConversationSideCardsCover
 import build.raft.app.thread.ConversationSideCardsState
 import build.raft.app.thread.RaftThreadScreenPayload
-import build.raft.app.thread.RaftThreadSurfaceKind
 import build.raft.app.thread.ThreadHeaderSideCardToggles
 import build.raft.app.thread.ThreadPageHeader
 import build.raft.designsystem.theme.RaftTheme
@@ -223,9 +222,9 @@ class ChannelTasksOneFilterScreenshotTest {
                 nowEpochMillis = NOW_MILLIS,
             )
 
-        val Viewer = MemberProfile(MemberId("u-me"), "Alex", "alex", MemberKind.Human, Presence.Active)
-        val Cindy = MemberProfile(MemberId("cindy"), "Cindy", "cindy", MemberKind.Agent, Presence.Active)
-        val Builder = MemberProfile(MemberId("builder"), "Builder", "builder", MemberKind.Agent, Presence.Active)
+        val Viewer = MemberProfile(MemberId("u-me"), "Alex", "alex", MemberKind.Human, presence = Presence.Active)
+        val Cindy = MemberProfile(MemberId("cindy"), "Cindy", "cindy", MemberKind.Agent, presence = Presence.Active)
+        val Builder = MemberProfile(MemberId("builder"), "Builder", "builder", MemberKind.Agent, presence = Presence.Active)
 
         val BillingChannelPayload =
             RaftThreadScreenPayload(
