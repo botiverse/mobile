@@ -2213,6 +2213,16 @@ data class RealtimeRefreshRequired(
      * JSON `null` to clear a description), distinguishing "cleared" from "omitted".
      */
     val channelDescriptionPresent: Boolean = false,
+    /**
+     * `channel:updated` carrying the channel's row: wire `type` (`channel` / `private` / `joint`)
+     * so visibility transitions propagate reactively across Home, headers, and caches.
+     */
+    val channelType: String? = null,
+    /**
+     * `channel:updated` carrying the channel's row: `visitorVisible` / `guestVisible` boolean
+     * when present on the wire row (null when omitted).
+     */
+    val channelGuestVisible: Boolean? = null,
 ) : RealtimeEvent
 
 /**

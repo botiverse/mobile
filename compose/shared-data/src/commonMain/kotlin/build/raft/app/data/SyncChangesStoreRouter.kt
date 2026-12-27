@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.normalizedNonDmChannelTypeOrNull
 
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberId
@@ -18,6 +19,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 /**
  * Maximum number of awaited snapshot groups (`roster`, `machines`, `channel_members`, `tasks`)
@@ -28,12 +30,14 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 @RaftCoreInternalApi const val SYNC_CHANGES_SNAPSHOT_RELOAD_MAX_CONCURRENCY: Int = 2
 
-/** One `channel` upsert row from `GET /api/sync/changes` carrying a channel's current name/description. */
+/** One `channel` upsert row from `GET /api/sync/changes` carrying a channel's current metadata. */
 @RaftCoreInternalApi data class RaftSyncChannelProfileUpdate(
     val channelId: ChannelId,
-    val name: String,
+    val name: String? = null,
     val description: String? = null,
     val updateDescription: Boolean = false,
+    val channelType: String? = null,
+    val guestVisible: Boolean? = null,
 )
 
 /**
@@ -510,14 +514,19 @@ import kotlinx.serialization.json.JsonPrimitive
         val channelProfileUpdates =
             plan.upsertsOf(RaftSyncRowEntity.Channel).entries.mapNotNull { (rowId, row) ->
                 val type = (row["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
-                if (type == "dm") return@mapNotNull null
+                if (
+                    type.equals("dm", ignoreCase = true) ||
+                    type.equals("thread", ignoreCase = true) ||
+                    type.equals("task", ignoreCase = true)
+                ) {
+                    return@mapNotNull null
+                }
                 val channelId =
                     (row["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
                         ?: rowId.trim().takeIf { it.isNotEmpty() }
                         ?: return@mapNotNull null
                 val name =
                     (row["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: return@mapNotNull null
                 val descElem = row["description"]
                 val updateDescription =
                     "description" in row &&
@@ -528,11 +537,20 @@ import kotlinx.serialization.json.JsonPrimitive
                     } else {
                         null
                     }
+                val channelType = type.normalizedNonDmChannelTypeOrNull()
+                val guestVisible =
+                    (row["visitorVisible"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+                        ?: (row["guestVisible"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+                if (name == null && !updateDescription && channelType == null && guestVisible == null) {
+                    return@mapNotNull null
+                }
                 RaftSyncChannelProfileUpdate(
                     channelId = ChannelId(channelId),
                     name = name,
                     description = description,
                     updateDescription = updateDescription,
+                    channelType = channelType,
+                    guestVisible = guestVisible,
                 )
             }
         if (channelProfileUpdates.isNotEmpty()) {

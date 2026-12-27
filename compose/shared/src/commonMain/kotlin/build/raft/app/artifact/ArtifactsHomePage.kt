@@ -35,6 +35,7 @@ import build.raft.app.compat.pager.Page
 import build.raft.app.compat.pager.Pager
 import build.raft.app.data.ArtifactLinkTarget
 import build.raft.app.data.ArtifactOwnFollowEvent
+import build.raft.app.data.ChannelMetadataUpdatedEvent
 import build.raft.app.data.ChannelRenamedEvent
 import build.raft.app.data.ArtifactsHomeEvent
 import build.raft.app.data.ArtifactsHomeFilterRepository
@@ -120,6 +121,7 @@ internal class ArtifactsHomeViewModel(
     settledSeenRepository: ArtifactsHomeSettledSeenRepository,
     ownFollowEvents: SharedFlow<ArtifactOwnFollowEvent>? = null,
     channelRenamedEvents: SharedFlow<ChannelRenamedEvent>? = null,
+    channelMetadataUpdatedEvents: SharedFlow<ChannelMetadataUpdatedEvent>? = null,
     onOwnFollowCommitted: (serverId: String, artifactId: String, following: Boolean) -> Unit = { _, _, _ -> },
     snapshotCache: ArtifactsHomeSnapshotCache? = null,
     environmentIdProvider: () -> String = { "" },
@@ -137,6 +139,7 @@ internal class ArtifactsHomeViewModel(
             settledSeenRepository = settledSeenRepository,
             ownFollowEvents = ownFollowEvents,
             channelRenamedEvents = channelRenamedEvents,
+            channelMetadataUpdatedEvents = channelMetadataUpdatedEvents,
             onOwnFollowCommitted = onOwnFollowCommitted,
             snapshotCache = snapshotCache,
             environmentIdProvider = environmentIdProvider,
@@ -207,6 +210,7 @@ internal fun ArtifactsHomeRoute(pageVisibleResumeTick: Int = 0, pageVisible: Boo
                 settledSeenRepository = sharedStores.artifactsHomeSettledSeenRepository,
                 ownFollowEvents = sharedStores.artifactFollowStore.events,
                 channelRenamedEvents = sharedStores.channelRenamedEvents,
+                channelMetadataUpdatedEvents = sharedStores.channelMetadataUpdatedEvents,
                 onOwnFollowCommitted = { srv, id, following -> sharedStores.artifactFollowStore.reportOwnFollow(srv, id, following) },
                 snapshotCache = sharedStores.artifactsHomeSnapshotCache,
                 environmentIdProvider = { sharedStores.apiEnvironmentStore.current().apiBaseUrl },

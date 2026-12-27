@@ -8,8 +8,10 @@ import build.raft.app.data.AuthenticatedRouteAuthorityGateway
 import build.raft.app.data.AuthenticatedRouteOwner
 import build.raft.app.data.AuthenticatedRouteOperationRunner
 import build.raft.app.data.ChannelActivityMuteSettings
+import build.raft.app.data.ChannelMetadataUpdatedEvent
 import build.raft.app.data.ChannelProfileUpdateRequest
 import build.raft.app.data.ChannelProfileUpdateResult
+import build.raft.app.data.ChannelUpdateResult
 import build.raft.app.data.ChannelVisibility
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
@@ -61,6 +63,7 @@ import build.raft.app.data.typedPinnedOrLegacy
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ChannelViewerAuthority
 import build.raft.app.model.ChannelViewerAuthorityView
+import build.raft.app.model.ConversationKind
 import build.raft.app.model.ServerId
 import build.raft.app.thread.ChannelProfileUpdateStatus
 import build.raft.app.thread.dispatch
@@ -73,6 +76,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -284,6 +288,46 @@ internal class ChannelSettingsSnapshotCache(
 
     /**
      * Patches the in-memory settings cache entries for ([serverId], [channelId]) after a remote
+     * or local channel metadata change (name, description, visibility, visitor visibility) so
+     * re-opening settings does not flash stale fields.
+     */
+    fun applyChannelMetadataUpdated(
+        serverId: ServerId,
+        channelId: ChannelId,
+        name: String? = null,
+        description: String? = null,
+        updateDescription: Boolean = false,
+        channelType: String? = null,
+        guestVisible: Boolean? = null,
+    ) {
+        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanName = name?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanType = channelType.normalizedNonDmChannelTypeOrNull()
+        if (cleanName == null && !updateDescription && cleanType == null && guestVisible == null) return
+        cache.updateWhere(
+            predicate = { owner, resource ->
+                owner.serverId == cleanServerId &&
+                    resource.serverId == cleanServerId &&
+                    resource.channelId == cleanChannelId
+            },
+            transform = { snapshot ->
+                val patched =
+                    snapshot.channel.withChannelMetadataPatch(
+                        name = cleanName,
+                        description = cleanDescription,
+                        updateDescription = updateDescription,
+                        channelType = cleanType,
+                        guestVisible = guestVisible,
+                    )
+                if (patched === snapshot.channel) snapshot else snapshot.copy(channel = patched)
+            },
+        )
+    }
+
+    /**
+     * Patches the in-memory settings cache entries for ([serverId], [channelId]) after a remote
      * or local channel rename so re-opening settings does not flash the old name.
      */
     fun applyChannelRenamed(
@@ -292,26 +336,48 @@ internal class ChannelSettingsSnapshotCache(
         name: String,
         description: String? = null,
         updateDescription: Boolean = false,
+    ) = applyChannelMetadataUpdated(
+        serverId = serverId,
+        channelId = channelId,
+        name = name,
+        description = description,
+        updateDescription = updateDescription,
+    )
+
+    /**
+     * Patches the persisted [ChannelSettingsResourceSpec] offline record for
+     * ([accountId], [serverId], [channelId]) after a channel metadata update.
+     */
+    suspend fun applyChannelMetadataUpdatedOnDisk(
+        accountId: String,
+        serverId: ServerId,
+        channelId: ChannelId,
+        name: String? = null,
+        description: String? = null,
+        updateDescription: Boolean = false,
+        channelType: String? = null,
+        guestVisible: Boolean? = null,
     ) {
+        val resource = stored ?: return
+        val cleanAccountId = accountId.trim().takeIf { it.isNotEmpty() } ?: return
         val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
         val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanName = name.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanName = name?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
         val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
-        cache.updateWhere(
-            predicate = { owner, resource ->
-                owner.serverId == cleanServerId &&
-                    resource.serverId == cleanServerId &&
-                    resource.channelId == cleanChannelId
-            },
-            transform = { snapshot ->
-                val nextSubtitle = if (updateDescription) cleanDescription else snapshot.channel.subtitle
-                if (snapshot.channel.name == cleanName && snapshot.channel.subtitle == nextSubtitle) {
-                    snapshot
-                } else {
-                    snapshot.copy(channel = snapshot.channel.copy(name = cleanName, subtitle = nextSubtitle))
-                }
-            },
-        )
+        val cleanType = channelType.normalizedNonDmChannelTypeOrNull()
+        if (cleanName == null && !updateDescription && cleanType == null && guestVisible == null) return
+        val key = resource.key(cleanAccountId, cleanServerId, cleanChannelId) ?: return
+        resource.update(key) { record ->
+            val patched =
+                record.channel.withChannelMetadataPatch(
+                    name = cleanName,
+                    description = cleanDescription,
+                    updateDescription = updateDescription,
+                    channelType = cleanType,
+                    guestVisible = guestVisible,
+                )
+            if (patched === record.channel) record else record.copy(channel = patched)
+        }
     }
 
     /**
@@ -325,23 +391,14 @@ internal class ChannelSettingsSnapshotCache(
         name: String,
         description: String? = null,
         updateDescription: Boolean = false,
-    ) {
-        val resource = stored ?: return
-        val cleanAccountId = accountId.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanName = name.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
-        val key = resource.key(cleanAccountId, cleanServerId, cleanChannelId) ?: return
-        resource.update(key) { record ->
-            val nextSubtitle = if (updateDescription) cleanDescription else record.channel.subtitle
-            if (record.channel.name == cleanName && record.channel.subtitle == nextSubtitle) {
-                record
-            } else {
-                record.copy(channel = record.channel.copy(name = cleanName, subtitle = nextSubtitle))
-            }
-        }
-    }
+    ) = applyChannelMetadataUpdatedOnDisk(
+        accountId = accountId,
+        serverId = serverId,
+        channelId = channelId,
+        name = name,
+        description = description,
+        updateDescription = updateDescription,
+    )
 
     private fun cacheResource(
         owner: RaftOwnerScopedCacheOwner,
@@ -475,8 +532,8 @@ internal interface ChannelSettingsDataSource {
     /** `#587 site 11` (slock `#16506`): re-reads the Slack channel list for the open menu / return / Retry. */
     suspend fun refreshSlackBridge(channel: HomeChannelRow): DataResult<ChannelSlackBridgeState?> =
         DataResult.Content(null)
-    suspend fun makePrivate(): DataResult<Unit>
-    suspend fun makePublic(): DataResult<Unit>
+    suspend fun makePrivate(): DataResult<ChannelUpdateResult>
+    suspend fun makePublic(): DataResult<ChannelUpdateResult>
     suspend fun setVisitorVisible(visible: Boolean): DataResult<HomeChannelRow>
     suspend fun leave(): DataResult<Unit>
     suspend fun unarchive(): DataResult<HomeChannelRow>
@@ -579,11 +636,10 @@ internal class RealChannelSettingsDataSource(
             )
         }
 
-    override suspend fun makePrivate(): DataResult<Unit> =
+    override suspend fun makePrivate(): DataResult<ChannelUpdateResult> =
         runner.run { _, networkClient ->
             channelRepository(networkClient)
                 .updateChannel(route.channelId, ChannelVisibility.Private)
-                .map { Unit }
         }
 
     override suspend fun applySlackBridge(
@@ -603,11 +659,10 @@ internal class RealChannelSettingsDataSource(
                 .refreshState(route.channelId, channelSettingsSlackVisibility(channel))
         }
 
-    override suspend fun makePublic(): DataResult<Unit> =
+    override suspend fun makePublic(): DataResult<ChannelUpdateResult> =
         runner.run { _, networkClient ->
             channelRepository(networkClient)
                 .updateChannel(route.channelId, ChannelVisibility.Public)
-                .map { Unit }
         }
 
     override suspend fun setVisitorVisible(visible: Boolean): DataResult<HomeChannelRow> =
@@ -733,6 +788,8 @@ internal class ChannelSettingsStore(
     private val scope: CoroutineScope,
     private val channelAuthorityStore: SharedChannelAuthorityStore? = null,
     private val onProfileUpdated: ((serverId: ServerId, channelId: ChannelId, name: String, description: String?) -> Unit)? = null,
+    private val onChannelMetadataUpdated: ((serverId: ServerId, channelId: ChannelId, channelType: String?, guestVisible: Boolean?) -> Unit)? = null,
+    private val channelMetadataUpdatedEvents: SharedFlow<ChannelMetadataUpdatedEvent>? = null,
 ) {
     private val initialSnapshot =
         if (initialAuthorityAccepted) {
@@ -764,6 +821,7 @@ internal class ChannelSettingsStore(
     private var loadJob: Job? = null
     private var actionJob: Job? = null
     private var authorityObserveJob: Job? = null
+    private var channelMetadataObserveJob: Job? = null
     private var imBridgeEnabledProviders: List<String> = emptyList()
     private var imBridgeServerRole: String? = null
     private var imBridgeAuthorityActive: Boolean = initialAuthorityAccepted
@@ -865,6 +923,35 @@ internal class ChannelSettingsStore(
                         }
                 }
         }
+        if (initialAuthorityAccepted && channelMetadataUpdatedEvents != null) {
+            channelMetadataObserveJob =
+                scope.launch {
+                    channelMetadataUpdatedEvents.collect { event ->
+                        if (event.serverId == route.serverId && event.channelId == route.channelId) {
+                            applyObservedChannelMetadata(event)
+                        }
+                    }
+                }
+        }
+    }
+
+    private fun applyObservedChannelMetadata(event: ChannelMetadataUpdatedEvent) {
+        val current = mutableState.value
+        if (current.status == ChannelSettingsLoadStatus.AuthorityRejected || current.actionInFlight != null) return
+        val channel = current.channel ?: return
+        val nextChannel =
+            channel.withChannelMetadataPatch(
+                name = event.name,
+                description = event.description,
+                updateDescription = event.updateDescription,
+                channelType = event.channelType,
+                guestVisible = event.guestVisible,
+            )
+        if (nextChannel === channel) return
+        val next = current.copy(channel = nextChannel)
+        mutableState.value = next
+        syncImBridgeAsk()
+        next.toSnapshotOrNull()?.let { snapshot -> snapshotCache.put(owner, route, snapshot) }
     }
 
     private fun applyObservedChannelAuthority(authority: ChannelViewerAuthority) {
@@ -1088,9 +1175,11 @@ internal class ChannelSettingsStore(
         loadJob?.cancel()
         actionJob?.cancel()
         authorityObserveJob?.cancel()
+        channelMetadataObserveJob?.cancel()
         loadJob = null
         actionJob = null
         authorityObserveJob = null
+        channelMetadataObserveJob = null
         snapshotCache.remove(owner, route)
         mutableState.value =
             ChannelSettingsState(
@@ -1493,25 +1582,30 @@ internal class ChannelSettingsStore(
                         effect = ChannelSettingsEffect.ProfileSaved,
                     )
                 }
-                ChannelSettingsAction.Visibility ->
+                ChannelSettingsAction.Visibility -> {
+                    val updated = value as? ChannelUpdateResult
+                    val updatedGuestVisible = updated?.guestVisible
                     current.copy(
                         channel =
                             current.channel?.let { channel ->
-                                val nextType = if (channelSettingsIsPrivate(channel)) "channel" else "private"
+                                val nextType =
+                                    updated?.channelType.normalizedNonDmChannelTypeOrNull()
+                                        ?: if (channelSettingsIsPrivate(channel)) "channel" else "private"
                                 channel.copy(
                                     channelType = nextType,
                                     // Server clears guestVisible when a non-#all channel becomes private (slock channelService.ts).
                                     guestVisible =
-                                        if (nextType == "private" && !channelSettingsIsAllChannel(channel)) {
-                                            false
-                                        } else {
-                                            channel.guestVisible
+                                        when {
+                                            updatedGuestVisible != null -> updatedGuestVisible
+                                            nextType == "private" && !channelSettingsIsAllChannel(channel) -> false
+                                            else -> channel.guestVisible
                                         },
                                 )
                             },
                         actionInFlight = null,
                         effect = ChannelSettingsEffect.Updated(action),
                     )
+                }
                 ChannelSettingsAction.VisitorVisible -> {
                     val updated = value as HomeChannelRow
                     current.copy(
@@ -1551,6 +1645,10 @@ internal class ChannelSettingsStore(
         if (action == ChannelSettingsAction.Profile) {
             next.channel?.let { updated ->
                 onProfileUpdated?.invoke(route.serverId, route.channelId, updated.name.removePrefix("#"), updated.subtitle)
+            }
+        } else if (action == ChannelSettingsAction.Visibility || action == ChannelSettingsAction.VisitorVisible) {
+            next.channel?.let { updated ->
+                onChannelMetadataUpdated?.invoke(route.serverId, route.channelId, updated.channelType, updated.guestVisible)
             }
         }
     }
@@ -1674,9 +1772,11 @@ internal class ChannelSettingsStore(
         loadJob?.cancel()
         actionJob?.cancel()
         authorityObserveJob?.cancel()
+        channelMetadataObserveJob?.cancel()
         loadJob = null
         actionJob = null
         authorityObserveJob = null
+        channelMetadataObserveJob = null
     }
 }
 
@@ -1773,6 +1873,51 @@ private fun <T, R> DataResult<T>.withoutContent(): DataResult<R> =
         is DataResult.Error -> this
         is DataResult.NoPermission -> this
     }
+
+private fun HomeChannelRow.withChannelMetadataPatch(
+    name: String? = null,
+    description: String? = null,
+    updateDescription: Boolean = false,
+    channelType: String? = null,
+    guestVisible: Boolean? = null,
+): HomeChannelRow {
+    val cleanName = name?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanType = channelType.normalizedNonDmChannelTypeOrNull()
+    val nextName = cleanName ?: this.name
+    val nextSubtitle = if (updateDescription) cleanDescription else subtitle
+    val nextType = cleanType ?: this.channelType
+    val nextKind =
+        when (cleanType) {
+            "joint" -> ConversationKind.Joint
+            "channel",
+            "private" -> ConversationKind.Channel
+            else -> kind
+        }
+    val nextGuestVisible =
+        when {
+            guestVisible != null -> guestVisible
+            cleanType == "private" && !channelSettingsIsAllChannel(this) -> false
+            else -> this.guestVisible
+        }
+    return if (
+        nextName == this.name &&
+        nextSubtitle == subtitle &&
+        nextType == this.channelType &&
+        nextKind == kind &&
+        nextGuestVisible == this.guestVisible
+    ) {
+        this
+    } else {
+        copy(
+            name = nextName,
+            subtitle = nextSubtitle,
+            channelType = nextType,
+            kind = nextKind,
+            guestVisible = nextGuestVisible,
+        )
+    }
+}
 
 /** The header's stored channel detail after a confirmed settings change (the fields that change shows). */
 private fun build.raft.app.model.ConversationSummary.withConfirmedSettings(

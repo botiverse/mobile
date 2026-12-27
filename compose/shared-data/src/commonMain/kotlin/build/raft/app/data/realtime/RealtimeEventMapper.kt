@@ -9,6 +9,7 @@ import build.raft.app.model.AvatarReference
 import build.raft.app.toRaftAvatarLabel
 import build.raft.app.MemberKindWireContract
 import build.raft.app.RaftThreadSurfaceKind
+import build.raft.app.normalizedNonDmChannelTypeOrNull
 import build.raft.app.data.AgentActivityDetailKindClaudeRootPrivileges
 import build.raft.app.data.ReplyPreviewWireSenderTypes
 import build.raft.app.data.agentToolLogLabel
@@ -183,6 +184,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -665,6 +667,8 @@ class RealtimeEventMapper(
             } else {
                 null
             }
+        val channelType = stringField(row, "type").normalizedNonDmChannelTypeOrNull()
+        val channelGuestVisible = booleanField(row, "visitorVisible") ?: booleanField(row, "guestVisible")
         return base.copy(
             serverId = base.serverId ?: stringField(row, "serverId")?.let(::ServerId),
             channelId = base.channelId ?: stringField(row, "id")?.let(::ChannelId),
@@ -680,6 +684,8 @@ class RealtimeEventMapper(
             channelName = channelName,
             channelDescription = channelDescription,
             channelDescriptionPresent = descriptionPresent,
+            channelType = channelType,
+            channelGuestVisible = channelGuestVisible,
         )
     }
 
@@ -840,6 +846,9 @@ class RealtimeEventMapper(
 
     private fun stringField(element: JsonObject, name: String): String? =
         (element[name] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+    private fun booleanField(element: JsonObject, name: String): Boolean? =
+        (element[name] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
 
     private fun decodeMessageWire(element: JsonObject): MessageWireDto? =
         decodeOrNull(MessageWireDto.serializer(), element)

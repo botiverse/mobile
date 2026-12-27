@@ -1514,7 +1514,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 item.touchesChannel(intent.channelIds)
             }
             is SharedActivityIntent.ChannelRenamed ->
-                applyChannelRenamed(intent.serverId, intent.channelId, intent.name)
+                applyChannelMetadataUpdated(intent.serverId, intent.channelId, newName = intent.name, channelType = intent.channelType)
             is SharedActivityIntent.ApplyRealtimeEvent -> {
                 if (intent.event is PerReceiverReadStateChanged) {
                     scope.launch { applyPerReceiverReadStateChanged(intent.event) }
@@ -1622,6 +1622,51 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     /**
+     * Patches a channel's display name and/or visibility (`channelType`) across the active Activity
+     * snapshot, all cached filter views, and pinned rows (both listed and unlisted placeholders)
+     * for [serverId].
+     */
+    fun applyChannelMetadataUpdated(
+        serverId: ServerId,
+        channelId: ChannelId,
+        newName: String? = null,
+        channelType: String? = null,
+    ) {
+        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanName = newName?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanType = channelType?.trim()?.lowercase()?.takeIf { it == "channel" || it == "private" || it == "joint" }
+        if (cleanName == null && cleanType == null) return
+        val normalizedChannelId = ChannelId(cleanChannelId)
+        val normalizedServerId = ServerId(cleanServerId)
+        synchronized(realtimeOwnerLock) {
+            val current = _state.value
+            val currentServerId = current.ownerServerId?.trim() ?: current.snapshot?.server?.id?.value?.trim()
+            if (currentServerId == cleanServerId) {
+                val nextSnapshot = current.snapshot?.withChannelMetadata(normalizedChannelId, newName = cleanName, channelType = cleanType)
+                var filtersChanged = false
+                val nextFilterSnapshots =
+                    if (current.filterSnapshots.isEmpty()) {
+                        current.filterSnapshots
+                    } else {
+                        current.filterSnapshots.mapValues { (_, snap) ->
+                            val patched = snap.withChannelMetadata(normalizedChannelId, newName = cleanName, channelType = cleanType)
+                            if (patched !== snap) filtersChanged = true
+                            patched
+                        }
+                    }
+                if (nextSnapshot !== current.snapshot || filtersChanged) {
+                    reduceState(
+                        intent = SharedActivityIntent.ChannelRenamed(normalizedServerId, normalizedChannelId, cleanName, cleanType),
+                        nextState = current.copy(snapshot = nextSnapshot, filterSnapshots = nextFilterSnapshots),
+                    )
+                }
+            }
+        }
+        activityPinsStore?.applyChannelMetadataUpdated(normalizedServerId, normalizedChannelId, newName = cleanName, channelType = cleanType)
+    }
+
+    /**
      * Patches a renamed channel's display name across the active Activity snapshot, all cached
      * filter views, and pinned rows (both listed and unlisted placeholders) for [serverId].
      */
@@ -1629,38 +1674,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         serverId: ServerId,
         channelId: ChannelId,
         newName: String,
-    ) {
-        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanName = newName.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return
-        val normalizedChannelId = ChannelId(cleanChannelId)
-        val normalizedServerId = ServerId(cleanServerId)
-        synchronized(realtimeOwnerLock) {
-            val current = _state.value
-            val currentServerId = current.ownerServerId?.trim() ?: current.snapshot?.server?.id?.value?.trim()
-            if (currentServerId == cleanServerId) {
-                val nextSnapshot = current.snapshot?.withChannelRenamed(normalizedChannelId, cleanName)
-                var filtersChanged = false
-                val nextFilterSnapshots =
-                    if (current.filterSnapshots.isEmpty()) {
-                        current.filterSnapshots
-                    } else {
-                        current.filterSnapshots.mapValues { (_, snap) ->
-                            val patched = snap.withChannelRenamed(normalizedChannelId, cleanName)
-                            if (patched !== snap) filtersChanged = true
-                            patched
-                        }
-                    }
-                if (nextSnapshot !== current.snapshot || filtersChanged) {
-                    reduceState(
-                        intent = SharedActivityIntent.ChannelRenamed(normalizedServerId, normalizedChannelId, cleanName),
-                        nextState = current.copy(snapshot = nextSnapshot, filterSnapshots = nextFilterSnapshots),
-                    )
-                }
-            }
-        }
-        activityPinsStore?.applyChannelRenamed(normalizedServerId, normalizedChannelId, cleanName)
-    }
+    ) = applyChannelMetadataUpdated(serverId = serverId, channelId = channelId, newName = newName)
 
     /** True when the realtime [event] means the current user lost access to the whole Server. */
     private fun RealtimeEvent.dropsServerAccess(current: SharedActivityState): Boolean =
@@ -14560,11 +14574,12 @@ sealed interface SharedActivityIntent {
      * Retained rows of those channels, their threads, or threads under them leave at once.
      */
     data class ChannelAccessLost(val channelIds: Set<String>) : SharedActivityIntent
-    /** A channel was renamed (live `channel:updated`, own rename, or sync `channel` upsert). */
+    /** A channel's name or visibility changed (live `channel:updated`, own settings write, or sync upsert). */
     data class ChannelRenamed(
         val serverId: ServerId,
         val channelId: ChannelId,
-        val name: String,
+        val name: String? = null,
+        val channelType: String? = null,
     ) : SharedActivityIntent
     /** Workspace Artifacts: undo an object row's Done (`POST /api/objects/activity/undone`). */
     data class UndoObjectDone(val item: InboxItem) : SharedActivityIntent

@@ -220,9 +220,9 @@ internal fun RaftThreadScreenPayload.applyRealtimeEvent(
             applyThreadUpdated(event)
         is MemberPresenceUpdated ->
             this
-        // Also replayed onto a load that was in flight when the channel was (un)archived.
+        // Also replayed onto a load that was in flight when the channel was updated or (un)archived.
         is RealtimeRefreshRequired ->
-            withChannelUpdateArchiveState(event)
+            withChannelUpdate(event)
         else -> this
     }
 

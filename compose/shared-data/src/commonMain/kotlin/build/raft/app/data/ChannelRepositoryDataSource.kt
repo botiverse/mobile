@@ -350,7 +350,15 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
             emptyReason = EmptyReason.NoChannels,
             block = { networkClient.updateChannel(DataRequestPriority.Foreground, channelId, visibility) },
             source = "channel_update_visibility",
-            mapper = { ChannelUpdateResult(channelId) }
+            mapper = { bodyText ->
+                val row = parseSharedChannelRowResult(bodyText)?.takeIf { it.channelId == channelId }
+                val fallbackType = if (visibility == ChannelVisibility.Private) "private" else "channel"
+                ChannelUpdateResult(
+                    channelId = channelId,
+                    channelType = row?.channelType ?: fallbackType,
+                    guestVisible = row?.guestVisible,
+                )
+            }
         )
     }
 

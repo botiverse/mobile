@@ -786,7 +786,11 @@ enum class ChannelVisibility(val wireValue: String) {
     Private("private")
 }
 
-data class ChannelUpdateResult(val channelId: ChannelId)
+data class ChannelUpdateResult(
+    val channelId: ChannelId,
+    val channelType: String? = null,
+    val guestVisible: Boolean? = null,
+)
 
 data class ChannelProfileUpdateRequest(
     val channelId: ChannelId,

@@ -2478,6 +2478,7 @@ private fun SharedThreadRouteContentContent(
                 resolvedQuotesStore = sharedStores.resolvedQuotesStore,
                 localMessageWriteCoordinator = sharedStores.localMessageWriteCoordinator,
                 projectionDispatcher = Dispatchers.Default,
+                channelMetadataUpdatedEvents = sharedStores.channelMetadataUpdatedEvents,
             )
         }
     // task #387: Start must not run inside SharedThreadViewModel.init — viewModelScope reads the

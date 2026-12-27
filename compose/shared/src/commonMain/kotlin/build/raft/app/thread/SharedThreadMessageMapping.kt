@@ -1,6 +1,7 @@
 package build.raft.app.thread
 
 import build.raft.app.MemberKindWireContract
+import build.raft.app.RaftTaskConversationChannelKind
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ReplyCacheProvenance
 import build.raft.app.commentHostRouteKindOrNull
@@ -114,10 +115,30 @@ internal fun ThreadSnapshot.toRaftThreadPayload(
                 RaftThreadSurfaceKind.ReplyThread
             else -> base.surfaceKind
         }
+    val explicitConversationChannelKind =
+        when (conversation.kind) {
+            ConversationKind.Joint -> "joint"
+            ConversationKind.DirectMessage -> RaftThreadSurfaceKind.DirectMessage
+            ConversationKind.Task -> RaftTaskConversationChannelKind
+            else ->
+                conversation.channelType
+                    .normalizedThreadChannelKind()
+                    ?.takeIf {
+                        it == RaftThreadSurfaceKind.Channel ||
+                            it == "private" ||
+                            it == "joint" ||
+                            it == RaftTaskConversationChannelKind
+                    }
+        }
     val channelKind =
         if (surfaceKind == RaftThreadSurfaceKind.Channel) {
-            conversation.resolveThreadRouteIdentity().channelKind
-                .withRouteChannelKindFallback(base.resolveThreadRouteIdentity().channelKind ?: base.channelKind)
+            // An authoritative server conversation row carries an explicit wire `channelType`
+            // (`channel` / `private` / `joint`), which must override any stale launch kind
+            // (e.g., a channel opened while private and later made public). Synthetic fallback
+            // conversations (`buildDefaultConversation`) leave `channelType == null` and fall back
+            // to the route's kind.
+            explicitConversationChannelKind
+                ?: base.resolveThreadRouteIdentity().channelKind
                 ?: base.channelKind
         } else {
             base.channelKind
@@ -153,10 +174,22 @@ internal fun ThreadSnapshot.toRaftThreadPayload(
         } else {
             null
         }
+    val explicitParentChannelKind =
+        if (surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
+            conversation.threadParentChannelKind()
+                ?.takeIf {
+                    it == RaftThreadSurfaceKind.Channel ||
+                        it == "private" ||
+                        it == "joint" ||
+                        it == RaftThreadSurfaceKind.DirectMessage
+                }
+        } else {
+            null
+        }
     val parentChannelKind =
         if (surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
-            base.parentChannelKind.normalizedThreadChannelKind()
-                ?: conversation.threadParentChannelKind()
+            explicitParentChannelKind
+                ?: base.parentChannelKind.normalizedThreadChannelKind()
         } else {
             null
         }
@@ -260,7 +293,20 @@ internal fun ThreadSnapshot.toRaftThreadPayload(
         parentMessageId = parentMessageId,
         parentSurfaceKind = parentSurfaceKind,
         parentChannelKind = parentChannelKind,
-        memberScopedMentions = base.memberScopedMentions || conversation.usesMemberScopedMentions(),
+        memberScopedMentions =
+            when (surfaceKind) {
+                RaftThreadSurfaceKind.ReplyThread ->
+                    explicitParentChannelKind?.let { kind ->
+                        kind.equals("private", ignoreCase = true) || kind.equals("joint", ignoreCase = true)
+                    } ?: (base.memberScopedMentions || conversation.usesMemberScopedMentions())
+                RaftThreadSurfaceKind.Channel ->
+                    if (explicitConversationChannelKind != null) {
+                        conversation.usesMemberScopedMentions()
+                    } else {
+                        base.memberScopedMentions
+                    }
+                else -> base.memberScopedMentions || conversation.usesMemberScopedMentions()
+            },
         messages = cachedMessages,
         originMessage = headerContext.originMessage,
         originPreview = headerContext.originPreview,
@@ -403,16 +449,6 @@ internal fun computePreReadLandingUnreadWitness(
 
 private fun Message.isSparseReplyOriginParentCandidate(): Boolean =
     needsReplyOriginContextHydration()
-
-private fun String?.withRouteChannelKindFallback(routeKind: String?): String? {
-    val normalized = normalizedThreadChannelKind()
-    val route = routeKind.normalizedThreadChannelKind()
-    return if (normalized == RaftThreadSurfaceKind.Channel && route != null && route != RaftThreadSurfaceKind.Channel) {
-        route
-    } else {
-        normalized ?: route
-    }
-}
 
 internal fun ThreadSnapshot.matchesFocusedThreadRoute(
     routeThreadId: ThreadId,

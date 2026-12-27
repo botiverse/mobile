@@ -310,7 +310,8 @@ internal class ThreadRealtimeFolding(
                     val hasInlineState =
                         event.channelArchived != null ||
                             event.channelName != null ||
-                            event.channelDescriptionPresent
+                            event.channelDescriptionPresent ||
+                            event.channelType != null
                     if (!hasInlineState) {
                         return@withLock RealtimeEventDecision(
                             source = "channel_updated_reload",
@@ -329,14 +330,15 @@ internal class ThreadRealtimeFolding(
                         payload.withChannelUpdate(event)
                     }
                     val source =
-                        if (event.channelName != null || event.channelDescriptionPresent) {
+                        if (event.channelName != null || event.channelDescriptionPresent || event.channelType != null) {
                             "channel_update"
                         } else {
                             "channel_archive"
                         }
                     diagnosticsLogger?.invoke(
                         "thread_channel_archive_live channelId=${event.channelId?.value.orEmpty()} " +
-                            "archived=${event.channelArchived} renamed=${event.channelName != null} emitted=$emitted surface=${currentPayload.surfaceKind}"
+                            "archived=${event.channelArchived} renamed=${event.channelName != null} " +
+                            "channelType=${event.channelType.orEmpty()} emitted=$emitted surface=${currentPayload.surfaceKind}"
                     )
                     return@withLock RealtimeEventDecision(
                         source = source,

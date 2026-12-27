@@ -13,10 +13,12 @@ import build.raft.app.thread.displayModelWithKnownCandidate
 import build.raft.app.thread.threadHeaderFallbackTitle
 import build.raft.app.thread.threadHeaderProjectionInput
 import build.raft.app.thread.threadHeaderProjectionRoutePayload
+import build.raft.app.thread.resolveThreadRouteIdentity
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class SharedConversationHeaderProjectionTest {
     @Test
@@ -232,6 +234,89 @@ class SharedConversationHeaderProjectionTest {
         val replyDisplay = replyInput.displayModelWithKnownCandidate(null, loadingReply, null)
         assertEquals(ThreadReplyPageTitle, replyDisplay.title)
         assertNull(replyDisplay.subtitle)
+    }
+
+    @Test
+    fun privateChannelHeaderAcceptsPublicDirectoryProjectionAndUpdatesGlyphReactively() {
+        val privateRoute = channelLaunchPayload().copy(channelKind = "private")
+        val input = privateRoute.threadHeaderProjectionRoutePayload().threadHeaderProjectionInput()
+        val initialPrivate = channelProjection("channel-1", setOf("channel-1"), "private", "secret-room")
+        val owner = ThreadHeaderProjectionStateOwner(input, mapOf("channel-1" to initialPrivate))
+
+        val initialDisplay = input.displayModel(owner.selectedProjection(), privateRoute)
+        assertEquals("private", initialDisplay.channelKind)
+        assertEquals(RaftChannelKindGlyph.Lock, initialDisplay.channelKindGlyph)
+
+        // Switching private -> public must be accepted by the header opened while private.
+        val madePublic = initialPrivate.copy(channelKind = "channel")
+        assertEquals(
+            ThreadHeaderProjectionAcceptance.AcceptedDisplayValidProjection,
+            owner.accept(mapOf("channel-1" to madePublic)),
+        )
+        val publicDisplay = input.displayModel(owner.selectedProjection(), privateRoute)
+        assertEquals("channel", publicDisplay.channelKind)
+        assertEquals(RaftChannelKindGlyph.Hash, publicDisplay.channelKindGlyph)
+
+        // Visitor-visible public channel on a live public page draws PublicPage globe.
+        val publicPageProjection = madePublic.copy(guestVisible = true)
+        assertEquals(
+            ThreadHeaderProjectionAcceptance.AcceptedDisplayValidProjection,
+            owner.accept(mapOf("channel-1" to publicPageProjection)),
+        )
+        val globeDisplay = input.displayModel(owner.selectedProjection(), privateRoute).copy(serverPublicPageLive = true)
+        assertEquals(RaftChannelKindGlyph.PublicPage, globeDisplay.channelKindGlyph)
+
+        // Switching public -> private flips back to Lock.
+        val madePrivateAgain = madePublic.copy(channelKind = "private", guestVisible = false)
+        assertEquals(
+            ThreadHeaderProjectionAcceptance.AcceptedDisplayValidProjection,
+            owner.accept(mapOf("channel-1" to madePrivateAgain)),
+        )
+        val privateAgainDisplay = input.displayModel(owner.selectedProjection(), privateRoute)
+        assertEquals("private", privateAgainDisplay.channelKind)
+        assertEquals(RaftChannelKindGlyph.Lock, privateAgainDisplay.channelKindGlyph)
+
+        // Joint projection on a regular private route must still be rejected.
+        val jointProjection = initialPrivate.copy(channelKind = "joint", conversationKind = ConversationKind.Joint)
+        assertFalse(input.acceptsForDisplay(jointProjection))
+        assertEquals(
+            ThreadHeaderProjectionAcceptance.PreservedNoDisplayValidProjection,
+            owner.accept(mapOf("channel-1" to jointProjection)),
+        )
+        assertEquals("private", owner.selectedProjection()?.channelKind)
+    }
+
+    @Test
+    fun replyThreadHeaderPrefersLiveDirectoryChannelKindWhenParentSwitchesPrivateToPublic() {
+        val replyInPrivate = activityReplyThreadPayload(subtitle = "#secret").copy(parentChannelKind = "private")
+        val input = replyInPrivate.threadHeaderProjectionRoutePayload().threadHeaderProjectionInput()
+        val publicParent = channelProjection("channel-1", setOf("channel-1"), "channel", "secret")
+
+        assertTrue(input.acceptsForDisplay(publicParent))
+        val display = input.displayModel(projection = publicParent, contentPayload = replyInPrivate)
+        assertEquals("channel", display.channelKind)
+        assertEquals(RaftChannelKindGlyph.Hash, display.channelKindGlyph)
+    }
+
+    @Test
+    fun regularChannelRouteIdentityRetainsPageAndPendingSendsAcrossPrivatePublicToggle() {
+        val privateIdentity = channelLaunchPayload().copy(channelKind = "private").resolveThreadRouteIdentity()
+        val publicIdentity = channelLaunchPayload().copy(channelKind = "channel").resolveThreadRouteIdentity()
+        val jointIdentity = channelLaunchPayload().copy(channelKind = "joint").resolveThreadRouteIdentity()
+        val otherChannelIdentity =
+            channelLaunchPayload()
+                .copy(instanceId = "channel-2", sourceThreadId = "channel-2", streamChannelId = "channel-2")
+                .resolveThreadRouteIdentity()
+
+        assertTrue(privateIdentity.canRetainThreadPageFor(publicIdentity))
+        assertTrue(publicIdentity.canRetainThreadPageFor(privateIdentity))
+        assertTrue(privateIdentity.isPendingSendEquivalentTo(publicIdentity))
+        assertTrue(publicIdentity.isPendingSendEquivalentTo(privateIdentity))
+
+        assertFalse(privateIdentity.canRetainThreadPageFor(jointIdentity))
+        assertFalse(privateIdentity.isPendingSendEquivalentTo(jointIdentity))
+        assertFalse(privateIdentity.canRetainThreadPageFor(otherChannelIdentity))
+        assertFalse(privateIdentity.isPendingSendEquivalentTo(otherChannelIdentity))
     }
 
     private fun channelLaunchPayload(): RaftThreadScreenPayload =

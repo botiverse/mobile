@@ -529,6 +529,47 @@ internal class SharedThreadPayloadStore(
     }
 
     /**
+     * Patches cached channel and child reply-thread payloads for ([serverId], [channelId]) when a
+     * channel's name, description, or visibility changes so revisiting the channel from memory
+     * reflects the latest SSOT metadata on Frame 0.
+     */
+    fun applyChannelMetadataUpdated(
+        serverId: String,
+        channelId: String,
+        name: String? = null,
+        description: String? = null,
+        updateDescription: Boolean = false,
+        channelType: String? = null,
+    ) {
+        val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanChannelId = channelId.trim().takeIf { it.isNotEmpty() } ?: return
+        synchronized(recencyLock) {
+            payloads.update { current ->
+                var anyChanged = false
+                val next =
+                    current.mapValues { (key, entry) ->
+                        if (key.payloadKey.serverId != cleanServerId) return@mapValues entry
+                        val patched =
+                            entry.payload.withChannelMetadataUpdate(
+                                channelId = cleanChannelId,
+                                name = name,
+                                description = description,
+                                updateDescription = updateDescription,
+                                channelType = channelType,
+                            )
+                        if (patched === entry.payload) {
+                            entry
+                        } else {
+                            anyChanged = true
+                            entry.copy(payload = patched)
+                        }
+                    }
+                if (anyChanged) next else current
+            }
+        }
+    }
+
+    /**
      * #proj-mobile:#601: the newest message realtime (`message:new`) or a resume delivered for each
      * conversation in this process, whatever its local copies hold. A copy that lacks it (and holds
      * nothing newer) is known to miss newer messages: a retained memory frame is not shown, and a durable

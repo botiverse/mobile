@@ -645,7 +645,12 @@ private class RealtimeGuardedSinkRegistration(
                 acceptedEvent is RealtimeRefreshRequired &&
                 acceptedEvent.reason == RealtimeSocketEvents.ChannelUpdated &&
                 acceptedEvent.channelId != null &&
-                (acceptedEvent.channelName != null || acceptedEvent.channelDescriptionPresent)
+                (
+                    acceptedEvent.channelName != null ||
+                        acceptedEvent.channelDescriptionPresent ||
+                        acceptedEvent.channelType != null ||
+                        acceptedEvent.channelGuestVisible != null
+                )
             ) {
                 val targetServerId =
                     acceptedEvent.serverId?.value?.trim()?.takeIf { it.isNotEmpty() } ?: serverId

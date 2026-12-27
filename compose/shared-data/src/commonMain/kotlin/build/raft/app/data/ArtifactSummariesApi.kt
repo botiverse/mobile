@@ -407,21 +407,39 @@ data class ArtifactSummary(
     (followingOverride ?: following) != null && readsInOwnServer()
 
 /**
+ * Patches the conversation name and/or visibility (`channelType`) on [ArtifactHome.Conversation]
+ * when this Artifact lives in the matching non-DM channel [targetChannelId]. Preserves bare name
+ * formatting (`#` is added at render time).
+ */
+@RaftCoreInternalApi fun ArtifactSummary.withChannelMetadata(
+    targetChannelId: ChannelId,
+    newName: String? = null,
+    channelType: String? = null,
+): ArtifactSummary {
+    val conversation = home as? ArtifactHome.Conversation ?: return this
+    if (conversation.dm) return this
+    val cleanId = targetChannelId.value.trim().takeIf { it.isNotEmpty() } ?: return this
+    if (conversation.channelId?.trim() != cleanId) return this
+    val cleanName = newName?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanType = channelType?.trim()?.lowercase()?.takeIf { it == "channel" || it == "private" || it == "joint" }
+    if (cleanName == null && cleanType == null) return this
+    val nextName = cleanName ?: conversation.name
+    val nextPrivate = if (cleanType != null) cleanType == "private" else conversation.private
+    val nextJoint = if (cleanType != null) cleanType == "joint" else conversation.joint
+    if (nextName == conversation.name && nextPrivate == conversation.private && nextJoint == conversation.joint) {
+        return this
+    }
+    return copy(home = conversation.copy(name = nextName, private = nextPrivate, joint = nextJoint))
+}
+
+/**
  * Patches the conversation name on [ArtifactHome.Conversation] when this Artifact lives in the
  * renamed non-DM channel [targetChannelId]. Preserves bare name formatting (`#` is added at render time).
  */
 @RaftCoreInternalApi fun ArtifactSummary.withChannelRenamed(
     targetChannelId: ChannelId,
     newName: String,
-): ArtifactSummary {
-    val conversation = home as? ArtifactHome.Conversation ?: return this
-    if (conversation.dm) return this
-    val cleanId = targetChannelId.value.trim().takeIf { it.isNotEmpty() } ?: return this
-    if (conversation.channelId?.trim() != cleanId) return this
-    val cleanName = newName.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return this
-    if (conversation.name == cleanName) return this
-    return copy(home = conversation.copy(name = cleanName))
-}
+): ArtifactSummary = withChannelMetadata(targetChannelId = targetChannelId, newName = newName)
 
 /** web `ArtifactSettled` as this client shows it: who settled it, when (ISO 8601) and at which version. */
 data class ArtifactSettled(

@@ -114,14 +114,17 @@ import kotlinx.coroutines.launch
         synchronized(lock) { entries.keys.removeAll { it.serverId == cleanServer } }
     }
 
-    /** Patches cached first-page rows for [serverId] when a channel is renamed. */
-    fun applyChannelRenamed(
+    /** Patches cached first-page rows for [serverId] when a channel's name or visibility changes. */
+    fun applyChannelMetadataUpdated(
         serverId: ServerId,
         channelId: ChannelId,
-        newName: String,
+        newName: String? = null,
+        channelType: String? = null,
     ) {
         val cleanServer = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanName = newName.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanName = newName?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanType = channelType?.trim()?.lowercase()?.takeIf { it == "channel" || it == "private" || it == "joint" }
+        if (cleanName == null && cleanType == null) return
         synchronized(lock) {
             val iterator = entries.entries.iterator()
             while (iterator.hasNext()) {
@@ -130,7 +133,7 @@ import kotlinx.coroutines.launch
                 var changed = false
                 val nextRows =
                     entry.value.rows.map { row ->
-                        val patchedSummary = row.summary.withChannelRenamed(channelId, cleanName)
+                        val patchedSummary = row.summary.withChannelMetadata(channelId, newName = cleanName, channelType = cleanType)
                         if (patchedSummary !== row.summary) {
                             changed = true
                             row.copy(summary = patchedSummary)
@@ -144,6 +147,13 @@ import kotlinx.coroutines.launch
             }
         }
     }
+
+    /** Patches cached first-page rows for [serverId] when a channel is renamed. */
+    fun applyChannelRenamed(
+        serverId: ServerId,
+        channelId: ChannelId,
+        newName: String,
+    ) = applyChannelMetadataUpdated(serverId = serverId, channelId = channelId, newName = newName)
 
     fun clear() {
         synchronized(lock) { entries.clear() }
@@ -167,6 +177,8 @@ import kotlinx.coroutines.launch
     private val ownFollowEvents: SharedFlow<ArtifactOwnFollowEvent>? = null,
     /** Process-wide channel rename events so live rows and conversation choices stay current. */
     private val channelRenamedEvents: SharedFlow<ChannelRenamedEvent>? = null,
+    /** Process-wide channel metadata events (name + visibility) so Artifact home badges stay current. */
+    private val channelMetadataUpdatedEvents: SharedFlow<ChannelMetadataUpdatedEvent>? = null,
     /** Reports a Follow/Unfollow committed here to the shared follow store so message cards sync. */
     private val onOwnFollowCommitted: (serverId: String, artifactId: String, following: Boolean) -> Unit = { _, _, _ -> },
     /** Owner/server/query-scoped LRU cache for Frame-1 warm rendering on revisit. */
@@ -206,6 +218,7 @@ import kotlinx.coroutines.launch
     private var legacyAuthorJob: Job? = null
     private var ownFollowObserveJob: Job? = null
     private var channelRenamedObserveJob: Job? = null
+    private var channelMetadataObserveJob: Job? = null
     private var freshnessObserveJob: Job? = null
     private var pageVisible = true
     private val freshnessGate =
@@ -257,6 +270,19 @@ import kotlinx.coroutines.launch
                 scope.launch {
                     channelRenamedEvents.collect { event ->
                         applyChannelRenamed(event.serverId, event.channelId, event.name)
+                    }
+                }
+        }
+        if (channelMetadataUpdatedEvents != null) {
+            channelMetadataObserveJob =
+                scope.launch {
+                    channelMetadataUpdatedEvents.collect { event ->
+                        applyChannelMetadataUpdated(
+                            serverId = event.serverId,
+                            channelId = event.channelId,
+                            newName = event.name,
+                            channelType = event.channelType,
+                        )
                     }
                 }
         }
@@ -341,6 +367,7 @@ import kotlinx.coroutines.launch
         legacyAuthorJob?.cancel()
         ownFollowObserveJob?.cancel()
         channelRenamedObserveJob?.cancel()
+        channelMetadataObserveJob?.cancel()
         freshnessObserveJob?.cancel()
         freshnessCatchUpInFlight = false
         freshnessGate.reset()
@@ -355,24 +382,28 @@ import kotlinx.coroutines.launch
     }
 
     /**
-     * Patches the renamed channel's display name on loaded Artifact rows, retained unfollowed rows,
-     * conversation filter choices, and the first-page snapshot cache for [serverId].
+     * Patches a channel's display name and/or visibility (`channelType`) on loaded Artifact rows,
+     * retained unfollowed rows, conversation filter choices, and the first-page snapshot cache for
+     * [serverId].
      */
-    fun applyChannelRenamed(
+    fun applyChannelMetadataUpdated(
         serverId: ServerId,
         channelId: ChannelId,
-        newName: String,
+        newName: String? = null,
+        channelType: String? = null,
     ) {
         val cleanServer = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
         val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanName = newName.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return
-        snapshotCache?.applyChannelRenamed(serverId, channelId, cleanName)
+        val cleanName = newName?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanType = channelType?.trim()?.lowercase()?.takeIf { it == "channel" || it == "private" || it == "joint" }
+        if (cleanName == null && cleanType == null) return
+        snapshotCache?.applyChannelMetadataUpdated(serverId, channelId, newName = cleanName, channelType = cleanType)
         val current = mutableState.value
         if (current.serverId != cleanServer) return
         var changed = false
         val nextRows =
             current.rows?.map { row ->
-                val patchedSummary = row.summary.withChannelRenamed(channelId, cleanName)
+                val patchedSummary = row.summary.withChannelMetadata(channelId, newName = cleanName, channelType = cleanType)
                 if (patchedSummary !== row.summary) {
                     changed = true
                     row.copy(summary = patchedSummary)
@@ -383,7 +414,7 @@ import kotlinx.coroutines.launch
         if (retainedUnfollowed.isNotEmpty()) {
             val entries = retainedUnfollowed.entries.toList()
             for ((id, item) in entries) {
-                val patchedSummary = item.row.summary.withChannelRenamed(channelId, cleanName)
+                val patchedSummary = item.row.summary.withChannelMetadata(channelId, newName = cleanName, channelType = cleanType)
                 if (patchedSummary !== item.row.summary) {
                     retainedUnfollowed[id] = item.copy(row = item.row.copy(summary = patchedSummary))
                 }
@@ -393,9 +424,15 @@ import kotlinx.coroutines.launch
             var convChanged = false
             val mapped =
                 map { conv ->
-                    if (conv.id.trim() == cleanChannelId && conv.type != "dm" && conv.name != cleanName) {
-                        convChanged = true
-                        conv.copy(name = cleanName)
+                    if (conv.id.trim() == cleanChannelId && conv.type != "dm") {
+                        val nextName = cleanName ?: conv.name
+                        val nextType = cleanType ?: conv.type
+                        if (nextName != conv.name || nextType != conv.type) {
+                            convChanged = true
+                            conv.copy(name = nextName, type = nextType)
+                        } else {
+                            conv
+                        }
                     } else {
                         conv
                     }
@@ -420,6 +457,16 @@ import kotlinx.coroutines.launch
             shownQuery?.let { query -> persistSnapshotToCache(nextState, query) }
         }
     }
+
+    /**
+     * Patches the renamed channel's display name on loaded Artifact rows, retained unfollowed rows,
+     * conversation filter choices, and the first-page snapshot cache for [serverId].
+     */
+    fun applyChannelRenamed(
+        serverId: ServerId,
+        channelId: ChannelId,
+        newName: String,
+    ) = applyChannelMetadataUpdated(serverId = serverId, channelId = channelId, newName = newName)
 
     private fun eligibleFreshnessServerId(): String? {
         val current = mutableState.value

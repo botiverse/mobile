@@ -2433,36 +2433,41 @@ private data class ExactChannelSnapshotFreshness(
     }
 
     /**
-     * Patches `channelName` on every held [TaskSummary] and projection route for
-     * ([serverId], [channelId]) across server snapshots, channel snapshots, offline stand-ins,
+     * Patches `channelName` and/or `channelType` on every held [TaskSummary] and projection route
+     * for ([serverId], [channelId]) across server snapshots, channel snapshots, offline stand-ins,
      * canonical task facts, and in-flight mutations. Updating [state] automatically wakes the
      * [offlineLists] write-through mirror so `TaskListResourceSpec` stays current on disk.
      */
-    fun applyChannelRenamed(
+    fun applyChannelMetadataUpdated(
         serverId: ServerId,
         channelId: ChannelId,
-        newName: String,
+        newName: String? = null,
+        channelType: String? = null,
     ) {
         val normalizedServerId = serverId.value.normalizedTasksStoreId() ?: return
         val normalizedChannelId = channelId.value.normalizedTasksStoreId() ?: return
-        val cleanName = newName.trim().removePrefix("#").trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanName = newName?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanType = channelType?.trim()?.lowercase()?.takeIf { it == "channel" || it == "private" || it == "joint" }
+        if (cleanName == null && cleanType == null) return
 
-        fun TaskSummary.withRenamedChannel(): TaskSummary =
-            if (
-                channelType != "dm" &&
-                this.channelId?.value.normalizedTasksStoreId() == normalizedChannelId &&
-                channelName != cleanName
-            ) {
-                copy(channelName = cleanName)
+        fun TaskSummary.withUpdatedChannel(): TaskSummary {
+            if (this.channelType == "dm" || this.channelId?.value.normalizedTasksStoreId() != normalizedChannelId) {
+                return this
+            }
+            val nextName = cleanName ?: channelName
+            val nextType = cleanType ?: this.channelType
+            return if (nextName != channelName || nextType != this.channelType) {
+                copy(channelName = nextName, channelType = nextType)
             } else {
                 this
             }
+        }
 
-        fun TaskSnapshot.withRenamedChannel(): TaskSnapshot {
+        fun TaskSnapshot.withUpdatedChannel(): TaskSnapshot {
             var changed = false
             val nextTasks =
                 tasks.map { task ->
-                    val patched = task.withRenamedChannel()
+                    val patched = task.withUpdatedChannel()
                     if (patched !== task) changed = true
                     patched
                 }
@@ -2473,7 +2478,7 @@ private data class ExactChannelSnapshotFreshness(
             var changed = false
             val nextServerSnapshots =
                 current.serverSnapshots[normalizedServerId]?.let { snapshot ->
-                    val patched = snapshot.withRenamedChannel()
+                    val patched = snapshot.withUpdatedChannel()
                     if (patched !== snapshot) {
                         changed = true
                         current.serverSnapshots + (normalizedServerId to patched)
@@ -2489,7 +2494,7 @@ private data class ExactChannelSnapshotFreshness(
                         if (key.serverId != normalizedServerId || key.channelId != normalizedChannelId) {
                             snapshot
                         } else {
-                            val patched = snapshot.withRenamedChannel()
+                            val patched = snapshot.withUpdatedChannel()
                             if (patched !== snapshot) changed = true
                             patched
                         }
@@ -2503,7 +2508,7 @@ private data class ExactChannelSnapshotFreshness(
                         if (key.serverId != normalizedServerId || key.channelId != normalizedChannelId) {
                             snapshot
                         } else {
-                            val patched = snapshot.withRenamedChannel()
+                            val patched = snapshot.withUpdatedChannel()
                             if (patched !== snapshot) changed = true
                             patched
                         }
@@ -2518,7 +2523,7 @@ private data class ExactChannelSnapshotFreshness(
                         if (key.serverId != normalizedServerId || task == null) {
                             mutation
                         } else {
-                            val patched = task.withRenamedChannel()
+                            val patched = task.withUpdatedChannel()
                             if (patched !== task) {
                                 changed = true
                                 mutation.copy(task = patched)
@@ -2536,8 +2541,8 @@ private data class ExactChannelSnapshotFreshness(
                         if (key.serverId != normalizedServerId) {
                             permit
                         } else {
-                            val prev = permit.previousTask.withRenamedChannel()
-                            val opt = permit.optimisticTask.withRenamedChannel()
+                            val prev = permit.previousTask.withUpdatedChannel()
+                            val opt = permit.optimisticTask.withUpdatedChannel()
                             if (prev !== permit.previousTask || opt !== permit.optimisticTask) {
                                 changed = true
                                 permit.copy(previousTask = prev, optimisticTask = opt)
@@ -2548,7 +2553,7 @@ private data class ExactChannelSnapshotFreshness(
                     }
                 }
             val nextRoutes =
-                if (current.taskProjectionRoutes.isEmpty()) {
+                if (current.taskProjectionRoutes.isEmpty() || cleanName == null) {
                     current.taskProjectionRoutes
                 } else {
                     current.taskProjectionRoutes.mapValues { (key, route) ->
@@ -2579,7 +2584,7 @@ private data class ExactChannelSnapshotFreshness(
                         if (!matchesServer) {
                             task
                         } else {
-                            val patched = task.withRenamedChannel()
+                            val patched = task.withUpdatedChannel()
                             if (patched !== task) changed = true
                             patched
                         }
@@ -2601,6 +2606,18 @@ private data class ExactChannelSnapshotFreshness(
             }
         }
     }
+
+    /**
+     * Patches `channelName` on every held [TaskSummary] and projection route for
+     * ([serverId], [channelId]) across server snapshots, channel snapshots, offline stand-ins,
+     * canonical task facts, and in-flight mutations. Updating [state] automatically wakes the
+     * [offlineLists] write-through mirror so `TaskListResourceSpec` stays current on disk.
+     */
+    fun applyChannelRenamed(
+        serverId: ServerId,
+        channelId: ChannelId,
+        newName: String,
+    ) = applyChannelMetadataUpdated(serverId = serverId, channelId = channelId, newName = newName)
 
     private fun recordExactChannelSnapshotFresh(serverId: String, scope: SharedTasksScope) {
         if (scope !is SharedTasksScope.Channel) return

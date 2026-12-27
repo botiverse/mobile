@@ -739,6 +739,15 @@ internal fun createChannelSettingsStore(
                 updateDescription = true,
             )
         },
+        onChannelMetadataUpdated = { serverId, channelId, channelType, guestVisible ->
+            sharedStores.applyChannelMetadataUpdated(
+                serverId = serverId,
+                channelId = channelId,
+                channelType = channelType,
+                guestVisible = guestVisible,
+            )
+        },
+        channelMetadataUpdatedEvents = sharedStores.channelMetadataUpdatedEvents,
     )
 }
 

@@ -11,6 +11,7 @@ import build.raft.app.members.RaftMemberAppBotResolver
 import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ReplyCacheProvenance
+import build.raft.app.isRegularServerChannelKind
 import build.raft.app.agentLoungeActivityMuteState
 import build.raft.app.agentLoungeLookupChannelId
 import build.raft.app.base.BridgeModule
@@ -88,16 +89,23 @@ internal fun rememberThreadRouteHeaderProjection(
     currentSession: StoredAuthSession?,
     replyCacheProvenance: ReplyCacheProvenance?,
 ): ThreadRouteHeaderProjection {
+    // Regular server channels (`channel` <-> `private`) can toggle visibility in place without
+    // changing conversation identity; normalize their remember key so toggling visibility never
+    // tears down ThreadHeaderProjectionStateOwner or reseeds from stale initial projections.
+    val headerRouteChannelKindKey =
+        if (payload.channelKind.isRegularServerChannelKind()) RaftThreadSurfaceKind.Channel else payload.channelKind
+    val headerRouteParentChannelKindKey =
+        if (payload.parentChannelKind.isRegularServerChannelKind()) RaftThreadSurfaceKind.Channel else payload.parentChannelKind
     val headerProjectionRoutePayload =
         remember(
             payload.surfaceKind,
-            payload.channelKind,
+            headerRouteChannelKindKey,
             payload.sourceThreadId,
             payload.streamChannelId,
             payload.parentChannelId,
             payload.parentMessageId,
             payload.parentSurfaceKind,
-            payload.parentChannelKind,
+            headerRouteParentChannelKindKey,
             payload.dmPeerIdentity
         ) {
             payload.threadHeaderProjectionRoutePayload()

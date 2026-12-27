@@ -742,9 +742,396 @@ class ChannelRenamePropagationTest {
                     name = "renamed-from-sync",
                     description = "Sync desc",
                     updateDescription = true,
+                    channelType = "channel",
                 )
             ),
             captured.single().second,
+        )
+    }
+
+    @Test
+    fun channelUpdatedDecodesChannelTypeAndVisitorVisibleAndSkipsDmType() {
+        val mapper = RealtimeEventMapper()
+        val publicWithVisitor =
+            assertIs<RealtimeRefreshRequired>(
+                mapper.map(
+                    RealtimeSocketEvents.ChannelUpdated,
+                    """
+                    {
+                      "channel": {
+                        "id": "ch-1",
+                        "serverId": "srv-1",
+                        "type": "channel",
+                        "visitorVisible": true
+                      }
+                    }
+                    """.trimIndent()
+                )
+            )
+        assertEquals("channel", publicWithVisitor.channelType)
+        assertEquals(true, publicWithVisitor.channelGuestVisible)
+        assertNull(publicWithVisitor.channelName)
+
+        val privateFallbackGuestVisible =
+            assertIs<RealtimeRefreshRequired>(
+                mapper.map(
+                    RealtimeSocketEvents.ChannelUpdated,
+                    """
+                    {
+                      "channel": {
+                        "id": "ch-1",
+                        "serverId": "srv-1",
+                        "type": "private",
+                        "guestVisible": false
+                      }
+                    }
+                    """.trimIndent()
+                )
+            )
+        assertEquals("private", privateFallbackGuestVisible.channelType)
+        assertEquals(false, privateFallbackGuestVisible.channelGuestVisible)
+
+        val dmRow =
+            assertIs<RealtimeRefreshRequired>(
+                mapper.map(
+                    RealtimeSocketEvents.ChannelUpdated,
+                    """{"channel":{"id":"dm-1","serverId":"srv-1","type":"dm"}}"""
+                )
+            )
+        assertNull(dmRow.channelType)
+        assertNull(dmRow.channelGuestVisible)
+    }
+
+    @Test
+    fun identityHubPatchChannelProfileUpdatesVisibilityInCanonicalAndCandidateAndClearsGuestVisibleOnPrivate() {
+        val hub = SharedConversationIdentityHub()
+        val authority =
+            SharedConversationIdentityAuthority(
+                environmentId = "https://api.raft.test",
+                accountId = "user-1",
+                serverId = "server-1",
+                authGeneration = 1L,
+                selectionGeneration = 1L,
+            )
+        val privateChannel =
+            SharedConversationDirectoryProjection(
+                serverId = "server-1",
+                canonicalChannelId = "ch-1",
+                aliases = setOf("ch-1"),
+                conversationKind = ConversationKind.Channel,
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                channelKind = "private",
+                title = "secret-room",
+                guestVisible = false,
+            )
+        val dm =
+            SharedConversationDirectoryProjection(
+                serverId = "server-1",
+                canonicalChannelId = "dm-1",
+                aliases = setOf("dm-1"),
+                conversationKind = ConversationKind.DirectMessage,
+                surfaceKind = RaftThreadSurfaceKind.DirectMessage,
+                channelKind = "dm",
+                title = "Alice",
+            )
+        hub.publishCandidate(
+            authority = authority,
+            revision = 1L,
+            next = listOf(privateChannel, dm).toSharedConversationDirectoryState(),
+        )
+        // Canonical entry shadows candidate; visibility patch must update canonical too.
+        hub.publishCanonical(authority = authority, projection = privateChannel)
+        hub.publishCanonical(authority = authority, projection = dm)
+
+        assertTrue(
+            hub.patchChannelProfile(
+                serverId = ServerId("server-1"),
+                channelId = ChannelId("ch-1"),
+                channelType = "channel",
+                guestVisible = true,
+            )
+        )
+        val madePublic = assertNotNull(hub.resolveProjection(ServerId("server-1"), "ch-1"))
+        assertEquals("channel", madePublic.channelKind)
+        assertEquals(ConversationKind.Channel, madePublic.conversationKind)
+        assertEquals("secret-room", madePublic.title)
+        assertTrue(madePublic.guestVisible)
+
+        // Making non-#all private clears guestVisible even when guestVisible is omitted.
+        assertTrue(
+            hub.patchChannelProfile(
+                serverId = ServerId("server-1"),
+                channelId = ChannelId("ch-1"),
+                channelType = "private",
+            )
+        )
+        val madePrivate = assertNotNull(hub.resolveProjection(ServerId("server-1"), "ch-1"))
+        assertEquals("private", madePrivate.channelKind)
+        assertFalse(madePrivate.guestVisible)
+
+        assertFalse(
+            hub.patchChannelProfile(
+                serverId = ServerId("server-1"),
+                channelId = ChannelId("dm-1"),
+                channelType = "channel",
+            )
+        )
+        assertEquals("dm", hub.resolveProjection(ServerId("server-1"), "dm-1")?.channelKind)
+    }
+
+    @Test
+    fun homeSnapshotWithChannelProfileUpdatesVisibilityAndVisitorVisible() {
+        val initial =
+            HomeSnapshot(
+                server = ServerSummary(ServerId("server-1"), "Raft"),
+                currentMember =
+                    MemberProfile(
+                        id = MemberId("user-1"),
+                        displayName = "Artin",
+                        handle = "artin",
+                        kind = MemberKind.Human,
+                    ),
+                channels =
+                    listOf(
+                        HomeChannelRow(
+                            threadId = ThreadId("ch-1"),
+                            channelId = ChannelId("ch-1"),
+                            kind = ConversationKind.Channel,
+                            channelType = "private",
+                            name = "secret",
+                            guestVisible = false,
+                        )
+                    ),
+                directMessages = emptyList(),
+                unreadTotal = 0,
+            )
+
+        val madePublic = initial.withChannelProfile(ChannelId("ch-1"), channelType = "channel")
+        assertEquals("channel", madePublic.channels.single().channelType)
+        assertEquals("secret", madePublic.channels.single().name)
+        assertFalse(madePublic.channels.single().guestVisible)
+
+        val visitorOn = madePublic.withChannelProfile(ChannelId("ch-1"), guestVisible = true)
+        assertEquals("channel", visitorOn.channels.single().channelType)
+        assertTrue(visitorOn.channels.single().guestVisible)
+
+        val backToPrivate = visitorOn.withChannelProfile(ChannelId("ch-1"), channelType = "private")
+        assertEquals("private", backToPrivate.channels.single().channelType)
+        assertFalse(backToPrivate.channels.single().guestVisible)
+    }
+
+    @Test
+    fun channelVisibilityMetadataPropagatesAcrossActivityPinsTasksSavedArtifactsAndSyncRouter() = runTest {
+        val channelRow =
+            InboxItem(
+                key = "channel:ch-1",
+                kind = InboxItemKind.Channel,
+                channelId = ChannelId("ch-1"),
+                channelName = "secret",
+                channelKind = ConversationKind.Channel,
+                channelType = "private",
+                unreadCount = 1,
+                latestActivitySeq = "10",
+            )
+        val threadRow =
+            InboxItem(
+                key = threadPinKey("th-1"),
+                kind = InboxItemKind.Thread,
+                channelId = ChannelId("th-1"),
+                channelName = "secret",
+                channelKind = ConversationKind.Thread,
+                channelType = "thread",
+                threadChannelId = ChannelId("th-1"),
+                parentChannelId = ChannelId("ch-1"),
+                parentChannelName = "secret",
+                parentChannelKind = ConversationKind.Channel,
+                parentChannelType = "private",
+                parentMessageId = MessageId("msg-1"),
+                unreadCount = 1,
+                latestActivitySeq = "12",
+            )
+        val dmRow =
+            InboxItem(
+                key = "dm:dm-1",
+                kind = InboxItemKind.DirectMessage,
+                channelId = ChannelId("dm-1"),
+                channelName = "Alice",
+                channelKind = ConversationKind.DirectMessage,
+                channelType = "dm",
+                unreadCount = 1,
+                latestActivitySeq = "15",
+            )
+        // Served metadata carries channelType onto kept rows without touching DM.
+        assertEquals("channel", channelRow.withServedChannelNames(channelRow.copy(channelType = "channel")).channelType)
+        assertEquals("channel", threadRow.withServedChannelNames(threadRow.copy(parentChannelType = "channel")).parentChannelType)
+        assertEquals("dm", dmRow.withServedChannelNames(dmRow.copy(channelType = "channel")).channelType)
+
+        val unlistedPin =
+            ActivityPinRow(
+                key = "channel:ch-1",
+                item = channelRow.copy(unreadCount = 0),
+                placeholder = true,
+                place =
+                    ActivityPinPlace(
+                        kind = "channel",
+                        channelId = "ch-1",
+                        channelName = "secret",
+                        channelType = "private",
+                    ),
+            )
+        val pinsRepo =
+            object : ActivityPinsRepository {
+                override suspend fun listPins(serverId: ServerId, priority: DataRequestPriority): DataResult<List<ActivityPinRow>> =
+                    DataResult.Content(listOf(unlistedPin))
+                override suspend fun pin(serverId: ServerId, ref: ActivityPinRef): DataResult<Unit> = DataResult.Content(Unit)
+                override suspend fun unpin(serverId: ServerId, ref: ActivityPinRef): DataResult<Unit> = DataResult.Content(Unit)
+                override suspend fun reorder(serverId: ServerId, pins: List<ActivityPinRef>): DataResult<Unit> = DataResult.Content(Unit)
+            }
+        val pinsStore = SharedActivityPinsStore(repository = pinsRepo, scope = backgroundScope)
+        pinsStore.loadNow("server-1")
+        val activityRepo = FakeInboxRepository(initialSnapshots = listOf(snapshot(listOf(channelRow, threadRow, dmRow))))
+        val activityStore = activityStore(scope = backgroundScope, inboxRepository = activityRepo, activityPinsStore = pinsStore)
+        activityStore.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        activityStore.applyChannelMetadataUpdated(ServerId("server-1"), ChannelId("ch-1"), channelType = "channel")
+
+        val activityItems = activityStore.state.value.snapshot!!.items.associateBy { it.key }
+        assertEquals("channel", activityItems["channel:ch-1"]?.channelType)
+        assertEquals("thread", activityItems[threadPinKey("th-1")]?.channelType)
+        assertEquals("channel", activityItems[threadPinKey("th-1")]?.parentChannelType)
+        assertEquals("dm", activityItems["dm:dm-1"]?.channelType)
+        val pin = pinsStore.state.value.pins.single()
+        assertEquals("channel", pin.item.channelType)
+        assertEquals("channel", pin.place?.channelType)
+
+        // Tasks
+        val tasksStore = SharedTasksDataStore()
+        val task =
+            TaskSummary(
+                id = TaskId("t-1"),
+                title = "Fix visibility",
+                status = TaskStatus.InProgress,
+                taskNumber = 775,
+                channelId = ChannelId("ch-1"),
+                channelName = "secret",
+                channelType = "private",
+                updatedAtLabel = "now",
+            )
+        tasksStore.publishSnapshot("server-1", SharedTasksScope.Server, TaskSnapshot(tasks = listOf(task), summaryCounts = emptyMap()))
+        tasksStore.applyChannelMetadataUpdated(ServerId("server-1"), ChannelId("ch-1"), channelType = "channel")
+        assertEquals("channel", tasksStore.projection("server-1", SharedTasksScope.Server).tasks.single().channelType)
+
+        // Artifacts Home & Summary cache
+        val privateArtifact =
+            ArtifactSummary(
+                id = "art-priv",
+                title = "Spec",
+                description = null,
+                kind = ArtifactKind.Markdown,
+                version = 1,
+                pinned = false,
+                latestVersion = 1,
+                home = ArtifactHome.Conversation(name = "secret", dm = false, private = true, channelId = "ch-1"),
+            )
+        val metadataFlow = MutableSharedFlow<ChannelMetadataUpdatedEvent>(extraBufferCapacity = 4)
+        val artifactsCache = ArtifactsHomeSnapshotCache()
+        val row =
+            ArtifactsHomeRow(
+                summary = privateArtifact,
+                author = ArtifactsHomeActor(type = "user", id = "u-1", name = "artin", displayName = "Artin"),
+                openedAt = null,
+                news = ArtifactsHomeNews(),
+            )
+        val artifactsStore =
+            SharedArtifactsHomeStore(
+                api =
+                    object : ArtifactsHomeSource {
+                        override suspend fun page(
+                            serverId: String,
+                            query: ArtifactsHomeQuery,
+                            cursor: String?,
+                            priority: DataRequestPriority,
+                        ): ArtifactsHomeLoad<ArtifactsHomePage> =
+                            ArtifactsHomeLoad.Ok(ArtifactsHomePage(rows = listOf(row), nextCursor = null, counts = null))
+                        override suspend fun authors(serverId: String, q: String): ArtifactsHomeLoad<List<ArtifactsHomeActor>> =
+                            ArtifactsHomeLoad.Ok(emptyList())
+                        override suspend fun conversations(serverId: String, q: String): ArtifactsHomeLoad<List<ArtifactsHomeConversation>> =
+                            ArtifactsHomeLoad.Ok(listOf(ArtifactsHomeConversation(id = "ch-1", name = "secret", type = "private")))
+                        override suspend fun setSettled(serverId: String, artifactId: String, settled: Boolean): ArtifactsHomeLoad<ArtifactsHomeSettlement> =
+                            ArtifactsHomeLoad.Ok(ArtifactsHomeSettlement(null))
+                        override suspend fun setFollowing(serverId: String, artifactId: String, following: Boolean): ArtifactsHomeLoad<Boolean> =
+                            ArtifactsHomeLoad.Ok(following)
+                    },
+                scope = CoroutineScope(StandardTestDispatcher(testScheduler)),
+                channelMetadataUpdatedEvents = metadataFlow,
+                snapshotCache = artifactsCache,
+                environmentIdProvider = { "https://api.raft.test" },
+            )
+        artifactsStore.dispatch(ArtifactsHomeIntent.Start(serverId = "s-1", readerId = "u-1"))
+        artifactsStore.dispatch(ArtifactsHomeIntent.OpenChoices(ArtifactsHomeChoiceKind.Conversation))
+        advanceUntilIdle()
+
+        metadataFlow.tryEmit(ChannelMetadataUpdatedEvent(ServerId("s-1"), ChannelId("ch-1"), channelType = "channel"))
+        advanceUntilIdle()
+        val updatedArtifactHome = assertIs<ArtifactHome.Conversation>(artifactsStore.state.value.rows!!.single().summary.home)
+        assertFalse(updatedArtifactHome.private)
+        assertEquals("channel", artifactsStore.state.value.conversationChoices.conversations.single().type)
+        artifactsStore.clear()
+
+        // SyncChangesStoreRouter emits visibility-only upsert rows with visitorVisible.
+        val captured = mutableListOf<List<RaftSyncChannelProfileUpdate>>()
+        val router =
+            RaftSyncChangesStoreRouter(
+                targets =
+                    object : RaftSyncStoreTargets {
+                        override fun rosterServer(serverId: String): ServerSummary? = null
+                        override suspend fun supersedeRosterLoad(serverId: String, reason: String) = Unit
+                        override fun machineNames(serverId: String): Map<String, String> = emptyMap()
+                        override suspend fun applyRosterRows(serverId: String, upserts: List<MemberProfile>, deletes: List<Pair<MemberId, MemberKind>>) = Unit
+                        override suspend fun applyMachineRows(serverId: String, upserts: List<ComputerSummary>, deletes: Set<String>) = Unit
+                        override suspend fun applyChannelProfileRows(serverId: String, updates: List<RaftSyncChannelProfileUpdate>) {
+                            captured += updates
+                        }
+                        override fun refreshHome(serverId: String, reason: String) = Unit
+                        override fun refreshActivity(serverId: String, reason: String) = Unit
+                        override suspend fun applyRemoteDone(serverId: String, channelId: String, doneFrontierSeq: String?): ActivityRemoteDoneOutcome =
+                            ActivityRemoteDoneOutcome.CannotTell
+                        override suspend fun refreshChannelMembers(serverId: String, channelIds: Set<String>?, reason: String): RaftSyncChannelMembersRefreshResult =
+                            RaftSyncChannelMembersRefreshResult.AllSucceeded
+                        override suspend fun reloadRoster(serverId: String, reason: String): RaftSyncSnapshotRead = RaftSyncSnapshotRead.Taken
+                        override suspend fun reloadMachines(serverId: String, reason: String): RaftSyncSnapshotRead = RaftSyncSnapshotRead.Taken
+                        override suspend fun applyMessageRows(serverId: String, messages: List<Message>) = Unit
+                    },
+                reloadLedger = RaftSyncReloadLedger(),
+            )
+        val syncPage =
+            assertNotNull(
+                parseSyncChangesPage(
+                    syncChangesBody(
+                        "c1.11.1",
+                        changes =
+                            listOf(
+                                syncUpsert(
+                                    1,
+                                    "channel",
+                                    "ch-1",
+                                    """{"id":"ch-1","type":"channel","visitorVisible":true}""",
+                                ),
+                            ),
+                    )
+                )
+            )
+        router.apply(syncTestScope, syncPage.changes.toSyncApplyPlan())
+        assertEquals(
+            listOf(
+                RaftSyncChannelProfileUpdate(
+                    channelId = ChannelId("ch-1"),
+                    channelType = "channel",
+                    guestVisible = true,
+                )
+            ),
+            captured.single(),
         )
     }
 }

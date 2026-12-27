@@ -5,6 +5,7 @@ import build.raft.app.HomeConversationBadgeInput
 import build.raft.app.homeConversationBadgeProjection
 import build.raft.app.data.realtime.PerReceiverStateVersionStore
 import build.raft.app.data.realtime.PerReceiverStateScope
+import build.raft.app.data.realtime.RealtimeSocketEvents
 import build.raft.app.model.ChannelActivityNotificationPreference
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
@@ -280,6 +281,74 @@ class SharedHomeStoreTest {
         assertEquals(before.lastMessageId, after.lastMessageId)
         assertEquals("renamed", store.resolveProjection(ServerId("server-1"), "channel-1")?.title)
         assertEquals("Updated description", store.resolveProjection(ServerId("server-1"), "channel-1")?.subtitle)
+        scope.cancel()
+    }
+
+    @Test
+    fun channelVisibilityRealtimeUpdateAppliesWhileHomeIsHiddenAndUpdatesDirectory() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val store = SharedHomeStore(
+            authStore = InMemoryRaftAuthSessionStore(sampleSession()),
+            dataSource = source(api = RecordingHomeApi()),
+            scope = scope
+        )
+        store.accept(SharedHomeIntent.Start)
+        store.accept(
+            SharedHomeIntent.ChannelProfileUpdated(
+                channelId = ChannelId("channel-1"),
+                serverId = ServerId("server-1"),
+                updateDescription = false,
+                channelType = "private",
+                guestVisible = false,
+            )
+        )
+        assertEquals("private", store.snapshotFor(ServerId("server-1"))!!.channels.single { it.channelId == ChannelId("channel-1") }.channelType)
+        assertEquals("private", store.resolveProjection(ServerId("server-1"), "channel-1")?.channelKind)
+
+        // Simulate user being inside the channel/settings while Home is hidden.
+        store.accept(SharedHomeIntent.SetSurfaceVisible(false))
+        store.accept(
+            SharedHomeIntent.ApplyRealtimeEvent(
+                serverId = "server-1",
+                event =
+                    RealtimeRefreshRequired(
+                        scope = RealtimeRefreshScope.Home,
+                        reason = RealtimeSocketEvents.ChannelUpdated,
+                        serverId = ServerId("server-1"),
+                        channelId = ChannelId("channel-1"),
+                        channelType = "channel",
+                        channelGuestVisible = true,
+                    ),
+            )
+        )
+
+        val afterRow = store.snapshotFor(ServerId("server-1"))!!.channels.single { it.channelId == ChannelId("channel-1") }
+        assertEquals("channel", afterRow.channelType)
+        assertTrue(afterRow.guestVisible)
+        val afterProjection = store.resolveProjection(ServerId("server-1"), "channel-1")
+        assertEquals("channel", afterProjection?.channelKind)
+        assertEquals(true, afterProjection?.guestVisible)
+
+        // Immediate Refresh hitting a lagging read replica that still returns type="channel" must
+        // NOT revert the newly confirmed private visibility (HOME_REPLICA_LAG_GUARD).
+        store.accept(SharedHomeIntent.SetSurfaceVisible(true))
+        store.accept(
+            SharedHomeIntent.ChannelProfileUpdated(
+                channelId = ChannelId("channel-1"),
+                serverId = ServerId("server-1"),
+                updateDescription = false,
+                channelType = "private",
+                guestVisible = false,
+            )
+        )
+        assertEquals("private", store.snapshotFor(ServerId("server-1"))!!.channels.single { it.channelId == ChannelId("channel-1") }.channelType)
+        // RecordingHomeApi returns type="channel" (simulating a replica lagging behind the public->private toggle).
+        store.accept(SharedHomeIntent.Refresh)
+        assertEquals(
+            "private",
+            store.snapshotFor(ServerId("server-1"))!!.channels.single { it.channelId == ChannelId("channel-1") }.channelType,
+        )
+        assertEquals("private", store.resolveProjection(ServerId("server-1"), "channel-1")?.channelKind)
         scope.cancel()
     }
 
