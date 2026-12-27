@@ -19,13 +19,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -253,7 +256,11 @@ class RaftOverlaySceneLightboxUiTest {
 
             runOnIdle { stack.open(RAFT_FILE_PREVIEW_PAGE, JsonObject(emptyMap()), from = stack.pages.last()) }
             waitForIdle()
-            onNodeWithTag(RAFT_OVERLAY_SCRIM_TEST_TAG).performClick()
+            // Tapping inside the centered card does not dismiss; tapping the exposed outer scrim margin does.
+            onNodeWithTag(RAFT_OVERLAY_CARD_TEST_TAG).performClick()
+            waitForIdle()
+            assertEquals(2, stack.pages.size)
+            onNodeWithTag(RAFT_OVERLAY_SCRIM_TEST_TAG).performTouchInput { click(Offset(4f, 4f)) }
             waitForIdle()
             assertEquals(1, stack.pages.size)
             assertTrue(workspace.active)
