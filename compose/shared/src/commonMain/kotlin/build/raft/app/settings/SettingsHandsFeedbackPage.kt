@@ -3,6 +3,7 @@ package build.raft.app.settings
 import build.raft.app.resources.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -24,6 +25,7 @@ import build.raft.app.data.SettingsFeedbackCardDraft
 import build.raft.app.data.SettingsFeedbackProxySubmitter
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.ThreadActionCard
+import build.raft.app.data.VoiceDictationV2Phase
 import build.raft.app.data.isFeedbackSubmitAction
 import build.raft.app.get
 import build.raft.app.network.RaftAppIdentityRegistry
@@ -224,6 +226,10 @@ private fun SettingsHandsFeedbackScreen(active: Boolean = true) {
             serverId = voiceServerId,
             prefetchIfUnresolved = true,
         )
+    val voiceDictationState by voiceDictationHost.controller.state.collectAsState()
+    DisposableEffect(voiceDictationHost) {
+        onDispose { voiceDictationHost.controller.cancel() }
+    }
     val openTicketList: () -> Unit = {
         voiceDictationHost.controller.cancel()
         pager.openSettingsFeedbackTicketsPage(
@@ -256,6 +262,7 @@ private fun SettingsHandsFeedbackScreen(active: Boolean = true) {
         title = settingsHandsFeedbackTitle(),
         subtitle = settingsHandsFeedbackSubtitle(),
         imePaddingEnabled = false,
+        nativeInterceptsBack = voiceDictationState.phase != VoiceDictationV2Phase.Idle,
         onBack = {
             voiceDictationHost.controller.cancel()
             router.closePage()

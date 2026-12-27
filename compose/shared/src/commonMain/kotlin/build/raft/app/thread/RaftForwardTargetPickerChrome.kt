@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.runtime.getValue
@@ -51,6 +52,8 @@ import build.raft.app.members.RaftMemberAvatar
 import build.raft.app.members.RaftMemberAvatarIdentity
 import build.raft.app.members.iconName
 import build.raft.app.RaftTopPageHeader
+import build.raft.app.shell.LocalRaftNativeNavBar
+import build.raft.app.shell.RaftNativeNavBarDecline
 import build.raft.app.currentRaftChannelKinds
 import build.raft.app.fill
 import build.raft.app.get
@@ -110,63 +113,69 @@ internal fun RaftForwardPickerHeader(
     val typography = RaftTheme.typography
     val backLabel =
         if (multiSelect && multiSelectAvailable) stringResource(Res.string.common_cancel) else stringResource(Res.string.common_back)
-    RaftTopPageHeader(
-        title = stringResource(Res.string.thread_forward_select_destinations),
-        backgroundColor = RaftColor.Canvas,
-        contentStartPadding = ForwardPickerHeaderEdgeInset,
-        contentEndPadding = ForwardPickerHeaderEdgeInset,
-        contentSpacing = ForwardPickerHeaderContentSpacing,
-        titleLeadingContent = {
-            if (multiSelect && multiSelectAvailable) {
-                // Leaving multi-select is an undo, not a Back: same 44dp ghost control, Undo2 glyph.
-                RaftIconButton(
-                    onClick = onBack,
-                    tooltip = backLabel,
-                    enabled = dismissEnabled,
-                    variant = RaftButtonVariant.Ghost,
-                    size = RaftIconButtonSize.Lg
-                ) {
-                    ForwardPickerGlyph(RaftLucideIconName.Undo2, RaftBackButtonDefaults.IconSize)
+    // Forward picker is an overlay over the parent conversation with custom Undo/Back, subtitle,
+    // and dismissEnabled guards: always decline the host UINavigationBar so toggling multi-select
+    // never partially maps onto the parent's bar or lets native Back/swipe pop the conversation.
+    RaftNativeNavBarDecline()
+    CompositionLocalProvider(LocalRaftNativeNavBar provides null) {
+        RaftTopPageHeader(
+            title = stringResource(Res.string.thread_forward_select_destinations),
+            backgroundColor = RaftColor.Canvas,
+            contentStartPadding = ForwardPickerHeaderEdgeInset,
+            contentEndPadding = ForwardPickerHeaderEdgeInset,
+            contentSpacing = ForwardPickerHeaderContentSpacing,
+            titleLeadingContent = {
+                if (multiSelect && multiSelectAvailable) {
+                    // Leaving multi-select is an undo, not a Back: same 44dp ghost control, Undo2 glyph.
+                    RaftIconButton(
+                        onClick = onBack,
+                        tooltip = backLabel,
+                        enabled = dismissEnabled,
+                        variant = RaftButtonVariant.Ghost,
+                        size = RaftIconButtonSize.Lg
+                    ) {
+                        ForwardPickerGlyph(RaftLucideIconName.Undo2, RaftBackButtonDefaults.IconSize)
+                    }
+                } else {
+                    RaftBackButton(onClick = onBack, label = backLabel, enabled = dismissEnabled)
                 }
-            } else {
-                RaftBackButton(onClick = onBack, label = backLabel, enabled = dismissEnabled)
-            }
-        },
-        titleContent = {
-            RaftHeaderStackedLines(
-                modifier = Modifier.weight(1f),
-                secondary = {
+            },
+            titleContent = {
+                RaftHeaderStackedLines(
+                    modifier = Modifier.weight(1f),
+                    secondary = {
+                        RaftText(
+                            text = subtitle,
+                            style = typography.caption,
+                            color = colors.foregroundHint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                ) {
                     RaftText(
-                        text = subtitle,
-                        style = typography.caption,
-                        color = colors.foregroundHint,
+                        text = stringResource(Res.string.thread_forward_select_destinations),
+                        style = typography.headline,
+                        color = colors.foreground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                },
-            ) {
-                RaftText(
-                    text = stringResource(Res.string.thread_forward_select_destinations),
-                    style = typography.headline,
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        },
-        trailingContent =
-            if (multiSelectAvailable && !multiSelect) {
-                {
-                    RaftButton(
-                        text = stringResource(Res.string.thread_forward_select_multiple),
-                        onClick = onStartMultiSelect,
-                        variant = RaftButtonVariant.Ghost
-                    )
                 }
-            } else {
-                null
-            }
-    )
+            },
+            trailingContent =
+                if (multiSelectAvailable && !multiSelect) {
+                    {
+                        RaftButton(
+                            text = stringResource(Res.string.thread_forward_select_multiple),
+                            onClick = onStartMultiSelect,
+                            variant = RaftButtonVariant.Ghost
+                        )
+                    }
+                } else {
+                    null
+                }
+        )
+    }
 }
 
 /**

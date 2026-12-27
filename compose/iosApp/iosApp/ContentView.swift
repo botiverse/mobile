@@ -474,13 +474,18 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
         }
         var leadingTitleView: RaftNativeNavTitleView?
         let hasAvatarMenu = !titleMenu.isEmpty && (leading?["kind"] as? String) == "agent_conversation"
+        // iOS 16–18 do not have UINavigationItem.subtitle (introduced in iOS 26); route any
+        // non-empty subtitle through RaftNativeNavTitleView so subtitles stay visible there.
+        let supportsSystemSubtitle = item.responds(to: NSSelectorFromString("setSubtitle:"))
+        let hasSubtitle = subtitle.map { !$0.isEmpty } ?? false
+        let needsSubtitleInTitleView = hasSubtitle && !supportsSystemSubtitle
         if largeTitle {
             // A large title cannot carry a title view: the count goes in the subtitle line.
             item.titleView = nil
             if let badge, subtitle == nil { subtitle = badge }
         } else if !titleMenu.isEmpty && !hasAvatarMenu && editorStyle {
             item.titleView = nil
-        } else if (titleMenu.isEmpty || hasAvatarMenu) && (leading != nil || refreshing || status != nil || badge != nil || titleTap || subtitleTap || chevron != nil || !editorStyle) {
+        } else if (titleMenu.isEmpty || hasAvatarMenu) && (leading != nil || refreshing || status != nil || badge != nil || titleTap || subtitleTap || chevron != nil || needsSubtitleInTitleView || !editorStyle) {
             // A compact-height bar (landscape iPhone) has room for one line only.
             let compact = (owner.navigationController ?? owner).traitCollection.verticalSizeClass == .compact
             let avatarMenu = hasAvatarMenu ? UIMenu(children: menuElements(titleMenu)) : nil
@@ -517,7 +522,7 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
         }
         // iOS 26 navigation subtitles; looked up at run time so the prototype builds on any SDK.
         // A title view carries its own subtitle (else UIKit draws it a second time under it).
-        if item.responds(to: NSSelectorFromString("setSubtitle:")) {
+        if supportsSystemSubtitle {
             item.setValue(item.titleView == nil ? subtitle : nil, forKey: "subtitle")
         }
 

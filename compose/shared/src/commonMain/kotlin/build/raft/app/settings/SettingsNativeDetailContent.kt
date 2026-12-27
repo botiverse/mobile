@@ -729,7 +729,8 @@ internal fun SettingsNativeDetailPageContent(
         subtitle = "",
         iconName = settingsNativeDetailPageIcon(route.page),
         onBack = onBack,
-        trailingContent = null
+        trailingContent = null,
+        nativeInterceptsBack = selectedLocalFeatureOverrideKey != null,
     ) {
         if (selectedLocalFeatureOverrideKey != null) {
             val selectedOverride =

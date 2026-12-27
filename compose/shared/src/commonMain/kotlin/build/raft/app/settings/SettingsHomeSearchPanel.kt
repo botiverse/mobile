@@ -171,6 +171,7 @@ import build.raft.app.RaftSearchListEnd
 import build.raft.app.RaftSearchSummary
 import build.raft.app.RaftSearchTabQueryRequest
 import build.raft.app.RaftTopPageHeaderFrame
+import build.raft.app.shell.RaftNativeNavBarDecline
 import build.raft.app.SharedThreadComposerDraftProjection
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
@@ -1614,6 +1615,9 @@ private fun SharedHomeSearchToolbar(
     topSafeAreaPadding: Dp = 0.dp,
     placeholder: String
 ) {
+    // Search renders its own search-field header rather than RaftTopPageHeader; decline the iOS
+    // native navigation bar so cold launch or restore onto Search never leaves an empty bar stuck.
+    RaftNativeNavBarDecline()
     if (tabHead) {
         // Nav spec §2/§7.1: the Search tab root wears the same tab head as the other roots, a
         // 56dp frame bar (Source Yellow, the dark frame in dark) with a 1dp seam; the field

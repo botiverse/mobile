@@ -92,6 +92,7 @@ internal fun ChannelMembersPageHeader(
     count: Int?,
     refreshing: Boolean,
     onBack: () -> Unit,
+    nativeInterceptsBack: Boolean = false,
 ) {
     RaftTopPageHeader(
         title = title,
@@ -100,6 +101,7 @@ internal fun ChannelMembersPageHeader(
         refreshing = refreshing,
         // PROTOTYPE (native nav bar): the roster count beside the host's title.
         nativeTitleExtras = RaftNativeNavBarTitleExtras(badge = count?.toString()),
+        nativeInterceptsBack = nativeInterceptsBack,
         titleContent = {
             RaftText(
                 title,

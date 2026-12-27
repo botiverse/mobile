@@ -101,6 +101,7 @@ import build.raft.app.shell.foldPhoneConversationNativeNavBarActions
 import build.raft.app.get
 import build.raft.app.iconName
 import build.raft.app.localizedAgentToolStuckText
+import build.raft.app.localizedLabel
 import build.raft.app.localizedMemberStatusLabel
 import build.raft.app.data.RaftShellOverlayRequest
 import build.raft.app.data.RaftShellOverlayItem
@@ -509,9 +510,30 @@ internal fun ThreadPageHeader(
         } else {
             null
         }
-    val nativeHeaderTitle = shownOriginal?.let { threadHeaderOriginalTitleText(it) } ?: localizedHeaderTitle
-    val nativeHeaderSubtitle = appendThreadTaskSummarySubtitle(headerSubtitle, activeTaskSummaryParts)
+    val nativeHeaderTitle =
+        when {
+            taskConversationChrome != null ->
+                taskConversationChrome.taskNumber?.let { stringResource(Res.string.tasks_detail_task_identifier, it) }
+                    ?: taskConversationChrome.ref.ifBlank { localizedHeaderTitle }
+            shownOriginal != null -> threadHeaderOriginalTitleText(shownOriginal)
+            else -> localizedHeaderTitle
+        }
+    val nativeHeaderSubtitle =
+        when {
+            taskConversationChrome != null ->
+                taskConversationChrome.ref.takeIf { it.isNotBlank() && it != nativeHeaderTitle }
+            else -> appendThreadTaskSummarySubtitle(headerSubtitle, activeTaskSummaryParts)
+        }
     val focusManager = LocalFocusManager.current
+    val toggleTaskHeadFloat: (() -> Unit)? =
+        if (taskConversationChrome != null && taskConversationChrome.summarized) {
+            {
+                if (!taskConversationChrome.headFloatOpen) focusManager.clearFocus()
+                taskConversationChrome.onToggleHeadFloat()
+            }
+        } else {
+            null
+        }
     val toggleOriginalPull: (() -> Unit)? =
         if (pullable && originalPull != null) {
             {
@@ -824,6 +846,7 @@ internal fun ThreadPageHeader(
         }
     val nativeHeaderTitleClick: (() -> Unit)? =
         when {
+            taskConversationChrome != null -> toggleTaskHeadFloat
             taskConversation -> null
             toggleOriginalPull != null -> toggleOriginalPull
             trackedTitleClick != null -> trackedTitleClick
@@ -836,6 +859,7 @@ internal fun ThreadPageHeader(
                 }
             else -> null
         }
+    val taskStatusBadgeLabel = taskConversationChrome?.status?.localizedLabel()
     val headerDensity = LocalDensity.current
     var headerWidthDp by remember { mutableStateOf(0f) }
     val headRowTabs = LocalRaftPaneGridHeadTabs.current
@@ -851,11 +875,20 @@ internal fun ThreadPageHeader(
         nativeSubtitle = nativeHeaderSubtitle,
         nativeOnTitleClick = nativeHeaderTitleClick,
         nativeOnSubtitleClick =
-            channelLinkLabel?.let {
-                {
-                    trackHeader(RaftConversationHeaderAction.ViewInChannel, RaftConversationHeaderSurface.Title)
-                    onOpenInChannel()
+            when {
+                taskConversationChrome != null && taskConversationChrome.ref.isNotBlank() -> {
+                    {
+                        trackHeader(RaftConversationHeaderAction.ViewInChannel, RaftConversationHeaderSurface.Title)
+                        taskConversationChrome.onViewInChannel()
+                    }
                 }
+                channelLinkLabel != null -> {
+                    {
+                        trackHeader(RaftConversationHeaderAction.ViewInChannel, RaftConversationHeaderSurface.Title)
+                        onOpenInChannel()
+                    }
+                }
+                else -> null
             },
         nativePreservePrefilledActions = preserveNativePrefilledActions,
         nativeOnBack = trackedBack.takeIf { showsBack && !controlsInColumn },
@@ -894,12 +927,15 @@ internal fun ThreadPageHeader(
                             RaftNativeNavBarTitleLeading.Channel(headerDisplay.channelKindGlyph)
                         else -> null
                     },
+                badge = taskStatusBadgeLabel,
                 refreshing = false,
                 chevron =
-                    if (pullable) {
-                        if (pullOpen) RaftNativeNavBarTitleChevron.Up else RaftNativeNavBarTitleChevron.Down
-                    } else {
-                        null
+                    when {
+                        taskConversationChrome != null && taskConversationChrome.summarized ->
+                            if (taskConversationChrome.headFloatOpen) RaftNativeNavBarTitleChevron.Up else RaftNativeNavBarTitleChevron.Down
+                        pullable ->
+                            if (pullOpen) RaftNativeNavBarTitleChevron.Up else RaftNativeNavBarTitleChevron.Down
+                        else -> null
                     },
             ),
         backgroundColor = RaftColor.Canvas,

@@ -378,6 +378,17 @@ internal fun AgentProfileV2Content(
         pushedReminderId = null
     }
     RaftBackHandler(
+        enabled = pushedPage != null && pushedReminderId == null,
+        label = "agent_profile_v2_pushed_page",
+    ) {
+        pendingInitialTabConsumed = true
+        pendingInitialReminderConsumed = true
+        if (pushedPage == AgentProfileV2Page.Activity) {
+            inputs.activityWorkers?.onTimelineIntent?.invoke(build.raft.app.data.AgentWorkerTimelineIntent.Close)
+        }
+        pushedPage = null
+    }
+    RaftBackHandler(
         enabled = pushedReminderId != null,
         label = "agent_profile_v2_reminder_detail",
     ) {

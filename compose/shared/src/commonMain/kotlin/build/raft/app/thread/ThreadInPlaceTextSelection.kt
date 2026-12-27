@@ -138,11 +138,13 @@ internal class ThreadInPlaceTextSelectionHost(
         if (!value) {
             active?.clear()
             active = null
+            activeSelectionTarget = null
             contextMenuSelectionCopy = null
         }
     }
 
     private var active: ThreadInPlaceSelectionTarget? = null
+    private var activeSelectionTarget by mutableStateOf<ThreadInPlaceSelectionTarget?>(null)
 
     /**
      * The page's Compact New Message Menu for a selection; ThreadMessagesListContent, which owns
@@ -240,16 +242,31 @@ internal class ThreadInPlaceTextSelectionHost(
         val previous = active
         if (previous != null && previous !== target) previous.clear()
         active = target
+        activeSelectionTarget = target
         syncViewport()
     }
 
     internal fun release(target: ThreadInPlaceSelectionTarget) {
-        if (active === target) active = null
+        if (active === target) {
+            active = null
+            activeSelectionTarget = null
+        }
     }
 
     /** Whether text is selected in a message now (its handles own horizontal drags). */
     internal val selectionShowing: Boolean
         get() = active?.hasSelection == true
+
+    /** Observable version of [selectionShowing] for Compose native-nav back interception. */
+    internal val hasActiveSelection: Boolean
+        get() = activeSelectionTarget?.hasSelection == true
+
+    /** Clears any active in-place text selection. */
+    internal fun clearSelection() {
+        active?.clear()
+        active = null
+        activeSelectionTarget = null
+    }
 
     /**
      * A pointer went down on a message row. Returns true when a selection was showing anywhere:

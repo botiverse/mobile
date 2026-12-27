@@ -17,6 +17,7 @@ import build.raft.app.raftReleaseNotesAppSlug
 import build.raft.app.shell.raftUnderAppShellTopBar
 import build.raft.designsystem.components.RaftBackButtonDefaults
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
+import build.raft.designsystem.components.rememberRaftKeyboardDismiss
 import build.raft.designsystem.components.RaftStatusDot
 import build.raft.designsystem.components.RaftStatusVariant
 import androidx.compose.runtime.Composable
@@ -490,6 +491,18 @@ internal fun SettingsHomeContent(
     val listState = rememberLazyListState()
     val searchResults = search?.let { rememberSettingsSearchResults(it, payload) }
     val searching = search?.state?.searching == true
+    val dismissKeyboard = rememberRaftKeyboardDismiss()
+    val headerBack: (() -> Unit)? =
+        when {
+            onBack == null -> null
+            searching && search != null -> {
+                {
+                    dismissKeyboard()
+                    search.state.query = ""
+                }
+            }
+            else -> onBack
+        }
     val scrollToTopRequestFence = remember { AppShellScrollToTopRequestFence(scrollToTopRequest) }
     LaunchedEffect(scrollToTopRequest) {
         if (scrollToTopRequestFence.consume(scrollToTopRequest)) listState.animateScrollToTopExpressive()
@@ -514,7 +527,7 @@ internal fun SettingsHomeContent(
                 modifier = headerModifier,
                 backgroundColor = SettingsHomeHeaderBackground,
                 applyTopSafeArea = applyTopSafeArea,
-                onBack = onBack,
+                onBack = headerBack,
                 // The web page is a list column (raft-ui `listColumnMargin`, 20px at every width),
                 // so its head's margin is 20: Back's arrow box lands on it (the button 9dp in),
                 // the title follows the phone head's 8dp gap; with no Back the title starts on it.
@@ -527,6 +540,7 @@ internal fun SettingsHomeContent(
                 contentSpacing = SettingsHomeHeaderGap,
                 titleStyle = RaftMainTabHeaderTitleStyle,
                 nativeOnTitleClick = onHeaderClick,
+                nativeInterceptsBack = searching && onBack != null,
                 // A main tab's root even with Back (the phone opens it from the server panel).
                 topLevelPage = true,
             )

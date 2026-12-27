@@ -22,6 +22,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.AgentLoungeIcon
+import build.raft.app.AgentLoungeSystemSymbol
 import build.raft.app.MembersAgentLifecycleAction
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftContentLucideIcon
@@ -40,13 +41,31 @@ import build.raft.app.members.MembersRaftAvatar
 import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.detailHandle
 import build.raft.app.members.iconName
+import build.raft.app.members.localizedLabel
 import build.raft.app.members.raftMembersDetailShowsBack
+import build.raft.app.members.rememberRaftMemberAvatarWireValue
 import build.raft.app.model.MemberProfile
-import build.raft.app.resources.*
+import build.raft.app.model.avatarWireValueForAvatarSlot
+import build.raft.app.nav.RaftPanePlacement
 import build.raft.app.nav.raftEffectivePaneContext
+import build.raft.app.raftAvatarKind
+import build.raft.app.raftAvatarName
+import build.raft.app.resources.*
+import build.raft.app.shell.LocalRaftNativeNavBar
+import build.raft.app.shell.RaftNativeNavBarAction
+import build.raft.app.shell.RaftNativeNavBarDecline
+import build.raft.app.shell.RaftNativeNavBarHeadSpacer
+import build.raft.app.shell.RaftNativeNavBarPlacement
+import build.raft.app.shell.RaftNativeNavBarTitleExtras
+import build.raft.app.shell.RaftNativeNavBarTitleImageCapture
+import build.raft.app.shell.RaftNativeNavBarTitleLeading
+import build.raft.app.shell.RaftNativeTabBarAvatar
+import build.raft.app.shell.raftNativeNavBarPublish
+import build.raft.app.shell.raftSideColumnActive
 import build.raft.app.shell.raftSidePaneShowsBack
 import build.raft.app.shell.raftTopSafeAreaPadding
 import build.raft.designsystem.components.LocalRaftBarButtons
+import build.raft.designsystem.components.LocalRaftPaneGridHeadTabs
 import build.raft.designsystem.components.RaftBackButtonDefaults
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
@@ -148,7 +167,8 @@ internal fun AgentProfileV2RootHeader(
             sidePaneShowsBack = raftSidePaneShowsBack(),
             inWideSplit = LocalRaftMembersWideSplitDetail.current,
         )
-    val paneCloses = raftEffectivePaneContext().resolveCloseAction() != null
+    val paneContext = raftEffectivePaneContext()
+    val paneCloses = paneContext.resolveCloseAction() != null
     val startInset = if (showsBack) RaftBackButtonDefaults.EdgeInset else AgentProfileV2HeaderContentMargin
     val endInset = RaftBackButtonDefaults.EdgeInset
     val headerMeta = if (deleted) stringResource(Res.string.member_status_deleted) else member.detailHandle
@@ -158,6 +178,128 @@ internal fun AgentProfileV2RootHeader(
     val message = onMessage.takeIf { !deleted }
     val runtime = if (deleted) AgentProfileV2HeaderControls(start = false, stop = false, restartReset = false) else controls
     val hasFoldingCommands = call != null || lounge != null || runtime.startStop || runtime.restartReset
+
+    val headRowTabs = LocalRaftPaneGridHeadTabs.current
+    val isFullWindowHost =
+        paneContext.placement == RaftPanePlacement.FullWindow && !LocalRaftMembersWideSplitDetail.current
+    val nativeHeadMapped = isFullWindowHost && headRowTabs == null && !raftSideColumnActive()
+    if (isFullWindowHost && !nativeHeadMapped) RaftNativeNavBarDecline()
+    val resolvedAvatarWireValue = rememberRaftMemberAvatarWireValue(memberAvatarResolver, member.id.value)
+    val fallbackAvatarWireValue =
+        remember(member.avatar, member.gravatarHash, member.kind, member.id) {
+            member.avatarWireValueForAvatarSlot()
+        }
+    val nativeTitleLeading =
+        RaftNativeNavBarTitleLeading.Avatar(
+            label = member.raftAvatarName(),
+            avatarWireValue = resolvedAvatarWireValue ?: fallbackAvatarWireValue,
+            kind = raftAvatarKind(member.kind),
+        )
+    var nativeTitleImage by remember(nativeTitleLeading) { mutableStateOf<RaftNativeTabBarAvatar?>(null) }
+    val nativeMessageLabel = stringResource(Res.string.member_label_message)
+    val nativeCallLabel = stringResource(Res.string.agent_voice_call_action)
+    val nativeLoungeLabel = stringResource(Res.string.agent_lounge_label)
+    val nativeStartStopAction =
+        if (runtime.stop) MembersAgentLifecycleAction.Stop else MembersAgentLifecycleAction.Start
+    val nativeStartStopLabel =
+        if (runtime.startDisabled) {
+            stringResource(Res.string.agent_detail_computer_waking)
+        } else {
+            nativeStartStopAction.localizedLabel()
+        }
+    val nativeRestartResetLabel = stringResource(Res.string.member_label_restart_reset)
+    val nativeHasReachItems = call != null || lounge != null
+    val nativeActions =
+        buildList {
+            if (message != null) {
+                add(
+                    RaftNativeNavBarAction(
+                        id = "agent-profile-message",
+                        label = nativeMessageLabel,
+                        systemSymbol = "message",
+                        onClick = message,
+                        enabled = !messageOpening,
+                        placement = RaftNativeNavBarPlacement.Trailing,
+                        priority = Int.MAX_VALUE,
+                        icon = RaftLucideIconName.DirectMessage,
+                    )
+                )
+            }
+            if (call != null) {
+                add(
+                    RaftNativeNavBarAction(
+                        id = "agent-profile-call",
+                        label = nativeCallLabel,
+                        systemSymbol = "phone",
+                        onClick = call,
+                        placement = RaftNativeNavBarPlacement.Overflow,
+                        icon = RaftLucideIconName.Phone,
+                    )
+                )
+            }
+            if (lounge != null) {
+                add(
+                    RaftNativeNavBarAction(
+                        id = "agent-profile-lounge",
+                        label = nativeLoungeLabel,
+                        systemSymbol = AgentLoungeSystemSymbol,
+                        onClick = lounge,
+                        enabled = !loungeOpening,
+                        placement = RaftNativeNavBarPlacement.Overflow,
+                        icon = AgentLoungeIcon,
+                    )
+                )
+            }
+            if (runtime.startStop) {
+                add(
+                    RaftNativeNavBarAction(
+                        id = "agent-profile-start-stop",
+                        label = nativeStartStopLabel,
+                        systemSymbol = if (runtime.stop) "stop.circle" else "play.circle",
+                        onClick = onStartStop,
+                        enabled = !lifecycleBusy,
+                        placement = RaftNativeNavBarPlacement.Overflow,
+                        icon = nativeStartStopAction.iconName,
+                        dividerBefore = nativeHasReachItems,
+                    )
+                )
+            }
+            if (runtime.restartReset) {
+                add(
+                    RaftNativeNavBarAction(
+                        id = "agent-profile-restart-reset",
+                        label = nativeRestartResetLabel,
+                        systemSymbol = "arrow.counterclockwise",
+                        onClick = onRestartReset,
+                        enabled = !lifecycleBusy,
+                        placement = RaftNativeNavBarPlacement.Overflow,
+                        icon = RaftLucideIconName.RotateCcw,
+                        dividerBefore = nativeHasReachItems && !runtime.startStop,
+                    )
+                )
+            }
+        }
+    if (
+        nativeHeadMapped &&
+        raftNativeNavBarPublish(
+            title = member.displayName,
+            subtitle = headerMeta.takeIf { it.isNotBlank() },
+            actions = nativeActions,
+            extras = RaftNativeNavBarTitleExtras(leading = nativeTitleLeading),
+            onBack = onBack.takeIf { showsBack },
+            interceptsBack = false,
+            titleImage = nativeTitleImage,
+        )
+    ) {
+        RaftNativeNavBarHeadSpacer(
+            bridge = LocalRaftNativeNavBar.current!!,
+            modifier = Modifier.fillMaxWidth(),
+            liveTop = topSafeArea,
+        ) {
+            RaftNativeNavBarTitleImageCapture(nativeTitleLeading) { nativeTitleImage = it }
+        }
+        return
+    }
 
     Column(
         modifier =
@@ -473,7 +615,30 @@ internal fun AgentProfileV2PushedPageHeader(
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val topSafeArea = raftTopSafeAreaPadding()
-    val paneCloses = raftEffectivePaneContext().resolveCloseAction() != null
+    val paneContext = raftEffectivePaneContext()
+    val paneCloses = paneContext.resolveCloseAction() != null
+    val headRowTabs = LocalRaftPaneGridHeadTabs.current
+    val isFullWindowHost =
+        paneContext.placement == RaftPanePlacement.FullWindow && !LocalRaftMembersWideSplitDetail.current
+    val nativeHeadMapped = isFullWindowHost && headRowTabs == null && !raftSideColumnActive()
+    if (isFullWindowHost && !nativeHeadMapped) RaftNativeNavBarDecline()
+    if (
+        nativeHeadMapped &&
+        raftNativeNavBarPublish(
+            title = title,
+            subtitle = null,
+            actions = emptyList(),
+            onBack = onBack,
+            interceptsBack = true,
+        )
+    ) {
+        RaftNativeNavBarHeadSpacer(
+            bridge = LocalRaftNativeNavBar.current!!,
+            modifier = Modifier.fillMaxWidth(),
+            liveTop = topSafeArea,
+        )
+        return
+    }
 
     Column(
         modifier =

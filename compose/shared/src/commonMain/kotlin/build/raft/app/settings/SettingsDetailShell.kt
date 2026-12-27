@@ -57,6 +57,8 @@ internal fun SettingsDetailShell(
     titleContent: (@Composable RowScope.() -> Unit)? = null,
     // PROTOTYPE (native nav bar): [trailingContent] as bar buttons.
     nativeActions: List<RaftNativeNavBarAction> = emptyList(),
+    // PROTOTYPE (native nav bar): intercept Back (in-page sub-view / active mode) before popping.
+    nativeInterceptsBack: Boolean = false,
     // Settings/detail pages avoid the software keyboard by default; set false only when content owns its own IME padding.
     imePaddingEnabled: Boolean = true,
     content: @Composable () -> Unit
@@ -98,6 +100,8 @@ internal fun SettingsDetailShell(
                     null
                 },
                 nativeActions = nativeActions,
+                nativeOnBack = handleBack.takeIf { nativeInterceptsBack },
+                nativeInterceptsBack = nativeInterceptsBack,
                 topLevelPage = LocalRaftAppShellTopLevelPage.current,
             )
             Box(
