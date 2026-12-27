@@ -3,6 +3,7 @@ type: improved
 area: general
 platforms: [ios]
 rollout: full
+pull_request: 7248
 ---
 
 ## zh-CN
