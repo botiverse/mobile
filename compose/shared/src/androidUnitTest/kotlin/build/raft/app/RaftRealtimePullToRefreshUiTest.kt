@@ -333,8 +333,9 @@ class RaftRealtimePullToRefreshUiTest {
         var silentPulls = 0
         val ignored = mutableListOf<String>()
         var silent by mutableStateOf(false)
+        lateinit var list: LazyListState
         show(flagOn = false) {
-            val list = rememberLazyListState()
+            list = rememberLazyListState()
             RaftPullToRefresh(
                 isRefreshing = false,
                 onRefresh = { standardPulls += 1 },
@@ -351,44 +352,63 @@ class RaftRealtimePullToRefreshUiTest {
                 }
             }
         }
-        // Standard Material pull-to-refresh: mouse wheel at top must not trigger refresh (either sign).
-        repeat(6) {
-            onRoot().performMouseInput {
-                moveTo(center)
-                scroll(-15f)
-            }
+        // Standard Material pull-to-refresh: scroll down off top first (so canScrollBackward is
+        // true and nested scroll runs), then overshoot past top with a mouse wheel scroll. Without
+        // pointerScrollGate, Material pullToRefresh accumulates the wheel overscroll so a
+        // subsequent short touch pull (below the 80 dp threshold) falsely triggers onRefresh.
+        onRoot().performMouseInput {
+            moveTo(center)
+            scroll(3f)
         }
-        repeat(6) {
-            onRoot().performMouseInput {
-                moveTo(center)
-                scroll(15f)
-            }
+        mainClock.advanceTimeBy(500)
+        assertTrue(
+            list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0,
+            "wheel scroll(3f) must scroll off the top so canScrollBackward is true",
+        )
+        onRoot().performMouseInput {
+            moveTo(center)
+            scroll(-15f)
+        }
+        mainClock.advanceTimeBy(500)
+        assertEquals(0, list.firstVisibleItemIndex, "wheel scroll(-15f) must overshoot back to top")
+        assertEquals(0, list.firstVisibleItemScrollOffset, "wheel scroll(-15f) must overshoot back to offset 0")
+        onRoot().performTouchInput {
+            val shortDelta = 60.dp.toPx()
+            swipe(
+                start = Offset(centerX, height * 0.15f),
+                end = Offset(centerX, height * 0.15f + shortDelta),
+                durationMillis = 300,
+            )
         }
         mainClock.advanceTimeBy(1_000)
-        assertEquals(0, standardPulls, "mouse wheel scroll at top must not trigger Material pull-to-refresh")
+        assertEquals(0, standardPulls, "mouse wheel overshoot plus a sub-threshold touch pull must not trigger Material pull-to-refresh")
 
-        // Touch pull right after wheel scroll still works normally.
+        // Full touch pull right after wheel scroll still works normally.
         pullDown()
         assertEquals(1, standardPulls, "touch pull-to-refresh must still work after mouse wheel scroll")
 
-        // Silent Material mode: mouse wheel at top must not trigger silent sync or ignored callbacks.
+        // Silent Material mode: same off-top -> wheel-overshoot sequence must not trigger silent
+        // sync or ignored callbacks, and a subsequent touch pull still works.
         silent = true
         mainClock.advanceTimeBy(500)
-        repeat(6) {
-            onRoot().performMouseInput {
-                moveTo(center)
-                scroll(-15f)
-            }
+        onRoot().performMouseInput {
+            moveTo(center)
+            scroll(3f)
         }
-        repeat(6) {
-            onRoot().performMouseInput {
-                moveTo(center)
-                scroll(15f)
-            }
+        mainClock.advanceTimeBy(500)
+        assertTrue(
+            list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0,
+            "silent mode wheel scroll(3f) must scroll off top",
+        )
+        onRoot().performMouseInput {
+            moveTo(center)
+            scroll(-15f)
         }
         mainClock.advanceTimeBy(1_000)
-        assertEquals(0, silentPulls, "mouse wheel scroll at top must not trigger silent pull sync")
-        assertEquals(emptyList(), ignored, "mouse wheel scroll at top must not emit pull-ignored telemetry")
+        assertEquals(0, list.firstVisibleItemIndex)
+        assertEquals(0, list.firstVisibleItemScrollOffset)
+        assertEquals(0, silentPulls, "mouse wheel overshoot at top must not trigger silent pull sync")
+        assertEquals(emptyList(), ignored, "mouse wheel overshoot at top must not emit pull-ignored telemetry")
 
         // Touch pull in silent mode still works after wheel scroll.
         pullDown()
