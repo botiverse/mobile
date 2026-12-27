@@ -1,5 +1,6 @@
 package build.raft.app
 
+import androidx.compose.ui.text.TextRange
 import build.raft.app.data.ThreadSendMessageMention
 import build.raft.app.markdown.raftMarkdownWithoutQuotes
 
@@ -48,18 +49,34 @@ private fun String.isStructuredMentionUuid(): Boolean =
             }
         }
 
-/** The structured mentions whose `@handle` is still visible in [text] (rule: never send an @ that is not in the text). */
-internal fun List<ThreadSendMessageMention>.visibleStructuredMentionsIn(text: String): List<ThreadSendMessageMention> =
-    if (isEmpty()) this else filter { mention -> composerStructuredMentionStillAppears(text, mention.name) }.distinct()
+/**
+ * The structured mentions whose `@handle` is still visible in [text] (rule: never send an @ that
+ * is not in the text). While an active IME [composingRange] starts immediately after `@handle`,
+ * keep the mention intact until composition commits or cancels.
+ */
+internal fun List<ThreadSendMessageMention>.visibleStructuredMentionsIn(
+    text: String,
+    composingRange: TextRange? = null,
+): List<ThreadSendMessageMention> =
+    if (isEmpty()) {
+        this
+    } else {
+        filter { mention -> composerStructuredMentionStillAppears(text, mention.name, composingRange) }.distinct()
+    }
 
 /**
  * Whether a picked mention still has a visible `@handle` in [source]: slock
  * `structuredRaftMentionStillAppears` (packages/shared/src/raftRefs.ts). Only mention prose counts —
  * not code (fenced blocks, inline spans), link labels/URLs, bare URLs, an escaped `\<@x>` or a block
  * quote ([raftMarkdownWithoutQuotes], slock #14349: quoting a message does not mention again); a link
- * to `<@handle>` outside a quote counts. The token ends at a non-handle character or at a Han/Kana/Hangul character.
+ * to `<@handle>` outside a quote counts. The token ends at a non-handle character, at a
+ * Han/Kana/Hangul character, or immediately before an active uncommitted IME [composingRange].
  */
-internal fun composerStructuredMentionStillAppears(source: String, handle: String): Boolean {
+internal fun composerStructuredMentionStillAppears(
+    source: String,
+    handle: String,
+    composingRange: TextRange? = null,
+): Boolean {
     if (handle.isEmpty() || !handle.isRaftHandle()) return false
     if (source.indexOf("@$handle") < 0) return false
     val prose = raftMarkdownWithoutQuotes(source).withoutMarkdownCode()
@@ -79,7 +96,7 @@ internal fun composerStructuredMentionStillAppears(source: String, handle: Strin
     var from = 0
     while (true) {
         val at = text.indexOf(token, from)
-        if (at < 0) return false
+        if (at < 0) break
         val end = at + token.length
         if (end >= text.length) return true
         // slock regex: `@handle(?!(?!CJK)[\p{L}\p{N}_-])`.
@@ -87,6 +104,15 @@ internal fun composerStructuredMentionStillAppears(source: String, handle: Strin
         if (!next.isRaftHandleCodePoint() || next.isCjkSuffixStart()) return true
         from = at + 1
     }
+    // Active uncommitted IME composition starting right after `@handle` in non-quoted, non-code
+    // prose preserves the mention until composition commits (e.g. Pinyin `ni hao` -> `你好`),
+    // excluding quotes, code, links, bare URLs, and conversation refs (`dm:@name`, `lounge:@name`).
+    if (composingRange != null && !composingRange.collapsed) {
+        if (composerMentionPlaces(source, listOf(handle), composingRange = composingRange).isNotEmpty()) {
+            return true
+        }
+    }
+    return false
 }
 
 private val MarkdownLinkRegex = Regex("""\[[^\]\n]*\]\([^)\n]*\)""")

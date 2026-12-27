@@ -40,6 +40,7 @@ import build.raft.app.ThreadComposerPasteAttachmentsAction
 import build.raft.app.ThreadComposerReorderAttachmentsAction
 import build.raft.app.ThreadComposerSelectMentionEvent
 import build.raft.app.ThreadComposerSyncMentionsEvent
+import build.raft.app.decodeThreadComposerCompositionMeta
 import build.raft.app.decodeThreadComposerSyncMentionsEvent
 import build.raft.app.ThreadComposerSendAdmission
 import build.raft.app.ThreadComposerSendRequest
@@ -813,7 +814,8 @@ internal class ThreadRouteComposerActions(
                     composerDraftViewModel.dispatch(
                         SharedThreadComposerDraftIntent.Change(
                             seedText = value,
-                            seedAsTask = asTask
+                            seedAsTask = asTask,
+                            composingRange = decodeThreadComposerCompositionMeta(attachmentId),
                         )
                     )
                     val nextDraftState = composerDraftViewModel.state.value
@@ -836,10 +838,19 @@ internal class ThreadRouteComposerActions(
                 ThreadComposerSyncMentionsEvent -> {
                     val sync = decodeThreadComposerSyncMentionsEvent(value)
                     if (sync != null) {
+                        val composingRange =
+                            if (sync.composingStart != null && sync.composingEnd != null &&
+                                sync.composingStart >= 0 && sync.composingEnd > sync.composingStart
+                            ) {
+                                androidx.compose.ui.text.TextRange(sync.composingStart, sync.composingEnd)
+                            } else {
+                                null
+                            }
                         composerDraftViewModel.dispatch(
                             SharedThreadComposerDraftIntent.SyncWrittenMentions(
                                 add = sync.add,
                                 allHandles = sync.allHandles.toSet(),
+                                composingRange = composingRange,
                             )
                         )
                     }

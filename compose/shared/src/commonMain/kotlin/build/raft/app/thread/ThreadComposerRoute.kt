@@ -1331,6 +1331,7 @@ internal fun ThreadComposerContentWithSuggestions(
                     owners = owners,
                     candidates = candidates,
                     rosterPending = rosterPending,
+                    namesakeCandidates = namesakeCandidates,
                 )
             }
         }

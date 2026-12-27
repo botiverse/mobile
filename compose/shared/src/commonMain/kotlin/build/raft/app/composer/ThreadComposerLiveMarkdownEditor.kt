@@ -443,11 +443,16 @@ internal fun buildLiveMarkdownRenderPlan(
 @Stable
 internal class ThreadComposerLiveMarkdownController(
     initialTheme: LiveMarkdownEditorTheme,
+    private val composingRangeProvider: (() -> TextRange?)? = null,
+    private val currentRawTextProvider: (() -> String)? = null,
+    private val currentRawSelectionProvider: (() -> TextRange)? = null,
 ) {
     var focused: Boolean by mutableStateOf(false)
     var composingRange: TextRange? by mutableStateOf(null)
     var mentionNames: List<String> by mutableStateOf(emptyList())
     var mentionUnits: Map<String, ComposerMentionUnit>? by mutableStateOf(null)
+    private var optimisticUnits: Map<String, ComposerMentionUnit> by mutableStateOf(emptyMap())
+    private var optimisticExpectedText: Map<String, String> = emptyMap()
     var allMentionHandles: Set<String> by mutableStateOf(emptySet())
     var activeTypedMentionStart: Int? by mutableStateOf(null)
     var theme: LiveMarkdownEditorTheme by mutableStateOf(initialTheme)
@@ -456,18 +461,153 @@ internal class ThreadComposerLiveMarkdownController(
     @Volatile
     private var lastRenderedMentions: ComposerRenderedMentionSnapshot = ComposerRenderedMentionSnapshot.Empty
 
+    @Volatile
+    internal var lastAppliedTransformState: ComposerAppliedTransformState? = null
+        private set
+
     internal val renderedMentionRanges: List<TextRange>
         get() = lastRenderedMentions.ranges
+
+    internal fun addOptimisticMentionUnit(
+        unit: ComposerMentionUnit,
+        expectedText: String? = null,
+    ) {
+        if (mentionUnits?.get(unit.name) == unit && optimisticUnits[unit.name] == null) return
+        if (optimisticUnits[unit.name] != unit) {
+            optimisticUnits = optimisticUnits + (unit.name to unit)
+        }
+        if (expectedText != null) {
+            optimisticExpectedText = optimisticExpectedText + (unit.name to expectedText)
+        }
+    }
+
+    internal fun removeOptimisticMentionUnit(name: String) {
+        if (name in optimisticUnits) {
+            optimisticUnits = optimisticUnits - name
+        }
+        if (name in optimisticExpectedText) {
+            optimisticExpectedText = optimisticExpectedText - name
+        }
+    }
+
+    internal fun clearOptimisticMentionUnits() {
+        if (optimisticUnits.isNotEmpty()) {
+            optimisticUnits = emptyMap()
+        }
+        if (optimisticExpectedText.isNotEmpty()) {
+            optimisticExpectedText = emptyMap()
+        }
+    }
+
+    internal fun syncMentionUnits(
+        units: Map<String, ComposerMentionUnit>?,
+        sourceText: String? = null,
+        handlesForPlaces: Set<String> = allMentionHandles,
+        authoritativeSeedText: String? = null,
+    ) {
+        if (mentionUnits != units) {
+            mentionUnits = units
+        }
+        if (optimisticUnits.isNotEmpty()) {
+            if (units == null) {
+                clearOptimisticMentionUnits()
+                return
+            }
+            val activeComp = activeComposingRange()
+            val remaining = LinkedHashMap<String, ComposerMentionUnit>()
+            for ((key, optUnit) in optimisticUnits) {
+                val confirmed = units[key] == optUnit
+                val storeSettledPick =
+                    authoritativeSeedText != null && optimisticExpectedText[key] == authoritativeSeedText
+                val stillValidInText =
+                    sourceText == null ||
+                        composerMentionPlaces(sourceText, listOf(key), handlesForPlaces, activeComp).isNotEmpty()
+                if (!confirmed && !storeSettledPick && stillValidInText) {
+                    remaining[key] = optUnit
+                }
+            }
+            if (remaining.size != optimisticUnits.size) {
+                optimisticUnits = remaining
+                optimisticExpectedText = optimisticExpectedText.filterKeys { it in remaining }
+            }
+        }
+    }
+
+    internal fun effectiveMentionUnits(
+        authoritative: Map<String, ComposerMentionUnit>? = mentionUnits,
+    ): Map<String, ComposerMentionUnit>? {
+        if (authoritative == null) return null
+        val optimistic = optimisticUnits
+        return when {
+            optimistic.isEmpty() -> authoritative
+            authoritative.isEmpty() -> optimistic
+            else -> authoritative + optimistic
+        }
+    }
+
+    internal fun computeVisualSelection(
+        source: String,
+        selection: TextRange,
+        isFocused: Boolean,
+        mentionNames: List<String>,
+        mentionUnits: Map<String, ComposerMentionUnit>?,
+        allHandles: Set<String>,
+        activeComposing: TextRange?,
+        activeTypedStart: Int?,
+        editorTheme: LiveMarkdownEditorTheme,
+    ): TextRange {
+        if (source.isEmpty()) return TextRange.Zero
+        val spans =
+            when {
+                source == cachedSource -> cachedSpans
+                activeComposing != null -> {
+                    val cutoff = activeComposing.min.coerceIn(0, source.length)
+                    cachedSpans.filter { it.to <= cutoff }
+                }
+                else -> threadComposerLiveMarkdownSpans(source)
+            }
+        val mentionRanges =
+            if (activeComposing != null || mentionUnits != null) {
+                emptyList()
+            } else {
+                composerStructuredMentionRanges(source, mentionNames)
+            }
+        val plan =
+            buildLiveMarkdownRenderPlan(
+                source = source,
+                spans = spans,
+                selection = selection,
+                focused = isFocused,
+                mentionRanges = mentionRanges,
+                composingRange = activeComposing,
+                theme = editorTheme,
+                mentionUnits = mentionUnits,
+                allMentionHandles = allHandles,
+                activeTypedMentionStart = activeTypedStart,
+            )
+        return computeComposerVisualSelectionFromReplacements(
+            rawSource = source,
+            rawSelection = selection,
+            replacements =
+                plan.replacements.map { r ->
+                    ComposerCopyReplacement(r.from, r.to, r.replacement)
+                },
+        )
+    }
+
+    internal fun activeComposingRange(): TextRange? =
+        (if (composingRangeProvider != null) composingRangeProvider.invoke() else composingRange)
+            ?.takeIf { !it.collapsed }
 
     internal fun readRenderedMentionSnapshot(): ComposerRenderedMentionSnapshot {
         // Subscribe the draw phase to controller state so mention-unit toggles invalidate draw
         // even when transformed text/layout stays unchanged.
-        val units = mentionUnits
+        val units = effectiveMentionUnits()
         if (units.isNullOrEmpty()) return ComposerRenderedMentionSnapshot.Empty
         @Suppress("UNUSED_VARIABLE")
         val isFocused = focused
         @Suppress("UNUSED_VARIABLE")
-        val activeComposing = composingRange
+        val activeComposing = activeComposingRange()
         @Suppress("UNUSED_VARIABLE")
         val activeTyped = activeTypedMentionStart
         return lastRenderedMentions
@@ -498,24 +638,32 @@ internal class ThreadComposerLiveMarkdownController(
 
     internal fun applyToBuffer(buffer: TextFieldBuffer) {
         val currentFocused = focused
-        val activeComposing = composingRange
+        val activeComposing = activeComposingRange()
         val currentMentions = mentionNames
-        val currentUnits = mentionUnits
+        val currentUnits = effectiveMentionUnits()
         val currentAllHandles = allMentionHandles
         val currentTypedStart = activeTypedMentionStart
         val currentTheme = theme
 
         val source = buffer.asCharSequence().toString()
+        val isCurrentFieldValue =
+            currentRawTextProvider == null ||
+                (source == currentRawTextProvider.invoke() &&
+                    (currentRawSelectionProvider == null || buffer.originalSelection == currentRawSelectionProvider.invoke()))
         if (source.isEmpty()) {
-            lastRenderedMentions = ComposerRenderedMentionSnapshot.Empty
-            if (currentUnits != null) {
-                rawCopyTracker?.onOutputTransform(
-                    rawSource = source,
-                    rawSelection = buffer.originalSelection,
-                    replacements = emptyList(),
-                )
-            } else {
-                rawCopyTracker?.clear()
+            if (isCurrentFieldValue) {
+                lastRenderedMentions = ComposerRenderedMentionSnapshot.Empty
+                lastAppliedTransformState =
+                    ComposerAppliedTransformState(source, buffer.originalSelection, buffer.originalSelection)
+                if (currentUnits != null) {
+                    rawCopyTracker?.onOutputTransform(
+                        rawSource = source,
+                        rawSelection = buffer.originalSelection,
+                        replacements = emptyList(),
+                    )
+                } else {
+                    rawCopyTracker?.clear()
+                }
             }
             return
         }
@@ -542,17 +690,31 @@ internal class ThreadComposerLiveMarkdownController(
                 activeTypedMentionStart = currentTypedStart,
             )
 
-        if (currentUnits != null) {
-            rawCopyTracker?.onOutputTransform(
-                rawSource = source,
-                rawSelection = buffer.originalSelection,
-                replacements =
-                    plan.replacements.map { r ->
-                        ComposerCopyReplacement(r.from, r.to, r.replacement)
-                    },
-            )
-        } else {
-            rawCopyTracker?.clear()
+        val copyReplacements =
+            plan.replacements.map { r ->
+                ComposerCopyReplacement(r.from, r.to, r.replacement)
+            }
+        if (isCurrentFieldValue) {
+            lastAppliedTransformState =
+                ComposerAppliedTransformState(
+                    rawText = source,
+                    rawSelection = buffer.originalSelection,
+                    visualSelection =
+                        computeComposerVisualSelectionFromReplacements(
+                            rawSource = source,
+                            rawSelection = buffer.originalSelection,
+                            replacements = copyReplacements,
+                        ),
+                )
+            if (currentUnits != null) {
+                rawCopyTracker?.onOutputTransform(
+                    rawSource = source,
+                    rawSelection = buffer.originalSelection,
+                    replacements = copyReplacements,
+                )
+            } else {
+                rawCopyTracker?.clear()
+            }
         }
 
         // Apply text replacements right-to-left so earlier indices stay valid.
@@ -564,15 +726,17 @@ internal class ThreadComposerLiveMarkdownController(
         }
         // Apply styles strictly after all text replacements (TextFieldBuffer.addStyle contract).
         val finalLength = buffer.length
-        lastRenderedMentions =
-            if (plan.mentionUnitRanges.isEmpty()) {
-                ComposerRenderedMentionSnapshot.Empty
-            } else {
-                ComposerRenderedMentionSnapshot(
-                    renderedText = buffer.asCharSequence().toString(),
-                    ranges = plan.mentionUnitRanges,
-                )
-            }
+        if (isCurrentFieldValue) {
+            lastRenderedMentions =
+                if (plan.mentionUnitRanges.isEmpty()) {
+                    ComposerRenderedMentionSnapshot.Empty
+                } else {
+                    ComposerRenderedMentionSnapshot(
+                        renderedText = buffer.asCharSequence().toString(),
+                        ranges = plan.mentionUnitRanges,
+                    )
+                }
+        }
         for (span in plan.spanStyles) {
             if (span.start in 0 until span.end && span.end <= finalLength) {
                 buffer.addStyle(span.style, span.start, span.end)

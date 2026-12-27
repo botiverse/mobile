@@ -404,7 +404,19 @@ private fun Int.isMentionCjkSuffixStart(): Boolean =
         this in 0x1100..0x11FF || this in 0x3130..0x318F || this in 0xA960..0xA97F || this in 0xAC00..0xD7FF ||
         this in 0xFFA0..0xFFDC
 
-private fun findProseHandleRanges(maskedProse: String, handle: String): List<IntRange> {
+private fun normalizedActiveComposingRange(sourceLength: Int, composingRange: TextRange?): TextRange? {
+    val raw = composingRange ?: return null
+    if (raw.collapsed) return null
+    val start = raw.min.coerceIn(0, sourceLength)
+    val end = raw.max.coerceIn(start, sourceLength)
+    return if (start < end) TextRange(start, end) else null
+}
+
+private fun findProseHandleRanges(
+    maskedProse: String,
+    handle: String,
+    activeComposing: TextRange? = null,
+): List<IntRange> {
     if (!handle.isValidMentionHandleName()) return emptyList()
     val token = "@$handle"
     val ranges = ArrayList<IntRange>()
@@ -413,8 +425,12 @@ private fun findProseHandleRanges(maskedProse: String, handle: String): List<Int
         val at = maskedProse.indexOf(token, from)
         if (at < 0) break
         val end = at + token.length
+        // Treat the start of an active uncommitted IME composition immediately following `@handle`
+        // (e.g. Pinyin `ni hao` typed directly after deleting the trailing space) as a valid right
+        // boundary so the mention unit stays intact and never collapses visual length mid-composition.
         val rightBoundaryOk =
             end >= maskedProse.length ||
+                (activeComposing != null && end == activeComposing.min) ||
                 maskedProse.raftCodePointAtCompat(end).let { cp ->
                     !cp.isRaftHandleCodePoint() || cp.isMentionCjkSuffixStart()
                 }
@@ -432,16 +448,21 @@ private fun findProseHandleRanges(maskedProse: String, handle: String): List<Int
  * - Longest handle wins at each position (considering both [names] and [allHandles]).
  * - Excludes email addresses (`ops@acme.com`), conversation refs (`dm:@name`, `lounge:@name`),
  *   quotes, code blocks, inline code, markdown links, and bare URLs.
+ * - When [composingRange] is an active non-collapsed IME composition starting right at the end of
+ *   an already-selected mention, that boundary stays valid and longer handles reaching into the
+ *   uncommitted composition cannot shadow the existing mention.
  */
 internal fun composerMentionPlaces(
     source: String,
     names: Collection<String>,
     allHandles: Collection<String> = emptyList(),
+    composingRange: TextRange? = null,
 ): List<ComposerMentionPlace> {
     if (names.isEmpty() || !source.contains('@')) return emptyList()
     val uniqueNames = names.mapNotNull { it.trim().removePrefix("@").takeIf { n -> n.isNotEmpty() } }.distinct()
     if (uniqueNames.isEmpty()) return emptyList()
 
+    val activeComp = normalizedActiveComposingRange(source.length, composingRange)
     val masked = maskNonProseForMentionPlaces(source)
     val longer = LinkedHashSet<String>()
     for (handle in uniqueNames) {
@@ -459,11 +480,24 @@ internal fun composerMentionPlaces(
 
     val rangesByHandle = HashMap<String, List<IntRange>>(uniqueNames.size + longer.size)
     for (name in uniqueNames) {
-        rangesByHandle.getOrPut(name) { findProseHandleRanges(masked, name) }
+        rangesByHandle.getOrPut(name) { findProseHandleRanges(masked, name, activeComp) }
     }
     for (handle in longer) {
-        rangesByHandle.getOrPut(handle) { findProseHandleRanges(masked, handle) }
+        rangesByHandle.getOrPut(handle) { findProseHandleRanges(masked, handle, activeComp) }
     }
+
+    val startsEndingAtComposing =
+        if (activeComp == null) {
+            emptySet()
+        } else {
+            buildSet {
+                for (n in uniqueNames) {
+                    for (r in rangesByHandle[n].orEmpty()) {
+                        if (r.last + 1 == activeComp.min) add(r.first)
+                    }
+                }
+            }
+        }
 
     val places = ArrayList<ComposerMentionPlace>()
     for (name in uniqueNames) {
@@ -471,13 +505,23 @@ internal fun composerMentionPlaces(
         for (handle in longer) {
             if (handle.length > name.length && handle.startsWith(name)) {
                 for (range in rangesByHandle[handle].orEmpty()) {
-                    takenStarts.add(range.first)
+                    // Uncommitted IME composition characters right after `@name` must not forge a
+                    // longer `@name<preedit>` handle that shadows `@name` mid-composition.
+                    val overlapsComposing =
+                        activeComp != null && range.first < activeComp.max && (range.last + 1) > activeComp.min
+                    if (!overlapsComposing) {
+                        takenStarts.add(range.first)
+                    }
                 }
             }
         }
         for (range in rangesByHandle[name].orEmpty()) {
             val from = range.first
             val to = range.last + 1
+            // When another selected handle cleanly ends right at `activeComp.min`, do not also
+            // emit a longer handle forged by uncommitted preedit extending past `activeComp.min`,
+            // while still preserving intact handles under an IME in-word composing region.
+            if (activeComp != null && from in startsEndingAtComposing && to > activeComp.min) continue
             if (from in takenStarts) continue
             if (namesMentionConversation(source, from) || isInMentionEmailAddress(source, from, to)) continue
             places += ComposerMentionPlace(name = name, from = from, to = to)
@@ -600,7 +644,8 @@ internal fun composerDrawableMentionOccurrences(
     activeTypedHandleStart: Int?,
 ): List<Pair<ComposerMentionPlace, ComposerMentionUnit>> {
     if (source.isEmpty() || mentionUnits.isEmpty()) return emptyList()
-    val places = composerMentionPlaces(source, mentionUnits.keys, allHandles)
+    val activeComp = normalizedActiveComposingRange(source.length, composingRange)
+    val places = composerMentionPlaces(source, mentionUnits.keys, allHandles, activeComp)
     if (places.isEmpty()) return emptyList()
     val caretCollapsed = selection.collapsed
     val caret = selection.start.coerceIn(0, source.length)
@@ -608,7 +653,7 @@ internal fun composerDrawableMentionOccurrences(
     for (place in places) {
         val unit = mentionUnits[place.name] ?: continue
         if (source.regionMatches(place.from, "@${place.name}", 0, place.name.length + 1).not()) continue
-        if (composingRange != null && place.from < composingRange.max && place.to > composingRange.min) continue
+        if (activeComp != null && place.from < activeComp.max && place.to > activeComp.min) continue
         if (caretCollapsed && ((caret > place.from && caret < place.to) || (activeTypedHandleStart == place.from && caret == place.to))) {
             continue
         }
@@ -639,6 +684,103 @@ internal fun composerCaretAfterMentionUnit(
         composingRange = composingRange,
         activeTypedHandleStart = activeTypedHandleStart,
     ).any { (place, _) -> place.to == caret }
+}
+
+/**
+ * True when [trigger] is a `@` member suggestion trigger whose `@` at [trigger.triggerStart]
+ * belongs to an already-drawn mention unit ending at or before the caret (e.g. `@rose|`,
+ * `@rose你好|`, or `@rose` followed by active IME composition), so `@` autocomplete must stay
+ * closed instead of popping "No matching members".
+ */
+internal fun composerSuggestionTriggerOwnedByMentionUnit(
+    source: String,
+    selection: TextRange,
+    trigger: RaftComposerSuggestionTrigger,
+    mentionUnits: Map<String, ComposerMentionUnit>,
+    allHandles: Collection<String>,
+    composingRange: TextRange?,
+    activeTypedHandleStart: Int?,
+): Boolean {
+    if (trigger !is RaftComposerSuggestionTrigger.MemberTrigger || mentionUnits.isEmpty()) return false
+    val safeStart = minOf(selection.start, selection.end).coerceIn(0, source.length)
+    return composerDrawableMentionOccurrences(
+        source = source,
+        mentionUnits = mentionUnits,
+        allHandles = allHandles,
+        selection = selection,
+        composingRange = composingRange,
+        activeTypedHandleStart = activeTypedHandleStart,
+    ).any { (place, _) -> place.from == trigger.triggerStart && safeStart >= place.to }
+}
+
+/**
+ * Maps raw [rawSelection] in [rawSource] to visual coordinates after applying [replacements]
+ * (`rawStart until rawEnd` -> `rendered`), matching `OffsetMappingCalculator` for positions
+ * outside replacements.
+ */
+internal fun computeComposerVisualSelectionFromReplacements(
+    rawSource: String,
+    rawSelection: TextRange,
+    replacements: List<ComposerCopyReplacement>,
+): TextRange {
+    val rawStart = rawSelection.start.coerceIn(0, rawSource.length)
+    val rawEnd = rawSelection.end.coerceIn(0, rawSource.length)
+    if (replacements.isEmpty()) return TextRange(rawStart, rawEnd)
+    fun mapOffset(rawOffset: Int, snapToReplacementStart: Boolean): Int {
+        var delta = 0
+        for (replacement in replacements) {
+            if (rawOffset <= replacement.rawFrom) break
+            val renderedLen = replacement.visualText.length
+            val origLen = replacement.rawTo - replacement.rawFrom
+            if (rawOffset >= replacement.rawTo) {
+                delta += renderedLen - origLen
+            } else {
+                // Inside a replaced span: match Compose's mapToTransformed expansion
+                // (start -> replacement start under WedgeAffinity.Start; end -> replacement end).
+                return if (snapToReplacementStart) {
+                    replacement.rawFrom + delta
+                } else {
+                    replacement.rawFrom + delta + renderedLen
+                }
+            }
+        }
+        return rawOffset + delta
+    }
+    if (rawStart == rawEnd) {
+        val mapped = mapOffset(rawStart, snapToReplacementStart = false)
+        return TextRange(mapped, mapped)
+    }
+    val rawMin = minOf(rawStart, rawEnd)
+    val rawMax = maxOf(rawStart, rawEnd)
+    val visMin = mapOffset(rawMin, snapToReplacementStart = true)
+    val visMax = mapOffset(rawMax, snapToReplacementStart = false)
+    return if (rawStart <= rawEnd) TextRange(visMin, visMax) else TextRange(visMax, visMin)
+}
+
+/**
+ * Maps raw [rawSelection] in [rawSource] to visual coordinates after applying [occurrences]
+ * (`place.from until place.to` -> `unit.renderedText`), matching `OffsetMappingCalculator` for
+ * positions outside mention replacements.
+ */
+internal fun computeComposerVisualSelection(
+    rawSource: String,
+    rawSelection: TextRange,
+    occurrences: List<Pair<ComposerMentionPlace, ComposerMentionUnit>>,
+): TextRange {
+    if (occurrences.isEmpty()) {
+        return TextRange(
+            rawSelection.start.coerceIn(0, rawSource.length),
+            rawSelection.end.coerceIn(0, rawSource.length),
+        )
+    }
+    return computeComposerVisualSelectionFromReplacements(
+        rawSource = rawSource,
+        rawSelection = rawSelection,
+        replacements =
+            occurrences.map { (place, unit) ->
+                ComposerCopyReplacement(place.from, place.to, unit.renderedText)
+            },
+    )
 }
 
 /**
@@ -1296,10 +1438,15 @@ internal class ComposerRawCopySelectionTracker {
 @Stable
 internal class ThreadComposerMentionNicknamesController(
     initialStyle: ComposerMentionUnitStyle,
+    private val composingRangeProvider: (() -> TextRange?)? = null,
+    private val currentRawTextProvider: (() -> String)? = null,
+    private val currentRawSelectionProvider: (() -> TextRange)? = null,
 ) {
     var enabled: Boolean by mutableStateOf(false)
     var composingRange: TextRange? by mutableStateOf(null)
     var mentionUnits: Map<String, ComposerMentionUnit> by mutableStateOf(emptyMap())
+    private var optimisticUnits: Map<String, ComposerMentionUnit> by mutableStateOf(emptyMap())
+    private var optimisticExpectedText: Map<String, String> = emptyMap()
     var allHandles: Set<String> by mutableStateOf(emptySet())
     var activeTypedHandleStart: Int? by mutableStateOf(null)
     var style: ComposerMentionUnitStyle by mutableStateOf(initialStyle)
@@ -1308,15 +1455,101 @@ internal class ThreadComposerMentionNicknamesController(
     @Volatile
     private var lastRenderedMentions: ComposerRenderedMentionSnapshot = ComposerRenderedMentionSnapshot.Empty
 
+    @Volatile
+    internal var lastAppliedTransformState: ComposerAppliedTransformState? = null
+        private set
+
     internal val renderedMentionRanges: List<TextRange>
         get() = lastRenderedMentions.ranges
+
+    /**
+     * Synchronously primes a picked mention unit before `applyProgrammaticText` mutates
+     * `TextFieldState`, so `TransformedTextFieldState.collectImeNotifications` reports the final
+     * visual selection to Android IMM on the very first notification (preventing a stale raw caret
+     * offset that would cause inline Pinyin IMEs to abort/commit their first letter).
+     */
+    internal fun addOptimisticMentionUnit(
+        unit: ComposerMentionUnit,
+        expectedText: String? = null,
+    ) {
+        if (mentionUnits[unit.name] == unit && optimisticUnits[unit.name] == null) return
+        if (optimisticUnits[unit.name] != unit) {
+            optimisticUnits = optimisticUnits + (unit.name to unit)
+        }
+        if (expectedText != null) {
+            optimisticExpectedText = optimisticExpectedText + (unit.name to expectedText)
+        }
+    }
+
+    internal fun removeOptimisticMentionUnit(name: String) {
+        if (name in optimisticUnits) {
+            optimisticUnits = optimisticUnits - name
+        }
+        if (name in optimisticExpectedText) {
+            optimisticExpectedText = optimisticExpectedText - name
+        }
+    }
+
+    internal fun clearOptimisticMentionUnits() {
+        if (optimisticUnits.isNotEmpty()) {
+            optimisticUnits = emptyMap()
+        }
+        if (optimisticExpectedText.isNotEmpty()) {
+            optimisticExpectedText = emptyMap()
+        }
+    }
+
+    internal fun syncMentionUnits(
+        units: Map<String, ComposerMentionUnit>,
+        sourceText: String? = null,
+        handlesForPlaces: Set<String> = allHandles,
+        authoritativeSeedText: String? = null,
+    ) {
+        if (mentionUnits != units) {
+            mentionUnits = units
+        }
+        if (optimisticUnits.isNotEmpty()) {
+            val activeComp = activeComposingRange()
+            val remaining = LinkedHashMap<String, ComposerMentionUnit>()
+            for ((key, optUnit) in optimisticUnits) {
+                val confirmed = units[key] == optUnit
+                val storeSettledPick =
+                    authoritativeSeedText != null && optimisticExpectedText[key] == authoritativeSeedText
+                val stillValidInText =
+                    sourceText == null ||
+                        composerMentionPlaces(sourceText, listOf(key), handlesForPlaces, activeComp).isNotEmpty()
+                if (!confirmed && !storeSettledPick && stillValidInText) {
+                    remaining[key] = optUnit
+                }
+            }
+            if (remaining.size != optimisticUnits.size) {
+                optimisticUnits = remaining
+                optimisticExpectedText = optimisticExpectedText.filterKeys { it in remaining }
+            }
+        }
+    }
+
+    internal fun effectiveMentionUnits(
+        authoritative: Map<String, ComposerMentionUnit> = mentionUnits,
+    ): Map<String, ComposerMentionUnit> {
+        val optimistic = optimisticUnits
+        return when {
+            optimistic.isEmpty() -> authoritative
+            authoritative.isEmpty() -> optimistic
+            else -> authoritative + optimistic
+        }
+    }
+
+    internal fun activeComposingRange(): TextRange? =
+        (if (composingRangeProvider != null) composingRangeProvider.invoke() else composingRange)
+            ?.takeIf { !it.collapsed }
 
     internal fun readRenderedMentionSnapshot(): ComposerRenderedMentionSnapshot {
         // Subscribe the draw phase to mention-unit state so toggles invalidate draw even if
         // transformed text length stays unchanged (e.g. nickname == handle).
-        if (!enabled || mentionUnits.isEmpty()) return ComposerRenderedMentionSnapshot.Empty
+        if (!enabled || effectiveMentionUnits().isEmpty()) return ComposerRenderedMentionSnapshot.Empty
         @Suppress("UNUSED_VARIABLE")
-        val activeComposing = composingRange
+        val activeComposing = activeComposingRange()
         @Suppress("UNUSED_VARIABLE")
         val activeTyped = activeTypedHandleStart
         return lastRenderedMentions
@@ -1327,32 +1560,35 @@ internal class ThreadComposerMentionNicknamesController(
     }
 
     internal fun applyToBuffer(buffer: TextFieldBuffer) {
-        if (!enabled) {
-            lastRenderedMentions = ComposerRenderedMentionSnapshot.Empty
-            rawCopyTracker?.clear()
-            return
-        }
-        val units = mentionUnits
-        if (units.isEmpty()) {
-            lastRenderedMentions = ComposerRenderedMentionSnapshot.Empty
-            rawCopyTracker?.onOutputTransform(
-                rawSource = buffer.asCharSequence().toString(),
-                rawSelection = buffer.originalSelection,
-                replacements = emptyList(),
-            )
-            return
-        }
         val source = buffer.asCharSequence().toString()
-        if (source.isEmpty() || !source.contains('@')) {
-            lastRenderedMentions = ComposerRenderedMentionSnapshot.Empty
-            rawCopyTracker?.onOutputTransform(
-                rawSource = source,
-                rawSelection = buffer.originalSelection,
-                replacements = emptyList(),
-            )
+        val isCurrentFieldValue =
+            currentRawTextProvider == null ||
+                (source == currentRawTextProvider.invoke() &&
+                    (currentRawSelectionProvider == null || buffer.originalSelection == currentRawSelectionProvider.invoke()))
+        if (!enabled) {
+            if (isCurrentFieldValue) {
+                lastRenderedMentions = ComposerRenderedMentionSnapshot.Empty
+                lastAppliedTransformState =
+                    ComposerAppliedTransformState(source, buffer.originalSelection, buffer.originalSelection)
+                rawCopyTracker?.clear()
+            }
             return
         }
-        val activeComposing = composingRange
+        val units = effectiveMentionUnits()
+        if (units.isEmpty() || source.isEmpty() || !source.contains('@')) {
+            if (isCurrentFieldValue) {
+                lastRenderedMentions = ComposerRenderedMentionSnapshot.Empty
+                lastAppliedTransformState =
+                    ComposerAppliedTransformState(source, buffer.originalSelection, buffer.originalSelection)
+                rawCopyTracker?.onOutputTransform(
+                    rawSource = source,
+                    rawSelection = buffer.originalSelection,
+                    replacements = emptyList(),
+                )
+            }
+            return
+        }
+        val activeComposing = activeComposingRange()
         val occurrences =
             composerDrawableMentionOccurrences(
                 source = source,
@@ -1363,22 +1599,40 @@ internal class ThreadComposerMentionNicknamesController(
                 activeTypedHandleStart = activeTypedHandleStart,
             )
         if (occurrences.isEmpty()) {
-            lastRenderedMentions = ComposerRenderedMentionSnapshot.Empty
+            if (isCurrentFieldValue) {
+                lastRenderedMentions = ComposerRenderedMentionSnapshot.Empty
+                lastAppliedTransformState =
+                    ComposerAppliedTransformState(source, buffer.originalSelection, buffer.originalSelection)
+                rawCopyTracker?.onOutputTransform(
+                    rawSource = source,
+                    rawSelection = buffer.originalSelection,
+                    replacements = emptyList(),
+                )
+            }
+            return
+        }
+        val replacements =
+            occurrences.map { (place, unit) ->
+                ComposerCopyReplacement(place.from, place.to, unit.renderedText)
+            }
+        if (isCurrentFieldValue) {
             rawCopyTracker?.onOutputTransform(
                 rawSource = source,
                 rawSelection = buffer.originalSelection,
-                replacements = emptyList(),
+                replacements = replacements,
             )
-            return
+            lastAppliedTransformState =
+                ComposerAppliedTransformState(
+                    rawText = source,
+                    rawSelection = buffer.originalSelection,
+                    visualSelection =
+                        computeComposerVisualSelectionFromReplacements(
+                            rawSource = source,
+                            rawSelection = buffer.originalSelection,
+                            replacements = replacements,
+                        ),
+                )
         }
-        rawCopyTracker?.onOutputTransform(
-            rawSource = source,
-            rawSelection = buffer.originalSelection,
-            replacements =
-                occurrences.map { (place, unit) ->
-                    ComposerCopyReplacement(place.from, place.to, unit.renderedText)
-                },
-        )
 
         val currentStyle = style
         // Rounded-sticker pill background is painted behind text via `composerMentionPillBackground`
@@ -1424,15 +1678,17 @@ internal class ThreadComposerMentionNicknamesController(
             }
             delta += rendered.length - (place.to - place.from)
         }
-        lastRenderedMentions =
-            if (renderedRanges.isEmpty()) {
-                ComposerRenderedMentionSnapshot.Empty
-            } else {
-                ComposerRenderedMentionSnapshot(
-                    renderedText = buffer.asCharSequence().toString(),
-                    ranges = renderedRanges,
-                )
-            }
+        if (isCurrentFieldValue) {
+            lastRenderedMentions =
+                if (renderedRanges.isEmpty()) {
+                    ComposerRenderedMentionSnapshot.Empty
+                } else {
+                    ComposerRenderedMentionSnapshot(
+                        renderedText = buffer.asCharSequence().toString(),
+                        ranges = renderedRanges,
+                    )
+                }
+        }
     }
 }
 
@@ -1483,6 +1739,42 @@ internal class ComposerMentionEditTracker {
     }
 
     /**
+     * Records mentions lost when IME composition ends without modifying raw text (e.g. committing
+     * raw Latin letters directly onto `@handle`), so immediately backspacing those letters can
+     * restore the lost mention cleanly.
+     */
+    fun onCompositionEnded(
+        text: String,
+        selection: TextRange,
+        previousMentions: List<ThreadSendMessageMention>,
+        allHandles: Set<String>,
+        previousComposition: TextRange?,
+    ) {
+        if (previousMentions.isNotEmpty() && previousComposition != null && !previousComposition.collapsed) {
+            val prevNames = previousMentions.map { it.name }
+            val prevByName = previousMentions.associateBy { it.name }
+            val beforePlaced =
+                composerMentionPlaces(text, prevNames, allHandles, previousComposition)
+                    .mapNotNull { place -> prevByName[place.name]?.let { PlacedMention(place.from, it) } }
+            if (beforePlaced.isNotEmpty()) {
+                val afterPlaces = composerMentionPlaces(text, prevNames, allHandles, null)
+                for (placed in beforePlaced) {
+                    val stillThere = afterPlaces.any { it.from == placed.from && it.name == placed.mention.name }
+                    if (!stillThere) {
+                        if (placed !in changedMentions) {
+                            changedMentions.add(placed)
+                        }
+                        if (placed !in lostHistory) {
+                            lostHistory.add(placed)
+                        }
+                    }
+                }
+            }
+        }
+        onSelectionChanged(text, selection)
+    }
+
+    /**
      * Analyzes one user edit from [previousText] -> [nextText] and returns any newly completed,
      * pasted, or restored mentions to reconcile into `structuredMentions`.
      */
@@ -1493,6 +1785,7 @@ internal class ComposerMentionEditTracker {
         nextComposition: TextRange?,
         previousMentions: List<ThreadSendMessageMention>,
         allHandles: Set<String>,
+        previousComposition: TextRange? = null,
     ): ComposerWrittenMentions? {
         if (previousText == nextText) {
             onSelectionChanged(nextText, nextSelection)
@@ -1521,7 +1814,7 @@ internal class ComposerMentionEditTracker {
         val prevNames = previousMentions.map { it.name }
         val prevByName = previousMentions.associateBy { it.name }
         val beforePlaced =
-            composerMentionPlaces(previousText, prevNames, allHandles)
+            composerMentionPlaces(previousText, prevNames, allHandles, previousComposition)
                 .mapNotNull { place -> prevByName[place.name]?.let { PlacedMention(place.from, it) } }
 
         fun mapPos(pos: Int): Int? =
@@ -1547,7 +1840,7 @@ internal class ComposerMentionEditTracker {
 
         // Detect mentions that were present before the edit and lost by it.
         val afterPlacesForBefore =
-            if (beforePlaced.isEmpty()) emptyList() else composerMentionPlaces(nextText, prevNames, allHandles)
+            if (beforePlaced.isEmpty()) emptyList() else composerMentionPlaces(nextText, prevNames, allHandles, nextComposition)
         val lostNow = ArrayList<PlacedMention>()
         for (placed in beforePlaced) {
             val mapped = mapPos(placed.from)
@@ -1624,7 +1917,7 @@ internal class ComposerMentionEditTracker {
         val restoredMentions = ArrayList<ThreadSendMessageMention>()
         if (restoredCandidates.isNotEmpty()) {
             val candidateNames = restoredCandidates.map { it.mention.name }.distinct()
-            val validNow = composerMentionPlaces(nextText, candidateNames, allHandles)
+            val validNow = composerMentionPlaces(nextText, candidateNames, allHandles, nextComposition)
             val restoredPlaced = HashSet<PlacedMention>()
             for (placed in restoredCandidates) {
                 if (validNow.any { it.from == placed.from && it.name == placed.mention.name }) {
@@ -1671,4 +1964,8 @@ internal data class ThreadComposerMentionNicknamesConfig(
     val owners: Map<String, ThreadSendMessageMention?>,
     val candidates: List<ComposerMentionCandidate>,
     val rosterPending: Boolean,
-)
+    val namesakeCandidates: List<MentionNamesakeCandidate> = emptyList(),
+) {
+    fun unitFor(mention: ThreadSendMessageMention): ComposerMentionUnit? =
+        buildComposerMentionUnits(listOf(mention), candidates, namesakeCandidates)[mention.name]
+}

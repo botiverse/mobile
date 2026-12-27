@@ -23,6 +23,7 @@ import build.raft.app.thread.key
 import build.raft.app.thread.reduce
 import build.raft.designsystem.focus.RaftFocusRequestSource
 import build.raft.designsystem.focus.RaftFocusTicket
+import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -3085,7 +3086,11 @@ internal sealed interface SharedThreadComposerDraftIntent {
         val serverId: String? = null,
     ) : SharedThreadComposerDraftIntent
     data class SetServerId(val serverId: String) : SharedThreadComposerDraftIntent
-    data class Change(val seedText: String? = null, val seedAsTask: Boolean? = null) : SharedThreadComposerDraftIntent
+    data class Change(
+        val seedText: String? = null,
+        val seedAsTask: Boolean? = null,
+        val composingRange: TextRange? = null,
+    ) : SharedThreadComposerDraftIntent
     data class SetOriginalImage(val enabled: Boolean) : SharedThreadComposerDraftIntent
     data class InsertMention(val handle: String) : SharedThreadComposerDraftIntent
     /** A person, agent or Slack participant picked for an `@handle` that is already in the text. */
@@ -3094,6 +3099,7 @@ internal sealed interface SharedThreadComposerDraftIntent {
     data class SyncWrittenMentions(
         val add: List<ThreadSendMessageMention> = emptyList(),
         val allHandles: Set<String> = emptySet(),
+        val composingRange: TextRange? = null,
     ) : SharedThreadComposerDraftIntent
     /** Appends a Markdown quote after the current draft (Reply on a partial text selection). */
     data class AppendQuote(val quote: String) : SharedThreadComposerDraftIntent
@@ -3362,8 +3368,10 @@ internal class SharedThreadComposerDraftStore(
                         seedText = nextText,
                         seedAsTask = intent.seedAsTask ?: current.seedAsTask,
                         // Deleting a picked `@handle` drops its structured mention (web
-                        // `setSelectedMentions(prev.filter(mentionStillAppears))`).
-                        structuredMentions = current.structuredMentions.visibleStructuredMentionsIn(nextText),
+                        // `setSelectedMentions(prev.filter(mentionStillAppears))`), while an active
+                        // IME composing span immediately after `@handle` preserves it until commit.
+                        structuredMentions =
+                            current.structuredMentions.visibleStructuredMentionsIn(nextText, intent.composingRange),
                         sending = false,
                         failureLabel = null,
                         externalShareSources =
@@ -3407,10 +3415,15 @@ internal class SharedThreadComposerDraftStore(
                 val visible =
                     if (intent.allHandles.isNotEmpty()) {
                         merged.filter { mention ->
-                            composerMentionPlaces(current.seedText, listOf(mention.name), intent.allHandles).isNotEmpty()
+                            composerMentionPlaces(
+                                current.seedText,
+                                listOf(mention.name),
+                                intent.allHandles,
+                                intent.composingRange,
+                            ).isNotEmpty()
                         }
                     } else {
-                        merged.visibleStructuredMentionsIn(current.seedText)
+                        merged.visibleStructuredMentionsIn(current.seedText, intent.composingRange)
                     }
                 if (visible == current.structuredMentions) current else current.copy(structuredMentions = visible)
             }

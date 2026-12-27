@@ -5,7 +5,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import build.raft.app.ComposerAppliedTransformState
 import build.raft.app.ComposerCopyReplacement
+import build.raft.app.ComposerImmVisualSelectionSyncTracker
 import build.raft.app.ComposerMentionAtomicBackspaceExpansion
 import build.raft.app.ComposerMentionAtomicBackspaceState
 import build.raft.app.ComposerMentionCandidate
@@ -13,6 +15,7 @@ import build.raft.app.ComposerMentionEditTracker
 import build.raft.app.ComposerMentionPillRect
 import build.raft.app.ComposerMentionTextLayoutMetrics
 import build.raft.app.ComposerMentionUnit
+import build.raft.app.ComposerMentionUnitStyle
 import build.raft.app.ComposerRawCopyMapping
 import build.raft.app.ComposerRawCopySelectionTracker
 import build.raft.app.ComposerRenderedMentionSnapshot
@@ -25,18 +28,25 @@ import build.raft.app.LiveMarkdownEditorTheme
 import build.raft.app.MentionNamesakeCandidate
 import build.raft.app.MentionNamesakeHandleAlpha
 import build.raft.app.MentionNamesakeHandleFontScale
+import build.raft.app.RaftComposerSuggestionTrigger
+import build.raft.app.ThreadComposerMentionNicknamesController
 import build.raft.app.buildComposerMentionUnits
 import build.raft.app.buildLiveMarkdownRenderPlan
 import build.raft.app.composerCaretAfterMentionUnit
+import build.raft.app.composerDrawableMentionOccurrences
 import build.raft.app.composerHandleOwners
 import build.raft.app.composerMentionAtomicBackspaceRange
 import build.raft.app.composerMentionPlaces
 import build.raft.app.composerMentionsWritten
+import build.raft.app.composerSuggestionTriggerOwnedByMentionUnit
 import build.raft.app.composerWrittenMentionHandles
 import build.raft.app.computeComposerMentionPillRects
 import build.raft.app.computeComposerMentionScrollOffset
 import build.raft.app.computeComposerRawCopyMapping
 import build.raft.app.computeComposerRawCopyMappings
+import build.raft.app.computeComposerVisualSelection
+import build.raft.app.computeComposerVisualSelectionFromReplacements
+import build.raft.app.threadComposerSuggestionTrigger
 import build.raft.app.data.MENTION_NICKNAMES_FEATURE_FLAG_KEY
 import build.raft.app.data.REGISTERED_SERVER_FEATURE_FLAG_KEYS
 import build.raft.app.data.SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS
@@ -997,5 +1007,348 @@ class ComposerMentionNicknamesTest {
         val restored = editTracker.onUserEdit("hi  ok", "hi $copied ok", TextRange(3 + copied.length), null, emptyList(), allHandles)
         assertNotNull(restored)
         assertEquals(listOf(bystander), restored.mentions)
+    }
+
+    @Test
+    fun activeImeCompositionRightAfterMentionPreservesUnitAndAvoidsShadowing() {
+        val bystander = ThreadSendMessageMention(ComposerStructuredMentionUserType, "u-r173", "innout-r173")
+        val units = buildComposerMentionUnits(listOf(bystander), listOf(candidate(bystander, "QA Bystander r173")), emptyList())
+        val allHandles = setOf("innout-r173", "innout-r173n", "innout-r173ni")
+
+        // Inline Pinyin preedit immediately after deleting trailing space: `@innout-r173` + composing `n` / `ni hao`.
+        val singleLetterPlaces =
+            composerMentionPlaces(
+                source = "@innout-r173n",
+                names = setOf("innout-r173", "innout-r173n"),
+                allHandles = allHandles,
+                composingRange = TextRange(12, 13),
+            )
+        // Uncommitted preedit `n` preserves `@innout-r173` and does not emit or shadow with `@innout-r173n`.
+        assertEquals(listOf("innout-r173" to (0 to 12)), singleLetterPlaces.map { it.name to (it.from to it.to) })
+
+        val spacedPinyinPlaces =
+            composerMentionPlaces(
+                source = "@innout-r173ni hao",
+                names = units.keys,
+                allHandles = allHandles,
+                composingRange = TextRange(12, 18),
+            )
+        assertEquals(listOf(0 to 12), spacedPinyinPlaces.map { it.from to it.to })
+
+        val drawableDuringComposing =
+            composerDrawableMentionOccurrences(
+                source = "@innout-r173ni hao",
+                mentionUnits = units,
+                allHandles = allHandles,
+                selection = TextRange(18),
+                composingRange = TextRange(12, 18),
+                activeTypedHandleStart = null,
+            )
+        assertEquals(1, drawableDuringComposing.size)
+        assertEquals("@QA Bystander r173", drawableDuringComposing.single().second.renderedText)
+
+        // Composing inside the mention span itself (e.g. Android Gboard word-recomposition) preserves
+        // the underlying mention place in data model while suspending visual pill drawing safely.
+        assertEquals(
+            listOf(0 to 12),
+            composerMentionPlaces(
+                source = "@innout-r173",
+                names = units.keys,
+                allHandles = allHandles,
+                composingRange = TextRange(1, 12),
+            ).map { it.from to it.to },
+        )
+        val overlappingComposing =
+            composerDrawableMentionOccurrences(
+                source = "@innout-r173",
+                mentionUnits = units,
+                allHandles = allHandles,
+                selection = TextRange(12),
+                composingRange = TextRange(6, 12),
+                activeTypedHandleStart = null,
+            )
+        assertEquals(emptyList(), overlappingComposing)
+
+        // Committing CJK (`你好`) keeps the mention; committing raw Latin (`ni`) drops it.
+        assertEquals(
+            listOf(0 to 12),
+            composerMentionPlaces("@innout-r173你好", units.keys, allHandles, composingRange = null).map { it.from to it.to },
+        )
+        assertEquals(
+            emptyList(),
+            composerMentionPlaces("@innout-r173ni", units.keys, allHandles, composingRange = null),
+        )
+
+        // Edit tracker preserves the mention across the entire Pinyin composing lifecycle, and if raw
+        // Latin is committed without changing text, onCompositionEnded records the loss so Backspace restores it.
+        val tracker = ComposerMentionEditTracker()
+        assertNull(
+            tracker.onUserEdit(
+                previousText = "@innout-r173",
+                nextText = "@innout-r173n",
+                nextSelection = TextRange(13),
+                nextComposition = TextRange(12, 13),
+                previousMentions = listOf(bystander),
+                allHandles = allHandles,
+                previousComposition = null,
+            )
+        )
+        assertNull(
+            tracker.onUserEdit(
+                previousText = "@innout-r173n",
+                nextText = "@innout-r173ni hao",
+                nextSelection = TextRange(18),
+                nextComposition = TextRange(12, 18),
+                previousMentions = listOf(bystander),
+                allHandles = allHandles,
+                previousComposition = TextRange(12, 13),
+            )
+        )
+        assertNull(
+            tracker.onUserEdit(
+                previousText = "@innout-r173ni hao",
+                nextText = "@innout-r173你好",
+                nextSelection = TextRange(14),
+                nextComposition = null,
+                previousMentions = listOf(bystander),
+                allHandles = allHandles,
+                previousComposition = TextRange(12, 18),
+            )
+        )
+
+        // Composition ending without text change on raw Latin `@innout-r173ni` records loss for Backspace restore.
+        val latinTracker = ComposerMentionEditTracker()
+        assertNull(
+            latinTracker.onUserEdit(
+                previousText = "@innout-r173",
+                nextText = "@innout-r173ni",
+                nextSelection = TextRange(14),
+                nextComposition = TextRange(12, 14),
+                previousMentions = listOf(bystander),
+                allHandles = allHandles,
+                previousComposition = null,
+            )
+        )
+        latinTracker.onCompositionEnded(
+            text = "@innout-r173ni",
+            selection = TextRange(14),
+            previousMentions = listOf(bystander),
+            allHandles = allHandles,
+            previousComposition = TextRange(12, 14),
+        )
+        val restoredAfterBackspace =
+            latinTracker.onUserEdit(
+                previousText = "@innout-r173ni",
+                nextText = "@innout-r173",
+                nextSelection = TextRange(12),
+                nextComposition = null,
+                previousMentions = emptyList(),
+                allHandles = allHandles,
+                previousComposition = null,
+            )
+        assertNotNull(restoredAfterBackspace)
+        assertEquals(listOf(bystander), restoredAfterBackspace.mentions)
+    }
+
+    @Test
+    fun suggestionTriggerOwnedByMentionUnitSuppressesCjkAndComposingAutocomplete() {
+        val bystander = ThreadSendMessageMention(ComposerStructuredMentionUserType, "u-r173", "innout-r173")
+        val units = buildComposerMentionUnits(listOf(bystander), listOf(candidate(bystander, "QA Bystander r173")), emptyList())
+        val allHandles = setOf("innout-r173", "alice")
+
+        fun isSuppressed(text: String, caret: Int, composing: TextRange? = null): Boolean {
+            val trigger =
+                threadComposerSuggestionTrigger(
+                    text = text,
+                    cursor = caret,
+                    suggestionsEnabled = true,
+                    selectionEnd = caret,
+                    composition = composing,
+                )
+            return composerSuggestionTriggerOwnedByMentionUnit(
+                source = text,
+                selection = TextRange(caret),
+                trigger = trigger,
+                mentionUnits = units,
+                allHandles = allHandles,
+                composingRange = composing,
+                activeTypedHandleStart = null,
+            )
+        }
+
+        // Right after mention, after CJK suffix, and during Pinyin preedit: `@` belongs to the pill.
+        assertTrue(isSuppressed("@innout-r173", caret = 12))
+        assertTrue(isSuppressed("@innout-r173你好", caret = 14))
+        assertTrue(isSuppressed("@innout-r173n", caret = 13, composing = TextRange(12, 13)))
+        assertTrue(isSuppressed("@innout-r173ni hao", caret = 18, composing = TextRange(12, 18)))
+
+        // A new `@ali` trigger after `@innout-r173你好 ` is NOT owned by the earlier pill.
+        val nextMentionText = "@innout-r173你好 @ali"
+        val nextTrigger =
+            threadComposerSuggestionTrigger(
+                text = nextMentionText,
+                cursor = nextMentionText.length,
+                suggestionsEnabled = true,
+                selectionEnd = nextMentionText.length,
+                composition = null,
+            )
+        assertTrue(nextTrigger is RaftComposerSuggestionTrigger.MemberTrigger)
+        assertFalse(isSuppressed(nextMentionText, caret = nextMentionText.length))
+
+        // Finalized raw Latin glued onto the handle breaks the mention, so autocomplete is no longer suppressed.
+        assertFalse(isSuppressed("@innout-r173abc", caret = 15, composing = null))
+    }
+
+    @Test
+    fun optimisticMentionUnitsLiveComposingAndImmVisualSelectionSyncPreventCursorDrift() {
+        val bystander = ThreadSendMessageMention(ComposerStructuredMentionUserType, "u-r173", "innout-r173")
+        val unit =
+            buildComposerMentionUnits(listOf(bystander), listOf(candidate(bystander, "QA Bystander r173")), emptyList())
+                .getValue("innout-r173")
+        val humanAliceUnit =
+            buildComposerMentionUnits(listOf(alice), listOf(candidate(alice, "Alice Human")), emptyList())
+                .getValue("alice")
+        val agentAliceUnit =
+            buildComposerMentionUnits(listOf(aliceAgent), listOf(candidate(aliceAgent, "Alice Bot")), emptyList())
+                .getValue("alice")
+        val style =
+            ComposerMentionUnitStyle(
+                textColor = Color.Black,
+                chipBackground = Color.LightGray,
+                monoFontFamily = FontFamily.Monospace,
+                bodyFontSizeSp = 15f,
+            )
+        var liveComp: TextRange? = TextRange(12, 14)
+        val controller = ThreadComposerMentionNicknamesController(style, composingRangeProvider = { liveComp })
+        controller.enabled = true
+        controller.allHandles = setOf("innout-r173", "alice")
+
+        // Live composingRangeProvider overrides stale SideEffect composingRange (including when provider becomes null).
+        controller.composingRange = TextRange(12, 14)
+        assertEquals(TextRange(12, 14), controller.activeComposingRange())
+        liveComp = null
+        assertNull(controller.activeComposingRange(), "null provider must not fall back to stale SideEffect composingRange")
+        liveComp = TextRange(12, 12)
+        assertNull(controller.activeComposingRange(), "collapsed composing range must normalize to null")
+
+        // Optimistic unit takes precedence over an older authoritative unit for the same handle,
+        // and clears cleanly on confirmation, store-settled rejection, quote/partial-edit, or removal.
+        controller.syncMentionUnits(mapOf("alice" to humanAliceUnit), sourceText = "@alice ")
+        controller.addOptimisticMentionUnit(agentAliceUnit, expectedText = "@alice ")
+        assertEquals(agentAliceUnit, controller.effectiveMentionUnits()["alice"])
+        controller.syncMentionUnits(mapOf("alice" to agentAliceUnit), sourceText = "@alice ")
+        assertEquals(agentAliceUnit, controller.mentionUnits["alice"])
+
+        // Rejected/unconfirmed pick in a quote or partial edit `@innout-r173x` is pruned immediately (no ghost unit).
+        controller.addOptimisticMentionUnit(unit, expectedText = "> @innout-r173 ")
+        controller.syncMentionUnits(emptyMap(), sourceText = "> @innout-r173 ")
+        assertEquals(emptyMap(), controller.effectiveMentionUnits())
+
+        controller.addOptimisticMentionUnit(unit, expectedText = "@innout-r173 ")
+        controller.syncMentionUnits(emptyMap(), sourceText = "@innout-r173x")
+        assertEquals(emptyMap(), controller.effectiveMentionUnits())
+
+        // Once the store settles `expectedText` without confirming the mention (e.g. loading shell), ghost unit drops.
+        controller.addOptimisticMentionUnit(unit, expectedText = "@innout-r173 ")
+        controller.syncMentionUnits(emptyMap(), sourceText = "@innout-r173 ", authoritativeSeedText = "@innout-r173 ")
+        assertEquals(emptyMap(), controller.effectiveMentionUnits())
+
+        // Visual selection mapping matches transformed coordinates for collapsed, multi-char, reversed, and straddling ranges.
+        val raw = "hi @innout-r173 "
+        val places = composerMentionPlaces(raw, listOf("innout-r173"))
+        val occ = places.map { it to unit }
+        assertEquals(TextRange(2), computeComposerVisualSelection(raw, TextRange(2), occ))
+        assertEquals(TextRange(22), computeComposerVisualSelection(raw, TextRange(16), occ))
+        assertEquals(TextRange(21, 3), computeComposerVisualSelection(raw, TextRange(15, 3), occ))
+        // Non-collapsed selection straddling inside replacement expands min -> replacement start, max -> replacement end.
+        assertEquals(
+            TextRange(3, 21),
+            computeComposerVisualSelectionFromReplacements(
+                rawSource = raw,
+                rawSelection = TextRange(5, 10),
+                replacements = listOf(ComposerCopyReplacement(3, 15, unit.renderedText)),
+            ),
+        )
+        assertEquals(
+            TextRange(21, 3),
+            computeComposerVisualSelectionFromReplacements(
+                rawSource = raw,
+                rawSelection = TextRange(10, 5),
+                replacements = listOf(ComposerCopyReplacement(3, 15, unit.renderedText)),
+            ),
+        )
+
+        // IMM visual selection sync tracker handles BOTH same-frame hydration (manual `@handle `, paste, Undo)
+        // and later-frame hydration (roster load, flag toggle), while staying quiet on optimistic picks and composing.
+        val syncTracker = ComposerImmVisualSelectionSyncTracker()
+        // 1. Optimistic pick: applyToBuffer already sent visual 19 on the raw mutation -> no redundant sync.
+        assertNull(
+            syncTracker.resolveSyncSelection(
+                focused = true,
+                rawText = "@innout-r173 ",
+                rawSelection = TextRange(13),
+                rawComposition = null,
+                visualSelection = TextRange(19),
+                appliedTransform = ComposerAppliedTransformState("@innout-r173 ", TextRange(13), TextRange(19)),
+            )
+        )
+        // 2. Same-frame hydration (manual `@handle ` / paste / Undo): applyToBuffer sent stale visual 13 at commitText,
+        // then snapshotFlow hydrated units before the first vsync -> syncs visual 19 immediately!
+        syncTracker.reset()
+        assertEquals(
+            TextRange(19),
+            syncTracker.resolveSyncSelection(
+                focused = true,
+                rawText = "@innout-r173 ",
+                rawSelection = TextRange(13),
+                rawComposition = null,
+                visualSelection = TextRange(19),
+                appliedTransform = ComposerAppliedTransformState("@innout-r173 ", TextRange(13), TextRange(13)),
+            ),
+        )
+        // Repeated identical frame does not re-emit.
+        assertNull(
+            syncTracker.resolveSyncSelection(
+                focused = true,
+                rawText = "@innout-r173 ",
+                rawSelection = TextRange(13),
+                rawComposition = null,
+                visualSelection = TextRange(19),
+                appliedTransform = ComposerAppliedTransformState("@innout-r173 ", TextRange(13), TextRange(19)),
+            )
+        )
+        // 3. Later-frame hydration (e.g. flag toggle OFF -> raw visual 13 while focused): syncs 13 cleanly!
+        assertEquals(
+            TextRange(13),
+            syncTracker.resolveSyncSelection(
+                focused = true,
+                rawText = "@innout-r173 ",
+                rawSelection = TextRange(13),
+                rawComposition = null,
+                visualSelection = TextRange(13),
+                appliedTransform = null,
+            ),
+        )
+        // 4. Never fires while composing or unfocused.
+        assertNull(
+            syncTracker.resolveSyncSelection(
+                focused = true,
+                rawText = "@innout-r173n",
+                rawSelection = TextRange(13),
+                rawComposition = TextRange(12, 13),
+                visualSelection = TextRange(19),
+                appliedTransform = ComposerAppliedTransformState("@innout-r173n", TextRange(13), TextRange(13)),
+            )
+        )
+        assertNull(
+            syncTracker.resolveSyncSelection(
+                focused = false,
+                rawText = "@innout-r173 ",
+                rawSelection = TextRange(13),
+                rawComposition = null,
+                visualSelection = TextRange(19),
+                appliedTransform = ComposerAppliedTransformState("@innout-r173 ", TextRange(13), TextRange(13)),
+            )
+        )
     }
 }
