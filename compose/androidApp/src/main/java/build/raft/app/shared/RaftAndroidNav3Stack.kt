@@ -23,7 +23,9 @@ import build.raft.app.nav.RaftStackOpenRoute
 import build.raft.app.nav.RaftStackPage
 import build.raft.app.nav.RaftStackTransitionListener
 import build.raft.app.nav.raftAppShellPageDataWithTab
+import build.raft.app.nav.raftOverlaySceneWindowWide
 import build.raft.app.nav.raftStackOpenRoute
+import build.raft.app.nav.raftStackTopIsOverlay
 import build.raft.designsystem.components.RaftSystemBarsAppearance
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -189,14 +191,21 @@ private fun RaftAndroidNav3StackPages(
 ) {
     val bars = remember { HashMap<String, RaftSystemBarsAppearance>() }
     val canvases = remember { HashMap<String, Color>() }
-    RaftMobilePageStackDisplay(stack, transitions, rootSurface) { stackPage ->
+    val wide = raftOverlaySceneWindowWide()
+    val overlayBars = RaftSystemBarsAppearance(lightStatusBars = false, lightNavigationBars = false)
+    RaftMobilePageStackDisplay(stack, transitions, rootSurface, isWide = wide) { stackPage ->
         val key = stackPage.contentKey
         val onTop = stack.pages.lastOrNull() === stackPage
+        val asOverlayLightbox = onTop && raftStackTopIsOverlay(stack.pages, wide = wide)
         val reportBars =
-            remember(stackPage) {
+            remember(stackPage, wide) {
                 { appearance: RaftSystemBarsAppearance ->
                     bars[key] = appearance
-                    if (stack.pages.lastOrNull() === stackPage) onSystemBars(appearance)
+                    if (stack.pages.lastOrNull() === stackPage) {
+                        val effective =
+                            if (raftStackTopIsOverlay(stack.pages, wide = wide)) overlayBars else appearance
+                        onSystemBars(effective)
+                    }
                 }
             }
         val reportCanvas =
@@ -206,9 +215,13 @@ private fun RaftAndroidNav3StackPages(
                     if (stack.pages.lastOrNull() === stackPage) onCanvas(color)
                 }
             }
-        LaunchedEffect(onTop) {
+        LaunchedEffect(onTop, asOverlayLightbox) {
             if (onTop) {
-                bars[key]?.let(onSystemBars)
+                if (asOverlayLightbox) {
+                    onSystemBars(overlayBars)
+                } else {
+                    bars[key]?.let(onSystemBars)
+                }
                 canvases[key]?.let(onCanvas)
             }
         }

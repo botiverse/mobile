@@ -98,8 +98,10 @@ import org.robolectric.annotation.Config
 
 /**
  * Robolectric Compose UI verification for PR 5 (#proj-mobile:#774): supporting panes hosted on
- * [RaftPaneNavDisplay] inside a real [RaftPaneGrid] + [RaftWorkspaceDetailGrid] with a single
- * [RaftBackArbiter], explicitly covering all three required design-system acceptance scenarios:
+ * [RaftPaneNavDisplay] (`handlesBack = false`) inside a real [RaftPaneGrid] + [RaftWorkspaceDetailGrid]
+ * with outer [RaftWideOverlayBackArbiter] (fullscreen + row-expand) + cell-level persistent
+ * [RaftSupportingCellBackHandler] delegating to [raftArbitrateWideBack], explicitly covering all
+ * three required design-system acceptance scenarios:
  * 1. Drag-resize (`拖拽改宽`): widening/narrowing a Supporting column via its real `RaftPaneSplitter`
  *    preserves its `depth = 2` sub-stack, covered-entry state, and `‹` + `×` chrome.
  * 2. Row-tab switching (`标签页切换`): narrowing `RaftPaneGrid` so a `depth = 2` Supporting column
@@ -110,7 +112,8 @@ import org.robolectric.annotation.Config
  * 4. Presentation routing: `THREAD_FORWARD_BUNDLE_PAGE` -> Details cell, outbound
  *    `RAFT_IN_APP_BROWSER_PAGE` / `RAFT_FILE_PREVIEW_PAGE` -> escape to outer window, `THREAD_PAGE`
  *    inside Profile -> `openDetail`, `covering = true` Artifact -> `FullWindow` (`‹` only, no `×`),
- *    and top-page internal dialogs winning Step 1 before `RaftBackArbiter`.
+ *    and top-page internal dialogs winning Step 1 before supporting-pane Back arbitration
+ *    ([raftArbitrateWideBack]).
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -504,7 +507,8 @@ class RaftSupportingPaneNavDisplayUiTest {
      *   from inside the Artifact column);
      * - in-app `RAFT_IN_APP_BROWSER_PAGE` opens in the Artifact column;
      * - `THREAD_PAGE` opened from inside Profile routes to `openDetail`;
-     * - an in-page dialog `RaftBackHandler` inside `depth = 2` wins Step 1 before `RaftBackArbiter`.
+     * - an in-page dialog `RaftBackHandler` inside `depth = 2` wins Step 1 before supporting-pane
+     *   Back arbitration (`raftArbitrateWideBack`).
      */
     @Test
     fun routesForwardBundleOutboundBrowserProfileMessageAndRespectsInPageDialogFirst() =
@@ -542,7 +546,7 @@ class RaftSupportingPaneNavDisplayUiTest {
             click("message-member")
             assertEquals(listOf(THREAD_PAGE), openedDetails.map { it.first })
 
-            // Top-page internal dialog inside depth = 2 runs BEFORE RaftBackArbiter.
+            // Top-page internal dialog inside depth = 2 runs BEFORE supporting-pane Back arbitration.
             click("open-details")
             click("push-members")
             click("open-in-page-dialog")

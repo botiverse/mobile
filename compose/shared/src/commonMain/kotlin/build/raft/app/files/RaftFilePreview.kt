@@ -8,6 +8,7 @@ import build.raft.app.files.RaftFilePreviewDiffPanel
 import build.raft.app.files.computeUnifiedDiffStats
 import build.raft.app.files.isDiffPatchAttachment
 import build.raft.app.markdown.RaftCleanCopyClipboardScope
+import build.raft.app.nav.ProvideRaftPushedPaneDepth
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
 import build.raft.app.settings.isCommittable
@@ -4792,6 +4793,24 @@ private fun RaftFilePreviewStandalonePageContent() {
         }
         pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage()
     }
+    // Exit composer image edit mode before popping the file preview lightbox / page.
+    RaftBackHandler(
+        enabled = composerImageEditMode,
+        label = "file_preview_composer_image_editor",
+        blocksBackSwipe = false,
+    ) {
+        if (composerImageEditFlow.back(saving = composerImageEditSaving)) {
+            closePreviewPage()
+        }
+    }
+    ProvideRaftPushedPaneDepth(
+        pushed = composerImageEditMode,
+        onNavigateBack = {
+            if (composerImageEditFlow.back(saving = composerImageEditSaving)) {
+                closePreviewPage()
+            }
+        },
+    ) {
     RaftFilePreviewPageScaffold(
         title = if (composerImageEditMode) stringResource(Res.string.file_preview_editor_title) else payload.previewHeaderTitle(),
         // A long press on the title copies the file name (not the editor title or a stand-in).
@@ -5216,6 +5235,7 @@ private fun RaftFilePreviewStandalonePageContent() {
                 logger = bridge::log,
             )
         }
+    }
     }
 }
 

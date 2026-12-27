@@ -26,8 +26,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * Pure unit tests for [RaftBackArbiter] / [raftArbitrateWideBack] and presentation-driven
- * supporting-pane routing (#proj-mobile:#774 PR 5).
+ * Pure unit tests for [raftArbitrateWideBack] / [raftArbitrateWideOverlayBack] and
+ * presentation-driven supporting-pane routing (#proj-mobile:#774 PR 5).
  */
 class RaftBackArbiterTest {
     private val data = JsonObject(mapOf("serverId" to JsonPrimitive("s1"), "channelId" to JsonPrimitive("c1")))
