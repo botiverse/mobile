@@ -323,29 +323,32 @@ internal fun ChannelTasksToolbarAndChips(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            RaftSegmentedControl(
-                modifier =
-                    Modifier
-                        .weight(1f, fill = false)
-                        .testTag(ChannelTasksFilterTags.Scope)
-                        .semantics { contentDescription = scopeAriaLabel },
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
             ) {
-                RaftSegment(
-                    text = stringResource(Res.string.tasks_scope_all),
-                    count = scopeCounts.allActive.takeIf { it > 0 }?.toString(),
-                    selected = scope == ChannelTasksScope.All,
-                    onClick = { onSelectScope(ChannelTasksScope.All) },
-                    modifier = Modifier.testTag(ChannelTasksFilterTags.ScopeAll),
-                )
-                RaftSegment(
-                    text = stringResource(Res.string.tasks_side_panel_for_me),
-                    count = scopeCounts.forMeActive.takeIf { it > 0 }?.toString(),
-                    selected = scope == ChannelTasksScope.ForMe,
-                    onClick = { onSelectScope(ChannelTasksScope.ForMe) },
-                    modifier = Modifier.testTag(ChannelTasksFilterTags.ScopeForMe),
-                )
+                RaftSegmentedControl(
+                    modifier =
+                        Modifier
+                            .testTag(ChannelTasksFilterTags.Scope)
+                            .semantics { contentDescription = scopeAriaLabel },
+                ) {
+                    RaftSegment(
+                        text = stringResource(Res.string.tasks_scope_all),
+                        count = scopeCounts.allActive.takeIf { it > 0 }?.toString(),
+                        selected = scope == ChannelTasksScope.All,
+                        onClick = { onSelectScope(ChannelTasksScope.All) },
+                        modifier = Modifier.testTag(ChannelTasksFilterTags.ScopeAll),
+                    )
+                    RaftSegment(
+                        text = stringResource(Res.string.tasks_side_panel_for_me),
+                        count = scopeCounts.forMeActive.takeIf { it > 0 }?.toString(),
+                        selected = scope == ChannelTasksScope.ForMe,
+                        onClick = { onSelectScope(ChannelTasksScope.ForMe) },
+                        modifier = Modifier.testTag(ChannelTasksFilterTags.ScopeForMe),
+                    )
+                }
             }
-            Spacer(Modifier.weight(1f))
             Box {
                 RaftPickerTriggerButton(
                     text = filterButtonLabel,
@@ -473,7 +476,10 @@ private fun ChannelTasksFilterChipsRow(
                     onRemove = onClearAssignees,
                     removeLabel = stringResource(Res.string.common_clear_filter, assigneeFieldLabel),
                     leadingIcon = { RaftContentLucideIcon(RaftLucideIconName.User, size = 14.dp) },
-                    modifier = Modifier.testTag(ChannelTasksFilterTags.ChipAssignee),
+                    modifier =
+                        Modifier
+                            .widthIn(max = 260.dp)
+                            .testTag(ChannelTasksFilterTags.ChipAssignee),
                 )
             }
             if (selectedCreatorIds.isNotEmpty()) {
@@ -486,7 +492,10 @@ private fun ChannelTasksFilterChipsRow(
                     onRemove = onClearCreators,
                     removeLabel = stringResource(Res.string.common_clear_filter, creatorFieldLabel),
                     leadingIcon = { RaftContentLucideIcon(RaftLucideIconName.CircleUserRound, size = 14.dp) },
-                    modifier = Modifier.testTag(ChannelTasksFilterTags.ChipCreator),
+                    modifier =
+                        Modifier
+                            .widthIn(max = 260.dp)
+                            .testTag(ChannelTasksFilterTags.ChipCreator),
                 )
             }
         }

@@ -158,7 +158,8 @@ class ChannelTasksOneFilterUiTest {
 
         // Chip row shows "Assignee: Cindy", Clear all is present, counts stay 6 / 1, and list narrows to #31 & #24.
         onNodeWithTag(ChannelTasksFilterTags.ChipsRow).assertIsDisplayed()
-        onNodeWithTag(ChannelTasksFilterTags.ChipAssignee).assertIsDisplayed().assertTextContains("Assignee: Cindy")
+        onNodeWithTag(ChannelTasksFilterTags.ChipAssignee).assertIsDisplayed()
+        onNode(hasText("Assignee: Cindy") and hasAnyAncestor(hasTestTag(ChannelTasksFilterTags.ChipAssignee))).assertIsDisplayed()
         onNodeWithTag(SharedTasksToolbarTags.Clear).assertIsDisplayed()
         onNodeWithTag(ChannelTasksFilterTags.ScopeAll).assertTextContains("6")
         onNodeWithTag(ChannelTasksFilterTags.ScopeForMe).assertTextContains("1")
@@ -192,7 +193,8 @@ class ChannelTasksOneFilterUiTest {
         waitForIdle()
 
         onNodeWithTag(ChannelTasksFilterTags.ChipAssignee).assertIsDisplayed()
-        onNodeWithTag(ChannelTasksFilterTags.ChipCreator).assertIsDisplayed().assertTextContains("Creator: Created by me")
+        onNodeWithTag(ChannelTasksFilterTags.ChipCreator).assertIsDisplayed()
+        onNode(hasText("Creator: Created by me") and hasAnyAncestor(hasTestTag(ChannelTasksFilterTags.ChipCreator))).assertIsDisplayed()
 
         onNodeWithTag(SharedTasksToolbarTags.Clear).performClick()
         waitForIdle()
@@ -262,8 +264,10 @@ class ChannelTasksOneFilterUiTest {
         waitForIdle()
 
         onNodeWithTag(ChannelTasksFilterTags.ScopeAll).assertIsSelected()
-        onNodeWithTag(ChannelTasksFilterTags.ChipAssignee).assertIsDisplayed().assertTextContains("Assignee: Builder")
-        onNodeWithTag(ChannelTasksFilterTags.ChipCreator).assertIsDisplayed().assertTextContains("Creator: Cindy")
+        onNodeWithTag(ChannelTasksFilterTags.ChipAssignee).assertIsDisplayed()
+        onNode(hasText("Assignee: Builder") and hasAnyAncestor(hasTestTag(ChannelTasksFilterTags.ChipAssignee))).assertIsDisplayed()
+        onNodeWithTag(ChannelTasksFilterTags.ChipCreator).assertIsDisplayed()
+        onNode(hasText("Creator: Cindy") and hasAnyAncestor(hasTestTag(ChannelTasksFilterTags.ChipCreator))).assertIsDisplayed()
         onNodeWithText("Builder owns, Cindy created").assertIsDisplayed()
         onNodeWithText("Viewer owns, Cindy created").assertDoesNotExist()
     }
@@ -334,7 +338,8 @@ class ChannelTasksOneFilterUiTest {
             .performClick()
         waitForIdle()
 
-        onNodeWithTag(ChannelTasksFilterTags.ChipAssignee).assertIsDisplayed().assertTextContains("Assignee: Cindy")
+        onNodeWithTag(ChannelTasksFilterTags.ChipAssignee).assertIsDisplayed()
+        onNode(hasText("Assignee: Cindy") and hasAnyAncestor(hasTestTag(ChannelTasksFilterTags.ChipAssignee))).assertIsDisplayed()
     }
 
     @Composable
