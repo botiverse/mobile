@@ -217,7 +217,7 @@ import build.raft.app.JointConnectedServersHolder
 import build.raft.app.JointConnectedServersOverlays
 import build.raft.app.members.LocalMembersRuntimeAccountUsageAccess
 import build.raft.app.members.LocalRaftMemberAppBotResolver
-import build.raft.app.shell.LocalRaftSidePanePage
+import build.raft.app.nav.ProvideRaftPushedPaneDepth
 import build.raft.app.members.LocalRaftViewerServerLogos
 import build.raft.app.members.MEMBER_DETAIL_PAGE
 import build.raft.app.MemberConnectAccount
@@ -236,7 +236,6 @@ import build.raft.app.RaftDialogFooter
 import build.raft.app.RaftLucideIconName
 import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.iconName
-import build.raft.app.shell.RaftSidePanePage
 import build.raft.app.RaftTopPageHeader
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.RaftType
@@ -1871,13 +1870,9 @@ internal fun ThreadMembersPageContent(
     RaftDesignSystemTheme {
     Column(modifier = Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) {
         // In Add Member the header's Back returns to the roster (web `add-member-back`): a step inside
-        // the page, so in the wide layout's profile column it has Back also on the cell's first page,
-        // and the cell's Close still ends the head (raftSidePaneHeadButtons).
-        val sidePane = LocalRaftSidePanePage.current
-        val headSidePane =
-            remember(sidePane, addDialogVisible) {
-                if (sidePane != null && addDialogVisible) RaftSidePanePage(sidePane.depth + 1, sidePane.close) else sidePane
-            }
+        // the page, so in a Supporting pane (whether via LocalRaftPaneContext or legacy
+        // LocalRaftSidePanePage) it increments pane depth so Back shows even on the cell's first page,
+        // while the cell's Close still ends the head (raftSidePaneHeadButtons).
         val focusManager = LocalFocusManager.current
         val keyboardController = LocalSoftwareKeyboardController.current
         val rosterSearchFocused = remember { BooleanArray(1) }
@@ -1903,7 +1898,21 @@ internal fun ThreadMembersPageContent(
             members.isNotEmpty() ||
                 externalMemberCount > 0 ||
                 externalInvites?.visibleInvites("")?.isNotEmpty() == true
-        CompositionLocalProvider(LocalRaftSidePanePage provides headSidePane) {
+        val onHeaderBack: () -> Unit = {
+            if (addDialogVisible) {
+                if (addMemberStatus != "adding") {
+                    dismissKeyboard()
+                    onAddVisibleChange(false)
+                }
+            } else {
+                dismissKeyboard()
+                onBack()
+            }
+        }
+        ProvideRaftPushedPaneDepth(
+            pushed = addDialogVisible,
+            onNavigateBack = onHeaderBack,
+        ) {
             ChannelMembersPageHeader(
                 title = stringResource(if (addDialogVisible) Res.string.thread_action_add_member else Res.string.thread_members_heading),
                 count = (members.size + externalMemberCount).takeIf { !addDialogVisible && !membersLoading && rosterCountKnown },
@@ -1914,17 +1923,7 @@ internal fun ThreadMembersPageContent(
                         hasDisplayedMembers = hasDisplayedRoster,
                         bodyShowsLoadingState = membersLoading,
                     ),
-                onBack = {
-                    if (addDialogVisible) {
-                        if (addMemberStatus != "adding") {
-                            dismissKeyboard()
-                            onAddVisibleChange(false)
-                        }
-                    } else {
-                        dismissKeyboard()
-                        onBack()
-                    }
-                },
+                onBack = onHeaderBack,
             )
         }
         if (addDialogVisible && canAddMembers) {

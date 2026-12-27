@@ -41,7 +41,7 @@ import build.raft.app.members.iconName
 import build.raft.app.members.raftMembersDetailShowsBack
 import build.raft.app.model.MemberProfile
 import build.raft.app.resources.*
-import build.raft.app.shell.LocalRaftSidePanePage
+import build.raft.app.nav.raftEffectivePaneContext
 import build.raft.app.shell.raftSidePaneShowsBack
 import build.raft.app.shell.raftTopSafeAreaPadding
 import build.raft.designsystem.components.LocalRaftBarButtons
@@ -134,7 +134,7 @@ internal fun AgentProfileV2RootHeader(
             sidePaneShowsBack = raftSidePaneShowsBack(),
             inWideSplit = LocalRaftMembersWideSplitDetail.current,
         )
-    val paneCloses = LocalRaftSidePanePage.current != null
+    val paneCloses = raftEffectivePaneContext().resolveCloseAction() != null
     val startInset = if (showsBack) RaftBackButtonDefaults.EdgeInset else AgentProfileV2HeaderContentMargin
     val endInset = RaftBackButtonDefaults.EdgeInset
     val headerMeta = if (deleted) stringResource(Res.string.member_status_deleted) else member.detailHandle
@@ -459,7 +459,7 @@ internal fun AgentProfileV2PushedPageHeader(
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val topSafeArea = raftTopSafeAreaPadding()
-    val paneCloses = LocalRaftSidePanePage.current != null
+    val paneCloses = raftEffectivePaneContext().resolveCloseAction() != null
 
     Column(
         modifier =

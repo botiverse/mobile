@@ -33,6 +33,8 @@ import build.raft.app.cmp.host.RaftCmpHost
 import build.raft.app.cmp.host.RaftCmpNavigator
 import build.raft.app.compat.pager.RaftPageRegistry
 import build.raft.app.compat.pager.RaftPaneRole
+import build.raft.app.nav.LocalRaftPaneContext
+import build.raft.app.nav.RaftPaneContext
 import build.raft.app.nav.RaftPanePlacement
 import build.raft.app.nav.raftEffectivePaneContext
 import build.raft.app.nav.raftPaneHeadChrome
@@ -283,6 +285,52 @@ internal class RaftSidePanePage(val depth: Int, val close: () -> Unit)
 
 /** The side pane a page is in ([RaftSidePanePage]); null outside one (a page of its own, the conversation). */
 internal val LocalRaftSidePanePage = compositionLocalOf<RaftSidePanePage?> { null }
+
+/**
+ * Unified provider for legacy [LocalRaftSidePanePage] and [LocalRaftPaneContext] (#proj-mobile:#774 PR 2.5).
+ *
+ * Providing both locals together guarantees that a side pane nested inside an outer
+ * [LocalRaftPaneContext] (such as a wide-shell [RaftPanePlacement.DetailSubStack]) overrides
+ * [LocalRaftPaneContext] with [RaftPanePlacement.Supporting] instead of letting the outer context
+ * hide inner `×` or `‹` buttons. When [sidePane] is null (for example, a covering Artifact viewer
+ * over a folded results list), both locals reset cleanly to [RaftPanePlacement.FullWindow] so
+ * neither an outer `DetailSubStack` nor an outer `Supporting` context leaks into the covering page.
+ */
+@Composable
+internal fun ProvideRaftSidePanePage(
+    sidePane: RaftSidePanePage?,
+    onNavigateBack: (() -> Unit)? = null,
+    topBarCleared: Boolean = LocalRaftPaneContext.current.topBarCleared,
+    content: @Composable () -> Unit,
+) {
+    val paneContext =
+        remember(sidePane, onNavigateBack, topBarCleared) {
+            if (sidePane != null) {
+                RaftPaneContext(
+                    placement = RaftPanePlacement.Supporting,
+                    depth = sidePane.depth,
+                    topBarCleared = topBarCleared,
+                    onNavigateBack = onNavigateBack,
+                    onClosePane = sidePane.close,
+                )
+            } else if (topBarCleared || onNavigateBack != null) {
+                RaftPaneContext(
+                    placement = RaftPanePlacement.FullWindow,
+                    depth = 1,
+                    topBarCleared = topBarCleared,
+                    onNavigateBack = onNavigateBack,
+                    onClosePane = null,
+                )
+            } else {
+                RaftPaneContext.Default
+            }
+        }
+    CompositionLocalProvider(
+        LocalRaftSidePanePage provides sidePane,
+        LocalRaftPaneContext provides paneContext,
+        content = content,
+    )
+}
 
 /** A button of a side pane's head: Back (‹) at its start, Close (×) at its end. */
 internal enum class RaftSidePaneHeadButton { Back, Close }
@@ -536,6 +584,7 @@ internal fun RaftProfileColumnCellStack(
                 val agentTabReport: (String) -> Unit = remember { { tab -> currentOnAgentTab?.invoke(entry.id, tab) } }
                 // An entry keeps its place in the stack for its life (pages are only pushed on and closed off the top).
                 val sidePane = remember(cell, index) { RaftSidePanePage(depth = index + 1) { currentOnChange(currentPanes().closeCell(cell)) } }
+                val popEntry: () -> Unit = remember(cell, entry.id) { { currentOnChange(currentPanes().close(cell, entry.id)) } }
                 RaftPaneHost(
                     wide = true,
                     openInPane = { role, name, data ->
@@ -545,14 +594,18 @@ internal fun RaftProfileColumnCellStack(
                             else -> currentOnChange(currentPanes().openFrom(cell, name, data))
                         }
                     },
-                    close = { currentOnChange(currentPanes().close(cell, entry.id)) },
+                    close = popEntry,
                     roleOf = ::raftProfileColumnRole,
                 ) {
-                    CompositionLocalProvider(
-                        LocalRaftSidePanePage provides sidePane,
-                        LocalRaftProfileAgentTabReport provides agentTabReport.takeIf { reportsAgentTab },
+                    ProvideRaftSidePanePage(
+                        sidePane = sidePane,
+                        onNavigateBack = popEntry,
                     ) {
-                        page(entry, active && shown && entry == top)
+                        CompositionLocalProvider(
+                            LocalRaftProfileAgentTabReport provides agentTabReport.takeIf { reportsAgentTab },
+                        ) {
+                            page(entry, active && shown && entry == top)
+                        }
                     }
                 }
             }
@@ -692,34 +745,41 @@ internal fun RaftArtifactColumnCell(
             columnExpand?.toArtifactExpandControl()
         }
     key(entry.id) {
+        val currentFullscreen by rememberUpdatedState(fullscreen)
+        val currentFullscreenOwner by rememberUpdatedState(fullscreenOwner)
         val closeEntry: (Long) -> Unit = { id ->
-            fullscreen?.exitIf(fullscreenOwner)
+            currentFullscreen?.exitIf(currentFullscreenOwner)
             currentOnChange(currentPane().close(id))
         }
-        val sidePane = remember { RaftSidePanePage(depth = 1) { closeEntry(entry.id) } }
+        val closeThisEntry: () -> Unit = remember(entry.id) { { closeEntry(entry.id) } }
+        val sidePane = remember(closeThisEntry) { RaftSidePanePage(depth = 1, close = closeThisEntry) }
         RaftPaneHost(
             wide = true,
             openInPane = { role, name, data ->
                 when (role) {
                     RaftPaneRole.Artifact -> currentOpenArtifact(name, data)
                     RaftPaneRole.Supporting -> {
-                        fullscreen?.exitIf(fullscreenOwner)
+                        currentFullscreen?.exitIf(currentFullscreenOwner)
                         currentOpenSupporting(name, data)
                     }
                     else -> platform.openPage(name, data)
                 }
             },
-            close = { closeEntry(entry.id) },
+            close = closeThisEntry,
         ) {
             // The page lays out at the column's width (its content keeps 480 and clips), which decides Desktop Mode.
             BoxWithConstraints(Modifier.fillMaxSize().testTag(RAFT_ARTIFACT_COLUMN_PAGE_TEST_TAG)) {
-                CompositionLocalProvider(
-                    LocalRaftSidePanePage provides (if (covering) null else sidePane),
-                    LocalRaftArtifactViewerInColumn provides true,
-                    LocalRaftArtifactViewerColumnWidthDp provides maxWidth.value,
-                    LocalRaftArtifactColumnExpand provides expandControl,
+                ProvideRaftSidePanePage(
+                    sidePane = if (covering) null else sidePane,
+                    onNavigateBack = if (covering) closeThisEntry else null,
                 ) {
-                    page(entry, active && shown)
+                    CompositionLocalProvider(
+                        LocalRaftArtifactViewerInColumn provides true,
+                        LocalRaftArtifactViewerColumnWidthDp provides maxWidth.value,
+                        LocalRaftArtifactColumnExpand provides expandControl,
+                    ) {
+                        page(entry, active && shown)
+                    }
                 }
             }
         }

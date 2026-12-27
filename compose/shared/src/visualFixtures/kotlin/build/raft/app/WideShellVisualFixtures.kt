@@ -74,7 +74,7 @@ import build.raft.app.settings.settingsAppearanceShowsModeCard
 import build.raft.app.settings.settingsThemeServer
 import build.raft.app.shell.LocalRaftAppShellTopBar
 import build.raft.app.shell.LocalRaftPaneGridStore
-import build.raft.app.shell.LocalRaftSidePanePage
+import build.raft.app.shell.ProvideRaftSidePanePage
 import build.raft.app.shell.RaftAdaptiveListDetailSplit
 import build.raft.app.shell.RaftAppShellTopBar
 import build.raft.app.shell.RaftAppShellTopBarState
@@ -497,7 +497,7 @@ private fun WideChannel(withThread: Boolean) {
                 if (withThread) {
                     Box(Modifier.width(RaftAppStroke.Thin).fillMaxHeight().background(RaftTheme.colors.lineSeam))
                     // A side pane's page: its head ends in Close and has no Back (as the shell's thread column).
-                    CompositionLocalProvider(LocalRaftSidePanePage provides remember { RaftSidePanePage(depth = 1) {} }) {
+                    ProvideRaftSidePanePage(sidePane = remember { RaftSidePanePage(depth = 1) {} }) {
                         // The thread's column shares the row with the conversation: its head has Expand
                         // (ThreadPage `raftPaneGridCellExpand(Thread)`, shown with more than one column in the row).
                         WideConversation(
