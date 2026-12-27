@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -60,6 +61,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -117,6 +119,11 @@ class ChannelTasksOneFilterUiTest {
         onNodeWithTag(SharedTasksToolbarTags.Creator).assertDoesNotExist()
         onNodeWithTag(SharedTasksToolbarTags.Assignee).assertDoesNotExist()
         onNodeWithTag(ChannelTasksFilterTags.ChipsRow).assertDoesNotExist()
+
+        // Channel Tasks list puts In progress above Todo (raft-design tasks.md "Tasks beside a conversation").
+        val inProgressHeaderTop = onNodeWithText("In progress", useUnmergedTree = true).getUnclippedBoundsInRoot().top
+        val todoHeaderTop = onNodeWithText("Todo", useUnmergedTree = true).getUnclippedBoundsInRoot().top
+        assertTrue(inProgressHeaderTop < todoHeaderTop, "Expected In progress ($inProgressHeaderTop) above Todo ($todoHeaderTop)")
     }
 
     @Test

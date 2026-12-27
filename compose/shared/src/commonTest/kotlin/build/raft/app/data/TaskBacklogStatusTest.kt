@@ -109,16 +109,17 @@ class TaskBacklogStatusTest {
     }
 
     @Test
-    fun besideAConversationBacklogWaitsAfterTheActiveGroups() {
+    fun besideAConversationInProgressLeadsAndBacklogWaitsAfterTodo() {
         val columns =
             content(
                 task("b", TaskStatus.Backlog),
                 task("t", TaskStatus.Todo),
                 task("p", TaskStatus.InProgress),
                 task("d", TaskStatus.Done),
+                task("c", TaskStatus.Closed),
             ).boardColumns(0).filter { it.totalCount > 0 }
         assertEquals(
-            listOf(TaskStatus.Todo, TaskStatus.InProgress, TaskStatus.Backlog, TaskStatus.Done),
+            listOf(TaskStatus.InProgress, TaskStatus.Todo, TaskStatus.Backlog, TaskStatus.Done, TaskStatus.Closed),
             columns.inConversationSectionOrder().map { it.status },
         )
     }

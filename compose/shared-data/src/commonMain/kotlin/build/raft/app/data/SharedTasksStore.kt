@@ -2992,19 +2992,25 @@ fun TasksContent.boardColumns(renderLimit: Int): List<TasksBoardColumn> {
     }
 }
 
+private val ConversationSectionStatusOrder: Map<TaskStatus, Int> =
+    mapOf(
+        TaskStatus.InProgress to 0,
+        TaskStatus.InReview to 1,
+        TaskStatus.Todo to 2,
+        TaskStatus.Backlog to 3,
+        TaskStatus.Done to 4,
+        TaskStatus.Closed to 5,
+        TaskStatus.Unknown to 6,
+    )
+
 /**
  * The groups of a conversation's Tasks section (raft-design tasks.md "Tasks beside a conversation":
- * the work that is moving, then what waits, then what is over): Backlog after the active statuses,
- * before Done. The Tasks page's list keeps the board order.
+ * the work that is moving, then what waits, then what is over): In Progress, Todo, Backlog, Done,
+ * Closed (with legacy In Review after In Progress and Unknown last, if present). The big Tasks
+ * tab's list keeps the board order.
  */
-fun List<TasksBoardColumn>.inConversationSectionOrder(): List<TasksBoardColumn> {
-    val backlog = filter { it.status == TaskStatus.Backlog }
-    if (backlog.isEmpty()) return this
-    val rest = filterNot { it.status == TaskStatus.Backlog }
-    val firstOver = rest.indexOfFirst { it.status == TaskStatus.Done || it.status == TaskStatus.Closed || it.status == TaskStatus.Unknown }
-    val at = if (firstOver < 0) rest.size else firstOver
-    return rest.take(at) + backlog + rest.drop(at)
-}
+fun List<TasksBoardColumn>.inConversationSectionOrder(): List<TasksBoardColumn> =
+    sortedBy { ConversationSectionStatusOrder[it.status] ?: Int.MAX_VALUE }
 
 /** A DM peer as task lists and filters name it (`@martin`, web `dmPeerLabel` slock #17709). */
 @RaftCoreInternalApi fun dmPeerLabel(peerName: String): String =
