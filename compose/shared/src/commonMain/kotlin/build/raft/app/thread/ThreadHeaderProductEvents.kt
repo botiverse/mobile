@@ -95,6 +95,7 @@ internal fun threadHeaderOverflowMenuProductEvent(
  * Maps tapping the conversation header title:
  * - reply thread: `scroll_to_start`
  * - channel (not Lounge): `close_details` when details are open beside it, else `open_details`
+ * - direct message: `open_profile`
  */
 internal fun threadHeaderTitleClickProductEvent(
     surfaceKind: String,
@@ -115,6 +116,7 @@ internal fun threadHeaderTitleClickProductEvent(
                 } else {
                     RaftConversationHeaderAction.OpenDetails
                 }
+            RaftThreadSurfaceKind.DirectMessage -> RaftConversationHeaderAction.OpenProfile
             else -> null
         }
     }

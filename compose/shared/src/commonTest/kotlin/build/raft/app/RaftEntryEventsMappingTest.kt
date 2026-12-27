@@ -89,7 +89,11 @@ class RaftEntryEventsMappingTest {
             threadHeaderTitleClickProductEvent(RaftThreadSurfaceKind.Channel, taskConversation = false, isLounge = false, settingsOpen = true),
         )
         assertNull(threadHeaderTitleClickProductEvent(RaftThreadSurfaceKind.Channel, taskConversation = false, isLounge = true, settingsOpen = false))
-        assertNull(threadHeaderTitleClickProductEvent(RaftThreadSurfaceKind.DirectMessage, taskConversation = false, isLounge = false, settingsOpen = false))
+        assertEquals(
+            RaftConversationHeaderAction.OpenProfile,
+            threadHeaderTitleClickProductEvent(RaftThreadSurfaceKind.DirectMessage, taskConversation = false, isLounge = false, settingsOpen = false),
+        )
+        assertNull(threadHeaderTitleClickProductEvent(RaftThreadSurfaceKind.DirectMessage, taskConversation = true, isLounge = false, settingsOpen = false))
         assertNull(threadHeaderTitleClickProductEvent(RaftThreadSurfaceKind.ReplyThread, taskConversation = true, isLounge = false, settingsOpen = false))
 
         assertEquals(
