@@ -608,22 +608,21 @@ internal fun RaftFilePreviewDiffPanel(
                             }
                         val weight =
                             if (kind == RaftUnifiedDiffLineKind.FileHeader) FontWeight.SemiBold else FontWeight.Normal
-                        SelectionContainer {
-                            Row(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .background(bg)
-                                        .padding(horizontal = RaftAppSpacing.Md, vertical = 1.dp),
-                            ) {
-                                RaftText(
-                                    text = visualLine.text.ifEmpty { " " },
-                                    style = monoStyle.copy(fontWeight = weight),
-                                    color = fg,
-                                    softWrap = true,
-                                    maxLines = Int.MAX_VALUE,
-                                )
-                            }
+                        // QA-CONTROL-D: SelectionContainer removed (single-variable; DO NOT MERGE)
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(bg)
+                                    .padding(horizontal = RaftAppSpacing.Md, vertical = 1.dp),
+                        ) {
+                            RaftText(
+                                text = visualLine.text.ifEmpty { " " },
+                                style = monoStyle.copy(fontWeight = weight),
+                                color = fg,
+                                softWrap = true,
+                                maxLines = Int.MAX_VALUE,
+                            )
                         }
                     }
                 }
