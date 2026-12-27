@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.MouseButton
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performMouseInput
@@ -71,5 +72,54 @@ class RaftClickableHoverTest {
             onNodeWithTag("away").performMouseInput { moveTo(center) }
             waitForIdle()
             assertEquals(rest, centrePixel(target.captureToImage()), "leaving puts it back to rest")
+        }
+
+    @Test
+    fun aSecondaryClickInvokesLongClickWithoutTriggeringPrimaryClick() =
+        runComposeUiTest {
+            var clicks = 0
+            var contextClicks = 0
+            var disabledContextClicks = 0
+            setContent {
+                RaftTheme(appearance = RaftAppearance.Light, systemDark = false, pointerInput = RaftPointerInput.Fine) {
+                    Column(Modifier.background(RaftTheme.colors.layerCanvas)) {
+                        Box(
+                            Modifier.testTag("target")
+                                .size(120.dp, 40.dp)
+                                .raftClickable(
+                                    onClick = { clicks++ },
+                                    onLongClick = { contextClicks++ },
+                                    tier = RaftHoverTier.Medium,
+                                ),
+                        )
+                        Box(
+                            Modifier.testTag("disabled")
+                                .size(120.dp, 40.dp)
+                                .raftClickable(
+                                    enabled = false,
+                                    onClick = { clicks++ },
+                                    onLongClick = { disabledContextClicks++ },
+                                    tier = RaftHoverTier.Medium,
+                                ),
+                        )
+                    }
+                }
+            }
+            onNodeWithTag("target").performMouseInput {
+                moveTo(center)
+                press(MouseButton.Secondary)
+                release(MouseButton.Secondary)
+            }
+            waitForIdle()
+            assertEquals(1, contextClicks, "right-click invokes the context menu action")
+            assertEquals(0, clicks, "right-click must not also trigger primary click")
+
+            onNodeWithTag("disabled").performMouseInput {
+                moveTo(center)
+                press(MouseButton.Secondary)
+                release(MouseButton.Secondary)
+            }
+            waitForIdle()
+            assertEquals(0, disabledContextClicks, "disabled control ignores right-click")
         }
 }

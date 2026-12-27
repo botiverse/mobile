@@ -445,14 +445,16 @@ private fun RaftSidebarItemLayout(
                     when {
                         onClick == null -> Modifier
                         onLongClick != null ->
-                            Modifier.combinedClickable(
-                                interactionSource = source,
-                                indication = null,
-                                role = Role.Button,
-                                onLongClickLabel = onLongClickLabel,
-                                onLongClick = onLongClick,
-                                onClick = onClick,
-                            )
+                            Modifier
+                                .combinedClickable(
+                                    interactionSource = source,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onLongClickLabel = onLongClickLabel,
+                                    onLongClick = onLongClick,
+                                    onClick = onClick,
+                                )
+                                .raftSecondaryClick(onSecondaryClick = onLongClick)
                         else ->
                             Modifier.clickable(
                                 interactionSource = source,
@@ -1041,14 +1043,16 @@ fun RaftSidebarSectionHeader(
                     Modifier
                         .then(
                             if (onLongClick != null) {
-                                Modifier.combinedClickable(
-                                    interactionSource = source,
-                                    indication = null,
-                                    role = Role.Button,
-                                    onLongClickLabel = onLongClickLabel,
-                                    onLongClick = onLongClick,
-                                    onClick = toggle,
-                                )
+                                Modifier
+                                    .combinedClickable(
+                                        interactionSource = source,
+                                        indication = null,
+                                        role = Role.Button,
+                                        onLongClickLabel = onLongClickLabel,
+                                        onLongClick = onLongClick,
+                                        onClick = toggle,
+                                    )
+                                    .raftSecondaryClick(onSecondaryClick = onLongClick)
                             } else {
                                 Modifier.clickable(
                                     interactionSource = source,

@@ -397,17 +397,26 @@ private fun raftBadgeButtonModifiers(
                 .raftFocusRing(enabled && isFocused, radius, RaftTheme.colors),
         overlay = Modifier.raftStateOverlay(overlay, shape),
         gestures =
-            Modifier.raftPointerHover(source).combinedClickable(
-                interactionSource = source,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClickLabel = onClickLabel,
-                onLongClickLabel = if (longPress != null) copyLabel else null,
-                // The copy's haptic is ours, as [raftCopyable]'s.
-                hapticFeedbackEnabled = false,
-                onLongClick = longPress,
-                onClick = onClick,
-            ),
+            Modifier
+                .raftPointerHover(source)
+                .combinedClickable(
+                    interactionSource = source,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClickLabel = onClickLabel,
+                    onLongClickLabel = if (longPress != null) copyLabel else null,
+                    // The copy's haptic is ours, as [raftCopyable]'s.
+                    hapticFeedbackEnabled = false,
+                    onLongClick = longPress,
+                    onClick = onClick,
+                )
+                .then(
+                    if (longPress != null) {
+                        Modifier.raftSecondaryClick(enabled = enabled, onSecondaryClick = longPress)
+                    } else {
+                        Modifier
+                    },
+                ),
     )
 }

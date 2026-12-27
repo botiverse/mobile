@@ -339,15 +339,17 @@ fun RaftMobileNavItem(
             Modifier.clickable(source, indication = null, enabled = enabled, role = Role.Tab, onClick = onClick)
         } else {
             @OptIn(ExperimentalFoundationApi::class)
-            Modifier.combinedClickable(
-                interactionSource = source,
-                indication = null,
-                enabled = enabled,
-                role = Role.Tab,
-                onLongClickLabel = onLongClickLabel,
-                onLongClick = onLongClick,
-                onClick = onClick,
-            )
+            Modifier
+                .combinedClickable(
+                    interactionSource = source,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Tab,
+                    onLongClickLabel = onLongClickLabel,
+                    onLongClick = onLongClick,
+                    onClick = onClick,
+                )
+                .raftSecondaryClick(enabled = enabled, onSecondaryClick = onLongClick)
         }
     Column(
         modifier.raftSlot("mobile-nav-item")
@@ -958,14 +960,16 @@ fun RaftMobileNavServerPopoverDestinationsScope.RaftMobileNavServerPopoverDestin
             Modifier.clickable(source, indication = null, role = Role.Button, onClick = onClick)
         } else {
             @OptIn(ExperimentalFoundationApi::class)
-            Modifier.combinedClickable(
-                interactionSource = source,
-                indication = null,
-                role = Role.Button,
-                onLongClickLabel = onLongClickLabel,
-                onLongClick = onLongClick,
-                onClick = onClick,
-            )
+            Modifier
+                .combinedClickable(
+                    interactionSource = source,
+                    indication = null,
+                    role = Role.Button,
+                    onLongClickLabel = onLongClickLabel,
+                    onLongClick = onLongClick,
+                    onClick = onClick,
+                )
+                .raftSecondaryClick(onSecondaryClick = onLongClick)
         }
     Box(
         modifier
