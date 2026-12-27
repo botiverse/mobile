@@ -123,25 +123,25 @@ class RaftPageStackTest {
         assertEquals(listOf(RAFT_APP_SHELL_PAGE), names())
         assertTrue(stack.pages.single() === root, "pop-to-root must preserve the live AppShell instance")
 
-        // Nav3 allowlist routes clear-to-root shell pop onto the stack rather than relaunching Host Activity.
+        // Nav3 routing sends clear-to-root shell pop onto the stack rather than relaunching Host Activity.
         assertEquals(
             RaftStackOpenRoute.Stack,
             raftStackOpenRoute(
                 stackEnabled = true,
-                allowlist = RaftMobileStackPages,
                 pageName = RAFT_APP_SHELL_PAGE,
                 pageData = data(build.raft.app.shell.RAFT_CLEAR_TO_SHELL_ROOT to true),
                 fromRoot = true,
+                hostOnlyPages = RaftHostActivityOnlyPages,
             ),
         )
         assertEquals(
             RaftStackOpenRoute.Host,
             raftStackOpenRoute(
                 stackEnabled = true,
-                allowlist = RaftMobileStackPages,
                 pageName = RAFT_APP_SHELL_PAGE,
                 pageData = data(),
                 fromRoot = true,
+                hostOnlyPages = RaftHostActivityOnlyPages,
             ),
         )
     }

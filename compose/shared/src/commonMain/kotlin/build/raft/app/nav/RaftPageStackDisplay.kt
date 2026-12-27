@@ -13,8 +13,11 @@ import androidx.navigation3.ui.NavDisplay
 
 /**
  * [stack]'s `NavDisplay`: [RaftStackSceneStrategy] (every page stays composed while it is on the
- * stack, only the top one is laid out and drawn), the page's [raftPaneRoleMetadata], and a
- * ViewModel store per page, cleared when the page leaves the stack. [pageContent] draws one entry.
+ * stack, only the top one is laid out and drawn), the page's [raftPaneRoleMetadata], a ViewModel
+ * store per page cleared when the page leaves the stack, and covered-page lifecycle/activity
+ * capping ([RaftStackPageActivity]: top entry follows the host window lifecycle up to RESUMED so an
+ * unfocused desktop window stays STARTED; covered entries cap at CREATED with `LocalRaftPageActive`
+ * false so hidden pages pause collectors and do not claim Back). [pageContent] draws one entry.
  *
  * The platform back event closes the top page; with only the root page left `NavDisplay`'s back
  * handler is off (no previous entry) and [RaftPageStack.back] a no-op anyway, so the root page's own
@@ -41,7 +44,12 @@ fun RaftPageStackDisplay(
         sceneStrategies = listOf(sceneStrategy),
         entryProvider = { page ->
             NavEntry(page, contentKey = page.contentKey, metadata = raftPaneRoleMetadata(page.args.pageName)) {
-                RaftStackPageViewModels { pageContent(page) }
+                val top = stack.pages.lastOrNull() === page
+                RaftStackPageViewModels {
+                    RaftStackPageActivity(resumed = top, active = top, toastAvoidActive = top) {
+                        pageContent(page)
+                    }
+                }
             }
         },
     )

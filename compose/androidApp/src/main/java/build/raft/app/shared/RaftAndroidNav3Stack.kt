@@ -12,15 +12,15 @@ import build.raft.app.shell.RaftStackShellTabs
 import build.raft.app.cmp.host.HostBridgeTransport
 import build.raft.app.cmp.host.RaftCmpPageArgs
 import build.raft.app.data.SharedPreferenceStore
+import build.raft.app.nav.RaftHostActivityOnlyPages
 import build.raft.app.nav.RaftMobilePageStackDisplay
-import build.raft.app.nav.RaftMobileStackPages
 import build.raft.app.nav.RaftNav3StackFlag
 import build.raft.app.nav.RaftPageKey
 import build.raft.app.nav.RaftPageStack
 import build.raft.app.nav.RaftPageStackSavedState
+import build.raft.app.nav.RaftStackHostOnlyPages
 import build.raft.app.nav.RaftStackOpenRoute
 import build.raft.app.nav.RaftStackPage
-import build.raft.app.nav.RaftStackPageAllowlist
 import build.raft.app.nav.RaftStackTransitionListener
 import build.raft.app.nav.raftAppShellPageDataWithTab
 import build.raft.app.nav.raftStackOpenRoute
@@ -31,11 +31,13 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /*
- * Navigation 3 on Android, plan step 1: the app shell Activity draws the shared page stack
- * (RaftMobilePageStackDisplay) with the shell as its root page, behind mobile_nav3_stack_v1 (default
- * off, read once per process, RaftNav3StackFlag). Only RaftMobileStackPages open on it; every other
- * page still opens an Activity, so the two mix: an Activity opened from a stack page covers the
- * whole shell window, Back finishes it and the stack is where it was.
+ * Navigation 3 on Android (#proj-mobile:#774): the app shell Activity draws the shared page stack
+ * (RaftMobilePageStackDisplay) with the shell as its root page, enabled by default on Android
+ * Alpha/Release builds (with a 1-release remote kill-switch via RaftNav3StackFlag). Every
+ * authenticated in-app page opens onto the stack by default EXCEPT the minimal explicit
+ * host-Activity-only exclusions (RaftHostActivityOnlyPages: pre-auth / standalone auth pages,
+ * onboarding WebView, legacy compose_home_activity redirect, non-clearToShellRoot app shell
+ * launches, and replace-from-root window replacements).
  *
  * - Back: the top page's own back handlers, then the stack pops its top page, then (shell alone)
  *   today's shell behaviour. Root close rule: Back or closePage on the shell root does what it does
@@ -46,8 +48,8 @@ import kotlinx.serialization.json.JsonPrimitive
  *   window navigation coordinator routes the intent.
  * - Process death and recreation: the page keys (identity only) are saved in onSaveInstanceState and
  *   put back over the shell, with the shell tab under them (raftAndroidNav3ShellArgs); anything
- *   unusable (over the size guard, a page no longer on the allowlist, a key with content) brings the
- *   window back on the shell alone.
+ *   unusable (over the size guard, a host-only page, a key with content) brings the window back on
+ *   the shell alone.
  * - Activity results (picker, camera, WebView file chooser) asked for by a stack page: one router,
  *   RaftStackActivityResults, keyed by the page's content key; the result goes to the page that asked
  *   while it is open, a closed page's call ends as cancelled, and after a recreation (the callbacks
@@ -78,23 +80,25 @@ internal fun raftAndroidNav3OpenRoute(
     pageName: String,
     pageData: JsonObject,
     from: RaftStackPage?,
-    allowlist: RaftStackPageAllowlist = RaftMobileStackPages,
+    hostOnlyPages: RaftStackHostOnlyPages = RaftHostActivityOnlyPages,
 ): RaftStackOpenRoute =
     raftStackOpenRoute(
         stackEnabled = stack != null,
-        allowlist = allowlist,
         pageName = pageName,
         pageData = pageData,
         fromRoot = from == null || from === stack?.pages?.firstOrNull(),
+        hostOnlyPages = hostOnlyPages,
     )
 
 /** The saved page keys to put back over the shell, or null (none, or not usable: shell alone). */
 internal fun raftAndroidNav3RestoredKeys(
     text: String?,
-    allowlist: RaftStackPageAllowlist = RaftMobileStackPages,
+    hostOnlyPages: RaftStackHostOnlyPages = RaftHostActivityOnlyPages,
 ): List<RaftPageKey>? =
     RaftPageStackSavedState.decode(text) { key ->
-        key.pageName != RaftPages.APP_SHELL && allowlist.allows(key.pageName, key.pageData)
+        key.pageName.isNotBlank() &&
+            key.pageName != RaftPages.APP_SHELL &&
+            !hostOnlyPages.isHostOnly(key.pageName, key.pageData)
     }
 
 /** onSaveInstanceState key of the stack's page keys. */
