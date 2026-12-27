@@ -848,6 +848,179 @@ class KtorRaftHttpExecutorTest {
         )
     }
 
+    @Test
+    fun executorNotifiesClientProviderOnNonCancelledTransportResetOnly() = runBlocking {
+        val resets = mutableListOf<Pair<RaftRequestPriority, String>>()
+        val client =
+            HttpClient(
+                MockEngine { request ->
+                    if (request.url.encodedPath.endsWith("/cancel")) {
+                        throw CancellationException("caller_cancelled")
+                    }
+                    throw IllegalStateException("StreamResetException: stream was reset: PROTOCOL_ERROR")
+                }
+            ) { configureRaftKtorClient() }
+        val provider =
+            object : RaftKtorClientProvider {
+                override fun client(priority: RaftRequestPriority, kind: RaftKtorCallKind): HttpClient = client
+
+                override fun recordTransportReset(priority: RaftRequestPriority, generation: Long, error: Throwable) {
+                    resets += priority to error.message.orEmpty()
+                }
+            }
+        val executor =
+            KtorRaftHttpExecutor(
+                clients = provider,
+                requestLifetimeCoordinator = RaftNetworkRequestLifetimeCoordinator(),
+                engineLabel = "ktor_test",
+                uploadProgress = BodyWriterUploadProgressTracker,
+            )
+
+        val resetResponse =
+            executor.execute(RaftRequestPriority.Foreground, "https://api.raft.test/api/actions/m1/close", "POST", emptyMap(), null, false)
+        assertEquals(0, resetResponse.code)
+        assertEquals(1, resets.size)
+        assertEquals(RaftRequestPriority.Foreground, resets.single().first)
+
+        val cancelResponse =
+            executor.execute(RaftRequestPriority.Foreground, "https://api.raft.test/api/cancel", "POST", emptyMap(), null, false)
+        assertEquals(0, cancelResponse.code)
+        assertEquals(1, resets.size, "cancelled request must not trigger transport reset pool eviction")
+    }
+
+    @Test
+    fun executeIdempotentRoutesWritesToIdempotentLaneRetriesOnConnectionLostAndKeepsMutationLifecycle() = runBlocking {
+        // First-principles transport idempotency (Hands 4d56f4cf): server-verified idempotent POST/DELETE
+        // writes run on RaftKtorCallKind.Idempotent (enabling platform connection-lost & fresh-session
+        // retries on Android OkHttp and iOS Darwin) while keeping ProcessMutation lifecycle semantics
+        // so backgrounding the app never retires an in-flight write like a GET screen read.
+        val lane = LostConnectionLane(gen0Failure = { ConnectionLostException() })
+        val kinds = mutableListOf<RaftKtorCallKind>()
+        val trackingLane =
+            object : RaftKtorClientProvider {
+                override fun client(priority: RaftRequestPriority, kind: RaftKtorCallKind): HttpClient {
+                    kinds += kind
+                    return lane.client(priority, kind)
+                }
+
+                override fun generation(priority: RaftRequestPriority): Long = lane.generation(priority)
+
+                override fun isConnectionLost(error: Throwable): Boolean = lane.isConnectionLost(error)
+
+                override fun recordConnectionLost(priority: RaftRequestPriority, generation: Long) =
+                    lane.recordConnectionLost(priority, generation)
+
+                override fun recordOutcome(priority: RaftRequestPriority, generation: Long, timedOut: Boolean) =
+                    lane.recordOutcome(priority, generation, timedOut)
+            }
+        val logs = mutableListOf<String>()
+        val executor = executorOn(trackingLane, logs)
+
+        val response =
+            executor.executeIdempotent(
+                priority = RaftRequestPriority.Foreground,
+                url = "https://api.raft.test/api/actions/m1/close",
+                method = "POST",
+                headers = emptyMap(),
+                bodyText = null,
+                jsonBody = false,
+            )
+        assertEquals(200, response.code)
+        assertEquals(listOf(0L, 1L), lane.sent, "idempotent POST must retry once on fresh generation after lost connection")
+        assertEquals(listOf(RaftKtorCallKind.Idempotent, RaftKtorCallKind.Idempotent), kinds)
+
+        // Plain non-idempotent POST stays on NonIdempotent and never retries on connection loss.
+        val nonIdempotentLane = LostConnectionLane(gen0Failure = { ConnectionLostException() })
+        val nonIdempotentResponse =
+            executorOn(nonIdempotentLane, mutableListOf()).execute(
+                priority = RaftRequestPriority.Foreground,
+                url = "https://api.raft.test/api/non-idempotent",
+                method = "POST",
+                headers = emptyMap(),
+                bodyText = "{}",
+                jsonBody = true,
+            )
+        assertEquals(0, nonIdempotentResponse.code)
+        assertEquals(listOf(0L), nonIdempotentLane.sent, "non-idempotent POST must never auto-retry")
+
+        // Process visibility background edge retires GET screen reads, but NEVER retires executeIdempotent POST writes.
+        val coordinator = RaftNetworkRequestLifetimeCoordinator()
+        val requestStarted = CompletableDeferred<Unit>()
+        val releaseRequest = CompletableDeferred<Unit>()
+        val harness =
+            Harness(coordinator = coordinator) {
+                requestStarted.complete(Unit)
+                releaseRequest.await()
+                respond("""{"ok":true}""", HttpStatusCode.OK)
+            }
+        val inFlight =
+            async {
+                harness.executor.executeIdempotent(
+                    priority = RaftRequestPriority.Foreground,
+                    url = "https://api.raft.test/api/actions/m1/close",
+                    method = "POST",
+                    headers = emptyMap(),
+                    bodyText = null,
+                    jsonBody = false,
+                )
+            }
+        requestStarted.await()
+        coordinator.onProcessVisibilityChanged(foreground = false)
+        releaseRequest.complete(Unit)
+        val completed = inFlight.await()
+        assertEquals(200, completed.code, "idempotent POST write must keep ProcessMutation lifecycle across background edge")
+        assertEquals(listOf(RaftRequestPriority.Foreground to RaftKtorCallKind.Idempotent), harness.lanes)
+    }
+
+    @Test
+    fun retryTransportResetAttributesPreAttemptGenerationNotNewerPostRotationGeneration() = runBlocking {
+        // When a retry on generation 1 hits a transport reset after another request already rotated
+        // the pool to generation 2 while the retry was in flight, recordTransportReset must receive
+        // generation 1 (the pre-attempt generation), never generation 2.
+        var currentGeneration = 0L
+        val resetGenerations = mutableListOf<Long>()
+        val gen0Client =
+            HttpClient(MockEngine { throw ConnectionLostException() }) { configureRaftKtorClient() }
+        val gen1Client =
+            HttpClient(
+                MockEngine {
+                    // Simulate another call rotating generation 1 -> 2 while this retry is in flight.
+                    currentGeneration = 2L
+                    throw IllegalStateException("h2_reset_on_gen1")
+                },
+            ) { configureRaftKtorClient() }
+        val provider =
+            object : RaftKtorClientProvider {
+                override fun client(priority: RaftRequestPriority, kind: RaftKtorCallKind): HttpClient =
+                    if (currentGeneration == 0L) gen0Client else gen1Client
+
+                override fun generation(priority: RaftRequestPriority): Long = currentGeneration
+
+                override fun isConnectionLost(error: Throwable): Boolean = error is ConnectionLostException
+
+                override fun recordConnectionLost(priority: RaftRequestPriority, generation: Long) {
+                    if (generation == currentGeneration) currentGeneration = 1L
+                }
+
+                override fun recordTransportReset(priority: RaftRequestPriority, generation: Long, error: Throwable) {
+                    resetGenerations += generation
+                }
+            }
+
+        val response =
+            executorOn(provider, mutableListOf()).executeIdempotent(
+                priority = RaftRequestPriority.Foreground,
+                url = "https://api.raft.test/api/actions/m1/close",
+                method = "POST",
+                headers = emptyMap(),
+                bodyText = null,
+                jsonBody = false,
+            )
+
+        assertEquals(0, response.code)
+        assertEquals(listOf(0L, 1L), resetGenerations, "retry reset must report pre-attempt gen 1, not rotated gen 2")
+    }
+
     private class Harness(
         coordinator: RaftNetworkRequestLifetimeCoordinator = RaftNetworkRequestLifetimeCoordinator(),
         engineReportsProtocol: Boolean = true,

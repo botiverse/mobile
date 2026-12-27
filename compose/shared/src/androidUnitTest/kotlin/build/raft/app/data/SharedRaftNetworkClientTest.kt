@@ -47,6 +47,7 @@ class SharedRaftNetworkClientTest {
         private val respond: suspend (url: String) -> RaftHttpExecutorResponse
     ) : RaftHttpExecutor {
         val requests = mutableListOf<RecordedRequest>()
+        val idempotentFlags = mutableListOf<Boolean>()
         val totalTimeouts = mutableListOf<Long?>()
         val multiparts = mutableListOf<RecordedMultipart>()
 
@@ -59,6 +60,7 @@ class SharedRaftNetworkClientTest {
             jsonBody: Boolean
         ): RaftHttpExecutorResponse {
             requests += RecordedRequest(priority, url, method, headers, bodyText)
+            idempotentFlags += false
             totalTimeouts += null
             return respond(url)
         }
@@ -73,6 +75,22 @@ class SharedRaftNetworkClientTest {
             totalTimeoutMillis: Long,
         ): RaftHttpExecutorResponse {
             requests += RecordedRequest(priority, url, method, headers, bodyText)
+            idempotentFlags += false
+            totalTimeouts += totalTimeoutMillis
+            return respond(url)
+        }
+
+        override suspend fun executeIdempotent(
+            priority: RaftRequestPriority,
+            url: String,
+            method: String,
+            headers: Map<String, String>,
+            bodyText: String?,
+            jsonBody: Boolean,
+            totalTimeoutMillis: Long?,
+        ): RaftHttpExecutorResponse {
+            requests += RecordedRequest(priority, url, method, headers, bodyText)
+            idempotentFlags += true
             totalTimeouts += totalTimeoutMillis
             return respond(url)
         }
@@ -236,6 +254,129 @@ class SharedRaftNetworkClientTest {
         assertEquals("https://api.slock.test/api/servers/server-override/members?limit=20", request.url)
         assertEquals("Bearer access-token", request.headers["Authorization"])
         assertEquals("server-override", request.headers[HEADER_SERVER_ID])
+    }
+
+    @Test
+    fun requestIdempotentAndBoundIdempotentForwardToExecuteIdempotent() = runBlocking {
+        val executor = RecordingExecutor { ok() }
+        val client =
+            SharedRaftNetworkClient(
+                sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                baseUrl = "https://api.slock.test/api",
+                executor = executor,
+            )
+        val bound =
+            client.boundTo(
+                RaftExpectedAuthBinding(
+                    accountId = "user-1",
+                    accessToken = "access-token",
+                    refreshToken = "refresh-token",
+                    serverId = "server-1",
+                    environmentId = "https://api.slock.test/api",
+                ),
+            )
+
+        assertEquals(
+            200,
+            client.requestIdempotent(
+                priority = DataRequestPriority.Foreground,
+                path = "actions/m1/close",
+                method = "POST",
+                serverIdOverride = ServerId("server-1"),
+            ).code,
+        )
+        assertEquals(
+            200,
+            bound.requestIdempotent(
+                priority = DataRequestPriority.Foreground,
+                path = "channels/inbox/read-all",
+                method = "POST",
+                serverIdOverride = ServerId("server-1"),
+                headers = mapOf("X-Client-Request-Id" to "req-1"),
+            ).code,
+        )
+        assertEquals(
+            200,
+            client.request(
+                priority = DataRequestPriority.Foreground,
+                path = "non-idempotent",
+                method = "POST",
+                bodyText = "{}",
+            ).code,
+        )
+
+        assertEquals(listOf(true, true, false), executor.idempotentFlags)
+        assertEquals("req-1", executor.requests[1].headers["X-Client-Request-Id"])
+    }
+
+    @Test
+    fun requestIdempotentPreservesWriteSemanticsAcrossPrefetchPrimaryRetryAndChannelCache() = runBlocking {
+        // An idempotent POST/DELETE is still a write for prefetch refusal, primary-unavailable read
+        // retry, and channel-detail cache invalidation — it only opts into transport connection retry.
+        val responses =
+            ArrayDeque(
+                listOf(
+                    // 1) Seed GET channels/<uuid> into channelDetailCoalescer.
+                    ok("""{"id":"11111111-2222-3333-4444-555555555555","name":"general"}"""),
+                    // 2) Idempotent POST returns 503 primary-unavailable: must NOT trigger read retry.
+                    RaftHttpExecutorResponse(
+                        code = 503,
+                        bodyText = null,
+                        errorBodyText = """{"error":"primary_unavailable"}""",
+                        responseHeaders = mapOf("Retry-After" to listOf("1")),
+                    ),
+                    // 3) Follow-up GET channels/<uuid> must hit the network because the write invalidated the cache.
+                    ok("""{"id":"11111111-2222-3333-4444-555555555555","name":"general-updated"}"""),
+                ),
+            )
+        val executor = RecordingExecutor { responses.removeFirst() }
+        val client =
+            SharedRaftNetworkClient(
+                sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                baseUrl = "https://api.slock.test/api",
+                executor = executor,
+                primaryRetrySleep = { error("idempotent POST must never enter primary-unavailable read retry") },
+            )
+
+        // Prefetch context still refuses idempotent POST writes before touching the executor.
+        val prefetchRefused =
+            kotlinx.coroutines.withContext(RaftPrefetchRequestContext(RaftPrefetchTier.P1)) {
+                client.requestIdempotent(
+                    priority = DataRequestPriority.Background,
+                    path = "channels/11111111-2222-3333-4444-555555555555/read",
+                    method = "POST",
+                    bodyText = """{"maxSeq":10}""",
+                )
+            }
+        assertEquals(RaftPrefetchWriteRefusedCode, prefetchRefused.code)
+        assertTrue(executor.requests.isEmpty())
+
+        // Seed channel detail cache, then execute an idempotent POST targeting that channel.
+        val seeded =
+            client.request(
+                priority = DataRequestPriority.Visible,
+                path = "channels/11111111-2222-3333-4444-555555555555",
+                method = "GET",
+            )
+        assertEquals(200, seeded.code)
+        val write503 =
+            client.requestIdempotent(
+                priority = DataRequestPriority.Foreground,
+                path = "channels/11111111-2222-3333-4444-555555555555/read",
+                method = "POST",
+                bodyText = """{"maxSeq":10}""",
+            )
+        assertEquals(503, write503.code)
+        val afterWrite =
+            client.request(
+                priority = DataRequestPriority.Visible,
+                path = "channels/11111111-2222-3333-4444-555555555555",
+                method = "GET",
+            )
+        assertEquals(200, afterWrite.code)
+        assertContains(afterWrite.bodyText.orEmpty(), "general-updated")
+        assertEquals(3, executor.requests.size)
+        assertEquals(listOf(false, true, false), executor.idempotentFlags)
     }
 
     @Test

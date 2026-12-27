@@ -622,20 +622,32 @@ private val threadApiJson = Json {
         asTask: Boolean,
         attachmentIds: List<String>,
         randomId: String?
-    ): HomeNetworkResponse =
-        networkClient.request(
-            priority = DataRequestPriority.Foreground,
-            path = SendMessagePath,
-            method = "POST",
-            bodyText =
-                buildSharedThreadSendMessageBody(
-                    channelId = channelId,
-                    body = body,
-                    attachmentIds = attachmentIds,
-                    asTask = asTask,
-                    randomId = randomId
-                )
-        )
+    ): HomeNetworkResponse {
+        val normalizedRandomId = randomId?.takeIf { it.isNotBlank() }
+        val bodyText =
+            buildSharedThreadSendMessageBody(
+                channelId = channelId,
+                body = body,
+                attachmentIds = attachmentIds,
+                asTask = asTask,
+                randomId = normalizedRandomId
+            )
+        return if (normalizedRandomId != null) {
+            networkClient.requestIdempotent(
+                priority = DataRequestPriority.Foreground,
+                path = SendMessagePath,
+                method = "POST",
+                bodyText = bodyText,
+            )
+        } else {
+            networkClient.request(
+                priority = DataRequestPriority.Foreground,
+                path = SendMessagePath,
+                method = "POST",
+                bodyText = bodyText,
+            )
+        }
+    }
 
     override suspend fun sendMessageWithMentions(
         channelId: String,
@@ -644,23 +656,35 @@ private val threadApiJson = Json {
         attachmentIds: List<String>,
         randomId: String?,
         mentions: List<ThreadSendMessageMention>,
-    ): HomeNetworkResponse =
-        networkClient.request(
-            priority = DataRequestPriority.Foreground,
-            path = SendMessagePath,
-            method = "POST",
-            bodyText =
-                buildSharedThreadSendMessageBody(
-                    ThreadSendMessageRequestBody(
-                        channelId = channelId,
-                        content = body,
-                        attachmentIds = attachmentIds,
-                        asTask = asTask,
-                        randomId = randomId?.takeIf { it.isNotBlank() },
-                        mentions = mentions,
-                    )
+    ): HomeNetworkResponse {
+        val normalizedRandomId = randomId?.takeIf { it.isNotBlank() }
+        val bodyText =
+            buildSharedThreadSendMessageBody(
+                ThreadSendMessageRequestBody(
+                    channelId = channelId,
+                    content = body,
+                    attachmentIds = attachmentIds,
+                    asTask = asTask,
+                    randomId = normalizedRandomId,
+                    mentions = mentions,
                 )
-        )
+            )
+        return if (normalizedRandomId != null) {
+            networkClient.requestIdempotent(
+                priority = DataRequestPriority.Foreground,
+                path = SendMessagePath,
+                method = "POST",
+                bodyText = bodyText,
+            )
+        } else {
+            networkClient.request(
+                priority = DataRequestPriority.Foreground,
+                path = SendMessagePath,
+                method = "POST",
+                bodyText = bodyText,
+            )
+        }
+    }
 
     override suspend fun messageContext(messageId: String, channelId: String?): HomeNetworkResponse =
         networkClient.request(

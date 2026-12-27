@@ -89,7 +89,7 @@ private val integrationsActionsPushJson = Json {
 
     suspend fun executeAction(messageId: MessageId, body: String): HomeNetworkResponse
     /** `POST /api/actions/:messageId/close` (botiverse/slock #16473, #16530, #18191): ends a card without acting. */
-    suspend fun closeQuestionAction(messageId: MessageId): HomeNetworkResponse =
+    suspend fun closeQuestionAction(messageId: MessageId, serverIdOverride: ServerId? = null): HomeNetworkResponse =
         HomeNetworkResponse(code = 501, bodyText = null)
     /** `GET /api/messages/context/:messageId?channelId=&before=0&after=0` (botiverse/slock #18196): re-reads a message's live `actionMetadata`. */
     suspend fun rereadActionCardMessage(
@@ -169,8 +169,13 @@ private val integrationsActionsPushJson = Json {
     override suspend fun executeAction(messageId: MessageId, body: String): HomeNetworkResponse =
         networkClient.request(DataRequestPriority.Foreground, "actions/${messageId.value}/execute", method = "POST", bodyText = body)
 
-    override suspend fun closeQuestionAction(messageId: MessageId): HomeNetworkResponse =
-        networkClient.request(DataRequestPriority.Foreground, "actions/${messageId.value}/close", method = "POST")
+    override suspend fun closeQuestionAction(messageId: MessageId, serverIdOverride: ServerId?): HomeNetworkResponse =
+        networkClient.requestIdempotent(
+            priority = DataRequestPriority.Foreground,
+            path = "actions/${messageId.value}/close",
+            method = "POST",
+            serverIdOverride = serverIdOverride,
+        )
 
     override suspend fun rereadActionCardMessage(
         messageId: MessageId,
@@ -234,7 +239,7 @@ private val integrationsActionsPushJson = Json {
 }
 
 @RaftCoreInternalApi class RaftIntegrationsActionsPushApiClient(
-    private val transport: RaftIntegrationsActionsPushApi
+    private val transport: RaftIntegrationsActionsPushApi,
 ) {
     suspend fun integrationsOverview(): DataResult<IntegrationsOverviewPage> =
         transport.integrationsOverview().mapApiBody(
@@ -381,8 +386,11 @@ private val integrationsActionsPushJson = Json {
      * older servers carries the answered card in `metadata`; any other refusal (403, 409 frozen /
      * non-closable, etc.) stays an error with the server's message, code, HTTP status, and trace id.
      */
-    suspend fun closeQuestionActionCard(messageId: MessageId): DataResult<ActionCardCloseOutcome> {
-        val response = transport.closeQuestionAction(messageId)
+    suspend fun closeQuestionActionCard(
+        messageId: MessageId,
+        serverIdOverride: ServerId? = null,
+    ): DataResult<ActionCardCloseOutcome> {
+        val response = transport.closeQuestionAction(messageId, serverIdOverride)
         if (!response.isSuccessful) {
             when (val refusal = response.actionCardFormRefusalOrNull()) {
                 is ActionCardExecuteOutcome.AlreadyExecuted ->
@@ -430,8 +438,12 @@ private val integrationsActionsPushJson = Json {
      * (web `rereadActionCard`, botiverse/slock #18196). Returns null when the message is missing or
      * carries no action card.
      */
-    suspend fun rereadActionCard(messageId: MessageId, channelId: String? = null): ThreadActionCard? =
-        rereadMessageActionMetadata(messageId, channelId).second.toThreadActionCard()
+    suspend fun rereadActionCard(
+        messageId: MessageId,
+        channelId: String? = null,
+        serverIdOverride: ServerId? = null,
+    ): ThreadActionCard? =
+        rereadMessageActionMetadata(messageId, channelId, serverIdOverride).second.toThreadActionCard()
 
     /**
      * GET /api/actions/:messageId/external-invite-addresses (botiverse/slock #16530, #16671):
@@ -640,6 +652,27 @@ sealed interface AgentAppGrantRevokeFailure {
 
 @RaftCoreInternalApi fun ScreenError.actionCardHttpStatusOrNull(): Int? =
     serverFields[ACTION_CARD_HTTP_STATUS_SERVER_FIELD]?.toIntOrNull()
+
+/**
+ * True when an action-card close call ended without a definitive application-level refusal (transport
+ * failure / timeout with no HTTP status, or 502/503/504 gateway drop), so the server may have already
+ * closed the card before the response was lost (Hands 4d56f4cf). Callers should re-read the card once
+ * and settle cleanly if it already ended.
+ */
+@RaftCoreInternalApi fun ScreenError.isAmbiguousActionCloseTransportFailure(): Boolean {
+    if (
+        code == "action_card_frozen" ||
+        code == "action_card_client_unavailable" ||
+        code == "action_card_actions_api_missing" ||
+        code == "action_card_unsupported"
+    ) {
+        return false
+    }
+    val status = actionCardHttpStatusOrNull()
+    if (status != null) return status == 502 || status == 503 || status == 504
+    if (serverCode != null) return false
+    return serverMessage == null || serverMessage == "network_timeout"
+}
 
 @RaftCoreInternalApi data class ActionCardResult(
     val messageId: String,

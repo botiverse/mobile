@@ -31,7 +31,7 @@ import kotlin.time.TimeSource
  * - No URL cache and no cookies, like curl: every API response is fresh and auth stays in headers.
  * - System proxy / PAC and system trust apply (curl was direct with a pinned CA bundle).
  * - NSURLSession has no HTTP/2 ping or connection health check: a lane whose requests keep timing out
- *   with no answer gets a fresh session ([RaftDarwinSessionRecyclePolicy], Hands 43837e84), so does
+ *   with no answer gets a fresh session ([RaftConnectionRecyclePolicy], Hands 43837e84), so does
  *   one whose connection was lost under a call (NSURLErrorNetworkConnectionLost; the executor then
  *   runs a GET once more), and every lane does when the app returns after 10 s or more in the
  *   background ([RaftForegroundConnectionRefreshPolicy]): its pooled connections did not survive the
@@ -77,7 +77,7 @@ private fun raftDarwinMaxConnectionsPerHost(priority: RaftRequestPriority): Long
 }
 
 /**
- * One lane's NSURLSession and its Ktor client, replaced when [RaftDarwinSessionRecyclePolicy] says its
+ * One lane's NSURLSession and its Ktor client, replaced when [RaftConnectionRecyclePolicy] says its
  * connections are stuck. NSURLSession has no HTTP/2 ping and no idle health check (OkHttp on Android has
  * both), so a reused connection that stopped answering kept every request of the lane waiting for the
  * 20 s idle timeout while the other lanes answered in under a second (Hands 43837e84: ~35 Visible
@@ -97,7 +97,7 @@ private fun raftDarwinMaxConnectionsPerHost(priority: RaftRequestPriority): Long
  */
 private class RaftDarwinLane(private val priority: RaftRequestPriority) {
     private val lock = SynchronizedObject()
-    private val policy = RaftDarwinSessionRecyclePolicy()
+    private val policy = RaftConnectionRecyclePolicy()
     private var current: HttpClient? = buildRaftDarwinLaneClient(priority)
 
     fun client(): HttpClient =
@@ -119,8 +119,8 @@ private class RaftDarwinLane(private val priority: RaftRequestPriority) {
         retire { policy.forceRecycle(reason, nowMillis = raftDarwinMonotonicMillis()) }
     }
 
-    /** Runs [decide] under the lock; on a [RaftDarwinSessionRecyclePolicy.Recycle], drops the current client and closes it. */
-    private inline fun retire(decide: () -> RaftDarwinSessionRecyclePolicy.Recycle?) {
+    /** Runs [decide] under the lock; on a [RaftConnectionRecyclePolicy.Recycle], drops the current client and closes it. */
+    private inline fun retire(decide: () -> RaftConnectionRecyclePolicy.Recycle?) {
         val retired =
             synchronized(lock) {
                 val decision = decide() ?: return

@@ -58,6 +58,7 @@ import build.raft.app.data.ActionCardCloseOutcome
 import build.raft.app.data.DataResult
 import build.raft.app.data.RaftIntegrationsActionsPushApiClient
 import build.raft.app.data.RaftIntegrationsActionsPushNetworkApi
+import build.raft.app.data.isAmbiguousActionCloseTransportFailure
 import build.raft.app.data.SharedToAnswerState
 import build.raft.app.data.ToAnswerEnded
 import build.raft.app.data.ToAnswerItem
@@ -1116,28 +1117,36 @@ internal fun SharedHomeActivityScreen(
     }
     val closeToAnswerCard: (ToAnswerItem) -> Unit = { item ->
         val messageId = item.messageId
+        val originServerId = activitySummaryServerId.value.takeIf { it.isNotBlank() }
         if (messageId !in sharedStores.toAnswerStore.state.value.ended && closingToAnswer.tryStart(messageId)) {
             sharedStores.threadSendScope.launch {
                 var handedToStoreEnded = false
                 try {
-                    when (val result = toAnswerActionsApi.closeQuestionActionCard(MessageId(messageId))) {
-                        is DataResult.Content -> {
-                            sharedStores.toAnswerStore.endRow(messageId, toAnswerEndedFromCloseOutcome(result.data))
-                            val settled = sharedStores.toAnswerStore.state.value
-                            handedToStoreEnded =
-                                messageId in settled.ended || settled.items.none { row -> row.messageId == messageId }
-                        }
-                        is DataResult.NoPermission ->
-                            bridge.toast(result.blocker.serverMessage?.takeIf { it.isNotBlank() } ?: closeCardFailedMessage)
-                        is DataResult.Error ->
-                            bridge.toast(result.error.serverMessage?.takeIf { it.isNotBlank() } ?: closeCardFailedMessage)
-                        is DataResult.Empty ->
-                            bridge.toast(closeCardFailedMessage)
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Throwable) {
-                    bridge.toast(closeCardFailedMessage)
+                    handedToStoreEnded =
+                        closeToAnswerCardAndRecover(
+                            item = item,
+                            originServerId = originServerId,
+                            currentServerId = {
+                                (activityStore.state.value.ownerServerId
+                                    ?: activityStore.state.value.snapshot?.server?.id?.value)
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: latestActivityServerId.takeIf { it.isNotBlank() }
+                            },
+                            readStoreState = { sharedStores.toAnswerStore.state.value },
+                            closeCard = { id, serverOverride ->
+                                toAnswerActionsApi.closeQuestionActionCard(id, serverIdOverride = serverOverride)
+                            },
+                            rereadCard = { id, channelId, serverOverride ->
+                                toAnswerActionsApi.rereadActionCard(
+                                    messageId = id,
+                                    channelId = channelId,
+                                    serverIdOverride = serverOverride,
+                                )
+                            },
+                            endRow = { id, ended -> sharedStores.toAnswerStore.endRow(id, ended) },
+                            showToast = { message -> bridge.toast(message) },
+                            closeCardFailedMessage = closeCardFailedMessage,
+                        )
                 } finally {
                     if (!handedToStoreEnded) {
                         closingToAnswer.remove(messageId)
@@ -5384,3 +5393,96 @@ internal fun toAnswerEndedFromCloseOutcome(outcome: ActionCardCloseOutcome): ToA
             }
         }
     }
+
+/**
+ * Closes a To-Answer row against its captured [originServerId] (never leaking onto another server
+ * after a mid-flight server switch), recovers ambiguous transport resets via a single card re-read
+ * (Hands 4d56f4cf), and suppresses failure toasts when the user switched servers or realtime
+ * already settled/removed the row. Returns true iff the row is now owned by the store's ended state.
+ */
+internal suspend fun closeToAnswerCardAndRecover(
+    item: ToAnswerItem,
+    originServerId: String?,
+    currentServerId: () -> String?,
+    readStoreState: () -> SharedToAnswerState,
+    closeCard: suspend (MessageId, ServerId?) -> DataResult<ActionCardCloseOutcome>,
+    rereadCard: suspend (MessageId, String?, ServerId?) -> build.raft.app.data.ThreadActionCard?,
+    endRow: (String, ToAnswerEnded) -> Unit,
+    showToast: (String) -> Unit,
+    closeCardFailedMessage: String,
+): Boolean {
+    val messageId = item.messageId
+    val serverOverride = originServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)
+    fun stillOnOriginServer(): Boolean =
+        originServerId == null || currentServerId() == originServerId
+
+    fun storeSettledRow(): Boolean {
+        val state = readStoreState()
+        if (originServerId != null && state.serverId != originServerId) return false
+        return messageId in state.ended || state.items.none { row -> row.messageId == messageId }
+    }
+
+    fun toastIfStillRelevant(message: String) {
+        if (stillOnOriginServer() && !storeSettledRow()) {
+            showToast(message)
+        }
+    }
+
+    return try {
+        when (val result = closeCard(MessageId(messageId), serverOverride)) {
+            is DataResult.Content -> {
+                if (stillOnOriginServer()) {
+                    endRow(messageId, toAnswerEndedFromCloseOutcome(result.data))
+                    storeSettledRow()
+                } else {
+                    false
+                }
+            }
+            is DataResult.NoPermission -> {
+                toastIfStillRelevant(result.blocker.serverMessage?.takeIf { it.isNotBlank() } ?: closeCardFailedMessage)
+                false
+            }
+            is DataResult.Error -> {
+                val refreshed =
+                    if (result.error.isAmbiguousActionCloseTransportFailure()) {
+                        try {
+                            rereadCard(
+                                MessageId(messageId),
+                                item.conversation.id.takeIf { it.isNotBlank() },
+                                serverOverride,
+                            )
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                if (refreshed != null && (refreshed.hasEnded || refreshed.isExecuted)) {
+                    if (stillOnOriginServer()) {
+                        endRow(
+                            messageId,
+                            toAnswerEndedFromCloseOutcome(ActionCardCloseOutcome.Closed(refreshed, alreadyEnded = true)),
+                        )
+                        storeSettledRow()
+                    } else {
+                        false
+                    }
+                } else {
+                    toastIfStillRelevant(result.error.serverMessage?.takeIf { it.isNotBlank() } ?: closeCardFailedMessage)
+                    false
+                }
+            }
+            is DataResult.Empty -> {
+                toastIfStillRelevant(closeCardFailedMessage)
+                false
+            }
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        toastIfStillRelevant(closeCardFailedMessage)
+        false
+    }
+}
