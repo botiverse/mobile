@@ -190,4 +190,35 @@ class AndroidWebContainerStartupTest {
         assertEquals(AndroidWebContainerStartupState.READY, AndroidWebContainerStartup.state)
         assertEquals(true to null, attempt2Outcome)
     }
+
+    @Test
+    fun startUpAsyncDefaultsToSkippingUiThreadTasksAndForwardsExplicitOverrides() {
+        val observedFlags = mutableListOf<Boolean>()
+        val fakeResult =
+            Proxy.newProxyInstance(
+                WebViewStartUpResult::class.java.classLoader,
+                arrayOf(WebViewStartUpResult::class.java),
+            ) { _, _, _ -> null } as WebViewStartUpResult
+        AndroidWebContainerStartup.startUpInvoker = { _, config, receiver ->
+            observedFlags += config.shouldRunUiThreadStartUpTasks()
+            receiver.onResult(fakeResult)
+        }
+
+        // Default must be false so Chromium never posts uncaught AwDataDirLock tasks onto Main Looper.
+        assertTrue(AndroidWebContainerStartup.startUpAsyncInternal(appContext = null))
+        assertEquals(listOf(false), observedFlags)
+
+        AndroidWebContainerStartup.resetForTest()
+        AndroidWebContainerStartup.startUpInvoker = { _, config, receiver ->
+            observedFlags += config.shouldRunUiThreadStartUpTasks()
+            receiver.onResult(fakeResult)
+        }
+        assertTrue(
+            AndroidWebContainerStartup.startUpAsyncInternal(
+                appContext = null,
+                shouldRunUiThreadStartUpTasks = true,
+            ),
+        )
+        assertEquals(listOf(false, true), observedFlags)
+    }
 }

@@ -365,6 +365,9 @@ internal object RaftMemoryTelemetry {
                 runCatching { HandsNativeCrash.processEventId to HandsNativeCrash.processStartAt }.getOrNull()
             handler = Handler(HandlerThread("raft-memory-telemetry").apply { start() }.looper)
             handler.post {
+                // Observe the newest same-package exit timestamp BEFORE SharedPreferences disk I/O
+                // so first-frame WebView warm-up can compute recent-exit backoff without racing.
+                runCatching { AndroidHistoricalProcessExitDiagnostics.observeLatestExitTimestamp(application) }
                 val previous =
                     runCatching {
                         preferences = application.getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)

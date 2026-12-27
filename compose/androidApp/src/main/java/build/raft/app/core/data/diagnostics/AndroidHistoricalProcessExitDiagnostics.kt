@@ -84,22 +84,61 @@ internal object AndroidHistoricalProcessExitDiagnostics {
     private const val PreferencesName = "raft-process-exit-diagnostics"
     private const val LastReportedTimestampKey = "last-reported-timestamp-millis"
     private const val MaxHistoricalExits = 8
+    private const val UnobservedExitTimestampMillis = -1L
     /** Also excluded from backup and device transfer (`backup_rules.xml`, `data_extraction_rules.xml`). */
     internal const val TraceDirName = "process_exit_stacks"
     /** Where versions before 1.44.0 kept the system's trace as it was, tombstones included. */
     private const val RawTraceDirName = "process_exit_traces"
 
+    /**
+     * Newest same-package process exit wall-clock timestamp (ms) observed by [recordLatest] on
+     * API 30+, `0L` if queried and none existed, or `-1L` if not yet observed (or API < 30).
+     * Populated off-main during `Application.onCreate` so first-frame warm-up can compute
+     * recent-exit backoff without doing Binder IPC on the main thread.
+     */
+    @Volatile
+    private var latestObservedExitTimestampMillis: Long = UnobservedExitTimestampMillis
+
+    internal fun latestObservedExitTimestampMillis(): Long = latestObservedExitTimestampMillis
+
+    /**
+     * Populates [latestObservedExitTimestampMillis] via a single lightweight
+     * `getHistoricalProcessExitReasons(..., maxNum = 1)` query on API 30+ if not yet observed.
+     * Intended to run on a background thread during `Application.onCreate` ahead of SharedPreferences
+     * I/O so first-frame WebView warm-up has the recent-exit timestamp ready without main-thread IPC.
+     */
+    internal fun observeLatestExitTimestamp(context: Context): Long {
+        val cached = latestObservedExitTimestampMillis
+        if (cached >= 0L) return cached
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return UnobservedExitTimestampMillis
+        val appContext = context.applicationContext ?: context
+        val queried =
+            runCatching {
+                val activityManager =
+                    appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                        ?: return@runCatching 0L
+                activityManager.getHistoricalProcessExitReasons(appContext.packageName, 0, 1)
+                    .maxOfOrNull { it.timestamp }
+                    ?: 0L
+            }.getOrDefault(0L)
+        if (latestObservedExitTimestampMillis < 0L) {
+            latestObservedExitTimestampMillis = queried
+        }
+        return latestObservedExitTimestampMillis
+    }
+
+    internal fun resetObservedExitTimestampForTest() {
+        latestObservedExitTimestampMillis = UnobservedExitTimestampMillis
+    }
+
     fun recordLatest(context: Context, previousTelemetry: List<MemoryTelemetrySnapshot> = emptyList()) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val appContext = context.applicationContext
-        runCatching { deleteRawTraces(appContext.filesDir) }
         runCatching {
             val activityManager =
                 appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
-            val packageInstalledAtMillis =
-                appContext.packageManager.getPackageInfo(appContext.packageName, 0).lastUpdateTime
-            val preferences = appContext.getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)
-            val lastReportedAtMillis = preferences.getLong(LastReportedTimestampKey, 0L)
+            // Read exit history first (before disk cleanup / SharedPreferences) so
+            // latestObservedExitTimestampMillis is available before Frame 1 warm-up runs.
             val historicalExits =
                 activityManager.getHistoricalProcessExitReasons(
                     appContext.packageName,
@@ -119,6 +158,13 @@ internal object AndroidHistoricalProcessExitDiagnostics {
                         pid = exit.pid
                     )
                 }
+            latestObservedExitTimestampMillis =
+                snapshots.maxByOrNull { it.timestampMillis }?.timestampMillis ?: 0L
+            runCatching { deleteRawTraces(appContext.filesDir) }
+            val packageInstalledAtMillis =
+                appContext.packageManager.getPackageInfo(appContext.packageName, 0).lastUpdateTime
+            val preferences = appContext.getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)
+            val lastReportedAtMillis = preferences.getLong(LastReportedTimestampKey, 0L)
             val latestMetadata =
                 newestEligibleHistoricalProcessExit(
                     exits = snapshots,

@@ -8,10 +8,14 @@ import android.util.Log
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import build.raft.app.RaftDetachedWebViewClient
+import build.raft.app.core.data.diagnostics.AndroidHistoricalProcessExitDiagnostics
 import build.raft.app.core.data.diagnostics.RaftAndroidLocalDiagnostics
 import build.raft.app.isRaftAndroidWebContainerEnabledSnapshot
 import build.raft.app.raftWebContainerTelemetrySink
+import build.raft.webcontainer.ANDROID_WEBVIEW_RECENT_EXIT_QUIET_WINDOW_MS
 import build.raft.webcontainer.AndroidWebContainerStartup
+import build.raft.webcontainer.computeRecentProcessExitBackoffMillis
+import build.raft.webcontainer.isAndroidWebViewDataDirLockException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -126,6 +130,50 @@ internal object RaftAndroidWebViewWarmup {
     @Volatile
     internal var resolveAsyncStartupPreferred: () -> Boolean = { isRaftAndroidWebContainerEnabledSnapshot() }
 
+    /**
+     * Test seam: schedules a delayed step on the main looper (used when a previous same-package
+     * process exited within [ANDROID_WEBVIEW_RECENT_EXIT_QUIET_WINDOW_MS] so the kernel can reap
+     * any zombie holding Chromium's `AwDataDirLock`).
+     */
+    @Volatile
+    internal var dispatchDelayed: (Long, () -> Unit) -> Boolean = ::dispatchOnMainDelayed
+
+    /**
+     * Test seam: computes any remaining warm-up delay (ms) after a recent same-package process
+     * exit (`ApplicationExitInfo`, API 30+).
+     */
+    @Volatile
+    internal var resolveRecentExitBackoffMillis: (Any?) -> Long = ::defaultRecentExitBackoffMillis
+
+    /**
+     * Test seam: wall-clock timestamp provider (ms) used with [AndroidHistoricalProcessExitDiagnostics].
+     */
+    @Volatile
+    internal var currentTimeMillis: () -> Long = System::currentTimeMillis
+
+    private fun defaultRecentExitBackoffMillis(@Suppress("UNUSED_PARAMETER") context: Any?): Long {
+        val lastExitMs = AndroidHistoricalProcessExitDiagnostics.latestObservedExitTimestampMillis()
+        return computeRecentProcessExitBackoffMillis(
+            lastExitTimestampMillis = lastExitMs,
+            nowMillis = currentTimeMillis(),
+            quietWindowMillis = ANDROID_WEBVIEW_RECENT_EXIT_QUIET_WINDOW_MS,
+        )
+    }
+
+    @Volatile
+    internal var startWebContainerAsyncStartup: (
+        context: Context,
+        shouldRunUiThreadStartUpTasks: Boolean,
+        onCompleted: (Boolean, String?) -> Unit,
+    ) -> Boolean = { androidContext, runUiTasks, onCompleted ->
+        AndroidWebContainerStartup.startUpAsync(
+            context = androidContext,
+            shouldRunUiThreadStartUpTasks = runUiTasks,
+            telemetrySink = raftWebContainerTelemetrySink(),
+            onCompleted = onCompleted,
+        )
+    }
+
     private fun defaultRunAsyncStartup(
         context: Any?,
         onCompleted: (Boolean, String?) -> Unit,
@@ -135,10 +183,15 @@ internal object RaftAndroidWebViewWarmup {
             onCompleted(false, "context_unavailable")
             return false
         }
-        return AndroidWebContainerStartup.startUpAsync(
-            context = androidContext,
-            telemetrySink = raftWebContainerTelemetrySink(),
-            onCompleted = onCompleted,
+        // Keep shouldRunUiThreadStartUpTasks = false: Chromium's internal StartupTasksRunner posts
+        // AwDataDirLock onto the Main Looper outside any caller try/catch, which crashes cold
+        // relaunches if a previous process is still a zombie holding the data directory lock.
+        // Background provider/classloader preloading still runs off-main, while UI-thread WebView
+        // initialization stays inside runWarmup's runCatching guard.
+        return startWebContainerAsyncStartup(
+            androidContext,
+            false,
+            onCompleted,
         )
     }
 
@@ -337,6 +390,78 @@ internal object RaftAndroidWebViewWarmup {
         contextSentinel: Any?,
         startedNs: Long,
         alreadyResolved: Boolean = false,
+        alreadyBackedOff: Boolean = false,
+    ) {
+        if (!alreadyBackedOff) {
+            val backoffMs =
+                runCatching { resolveRecentExitBackoffMillis(contextSentinel) }
+                    .getOrDefault(0L)
+                    .coerceIn(0L, ANDROID_WEBVIEW_RECENT_EXIT_QUIET_WINDOW_MS)
+            if (backoffMs > 0L) {
+                scheduleRecentExitBackoff(
+                    backoffMs = backoffMs,
+                    contextSentinel = contextSentinel,
+                    startedNs = startedNs,
+                    alreadyResolved = alreadyResolved,
+                )
+                return
+            }
+        }
+        enqueueDetachedWarmRendererOnIdle(
+            contextSentinel = contextSentinel,
+            startedNs = startedNs,
+            alreadyResolved = alreadyResolved,
+            alreadyBackedOff = alreadyBackedOff,
+        )
+    }
+
+    private fun scheduleRecentExitBackoff(
+        backoffMs: Long,
+        contextSentinel: Any?,
+        startedNs: Long,
+        alreadyResolved: Boolean,
+    ) {
+        runCatching { log("webview_warmup delayed reason=recent_process_exit delayMs=$backoffMs") }
+        val scheduled =
+            runCatching {
+                dispatchDelayed(backoffMs) {
+                    if (appHidden) {
+                        deferUntilShown("recent_exit_backoff") {
+                            enqueueDetachedWarmRendererOnIdle(
+                                contextSentinel = contextSentinel,
+                                startedNs = startedNs,
+                                alreadyResolved = alreadyResolved,
+                                alreadyBackedOff = true,
+                            )
+                        }
+                        return@dispatchDelayed
+                    }
+                    enqueueDetachedWarmRendererOnIdle(
+                        contextSentinel = contextSentinel,
+                        startedNs = startedNs,
+                        alreadyResolved = alreadyResolved,
+                        alreadyBackedOff = true,
+                    )
+                }
+            }.getOrElse { error ->
+                runCatching {
+                    logWarn(
+                        "webview_warmup skipped reason=delay_exception errorType=" +
+                            (error::class.simpleName ?: "unknown"),
+                    )
+                }
+                return
+            }
+        if (!scheduled) {
+            runCatching { log("webview_warmup skipped reason=delay_rejected") }
+        }
+    }
+
+    private fun enqueueDetachedWarmRendererOnIdle(
+        contextSentinel: Any?,
+        startedNs: Long,
+        alreadyResolved: Boolean,
+        alreadyBackedOff: Boolean,
     ) {
         val queued =
             runCatching {
@@ -345,9 +470,32 @@ internal object RaftAndroidWebViewWarmup {
                     // background meanwhile, constructing now would block a starved main thread.
                     if (appHidden) {
                         deferUntilShown("idle") {
-                            queueDetachedWarmRenderer(contextSentinel, startedNs, alreadyResolved)
+                            enqueueDetachedWarmRendererOnIdle(
+                                contextSentinel = contextSentinel,
+                                startedNs = startedNs,
+                                alreadyResolved = alreadyResolved,
+                                alreadyBackedOff = alreadyBackedOff,
+                            )
                         }
                         return@dispatch
+                    }
+                    // Re-check recent-exit backoff right before constructing if we haven't already
+                    // waited it out: catches the case where off-main ApplicationExitInfo completed
+                    // between Frame 1 schedule() and the main looper going idle.
+                    if (!alreadyBackedOff) {
+                        val lateBackoffMs =
+                            runCatching { resolveRecentExitBackoffMillis(contextSentinel) }
+                                .getOrDefault(0L)
+                                .coerceIn(0L, ANDROID_WEBVIEW_RECENT_EXIT_QUIET_WINDOW_MS)
+                        if (lateBackoffMs > 0L) {
+                            scheduleRecentExitBackoff(
+                                backoffMs = lateBackoffMs,
+                                contextSentinel = contextSentinel,
+                                startedNs = startedNs,
+                                alreadyResolved = alreadyResolved,
+                            )
+                            return@dispatch
+                        }
                     }
                     val targetContext =
                         if (alreadyResolved) {
@@ -385,11 +533,13 @@ internal object RaftAndroidWebViewWarmup {
                 val warm =
                     runCatching { createWarmInstance(context) }
                         .getOrElse { error ->
+                            val isDataDirLock = isAndroidWebViewDataDirLockException(error)
+                            val lockField = if (isDataDirLock) " reason=data_dir_lock" else ""
+                            val message =
+                                "webview_warmup failed stage=construct$lockField errorType=" +
+                                    (error::class.simpleName ?: "unknown")
                             runCatching {
-                                log(
-                                    "webview_warmup failed stage=construct errorType=" +
-                                        (error::class.simpleName ?: "unknown")
-                                )
+                                if (isDataDirLock) logWarn(message) else log(message)
                             }
                             return
                         }
@@ -422,13 +572,24 @@ internal object RaftAndroidWebViewWarmup {
         deferredWhileHidden.set(null)
         createWarmInstance = { context -> newWarmWebView(context as Context) }
         dispatch = ::dispatchOnMainIdle
+        dispatchDelayed = ::dispatchOnMainDelayed
         dispatchMain = ::dispatchOnMainThread
+        resolveRecentExitBackoffMillis = ::defaultRecentExitBackoffMillis
+        currentTimeMillis = System::currentTimeMillis
         pauseWarmInstance = { instance -> (instance as? WebView)?.onPause() }
         resumeWarmInstance = { instance -> (instance as? WebView)?.onResume() }
         resolveContext = { context -> (context as Context).applicationContext ?: context }
         log = { message -> Log.i(LOG_TAG, message) }
         logWarn = { message -> RaftAndroidLocalDiagnostics.recordLog("warn", LOG_TAG, message) }
         runAsyncStartup = ::defaultRunAsyncStartup
+        startWebContainerAsyncStartup = { androidContext, runUiTasks, onCompleted ->
+            AndroidWebContainerStartup.startUpAsync(
+                context = androidContext,
+                shouldRunUiThreadStartUpTasks = runUiTasks,
+                telemetrySink = raftWebContainerTelemetrySink(),
+                onCompleted = onCompleted,
+            )
+        }
         resolveAsyncStartupPreferred = { isRaftAndroidWebContainerEnabledSnapshot() }
     }
 
@@ -440,6 +601,9 @@ internal object RaftAndroidWebViewWarmup {
             Handler(mainLooper).post(task)
         }
     }
+
+    private fun dispatchOnMainDelayed(delayMs: Long, task: () -> Unit): Boolean =
+        Handler(Looper.getMainLooper()).postDelayed(task, delayMs)
 
     /** Runs [task] once, the next time the main looper has nothing due. Any thread. */
     private fun dispatchOnMainIdle(task: () -> Unit): Boolean {

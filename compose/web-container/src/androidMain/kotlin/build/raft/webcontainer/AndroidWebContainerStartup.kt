@@ -61,11 +61,16 @@ object AndroidWebContainerStartup {
     /**
      * Triggers asynchronous Chromium WebView initialization once per process.
      *
+     * Defaults [shouldRunUiThreadStartUpTasks] to `false` so Chromium only preloads its WebView
+     * provider classloader/native library off-main and does NOT post internal UI-thread tasks
+     * (such as `AwDataDirLock` directory locking) directly onto the main looper outside caller
+     * `try/catch` guards.
+     *
      * @return `true` if startup was initiated by this call, `false` if already starting/ready.
      */
     fun startUpAsync(
         context: Context,
-        shouldRunUiThreadStartUpTasks: Boolean = true,
+        shouldRunUiThreadStartUpTasks: Boolean = false,
         backgroundExecutor: Executor = defaultBackgroundExecutor,
         telemetrySink: WebContainerTelemetrySink? = null,
         onCompleted: ((success: Boolean, errorReason: String?) -> Unit)? = null,
@@ -82,7 +87,7 @@ object AndroidWebContainerStartup {
 
     internal fun startUpAsyncInternal(
         appContext: Context?,
-        shouldRunUiThreadStartUpTasks: Boolean = true,
+        shouldRunUiThreadStartUpTasks: Boolean = false,
         backgroundExecutor: Executor = defaultBackgroundExecutor,
         telemetrySink: WebContainerTelemetrySink? = null,
         onCompleted: ((success: Boolean, errorReason: String?) -> Unit)? = null,
