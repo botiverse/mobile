@@ -8,6 +8,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.compositionLocalOf
@@ -20,6 +22,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -69,12 +72,16 @@ fun RaftMobilePageStackDisplay(
     stack: RaftPageStack,
     transitions: RaftStackTransitionListener? = null,
     rootSurface: (() -> String?)? = null,
+    isWide: Boolean? = null,
     pageContent: @Composable (RaftStackPage) -> Unit,
 ) {
     // The root page never leaves the stack; guard NavDisplay's non-empty requirement anyway.
     if (stack.pages.isEmpty()) return
+    val wide = isWide ?: raftOverlaySceneWindowWide()
     val motion = remember { RaftMobileStackMotion().apply { settledTop = stack.pages.last().contentKey } }
     val pagesSnapshot = stack.pages.toList()
+    val overlaidTopIndex = raftStackOverlaidTopIndex(pagesSnapshot, wide = wide)
+    val topIsOverlay = overlaidTopIndex >= 0
     val contentKeys = pagesSnapshot.map { it.contentKey }
     val rootKey = contentKeys.firstOrNull()
     val tracker = remember { RaftStackTransitionTracker() }
@@ -110,13 +117,31 @@ fun RaftMobilePageStackDisplay(
         (stack.pages.last().key.pageData[RAFT_OPEN_WITHOUT_ANIMATION] as? JsonPrimitive)?.booleanOrNull == true
     motion.update(contentKeys, topOpensWithoutMotion = topOpensWithoutMotion)
     // A settle that never comes (a scene left mid motion) must not leave the top page inactive.
-    LaunchedEffect(contentKeys.last()) {
-        delay(RaftMobileStackSettleFallbackMillis)
-        motion.settledTop = contentKeys.last()
+    // An active overlay lightbox has no slide motion: it settles immediately without overwriting
+    // `motion.settledTop` (which tracks the underlying scene so dismissing the lightbox restores
+    // the workspace as active on the very first frame).
+    LaunchedEffect(contentKeys.last(), topIsOverlay) {
+        if (topIsOverlay) {
+            if (transitions != null) tracker.onSettled(contentKeys.last())
+        } else {
+            if (transitions != null && motion.settledTop == contentKeys.last()) {
+                tracker.onSettled(contentKeys.last())
+            }
+            delay(RaftMobileStackSettleFallbackMillis)
+            motion.settledTop = contentKeys.last()
+        }
     }
 
-    val sceneStrategy =
-        remember(motion, tracker) { RaftMobileStackSceneStrategy<RaftStackPage>(motion, tracker.takeIf { transitions != null }) }
+    val currentTopIsOverlay by rememberUpdatedState(topIsOverlay)
+    val currentOverlaidTopIndex by rememberUpdatedState(overlaidTopIndex)
+    val mobileSceneStrategy =
+        remember(motion, tracker, transitions != null) {
+            RaftMobileStackSceneStrategy<RaftStackPage>(motion, tracker.takeIf { transitions != null })
+        }
+    val sceneStrategies =
+        remember(wide, mobileSceneStrategy) {
+            listOf(RaftOverlaySceneStrategy<RaftStackPage>(enabled = wide), mobileSceneStrategy)
+        }
     val focusManager = LocalFocusManager.current
     // Before NavDisplay: its effects (the new top page's focus requests) run after this one.
     DisposableEffect(stack.pages.last().contentKey) {
@@ -135,7 +160,7 @@ fun RaftMobilePageStackDisplay(
             backStack = stack.pages,
             onBack = { if (stack.pages.size > 1) stack.back() },
             entryDecorators = entryDecorators,
-            sceneStrategies = listOf(sceneStrategy),
+            sceneStrategies = sceneStrategies,
             transitionSpec = { RaftMobileStackSceneTransform },
             popTransitionSpec = { RaftMobileStackSceneTransform },
             predictivePopTransitionSpec = { RaftMobileStackSceneTransform },
@@ -148,7 +173,9 @@ fun RaftMobilePageStackDisplay(
                         RaftStackPageViewModels {
                             val pageCover = remember(page) { RaftStackPageCover(stack, motion, page) }
                             val top = stack.pages.lastOrNull() === page
-                            val settled = motion.settledTop == page.contentKey
+                            val isOverlayTop = top && currentTopIsOverlay
+                            val coveredByOverlay = currentOverlaidTopIndex > 0 && stack.pages.getOrNull(currentOverlaidTopIndex) === page
+                            val settled = isOverlayTop || motion.settledTop == page.contentKey
                             // Popped or replaced: still composed while it slides out, never shown again.
                             val leaving = stack.pages.none { it === page }
                             // On top: resumed at once (its content renders through the slide), active (back
@@ -158,16 +185,37 @@ fun RaftMobilePageStackDisplay(
                                 raftStackPageHostImeActive(
                                     top = top,
                                     settled = settled,
-                                    pushed = motion.isPushed(page.contentKey),
+                                    pushed = if (isOverlayTop) false else motion.isPushed(page.contentKey),
                                     pageName = page.args.pageName,
                                 )
+                            val maxLifecycle =
+                                when {
+                                    top -> Lifecycle.State.RESUMED
+                                    coveredByOverlay -> Lifecycle.State.STARTED
+                                    else -> Lifecycle.State.CREATED
+                                }
                             CompositionLocalProvider(
                                 LocalRaftStackPageInMotion provides (top && !settled),
                                 LocalRaftStackPageLeaving provides leaving,
                                 LocalRaftStackPageCover provides pageCover,
                             ) {
                                 RaftProvideStackPageHostImeInsets(active = hostImeActive, diagPage = page.args.pageName) {
-                                    RaftStackPageActivity(resumed = top, active = top && settled, toastAvoidActive = top) { pageContent(page) }
+                                    RaftStackPageActivity(
+                                        maxLifecycle = maxLifecycle,
+                                        active = top && settled,
+                                        toastAvoidActive = top,
+                                        shown = (top && settled) || coveredByOverlay,
+                                    ) {
+                                        Box(
+                                            if (coveredByOverlay) {
+                                                Modifier.fillMaxSize().clearAndSetSemantics {}
+                                            } else {
+                                                Modifier.fillMaxSize()
+                                            },
+                                        ) {
+                                            pageContent(page)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -177,7 +225,13 @@ fun RaftMobilePageStackDisplay(
         )
         // After NavDisplay: its back handler registers first, and this reads the target scene's
         // RaftMobileStackMotion.rootShown of this same composition.
-        RaftMobileStackRootPage(stack, motion, Modifier.zIndex(-1f), pageContent)
+        RaftMobileStackRootPage(
+            stack = stack,
+            motion = motion,
+            coveredByOverlay = overlaidTopIndex == 0,
+            modifier = Modifier.zIndex(-1f),
+            pageContent = pageContent,
+        )
     }
     }
     }
@@ -202,6 +256,7 @@ fun RaftMobilePageStackDisplay(
 private fun RaftMobileStackRootPage(
     stack: RaftPageStack,
     motion: RaftMobileStackMotion,
+    coveredByOverlay: Boolean,
     modifier: Modifier,
     pageContent: @Composable (RaftStackPage) -> Unit,
 ) {
@@ -215,12 +270,23 @@ private fun RaftMobileStackRootPage(
     val placedModifier = remember(motion) { Modifier.raftPlacedWhen { motion.rootShown } }
     val cover = remember(stack, motion) { RaftStackRootCover(stack, motion) }
     key(root.contentKey) {
-        Box(modifier.fillMaxSize().then(placedModifier)) {
+        Box(
+            modifier
+                .fillMaxSize()
+                .then(placedModifier)
+                .then(if (coveredByOverlay) Modifier.clearAndSetSemantics {} else Modifier),
+        ) {
             RaftStackPageViewModels {
                 val top = stack.pages.lastOrNull() === root
                 val settled = motion.settledTop == root.contentKey
-                val coveredInPush = raftStackRootCoveredInPush(top = top, settled = settled, rootShown = motion.rootShown)
-                val maxLifecycle = raftStackRootMaxLifecycle(top = top, settled = settled, coveredInPush = coveredInPush)
+                val coveredInPush =
+                    !coveredByOverlay && raftStackRootCoveredInPush(top = top, settled = settled, rootShown = motion.rootShown)
+                val maxLifecycle =
+                    if (coveredByOverlay) {
+                        Lifecycle.State.STARTED
+                    } else {
+                        raftStackRootMaxLifecycle(top = top, settled = settled, coveredInPush = coveredInPush)
+                    }
                 CompositionLocalProvider(
                     LocalRaftStackPageInMotion provides (top && !settled),
                     LocalRaftStackPageLeaving provides false,
@@ -231,7 +297,7 @@ private fun RaftMobileStackRootPage(
                             maxLifecycle = maxLifecycle,
                             active = top && settled,
                             toastAvoidActive = top,
-                            shown = (top && settled) || coveredInPush,
+                            shown = (top && settled) || coveredInPush || coveredByOverlay,
                         ) { pageContent(root) }
                     }
                 }

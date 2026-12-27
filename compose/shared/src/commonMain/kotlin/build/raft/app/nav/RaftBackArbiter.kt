@@ -13,8 +13,17 @@ import build.raft.designsystem.components.LocalRaftPaneGridColumnShown
 /**
  * Deterministic wide-screen Back / Esc / `Cmd+[` arbitration step (#proj-mobile:#774 PR 5).
  *
- * Precedence (after top-page internal handlers such as dialogs, inline editors, and WebView history,
- * which register inside the active page after the cell's persistent [RaftSupportingCellBackHandler]):
+ * Arbitration is split cleanly across two cooperating layers that both evaluate
+ * [raftArbitrateWideBack]:
+ * - Outer [RaftWideOverlayBackArbiter]: handles ONLY [ExitArtifactFullscreen] and
+ *   [RestoreRowExpand], re-keyed on active overlay step so it never re-registers supporting-pane
+ *   handlers above open in-page steps.
+ * - Cell-level persistent [RaftSupportingCellBackHandler]: composed inside each supporting cell
+ *   BEFORE [RaftPaneNavDisplay] (which sets `handlesBack = false`), delegating to
+ *   [raftArbitrateWideBack] so top-page internal handlers (dialogs, inline editors, WebView
+ *   history) always register AFTER the cell handler and win Step 1.
+ *
+ * Precedence (after top-page internal handlers):
  * 1. [ExitArtifactFullscreen] — exit in-window Artifact fullscreen
  * 2. [RestoreRowExpand] — restore an expanded `RaftPaneGrid` row
  * 3. [PopArtifactColumn] / [PopProfileColumn] — pop/close the top visible Supporting pane

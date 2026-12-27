@@ -88,7 +88,7 @@ internal fun RaftDesktopNavDisplay(
                 raftDesktopHistoryMouseButton(event.button)?.let(navigator::history)
             }
     ) {
-        RaftPageStackDisplay(navigator.stack, pageContent)
+        RaftPageStackDisplay(navigator.stack, pageContent = pageContent)
     }
 }
 

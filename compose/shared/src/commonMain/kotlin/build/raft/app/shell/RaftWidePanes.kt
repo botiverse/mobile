@@ -62,9 +62,11 @@ import kotlinx.serialization.json.contentOrNull
  * Wide-layout supporting panes (#proj-mobile:#774 PR 5): on the wide layout, pages whose
  * [RaftPagePresentation] is [RaftPagePresentation.Supporting] open in their designated `RaftPaneGrid`
  * side column/cell instead of covering the whole window, rail included. Every supporting cell renders
- * through [RaftPaneNavDisplay] while stack state lives outside `RaftPaneGrid`, and wide-screen Back
- * is arbitrated in one place via [RaftBackArbiter]. Off the wide layout, [RaftPaneHost] forwards
- * every `openPage` directly to the platform navigator.
+ * through [RaftPaneNavDisplay] (`handlesBack = false`) while stack state lives outside `RaftPaneGrid`,
+ * and wide-screen Back is arbitrated via [raftArbitrateWideBack] using an outer
+ * [RaftWideOverlayBackArbiter] (fullscreen + row-expand) paired with each cell's persistent
+ * [RaftSupportingCellBackHandler] (composed before [RaftPaneNavDisplay]). Off the wide layout,
+ * [RaftPaneHost] forwards every `openPage` directly to the platform navigator.
  */
 
 /**
@@ -154,7 +156,7 @@ internal fun RaftSupportingPaneShownReport(host: Boolean, shown: Boolean, report
 }
 
 /**
- * Which of a column's cells are on screen (plain memory + reactive [isShown] for [RaftBackArbiter]):
+ * Which of a column's cells are on screen (plain memory + reactive [isShown] for [raftArbitrateWideBack]):
  * [set] reports whether any is, only when that changes, so one cell leaving (the details closed
  * under the profile) never reports the column gone while another still shows.
  */
@@ -180,7 +182,8 @@ internal class RaftShownCells {
 /**
  * PR #4666 review / #proj-mobile:#774 PR 5: a cell of a side column reports through [cells] whether
  * it is on screen ([LocalRaftPaneGridColumnShown]: false while its column is a row tab not shown),
- * so both the enclosing [RaftBackArbiter] and the shell's history Back (`Cmd+[`, top bar) agree on
+ * so both [raftArbitrateWideBack] (outer [RaftWideOverlayBackArbiter] + cell-level
+ * [RaftSupportingCellBackHandler]) and the shell's history Back (`Cmd+[`, top bar) agree on
  * what is shown. Only the pane that hosts the columns forwards [report] ([host]); leaving the
  * composition marks the cell not shown.
  */

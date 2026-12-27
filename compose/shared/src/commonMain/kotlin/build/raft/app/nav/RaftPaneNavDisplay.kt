@@ -48,6 +48,8 @@ import build.raft.app.settings.RAFT_APP_SHELL_PAGE
 import build.raft.app.settings.SETTINGS_WEB_VIEW_PAGE
 import build.raft.app.settings.SETTINGS_WEB_VIEW_TARGET_URL
 import build.raft.app.settings.raftOwnWebPageIsChromeless
+import build.raft.app.shell.LocalRaftNativeNavBar
+import build.raft.app.shell.LocalRaftNativeNavBarScript
 import build.raft.app.shell.LocalRaftSidePanePage
 import build.raft.app.shell.LocalRaftTopSafeAreaClearedAbovePage
 import build.raft.app.shell.LocalRaftTopSafeAreaConsumed
@@ -439,8 +441,9 @@ private val RaftPaneNoMotionTransform: ContentTransform =
  * scopes ViewModels per entry via [RaftStackPageViewModels], and supplies unified
  * [LocalRaftPaneContext] + pane-scoped [LocalRaftHost] to every entry.
  *
- * Set [handlesBack] to `false` when an enclosing [RaftBackArbiter] owns Back arbitration across
- * sibling columns.
+ * Set [handlesBack] to `false` when an enclosing [RaftWideOverlayBackArbiter] + cell-level
+ * [RaftSupportingCellBackHandler] pair governs Back arbitration across sibling columns via
+ * [raftArbitrateWideBack].
  */
 @Composable
 internal fun RaftPaneNavDisplay(
@@ -575,7 +578,8 @@ internal fun <T : Any> RaftPaneNavDisplay(
     }
 
     // Registered BEFORE NavDisplay when this pane owns its own Back (standalone DetailSubStack);
-    // disabled when an enclosing RaftBackArbiter governs Back across sibling columns.
+    // disabled when an enclosing RaftWideOverlayBackArbiter + cell-level RaftSupportingCellBackHandler
+    // pair governs Back across sibling columns via raftArbitrateWideBack.
     if (handlesBack) {
         RaftBackHandler(
             enabled = raftPaneNavHandlesBack(active = active, columnShown = columnShown, depth = entries.size),
@@ -695,10 +699,15 @@ internal fun <T : Any> RaftPaneNavDisplay(
                             active = entryActive,
                             toastAvoidActive = entryActive,
                         ) {
+                            // Isolate embedded wide panes from the outer iOS UINavigationBar so pane
+                            // headers (Settings, Computers, Profile, Details, Artifact) never
+                            // publish into or overwrite the enclosing shell's native navigation bar.
                             CompositionLocalProvider(
                                 LocalRaftHost provides entryHost,
                                 LocalRaftPaneContext provides paneContext,
                                 LocalRaftSidePanePage provides sidePaneBridge,
+                                LocalRaftNativeNavBar provides null,
+                                LocalRaftNativeNavBarScript provides null,
                             ) {
                                 currentPageContent(entry, entryActive)
                             }
