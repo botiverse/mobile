@@ -76,7 +76,7 @@ internal object TaskAfterTags {
 internal fun rememberTaskDependenciesWriteEnabled(serverId: String?): Boolean {
     val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
     val sharedStores = remember { RaftSharedStoreRegistry.currentOrNull() } ?: return false
-    val serverFlagRevision by sharedStores.serverFeatureFlags.revision.collectAsState()
+    val serverFlagRevision by sharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
     val overrideRevision by
         ProcessDiagnosticFeatureFlagOverrides.registry
             .revisionFor(TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY)
@@ -213,7 +213,7 @@ internal fun TaskAfterRefChip(
                     .heightIn(min = RaftTheme.controls.compactHeight)
                     .widthIn(max = 256.dp)
                     .background(raftStatus.softColor(colors), shape)
-                    .border(RaftStroke.Hairline, raftStatus.outlineColor(colors), shape)
+                    .then(raftStatus.outlineColor(colors)?.let { Modifier.border(RaftStroke.Hairline, it, shape) } ?: Modifier)
                     .then(
                         if (openClick != null) {
                             Modifier.raftClickable(
