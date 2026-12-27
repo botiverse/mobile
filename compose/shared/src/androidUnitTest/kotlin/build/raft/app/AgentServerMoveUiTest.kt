@@ -497,7 +497,7 @@ class AgentServerMoveUiTest {
         waitForIdle()
 
         // Name taken on Raft disables Move and displays the error.
-        onNodeWithText("Another agent on Raft already uses that name.").assertIsDisplayed()
+        onNodeWithText("This name can't be used on Raft.").assertIsDisplayed()
         onNodeWithText("Move").assertIsNotEnabled()
 
         // Switching to an available name enables Move; refused start shows refusal banner & reloads targets.
@@ -579,7 +579,7 @@ class AgentServerMoveUiTest {
         waitForIdle()
 
         onNodeWithTag(AgentServerMoveTestTags.Failed).assertIsDisplayed()
-        onNodeWithText("Couldn't move to Raft. Atlas stays on this server.").assertIsDisplayed()
+        onNodeWithText("It was not moved to Raft. The reason is in your direct messages with Atlas.").assertIsDisplayed()
     }
 
     @Test

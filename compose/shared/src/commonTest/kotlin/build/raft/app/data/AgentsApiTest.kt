@@ -227,6 +227,7 @@ class AgentsApiTest {
                 "POST agents/agent-1/stop",
                 """POST agents/agent-1/reset body={"mode":"session"}""",
                 """DELETE agents/agent-1 body={"workspace":"delete"}""",
+                """DELETE agents/agent-1 body={"workspace":"keep"}""",
                 """POST agents/agent-1/assign-machine body={"machineId":"machine-1"}""",
                 "GET agents/agent-1/agent-dms",
                 "GET agents/agent-1/activity-log limit=50",
