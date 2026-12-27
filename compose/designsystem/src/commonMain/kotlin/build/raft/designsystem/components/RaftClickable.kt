@@ -140,6 +140,13 @@ fun Modifier.raftClickable(
                 touchTargetOptOut = touchTargetOptOut,
             ),
         )
+        .then(
+            if (onLongClick != null) {
+                Modifier.raftSecondaryClick(enabled = enabled, onSecondaryClick = onLongClick)
+            } else {
+                Modifier
+            },
+        )
 
 /** What [RaftClickableFocusRingNode] answers to, so its [RaftClickableNode] can find it. */
 private object RaftClickableFocusRingKey

@@ -161,7 +161,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -4598,7 +4604,7 @@ internal fun Modifier.activityRowGestures(
         rememberRaftGestureOwner(
             surface = "activity-row",
             semanticIdentity = gestureKey,
-            callbacks = ActivityRowGestureCallbacks(onClick, openMenu, rootAnchor)
+            callbacks = ActivityRowGestureCallbacks(onClick, openMenu, onOpenMenu, rootAnchor)
         )
     val anchored =
         this
@@ -4609,38 +4615,68 @@ internal fun Modifier.activityRowGestures(
                     Modifier
                 }
             )
-    return anchored.raftGesturePointerInput(gestureOwner) { owner ->
-        var gesture: RaftGestureSession<ActivityRowGestureCallbacks>? = null
-        // raw-click: gesture-owner row (tap, 500ms long press for the menu, press state) that survives
-        // lazy-slot reuse; raftClickable can't hold the owner token.
-        detectTapGestures(
-            // Preserve the authority that owned DOWN for this gesture. The semantic owner token
-            // cancels a lazy-slot replacement, while ordinary recomposition does not tear down a
-            // 500 ms long press.
-            onPress = {
-                gesture = owner.beginGesture()
-                currentOnPressedChange(true)
-                try {
-                    tryAwaitRelease()
-                } finally {
-                    currentOnPressedChange(false)
+    return anchored
+        .raftGesturePointerInput(gestureOwner) { owner ->
+            var gesture: RaftGestureSession<ActivityRowGestureCallbacks>? = null
+            // raw-click: gesture-owner row (tap, 500ms long press for the menu, press state) that survives
+            // lazy-slot reuse; raftClickable can't hold the owner token.
+            detectTapGestures(
+                // Preserve the authority that owned DOWN for this gesture. The semantic owner token
+                // cancels a lazy-slot replacement, while ordinary recomposition does not tear down a
+                // 500 ms long press.
+                onPress = {
+                    gesture = owner.beginGesture()
+                    currentOnPressedChange(true)
+                    try {
+                        tryAwaitRelease()
+                    } finally {
+                        currentOnPressedChange(false)
+                    }
+                },
+                onTap = { (gesture ?: owner.beginGesture()).currentCallbacksOrNull()?.onClick() },
+                onLongPress = { localOffset ->
+                    (gesture ?: owner.beginGesture()).currentCallbacksOrNull()?.let { callbacks ->
+                        callbacks.rootAnchor
+                            .resolve(RaftPopoverLocalPoint.Exact(localOffset))
+                            ?.let(callbacks.onOpenMenu)
+                    }
                 }
-            },
-            onTap = { (gesture ?: owner.beginGesture()).currentCallbacksOrNull()?.onClick() },
-            onLongPress = { localOffset ->
-                (gesture ?: owner.beginGesture()).currentCallbacksOrNull()?.let { callbacks ->
-                    callbacks.rootAnchor
-                        .resolve(RaftPopoverLocalPoint.Exact(localOffset))
-                        ?.let(callbacks.onOpenMenu)
+            )
+        }
+        .raftGesturePointerInput(gestureOwner) { owner ->
+            // Placed after detectTapGestures so it runs ahead of detectTapGestures on the Main
+            // pass: right-click opens the Activity row's context menu at the cursor (without touch
+            // haptic) and consumes the secondary press so detectTapGestures and Android Back
+            // synthesis do not see it (#proj-mobile:#772).
+            awaitEachGesture {
+                val event = awaitPointerEvent(PointerEventPass.Main)
+                val press = event.changes.firstOrNull() ?: return@awaitEachGesture
+                if (
+                    press.type == PointerType.Touch ||
+                        !event.buttons.isSecondaryPressed ||
+                        !event.changes.all { it.changedToDown() }
+                ) {
+                    return@awaitEachGesture
+                }
+                val callbacks = owner.beginGesture().currentCallbacksOrNull() ?: return@awaitEachGesture
+                event.changes.forEach { it.consume() }
+                callbacks.rootAnchor
+                    .resolve(RaftPopoverLocalPoint.Exact(press.position))
+                    ?.let(callbacks.onContextMenu)
+                while (true) {
+                    val next = awaitPointerEvent(PointerEventPass.Main)
+                    if (next.changes.any { it.changedToDownIgnoreConsumed() }) break
+                    next.changes.forEach { it.consume() }
+                    if (next.changes.none { it.pressed }) break
                 }
             }
-        )
-    }
+        }
 }
 
 private data class ActivityRowGestureCallbacks(
     val onClick: () -> Unit,
     val onOpenMenu: (RaftPopoverAnchor) -> Unit,
+    val onContextMenu: (RaftPopoverAnchor) -> Unit,
     val rootAnchor: RaftLiveRootAnchorRef
 )
 
