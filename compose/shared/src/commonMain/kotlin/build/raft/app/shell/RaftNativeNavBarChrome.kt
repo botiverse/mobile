@@ -4,7 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,6 +42,10 @@ import build.raft.app.RaftType
 import build.raft.app.raftMonoFamilyForWeight
 import build.raft.app.raftSpaceGroteskFaceName
 import build.raft.app.thread.RaftChannelIdentityTile
+import build.raft.designsystem.components.RaftStatusDot
+import build.raft.designsystem.components.RaftStatusSize
+import build.raft.designsystem.components.RaftStatusVariant
+import build.raft.designsystem.theme.RaftTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -140,6 +146,7 @@ internal fun RaftNativeNavBarTitleImageCapture(
                         label = leading.label,
                         imageUrl = leading.imageUrl,
                         tileSize = RaftNativeNavBarTitleImageSize,
+                        hasOtherServerUnread = leading.hasOtherServerUnread,
                     )
                 is RaftNativeNavBarTitleLeading.AgentConversation ->
                     RaftNativeNavBarAgentConversationAvatar(
@@ -168,6 +175,7 @@ private fun RaftNativeNavBarServerTile(
     label: String,
     imageUrl: String?,
     tileSize: Dp,
+    hasOtherServerUnread: Boolean = false,
 ) {
     val shape = RoundedCornerShape(RaftAppRadius.Sticker)
     val initial = label.trim().take(1).uppercase()
@@ -192,25 +200,46 @@ private fun RaftNativeNavBarServerTile(
         }
     }
     val source = imageUrl?.trim()?.takeIf { it.isNotEmpty() }
+    val innerTileSize = if (hasOtherServerUnread) (tileSize - 3.dp).coerceAtLeast(20.dp) else tileSize
     Box(
-        modifier =
-            Modifier
-                .size(tileSize)
-                .clip(shape)
-                .border(RaftAppStroke.Control, RaftColor.StickerInk, shape),
-        contentAlignment = Alignment.Center,
+        modifier = Modifier.size(tileSize),
+        contentAlignment = if (hasOtherServerUnread) Alignment.BottomStart else Alignment.Center,
     ) {
-        if (source == null) {
-            fallbackLabel()
-        } else {
-            RaftAvatarHttpImage(
-                source = source,
-                modifier = Modifier.fillMaxSize(),
-                fallback = fallbackLabel,
-                placeholder = {
-                    Box(Modifier.fillMaxSize().background(RaftColor.StickerInk, shape))
-                },
-            )
+        Box(
+            modifier =
+                Modifier
+                    .size(innerTileSize)
+                    .clip(shape)
+                    .border(RaftAppStroke.Control, RaftColor.StickerInk, shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (source == null) {
+                fallbackLabel()
+            } else {
+                RaftAvatarHttpImage(
+                    source = source,
+                    modifier = Modifier.fillMaxSize(),
+                    fallback = fallbackLabel,
+                    placeholder = {
+                        Box(Modifier.fillMaxSize().background(RaftColor.StickerInk, shape))
+                    },
+                )
+            }
+        }
+        if (hasOtherServerUnread) {
+            Box(
+                modifier =
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .background(RaftTheme.colors.layerCanvas, CircleShape)
+                        .padding(1.5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                RaftStatusDot(
+                    variant = RaftStatusVariant.Accent,
+                    size = RaftStatusSize.Xs,
+                )
+            }
         }
     }
 }

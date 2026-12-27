@@ -190,3 +190,209 @@ enum RaftNativeNavIcon {
         return image
     }
 }
+
+/// Pure layout, badge, hit-target, and menu-section helpers shared by `ContentView.swift` and
+/// `iosAppTests`.
+enum RaftNativeNavBarLayout {
+    struct TrailingButtonMetric {
+        let hasCount: Bool
+        let textWidth: CGFloat?
+
+        init(hasCount: Bool = false, textWidth: CGFloat? = nil) {
+            self.hasCount = hasCount
+            self.textWidth = textWidth
+        }
+    }
+
+    /// Computes the maximum width available to `RaftNativeNavTitleView` without colliding with
+    /// Back, extra leading items, trailing buttons, overflow `⋯`, or landscape side safe areas.
+    static func titleMaxWidth(
+        barWidth: CGFloat,
+        sideInsets: CGFloat,
+        isLiquidGlassBar: Bool,
+        hasSystemBack: Bool,
+        hasOwnBack: Bool,
+        extraLeadingCount: Int,
+        trailingButtons: [TrailingButtonMetric],
+        hasOverflow: Bool,
+        hasLargeTitleSpinner: Bool = false
+    ) -> CGFloat {
+        let horizontalMargins: CGFloat = isLiquidGlassBar ? 36 : 32
+        let baseButtonWidth: CGFloat = isLiquidGlassBar ? 48 : 40
+        let countExtraWidth: CGFloat = 22
+        var room = barWidth - horizontalMargins - sideInsets
+        if hasSystemBack {
+            room -= isLiquidGlassBar ? 56 : 60
+        }
+        if hasOwnBack {
+            room -= isLiquidGlassBar ? 54 : 48
+        }
+        if extraLeadingCount > 0 {
+            room -= CGFloat(extraLeadingCount) * baseButtonWidth
+        }
+        var trailingWidth: CGFloat = 0
+        var trailingSlotCount = 0
+        for button in trailingButtons {
+            trailingSlotCount += 1
+            if let textWidth = button.textWidth {
+                trailingWidth += max(baseButtonWidth, min(116, ceil(textWidth) + 16))
+            } else if button.hasCount {
+                trailingWidth += baseButtonWidth + countExtraWidth
+            } else {
+                trailingWidth += baseButtonWidth
+            }
+        }
+        if hasOverflow {
+            trailingSlotCount += 1
+            trailingWidth += baseButtonWidth
+        }
+        if hasLargeTitleSpinner {
+            trailingSlotCount += 1
+            trailingWidth += 36
+        }
+        if trailingSlotCount > 0 {
+            let groupPadding: CGFloat = isLiquidGlassBar ? 16 : 8
+            room -= trailingWidth + groupPadding
+        }
+        return max(80, floor(room))
+    }
+
+    /// Expands a control's bounds to at least `minimumDimension` x `minimumDimension` (44pt HIG target).
+    static func expandedHitBounds(_ bounds: CGRect, minimumDimension: CGFloat = 44) -> CGRect {
+        let dx = min(0, (bounds.width - minimumDimension) / 2)
+        let dy = min(0, (bounds.height - minimumDimension) / 2)
+        return bounds.insetBy(dx: dx, dy: dy)
+    }
+
+    /// Formats a numeric unread count badge (`"1"`..`"99+"`), or `nil` when `<= 0`.
+    static func badgeText(for count: Int?) -> String? {
+        guard let count, count > 0 else { return nil }
+        return count > 99 ? "99+" : "\(count)"
+    }
+}
+
+enum RaftNativeNavBarMenuSections {
+    /// Splits menu items into `.displayInline` `UIMenu` groups wherever `dividerBefore` is true,
+    /// matching UIKit's native menu separators with no leading or empty sections.
+    static func build<T>(
+        _ items: [T],
+        dividerBefore: (T) -> Bool,
+        element: (T) -> UIMenuElement
+    ) -> [UIMenuElement] {
+        guard items.contains(where: dividerBefore) else {
+            return items.map(element)
+        }
+        var sections: [[T]] = []
+        var current: [T] = []
+        for item in items {
+            if dividerBefore(item) && !current.isEmpty {
+                sections.append(current)
+                current = []
+            }
+            current.append(item)
+        }
+        if !current.isEmpty { sections.append(current) }
+        return sections.map { group in
+            UIMenu(title: "", options: .displayInline, children: group.map(element))
+        }
+    }
+}
+
+/// Custom bar button supporting >=44pt expanded hit targets, checked/selected toggle styling, and
+/// crisp unread badge pills / attention dots on iOS < 26 (where `UIBarButtonItem.badge` is absent).
+final class RaftNativeNavBarButton: UIButton {
+    private(set) var badgePillLabel: UILabel?
+    private(set) var attentionDotView: UIView?
+    private var checkedAppearance = false
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        RaftNativeNavBarLayout.expandedHitBounds(bounds, minimumDimension: 44).contains(point)
+    }
+
+    func applyCheckedAppearance(_ checked: Bool) {
+        checkedAppearance = checked
+        isSelected = checked
+        if checked {
+            accessibilityTraits.insert(.selected)
+        } else {
+            accessibilityTraits.remove(.selected)
+        }
+        if var config = configuration {
+            config.baseForegroundColor = checked ? .tintColor : .label
+            config.background.backgroundColor = checked ? UIColor.tintColor.withAlphaComponent(0.16) : .clear
+            config.background.cornerRadius = 8
+            configuration = config
+        }
+    }
+
+    func applyBadge(count: Int?, attention: Bool) {
+        badgePillLabel?.removeFromSuperview()
+        badgePillLabel = nil
+        attentionDotView?.removeFromSuperview()
+        attentionDotView = nil
+
+        if let text = RaftNativeNavBarLayout.badgeText(for: count) {
+            let pill = UILabel()
+            let pillFont = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .bold)
+            pill.text = text
+            pill.font = pillFont
+            pill.textColor = .white
+            pill.textAlignment = .center
+            pill.backgroundColor = .systemRed
+            pill.layer.cornerRadius = 8
+            pill.layer.masksToBounds = true
+            pill.layer.borderWidth = 1
+            pill.layer.borderColor = UIColor.systemBackground.cgColor
+            pill.isUserInteractionEnabled = false
+            pill.isAccessibilityElement = false
+            pill.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(pill)
+            let horizontalInset: CGFloat = text.count > 1 ? 8 : 0
+            let measuredWidth = ceil((text as NSString).size(withAttributes: [.font: pillFont]).width) + horizontalInset
+            NSLayoutConstraint.activate([
+                pill.heightAnchor.constraint(equalToConstant: 16),
+                pill.widthAnchor.constraint(greaterThanOrEqualToConstant: max(16, measuredWidth)),
+                pill.topAnchor.constraint(equalTo: topAnchor, constant: 1),
+                pill.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
+            ])
+            badgePillLabel = pill
+        } else if attention {
+            let dot = UIView()
+            dot.backgroundColor = .systemRed
+            dot.layer.cornerRadius = 4.5
+            dot.layer.borderWidth = 1
+            dot.layer.borderColor = UIColor.systemBackground.cgColor
+            dot.isUserInteractionEnabled = false
+            dot.isAccessibilityElement = false
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(dot)
+            NSLayoutConstraint.activate([
+                dot.widthAnchor.constraint(equalToConstant: 9),
+                dot.heightAnchor.constraint(equalToConstant: 9),
+                dot.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+                dot.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            ])
+            attentionDotView = dot
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
+        badgePillLabel?.layer.borderColor = UIColor.systemBackground.cgColor
+        attentionDotView?.layer.borderColor = UIColor.systemBackground.cgColor
+        if checkedAppearance, var config = configuration {
+            config.background.backgroundColor = UIColor.tintColor.withAlphaComponent(0.16)
+            configuration = config
+        }
+    }
+}
+
+/// Subtitle label whose hit area expands modestly when interactive so tapping the subtitle line is
+/// reliable without overlapping the title line above it.
+final class RaftNativeNavHitTargetLabel: UILabel {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard isUserInteractionEnabled else { return super.point(inside: point, with: event) }
+        return bounds.insetBy(dx: -6, dy: -8).contains(point)
+    }
+}

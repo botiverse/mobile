@@ -265,3 +265,126 @@ final class RaftIosSideActionItemsTests: XCTestCase {
         XCTAssertEqual(moreMenuRepRows.map(\.subtitle), ["2 new"])
     }
 }
+
+final class RaftNativeNavBarHostHelpersTests: XCTestCase {
+    func testTitleMaxWidthAccountsForBackButtonsTrailingMetricsOverflowAndLandscapeInsets() {
+        let portraitBasic = RaftNativeNavBarLayout.titleMaxWidth(
+            barWidth: 390,
+            sideInsets: 0,
+            isLiquidGlassBar: false,
+            hasSystemBack: true,
+            hasOwnBack: false,
+            extraLeadingCount: 0,
+            trailingButtons: [.init(), .init()],
+            hasOverflow: true
+        )
+        // 390 - 32 - 60 - (3 * 40 + 8) = 170
+        XCTAssertEqual(portraitBasic, 170)
+
+        let liquidGlassWithCount = RaftNativeNavBarLayout.titleMaxWidth(
+            barWidth: 390,
+            sideInsets: 0,
+            isLiquidGlassBar: true,
+            hasSystemBack: true,
+            hasOwnBack: false,
+            extraLeadingCount: 0,
+            trailingButtons: [.init(hasCount: true)],
+            hasOverflow: true
+        )
+        // 390 - 36 - 56 - ((48 + 22) + 48 + 16) = 164
+        XCTAssertEqual(liquidGlassWithCount, 164)
+
+        let landscapeClamped = RaftNativeNavBarLayout.titleMaxWidth(
+            barWidth: 320,
+            sideInsets: 118,
+            isLiquidGlassBar: true,
+            hasSystemBack: true,
+            hasOwnBack: true,
+            extraLeadingCount: 1,
+            trailingButtons: [.init(textWidth: 90)],
+            hasOverflow: true
+        )
+        XCTAssertEqual(landscapeClamped, 80, "never shrinks below minimum 80pt")
+    }
+
+    func testBadgeTextFormatting() {
+        XCTAssertNil(RaftNativeNavBarLayout.badgeText(for: nil))
+        XCTAssertNil(RaftNativeNavBarLayout.badgeText(for: -1))
+        XCTAssertNil(RaftNativeNavBarLayout.badgeText(for: 0))
+        XCTAssertEqual(RaftNativeNavBarLayout.badgeText(for: 1), "1")
+        XCTAssertEqual(RaftNativeNavBarLayout.badgeText(for: 99), "99")
+        XCTAssertEqual(RaftNativeNavBarLayout.badgeText(for: 100), "99+")
+    }
+
+    func testExpandedHitBoundsAndBarButtonTouchTarget() {
+        let expanded = RaftNativeNavBarLayout.expandedHitBounds(CGRect(x: 0, y: 0, width: 24, height: 24))
+        XCTAssertEqual(expanded.width, 44)
+        XCTAssertEqual(expanded.height, 44)
+        XCTAssertEqual(expanded.minX, -10)
+        XCTAssertEqual(expanded.minY, -10)
+
+        let button = RaftNativeNavBarButton(frame: CGRect(x: 0, y: 0, width: 28, height: 28))
+        XCTAssertTrue(button.point(inside: CGPoint(x: -7, y: -7), with: nil))
+        XCTAssertTrue(button.point(inside: CGPoint(x: 35, y: 35), with: nil))
+        XCTAssertFalse(button.point(inside: CGPoint(x: -12, y: 14), with: nil))
+    }
+
+    func testBarButtonCheckedAppearanceAndBadgeVsAttention() {
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: "bell")
+        let button = RaftNativeNavBarButton(configuration: config, primaryAction: nil)
+
+        button.applyCheckedAppearance(true)
+        XCTAssertTrue(button.isSelected)
+        XCTAssertTrue(button.accessibilityTraits.contains(.selected))
+        XCTAssertNotEqual(button.configuration?.background.backgroundColor, .clear)
+
+        button.applyCheckedAppearance(false)
+        XCTAssertFalse(button.isSelected)
+        XCTAssertFalse(button.accessibilityTraits.contains(.selected))
+        XCTAssertEqual(button.configuration?.background.backgroundColor, .clear)
+
+        button.applyBadge(count: 12, attention: true)
+        XCTAssertEqual(button.badgePillLabel?.text, "12")
+        XCTAssertNil(button.attentionDotView, "count pill supersedes attention dot")
+
+        button.applyBadge(count: nil, attention: true)
+        XCTAssertNil(button.badgePillLabel)
+        XCTAssertNotNil(button.attentionDotView)
+
+        button.applyBadge(count: 0, attention: false)
+        XCTAssertNil(button.badgePillLabel)
+        XCTAssertNil(button.attentionDotView)
+    }
+
+    func testMenuSectionsPreserveDividerBeforeWithoutEmptyGroups() throws {
+        struct Row {
+            let id: String
+            let dividerBefore: Bool
+        }
+        let flat = RaftNativeNavBarMenuSections.build(
+            [Row(id: "a", dividerBefore: false), Row(id: "b", dividerBefore: false)],
+            dividerBefore: \.dividerBefore,
+            element: { UIAction(title: $0.id) { _ in } }
+        )
+        XCTAssertEqual(flat.count, 2)
+        XCTAssertTrue(flat.allSatisfy { $0 is UIAction })
+
+        let sectioned = RaftNativeNavBarMenuSections.build(
+            [
+                Row(id: "follow", dividerBefore: true),
+                Row(id: "unread", dividerBefore: false),
+                Row(id: "search", dividerBefore: true),
+                Row(id: "delete", dividerBefore: true),
+            ],
+            dividerBefore: \.dividerBefore,
+            element: { UIAction(title: $0.id) { _ in } }
+        )
+        let menus = try sectioned.map { try XCTUnwrap($0 as? UIMenu) }
+        XCTAssertEqual(menus.count, 3, "leading dividerBefore does not create an empty group")
+        XCTAssertTrue(menus.allSatisfy { $0.options.contains(.displayInline) })
+        XCTAssertEqual(menus[0].children.map(\.title), ["follow", "unread"])
+        XCTAssertEqual(menus[1].children.map(\.title), ["search"])
+        XCTAssertEqual(menus[2].children.map(\.title), ["delete"])
+    }
+}

@@ -95,6 +95,7 @@ import build.raft.designsystem.components.raftCopyable
 import build.raft.designsystem.components.raftPaneGridFitHead
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.RaftBackButtonDefaults
+import build.raft.designsystem.components.rememberRaftCopyAction
 import build.raft.designsystem.components.rememberRaftInteractionSource
 
 // raft-ui `sidebarSectionDisclosure`: a 14px chevron (`size-3.5`), `gap-1.5`, all in ink-3.
@@ -265,30 +266,52 @@ internal fun RaftTopPageHeader(
     nativeOnBack: (() -> Unit)? = null,
     // PROTOTYPE: true when the head must intercept the pushed page's native Back before popping.
     nativeInterceptsBack: Boolean = false,
+    // PROTOTYPE: called when the user long-presses the native title to copy [titleCopyText].
+    nativeOnTitleCopy: ((String) -> Unit)? = null,
+    // PROTOTYPE: invisible overlay/anchor placed inside [RaftNativeNavBarHeadSpacer] (e.g. popover anchor).
+    nativeSpacerOverlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val topSafeArea =
         (topSafeAreaOverride ?: if (applyTopSafeArea) raftTopSafeAreaPadding() else 0.dp)
             .coerceAtLeast(0.dp)
     // A wide side pane (LocalRaftSidePanePage, web layout-memory "Close and Back"): Back only over a page of the pane's
     // own stack, and the pane's Close ends a head that has a way out of its page.
+    val paneContext = raftEffectivePaneContext()
     val shownBack = onBack?.takeIf { raftSidePaneShowsBack() }
     val paneCloses = raftSidePaneHeadCloses(onBack)
     // Rule 4 crowded split view: row tabs stand in this header's title slot (web PanelHeader + RowTabs).
     val headRowTabs = LocalRaftPaneGridHeadTabs.current
     // iOS native navigation (mobile_ios_native_nav_v1): the host's UINavigationBar draws this head
     // (title, Back, actions). The page's top safe area already includes the bar, so only that space
-    // is kept. A head with Compose buttons but no bar buttons mapped keeps its Compose head (and
-    // the host hides its bar) instead of losing those buttons.
+    // is kept. A head with unmapped Compose chrome (custom leading/badge/trailing controls, custom
+    // subtitleContent, or embedded in a wide split/closable pane) keeps its Compose head (and the
+    // host hides its bar) instead of losing those controls.
     // iPhone Duo side column: the column holds Back and the actions, so the Compose head stays.
     val nativeHeadMapped =
-        headRowTabs == null &&
-            subtitleContent == null &&
-            !raftSideColumnActive() &&
-            raftNativeNavBarHeadMapped(trailingContent != null || paneCloses, nativeActions)
+        raftTopPageHeaderNativeMapped(
+            hasHeadRowTabs = headRowTabs != null,
+            hasSubtitleContent = subtitleContent != null,
+            sideColumnActive = raftSideColumnActive(),
+            embeddedInWidePane = paneContext.isEmbeddedInWidePane,
+            paneCloses = paneCloses,
+            hasLeadingContent = leadingContent != null,
+            hasNativeLeading = nativeTitleExtras.leading != null,
+            hasTitleLeadingContent = titleLeadingContent != null,
+            hasNativeBack = onBack != null || nativeOnBack != null,
+            hasTitleContent = titleContent != null,
+            titleBlank = title.isBlank(),
+            hasTitleBadge = titleBadge != null,
+            hasNativeBadge = !nativeTitleExtras.badge.isNullOrBlank(),
+            hasComposeTrailing = trailingContent != null,
+            nativeActions = nativeActions,
+        )
     if (!nativeHeadMapped) RaftNativeNavBarDecline()
     // The title's channel tile / DM avatar as this head draws it, captured offscreen for the bar.
     val nativeTitleLeading = nativeTitleExtras.leading
     var nativeTitleImage by remember(nativeTitleLeading) { mutableStateOf<RaftNativeTabBarAvatar?>(null) }
+    val nativeCopyText = nativeTitleExtras.copyText?.takeIf { it.isNotBlank() } ?: titleCopyText?.takeIf { it.isNotBlank() }
+    val enclosingCopyAction = if (nativeCopyText != null && nativeOnTitleCopy == null) rememberRaftCopyAction() else null
+    val effectiveOnTitleCopy = nativeOnTitleCopy ?: enclosingCopyAction
     val nativeStatusText =
         nativeTitleExtras.status
             ?: if (nativeHeadMapped && (LocalRaftNativeNavBar.current != null || LocalRaftNativeNavBarScript.current != null)) {
@@ -306,12 +329,14 @@ internal fun RaftTopPageHeader(
                 nativeTitleExtras.copy(
                     refreshing = nativeTitleExtras.refreshing || refreshing,
                     status = nativeStatusText,
+                    copyText = nativeCopyText,
                 ),
             titleMenu = nativeTitleMenu,
             onBack = onBack ?: nativeOnBack,
             interceptsBack = nativeInterceptsBack,
             onTitleClick = onTitleClick ?: nativeOnTitleClick,
             onSubtitleClick = nativeOnSubtitleClick,
+            onTitleCopy = effectiveOnTitleCopy,
             titleImage = nativeTitleImage,
             preservePrefilledActions = nativePreservePrefilledActions,
         )
@@ -325,6 +350,7 @@ internal fun RaftTopPageHeader(
             if (nativeTitleLeading != null) {
                 RaftNativeNavBarTitleImageCapture(nativeTitleLeading) { nativeTitleImage = it }
             }
+            nativeSpacerOverlay?.invoke(this)
         }
         if (showBodyTopBanner) {
             RaftAppShellBodyTopBanner(topLevelPage)
@@ -567,23 +593,28 @@ internal fun RaftPanelBackHeader(
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
     // PROTOTYPE (native nav bar): the head's buttons on the host bar.
     nativeActions: List<RaftNativeNavBarAction> = emptyList(),
+    nativeSubtitle: String? = subtitle,
+    nativeOnSubtitleClick: (() -> Unit)? = null,
 ) {
     val safeTop = topSafeArea.coerceAtLeast(0.dp)
     // iPhone Duo's outer screen: the side column's 12pt top inset is the head's air above (#595).
     val headHeight = RaftPanelHeaderHeight - raftHeadTopInsetOverlap(safeTop)
     // A wide side pane: Back only over a page of the pane's own stack, and the pane's Close ends the head (as
     // RaftTopPageHeader).
+    val paneContext = raftEffectivePaneContext()
     val shownBack = onBack?.takeIf { raftSidePaneShowsBack() }
     val paneCloses = raftSidePaneHeadCloses(onBack)
     val headRowTabs = LocalRaftPaneGridHeadTabs.current
     // iOS native navigation: the host's UINavigationBar draws this head (unless its Compose
-    // buttons have no bar buttons mapped, see RaftTopPageHeader).
+    // buttons have no bar buttons mapped, or it is embedded inside a wide/closable pane).
     val nativeHeadMapped =
         headRowTabs == null &&
             subtitleContent == null &&
             leadingContent == null &&
             !raftSideColumnActive() &&
-            raftNativeNavBarHeadMapped(trailingContent != null || paneCloses, nativeActions)
+            !paneContext.isEmbeddedInWidePane &&
+            !paneCloses &&
+            raftNativeNavBarHeadMapped(trailingContent != null, nativeActions)
     if (!nativeHeadMapped) RaftNativeNavBarDecline()
     val nativeStatusText =
         if (nativeHeadMapped && (LocalRaftNativeNavBar.current != null || LocalRaftNativeNavBarScript.current != null)) {
@@ -595,11 +626,12 @@ internal fun RaftPanelBackHeader(
         nativeHeadMapped &&
         raftNativeNavBarPublish(
             title = title,
-            subtitle = subtitle,
+            subtitle = nativeSubtitle,
             actions = nativeActions,
             extras = RaftNativeNavBarTitleExtras(refreshing = refreshing, status = nativeStatusText),
             onBack = onBack,
             onTitleClick = onTitleClick,
+            onSubtitleClick = nativeOnSubtitleClick,
         )
     ) {
         RaftNativeNavBarHeadSpacer(
@@ -859,6 +891,34 @@ internal fun RaftTopPageHeaderFrame(
         )
     }
 }
+
+internal fun raftTopPageHeaderNativeMapped(
+    hasHeadRowTabs: Boolean,
+    hasSubtitleContent: Boolean,
+    sideColumnActive: Boolean,
+    embeddedInWidePane: Boolean,
+    paneCloses: Boolean,
+    hasLeadingContent: Boolean,
+    hasNativeLeading: Boolean,
+    hasTitleLeadingContent: Boolean,
+    hasNativeBack: Boolean,
+    hasTitleContent: Boolean,
+    titleBlank: Boolean,
+    hasTitleBadge: Boolean,
+    hasNativeBadge: Boolean,
+    hasComposeTrailing: Boolean,
+    nativeActions: List<RaftNativeNavBarAction>,
+): Boolean =
+    !hasHeadRowTabs &&
+        !hasSubtitleContent &&
+        !sideColumnActive &&
+        !embeddedInWidePane &&
+        !paneCloses &&
+        (!hasLeadingContent || hasNativeLeading) &&
+        (!hasTitleLeadingContent || hasNativeBack || hasNativeLeading) &&
+        (!hasTitleContent || !titleBlank) &&
+        (!hasTitleBadge || hasNativeBadge) &&
+        raftNativeNavBarHeadMapped(hasComposeTrailing, nativeActions)
 
 internal fun raftMainTabHeaderUsesCanvasBackground(scale: RaftScale, underAppShellTopBar: Boolean): Boolean =
     scale == RaftScale.Wide || underAppShellTopBar

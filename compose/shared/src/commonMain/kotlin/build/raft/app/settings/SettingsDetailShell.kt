@@ -57,6 +57,8 @@ internal fun SettingsDetailShell(
     titleContent: (@Composable RowScope.() -> Unit)? = null,
     // PROTOTYPE (native nav bar): [trailingContent] as bar buttons.
     nativeActions: List<RaftNativeNavBarAction> = emptyList(),
+    // PROTOTYPE (native nav bar): subtitle published to the host bar (when [titleContent] renders custom meta).
+    nativeSubtitle: String? = subtitle,
     // PROTOTYPE (native nav bar): intercept Back (in-page sub-view / active mode) before popping.
     nativeInterceptsBack: Boolean = false,
     // Settings/detail pages avoid the software keyboard by default; set false only when content owns its own IME padding.
@@ -99,6 +101,7 @@ internal fun SettingsDetailShell(
                 } else {
                     null
                 },
+                nativeSubtitle = nativeSubtitle,
                 nativeActions = nativeActions,
                 nativeOnBack = handleBack.takeIf { nativeInterceptsBack },
                 nativeInterceptsBack = nativeInterceptsBack,

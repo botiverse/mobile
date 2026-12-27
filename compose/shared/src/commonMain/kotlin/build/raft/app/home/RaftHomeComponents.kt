@@ -69,6 +69,7 @@ import build.raft.app.shell.rememberRaftNativeHeaderStatusText
 import build.raft.app.shell.raftAppBottomTabBarContentInset
 import build.raft.app.shell.raftAppBottomTabBarOverlaysContent
 import build.raft.app.shell.raftBottomSafeAreaPadding
+import build.raft.app.shell.raftNativeNavBarLiveTop
 import build.raft.app.shell.raftNativeNavBarPrimaryList
 import build.raft.app.shell.raftNativeNavBarPublish
 import build.raft.app.shell.raftServerMenuModel
@@ -3019,10 +3020,14 @@ private fun RaftStructuralHomeShellContent(
             resolvedTopSafeArea = resolvedTopSafeArea,
             topSafeAreaOverride = topSafeAreaOverride,
         )
-    // PROTOTYPE (native nav bar): the host bar is the head; the top safe area already includes it,
-    // so the overlays placed under the head (bell popover, server list) sit a head higher.
+    // PROTOTYPE (native nav bar): the host bar is the head; the top safe area already includes it
+    // (and in landscape iPhone, `raftNativeNavBarLiveTop()` carries the compact 32pt bar height
+    // even while the status bar is hidden), so overlays anchor directly beneath the host bar.
     val controlsHeadHeight = RaftTheme.controls.headHeight
     val nativeHomeHead = LocalRaftNativeNavBar.current != null && !serverSwitcherInTopBar
+    val nativeHomeHostTop = if (nativeHomeHead) raftNativeNavBarLiveTop() else null
+    val nativeHomeBarBottom =
+        if (nativeHomeHead && topSafeArea > 0.dp) (nativeHomeHostTop ?: topSafeArea) else 0.dp
     val overlayTopSafeArea = if (nativeHomeHead) (topSafeArea - controlsHeadHeight).coerceAtLeast(0.dp) else topSafeArea
     val bottomSafeArea = if (showBottomBar) raftBottomSafeAreaPadding() else 0.dp
     val bottomBarOverlaysContent = showBottomBar && raftAppBottomTabBarOverlaysContent()
@@ -4234,7 +4239,14 @@ private fun RaftStructuralHomeShellContent(
                             pendingServerId = pendingServerId,
                             prefersChineseCommunity = prefersChineseCommunity,
                             labels = labels,
-                            anchorTopPt = homeServerSwitcherPanelTopOffset(overlayTopSafeArea, homeHeadTopOverlap, homeHeadHeight).value.toDouble(),
+                            anchorTopPt =
+                                homeServerSwitcherEffectiveTopOffset(
+                                    nativeHomeHead = nativeHomeHead,
+                                    nativeBarBottom = nativeHomeBarBottom,
+                                    topSafeArea = overlayTopSafeArea,
+                                    topInsetOverlap = homeHeadTopOverlap,
+                                    headerHeight = homeHeadHeight,
+                                ).value.toDouble(),
                             anchorStartPt = HomeServerSwitcherMenuInset.value.toDouble(),
                             onServerSelected = onServerSelected,
                             onServerOrderChange = onServerOrderChange,
@@ -4263,7 +4275,14 @@ private fun RaftStructuralHomeShellContent(
                                 modifier =
                                     Modifier
                                         .padding(
-                                            top = homeServerSwitcherPanelTopOffset(overlayTopSafeArea, homeHeadTopOverlap, homeHeadHeight),
+                                            top =
+                                                homeServerSwitcherEffectiveTopOffset(
+                                                    nativeHomeHead = nativeHomeHead,
+                                                    nativeBarBottom = nativeHomeBarBottom,
+                                                    topSafeArea = overlayTopSafeArea,
+                                                    topInsetOverlap = homeHeadTopOverlap,
+                                                    headerHeight = homeHeadHeight,
+                                                ),
                                             start = HomeServerSwitcherMenuInset,
                                             end = HomeServerSwitcherMenuInset
                                         )
@@ -4297,7 +4316,15 @@ private fun RaftStructuralHomeShellContent(
                             } else {
                                 Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(top = homeNotificationPopoverTopOffset(overlayTopSafeArea, homeHeadHeight))
+                                    .padding(
+                                        top =
+                                            homeNotificationEffectiveTopOffset(
+                                                nativeHomeHead = nativeHomeHead,
+                                                nativeBarBottom = nativeHomeBarBottom,
+                                                topSafeArea = overlayTopSafeArea,
+                                                headerHeight = homeHeadHeight,
+                                            )
+                                    )
                                     .homeNotificationPopoverPhoneWidth()
                                     .raftFloatingContentClickTarget()
                             },
@@ -5931,6 +5958,40 @@ internal fun homeServerSwitcherPanelTopOffset(
     homeShellHeaderHeight(topSafeArea, topInsetOverlap, headerHeight) + HomeServerSwitcherTopGap
 
 /**
+ * Effective top offset for the Home server switcher panel: on the iOS native nav bar it hangs
+ * [HomeServerSwitcherTopGap] below [nativeBarBottom] (so landscape's 32pt compact nav bar does not
+ * get inflated by the 56dp Compose head height).
+ */
+internal fun homeServerSwitcherEffectiveTopOffset(
+    nativeHomeHead: Boolean,
+    nativeBarBottom: Dp,
+    topSafeArea: Dp,
+    topInsetOverlap: Dp = 0.dp,
+    headerHeight: Dp = RaftAppSize.PageHeaderHeight,
+): Dp =
+    if (nativeHomeHead) {
+        nativeBarBottom.coerceAtLeast(0.dp) + HomeServerSwitcherTopGap
+    } else {
+        homeServerSwitcherPanelTopOffset(topSafeArea, topInsetOverlap, headerHeight)
+    }
+
+/**
+ * Effective top offset for the Home notification bell popover: on the iOS native nav bar it hangs
+ * [HomeNotificationPopoverBellGap] below [nativeBarBottom] in both portrait and landscape.
+ */
+internal fun homeNotificationEffectiveTopOffset(
+    nativeHomeHead: Boolean,
+    nativeBarBottom: Dp,
+    topSafeArea: Dp,
+    headerHeight: Dp = RaftAppSize.PageHeaderHeight,
+): Dp =
+    if (nativeHomeHead) {
+        nativeBarBottom.coerceAtLeast(0.dp) + HomeNotificationPopoverBellGap
+    } else {
+        homeNotificationPopoverTopOffset(topSafeArea, headerHeight)
+    }
+
+/**
  * Whether Home's wide sidebar draws its standalone `"Home"` [RaftTopPageHeader] when there is no
  * wide app top bar: true on iPhone Duo inner upright (where the left Compose rail is drawn and the
  * header seam aligns with the rail header), false on iPhone Duo inner landscape
@@ -6836,6 +6897,7 @@ private fun HomeScreenHeaderSlot(
         HomeNativeNavBarHead(
             serverName = currentServerName,
             serverIdentity = currentHomeHeaderServer,
+            hasOtherServerUnread = serverSwitcherHasOtherUnread,
             serverSwitcherOpen = serverSwitcherExpanded,
             notifications = visibleNotifications,
             headerStatus = homeHeaderStatus.text,
@@ -6851,6 +6913,7 @@ private fun HomeScreenHeaderSlot(
             HomeNativeNavBarHead(
                 serverName = currentServerName,
                 serverIdentity = currentHomeHeaderServer,
+                hasOtherServerUnread = serverSwitcherHasOtherUnread,
                 serverSwitcherOpen = serverSwitcherExpanded,
                 notifications = visibleNotifications,
                 headerStatus = homeHeaderStatus.text,
@@ -6925,9 +6988,10 @@ private fun HomeScreenHeaderSlot(
  * button with the notification count; it toggles the same popover.
  */
 @Composable
-private fun HomeNativeNavBarHead(
+internal fun HomeNativeNavBarHead(
     serverName: String,
     serverIdentity: RaftServerSwitcherItem,
+    hasOtherServerUnread: Boolean = false,
     serverSwitcherOpen: Boolean,
     notifications: List<RaftHomeNotificationItem>,
     headerStatus: String?,
@@ -6938,18 +7002,30 @@ private fun HomeNativeNavBarHead(
 ) {
     val visible = remember(notifications) { notifications.visibleHomeNotifications() }
     val unreadCount = visible.count { it.unread }
-    val bellLabel = stringResource(Res.string.home_notification_center_title)
+    val securityAlert = visible.hasHomeSecurityAlert()
+    val bellLabel =
+        if (securityAlert) {
+            Res.string.home_notification_center_security_alert.format(listOf(visible.size)).localized()
+        } else {
+            stringResource(Res.string.home_notification_center_title)
+        }
     val bell =
         RaftNativeNavBarAction(
             id = "home-bell",
             label = bellLabel,
-            systemSymbol = if (unreadCount == 0) "bell" else "bell.badge",
+            systemSymbol =
+                when {
+                    securityAlert -> "exclamationmark.shield.fill"
+                    unreadCount == 0 -> "bell"
+                    else -> "bell.badge"
+                },
             onClick = onNotificationToggle,
             badge = unreadCount.takeIf { it > 0 },
-            // The Compose head's bell (its count is the bar button's badge).
-            icon = RaftLucideIconName.Bell,
+            attention = securityAlert || (visible.hasUnreadHomeNotifications() && unreadCount == 0),
+            // Security alerts swap to the warning shield icon; otherwise the Compose bell glyph.
+            icon = if (securityAlert) RaftLucideIconName.ShieldAlert else RaftLucideIconName.Bell,
         )
-    val leading = homeNativeNavBarServerLeading(serverIdentity)
+    val leading = homeNativeNavBarServerLeading(serverIdentity, hasOtherServerUnread = hasOtherServerUnread)
     var nativeTitleImage by remember(leading) { mutableStateOf<RaftNativeTabBarAvatar?>(null) }
     val nativeStatusText = rememberRaftNativeHeaderStatusText(headerStatus, headerStatusShowDelayMillis)
     val drawn =
@@ -6975,7 +7051,10 @@ private fun HomeNativeNavBarHead(
 }
 
 /** The native Home title's server avatar: the switcher's tile (an http(s) image, else the initial). */
-internal fun homeNativeNavBarServerLeading(server: RaftServerSwitcherItem): RaftNativeNavBarTitleLeading.Server {
+internal fun homeNativeNavBarServerLeading(
+    server: RaftServerSwitcherItem,
+    hasOtherServerUnread: Boolean = false,
+): RaftNativeNavBarTitleLeading.Server {
     val presentation = server.toServerSwitcherAvatarPresentation()
     return RaftNativeNavBarTitleLeading.Server(
         label = presentation.fallbackLabel,
@@ -6983,6 +7062,7 @@ internal fun homeNativeNavBarServerLeading(server: RaftServerSwitcherItem): Raft
             presentation.avatarWireValue?.takeIf {
                 it.startsWith("https://") || it.startsWith("http://") || it.isRelativeAppAvatarPath()
             },
+        hasOtherServerUnread = hasOtherServerUnread,
     )
 }
 
