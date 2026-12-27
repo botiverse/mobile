@@ -13,6 +13,7 @@ import build.raft.app.data.InboxFetchReason
 import build.raft.app.data.InboxFetchReasonContext
 import build.raft.app.data.InboxFilter
 import build.raft.app.data.InboxItem
+import build.raft.app.data.InboxRefreshTrigger
 import build.raft.app.data.InboxRepository
 import build.raft.app.data.InboxSnapshot
 import build.raft.app.data.InboxTaskConversation
@@ -20,6 +21,7 @@ import build.raft.app.data.ReadReceiptOwner
 import build.raft.app.data.ReadReceiptPrediction
 import build.raft.app.data.ReadReceiptTarget
 import build.raft.app.data.ReadReceiptRequest
+import build.raft.app.data.ScreenError
 import build.raft.app.data.SharedActivityIntent
 import build.raft.app.data.SharedActivityStore
 import build.raft.app.data.activityItem
@@ -173,11 +175,16 @@ private class ScriptedInbox(
         private set
 
     val rereadAsked: Boolean
-        get() = reads.drop(1).any { !it.byHarness && it.reason != InboxFetchReason.InPlaceReconcile }
+        get() =
+            reads.drop(1).any {
+                !it.byHarness &&
+                    it.reason != InboxFetchReason.InPlaceReconcile &&
+                    it.reason != InboxFetchReason.PositionAudit
+            }
 
-    /** A row re-read (`?ids=`) was asked: the store could not judge the message in place. */
+    /** A row re-read (`?ids=`) was asked: the store could not judge the message in place (excludes background position audits). */
     val rowRereadAsked: Boolean
-        get() = reads.any { it.rowIds != null }
+        get() = reads.any { it.rowIds != null && it.reason != InboxFetchReason.PositionAudit }
 
     override suspend fun loadInitial(serverId: ServerId, filter: InboxFilter, limit: Int): DataResult<InboxSnapshot> {
         val reason = currentCoroutineContext()[InboxFetchReasonContext]?.reason
@@ -188,7 +195,14 @@ private class ScriptedInbox(
     }
 
     override suspend fun loadRows(serverId: ServerId, rowIds: List<String>): DataResult<InboxSnapshot> {
-        reads += Read(currentCoroutineContext()[InboxFetchReasonContext]?.reason, byHarness = false, rowIds = rowIds)
+        val reason = currentCoroutineContext()[InboxFetchReasonContext]?.reason
+        // Background position audits (ActivityPositionAuditEvery = 1 from #raft-architecture:#67) run
+        // independently of a contract case's scripted `answer` / `reread` steps; return a non-judged
+        // error immediately without recording into `reads` or hijacking `pending`.
+        if (reason == InboxFetchReason.PositionAudit) {
+            return DataResult.Error(ScreenError(code = "position_audit_ignored_by_harness", retryable = false))
+        }
+        reads += Read(reason, byHarness = false, rowIds = rowIds)
         return awaitAnswer()
     }
 
@@ -1062,7 +1076,10 @@ private fun inPlaceCheckMismatches(where: String, expected: List<ActivityRowInPl
 private fun TestScope.runInPlaceCheckCase(case: ActivityRowContractCase): List<String> {
     val failures = mutableListOf<String>()
     val sent = mutableListOf<ActivityInPlaceCheck>()
-    val h = loadedHarness(case.given.row!!.toChannelRow()) { _, check -> sent += check }
+    val h =
+        loadedHarness(case.given.row!!.toChannelRow()) { _, check ->
+            if (check.trigger != InboxRefreshTrigger.PositionAudit) sent += check
+        }
     val shown = activityRowMismatches("as served", case.given.row.toExpectation(), h.observed())
     if (shown.isNotEmpty()) return listOf("the harness did not show the given row: $shown")
 
