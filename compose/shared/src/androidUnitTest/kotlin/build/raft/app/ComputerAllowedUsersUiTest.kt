@@ -385,7 +385,7 @@ class ComputerAllowedUsersUiTest {
                                 ),
                             canViewPrivateAgentSurfaces = { _, _ -> true },
                             canManageAgent = { _, _ -> true },
-                            machineStatusRow = { MembersMachineStatusRow.None },
+                            machineStatusRow = { MembersMachineStatusRow.NoComputer },
                             offlineComputerInputs = MembersAgentOfflineComputerInputs(machines = emptyList()),
                             remoteControls = MembersAgentRemoteControls(serverRole = "member", turnStopStore = null),
                             actions =

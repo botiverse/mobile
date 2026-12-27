@@ -26,6 +26,7 @@ import build.raft.app.model.ServerId
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
 import build.raft.app.network.sync.DiagnosticFeatureFlagScope
+import build.raft.app.network.sync.ReadStateV1DiagnosticOverrideController
 import build.raft.app.recordComputerAllowedUsersFlagDecision
 import build.raft.app.resolveComputerAllowedUsersFlag
 import build.raft.app.shouldShowComputerPlacementSection
@@ -104,7 +105,11 @@ class ComputerAllowedUsersTest {
         assertTrue(flags.isComputerAllowedUsersEnabled(ServerId("srv-on")))
         assertFalse(flags.isComputerAllowedUsersEnabled(ServerId("srv-off")))
 
-        val registry = DiagnosticFeatureFlagOverrideRegistry()
+        val registry =
+            DiagnosticFeatureFlagOverrideRegistry(
+                nowMillis = { 1_000L },
+                readStateController = ReadStateV1DiagnosticOverrideController { 1_000L },
+            )
         val scope =
             DiagnosticFeatureFlagScope(
                 environmentId = "https://raft.example",
