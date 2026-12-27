@@ -37,7 +37,9 @@ import build.raft.app.data.SettingsComputerRestartProgress
 import build.raft.app.data.SettingsComputerSizeStatusSnapshot
 import build.raft.app.data.SettingsComputerUpgradeRequestSnapshot
 import build.raft.app.resources.*
-import build.raft.app.settings.LocalRaftSettingsWideDetail
+import build.raft.app.nav.LocalRaftPaneContext
+import build.raft.app.nav.RaftPaneContext
+import build.raft.app.nav.RaftPanePlacement
 import build.raft.app.settings.SettingsDetailShell
 import build.raft.app.data.SettingsComputerSnapshot
 import build.raft.app.data.SettingsComputerVersionGateSnapshot
@@ -201,7 +203,17 @@ private fun captureComputersRack(
                 pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) })
             }
         activity.setContent {
-            CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager), LocalRaftSettingsWideDetail provides wide) {
+            val paneContext =
+                if (wide) {
+                    RaftPaneContext(
+                        placement = RaftPanePlacement.DetailSubStack,
+                        depth = 1,
+                        topBarCleared = true,
+                    )
+                } else {
+                    RaftPaneContext.Default
+                }
+            CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager), LocalRaftPaneContext provides paneContext) {
                 ComputersListVisualContent(appearance, view, wide, toolbar, loading, pendingUsage)
             }
         }

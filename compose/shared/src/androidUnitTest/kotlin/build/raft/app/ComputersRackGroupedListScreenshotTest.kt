@@ -3,7 +3,9 @@ package build.raft.app
 import build.raft.app.data.AppLocale
 import build.raft.app.resources.StringDesc
 import build.raft.app.data.stringDescLocaleType
-import build.raft.app.settings.LocalRaftSettingsWideDetail
+import build.raft.app.nav.LocalRaftPaneContext
+import build.raft.app.nav.RaftPaneContext
+import build.raft.app.nav.RaftPanePlacement
 import androidx.compose.runtime.CompositionLocalProvider
 import build.raft.designsystem.theme.RaftAppearance
 import kotlin.test.Test
@@ -50,7 +52,17 @@ class ComputersRackGroupedListScreenshotTest {
     private fun capture(name: String, wide: Boolean) {
         StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
         RaftRobolectricScreenshot.capture(name, RaftAppAppearance.Dark, reportDir = "build/reports/home-screenshots", activities = activities) {
-            CompositionLocalProvider(LocalRaftSettingsWideDetail provides wide) {
+            val paneContext =
+                if (wide) {
+                    RaftPaneContext(
+                        placement = RaftPanePlacement.DetailSubStack,
+                        depth = 1,
+                        topBarCleared = true,
+                    )
+                } else {
+                    RaftPaneContext.Default
+                }
+            CompositionLocalProvider(LocalRaftPaneContext provides paneContext) {
                 ComputersRackGroupedListFixture.Content(RaftAppearance.Dark, summaryInHeader = wide)
             }
         }

@@ -137,8 +137,7 @@ internal class RaftCmpJsbStandardHost(
 
 /**
  * Returns a [JsbStandardHost] delegating all methods to `this` while routing `nav.close` to
- * [onClose] (used when a wide split-pane Settings detail supplies `LocalRaftSettingsWideDetailClose`
- * so closing the embedded web detail does not dismiss the whole Settings route).
+ * [onClose] (for tests or embedded hosts that override container close behavior).
  */
 internal fun JsbStandardHost.withCloseOverride(onClose: () -> Unit): JsbStandardHost =
     object : JsbStandardHost by this {

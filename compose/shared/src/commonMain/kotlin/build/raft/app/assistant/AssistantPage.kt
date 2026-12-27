@@ -57,13 +57,11 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.RaftTimeFormat24Hour
 import build.raft.app.model.ServerId
 import build.raft.app.settings.AppShellThreadTimeContext
-import build.raft.app.settings.LocalRaftSettingsWideDetailClose
 import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.settings.buildAppShellThreadPayload
 import build.raft.app.settings.openRaftUpgradeDialog
 import build.raft.app.settings.openSettingsBillingPage
 import build.raft.app.settings.settingsBillingOffersUpgrade
-import build.raft.app.settings.settingsPageClose
 import build.raft.app.settings.settingsStandalonePageData
 import build.raft.app.settings.threadTimeCapabilities
 import build.raft.app.shell.RaftChildPage
@@ -171,10 +169,10 @@ internal fun AssistantRoute() {
     val sharedStores = remember(bridge) { RaftSharedStoreRegistry.get(bridge) }
     val authStore = remember(sharedStores, storeScope) { sharedStores.authStore(storeScope) }
     val store = remember(sharedStores, storeScope) { sharedStores.myAssistantStore(storeScope) }
-    // Beside the wide rail the page is the content area's (no Back; "close" leaves it for the tab under it).
-    val wideDetailClose = LocalRaftSettingsWideDetailClose.current
+    // Beside the wide rail the page runs in RaftPaneNavDisplay, which routes closePage() to leaving
+    // the rail-inline destination instead of closing the shell window.
     val closePage: () -> Unit = {
-        settingsPageClose(wideDetailClose) { pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage() }
+        pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage()
     }
     val session by produceState<AssistantPageSession?>(null, authStore) {
         val read = runCatchingPreservingCancellation { authStore.readSession() }.getOrNull()

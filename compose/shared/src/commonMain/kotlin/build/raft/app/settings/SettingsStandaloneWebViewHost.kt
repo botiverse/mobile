@@ -100,7 +100,9 @@ import build.raft.app.compat.module.RouterModule
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.Pager
 import build.raft.app.currentAttachmentOwnerLease
+import build.raft.app.nav.ProvideRaftPushedPaneDepth
 import build.raft.app.nav.RAFT_REPLACE_CURRENT_PAGE
+import build.raft.app.nav.raftEffectivePaneContext
 import build.raft.app.optString
 import build.raft.app.shell.raftBottomSafeAreaPadding
 import build.raft.app.shell.raftPageWindowTopSafeAreaPadding
@@ -315,11 +317,8 @@ private fun SettingsWebViewScreen() {
         remember(pager.pageData.params) {
             settingsWebViewSurfaceFromPageData(pager.pageData.params)
         }
-    val wideDetailClose = LocalRaftSettingsWideDetailClose.current
     // A Settings search result opens the web page at its setting (`#<id>`, web useScrollToSettingsSection).
     val searchAnchor = remember(pager.pageData.params) { settingsSearchAnchorFromPageData(pager.pageData.params) }
-    fun closeSection() =
-        settingsPageClose(wideDetailClose) { pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage() }
     when (surface) {
         SettingsWebViewSurface.Onboarding,
         // The Artifact viewer is its own page (RAFT_ARTIFACT_VIEWER_PAGE), never a Settings route.
@@ -578,17 +577,17 @@ internal fun SettingsWebViewPageScaffold(
         bodyReady = true
     }
 
-    // In the wide Settings detail pane the page is the pane's content: no Back of its own unless the
-    // web page has history, closing returns to the default section (SettingsWideSplit.kt).
+    // Driven by LocalRaftPaneContext (RaftPaneNavDisplay): at depth 1 of a wide DetailSubStack
+    // pane there is no root Back unless the web page has history; at depth > 1 (e.g. Account ->
+    // Data & Privacy / Account Deletion) ‹ pops WebView history first, then pops the pane sub-stack.
     // As a promoted phone bottom-bar tab (`LocalRaftPhoneTabRoot`), suppress root Back while keeping
     // the phone status-bar inset and optional floating tab-bar clearance.
-    val wideDetail = LocalRaftSettingsWideDetail.current
+    val paneContext = raftEffectivePaneContext()
     val phoneTabRoot = LocalRaftPhoneTabRoot.current
-    val suppressRootBack = wideDetail || phoneTabRoot
-    val wideDetailClose = LocalRaftSettingsWideDetailClose.current
+    val suppressRootBack = !paneContext.headChrome().showBack || phoneTabRoot
 
     fun closePage() {
-        settingsPageClose(wideDetailClose) { pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage() }
+        pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage()
     }
 
     fun goBackOrClose() {
@@ -619,21 +618,26 @@ internal fun SettingsWebViewPageScaffold(
         // This wrapper, rather than RaftTopPageHeader's inner content Box, is the sibling of the
         // WebView body. The layer must live here so it can order those two layout siblings.
         Box(modifier = Modifier.fillMaxWidth().zIndex(SETTINGS_WEB_VIEW_HEADER_Z_INDEX)) {
-            RaftTopPageHeader(
-                title =
-                    if (headerFollowsDocumentTitle) {
-                        headerTitleState.displayTitle(title)
-                    } else {
-                        title
-                    },
-                iconName = iconName,
-                backgroundColor = RaftTheme.colors.layerCanvas,
-                applyTopSafeArea = !wideDetail,
-                onBack = if (settingsWebViewHandlesBack(suppressRootBack, navigationState.canGoBack)) ::goBackOrClose else null,
-                trailingContent = trailingContent,
-                nativeActions = nativeActions,
-                topLevelPage = LocalRaftAppShellTopLevelPage.current,
-            )
+            ProvideRaftPushedPaneDepth(
+                pushed = suppressRootBack && navigationState.canGoBack,
+                onNavigateBack = ::goBackOrClose,
+            ) {
+                RaftTopPageHeader(
+                    title =
+                        if (headerFollowsDocumentTitle) {
+                            headerTitleState.displayTitle(title)
+                        } else {
+                            title
+                        },
+                    iconName = iconName.takeUnless { paneContext.isEmbeddedInWidePane || phoneTabRoot },
+                    backgroundColor = RaftTheme.colors.layerCanvas,
+                    applyTopSafeArea = !paneContext.topBarCleared,
+                    onBack = if (settingsWebViewHandlesBack(suppressRootBack, navigationState.canGoBack)) ::goBackOrClose else null,
+                    trailingContent = trailingContent,
+                    nativeActions = nativeActions,
+                    topLevelPage = LocalRaftAppShellTopLevelPage.current,
+                )
+            }
         }
         // One load line for the body: it stays composed while the placeholder gives way to the page.
         RaftWebPageLoadLineHost(

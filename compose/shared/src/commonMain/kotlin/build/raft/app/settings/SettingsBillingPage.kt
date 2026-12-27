@@ -28,6 +28,7 @@ import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.get
 import build.raft.app.iconName
 import build.raft.app.members.iconName
+import build.raft.app.nav.raftEffectivePaneContext
 import build.raft.app.raftPlatformFollowsAppStoreBillingRules
 import build.raft.app.shell.raftShellStoreScope
 import build.raft.app.compat.pager.Pager
@@ -339,18 +340,18 @@ internal fun settingsBillingExternalWebUrl(
  */
 @Composable
 internal fun SettingsBillingExternalPage(pager: Pager) {
-    val wideDetail = LocalRaftSettingsWideDetail.current
-    val wideDetailClose = LocalRaftSettingsWideDetailClose.current
+    val paneContext = raftEffectivePaneContext()
+    val showBack = paneContext.headChrome().showBack
     val storeScope = pager.pageData.params.raftShellStoreScope(RaftShellStoreScope.Legacy.shellInstanceId)
-    fun close() = settingsPageClose(wideDetailClose) { pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage() }
-    RaftBackHandler(enabled = !wideDetail, label = "settings_billing_external", blocksBackSwipe = false, onBack = ::close)
+    fun close() = pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage()
+    RaftBackHandler(enabled = showBack, label = "settings_billing_external", blocksBackSwipe = false, onBack = ::close)
     Column(modifier = Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) {
         RaftTopPageHeader(
             title = stringResource(Res.string.settings_billing_title),
-            iconName = RaftLucideIconName.CreditCard,
+            iconName = RaftLucideIconName.CreditCard.takeUnless { paneContext.isEmbeddedInWidePane },
             backgroundColor = RaftColor.SurfaceWhite,
-            applyTopSafeArea = !wideDetail,
-            onBack = if (wideDetail) null else ::close,
+            applyTopSafeArea = !paneContext.topBarCleared,
+            onBack = if (showBack) ::close else null,
         )
         SettingsBillingExternalPane(onOpenInBrowser = { pager.openSettingsBillingInBrowser(storeScope) })
     }

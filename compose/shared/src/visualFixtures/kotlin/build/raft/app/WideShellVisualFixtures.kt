@@ -65,7 +65,7 @@ import build.raft.app.settings.SettingsDetailShell
 import build.raft.app.settings.RaftSettingsSearchContext
 import build.raft.app.settings.SettingsNativeDetailPage
 import build.raft.app.settings.SettingsSearchHost
-import build.raft.app.settings.SettingsWideListDetail
+import build.raft.app.settings.SettingsWideFixtureListDetail
 import build.raft.app.settings.appShellSettingsHomePayload
 import build.raft.app.settings.iconName
 import build.raft.app.settings.observe
@@ -676,13 +676,12 @@ private fun WideSettingsAppearance() {
     // Notifications, App authorizations) and Appearance's "Theme on <server>" row instead of its own
     // Light / Dark card (settingsAppearanceShowsModeCard) come from the session's current server.
     val session = wideSettingsSession
-    SettingsWideListDetail(
+    SettingsWideFixtureListDetail(
         payload = appShellSettingsHomePayload(session = session, imBridgesEnabled = false, billingOpensExternally = false, serverRole = "owner"),
         widths = remember { RaftListPaneWidths(store = null) },
         active = true,
         picked = SettingsNativeDetailPage.Appearance.key,
         onPick = {},
-        onBackToDefault = {},
         detailBottomInset = 0.dp,
         bottomContentPadding = 0.dp,
         // Search settings on top of the list, as SettingsHomePage passes it: an empty field, nothing searched.

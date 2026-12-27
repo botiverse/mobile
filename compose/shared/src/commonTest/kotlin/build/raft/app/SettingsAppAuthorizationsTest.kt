@@ -12,8 +12,6 @@ import build.raft.app.settings.SETTINGS_WEB_VIEW_PAGE
 import build.raft.app.settings.SettingsDestinationAppAuthorizations
 import build.raft.app.settings.SettingsNativeDetailPage
 import build.raft.app.settings.SettingsWebViewSurface
-import build.raft.app.settings.SettingsWidePick
-import build.raft.app.settings.SettingsWideWebDetailKeys
 import build.raft.app.settings.appShellNotificationAppTarget
 import build.raft.app.settings.raftSettingsSearchPlacements
 import build.raft.app.settings.searchSettings
@@ -22,8 +20,8 @@ import build.raft.app.settings.settingsAppAuthorizationsWebViewUrl
 import build.raft.app.settings.settingsHomeRowKeys
 import build.raft.app.settings.settingsSearchAliases
 import build.raft.app.settings.settingsWebViewSurfaceFromPageData
-import build.raft.app.settings.settingsWideDetailPage
-import build.raft.app.settings.settingsWidePick
+import build.raft.app.settings.settingsWideOpensInPane
+import build.raft.app.settings.settingsWideSectionPage
 import build.raft.app.thread.key
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -79,9 +77,8 @@ class SettingsAppAuthorizationsTest {
 
     @Test
     fun wideSplitOpensAppAuthorizationsInTheDetailPane() {
-        assertTrue(SettingsDestinationAppAuthorizations in SettingsWideWebDetailKeys)
-        assertEquals(SettingsWidePick.Detail(SettingsDestinationAppAuthorizations), settingsWidePick(SettingsDestinationAppAuthorizations))
-        val page = settingsWideDetailPage(SettingsDestinationAppAuthorizations, RaftShellStoreScope.create("shell-authz"))
+        assertTrue(settingsWideOpensInPane(SettingsDestinationAppAuthorizations))
+        val page = settingsWideSectionPage(SettingsDestinationAppAuthorizations, RaftShellStoreScope.create("shell-authz"))
         assertEquals(SETTINGS_WEB_VIEW_PAGE, page?.first)
         assertEquals(SettingsWebViewSurface.AppAuthorizations, page?.second?.let(::settingsWebViewSurfaceFromPageData))
     }

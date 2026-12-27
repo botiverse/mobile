@@ -15,7 +15,7 @@ import build.raft.app.settings.settingsHomeRowKeys
 import build.raft.app.settings.settingsSearchAnchorFromPageData
 import build.raft.app.settings.settingsSearchSeekStep
 import build.raft.app.settings.settingsSearchWebUrlWithAnchor
-import build.raft.app.settings.settingsWideDetailPage
+import build.raft.app.settings.settingsWideSectionPage
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -148,7 +148,7 @@ class RaftSettingsSearchIndexTest {
             ),
         )
         assertEquals("https://raft.build/settings/billing", settingsSearchWebUrlWithAnchor("https://raft.build/settings/billing", null))
-        val wide = settingsWideDetailPage(SettingsDestinationAdministration, build.raft.app.data.RaftShellStoreScope.Legacy, anchor = SettingsSearchAnchorRequest("plan", 3))
+        val wide = settingsWideSectionPage(SettingsDestinationAdministration, build.raft.app.data.RaftShellStoreScope.Legacy, anchor = SettingsSearchAnchorRequest("plan", 3))
         assertEquals("plan", wide?.second?.let(::settingsSearchAnchorFromPageData)?.id)
     }
 
