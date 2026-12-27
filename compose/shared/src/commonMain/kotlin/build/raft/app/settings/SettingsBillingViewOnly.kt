@@ -53,6 +53,7 @@ import build.raft.app.members.membersLocalizedDate
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.civilDateFromEpochDay
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
+import build.raft.app.nav.raftEffectivePaneContext
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftBadgeVariant
@@ -478,10 +479,10 @@ private fun settingsBillingSeatCount(count: Int): String =
 
 @Composable
 internal fun SettingsBillingViewOnlyPage(pager: Pager) {
-    val wideDetail = LocalRaftSettingsWideDetail.current
-    val wideDetailClose = LocalRaftSettingsWideDetailClose.current
-    fun close() = settingsPageClose(wideDetailClose) { pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage() }
-    RaftBackHandler(enabled = !wideDetail, label = "settings_billing_view_only", blocksBackSwipe = false, onBack = ::close)
+    val paneContext = raftEffectivePaneContext()
+    val showBack = paneContext.headChrome().showBack
+    fun close() = pager.acquireModule<RouterModule>(RouterModule.MODULE_NAME).closePage()
+    RaftBackHandler(enabled = showBack, label = "settings_billing_view_only", blocksBackSwipe = false, onBack = ::close)
     val bridge = Utils.bridgeModule(pager.pagerId)
     val environment = rememberStandaloneSettingsEnvironment(pager, bridge)
     val settingsViewModel: SharedSettingsViewModel =
@@ -499,10 +500,10 @@ internal fun SettingsBillingViewOnlyPage(pager: Pager) {
     Column(modifier = Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) {
         RaftTopPageHeader(
             title = stringResource(Res.string.settings_billing_title),
-            iconName = RaftLucideIconName.CreditCard,
+            iconName = RaftLucideIconName.CreditCard.takeUnless { paneContext.isEmbeddedInWidePane },
             backgroundColor = RaftColor.SurfaceWhite,
-            applyTopSafeArea = !wideDetail,
-            onBack = if (wideDetail) null else ::close,
+            applyTopSafeArea = !paneContext.topBarCleared,
+            onBack = if (showBack) ::close else null,
         )
         SettingsBillingViewOnlyContent(
             billing = settingsState.billing,

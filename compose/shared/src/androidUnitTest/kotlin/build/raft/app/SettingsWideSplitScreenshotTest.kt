@@ -28,7 +28,7 @@ import build.raft.app.settings.SettingsDestinationImBridges
 import build.raft.app.settings.SettingsDetailShell
 import build.raft.app.settings.SettingsWebViewPageScaffold
 import build.raft.app.settings.SettingsWebViewSurface
-import build.raft.app.settings.SettingsWideListDetail
+import build.raft.app.settings.SettingsWideFixtureListDetail
 import build.raft.app.settings.appShellSettingsHomePayload
 import build.raft.app.settings.iconName
 import build.raft.app.shell.LocalRaftAppShellTopBar
@@ -68,7 +68,7 @@ class SettingsWideSplitScreenshotTest {
 
     @Composable
     private fun WideSettings(picked: String?, imBridgesEnabled: Boolean = false, iosBilling: IosBillingPresentation? = null) {
-        SettingsWideListDetail(
+        SettingsWideFixtureListDetail(
             payload =
                 appShellSettingsHomePayload(
                     session = null,
@@ -81,7 +81,6 @@ class SettingsWideSplitScreenshotTest {
             active = true,
             picked = picked,
             onPick = {},
-            onBackToDefault = {},
             detailBottomInset = 0.dp,
             bottomContentPadding = 0.dp,
             detailPane = { key, modifier ->

@@ -3,6 +3,9 @@ package build.raft.app.settings
 import build.raft.designsystem.theme.RaftTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import build.raft.app.nav.raftEffectivePaneContext
+import build.raft.designsystem.theme.RaftPointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -58,9 +61,11 @@ internal fun SettingsDetailShell(
     imePaddingEnabled: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    // The wide Settings detail pane (SettingsWideListDetail): the list beside it is the way back,
-    // so no Back, and the head sits under the wide top bar (no status-bar inset).
-    val wideDetail = LocalRaftSettingsWideDetail.current
+    // The wide detail pane (RaftPaneNavDisplay) provides LocalRaftPaneContext: depth == 1 has no
+    // Back (the sidebar list / rail is the way out), depth > 1 shows ‹ only (never ×), and
+    // topBarCleared suppresses the status-bar inset under the wide top bar.
+    val paneContext = raftEffectivePaneContext()
+    val embeddedInWidePane = paneContext.isEmbeddedInWidePane
     val phoneTabRoot = LocalRaftPhoneTabRoot.current
     val imeCoordinator = remember { RaftImeViewportCoordinator() }
     val dismissKeyboard = rememberRaftKeyboardDismiss()
@@ -68,6 +73,12 @@ internal fun SettingsDetailShell(
         dismissKeyboard()
         onBack()
     }
+    val headerBack: (() -> Unit)? =
+        if (phoneTabRoot) {
+            null
+        } else {
+            paneContext.resolveBackAction(handleBack)
+        }
     val shellBody: @Composable (Modifier) -> Unit = { hostModifier ->
         Column(modifier = hostModifier.fillMaxSize().background(RaftColor.Canvas)) {
             RaftTopPageHeader(
@@ -75,11 +86,11 @@ internal fun SettingsDetailShell(
                 subtitle = subtitle,
                 // Web SettingsPanel's PanelHeader has no icon tile: where no Back leads the head (the
                 // wide detail pane, the phone Settings tab), the title starts on the head's margin.
-                iconName = iconName.takeUnless { wideDetail || phoneTabRoot },
+                iconName = iconName.takeUnless { embeddedInWidePane || phoneTabRoot },
                 backgroundColor = RaftColor.SurfaceWhite,
-                applyTopSafeArea = applyTopSafeArea && !wideDetail,
+                applyTopSafeArea = applyTopSafeArea && !paneContext.topBarCleared,
                 headerHeight = headerHeight,
-                onBack = settingsDetailHeaderBack(handleBack, wideDetail || phoneTabRoot),
+                onBack = headerBack,
                 titleContent = titleContent,
                 trailingContent = if (trailingContent != null) {
                     { trailingContent() }
@@ -142,6 +153,33 @@ internal fun SettingsSharedPlaceholder(
     }
 }
 
-/** The Back a Settings page head shows: its own on the phone, none in the wide detail pane. */
+/**
+ * A settings page's side padding: web SettingsPanel `px-4 md:px-(--surface-inset)`, so 16 on a
+ * phone and, in the wide detail pane, 20 by touch and 16 under a mouse.
+ */
+@Composable
+internal fun settingsPageHorizontalPadding(): Dp =
+    if (raftEffectivePaneContext().isEmbeddedInWidePane && RaftTheme.pointerInput != RaftPointerInput.Fine) 20.dp else 16.dp
+
+/**
+ * True when a page (`Artifacts`, `Computers`, `Apps`) is hosted directly as a top-level phone
+ * bottom-bar tab (`tab_bar_places_v0`): the phone keeps its status-bar top safe area and compact
+ * phone layout while suppressing its root Back button.
+ */
+internal val LocalRaftPhoneTabRoot = staticCompositionLocalOf { false }
+
+/**
+ * Scrollable bottom content inset (dp) reserved for the phone bottom tab bar while hosted inside
+ * [LocalRaftPhoneTabRoot]; `null` elsewhere so pushed pages keep their default bottom safe area.
+ */
+internal val LocalRaftPhoneTabRootBottomInset = staticCompositionLocalOf<Dp?> { null }
+
+/**
+ * Extra bottom clearance (dp) for full-height embedded WebView pages hosted inside
+ * [LocalRaftPhoneTabRoot] (non-zero only when a floating native bottom tab bar overlays content).
+ */
+internal val LocalRaftPhoneTabRootWebViewBottomInset = staticCompositionLocalOf<Dp?> { null }
+
+/** The Back a Settings page head shows: its own when allowed, none when suppressed. */
 internal fun settingsDetailHeaderBack(onBack: () -> Unit, wideDetail: Boolean): (() -> Unit)? =
     onBack.takeUnless { wideDetail }

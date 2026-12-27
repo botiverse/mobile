@@ -126,8 +126,8 @@ internal fun appShellRailInlinePage(
     timeContext: AppShellThreadTimeContext? = null,
 ): Pair<String, JSONObject>? =
     when (railInlineSecondaryDestination) {
-        AppShellRailComputersKey -> settingsWideDetailPage(SettingsDestinationComputers, storeScope)
-        AppShellRailAppsKey -> settingsWideDetailPage(SettingsDestinationConnectedApps, storeScope)
+        AppShellRailComputersKey -> settingsWideSectionPage(SettingsDestinationComputers, storeScope)
+        AppShellRailAppsKey -> settingsWideSectionPage(SettingsDestinationConnectedApps, storeScope)
         // Its head without Back (the rail is the way out), as Computers.
         AppShellRailArtifactsKey -> ARTIFACTS_HOME_PAGE to artifactsHomePageData(storeScope)
         // Its head without Back too; its gear and its DM as on the phone's page.

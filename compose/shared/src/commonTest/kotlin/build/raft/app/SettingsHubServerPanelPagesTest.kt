@@ -12,11 +12,10 @@ import build.raft.app.settings.SettingsDestinationComputers
 import build.raft.app.settings.SettingsDestinationConnectedApps
 import build.raft.app.settings.SettingsDestinationRecap2026
 import build.raft.app.settings.SettingsDestinationStorage
-import build.raft.app.settings.SettingsWidePick
 import build.raft.app.settings.isRecap2026EntryEligible
 import build.raft.app.settings.settingsHomeRowKeys
 import build.raft.app.settings.settingsRecap2026Enabled
-import build.raft.app.settings.settingsWidePick
+import build.raft.app.settings.settingsWideOpensInPane
 import build.raft.app.shell.RaftAppDestination
 import build.raft.app.shell.RaftServerMenuEntry
 import build.raft.app.shell.raftServerMenuEntriesFor
@@ -81,7 +80,7 @@ class SettingsHubServerPanelPagesTest {
         assertEquals(SettingsDestinationAccount, enabledPhone[0])
         assertEquals(1, enabledWide.indexOf(SettingsDestinationRecap2026))
         // Recap opens as a full-screen in-app web page over the shell on wide layouts too.
-        assertEquals(SettingsWidePick.Push, settingsWidePick(SettingsDestinationRecap2026))
+        assertFalse(settingsWideOpensInPane(SettingsDestinationRecap2026))
 
         val flags =
             SharedServerFeatureFlags(

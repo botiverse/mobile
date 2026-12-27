@@ -19,7 +19,6 @@ import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
 import build.raft.app.network.sync.DiagnosticFeatureFlagScope
 import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
-import build.raft.app.settings.LocalRaftSettingsWideDetailClose
 import build.raft.app.thread.key
 import build.raft.webcontainer.WEB_MEDIA_CAPTURE_DENIED_REASON
 import build.raft.webcontainer.WebContainerConfig
@@ -693,18 +692,7 @@ internal fun RaftWebContainerAdaptedHost(
     modifier: Modifier,
 ) {
     val isDarkTheme = RaftAppThemeState.isDark
-    val baseStandardJsbHost = LocalRaftWebContainerJsbHost.current
-    val wideDetailClose = LocalRaftSettingsWideDetailClose.current
-    val hasWideDetailClose = wideDetailClose != null
-    val latestWideDetailClose by rememberUpdatedState(wideDetailClose)
-    val standardJsbHost =
-        remember(baseStandardJsbHost, hasWideDetailClose) {
-            when {
-                baseStandardJsbHost == null -> null
-                hasWideDetailClose -> baseStandardJsbHost.withCloseOverride { latestWideDetailClose?.invoke() }
-                else -> baseStandardJsbHost
-            }
-        }
+    val standardJsbHost = LocalRaftWebContainerJsbHost.current
     val offlineBundleSpec = LocalRaftWebContainerOfflineBundle.current
     val customResourceInterceptor = LocalRaftWebContainerResourceInterceptor.current
     val platformResourceInterceptor = rememberRaftWebContainerPlatformResourceInterceptor()

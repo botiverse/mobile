@@ -50,6 +50,7 @@ import build.raft.app.RaftAttachmentOpenResultTerms
 import build.raft.app.shell.RAFT_SHELL_INSTANCE_ID
 import build.raft.app.shell.RAFT_SHELL_SERVER_ID
 import build.raft.app.RaftAppSpacing
+import build.raft.app.nav.ProvideRaftPushedPaneDepth
 import build.raft.app.RaftBackHandler
 import build.raft.app.RaftCenteredLoading
 import build.raft.app.RaftColor
@@ -776,6 +777,7 @@ internal fun SettingsFeedbackTicketsScreen(
         )
     val showListBehindDetailForBackSwipe = inPlaceDetail && LocalRaftBackSwipeRegions.current != null
     val ticket = detail?.ticket
+    ProvideRaftPushedPaneDepth(pushed = inPlaceDetail, onNavigateBack = actions.onBack) {
     SettingsDetailShell(
         title = ticket?.title?.ifBlank { null } ?: stringResource(Res.string.settings_feedback_title),
         subtitle = "",
@@ -856,6 +858,7 @@ internal fun SettingsFeedbackTicketsScreen(
         } else {
             FeedbackTicketDetail(detail, timeContext, actions, replyComposer, bottomContentPadding, ownClient = ownClient, onOpenCloseDialog = openCloseDialog)
         }
+    }
     }
     if (detail != null && closeDialogOpen) {
         // A finished close shuts the dialog.

@@ -62,7 +62,7 @@ import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.model.ActivityChanged
 import build.raft.app.model.ServerId
 import build.raft.app.resources.*
-import build.raft.app.settings.LocalRaftSettingsWideDetail
+import build.raft.app.nav.raftEffectivePaneContext
 import build.raft.app.settings.currentServerSummary
 import build.raft.app.settings.settingsStandalonePageData
 import build.raft.app.settings.standaloneSettingsWebBaseUrl
@@ -297,7 +297,7 @@ internal fun ArtifactsHomeRoute(pageVisibleResumeTick: Int = 0, pageVisible: Boo
     val openArtifactWebPage = rememberRaftWebPageOpener()
     val webBaseUrl = remember(sharedStores) { standaloneSettingsWebBaseUrl(sharedStores.apiEnvironmentStore) }
     val windowWidth = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
-    val wide = LocalRaftSettingsWideDetail.current || windowWidth.value >= DualPaneMinimumWidthDp
+    val wide = raftEffectivePaneContext().isEmbeddedInWidePane || windowWidth.value >= DualPaneMinimumWidthDp
     var artifactPane by remember { mutableStateOf(RaftArtifactColumnPane()) }
     val splitExpand = remember { RaftPaneGridExpand() }
     var wasSplitOpen by remember { mutableStateOf(false) }

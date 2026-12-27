@@ -37,7 +37,7 @@ import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.ServerId
 import build.raft.app.resources.*
-import build.raft.app.settings.LocalRaftSettingsWideDetail
+import build.raft.app.nav.raftEffectivePaneContext
 import build.raft.app.settings.settingsStandalonePageData
 import build.raft.app.shell.openRaftPage
 import build.raft.app.shell.raftBottomSafeAreaPadding
@@ -223,7 +223,7 @@ private fun AgentMigrationLogRoute() {
                     .filter { it.kind == MemberKind.Agent }
                     .associate { it.id.value to AgentMigrationLogAgent(it.id.value, it.displayName.ifBlank { it.handle }, it.membersComputerId?.takeIf(String::isNotBlank)) }
             },
-        wide = LocalRaftSettingsWideDetail.current || windowWidth.value >= DualPaneMinimumWidthDp,
+        wide = raftEffectivePaneContext().isEmbeddedInWidePane || windowWidth.value >= DualPaneMinimumWidthDp,
         onIntent = viewModel::dispatch,
         onOpenAgent = { openMember(it, MemberKind.Agent) },
         onOpenPerson = { openMember(it, MemberKind.Human) },

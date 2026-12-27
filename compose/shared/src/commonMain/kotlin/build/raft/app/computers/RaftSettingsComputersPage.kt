@@ -9,8 +9,8 @@ import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.LocalRaftSafeAreaInsets
 import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.app.resources.*
+import build.raft.app.nav.raftEffectivePaneContext
 import build.raft.app.settings.LocalRaftPhoneTabRootBottomInset
-import build.raft.app.settings.LocalRaftSettingsWideDetail
 import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.settings.SettingsDetailShell
 import build.raft.app.settings.StandaloneSettingsEffectHandler
@@ -685,7 +685,7 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
     // Wide (the shell's content area / the wide Settings pane): the web's desktop head, the title
     // and the counts beside it only (web ComputersRackOverview, slock #14149); Cards / List and Add
     // Computer are at the toolbar's end on every width. The phone keeps the counts on a first row.
-    val wideHead = LocalRaftSettingsWideDetail.current
+    val wideHead = raftEffectivePaneContext().isEmbeddedInWidePane
     val computersTitle = stringResource(Res.string.settings_computers_title)
     SettingsDetailShell(
         title = computersTitle,
