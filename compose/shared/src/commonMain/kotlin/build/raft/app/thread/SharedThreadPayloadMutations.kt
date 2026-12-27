@@ -2,6 +2,8 @@ package build.raft.app.thread
 
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.canRetainThreadPageFor
+import build.raft.app.normalizedNonDmChannelTypeOrNull
+import build.raft.app.parsedThreadParentSurfaceKindOrNull
 import build.raft.app.data.DataResult
 import build.raft.app.data.isAuthSessionError
 import build.raft.app.data.isOlderMessageCardRevision
@@ -58,8 +60,27 @@ internal fun RaftThreadScreenPayload.withContentSliceFrom(patch: RaftThreadScree
             },
         status = patch.status,
         backgroundRefreshing = patch.backgroundRefreshing,
-        // A loaded page says whether the channel is archived (archive / unarchive flip it); a
+        // A loaded page says whether the channel is archived (archive / unarchive flip it) and
+        // its current visibility (`channelKind` / `parentChannelKind` / `memberScopedMentions`); a
         // loading or failed patch keeps what the page knew.
+        channelKind =
+            if (acceptsPatchHeader && patch.isLoadedContentFrame() && surfaceKind == RaftThreadSurfaceKind.Channel) {
+                patch.channelKind
+            } else {
+                channelKind
+            },
+        parentChannelKind =
+            if (acceptsPatchHeader && patch.isLoadedContentFrame() && surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
+                patch.parentChannelKind ?: parentChannelKind
+            } else {
+                parentChannelKind
+            },
+        memberScopedMentions =
+            if (acceptsPatchHeader && patch.isLoadedContentFrame()) {
+                patch.memberScopedMentions
+            } else {
+                memberScopedMentions
+            },
         channelArchived = if (acceptsPatchHeader && patch.isLoadedContentFrame()) patch.channelArchived else channelArchived,
         channelCanUnarchive =
             if (acceptsPatchHeader && patch.isLoadedContentFrame()) patch.channelCanUnarchive else channelCanUnarchive,
@@ -178,31 +199,86 @@ internal fun RaftThreadScreenPayload.withChannelUpdateArchiveState(event: Realti
 }
 
 /**
- * Applies both archive state and channel profile (`channelName` / `channelDescription`) from a
- * live `channel:updated` row where it names this page's channel.
+ * Applies channel metadata (`name`, optional `description`, `channelType`) to an open or cached
+ * Channel or ReplyThread payload when [channelId] matches this page's channel (or a reply thread's
+ * parent channel).
+ */
+internal fun RaftThreadScreenPayload.withChannelMetadataUpdate(
+    channelId: String,
+    name: String? = null,
+    description: String? = null,
+    updateDescription: Boolean = false,
+    channelType: String? = null,
+): RaftThreadScreenPayload {
+    val cleanId = channelId.trim().takeIf { it.isNotEmpty() } ?: return this
+    if (surfaceKind == RaftThreadSurfaceKind.DirectMessage || isTaskConversationSurface()) return this
+    if (joinChannelTargetId()?.value != cleanId) return this
+    val cleanType = channelType.normalizedNonDmChannelTypeOrNull()
+    return when (surfaceKind) {
+        RaftThreadSurfaceKind.Channel -> {
+            val nextTitle =
+                name
+                    ?.trim()
+                    ?.removePrefix("#")
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: title
+            val nextSubtitle = if (updateDescription) description else subtitle
+            val nextChannelKind = cleanType ?: channelKind
+            val nextMemberScopedMentions =
+                if (cleanType != null) {
+                    cleanType == "private" || cleanType == "joint"
+                } else {
+                    memberScopedMentions
+                }
+            if (
+                nextTitle == title &&
+                nextSubtitle == subtitle &&
+                nextChannelKind == channelKind &&
+                nextMemberScopedMentions == memberScopedMentions
+            ) {
+                this
+            } else {
+                copy(
+                    title = nextTitle,
+                    subtitle = nextSubtitle,
+                    channelKind = nextChannelKind,
+                    memberScopedMentions = nextMemberScopedMentions,
+                )
+            }
+        }
+        RaftThreadSurfaceKind.ReplyThread -> {
+            if (
+                parentSurfaceKind.parsedThreadParentSurfaceKindOrNull() == RaftThreadSurfaceKind.DirectMessage ||
+                parentChannelKind.equals("dm", ignoreCase = true)
+            ) {
+                return this
+            }
+            if (cleanType == null || parentChannelKind == cleanType) {
+                this
+            } else {
+                copy(parentChannelKind = cleanType)
+            }
+        }
+        else -> this
+    }
+}
+
+/**
+ * Applies archive state, channel profile (`channelName` / `channelDescription`), and visibility
+ * (`channelType`) from a live `channel:updated` row where it names this page's channel.
  */
 internal fun RaftThreadScreenPayload.withChannelUpdate(event: RealtimeRefreshRequired): RaftThreadScreenPayload {
     if (!followsChannelUpdate(event)) return this
     val withArchive = withChannelUpdateArchiveState(event)
-    if (withArchive.surfaceKind != RaftThreadSurfaceKind.Channel) return withArchive
-    val nextTitle =
-        event.channelName
-            ?.trim()
-            ?.removePrefix("#")
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: withArchive.title
-    val nextSubtitle =
-        if (event.channelDescriptionPresent) {
-            event.channelDescription
-        } else {
-            withArchive.subtitle
-        }
-    return if (nextTitle == withArchive.title && nextSubtitle == withArchive.subtitle) {
-        withArchive
-    } else {
-        withArchive.copy(title = nextTitle, subtitle = nextSubtitle)
-    }
+    val channelId = event.channelId?.value ?: return withArchive
+    return withArchive.withChannelMetadataUpdate(
+        channelId = channelId,
+        name = event.channelName,
+        description = event.channelDescription,
+        updateDescription = event.channelDescriptionPresent,
+        channelType = event.channelType,
+    )
 }
 
 internal fun RaftThreadScreenPayload.withCanonicalConversationAccessFrom(

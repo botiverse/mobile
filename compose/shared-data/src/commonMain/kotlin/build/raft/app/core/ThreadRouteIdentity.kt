@@ -78,12 +78,35 @@ import build.raft.app.model.messageStreamChannelId
  * not have this unresolved/resolved equivalence and therefore require exact
  * identity equality.
  */
+@RaftCoreInternalApi fun String?.isRegularServerChannelKind(): Boolean {
+    val normalized = this?.trim()?.lowercase()
+    return normalized == RaftThreadSurfaceKind.Channel || normalized == "private"
+}
+
+@RaftCoreInternalApi fun areCompatibleRegularChannelKinds(left: String?, right: String?): Boolean =
+    left.isRegularServerChannelKind() && right.isRegularServerChannelKind()
+
+@RaftCoreInternalApi fun String?.normalizedNonDmChannelTypeOrNull(): String? =
+    this?.trim()?.lowercase()?.takeIf { it == RaftThreadSurfaceKind.Channel || it == "private" || it == "joint" }
+
 @RaftCoreInternalApi fun ThreadRouteIdentity.isPendingSendEquivalentTo(
     other: ThreadRouteIdentity,
 ): Boolean {
     if (!isValidPendingSendRoute() || !other.isValidPendingSendRoute()) return false
     if (surfaceKind != other.surfaceKind) return false
-    if (surfaceKind != RaftThreadSurfaceKind.ReplyThread) return this == other
+    if (surfaceKind != RaftThreadSurfaceKind.ReplyThread) {
+        if (this == other) return true
+        return surfaceKind == RaftThreadSurfaceKind.Channel &&
+            areCompatibleRegularChannelKinds(channelKind, other.channelKind) &&
+            canRenderTimelineCandidates &&
+            other.canRenderTimelineCandidates &&
+            !timelineKey.isNullOrBlank() &&
+            timelineKey == other.timelineKey &&
+            parentConversationKind == null &&
+            other.parentConversationKind == null &&
+            parentKey == null &&
+            other.parentKey == null
+    }
     // A pending send must never be admitted or consumed from an untyped reply
     // parent.  Treating null as a wildcard would let a Channel-shaped route
     // and a DM-shaped route share the same local row when one side has lost its
@@ -109,6 +132,15 @@ import build.raft.app.model.messageStreamChannelId
 
 @RaftCoreInternalApi fun ThreadRouteIdentity.canRetainThreadPageFor(incoming: ThreadRouteIdentity): Boolean {
     if (this == incoming) return true
+    if (
+        surfaceKind == RaftThreadSurfaceKind.Channel &&
+        incoming.surfaceKind == RaftThreadSurfaceKind.Channel &&
+        areCompatibleRegularChannelKinds(routeKind, incoming.routeKind) &&
+        !timelineKey.isNullOrBlank() &&
+        timelineKey == incoming.timelineKey
+    ) {
+        return true
+    }
     if (routeKind != incoming.routeKind) return false
     if (instanceKey == incoming.instanceKey) return true
     if (

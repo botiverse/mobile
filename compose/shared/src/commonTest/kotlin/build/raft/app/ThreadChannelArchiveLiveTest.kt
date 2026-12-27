@@ -4,28 +4,36 @@ import build.raft.app.SharedThreadStoreTest.Companion.basePayload
 import build.raft.app.SharedThreadStoreTest.Companion.messagesResponse
 import build.raft.app.SharedThreadStoreTest.Companion.sampleSession
 import build.raft.app.SharedThreadStoreTest.FakeThreadApi
+import build.raft.app.data.ChannelMetadataUpdatedEvent
 import build.raft.app.data.InMemoryRaftAuthSessionStore
 import build.raft.app.data.realtime.RealtimeEventMapper
 import build.raft.app.data.realtime.RealtimeSocketEvents
 import build.raft.app.model.ChannelId
 import build.raft.app.model.RealtimeRefreshRequired
 import build.raft.app.model.RealtimeRefreshScope
+import build.raft.app.model.ServerId
 import build.raft.app.resolveThreadRouteIdentity
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadPendingSendContext
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.SharedThreadDataSource
 import build.raft.app.thread.SharedThreadIntent
+import build.raft.app.thread.SharedThreadPayloadStore
 import build.raft.app.thread.SharedThreadStore
 import build.raft.app.thread.ThreadMessageDeliveryFailed
 import build.raft.app.thread.ThreadMessageDeliverySending
 import build.raft.app.thread.ThreadTransientLocalSendIdPrefix
+import build.raft.app.thread.applyRealtimeEvent
 import build.raft.app.thread.channelTaskWritesShown
 import build.raft.app.thread.resolveThreadRouteIdentity
+import build.raft.app.thread.threadComposerMemberScopedMentions
 import build.raft.app.thread.threadFooterShowsArchived
 import build.raft.app.thread.threadHeaderShowsArchivedBadge
+import build.raft.app.thread.withChannelMetadataUpdate
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -91,6 +99,155 @@ class ThreadChannelArchiveLiveTest {
         assertTrue(threadFooterShowsArchived(payload))
         // The refused message stays, failed, so its text is not lost.
         assertEquals(ThreadMessageDeliveryFailed, payload.messages.first { it.id == localId }.deliveryState)
+    }
+
+    @Test
+    fun channelVisibilityUpdatesOpenChannelMentionScopeAndCachedPayloadStore() = runTest {
+        val metadataEvents = MutableSharedFlow<ChannelMetadataUpdatedEvent>(extraBufferCapacity = 4)
+        val payloadStore = SharedThreadPayloadStore(scope = backgroundScope)
+        val dataSource =
+            testSharedThreadDataSource(
+                networkApi = FakeThreadApi(bodyText = messagesResponse("hello", channelId = "channel-1", historyLimited = false)),
+                storeScope = backgroundScope,
+                sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
+                payloadStore = payloadStore,
+            )
+        val store =
+            SharedThreadStore(
+                dataSource = dataSource,
+                scope = backgroundScope,
+                channelMetadataUpdatedEvents = metadataEvents,
+            )
+        val privateRoute = basePayload().copy(channelKind = "private", memberScopedMentions = true)
+        store.accept(SharedThreadIntent.Start(privateRoute))
+        runCurrent()
+        // Synthetic fallback snapshot (channelType == null) must preserve private route kind and mention scope.
+        assertEquals("private", store.state.value.payload.channelKind)
+        assertTrue(store.state.value.payload.memberScopedMentions)
+        assertTrue(store.state.value.payload.threadComposerMemberScopedMentions())
+
+        // Make private -> public via process SSOT event (e.g. own ChannelSettings action before socket arrives).
+        metadataEvents.tryEmit(
+            ChannelMetadataUpdatedEvent(
+                serverId = ServerId("server-1"),
+                channelId = ChannelId("channel-1"),
+                channelType = "channel",
+            )
+        )
+        runCurrent()
+        assertEquals("channel", store.state.value.payload.channelKind)
+        assertFalse(store.state.value.payload.memberScopedMentions)
+        assertFalse(store.state.value.payload.threadComposerMemberScopedMentions())
+
+        // Refresh after visibility switch must keep "channel" (lastRoutePayload updated, never reverts to "private").
+        store.accept(SharedThreadIntent.Refresh)
+        runCurrent()
+        assertEquals("channel", store.state.value.payload.channelKind)
+        assertFalse(store.state.value.payload.memberScopedMentions)
+
+        // Cross-server metadata event must be ignored.
+        metadataEvents.tryEmit(
+            ChannelMetadataUpdatedEvent(
+                serverId = ServerId("server-other"),
+                channelId = ChannelId("channel-1"),
+                channelType = "private",
+            )
+        )
+        runCurrent()
+        assertEquals("channel", store.state.value.payload.channelKind)
+
+        // Live realtime channel:updated switching public -> private updates channelKind and mention scope.
+        val livePrivate =
+            assertIs<RealtimeRefreshRequired>(
+                RealtimeEventMapper().map(
+                    RealtimeSocketEvents.ChannelUpdated,
+                    """{"channel":{"id":"channel-1","serverId":"server-1","type":"private","visitorVisible":false}}"""
+                )
+            )
+        store.accept(SharedThreadIntent.ApplyRealtimeEvent(livePrivate))
+        assertEquals("private", store.state.value.payload.channelKind)
+        assertTrue(store.state.value.payload.memberScopedMentions)
+        assertTrue(store.state.value.payload.threadComposerMemberScopedMentions())
+
+        // In-flight load replay via applyRealtimeEvent must also preserve channelType & name.
+        val replayedPublic =
+            store.state.value.payload.applyRealtimeEvent(
+                event =
+                    assertIs<RealtimeRefreshRequired>(
+                        RealtimeEventMapper().map(
+                            RealtimeSocketEvents.ChannelUpdated,
+                            """{"channel":{"id":"channel-1","serverId":"server-1","name":"renamed-public","type":"channel"}}"""
+                        )
+                    ),
+                currentUserId = "u1",
+            )
+        assertEquals("channel", replayedPublic.channelKind)
+        assertEquals("renamed-public", replayedPublic.title)
+        assertFalse(replayedPublic.memberScopedMentions)
+
+        // Task conversation payload carrying parentChannelId must NEVER be corrupted by host channel updates.
+        val taskConversation =
+            RaftThreadScreenPayload(
+                instanceId = "task-conv-1",
+                title = "Task #775",
+                subtitle = "Keep task surface",
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                channelKind = RaftTaskConversationChannelKind,
+                sourceThreadId = "task-conv-1",
+                streamChannelId = "task-conv-1",
+                parentChannelId = "channel-1",
+            )
+        val afterHostUpdate =
+            taskConversation.withChannelMetadataUpdate(
+                channelId = "channel-1",
+                name = "renamed-host",
+                description = "host desc",
+                updateDescription = true,
+                channelType = "channel",
+            )
+        assertEquals(RaftTaskConversationChannelKind, afterHostUpdate.channelKind)
+        assertEquals("Task #775", afterHostUpdate.title)
+        assertEquals("Keep task surface", afterHostUpdate.subtitle)
+
+        // Cached payload store also patches channel & reply-thread entries in place.
+        val provenance = requireNotNull(dataSource.currentReplyCacheProvenance())
+        val ownerScopeId = requireNotNull(provenance.threadPayloadOwnerScopeId)
+        val replyCached =
+            RaftThreadScreenPayload(
+                instanceId = "thread-1",
+                surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                channelKind = "channel",
+                sourceThreadId = "thread-1",
+                streamChannelId = "thread-1",
+                parentChannelId = "channel-1",
+                parentMessageId = "msg-1",
+                parentSurfaceKind = RaftThreadSurfaceKind.Channel,
+                parentChannelKind = "private",
+            )
+        payloadStore.put("server-1", "thread-1", replyCached, ownerScopeId)
+        payloadStore.applyChannelMetadataUpdated(serverId = "server-1", channelId = "channel-1", channelType = "channel")
+        assertEquals(
+            "channel",
+            payloadStore.get(
+                "server-1",
+                "channel-1",
+                provenance.environmentId,
+                provenance.principalId,
+                ownerScopeId,
+            )?.channelKind,
+        )
+        assertEquals(
+            "channel",
+            payloadStore.get(
+                "server-1",
+                "thread-1",
+                provenance.environmentId,
+                provenance.principalId,
+                ownerScopeId,
+            )?.parentChannelKind,
+        )
+        store.clear()
     }
 
     private fun channelUpdated(channelId: String, archived: Boolean): RealtimeRefreshRequired =

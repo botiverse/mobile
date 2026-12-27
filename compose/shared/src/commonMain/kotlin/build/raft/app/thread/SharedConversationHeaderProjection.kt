@@ -4,6 +4,7 @@ import build.raft.app.MemberDetailIdentity
 import build.raft.app.RaftChannelKindGlyph
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.accepts
+import build.raft.app.areCompatibleRegularChannelKinds
 import build.raft.app.canRetainThreadPageFor
 import build.raft.app.data.SharedConversationDirectoryProjection
 import build.raft.app.get
@@ -471,8 +472,8 @@ private fun RaftThreadScreenPayload.threadHeaderDisplayModelFromDirectory(
                 surfaceKind = surfaceKind,
                 replyParentDmPeerIdentity =
                     directory.peerIdentity?.takeIf { directory.surfaceKind == RaftThreadSurfaceKind.DirectMessage },
-                channelKind = parentChannelKind.normalizedHeaderChannelKind()
-                    ?: directory.channelKind.normalizedHeaderChannelKind()
+                channelKind = directory.channelKind.normalizedHeaderChannelKind()
+                    ?: parentChannelKind.normalizedHeaderChannelKind()
                     ?: channelKind
             )
         else ->
@@ -546,7 +547,8 @@ private fun RaftThreadScreenPayload.acceptsChannelHeaderContentPayload(
         targetKind != RaftThreadSurfaceKind.Channel &&
         candidateKind != null &&
         candidateKind != RaftThreadSurfaceKind.Channel &&
-        targetKind != candidateKind
+        targetKind != candidateKind &&
+        !areCompatibleRegularChannelKinds(targetKind, candidateKind)
     ) {
         return false
     }
@@ -614,7 +616,9 @@ internal fun RaftThreadScreenPayload.acceptsConversationHeaderProjection(
         resolveThreadRouteIdentity().channelKind.normalizedHeaderChannelKind()
             ?: channelKind.normalizedHeaderChannelKind()
     if (payloadChannelKind == null || payloadChannelKind == RaftThreadSurfaceKind.Channel) return true
-    return projection.channelKind.normalizedHeaderChannelKind() == payloadChannelKind
+    val projectionKind = projection.channelKind.normalizedHeaderChannelKind()
+    return projectionKind == payloadChannelKind ||
+        areCompatibleRegularChannelKinds(payloadChannelKind, projectionKind)
 }
 
 private fun RaftThreadScreenPayload.acceptsReplyThreadParentHeaderProjection(
@@ -632,7 +636,9 @@ private fun RaftThreadScreenPayload.acceptsReplyThreadParentHeaderProjection(
     if (resolvedParentSurfaceKind != RaftThreadSurfaceKind.Channel) return true
     val parentKind = parentChannelKind.normalizedHeaderChannelKind()
     if (parentKind == null || parentKind == RaftThreadSurfaceKind.Channel) return true
-    return projection.channelKind.normalizedHeaderChannelKind() == parentKind
+    val projectionKind = projection.channelKind.normalizedHeaderChannelKind()
+    return projectionKind == parentKind ||
+        areCompatibleRegularChannelKinds(parentKind, projectionKind)
 }
 
 private fun SharedConversationDirectoryProjection.replyThreadParentSubtitle(): String? =

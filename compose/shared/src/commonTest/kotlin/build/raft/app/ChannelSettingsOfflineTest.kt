@@ -3,6 +3,7 @@ package build.raft.app
 import build.raft.app.data.AuthenticatedRouteOwner
 import build.raft.app.data.ChannelActivityMuteSettings
 import build.raft.app.data.ChannelProfileUpdateResult
+import build.raft.app.data.ChannelUpdateResult
 import build.raft.app.data.ChannelSlackBridgeState
 import build.raft.app.data.ConversationDetailResourceSpec
 import build.raft.app.data.DataResult
@@ -284,9 +285,11 @@ private class OfflineFakeChannelSettingsDataSource(
     override suspend fun applySlackBridge(channel: HomeChannelRow, slackChannelId: String?): DataResult<ChannelSlackBridgeState?> =
         DataResult.Content(null)
 
-    override suspend fun makePrivate(): DataResult<Unit> = DataResult.Content(Unit)
+    override suspend fun makePrivate(): DataResult<ChannelUpdateResult> =
+        DataResult.Content(ChannelUpdateResult(ChannelId("channel-1"), channelType = "private", guestVisible = false))
 
-    override suspend fun makePublic(): DataResult<Unit> = DataResult.Content(Unit)
+    override suspend fun makePublic(): DataResult<ChannelUpdateResult> =
+        DataResult.Content(ChannelUpdateResult(ChannelId("channel-1"), channelType = "channel", guestVisible = false))
 
     override suspend fun setVisitorVisible(visible: Boolean): DataResult<HomeChannelRow> =
         DataResult.Content(

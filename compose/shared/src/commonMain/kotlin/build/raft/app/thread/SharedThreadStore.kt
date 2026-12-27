@@ -4,6 +4,7 @@ import build.raft.app.thread.ThreadRealtimeFolding.InFlightRealtimeFold
 import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.threadPayloadOwnerScopeId
 import build.raft.app.traceId
+import build.raft.app.data.ChannelMetadataUpdatedEvent
 import build.raft.app.data.ConversationReadOnSight
 import build.raft.app.data.raftConversationReadOnSight
 import build.raft.app.data.DataResult
@@ -219,6 +220,7 @@ internal class SharedThreadStore(
     private val projectionDispatcher: CoroutineDispatcher? = null,
     private val activityPreviewSilentRetryDelaysMillis: List<Long> = SharedThreadActivityPreviewSilentRetryDelaysMillis,
     private val isNetworkAvailable: () -> Boolean = { ProcessRaftHostNetworkState.online.value },
+    private val channelMetadataUpdatedEvents: SharedFlow<ChannelMetadataUpdatedEvent>? = null,
 ) {
     private val freshnessLock = SynchronizedObject()
     private val freshnessGate =
@@ -231,6 +233,7 @@ internal class SharedThreadStore(
         )
     private var freshnessObserveJob: Job? = null
     private var freshnessCatchUpJob: Job? = null
+    private var channelMetadataObserveJob: Job? = null
     private var freshnessServerId: String? = null
     private var freshnessActive: Boolean = false
     private var freshnessCatchUpInFlight: Boolean = false
@@ -683,6 +686,35 @@ internal class SharedThreadStore(
                 conversationId = conversationId,
                 messages = held,
             )
+        }
+        if (channelMetadataUpdatedEvents != null) {
+            channelMetadataObserveJob =
+                scope.launch {
+                    channelMetadataUpdatedEvents.collect { event ->
+                        val activeServerId =
+                            dataSource.currentReplyCacheProvenance()?.serverId?.trim()?.takeIf(String::isNotEmpty)
+                                ?: freshnessServerId?.trim()?.takeIf(String::isNotEmpty)
+                                ?: return@collect
+                        if (activeServerId != event.serverId.value.trim()) return@collect
+                        lastRoutePayload =
+                            lastRoutePayload?.withChannelMetadataUpdate(
+                                channelId = event.channelId.value,
+                                name = event.name,
+                                description = event.description,
+                                updateDescription = event.updateDescription,
+                                channelType = event.channelType,
+                            )
+                        reducePayloadPatch(cachePayload = true) { payload ->
+                            payload.withChannelMetadataUpdate(
+                                channelId = event.channelId.value,
+                                name = event.name,
+                                description = event.description,
+                                updateDescription = event.updateDescription,
+                                channelType = event.channelType,
+                            )
+                        }
+                    }
+                }
         }
     }
 
@@ -1203,6 +1235,8 @@ internal class SharedThreadStore(
         taskConversationTitleJobKey = null
         backgroundMembersHydrationJob?.cancel()
         backgroundMembersHydrationJob = null
+        channelMetadataObserveJob?.cancel()
+        channelMetadataObserveJob = null
         lastRoutePayload = null
         synchronized(dismissedLocalSendIdsLock) { dismissedLocalSendIds.clear() }
         firstContentReadyRouteKey = null
@@ -4489,7 +4523,12 @@ internal class SharedThreadStore(
     private suspend fun applyRealtimeEvent(
         event: RealtimeEvent,
         activeReplyParentMessageId: MessageId? = null
-    ) = threadRealtimeFolding.applyRealtimeEvent(event, activeReplyParentMessageId)
+    ) {
+        threadRealtimeFolding.applyRealtimeEvent(event, activeReplyParentMessageId)
+        if (event is build.raft.app.model.RealtimeRefreshRequired) {
+            lastRoutePayload = lastRoutePayload?.withChannelUpdate(event)
+        }
+    }
 
     private suspend fun refreshQuotesOfLocallyMutatedMessage(changedMessageId: String) {
         val store = resolvedQuotesStore ?: return
@@ -6302,6 +6341,7 @@ internal class SharedThreadViewModel(
     private val resolvedQuotesStore: build.raft.app.data.SharedResolvedQuotesStore? = null,
     private val localMessageWriteCoordinator: SyncCoreLocalMessageWriteCoordinator? = null,
     private val projectionDispatcher: CoroutineDispatcher? = null,
+    private val channelMetadataUpdatedEvents: SharedFlow<ChannelMetadataUpdatedEvent>? = null,
 ) : ViewModel() {
     private val storeDelegate =
         lazy {
@@ -6313,6 +6353,7 @@ internal class SharedThreadViewModel(
                 resolvedQuotesStore = resolvedQuotesStore,
                 localMessageWriteCoordinator = localMessageWriteCoordinator,
                 projectionDispatcher = projectionDispatcher,
+                channelMetadataUpdatedEvents = channelMetadataUpdatedEvents,
             )
         }
     private val store: SharedThreadStore by storeDelegate

@@ -6,9 +6,11 @@ import build.raft.app.data.AuthenticatedRouteAuthorityGateway
 import build.raft.app.data.AuthenticatedRouteAuthorityReceipt
 import build.raft.app.data.AuthenticatedRouteOwner
 import build.raft.app.data.ChannelActivityMuteSettings
+import build.raft.app.data.ChannelMetadataUpdatedEvent
 import build.raft.app.data.ChannelSlackBridgeOption
 import build.raft.app.data.ChannelSlackBridgeState
 import build.raft.app.data.ChannelProfileUpdateResult
+import build.raft.app.data.ChannelUpdateResult
 import build.raft.app.data.IM_BRIDGE_PROVIDER_FEISHU
 import build.raft.app.data.IM_BRIDGE_PROVIDER_SLACK
 import build.raft.app.data.ImBridgeApiResult
@@ -58,6 +60,7 @@ import build.raft.app.thread.ChannelProfileUpdateStatus
 import build.raft.app.thread.dispatch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -308,6 +311,78 @@ class ChannelSettingsStoreTest {
         store.dispatch(ChannelSettingsIntent.MakePublic)
         yield()
         assertEquals(1, dataSource.makePublicCalls)
+        store.clear()
+    }
+
+    @Test
+    fun makePublicMakePrivateAndVisitorVisiblePublishMetadataAndObserveRemoteUpdates() = runTest {
+        val capabilities = ChannelCapabilities(changeChannelVisibility = true, manageVisitorAccess = true)
+        val privateSnapshot =
+            snapshot().let {
+                it.copy(
+                    channel =
+                        it.channel.copy(
+                            channelType = "private",
+                            guestVisible = false,
+                            channelCapabilities = capabilities,
+                        )
+                )
+            }
+        val dataSource = FakeChannelSettingsDataSource(loadResult = DataResult.Content(privateSnapshot))
+        val cache = ChannelSettingsSnapshotCache()
+        val published = mutableListOf<Triple<ChannelId, String?, Boolean?>>()
+        val remoteEvents = MutableSharedFlow<ChannelMetadataUpdatedEvent>(extraBufferCapacity = 4)
+        val store =
+            ChannelSettingsStore(
+                route = route(),
+                owner = routeOwner(),
+                dataSource = dataSource,
+                snapshotCache = cache,
+                initialAuthorityAccepted = true,
+                scope = backgroundScope,
+                onChannelMetadataUpdated = { _, channelId, channelType, guestVisible ->
+                    published += Triple(channelId, channelType, guestVisible)
+                },
+                channelMetadataUpdatedEvents = remoteEvents,
+            )
+        store.dispatch(ChannelSettingsIntent.Load)
+        runCurrent()
+
+        store.dispatch(ChannelSettingsIntent.MakePublic)
+        runCurrent()
+        assertEquals("channel", store.state.value.channel?.channelType)
+        assertEquals(listOf(Triple<ChannelId, String?, Boolean?>(ChannelId("channel-1"), "channel", false)), published)
+
+        store.dispatch(ChannelSettingsIntent.SetVisitorVisible(true))
+        runCurrent()
+        assertEquals(true, store.state.value.channel?.guestVisible)
+        assertEquals(Triple<ChannelId, String?, Boolean?>(ChannelId("channel-1"), "channel", true), published.last())
+
+        store.dispatch(ChannelSettingsIntent.MakePrivate)
+        runCurrent()
+        assertEquals("private", store.state.value.channel?.channelType)
+        assertEquals(false, store.state.value.channel?.guestVisible)
+        assertEquals(Triple<ChannelId, String?, Boolean?>(ChannelId("channel-1"), "private", false), published.last())
+
+        // Remote visibility update (e.g. Web/Desktop) updates open settings store and cache in place.
+        remoteEvents.tryEmit(
+            ChannelMetadataUpdatedEvent(
+                serverId = ServerId("server-1"),
+                channelId = ChannelId("channel-1"),
+                channelType = "channel",
+                guestVisible = true,
+            )
+        )
+        runCurrent()
+        assertEquals("channel", store.state.value.channel?.channelType)
+        assertEquals(true, store.state.value.channel?.guestVisible)
+        assertEquals("channel", cache.get(routeOwner(), route())?.channel?.channelType)
+        assertEquals(true, cache.get(routeOwner(), route())?.channel?.guestVisible)
+
+        // Direct cache patch works when ChannelSettingsStore is closed.
+        cache.applyChannelMetadataUpdated(ServerId("server-1"), ChannelId("channel-1"), channelType = "private")
+        assertEquals("private", cache.get(routeOwner(), route())?.channel?.channelType)
+        assertEquals(false, cache.get(routeOwner(), route())?.channel?.guestVisible)
         store.clear()
     }
 
@@ -1139,9 +1214,9 @@ private class FakeChannelSettingsDataSource(
             )
     }
 
-    override suspend fun makePrivate(): DataResult<Unit> {
+    override suspend fun makePrivate(): DataResult<ChannelUpdateResult> {
         makePrivateCalls += 1
-        return DataResult.Content(Unit)
+        return DataResult.Content(ChannelUpdateResult(ChannelId("channel-1"), channelType = "private", guestVisible = false))
     }
 
     override suspend fun applySlackBridge(channel: HomeChannelRow, slackChannelId: String?): DataResult<ChannelSlackBridgeState?> {
@@ -1157,9 +1232,9 @@ private class FakeChannelSettingsDataSource(
         return slackRefreshResult ?: slackResult
     }
 
-    override suspend fun makePublic(): DataResult<Unit> {
+    override suspend fun makePublic(): DataResult<ChannelUpdateResult> {
         makePublicCalls += 1
-        return DataResult.Content(Unit)
+        return DataResult.Content(ChannelUpdateResult(ChannelId("channel-1"), channelType = "channel", guestVisible = false))
     }
 
     var visitorVisibleFailure: DataResult<HomeChannelRow>? = null
