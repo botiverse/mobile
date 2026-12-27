@@ -488,6 +488,50 @@ internal fun resolveSafeDiffContentWidthDp(
  * totals above a horizontally & vertically scrollable monospace diff body with per-line styling.
  */
 @Composable
+
+@Composable
+private fun RaftDiffPreviewVisualRow(
+    visualLine: RaftUnifiedDiffVisualLine,
+    monoStyle: androidx.compose.ui.text.TextStyle,
+) {
+    val kind = visualLine.kind
+    val bg =
+        when (kind) {
+            RaftUnifiedDiffLineKind.FileHeader -> RaftTheme.colors.layerCard
+            RaftUnifiedDiffLineKind.HunkHeader -> RaftTheme.colors.infoSoft
+            RaftUnifiedDiffLineKind.Addition -> RaftTheme.colors.successSoft
+            RaftUnifiedDiffLineKind.Deletion -> RaftTheme.colors.dangerSoft
+            RaftUnifiedDiffLineKind.Context -> Color.Transparent
+        }
+    val fg =
+        when (kind) {
+            RaftUnifiedDiffLineKind.FileHeader -> RaftTheme.colors.foreground
+            RaftUnifiedDiffLineKind.HunkHeader -> RaftTheme.colors.infoStrong
+            RaftUnifiedDiffLineKind.Addition -> RaftTheme.colors.successStrong
+            RaftUnifiedDiffLineKind.Deletion -> RaftTheme.colors.dangerStrong
+            RaftUnifiedDiffLineKind.Context -> RaftTheme.colors.foreground
+        }
+    val weight =
+        if (kind == RaftUnifiedDiffLineKind.FileHeader) FontWeight.SemiBold else FontWeight.Normal
+    SelectionContainer {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .background(bg)
+                    .padding(horizontal = RaftAppSpacing.Md, vertical = 1.dp),
+        ) {
+            RaftText(
+                text = visualLine.text.ifEmpty { " " },
+                style = monoStyle.copy(fontWeight = weight),
+                color = fg,
+                softWrap = true,
+                maxLines = Int.MAX_VALUE,
+            )
+        }
+    }
+}
+
 internal fun RaftFilePreviewDiffPanel(
     stats: AttachmentPreviewContent.Diff,
     content: String,
@@ -588,41 +632,14 @@ internal fun RaftFilePreviewDiffPanel(
                             .testTag(RaftFilePreviewDiffListTestTag),
                     contentPadding = PaddingValues(vertical = RaftAppSpacing.Sm),
                 ) {
-                    itemsIndexed(visualLines, key = { index, _ -> index }) { _, visualLine ->
-                        val kind = visualLine.kind
-                        val bg =
-                            when (kind) {
-                                RaftUnifiedDiffLineKind.FileHeader -> RaftTheme.colors.layerCard
-                                RaftUnifiedDiffLineKind.HunkHeader -> RaftTheme.colors.infoSoft
-                                RaftUnifiedDiffLineKind.Addition -> RaftTheme.colors.successSoft
-                                RaftUnifiedDiffLineKind.Deletion -> RaftTheme.colors.dangerSoft
-                                RaftUnifiedDiffLineKind.Context -> Color.Transparent
-                            }
-                        val fg =
-                            when (kind) {
-                                RaftUnifiedDiffLineKind.FileHeader -> RaftTheme.colors.foreground
-                                RaftUnifiedDiffLineKind.HunkHeader -> RaftTheme.colors.infoStrong
-                                RaftUnifiedDiffLineKind.Addition -> RaftTheme.colors.successStrong
-                                RaftUnifiedDiffLineKind.Deletion -> RaftTheme.colors.dangerStrong
-                                RaftUnifiedDiffLineKind.Context -> RaftTheme.colors.foreground
-                            }
-                        val weight =
-                            if (kind == RaftUnifiedDiffLineKind.FileHeader) FontWeight.SemiBold else FontWeight.Normal
-                        SelectionContainer {
-                            Row(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .background(bg)
-                                        .padding(horizontal = RaftAppSpacing.Md, vertical = 1.dp),
-                            ) {
-                                RaftText(
-                                    text = visualLine.text.ifEmpty { " " },
-                                    style = monoStyle.copy(fontWeight = weight),
-                                    color = fg,
-                                    softWrap = true,
-                                    maxLines = Int.MAX_VALUE,
-                                )
+                    // QA-CONTROL-E: rows grouped into items (single-variable on item granularity; DO NOT MERGE).
+                    // qaEItemGroupRows: 1 = original per-row items; visualLines.size = single big item; 20 = twenty rows per item.
+                    val qaEItemGroupRows = visualLines.size.coerceAtLeast(1) // SINGLE-BIG-ITEM variant
+                    val qaEGroups = visualLines.chunked(qaEItemGroupRows)
+                    itemsIndexed(qaEGroups, key = { index, _ -> index }) { _, group ->
+                        Column {
+                            group.forEach { visualLine ->
+                                RaftDiffPreviewVisualRow(visualLine = visualLine, monoStyle = monoStyle)
                             }
                         }
                     }
