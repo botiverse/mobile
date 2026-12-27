@@ -220,6 +220,9 @@ object WebContainerAndroidKeepAlive {
             view.ensureTelemetrySink(telemetrySink)
         }
         val key = view.currentPoolKey() ?: return false
+        if (!view.isHealthy()) {
+            return false
+        }
         if (scopeManager.hasPendingDeletion(view.isolationScope)) {
             return false
         }
@@ -637,14 +640,26 @@ internal class WebContainerAndroidView(
     watchdogPolicy: WebContainerWatchdogPolicy = WebContainerWatchdogPolicy(),
     private val nowMs: () -> Long = ::webContainerMonotonicMillis,
     private val shareExecutor: Executor = WebContainerAndroidShareIo,
+    private val webViewFactory: (Context) -> WebView = { ctx -> WebView(ctx) },
+    private val dataDirLockRetryDelaysMs: LongArray = ANDROID_WEBVIEW_DATA_DIR_LOCK_RETRY_DELAYS_MS,
 ) : FrameLayout(context), WebPooledContainer {
-    private var webView: WebView = WebView(context)
+    private var webView: WebView? = null
     @Volatile private var destroyed: Boolean = false
     private var parkedForKeepAlive: Boolean = false
     private var lastWindowVisibility: Int = View.GONE
     private var watchdogTickScheduled: Boolean = false
     private var registeredActiveScope: WebIsolationScope? = null
     private var activeEphemeralProfileName: String? = null
+    private var webViewInitRetryAttempt: Int = 0
+    private var webViewInitRetryRunnable: Runnable? = null
+    private var webViewInitPendingOnForeground: Boolean = false
+    private var pendingWebViewInitRestoreUrl: String? = null
+    private var pendingWebViewInitControllerUrl: String? = null
+    private var pendingWebViewInitLoadAfterInit: Boolean = true
+    private var webViewInitFailureReason: String? = null
+    internal val hasLiveWebView: Boolean get() = webView != null
+    internal val isWebViewInitRetryScheduled: Boolean
+        get() = webViewInitRetryRunnable != null || webViewInitPendingOnForeground
 
     @Volatile private var config: WebContainerConfig = initialConfig
     override var isolationScope: WebIsolationScope = initialConfig.isolationScope
@@ -720,7 +735,7 @@ internal class WebContainerAndroidView(
             mainHandler = mainHandler,
             onDecision = { granted, kind, reason, origin ->
                 runCatching {
-                    val activeUrl = if (destroyed) currentUrl else webView.url.orEmpty().ifBlank { currentUrl }
+                    val activeUrl = if (destroyed) currentUrl else webView?.url.orEmpty().ifBlank { currentUrl }
                     val activeOrigin = parseWebContainerOrigin(activeUrl.ifBlank { config.url })?.asOriginString()
                     telemetrySink?.onEvent(
                         WebContainerTelemetryEvent.MediaCapturePermission(
@@ -761,16 +776,20 @@ internal class WebContainerAndroidView(
 
     init {
         registerActiveScope(isolationScope)
-        bindInitialProfileToWebView(webView, isolationScope)
-        addView(webView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        configureWebView()
-        applyConfig(initialConfig)
+        config = initialConfig
+        configured = true
+        chainState.configureBudget(initialConfig.navigationPolicy.requestHeaderRule?.maxSameOriginReissues ?: 0)
+        if (tryCreateAndAttachWebView(restoreUrl = null, loadAfterInit = true, configureFull = false)) {
+            configured = false
+            applyConfig(initialConfig)
+        }
         syncWatchdogLifecycle()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         lastWindowVisibility = windowVisibility
+        flushPendingWebViewInitRetryIfForeground()
         syncWatchdogLifecycle()
     }
 
@@ -781,6 +800,8 @@ internal class WebContainerAndroidView(
             jsDialogTracker.cancelActive()
             fullscreenController.hide()
             newWindowTransport.cancelAll()
+        } else {
+            flushPendingWebViewInitRetryIfForeground()
         }
         syncWatchdogLifecycle()
     }
@@ -799,10 +820,10 @@ internal class WebContainerAndroidView(
     }
 
     private fun isWatchdogActive(): Boolean =
-        !destroyed && !parkedForKeepAlive && isAttachedToWindow && lastWindowVisibility == View.VISIBLE
+        !destroyed && !parkedForKeepAlive && webView != null && isAttachedToWindow && lastWindowVisibility == View.VISIBLE
 
     private fun shouldPauseWebView(): Boolean {
-        if (destroyed) return false
+        if (destroyed || webView == null) return false
         if (isWatchdogActive()) return false
         if (parkedForKeepAlive) return !isLoadInFlight()
         if (isAttachedToWindow) return lastWindowVisibility != View.VISIBLE
@@ -810,15 +831,17 @@ internal class WebContainerAndroidView(
     }
 
     private fun pauseWebViewIfActive() {
+        val activeWebView = webView ?: return
         if (destroyed || webViewPaused) return
         webViewPaused = true
-        runCatching { webView.onPause() }
+        runCatching { activeWebView.onPause() }
     }
 
     private fun resumeWebViewIfPaused() {
+        val activeWebView = webView ?: return
         if (destroyed || !webViewPaused) return
         webViewPaused = false
-        runCatching { webView.onResume() }
+        runCatching { activeWebView.onResume() }
     }
 
     private fun resumeWebViewIfEligibleForLoad() {
@@ -829,7 +852,7 @@ internal class WebContainerAndroidView(
 
     private fun syncWebViewPauseState() {
         syncMediaSilence()
-        if (destroyed) return
+        if (destroyed || webView == null) return
         if (shouldPauseWebView()) {
             pauseWebViewIfActive()
         } else {
@@ -843,7 +866,8 @@ internal class WebContainerAndroidView(
      * audio playing. Shown again, the mute is lifted and nothing is played for the page.
      */
     private fun syncMediaSilence() {
-        if (destroyed) {
+        val activeWebView = webView
+        if (destroyed || activeWebView == null) {
             mediaSilence.reset()
             return
         }
@@ -853,7 +877,7 @@ internal class WebContainerAndroidView(
                 parkedForKeepAlive = parkedForKeepAlive,
                 onVisibleWindow = isAttachedToWindow && lastWindowVisibility == View.VISIBLE,
             )
-        mediaSilence.sync(webView, shouldSilence) { config.allowScripts && lastSuccessfulUrl.isNotBlank() }
+        mediaSilence.sync(activeWebView, shouldSilence) { config.allowScripts && lastSuccessfulUrl.isNotBlank() }
     }
 
     private fun syncWatchdogLifecycle() {
@@ -883,16 +907,17 @@ internal class WebContainerAndroidView(
     }
 
     override fun isHealthy(): Boolean =
-        !destroyed && !mainFrameLoadFailed && !isolatedProfileUnavailable
+        !destroyed && webView != null && !mainFrameLoadFailed && !isolatedProfileUnavailable
 
     override fun isLoadInFlight(): Boolean =
-        !destroyed && !mainFrameLoadFailed && loadedSrc.isNotBlank() && (currentLoading || lastSuccessfulUrl.isBlank())
+        !destroyed && webView != null && !mainFrameLoadFailed && loadedSrc.isNotBlank() && (currentLoading || lastSuccessfulUrl.isBlank())
 
     internal fun keptSnapshot(): WebContainerKeptSnapshot? {
+        val activeWebView = webView ?: return null
         if (!isHealthy()) return null
         return WebContainerKeptSnapshot(
             configuredUrl = config.url,
-            currentUrl = webView.url.orEmpty().ifBlank { currentUrl },
+            currentUrl = activeWebView.url.orEmpty().ifBlank { currentUrl },
             loaded = !currentLoading && lastSuccessfulUrl.isNotBlank(),
         )
     }
@@ -901,10 +926,11 @@ internal class WebContainerAndroidView(
         expectedOrigin: WebContainerOrigin,
         script: String,
     ): Boolean {
+        val activeWebView = webView ?: return false
         if (!isHealthy() || !config.allowScripts || script.isBlank()) return false
         if (script.length > config.maxRuntimeJavaScriptLength) return false
         if (currentLoading || lastSuccessfulUrl.isBlank()) return false
-        val activeUrl = webView.url.orEmpty()
+        val activeUrl = activeWebView.url.orEmpty()
         if (activeUrl.isBlank()) return false
         val activeOrigin = parseWebContainerOrigin(activeUrl) ?: return false
         val lockedOrigin = config.navigationPolicy.lockedMainFrameOrigin
@@ -914,7 +940,7 @@ internal class WebContainerAndroidView(
             return false
         }
         resumeWebViewIfPaused()
-        webView.evaluateJavascript(script, null)
+        activeWebView.evaluateJavascript(script, null)
         return true
     }
 
@@ -1014,6 +1040,54 @@ internal class WebContainerAndroidView(
         }
         chainState.configureBudget(next.navigationPolicy.requestHeaderRule?.maxSameOriginReissues ?: 0)
 
+        val activeWebView = webView
+        if (activeWebView == null) {
+            if (scopeChanged) {
+                unregisterActiveScope()
+                isolationScope = next.isolationScope
+                registerActiveScope(isolationScope)
+            }
+            isDarkTheme = next.isDarkTheme
+            val nextUrl = next.url.trim()
+            if (urlChanged || scopeChanged) {
+                pendingWebViewInitRestoreUrl = null
+                pendingWebViewInitControllerUrl = null
+            }
+            if (nextUrl.isEmpty() && (urlChanged || scopeChanged)) {
+                pendingWebViewInitLoadAfterInit = false
+                currentUrl = ""
+                currentLoading = false
+                if (!isWebViewInitRetryScheduled) {
+                    mainFrameLoadFailed = false
+                    webViewInitFailureReason = null
+                }
+                notifyNavigationState(force = true)
+                return
+            }
+            if (isWebViewInitRetryScheduled) {
+                if (urlChanged || scopeChanged) {
+                    pendingWebViewInitLoadAfterInit = true
+                    currentUrl = nextUrl
+                    currentLoading = true
+                    notifyNavigationState(force = true)
+                }
+                return
+            }
+            if (urlChanged || scopeChanged) {
+                webViewInitRetryAttempt = 0
+                webViewInitFailureReason = null
+                mainFrameLoadFailed = false
+                tryCreateAndAttachWebView(
+                    restoreUrl = null,
+                    controllerLoadUrl = null,
+                    loadAfterInit = true,
+                    configureFull = true,
+                )
+                syncWatchdogLifecycle()
+            }
+            return
+        }
+
         if (scopeChanged) {
             // Destroy the old WebView FIRST before unregistering the previous isolation scope so
             // any deferred ProfileStore.deleteProfile(oldScope) sees zero live bound WebViews.
@@ -1043,7 +1117,7 @@ internal class WebContainerAndroidView(
             applyDesktopModeScale()
         }
         if (!pagePainted || backgroundChanged) {
-            webView.setBackgroundColor(
+            activeWebView.setBackgroundColor(
                 resolveWebContainerBackgroundArgb(
                     backgroundArgb = next.backgroundArgb,
                     painted = pagePainted,
@@ -1052,7 +1126,7 @@ internal class WebContainerAndroidView(
             )
         }
         if (insetModeChanged) {
-            ViewCompat.requestApplyInsets(webView)
+            ViewCompat.requestApplyInsets(activeWebView)
         }
         val colorSampleTriggerChanged =
             wasConfigured &&
@@ -1061,10 +1135,10 @@ internal class WebContainerAndroidView(
                     previous.safeAreaPolicy.wantsAutoPageColors != next.safeAreaPolicy.wantsAutoPageColors)
         if (urlChanged) {
             loadConfiguredUrl(overrideUrl = null)
-        } else if (desktopModeChanged && !isolatedProfileUnavailable && webView.url != null) {
+        } else if (desktopModeChanged && !isolatedProfileUnavailable && activeWebView.url != null) {
             mainFrameLoadFailed = false
             resumeWebViewIfEligibleForLoad()
-            webView.reload()
+            activeWebView.reload()
         } else if (colorSampleTriggerChanged && pagePainted) {
             if (next.safeAreaPolicy.wantsAutoPageColors) {
                 scheduleSafeAreaColorProbes(ANDROID_SAFE_AREA_COLOR_SPA_DELAYS_MS)
@@ -1081,6 +1155,7 @@ internal class WebContainerAndroidView(
     }
 
     internal fun detachForKeepAlive() {
+        cancelPendingWebViewInitRetry()
         jsDialogTracker.cancelActive()
         fullscreenController.hide()
         newWindowTransport.cancelAll()
@@ -1151,6 +1226,7 @@ internal class WebContainerAndroidView(
         destroyed = true
         parkedForKeepAlive = false
         webViewPaused = false
+        cancelPendingWebViewInitRetry()
         mediaSilence.reset()
         advanceMainFrameNavigationEpoch()
         clearSpeculativeMainFrameLoading(stopLoadingState = false)
@@ -1170,15 +1246,19 @@ internal class WebContainerAndroidView(
         removeDownloadBridge()
         clearDocumentStartScripts()
         hostScope.cancel()
-        runCatching {
-            ViewCompat.setOnApplyWindowInsetsListener(webView, null)
-            webView.stopLoading()
-            webView.loadUrl(ABOUT_BLANK_URL)
-            webView.webChromeClient = null
-            webView.webViewClient = WebViewClient()
-            webView.setDownloadListener(null)
-            removeView(webView)
-            webView.destroy()
+        val activeWebView = webView
+        webView = null
+        if (activeWebView != null) {
+            runCatching {
+                ViewCompat.setOnApplyWindowInsetsListener(activeWebView, null)
+                activeWebView.stopLoading()
+                activeWebView.loadUrl(ABOUT_BLANK_URL)
+                activeWebView.webChromeClient = null
+                activeWebView.webViewClient = WebViewClient()
+                activeWebView.setDownloadListener(null)
+                removeView(activeWebView)
+                activeWebView.destroy()
+            }
         }
         scrubActiveEphemeralProfile()
         unregisterActiveScope()
@@ -1218,11 +1298,151 @@ internal class WebContainerAndroidView(
         WebContainerAndroidKeepAlive.scopeManager.unregisterActive(current)
     }
 
-    private fun recreateWebView(
+    private fun cancelPendingWebViewInitRetry() {
+        webViewInitRetryRunnable?.let(mainHandler::removeCallbacks)
+        webViewInitRetryRunnable = null
+        webViewInitPendingOnForeground = false
+    }
+
+    private fun scheduleWebViewInitRetry(delayMs: Long) {
+        cancelPendingWebViewInitRetry()
+        val runnable =
+            Runnable {
+                webViewInitRetryRunnable = null
+                if (destroyed || parkedForKeepAlive || webView != null) return@Runnable
+                if (!isAttachedToWindow || lastWindowVisibility != View.VISIBLE) {
+                    webViewInitPendingOnForeground = true
+                    return@Runnable
+                }
+                runPendingWebViewInitRetry()
+            }
+        webViewInitRetryRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs.coerceAtLeast(0L))
+    }
+
+    private fun flushPendingWebViewInitRetryIfForeground() {
+        if (!webViewInitPendingOnForeground || destroyed || parkedForKeepAlive || webView != null) return
+        if (!isAttachedToWindow || lastWindowVisibility != View.VISIBLE) return
+        webViewInitPendingOnForeground = false
+        runPendingWebViewInitRetry()
+    }
+
+    private fun runPendingWebViewInitRetry() {
+        if (destroyed || parkedForKeepAlive || webView != null) return
+        val restoreUrl = pendingWebViewInitRestoreUrl
+        val controllerUrl = pendingWebViewInitControllerUrl
+        val loadAfterInit = pendingWebViewInitLoadAfterInit
+        tryCreateAndAttachWebView(
+            restoreUrl = restoreUrl,
+            controllerLoadUrl = controllerUrl,
+            loadAfterInit = loadAfterInit,
+            configureFull = true,
+        )
+        syncWatchdogLifecycle()
+    }
+
+    private fun tryCreateAndAttachWebView(
         restoreUrl: String?,
-        loadAfterRecreate: Boolean = true,
-        nextIsolationScope: WebIsolationScope = isolationScope,
+        controllerLoadUrl: String? = null,
+        loadAfterInit: Boolean,
+        configureFull: Boolean,
+        allowLockRetry: Boolean = true,
+        reportFailureEvents: Boolean = true,
+    ): Boolean {
+        cancelPendingWebViewInitRetry()
+        val created =
+            try {
+                webViewFactory(context)
+            } catch (error: Throwable) {
+                if (error is VirtualMachineError) throw error
+                handleWebViewCreationFailure(
+                    error = error,
+                    restoreUrl = restoreUrl,
+                    controllerLoadUrl = controllerLoadUrl,
+                    loadAfterInit = loadAfterInit,
+                    allowLockRetry = allowLockRetry,
+                    reportFailureEvents = reportFailureEvents,
+                )
+                return false
+            }
+        webViewInitRetryAttempt = 0
+        webViewInitFailureReason = null
+        pendingWebViewInitRestoreUrl = null
+        pendingWebViewInitControllerUrl = null
+        pendingWebViewInitLoadAfterInit = true
+        webView = created
+        bindInitialProfileToWebView(created, isolationScope)
+        addView(created, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        configureWebView(created)
+        if (configureFull) {
+            ViewCompat.requestApplyInsets(created)
+            applyDesktopModeScale()
+            rebindDocumentStartScripts()
+            rebindJsbBridge()
+            rebindDownloadBridge()
+            if (controllerLoadUrl != null) {
+                executeLiveLoadUrl(created, controllerLoadUrl)
+            } else if (loadAfterInit) {
+                loadConfiguredUrl(overrideUrl = restoreUrl)
+            }
+            syncWebViewPauseState()
+        }
+        return true
+    }
+
+    private fun handleWebViewCreationFailure(
+        error: Throwable,
+        restoreUrl: String?,
+        controllerLoadUrl: String?,
+        loadAfterInit: Boolean,
+        allowLockRetry: Boolean = true,
+        reportFailureEvents: Boolean = true,
     ) {
+        if (destroyed) return
+        val reason = classifyAndroidWebViewCreationFailure(error)
+        val isLock = isAndroidWebViewDataDirLockException(error)
+        val canRetry =
+            allowLockRetry &&
+                isLock &&
+                !parkedForKeepAlive &&
+                webViewInitRetryAttempt < dataDirLockRetryDelaysMs.size
+        pendingWebViewInitRestoreUrl = restoreUrl
+        pendingWebViewInitControllerUrl = controllerLoadUrl
+        pendingWebViewInitLoadAfterInit = loadAfterInit
+        val targetUrl = (controllerLoadUrl ?: restoreUrl ?: config.url).trim()
+        if (canRetry) {
+            val delayMs = dataDirLockRetryDelaysMs[webViewInitRetryAttempt]
+            webViewInitRetryAttempt += 1
+            webViewInitFailureReason = null
+            mainFrameLoadFailed = false
+            currentUrl = targetUrl
+            currentLoading = loadAfterInit && targetUrl.isNotEmpty()
+            notifyNavigationState(force = true)
+            scheduleWebViewInitRetry(delayMs)
+            return
+        }
+        cancelPendingWebViewInitRetry()
+        webViewInitFailureReason = reason
+        mainFrameLoadFailed = true
+        lastSuccessfulUrl = ""
+        currentLoading = false
+        currentUrl = targetUrl
+        if (!reportFailureEvents) return
+        runCatching {
+            telemetrySink?.onEvent(
+                WebContainerTelemetryEvent.StartupFailed(
+                    reason = reason,
+                    engine = ANDROID_WEBVIEW_ENGINE,
+                ),
+            )
+        }
+        watchdog.onEvent(WebContainerWatchdogEvent.LoadFailed(loadGeneration, reason), nowMs())
+        notifyNavigationState(force = true)
+        events.onLoadFailure(reason)
+    }
+
+    private fun tearDownLiveWebViewForReset(nextIsolationScope: WebIsolationScope = isolationScope) {
+        cancelPendingWebViewInitRetry()
         jsDialogTracker.cancelActive()
         fullscreenController.hide()
         newWindowTransport.cancelAll()
@@ -1231,14 +1451,18 @@ internal class WebContainerAndroidView(
         removeJsbBridge()
         removeDownloadBridge()
         clearDocumentStartScripts()
-        runCatching {
-            ViewCompat.setOnApplyWindowInsetsListener(webView, null)
-            webView.stopLoading()
-            webView.webChromeClient = null
-            webView.webViewClient = WebViewClient()
-            webView.setDownloadListener(null)
-            removeView(webView)
-            webView.destroy()
+        val previousWebView = webView
+        webView = null
+        if (previousWebView != null) {
+            runCatching {
+                ViewCompat.setOnApplyWindowInsetsListener(previousWebView, null)
+                previousWebView.stopLoading()
+                previousWebView.webChromeClient = null
+                previousWebView.webViewClient = WebViewClient()
+                previousWebView.setDownloadListener(null)
+                removeView(previousWebView)
+                previousWebView.destroy()
+            }
         }
         scrubActiveEphemeralProfile()
         if (nextIsolationScope != isolationScope) {
@@ -1253,6 +1477,10 @@ internal class WebContainerAndroidView(
         clearSpeculativeMainFrameLoading(stopLoadingState = false)
         clearHostCancellationState()
         mainFrameLoadFailed = false
+        webViewInitFailureReason = null
+        webViewInitRetryAttempt = 0
+        pendingWebViewInitRestoreUrl = null
+        pendingWebViewInitControllerUrl = null
         currentTitle = ""
         currentProgress = 0
         currentLoading = false
@@ -1264,26 +1492,31 @@ internal class WebContainerAndroidView(
         navigationStateRelay.reset()
         webViewPaused = false
         mediaSilence.reset()
+    }
 
-        webView = WebView(context)
-        bindInitialProfileToWebView(webView, isolationScope)
-        addView(webView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        configureWebView()
-        ViewCompat.requestApplyInsets(webView)
-        applyWebSettings()
-        applyDesktopModeScale()
-        rebindDocumentStartScripts()
-        rebindJsbBridge()
-        rebindDownloadBridge()
-        if (loadAfterRecreate) {
-            loadConfiguredUrl(overrideUrl = restoreUrl)
-        }
-        syncWebViewPauseState()
+    private fun recreateWebView(
+        restoreUrl: String?,
+        loadAfterRecreate: Boolean = true,
+        nextIsolationScope: WebIsolationScope = isolationScope,
+        allowLockRetry: Boolean = loadAfterRecreate,
+        reportFailureEvents: Boolean = loadAfterRecreate,
+    ) {
+        tearDownLiveWebViewForReset(nextIsolationScope = nextIsolationScope)
+        tryCreateAndAttachWebView(
+            restoreUrl = restoreUrl,
+            controllerLoadUrl = null,
+            loadAfterInit = loadAfterRecreate,
+            configureFull = true,
+            allowLockRetry = allowLockRetry,
+            reportFailureEvents = reportFailureEvents,
+        )
+        syncWatchdogLifecycle()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun applyWebSettings() {
-        webView.settings.apply {
+        val activeWebView = webView ?: return
+        activeWebView.settings.apply {
             javaScriptEnabled = config.allowScripts
             domStorageEnabled = config.domStorageEnabled
             useWideViewPort = config.desktopViewportMode
@@ -1308,8 +1541,7 @@ internal class WebContainerAndroidView(
         }
     }
 
-    private fun configureWebView() {
-        val configuredWebView = webView
+    private fun configureWebView(configuredWebView: WebView) {
         applyWebSettings()
         configuredWebView.setBackgroundColor(
             resolveWebContainerBackgroundArgb(
@@ -1539,7 +1771,7 @@ internal class WebContainerAndroidView(
                 }
             }
 
-        webView.webViewClient =
+        configuredWebView.webViewClient =
             object : WebViewClient() {
                 override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                     if (destroyed) return true
@@ -1608,6 +1840,8 @@ internal class WebContainerAndroidView(
                     recreateWebView(
                         restoreUrl = restoreUrl,
                         loadAfterRecreate = shouldRecover,
+                        allowLockRetry = shouldRecover,
+                        reportFailureEvents = shouldRecover,
                     )
                     if (!shouldRecover) {
                         mainFrameLoadFailed = true
@@ -2019,7 +2253,7 @@ internal class WebContainerAndroidView(
                     }
                 }
             }
-        webView.setDownloadListener(
+        configuredWebView.setDownloadListener(
             DownloadListener { url, _, contentDisposition, mimeType, _ ->
                 if (destroyed) return@DownloadListener
                 // A re-issued load that turned out to be a download never starts a page: its finish is its own.
@@ -2254,9 +2488,10 @@ internal class WebContainerAndroidView(
         }
     }
 
-    private fun isForegroundVisibleAndActive(configuredWebView: WebView): Boolean =
+    private fun isForegroundVisibleAndActive(configuredWebView: WebView?): Boolean =
         !destroyed &&
             !parkedForKeepAlive &&
+            configuredWebView != null &&
             configuredWebView === webView &&
             isAttachedToWindow &&
             lastWindowVisibility == View.VISIBLE
@@ -2433,9 +2668,10 @@ internal class WebContainerAndroidView(
         source: String,
         allowedOriginRules: Set<String>,
     ) {
+        val activeWebView = webView ?: return
         if (source.isBlank()) return
         runCatching {
-            val handler = WebViewCompat.addDocumentStartJavaScript(webView, source, allowedOriginRules)
+            val handler = WebViewCompat.addDocumentStartJavaScript(activeWebView, source, allowedOriginRules)
             documentStartHandlers += handler
         }
     }
@@ -2538,8 +2774,9 @@ internal class WebContainerAndroidView(
                     }
                 }
             }
+        val activeWebView = webView ?: return
         runCatching {
-            WebViewCompat.addWebMessageListener(webView, policy.portName, allowedOriginRules, listener)
+            WebViewCompat.addWebMessageListener(activeWebView, policy.portName, allowedOriginRules, listener)
             activeJsbPortName = policy.portName
             activeJsbOriginRules = allowedOriginRules
         }
@@ -2551,8 +2788,9 @@ internal class WebContainerAndroidView(
         activeJsbOriginRules = emptySet()
         val port = activeJsbPortName ?: return
         activeJsbPortName = null
+        val activeWebView = webView ?: return
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            runCatching { WebViewCompat.removeWebMessageListener(webView, port) }
+            runCatching { WebViewCompat.removeWebMessageListener(activeWebView, port) }
         }
     }
 
@@ -2584,8 +2822,8 @@ internal class WebContainerAndroidView(
         ) {
             return
         }
+        val targetWebView = webView ?: return
         runCatching {
-            val targetWebView = webView
             val session =
                 WebContainerAndroidShareSession(
                     defaultShareRoot = File(appCacheDir, shareConfig.stagingDirName),
@@ -2643,8 +2881,9 @@ internal class WebContainerAndroidView(
     }
 
     private fun removeDownloadBridge() {
-        if (downloadBridgeOrigin != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            runCatching { WebViewCompat.removeWebMessageListener(webView, WEB_CONTAINER_DOWNLOAD_PORT_NAME) }
+        val activeWebView = webView
+        if (downloadBridgeOrigin != null && activeWebView != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            runCatching { WebViewCompat.removeWebMessageListener(activeWebView, WEB_CONTAINER_DOWNLOAD_PORT_NAME) }
         }
         downloadBridgeOrigin = null
         runCatching { downloadNameScriptHandler?.remove() }
@@ -2771,7 +3010,8 @@ internal class WebContainerAndroidView(
         request: WebContainerShareRequest,
         folder: File?,
     ) {
-        val result = presentAndroidWebContainerShare(webView.context, request, folder, shareConfig)
+        val shareContext = targetWebView?.context ?: webView?.context ?: context
+        val result = presentAndroidWebContainerShare(shareContext, request, folder, shareConfig)
         if (result.isSuccess) {
             settleShare(targetWebView, request.id, null)
         } else {
@@ -2803,9 +3043,10 @@ internal class WebContainerAndroidView(
         contentDisposition: String?,
         mimeType: String?,
     ) {
+        val activeWebView = webView ?: return
         val report = events.onDownloadRequested ?: return
         val pageOrigin = parseWebContainerOrigin(currentUrl.ifBlank { loadedSrc })
-        val liveOrigin = parseWebContainerOrigin(webView.url.orEmpty())
+        val liveOrigin = parseWebContainerOrigin(activeWebView.url.orEmpty())
         val locked = config.navigationPolicy.lockedMainFrameOrigin
         val trustedPage =
             pageOrigin != null &&
@@ -2829,7 +3070,7 @@ internal class WebContainerAndroidView(
                     pendingBlobDownloads.remove(pendingBlobDownloads.keys.first())
                 }
                 pendingBlobDownloads[token] = WebContainerBlobDownloadAssembler(token, url)
-                webView.evaluateJavascript(buildWebContainerBlobReadScript(url, token), null)
+                activeWebView.evaluateJavascript(buildWebContainerBlobReadScript(url, token), null)
             }
             (lower.startsWith("https:") || lower.startsWith("http:")) &&
                 trustedPage && parseWebContainerOrigin(url) == liveOrigin -> {
@@ -2840,7 +3081,7 @@ internal class WebContainerAndroidView(
                 val urlLiteral = JsonPrimitive(url).toString()
                 val queryScript =
                     "(function(){var n=window.__raftWcDownloadNames||window.__raftDownloadNames;return (n&&n[$urlLiteral])||'';})()"
-                webView.evaluateJavascript(queryScript) { value ->
+                activeWebView.evaluateJavascript(queryScript) { value ->
                     if (destroyed) return@evaluateJavascript
                     val pageName =
                         value?.let { raw ->
@@ -2870,20 +3111,21 @@ internal class WebContainerAndroidView(
     }
 
     private fun applyDesktopModeScale() {
+        val activeWebView = webView ?: return
         if (destroyed) return
         if (!config.desktopViewportMode) {
             if (desktopModeScaleApplied) {
-                webView.setInitialScale(0)
-                webView.zoomOut()
+                activeWebView.setInitialScale(0)
+                activeWebView.zoomOut()
                 desktopModeScaleApplied = false
             }
             return
         }
-        val viewWidthPx = webView.width
+        val viewWidthPx = activeWebView.width
         if (viewWidthPx <= 0) {
             if (!desktopModeScaleRetryScheduled) {
                 desktopModeScaleRetryScheduled = true
-                webView.post {
+                activeWebView.post {
                     desktopModeScaleRetryScheduled = false
                     applyDesktopModeScale()
                 }
@@ -2894,11 +3136,12 @@ internal class WebContainerAndroidView(
         if (density <= 0f) return
         val widthDp = viewWidthPx / density
         val percent = ((widthDp * 100.0) / 1280.0).roundToInt().coerceIn(20, 100)
-        webView.setInitialScale(percent)
+        activeWebView.setInitialScale(percent)
         desktopModeScaleApplied = true
     }
 
     private fun loadConfiguredUrl(overrideUrl: String?) {
+        val activeWebView = webView ?: return
         val target = (overrideUrl ?: config.url).trim()
         if (isolatedProfileUnavailable) {
             currentLoading = false
@@ -2911,7 +3154,7 @@ internal class WebContainerAndroidView(
             loadedSrc = ""
             currentUrl = ""
             currentLoading = false
-            webView.loadUrl(ABOUT_BLANK_URL)
+            activeWebView.loadUrl(ABOUT_BLANK_URL)
             notifyNavigationState(force = true)
             return
         }
@@ -2926,10 +3169,16 @@ internal class WebContainerAndroidView(
             )
         when (decision) {
             is WebNavigationDecision.Block -> {
+                currentLoading = false
                 notifyNavigationBlocked(decision.url, decision.reason)
+                notifyNavigationState(force = true)
                 return
             }
-            is WebNavigationDecision.InterceptedByHost -> return
+            is WebNavigationDecision.InterceptedByHost -> {
+                currentLoading = false
+                notifyNavigationState(force = true)
+                return
+            }
             is WebNavigationDecision.ReissueWithHeader -> {
                 loadedSrc = target
                 committedDocumentUrl = ""
@@ -2945,7 +3194,7 @@ internal class WebContainerAndroidView(
                 )
                 emitInAppBrowserNavTelemetry(action = "launch", rawUrl = target, carriesHeader = true)
                 resumeWebViewIfEligibleForLoad()
-                webView.loadUrl(target, mapOf(decision.headerName to decision.headerValue))
+                activeWebView.loadUrl(target, mapOf(decision.headerName to decision.headerValue))
             }
             else -> {
                 loadedSrc = target
@@ -2962,7 +3211,7 @@ internal class WebContainerAndroidView(
                 )
                 emitInAppBrowserNavTelemetry(action = "launch", rawUrl = target, carriesHeader = false)
                 resumeWebViewIfEligibleForLoad()
-                webView.loadUrl(target)
+                activeWebView.loadUrl(target)
             }
         }
     }
@@ -2972,24 +3221,134 @@ internal class WebContainerAndroidView(
             (command as? WebContainerCommand.CheckBeforeUnload)?.check?.settle(false)
             return
         }
+        val activeWebView = webView
+        if (activeWebView == null) {
+            when (command) {
+                WebContainerCommand.Reload -> {
+                    if (webViewInitPendingOnForeground && isAttachedToWindow && lastWindowVisibility == View.VISIBLE) {
+                        pendingWebViewInitLoadAfterInit = true
+                        flushPendingWebViewInitRetryIfForeground()
+                        return
+                    }
+                    if (isWebViewInitRetryScheduled) {
+                        pendingWebViewInitLoadAfterInit = true
+                        currentLoading = true
+                        notifyNavigationState(force = true)
+                        return
+                    }
+                    val targetRestoreUrl = pendingWebViewInitRestoreUrl
+                    val targetControllerUrl = pendingWebViewInitControllerUrl
+                    webViewInitRetryAttempt = 0
+                    webViewInitFailureReason = null
+                    mainFrameLoadFailed = false
+                    currentLoading = (targetControllerUrl ?: targetRestoreUrl ?: config.url).trim().isNotEmpty()
+                    tryCreateAndAttachWebView(
+                        restoreUrl = targetRestoreUrl,
+                        controllerLoadUrl = targetControllerUrl,
+                        loadAfterInit = true,
+                        configureFull = true,
+                    )
+                    syncWatchdogLifecycle()
+                }
+                WebContainerCommand.Stop -> {
+                    cancelPendingWebViewInitRetry()
+                    advanceMainFrameNavigationEpoch()
+                    clearSpeculativeMainFrameLoading(stopLoadingState = false)
+                    currentLoading = false
+                    notifyNavigationState()
+                }
+                is WebContainerCommand.LoadUrl -> {
+                    val target = command.url.trim()
+                    if (target.isEmpty()) return
+                    val budget = config.navigationPolicy.requestHeaderRule?.maxSameOriginReissues ?: 0
+                    val starter =
+                        if (chainState.hasCommittedDocument) WebNavigationStarter.Page else WebNavigationStarter.Launch
+                    chainState.startChain(
+                        carriesHeader = false,
+                        reissueBudget = budget,
+                        starter = starter,
+                        initialHop = target,
+                    )
+                    val preflightDecision =
+                        evaluateMainFrameNavigation(
+                            targetUrl = target,
+                            initialUrl = config.url,
+                            policy = config.navigationPolicy,
+                            method = "GET",
+                            chainState = chainState,
+                            committedDocumentUrl = committedDocumentUrl,
+                            catchesMainFrameNavigation = events.catchesMainFrameNavigation,
+                            routesMainFrameNavigation = events.routesMainFrameNavigation,
+                            routesMainFrameNavigationWithContext = events.routesMainFrameNavigationWithContext,
+                        )
+                    when (preflightDecision) {
+                        is WebNavigationDecision.Block -> {
+                            advanceMainFrameNavigationEpoch()
+                            clearSpeculativeMainFrameLoading(stopLoadingState = false)
+                            currentLoading = false
+                            notifyNavigationBlocked(preflightDecision.url, preflightDecision.reason, isUserGesture = false)
+                            notifyNavigationState(force = true)
+                            return
+                        }
+                        is WebNavigationDecision.InterceptedByHost -> {
+                            markHostCancelledNavigation(view = null, targetUrl = preflightDecision.url, stopLoading = false)
+                            return
+                        }
+                        else -> Unit
+                    }
+                    if (webViewInitPendingOnForeground && isAttachedToWindow && lastWindowVisibility == View.VISIBLE) {
+                        pendingWebViewInitRestoreUrl = null
+                        pendingWebViewInitControllerUrl = target
+                        pendingWebViewInitLoadAfterInit = true
+                        currentUrl = target
+                        flushPendingWebViewInitRetryIfForeground()
+                        return
+                    }
+                    if (isWebViewInitRetryScheduled) {
+                        pendingWebViewInitRestoreUrl = null
+                        pendingWebViewInitControllerUrl = target
+                        pendingWebViewInitLoadAfterInit = true
+                        currentUrl = target
+                        currentLoading = true
+                        notifyNavigationState(force = true)
+                        return
+                    }
+                    webViewInitRetryAttempt = 0
+                    webViewInitFailureReason = null
+                    mainFrameLoadFailed = false
+                    currentUrl = target
+                    currentLoading = true
+                    tryCreateAndAttachWebView(
+                        restoreUrl = null,
+                        controllerLoadUrl = target,
+                        loadAfterInit = true,
+                        configureFull = true,
+                    )
+                    syncWatchdogLifecycle()
+                }
+                is WebContainerCommand.CheckBeforeUnload -> command.check.settle(false)
+                else -> Unit
+            }
+            return
+        }
         when (command) {
             WebContainerCommand.GoBack ->
-                if (webView.canGoBack()) {
+                if (activeWebView.canGoBack()) {
                     hostCancelledLoadGeneration = -1
                     hostCancelledIntermediateUrl = ""
                     val budget = config.navigationPolicy.requestHeaderRule?.maxSameOriginReissues ?: 0
                     chainState.startChain(carriesHeader = false, reissueBudget = budget, starter = WebNavigationStarter.BackForward)
                     emitInAppBrowserNavTelemetry(action = "cmd_go_back", rawUrl = currentUrl)
-                    webView.goBack()
+                    activeWebView.goBack()
                 }
             WebContainerCommand.GoForward ->
-                if (webView.canGoForward()) {
+                if (activeWebView.canGoForward()) {
                     hostCancelledLoadGeneration = -1
                     hostCancelledIntermediateUrl = ""
                     val budget = config.navigationPolicy.requestHeaderRule?.maxSameOriginReissues ?: 0
                     chainState.startChain(carriesHeader = false, reissueBudget = budget, starter = WebNavigationStarter.BackForward)
                     emitInAppBrowserNavTelemetry(action = "cmd_go_forward", rawUrl = currentUrl)
-                    webView.goForward()
+                    activeWebView.goForward()
                 }
             WebContainerCommand.Reload -> {
                 hostCancelledLoadGeneration = -1
@@ -3000,109 +3359,124 @@ internal class WebContainerAndroidView(
                 emitInAppBrowserNavTelemetry(action = "cmd_reload", rawUrl = currentUrl)
                 startSpeculativeMainFrameLoading()
                 resumeWebViewIfEligibleForLoad()
-                webView.reload()
+                activeWebView.reload()
             }
             WebContainerCommand.Stop -> {
-                webView.stopLoading()
+                activeWebView.stopLoading()
                 advanceMainFrameNavigationEpoch()
                 clearSpeculativeMainFrameLoading(stopLoadingState = false)
                 currentLoading = false
                 notifyNavigationState()
             }
-            is WebContainerCommand.LoadUrl -> {
-                val target = command.url.trim()
-                if (target.isEmpty()) return
-                clearHostCancellationState()
-                mainFrameLoadFailed = false
-                val budget = config.navigationPolicy.requestHeaderRule?.maxSameOriginReissues ?: 0
-                val starter =
-                    if (chainState.hasCommittedDocument) WebNavigationStarter.Page else WebNavigationStarter.Launch
-                chainState.startChain(
-                    carriesHeader = false,
-                    reissueBudget = budget,
-                    starter = starter,
-                    initialHop = target,
-                )
-                val decision =
-                    evaluateMainFrameNavigation(
-                        targetUrl = target,
-                        initialUrl = config.url,
-                        policy = config.navigationPolicy,
-                        method = "GET",
-                        chainState = chainState,
-                        committedDocumentUrl = committedDocumentUrl,
-                        catchesMainFrameNavigation = events.catchesMainFrameNavigation,
-                        routesMainFrameNavigation = events.routesMainFrameNavigation,
-                        routesMainFrameNavigationWithContext = events.routesMainFrameNavigationWithContext,
-                    )
-                when (decision) {
-                    WebNavigationDecision.Allow -> {
-                        emitInAppBrowserNavTelemetry(action = "cmd_load_url", rawUrl = target)
-                        if (
-                            !currentLoading &&
-                            (target.startsWith("http://", ignoreCase = true) || target.startsWith("https://", ignoreCase = true)) &&
-                            !isSameDocumentIgnoringFragment(currentUrl, target)
-                        ) {
-                            startSpeculativeMainFrameLoading()
-                        }
-                        resumeWebViewIfEligibleForLoad()
-                        webView.loadUrl(target)
-                    }
-                    is WebNavigationDecision.ReissueWithHeader -> {
-                        emitInAppBrowserNavTelemetry(action = "cmd_load_url", rawUrl = decision.url, carriesHeader = true)
-                        if (
-                            !currentLoading &&
-                            (decision.url.startsWith("http://", ignoreCase = true) || decision.url.startsWith("https://", ignoreCase = true)) &&
-                            !isSameDocumentIgnoringFragment(currentUrl, decision.url)
-                        ) {
-                            startSpeculativeMainFrameLoading()
-                        }
-                        resumeWebViewIfEligibleForLoad()
-                        webView.loadUrl(decision.url, mapOf(decision.headerName to decision.headerValue))
-                    }
-                    is WebNavigationDecision.ReissueWithoutHeader -> {
-                        emitInAppBrowserNavTelemetry(action = "cmd_load_url", rawUrl = decision.url)
-                        if (
-                            !currentLoading &&
-                            (decision.url.startsWith("http://", ignoreCase = true) || decision.url.startsWith("https://", ignoreCase = true)) &&
-                            !isSameDocumentIgnoringFragment(currentUrl, decision.url)
-                        ) {
-                            startSpeculativeMainFrameLoading()
-                        }
-                        resumeWebViewIfEligibleForLoad()
-                        webView.loadUrl(decision.url)
-                    }
-                    is WebNavigationDecision.Block -> {
-                        advanceMainFrameNavigationEpoch()
-                        if (speculativeLinkLoading) {
-                            clearSpeculativeMainFrameLoading(stopLoadingState = true)
-                        }
-                        notifyNavigationBlocked(decision.url, decision.reason, isUserGesture = false)
-                    }
-                    is WebNavigationDecision.InterceptedByHost ->
-                        markHostCancelledNavigation(view = webView, targetUrl = decision.url, stopLoading = false)
-                }
-            }
+            is WebContainerCommand.LoadUrl -> executeLiveLoadUrl(activeWebView, command.url)
             is WebContainerCommand.EvaluateJavaScript -> {
                 if (!config.allowScripts || command.script.isBlank()) return
                 if (command.script.length > config.maxRuntimeJavaScriptLength) return
-                val activeUrl = webView.url.orEmpty()
+                val activeUrl = activeWebView.url.orEmpty()
                 val activeOrigin = parseWebContainerOrigin(activeUrl) ?: return
                 val locked = config.navigationPolicy.lockedMainFrameOrigin
                 if (locked != null && activeOrigin != locked) return
                 val initialOrigin = parseWebContainerOrigin(config.url)
                 if (initialOrigin != null && activeOrigin != initialOrigin) return
                 if (!config.navigationPolicy.allowNavigation && !isSameDocumentIgnoringFragment(config.url.trim(), activeUrl)) return
-                webView.evaluateJavascript(command.script, null)
+                activeWebView.evaluateJavascript(command.script, null)
             }
             WebContainerCommand.ProbeContent -> probeDocumentContent(loadGeneration)
             is WebContainerCommand.CheckBeforeUnload -> checkBeforeUnload(command.check, loadGeneration)
             is WebContainerCommand.EmitJsbEvent -> {
                 val script = jsbDispatcher?.buildEventDispatchScript(command.name, command.payload) ?: return
                 if (config.allowScripts) {
-                    webView.evaluateJavascript(script, null)
+                    activeWebView.evaluateJavascript(script, null)
                 }
             }
+        }
+    }
+
+    private fun executeLiveLoadUrl(
+        activeWebView: WebView,
+        rawUrl: String,
+    ) {
+        val target = rawUrl.trim()
+        if (target.isEmpty()) return
+        if (isolatedProfileUnavailable) {
+            currentLoading = false
+            mainFrameLoadFailed = true
+            notifyNavigationState(force = true)
+            events.onLoadFailure("isolated_profile_unavailable")
+            return
+        }
+        clearHostCancellationState()
+        mainFrameLoadFailed = false
+        val budget = config.navigationPolicy.requestHeaderRule?.maxSameOriginReissues ?: 0
+        val starter =
+            if (chainState.hasCommittedDocument) WebNavigationStarter.Page else WebNavigationStarter.Launch
+        chainState.startChain(
+            carriesHeader = false,
+            reissueBudget = budget,
+            starter = starter,
+            initialHop = target,
+        )
+        val decision =
+            evaluateMainFrameNavigation(
+                targetUrl = target,
+                initialUrl = config.url,
+                policy = config.navigationPolicy,
+                method = "GET",
+                chainState = chainState,
+                committedDocumentUrl = committedDocumentUrl,
+                catchesMainFrameNavigation = events.catchesMainFrameNavigation,
+                routesMainFrameNavigation = events.routesMainFrameNavigation,
+                routesMainFrameNavigationWithContext = events.routesMainFrameNavigationWithContext,
+            )
+        when (decision) {
+            WebNavigationDecision.Allow -> {
+                emitInAppBrowserNavTelemetry(action = "cmd_load_url", rawUrl = target)
+                if (
+                    !currentLoading &&
+                    (target.startsWith("http://", ignoreCase = true) || target.startsWith("https://", ignoreCase = true)) &&
+                    !isSameDocumentIgnoringFragment(currentUrl, target)
+                ) {
+                    startSpeculativeMainFrameLoading()
+                }
+                resumeWebViewIfEligibleForLoad()
+                activeWebView.loadUrl(target)
+            }
+            is WebNavigationDecision.ReissueWithHeader -> {
+                emitInAppBrowserNavTelemetry(action = "cmd_load_url", rawUrl = decision.url, carriesHeader = true)
+                if (
+                    !currentLoading &&
+                    (decision.url.startsWith("http://", ignoreCase = true) || decision.url.startsWith("https://", ignoreCase = true)) &&
+                    !isSameDocumentIgnoringFragment(currentUrl, decision.url)
+                ) {
+                    startSpeculativeMainFrameLoading()
+                }
+                resumeWebViewIfEligibleForLoad()
+                activeWebView.loadUrl(decision.url, mapOf(decision.headerName to decision.headerValue))
+            }
+            is WebNavigationDecision.ReissueWithoutHeader -> {
+                emitInAppBrowserNavTelemetry(action = "cmd_load_url", rawUrl = decision.url)
+                if (
+                    !currentLoading &&
+                    (decision.url.startsWith("http://", ignoreCase = true) || decision.url.startsWith("https://", ignoreCase = true)) &&
+                    !isSameDocumentIgnoringFragment(currentUrl, decision.url)
+                ) {
+                    startSpeculativeMainFrameLoading()
+                }
+                resumeWebViewIfEligibleForLoad()
+                activeWebView.loadUrl(decision.url)
+            }
+            is WebNavigationDecision.Block -> {
+                advanceMainFrameNavigationEpoch()
+                if (speculativeLinkLoading) {
+                    clearSpeculativeMainFrameLoading(stopLoadingState = true)
+                } else {
+                    currentLoading = false
+                    notifyNavigationState(force = true)
+                }
+                notifyNavigationBlocked(decision.url, decision.reason, isUserGesture = false)
+            }
+            is WebNavigationDecision.InterceptedByHost ->
+                markHostCancelledNavigation(view = activeWebView, targetUrl = decision.url, stopLoading = false)
         }
     }
 
@@ -3145,7 +3519,7 @@ internal class WebContainerAndroidView(
         if (destroyed || parkedForKeepAlive || !config.allowScripts || !config.safeAreaPolicy.wantsAutoPageColors) {
             return
         }
-        val activeView = webView
+        val activeView = webView ?: return
         runCatching {
             activeView.evaluateJavascript(WebContainerSafeAreaColorProbeScript) { raw ->
                 if (destroyed || parkedForKeepAlive || expectedGeneration != loadGeneration || activeView !== webView) {
@@ -3161,6 +3535,7 @@ internal class WebContainerAndroidView(
     }
 
     private fun probeDocumentContent(expectedGeneration: Int) {
+        val activeView = webView ?: return
         if (!config.allowScripts) {
             events.onContentProbe(null)
             val action =
@@ -3171,7 +3546,7 @@ internal class WebContainerAndroidView(
             handleWatchdogAction(action)
             return
         }
-        webView.evaluateJavascript(JsbBootstrapScripts.ContentVisibilityProbeScript) { raw ->
+        activeView.evaluateJavascript(JsbBootstrapScripts.ContentVisibilityProbeScript) { raw ->
             if (destroyed || expectedGeneration != loadGeneration) return@evaluateJavascript
             val hasContent = JsbBootstrapScripts.decodeContentProbeResult(raw)
             events.onContentProbe(hasContent)
@@ -3193,11 +3568,11 @@ internal class WebContainerAndroidView(
         check: WebBeforeUnloadCheck,
         expectedGeneration: Int,
     ) {
-        if (destroyed || parkedForKeepAlive || isolatedProfileUnavailable || !config.allowScripts || mainFrameLoadFailed) {
+        val activeView = webView
+        if (destroyed || parkedForKeepAlive || isolatedProfileUnavailable || !config.allowScripts || mainFrameLoadFailed || activeView == null) {
             check.settle(false)
             return
         }
-        val activeView = webView
         val dispatched =
             runCatching {
                 activeView.evaluateJavascript(WEB_BEFORE_UNLOAD_CHECK_SCRIPT) { raw ->
@@ -3239,7 +3614,7 @@ internal class WebContainerAndroidView(
     private fun markPagePainted() {
         if (pagePainted) return
         pagePainted = true
-        webView.setBackgroundColor(
+        webView?.setBackgroundColor(
             resolveWebContainerBackgroundArgb(
                 backgroundArgb = config.backgroundArgb,
                 painted = true,
@@ -3269,15 +3644,16 @@ internal class WebContainerAndroidView(
             force = force,
             isActive = { !destroyed },
             readState = {
+                val activeWebView = webView
                 WebNavigationState(
                     url = currentUrl,
                     title = currentTitle,
-                    canGoBack = webView.canGoBack(),
-                    canGoForward = webView.canGoForward(),
+                    canGoBack = activeWebView?.canGoBack() == true,
+                    canGoForward = activeWebView?.canGoForward() == true,
                     isLoading = currentLoading,
                     progress = currentProgress.coerceIn(0, 100),
                     loadGeneration = loadGeneration,
-                    historyIndex = webView.copyBackForwardList().currentIndex,
+                    historyIndex = activeWebView?.copyBackForwardList()?.currentIndex ?: -1,
                 )
             },
             deliver = { state -> events.onNavigationStateChange(state) },

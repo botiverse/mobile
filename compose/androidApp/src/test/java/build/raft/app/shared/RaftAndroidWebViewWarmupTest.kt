@@ -421,4 +421,87 @@ class RaftAndroidWebViewWarmupTest {
         }
         assertEquals(1, warmCreations.get())
     }
+
+    @Test
+    fun recentProcessExitDelaysDetachedRendererWarmupAndDefersIfHiddenDuringBackoff() {
+        val warmCreations = AtomicInteger(0)
+        val infoLogs = mutableListOf<String>()
+        val scheduledDelays = mutableListOf<Pair<Long, () -> Unit>>()
+        installQueuedDispatch(warmCreations)
+        RaftAndroidWebViewWarmup.log = { infoLogs += it }
+        RaftAndroidWebViewWarmup.resolveRecentExitBackoffMillis = { 2_700L }
+        RaftAndroidWebViewWarmup.dispatchDelayed = { delayMs, task ->
+            scheduledDelays += delayMs to task
+            true
+        }
+
+        RaftAndroidWebViewWarmup.scheduleForTest(context)
+        drainIdle()
+        assertEquals("must wait for recent-exit backoff before queueing idle", 0, warmCreations.get())
+        assertEquals(listOf(2_700L), scheduledDelays.map { it.first })
+        assertTrue(infoLogs.any { it.contains("webview_warmup delayed reason=recent_process_exit delayMs=2700") })
+
+        // App moves to background before the backoff timer fires -> timer defers until onAppShown().
+        RaftAndroidWebViewWarmup.onAppHidden()
+        scheduledDelays.removeAt(0).second.invoke()
+        drainIdle()
+        assertEquals(0, warmCreations.get())
+
+        // Returning to foreground queues the idle step once and constructs once.
+        RaftAndroidWebViewWarmup.onAppShown()
+        assertEquals(0, warmCreations.get())
+        drainIdle()
+        assertEquals(1, warmCreations.get())
+    }
+
+    @Test
+    fun dataDirLockDuringWarmupConstructIsSwallowedAndLoggedAsWarn() {
+        val warnLogs = mutableListOf<String>()
+        installSyncDispatch()
+        RaftAndroidWebViewWarmup.logWarn = { warnLogs += it }
+        RaftAndroidWebViewWarmup.createWarmInstance = {
+            throw RuntimeException(
+                "Using WebView from more than one process at once with the same data directory is not supported. " +
+                    "https://crbug.com/558377 : lock owner build.raft.app (pid 18675) is a zombie",
+            )
+        }
+
+        scheduleWarmup()
+
+        assertTrue(RaftAndroidWebViewWarmup.hasScheduled())
+        assertEquals(null, RaftAndroidWebViewWarmup.warmInstanceForTest)
+        assertTrue(
+            "AwDataDirLock warmup failure must be recorded via logWarn with reason=data_dir_lock",
+            warnLogs.any { it.contains("webview_warmup failed stage=construct reason=data_dir_lock") },
+        )
+    }
+
+    @Test
+    fun recentExitPopulatedBetweenScheduleAndMainIdleStillTriggersBackoffOnce() {
+        val warmCreations = AtomicInteger(0)
+        val scheduledDelays = mutableListOf<Pair<Long, () -> Unit>>()
+        var backoffMs = 0L // Simulates off-main ApplicationExitInfo not yet finished at Frame 1 schedule().
+        installQueuedDispatch(warmCreations)
+        RaftAndroidWebViewWarmup.resolveRecentExitBackoffMillis = { backoffMs }
+        RaftAndroidWebViewWarmup.dispatchDelayed = { delayMs, task ->
+            scheduledDelays += delayMs to task
+            true
+        }
+
+        RaftAndroidWebViewWarmup.scheduleForTest(context)
+        assertTrue(scheduledDelays.isEmpty())
+        assertEquals(0, warmCreations.get())
+
+        // Off-main exit probe finishes before the main looper becomes idle.
+        backoffMs = 2_400L
+        drainIdle()
+        assertEquals("idle callback must re-check recent exit and defer instead of constructing", 0, warmCreations.get())
+        assertEquals(listOf(2_400L), scheduledDelays.map { it.first })
+
+        // Backoff timer fires and queues one idle step -> constructs exactly once (no re-delay loop).
+        scheduledDelays.removeAt(0).second.invoke()
+        drainIdle()
+        assertEquals(1, warmCreations.get())
+        assertTrue(scheduledDelays.isEmpty())
+    }
 }

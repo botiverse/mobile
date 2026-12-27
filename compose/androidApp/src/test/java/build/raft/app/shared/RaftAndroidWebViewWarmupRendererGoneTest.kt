@@ -1,12 +1,16 @@
 package build.raft.app.shared
 
+import android.app.ActivityManager
 import android.app.Application
+import android.app.ApplicationExitInfo
+import android.content.Context
 import android.os.Looper
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import build.raft.app.RaftDetachedWebViewClient
 import build.raft.app.RaftWebViewRendererGone
 import build.raft.app.RaftWebViewRendererGoneDailyStore
+import build.raft.app.core.data.diagnostics.AndroidHistoricalProcessExitDiagnostics
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -19,6 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowActivityManager
 
 /**
  * The kept warm-up WebView shares the app's renderer: when it dies, the warm instance's client
@@ -34,6 +39,7 @@ class RaftAndroidWebViewWarmupRendererGoneTest {
     @Before
     fun setUp() {
         RaftAndroidWebViewWarmup.resetForTest()
+        AndroidHistoricalProcessExitDiagnostics.resetObservedExitTimestampForTest()
         RaftAndroidWebViewWarmup.log = { }
         RaftAndroidWebViewWarmup.logWarn = { warnings += it }
         RaftAndroidWebViewWarmup.dispatch = { task ->
@@ -50,6 +56,7 @@ class RaftAndroidWebViewWarmupRendererGoneTest {
     @After
     fun tearDown() {
         RaftAndroidWebViewWarmup.resetForTest()
+        AndroidHistoricalProcessExitDiagnostics.resetObservedExitTimestampForTest()
         RaftWebViewRendererGone.ticketSink = null
         RaftWebViewRendererGone.dailyStore = RaftWebViewRendererGoneDailyStore.InMemory()
     }
@@ -84,5 +91,52 @@ class RaftAndroidWebViewWarmupRendererGoneTest {
         // The death is reported once its turn ends, as the warm-up surface.
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals("warmup", tickets.single()["webview_surfaces"])
+    }
+
+    @Test
+    fun asyncWarmupPassesShouldRunUiThreadStartUpTasksFalseAndAppliesRecentExitBackoff() {
+        val app = RuntimeEnvironment.getApplication()
+        val exitAtMs = 1_798_361_004_033L
+        val relaunchAtMs = exitAtMs + 1_280L // Mirrors Hands 1c102e84 (~1.28 s after previous process exit).
+        val am = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        shadowOf(am).addApplicationExitInfo(
+            ShadowActivityManager.ApplicationExitInfoBuilder.newBuilder()
+                .setPid(18675)
+                .setProcessName(app.packageName)
+                .setReason(ApplicationExitInfo.REASON_USER_REQUESTED)
+                .setTimestamp(exitAtMs)
+                .build(),
+        )
+        AndroidHistoricalProcessExitDiagnostics.recordLatest(app)
+        assertEquals(exitAtMs, AndroidHistoricalProcessExitDiagnostics.latestObservedExitTimestampMillis())
+
+        var observedRunUiTasks: Boolean? = null
+        RaftAndroidWebViewWarmup.startWebContainerAsyncStartup = { _, runUiTasks, onCompleted ->
+            observedRunUiTasks = runUiTasks
+            onCompleted(true, null)
+            true
+        }
+
+        val scheduledDelays = mutableListOf<Pair<Long, () -> Unit>>()
+        RaftAndroidWebViewWarmup.resolveAsyncStartupPreferred = { true }
+        RaftAndroidWebViewWarmup.currentTimeMillis = { relaunchAtMs }
+        RaftAndroidWebViewWarmup.dispatchDelayed = { delayMs, task ->
+            scheduledDelays += delayMs to task
+            true
+        }
+
+        RaftAndroidWebViewWarmup.schedule(app)
+
+        assertEquals(
+            "async provider preload must disable Chromium UI-thread startup tasks so AwDataDirLock stays inside runCatching",
+            false,
+            observedRunUiTasks,
+        )
+        assertNull("detached warm WebView must wait for remaining 4s quiet window", RaftAndroidWebViewWarmup.warmInstanceForTest)
+        assertEquals(listOf(2_720L), scheduledDelays.map { it.first })
+
+        // Once the remaining quiet window elapses, the detached warm WebView is created cleanly.
+        scheduledDelays.single().second.invoke()
+        assertTrue(RaftAndroidWebViewWarmup.warmInstanceForTest is WebView)
     }
 }

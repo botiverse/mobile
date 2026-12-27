@@ -75,6 +75,8 @@ internal object RaftAndroidWebViewKeepAlive {
             val tabView = appTabPool.remove(key) ?: return null
             if (
                 tabView.isDestroyed ||
+                !tabView.hasLiveWebView ||
+                tabView.isWebViewInitRetryScheduled ||
                 tabView.mainFrameLoadFailed ||
                 tabView.hasPendingRenderProcessRestore ||
                 tabView.storagePartition == RaftWebViewStoragePartition.IsolatedThirdParty
@@ -97,6 +99,8 @@ internal object RaftAndroidWebViewKeepAlive {
         parkedPrewarmTraceHandle = null
         if (
             view.isDestroyed ||
+            !view.hasLiveWebView ||
+            view.isWebViewInitRetryScheduled ||
             view.mainFrameLoadFailed ||
             view.hasPendingRenderProcessRestore ||
             view.keepAliveKey != key ||
@@ -132,6 +136,8 @@ internal object RaftAndroidWebViewKeepAlive {
             val key = viewKey!!
             if (
                 view.isDestroyed ||
+                !view.hasLiveWebView ||
+                view.isWebViewInitRetryScheduled ||
                 view.mainFrameLoadFailed ||
                 view.hasPendingRenderProcessRestore ||
                 view.storagePartition == RaftWebViewStoragePartition.IsolatedThirdParty ||
@@ -156,6 +162,8 @@ internal object RaftAndroidWebViewKeepAlive {
         }
         if (
             view.isDestroyed ||
+            !view.hasLiveWebView ||
+            view.isWebViewInitRetryScheduled ||
             view.mainFrameLoadFailed ||
             view.hasPendingRenderProcessRestore ||
             view.keepAliveKey == null ||
@@ -216,6 +224,8 @@ internal object RaftAndroidWebViewKeepAlive {
         if (
             current != null &&
             !current.isDestroyed &&
+            current.hasLiveWebView &&
+            !current.isWebViewInitRetryScheduled &&
             !current.mainFrameLoadFailed &&
             !current.hasPendingRenderProcessRestore &&
             current.keepAliveKey == key
@@ -341,7 +351,12 @@ internal object RaftAndroidWebViewKeepAlive {
         dropIfOtherThemeMode()
         dropIfLoadFailed()
         return parked?.takeIf {
-            !it.isDestroyed && !it.mainFrameLoadFailed && !it.hasPendingRenderProcessRestore && it.keepAliveKey == key
+            !it.isDestroyed &&
+                it.hasLiveWebView &&
+                !it.isWebViewInitRetryScheduled &&
+                !it.mainFrameLoadFailed &&
+                !it.hasPendingRenderProcessRestore &&
+                it.keepAliveKey == key
         }
     }
 

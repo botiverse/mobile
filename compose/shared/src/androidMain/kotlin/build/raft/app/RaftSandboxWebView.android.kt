@@ -34,6 +34,7 @@ import androidx.core.view.ViewCompat
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebMessageCompat
+import build.raft.webcontainer.ANDROID_WEBVIEW_DATA_DIR_LOCK_RETRY_DELAYS_MS
 import build.raft.webcontainer.WEB_BEFORE_UNLOAD_CHECK_SCRIPT
 import build.raft.webcontainer.WebBeforeUnloadCheck
 import build.raft.webcontainer.WebContainerAndroidAudioPermissionController
@@ -53,10 +54,12 @@ import build.raft.webcontainer.WEB_MEDIA_PAUSE_SCRIPT
 import build.raft.webcontainer.WebMediaFramePauseListenerAndroid
 import build.raft.webcontainer.WebMediaSilencerAndroid
 import build.raft.webcontainer.WebPageSafeAreaColors
+import build.raft.webcontainer.classifyAndroidWebViewCreationFailure
 import build.raft.webcontainer.decodeWebBeforeUnloadResult
 import build.raft.webcontainer.decodeWebContainerSafeAreaColorProbe
 import build.raft.webcontainer.extractAndroidHitTestLinkUrl
 import build.raft.webcontainer.filterWebContainerAndroidInsets
+import build.raft.webcontainer.isAndroidWebViewDataDirLockException
 import build.raft.webcontainer.isWebJsDialogPermitted
 import build.raft.webcontainer.parseWebContainerOrigin
 import androidx.webkit.WebViewCompat
@@ -180,6 +183,8 @@ internal class RaftAndroidSandboxWebView(
     private val supportsMultiProfile: () -> Boolean = ::raftPlatformSupportsIsolatedWebViewProfile,
     private val applyProfile: (WebView, String) -> Unit = { view, name -> WebViewCompat.setProfile(view, name) },
     private val isForegroundWindowForRecovery: (RaftAndroidSandboxWebView) -> Boolean = { it.isForegroundWindow() },
+    private val webViewFactory: (Context) -> WebView = { ctx -> WebView(ctx) },
+    private val dataDirLockRetryDelaysMs: LongArray = ANDROID_WEBVIEW_DATA_DIR_LOCK_RETRY_DELAYS_MS,
 ) : FrameLayout(context) {
     private data class PendingRenderProcessRestore(
         val restoreDocument: Boolean,
@@ -189,10 +194,22 @@ internal class RaftAndroidSandboxWebView(
         val controllerLoadUrl: String? = null,
     )
 
-    private var webView: WebView? = WebView(context)
+    private var webView: WebView? = null
     private var destroyed: Boolean = false
     private var pendingRenderProcessRestore: PendingRenderProcessRestore? = null
     internal val hasPendingRenderProcessRestore: Boolean get() = pendingRenderProcessRestore != null
+    private var webViewInitRetryAttempt: Int = 0
+    private var webViewInitRetryRunnable: Runnable? = null
+    private var webViewInitPendingOnForeground: Boolean = false
+    private var pendingWebViewInitRestoreDocument: Boolean = true
+    private var pendingWebViewInitRestoreUrl: String = ""
+    private var pendingWebViewInitControllerUrl: String? = null
+    private var webViewInitFailureReason: String? = null
+    private var pendingInitialInitFailureReport: Boolean = false
+    private var webViewInitStoppedByUser: Boolean = false
+    internal val hasLiveWebView: Boolean get() = webView != null
+    internal val isWebViewInitRetryScheduled: Boolean
+        get() = webViewInitRetryRunnable != null || webViewInitPendingOnForeground
     private var latestWindowVisibility: Int = View.GONE
     internal var storagePartition: RaftWebViewStoragePartition = initialStoragePartition
         private set
@@ -284,7 +301,7 @@ internal class RaftAndroidSandboxWebView(
         private set
     /** True while this view started loading a configured URL and has not yet finished cleanly. */
     internal val isMainFrameLoadInFlight: Boolean
-        get() = !destroyed && !mainFrameLoadFailed && loadedSrc.isNotBlank() && (currentIsLoading || lastSuccessfulUrl.isBlank())
+        get() = !destroyed && webView != null && !mainFrameLoadFailed && loadedSrc.isNotBlank() && (currentIsLoading || lastSuccessfulUrl.isBlank())
     private var currentUrl: String = ""
     private var currentTitle: String = ""
     private var currentProgress: Int = 0
@@ -359,10 +376,7 @@ internal class RaftAndroidSandboxWebView(
 
     init {
         RaftAndroidWebViewProvider.logOnce(context)
-        val initialWebView = checkNotNull(webView)
-        prepareWebViewProfile(initialWebView)
-        addView(initialWebView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        configureWebView(initialWebView)
+        tryCreateInitialWebView()
     }
 
     override fun onAttachedToWindow() {
@@ -370,6 +384,7 @@ internal class RaftAndroidSandboxWebView(
         latestWindowVisibility = windowVisibility
         if (isForegroundWindowForRecovery(this)) {
             flushPendingRenderProcessRestore()
+            flushPendingWebViewInitRetryIfForeground()
         }
         syncWebViewPauseState()
     }
@@ -384,6 +399,7 @@ internal class RaftAndroidSandboxWebView(
         }
         if (isForegroundWindowForRecovery(this)) {
             flushPendingRenderProcessRestore()
+            flushPendingWebViewInitRetryIfForeground()
         }
         syncWebViewPauseState()
     }
@@ -564,8 +580,7 @@ internal class RaftAndroidSandboxWebView(
         val controllerUrl = pending.controllerLoadUrl
         if (controllerUrl != null) {
             diagnosticsInfo("render_process_gone_restore_resumed mode=controller_url url=${controllerUrl.formatUrlForLog()}")
-            recreateWebView(restoreCurrentDocument = false)
-            loadControllerUrl(controllerUrl)
+            recreateWebView(restoreCurrentDocument = false, controllerLoadUrl = controllerUrl)
             return
         }
         val restoreUrl =
@@ -687,6 +702,7 @@ internal class RaftAndroidSandboxWebView(
         storagePartition = next
         if (!isolatedChanged) return
         if (next == RaftWebViewStoragePartition.IsolatedThirdParty && !supportsMultiProfile()) {
+            cancelPendingWebViewInitRetry()
             isolatedProfileUnavailable = true
             diagnosticsWarn("isolated_profile_unavailable reason=multi_profile_unsupported", always = true)
             webView?.stopLoading()
@@ -717,6 +733,10 @@ internal class RaftAndroidSandboxWebView(
         if (pending != null) {
             pendingRenderProcessRestore =
                 pending.copy(restoreDocument = false, restoreUrl = "", notifyProcessGone = false, controllerLoadUrl = null)
+        } else if (isWebViewInitRetryScheduled) {
+            pendingWebViewInitRestoreDocument = true
+            pendingWebViewInitRestoreUrl = ""
+            pendingWebViewInitControllerUrl = null
         } else {
             recreateWebView(restoreCurrentDocument = false)
         }
@@ -837,6 +857,7 @@ internal class RaftAndroidSandboxWebView(
 
     /** Keep-alive: detaches from the page that showed it; its callbacks go nowhere until taken again. */
     internal fun detachForKeepAlive() {
+        cancelPendingWebViewInitRetry()
         cancelPendingSafeAreaColorProbes()
         jsDialogTracker.cancelActive()
         fullscreenController.hide()
@@ -889,6 +910,7 @@ internal class RaftAndroidSandboxWebView(
         destroyed = true
         parkedForKeepAlive = false
         webViewPaused = false
+        cancelPendingWebViewInitRetry()
         mediaSilence.reset()
         framePauseListener.clear()
         mainFrameNavigationEpoch += 1
@@ -923,8 +945,129 @@ internal class RaftAndroidSandboxWebView(
         }
     }
 
+    private fun cancelPendingWebViewInitRetry() {
+        webViewInitRetryRunnable?.let(shareMainHandler::removeCallbacks)
+        webViewInitRetryRunnable = null
+        webViewInitPendingOnForeground = false
+    }
+
+    private fun scheduleWebViewInitRetry(delayMs: Long) {
+        cancelPendingWebViewInitRetry()
+        val runnable =
+            Runnable {
+                webViewInitRetryRunnable = null
+                if (destroyed || parkedForKeepAlive || webView != null) return@Runnable
+                if (!isForegroundWindowForRecovery(this)) {
+                    webViewInitPendingOnForeground = true
+                    return@Runnable
+                }
+                runPendingWebViewInitRetry()
+            }
+        webViewInitRetryRunnable = runnable
+        shareMainHandler.postDelayed(runnable, delayMs.coerceAtLeast(0L))
+    }
+
+    private fun flushPendingWebViewInitRetryIfForeground() {
+        if (!webViewInitPendingOnForeground || destroyed || parkedForKeepAlive || webView != null) return
+        if (!isForegroundWindowForRecovery(this)) return
+        webViewInitPendingOnForeground = false
+        runPendingWebViewInitRetry()
+    }
+
+    private fun runPendingWebViewInitRetry() {
+        if (destroyed || parkedForKeepAlive || webView != null) return
+        val restoreDoc = pendingWebViewInitRestoreDocument
+        val restoreUrl = pendingWebViewInitRestoreUrl
+        val controllerUrl = pendingWebViewInitControllerUrl
+        recreateWebView(
+            restoreCurrentDocument = restoreDoc,
+            restoreUrl = restoreUrl,
+            controllerLoadUrl = controllerUrl,
+            preserveInitRetryAttempt = true,
+        )
+    }
+
+    private fun tryCreateInitialWebView() {
+        val created =
+            try {
+                webViewFactory(context)
+            } catch (error: Throwable) {
+                if (error is VirtualMachineError) throw error
+                handleWebViewCreationFailure(
+                    error = error,
+                    restoreDocument = true,
+                    restoreUrl = "",
+                    controllerLoadUrl = null,
+                    duringInit = true,
+                )
+                return
+            }
+        webView = created
+        prepareWebViewProfile(created)
+        addView(created, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        configureWebView(created)
+    }
+
+    private fun handleWebViewCreationFailure(
+        error: Throwable,
+        restoreDocument: Boolean,
+        restoreUrl: String,
+        controllerLoadUrl: String?,
+        duringInit: Boolean,
+    ) {
+        if (destroyed) return
+        val reason = classifyAndroidWebViewCreationFailure(error)
+        val isLock = isAndroidWebViewDataDirLockException(error)
+        val canRetry =
+            isLock &&
+                !parkedForKeepAlive &&
+                webViewInitRetryAttempt < dataDirLockRetryDelaysMs.size
+        pendingWebViewInitRestoreDocument = restoreDocument
+        pendingWebViewInitRestoreUrl = restoreUrl
+        pendingWebViewInitControllerUrl = controllerLoadUrl
+        if (canRetry) {
+            val delayMs = dataDirLockRetryDelaysMs[webViewInitRetryAttempt]
+            webViewInitRetryAttempt += 1
+            webViewInitFailureReason = null
+            pendingInitialInitFailureReport = false
+            webViewInitStoppedByUser = false
+            mainFrameLoadFailed = false
+            currentIsLoading = true
+            diagnosticsWarn(
+                "webview_init_retry reason=$reason attempt=$webViewInitRetryAttempt delayMs=$delayMs " +
+                    "errorType=${error::class.simpleName ?: "unknown"}",
+                always = true,
+            )
+            if (!duringInit) notifyNavigationState(force = true)
+            scheduleWebViewInitRetry(delayMs)
+            return
+        }
+        cancelPendingWebViewInitRetry()
+        webViewInitFailureReason = reason
+        mainFrameLoadFailed = true
+        lastSuccessfulUrl = ""
+        currentIsLoading = false
+        diagnosticsWarn(
+            "webview_init_failed reason=$reason errorType=${error::class.simpleName ?: "unknown"}",
+            always = true,
+        )
+        if (duringInit) {
+            pendingInitialInitFailureReport = true
+        } else {
+            pendingInitialInitFailureReport = false
+            notifyNavigationState(force = true)
+            notifyLoadFailure(reason)
+        }
+    }
+
     /** [restoreUrl]: the page to load in the new WebView (the one shown, [raftWebViewRendererGoneRestoreUrl]); [src] when blank. */
-    private fun recreateWebView(restoreCurrentDocument: Boolean, restoreUrl: String = "") {
+    private fun recreateWebView(
+        restoreCurrentDocument: Boolean,
+        restoreUrl: String = "",
+        controllerLoadUrl: String? = null,
+        preserveInitRetryAttempt: Boolean = false,
+    ) {
+        cancelPendingWebViewInitRetry()
         resetSampledSafeAreaColors()
         jsDialogTracker.cancelActive()
         fullscreenController.hide()
@@ -935,8 +1078,14 @@ internal class RaftAndroidSandboxWebView(
         loadedSrc = ""
         lastSuccessfulUrl = ""
         mainFrameLoadFailed = false
+        if (!preserveInitRetryAttempt) {
+            webViewInitRetryAttempt = 0
+        }
+        webViewInitFailureReason = null
+        pendingInitialInitFailureReport = false
+        webViewInitStoppedByUser = false
         allowedUri = src.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
-        currentUrl = src
+        currentUrl = controllerLoadUrl ?: src
         currentTitle = ""
         currentProgress = 0
         currentIsLoading = false
@@ -957,7 +1106,25 @@ internal class RaftAndroidSandboxWebView(
         webViewPaused = false
         mediaSilence.reset()
         framePauseListener.clear()
-        val nextWebView = WebView(context)
+        val nextWebView =
+            try {
+                webViewFactory(context)
+            } catch (error: Throwable) {
+                if (error is VirtualMachineError) throw error
+                handleWebViewCreationFailure(
+                    error = error,
+                    restoreDocument = restoreCurrentDocument,
+                    restoreUrl = restoreUrl,
+                    controllerLoadUrl = controllerLoadUrl,
+                    duringInit = false,
+                )
+                return
+            }
+        webViewInitRetryAttempt = 0
+        webViewInitFailureReason = null
+        pendingWebViewInitRestoreDocument = true
+        pendingWebViewInitRestoreUrl = ""
+        pendingWebViewInitControllerUrl = null
         webView = nextWebView
         prepareWebViewProfile(nextWebView)
         builtDark = RaftAppThemeState.isDark
@@ -968,10 +1135,15 @@ internal class RaftAndroidSandboxWebView(
         removeAllViews()
         addView(nextWebView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         configureWebView(nextWebView)
+        applyDesktopModeScale(nextWebView)
         ViewCompat.requestApplyInsets(nextWebView)
         // Before the restored document loads: the content frame it makes gets the listener.
         syncFramePauseListener()
-        if (restoreCurrentDocument) restoreCurrentDocumentAfterRecreation(restoreUrl)
+        if (controllerLoadUrl != null) {
+            loadControllerUrl(controllerLoadUrl)
+        } else if (restoreCurrentDocument) {
+            restoreCurrentDocumentAfterRecreation(restoreUrl)
+        }
         // The new WebView starts unmuted: parked or in the background, it is silenced at once.
         syncWebViewPauseState()
     }
@@ -1844,8 +2016,31 @@ internal class RaftAndroidSandboxWebView(
                 }
                 val active = webView
                 if (active == null || pendingRenderProcessRestore != null) {
-                    pendingRenderProcessRestore = pendingRenderProcessRestore?.copy(restoreDocument = true)
-                    if (isForegroundWindowForRecovery(this)) flushPendingRenderProcessRestore()
+                    if (pendingRenderProcessRestore != null) {
+                        pendingRenderProcessRestore = pendingRenderProcessRestore?.copy(restoreDocument = true)
+                        if (isForegroundWindowForRecovery(this)) flushPendingRenderProcessRestore()
+                        return
+                    }
+                    if (webViewInitPendingOnForeground && isForegroundWindowForRecovery(this)) {
+                        pendingWebViewInitRestoreDocument = pendingWebViewInitControllerUrl == null && src.isNotBlank()
+                        flushPendingWebViewInitRetryIfForeground()
+                        return
+                    }
+                    if (isWebViewInitRetryScheduled) {
+                        pendingWebViewInitRestoreDocument = pendingWebViewInitControllerUrl == null && src.isNotBlank()
+                        currentIsLoading = true
+                        notifyNavigationState(force = true)
+                        return
+                    }
+                    webViewInitStoppedByUser = false
+                    val savedControllerUrl = pendingWebViewInitControllerUrl
+                    val savedRestoreUrl = pendingWebViewInitRestoreUrl
+                    recreateWebView(
+                        restoreCurrentDocument = savedControllerUrl == null && src.isNotBlank(),
+                        restoreUrl = savedRestoreUrl,
+                        controllerLoadUrl = savedControllerUrl,
+                    )
+                    notifyNavigationState(force = true)
                     return
                 }
                 hostCancelledLoadGeneration = -1
@@ -1858,6 +2053,10 @@ internal class RaftAndroidSandboxWebView(
                 active.reload()
             }
             RaftWebViewController.COMMAND_STOP -> {
+                if (webView == null) {
+                    cancelPendingWebViewInitRetry()
+                    webViewInitStoppedByUser = true
+                }
                 webView?.stopLoading()
                 mainFrameNavigationEpoch += 1
                 shareMainHandler.removeCallbacks(speculativeLoadingTimeoutRunnable)
@@ -1958,7 +2157,22 @@ internal class RaftAndroidSandboxWebView(
 
     private fun updateSrc(next: String) {
         val normalized = next.trim()
-        if (src == normalized && (normalized.isBlank() || loadedSrc == normalized || isolatedProfileUnavailable)) return
+        if (
+            src == normalized &&
+            (
+                normalized.isBlank() ||
+                loadedSrc == normalized ||
+                isolatedProfileUnavailable ||
+                isWebViewInitRetryScheduled ||
+                webViewInitStoppedByUser ||
+                (webViewInitFailureReason != null && !pendingInitialInitFailureReport)
+            )
+        ) {
+            return
+        }
+        webViewInitStoppedByUser = false
+        pendingWebViewInitRestoreUrl = ""
+        pendingWebViewInitControllerUrl = null
         pendingRuntimeJavaScript = ""
         src = normalized
         loadedSrc = ""
@@ -1999,6 +2213,11 @@ internal class RaftAndroidSandboxWebView(
                     pendingRenderProcessRestore =
                         pending.copy(restoreDocument = false, restoreUrl = "", notifyProcessGone = false, controllerLoadUrl = null)
                 }
+                if (isWebViewInitRetryScheduled) {
+                    pendingWebViewInitRestoreDocument = false
+                    pendingWebViewInitRestoreUrl = ""
+                    pendingWebViewInitControllerUrl = null
+                }
                 return
             }
             webView?.loadUrl(ABOUT_BLANK_URL)
@@ -2028,7 +2247,26 @@ internal class RaftAndroidSandboxWebView(
                         controllerLoadUrl = null,
                     )
                 if (isForegroundWindowForRecovery(this)) flushPendingRenderProcessRestore()
+                return
             }
+            if (isWebViewInitRetryScheduled) {
+                pendingWebViewInitRestoreDocument = true
+                pendingWebViewInitRestoreUrl = ""
+                pendingWebViewInitControllerUrl = null
+                currentIsLoading = true
+                notifyNavigationState(force = true)
+                return
+            }
+            val initialFailure = webViewInitFailureReason
+            if (pendingInitialInitFailureReport && initialFailure != null) {
+                pendingInitialInitFailureReport = false
+                mainFrameLoadFailed = true
+                currentIsLoading = false
+                notifyNavigationState(force = true)
+                notifyLoadFailure(initialFailure)
+                return
+            }
+            recreateWebView(restoreCurrentDocument = true)
             return
         }
         loadAllowedSrc(normalized)
@@ -2104,7 +2342,27 @@ internal class RaftAndroidSandboxWebView(
                         controllerLoadUrl = target,
                     )
                 if (isForegroundWindowForRecovery(this)) flushPendingRenderProcessRestore()
+                return
             }
+            if (webViewInitPendingOnForeground && isForegroundWindowForRecovery(this)) {
+                pendingWebViewInitRestoreDocument = false
+                pendingWebViewInitRestoreUrl = ""
+                pendingWebViewInitControllerUrl = target
+                currentUrl = target
+                flushPendingWebViewInitRetryIfForeground()
+                return
+            }
+            if (isWebViewInitRetryScheduled) {
+                pendingWebViewInitRestoreDocument = false
+                pendingWebViewInitRestoreUrl = ""
+                pendingWebViewInitControllerUrl = target
+                currentUrl = target
+                currentIsLoading = true
+                notifyNavigationState(force = true)
+                return
+            }
+            webViewInitStoppedByUser = false
+            recreateWebView(restoreCurrentDocument = false, controllerLoadUrl = target)
             return
         }
         hostCancelledLoadGeneration = -1
