@@ -1805,6 +1805,7 @@
     <string name="member_report_issue_transcript_not_attached">Se envió sin registro de la sesión: la computadora del agente no proporcionó ninguno.</string>
     <string name="member_action_switch_runtime_config">Cambiar configuración del runtime</string>
     <string name="member_action_start_agent">Iniciar agente</string>
+    <string name="agent_detail_computer_waking">La computadora se está activando…</string>
     <string name="member_action_stop_agent">Detener agente</string>
     <string name="member_action_stop_agent_confirm_title">¿Detener agente?</string>
     <string name="member_action_stop_confirm">Detener</string>
@@ -2215,6 +2216,8 @@
     <string name="member_machine_run_computer_online">En línea</string>
     <string name="member_machine_run_daemon_online">En línea</string>
     <string name="member_machine_run_computer_offline">Sin conexión</string>
+    <string name="member_machine_run_computer_asleep">En reposo</string>
+    <string name="member_machine_run_computer_waking">Activándose</string>
     <string name="member_machine_run_daemon_offline">Sin conexión</string>
     <string name="member_machine_no_computer_assigned">Sin computadora asignada</string>
     <string name="member_label_created">Fecha de creación</string>
@@ -5962,6 +5965,8 @@
     <string name="agent_revoked_move">O mueve este agente a otra computadora.</string>
     <string name="agent_status_computer_update_required">La computadora requiere actualización</string>
     <string name="agent_status_computer_offline">Computadora sin conexión</string>
+    <string name="agent_status_computer_asleep">Computadora en reposo</string>
+    <string name="agent_status_computer_waking">Computadora activándose</string>
     <string name="agent_computer_offline_card_title">%1$s está sin conexión desde %2$s</string>
     <string name="agent_computer_offline_card_title_no_time">%1$s está sin conexión</string>
     <string name="agent_computer_offline_step_power_owner">Enciende la computadora %2$s de %1$s y evita que entre en suspensión</string>

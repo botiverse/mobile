@@ -550,15 +550,33 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
 
     /**
      * `POST agents/:id/start`. A refusal keeps the server's machine `code` as
-     * [ScreenError.serverCode] (409 `machine_unassigned` / `computer_access_revoked`), so a caller
-     * can say why; [ScreenError.code] stays the generic mapping.
+     * [ScreenError.serverCode] (409 `machine_unassigned` / `computer_access_revoked` /
+     * `machine_offline`), so a caller can say why; [ScreenError.code] stays the generic mapping.
+     * On `409 machine_offline` with `startPending: true` (slock #20235), carries
+     * [AGENT_START_PENDING_SERVER_FIELD] in [ScreenError.serverFields] so callers treat it as
+     * a remembered Start while the Cloud Computer wakes instead of an error.
      */
     suspend fun startAgent(agentId: MemberId): DataResult<AgentCommandResult> {
         val response = transport.startAgent(agentId)
         val mapped = response.mapAgentsCommand("agent_start_contract_mismatch", diagnosticsLogger)
         val serverCode = response.serverErrorCodeOrNull()
-        return if (mapped is DataResult.Error && serverCode != null) {
-            DataResult.Error(mapped.error.copy(serverCode = serverCode))
+        val startPending =
+            response.code == 409 &&
+                serverCode?.trim()?.lowercase() == AGENT_SKILLS_MACHINE_OFFLINE_ERROR_CODE &&
+                response.serverStartPending()
+        return if (mapped is DataResult.Error && (serverCode != null || startPending)) {
+            val nextFields =
+                if (startPending) {
+                    mapped.error.serverFields + (AGENT_START_PENDING_SERVER_FIELD to "true")
+                } else {
+                    mapped.error.serverFields
+                }
+            DataResult.Error(
+                mapped.error.copy(
+                    serverCode = serverCode ?: mapped.error.serverCode,
+                    serverFields = nextFields,
+                )
+            )
         } else {
             mapped
         }
@@ -1273,6 +1291,15 @@ private fun HomeNetworkResponse.serverErrorCodeOrNull(): String? {
     return looseRefusalCode(code = dto.code, errorCode = dto.errorCode)
 }
 
+/** True when a refused `POST /agents/:id/start` body carries `startPending: true` (slock #20235). */
+private fun HomeNetworkResponse.serverStartPending(): Boolean {
+    if (isSuccessful) return false
+    val body = (bodyText ?: errorBodyText)?.takeIf { it.isNotBlank() } ?: return false
+    return runCatching {
+        agentsApiJson.decodeFromString(AgentErrorTextEnvelopeDto.serializer(), body).startPending == true
+    }.getOrDefault(false)
+}
+
 /** Web `isMachineOfflineError` (slock #17612): server refused because the agent's Computer is offline (`machine_offline`). */
 internal fun HomeNetworkResponse.isMachineOfflineError(): Boolean =
     !isSuccessful && serverErrorCodeOrNull() == AGENT_SKILLS_MACHINE_OFFLINE_ERROR_CODE
@@ -1319,6 +1346,8 @@ private data class AgentErrorTextEnvelopeDto(
     // rides next to the human text on the agents error envelope.
     val code: String? = null,
     val errorCode: String? = null,
+    // slock #20235: true on 409 `machine_offline` when the server remembered Start for an asleep/waking Cloud Computer.
+    val startPending: Boolean? = null,
 )
 
 @Serializable

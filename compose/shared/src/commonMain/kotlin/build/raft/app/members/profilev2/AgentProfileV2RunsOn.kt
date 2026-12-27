@@ -269,7 +269,18 @@ private fun AgentProfileV2ComputerAccordionItem(
             ?: summary?.machineName?.takeIf { it.isNotBlank() }
             ?: member.membersComputerName.orEmpty()
     val online = computer?.status == ComputerStatus.Online || machineRow?.online == true
-    val stateLabel = stringResource(if (online) Res.string.member_label_connected else Res.string.member_label_offline)
+    val cloudState = computer?.cloudState?.trim()?.lowercase()
+    val stateLabel =
+        stringResource(
+            when {
+                online -> Res.string.member_label_connected
+                cloudState == "asleep" || machineRow?.runLabel == MembersMachineRunLabel.ComputerAsleep ->
+                    Res.string.member_machine_run_computer_asleep
+                cloudState == "waking" || machineRow?.runLabel == MembersMachineRunLabel.ComputerWaking ->
+                    Res.string.member_machine_run_computer_waking
+                else -> Res.string.member_label_offline
+            }
+        )
     val platformName = remember(computer?.os) { agentProfileV2ComputerPlatformName(computer?.os) }
     val versionText =
         if (online && machineRow != null) {

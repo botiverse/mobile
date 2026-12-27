@@ -47,8 +47,10 @@ import build.raft.app.data.AgentWorkerOpenTimeline
 import build.raft.app.data.AgentMigrationState
 import build.raft.app.data.AgentUsageRange
 import build.raft.app.data.AgentUsageResponse
+import build.raft.app.data.CloudComputerWakeAskedStore
 import build.raft.app.data.ComputerStatus
 import build.raft.app.data.DataResult
+import build.raft.app.data.MachineCloudPause
 import build.raft.app.data.RaftAgentsApiClient
 import build.raft.app.data.ScreenError
 import build.raft.app.data.SharedAgentDetailActions
@@ -58,9 +60,12 @@ import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.SharedServerMembersState
 import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
 import build.raft.app.data.agentBlockedState
+import build.raft.app.data.agentComputerHold
 import build.raft.app.data.agentOffersLounge
 import build.raft.app.data.agentUsageRequestWindow
+import build.raft.app.data.cloudPause
 import build.raft.app.data.defaultNowMillis
+import build.raft.app.data.isCloudAsleepOrWaking
 import build.raft.app.data.raftProGateDecision
 import build.raft.app.isBillingExhausted
 import build.raft.app.localizedErrorPresentationStrings
@@ -624,6 +629,13 @@ private fun ColumnScope.AgentProfileV2RootPage(
         }
     val computerOffline =
         (machineStatus as? MembersMachineStatusRow.Machine)?.online == false
+    val cloudWakeAskedAtMs by CloudComputerWakeAskedStore.askedAtMs.collectAsState()
+    val cloudPause =
+        resolvedComputer?.let { machine ->
+            machine.cloudPause(wakeAskedAtMs = cloudWakeAskedAtMs[machine.id])
+        }
+    val computerHold = agentComputerHold(computerOffline = computerOffline, cloudPause = cloudPause)
+    val stoppedByPerson = (summary?.status ?: member.agentLifecycleStatus) == "stopped"
     val agentsOnComputerCount =
         remember(resolvedComputer?.id, summary?.machineId, inputs.currentServerId, inputs.serverMembersState) {
             val targetMachineId = (resolvedComputer?.id ?: summary?.machineId)?.trim()?.takeIf { it.isNotEmpty() }
@@ -651,11 +663,13 @@ private fun ColumnScope.AgentProfileV2RootPage(
         )
     val showNowCardStart =
         inputs.canManage &&
+            !remoteProfile &&
             !inputs.deleted &&
             !inputs.isExternalAgent &&
-            !computerOffline &&
+            (!computerOffline || cloudPause.isCloudAsleepOrWaking) &&
             (inputs.agentStatusIndicatorState ?: inputs.agentStatusObservedState)?.moving != true &&
             primaryAction == MembersAgentLifecycleAction.Start
+    val nowCardStartDisabled = showNowCardStart && cloudPause == MachineCloudPause.Waking
     val showMigrationInRunsOn =
         showRunsOn &&
             inputs.migrationVisible &&
@@ -688,7 +702,8 @@ private fun ColumnScope.AgentProfileV2RootPage(
             isExternalAgent = inputs.isExternalAgent,
             online = membersRowAgentOnline(inputs.agentStatusIndicatorState?.status),
             computerOffline = computerOffline,
-            stoppedByPerson = (summary?.status ?: member.agentLifecycleStatus) == "stopped",
+            stoppedByPerson = stoppedByPerson,
+            cloudPause = cloudPause,
         )
     AgentProfileV2RootHeader(
         member = member,
@@ -703,9 +718,11 @@ private fun ColumnScope.AgentProfileV2RootPage(
         controls = headerControls,
         lifecycleBusy = inputs.lifecycleInFlight != null,
         onStartStop = {
-            inputs.onRunLifecycleAction(
-                if (headerControls.stop) MembersAgentLifecycleAction.Stop else MembersAgentLifecycleAction.Start,
-            )
+            if (headerControls.stop) {
+                inputs.onRunLifecycleAction(MembersAgentLifecycleAction.Stop)
+            } else if (headerControls.start && !headerControls.startDisabled) {
+                inputs.onRunLifecycleAction(MembersAgentLifecycleAction.Start)
+            }
         },
         onRestartReset = inputs.onOpenRestartReset,
     )
@@ -828,6 +845,7 @@ private fun ColumnScope.AgentProfileV2RootPage(
                             inputs.computerOfflineCard.takeIf { !inputs.isExternalAgent && !inputs.isBoundedPublicProjection },
                         onOpenComputer = inputs.actions.onOpenComputer,
                         onCopyComputerCommand = { text -> inputs.agentDetailActions?.copyDiagnostics(text) ?: Unit },
+                        startDisabled = nowCardStartDisabled,
                     ) {
                         MembersAgentProfileStatus(
                             member = member,
@@ -855,6 +873,7 @@ private fun ColumnScope.AgentProfileV2RootPage(
                                 } else {
                                     null
                                 },
+                            computerHold = computerHold,
                         )
                     }
                     if (AgentProfileV2Page.Activity in visiblePages && inputs.activityWorkers != null) {
@@ -1042,6 +1061,8 @@ private fun ColumnScope.AgentProfileV2RootPage(
                                 onOpenRestartReset = inputs.onOpenRestartReset,
                                 onCopyDiagnostics = inputs.onCopyDiagnostics,
                                 onReportIssue = inputs.onOpenReportIssue,
+                                cloudPause = cloudPause,
+                                stoppedByPerson = stoppedByPerson,
                             )
                         }
                     } else {
@@ -1130,20 +1151,28 @@ private fun ColumnScope.AgentProfileV2PushedPage(
 
     Box(modifier = Modifier.weight(1f).fillMaxWidth().testTag("agent-profile-page-${page.tabKey}")) {
         when (page) {
-            AgentProfileV2Page.Activity ->
+            AgentProfileV2Page.Activity -> {
+                val pushedMachineId = summary?.machineId ?: member.membersComputerId
+                val pushedComputerOffline =
+                    (inputs.machineStatusRow(pushedMachineId) as? MembersMachineStatusRow.Machine)?.online == false
+                val pushedWakeAskedAtMs by CloudComputerWakeAskedStore.askedAtMs.collectAsState()
+                val pushedCloudPause =
+                    inputs.offlineComputerInputs.machines
+                        .firstOrNull { it.id == pushedMachineId }
+                        ?.let { machine -> machine.cloudPause(wakeAskedAtMs = pushedWakeAskedAtMs[machine.id]) }
+                val pushedHeld =
+                    membersAgentHeldByOfflineComputer(
+                        computerOffline = pushedComputerOffline,
+                        indicator = inputs.agentStatusObservedState,
+                        lifecycleStatus = summary?.status ?: member.agentLifecycleStatus,
+                        external = member.isExternal || inputs.agentStatusObservedState?.external == true,
+                    )
                 MembersAgentActivityTab(
                     detail = detail,
                     serverId = inputs.currentServerId,
                     agentStatusIndicatorState = inputs.agentStatusObservedState,
-                    heldByOfflineComputer =
-                        membersAgentHeldByOfflineComputer(
-                            computerOffline =
-                                (inputs.machineStatusRow(summary?.machineId) as? MembersMachineStatusRow.Machine)
-                                    ?.online == false,
-                            indicator = inputs.agentStatusObservedState,
-                            lifecycleStatus = summary?.status ?: member.agentLifecycleStatus,
-                            external = member.isExternal || inputs.agentStatusObservedState?.external == true,
-                        ),
+                    heldByOfflineComputer = pushedHeld,
+                    computerHold = agentComputerHold(computerOffline = pushedComputerOffline, cloudPause = pushedCloudPause),
                     loadState = inputs.agentActivityLoadState,
                     overview = inputs.activityOverview,
                     onOpenComputer = inputs.actions.onOpenComputer,
@@ -1163,6 +1192,7 @@ private fun ColumnScope.AgentProfileV2PushedPage(
                     pendingWorkersRequest = pendingWorkersRequest,
                     onConsumeWorkersRequest = onConsumeWorkersRequest,
                 )
+            }
 
             AgentProfileV2Page.Usage ->
                 MembersAgentUsageTab(

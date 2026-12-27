@@ -78,9 +78,22 @@ import build.raft.app.model.MemberId
     )
 }
 
+/** [ScreenError.serverFields] key set to `"true"` when `POST /agents/:id/start` refused `409 machine_offline` with `startPending: true` (slock #20235). */
+@RaftCoreInternalApi const val AGENT_START_PENDING_SERVER_FIELD = "startPending"
+
 /** True when the refusal code is `machine_offline` (web `isMachineOfflineError`). */
 @RaftCoreInternalApi fun ScreenError.isMachineOfflineRefusal(): Boolean =
     serverCode?.trim()?.lowercase() == "machine_offline" || code.trim().lowercase() == "machine_offline"
+
+/**
+ * Web `isStartPendingRefusal` (`utils/machineOfflineError.ts`, slock #20235):
+ * true when `POST /agents/:id/start` returned `409 machine_offline` with `startPending: true`,
+ * meaning the server asked the Cloud Computer to wake and will carry out this Start once up.
+ */
+@RaftCoreInternalApi fun ScreenError.isStartPendingRefusal(): Boolean =
+    isMachineOfflineRefusal() &&
+        (httpStatus == null || httpStatus == 409) &&
+        serverFields[AGENT_START_PENDING_SERVER_FIELD] == "true"
 
 private const val RefusalSentenceMaxChars = 500
 

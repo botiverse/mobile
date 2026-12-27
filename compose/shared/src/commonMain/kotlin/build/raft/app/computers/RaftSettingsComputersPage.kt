@@ -2009,7 +2009,7 @@ private fun RaftComputerRackBlock(
                     RaftComputerCardFactsLine(
                         when (val facts = row.cardFacts()) {
                             is RaftComputerCardFacts.Online -> facts.copy(osName = null)
-                            is RaftComputerCardFacts.Offline -> RaftComputerCardFacts.Offline(lastSeenAt = null)
+                            is RaftComputerCardFacts.Offline -> facts.copy(lastSeenAt = null)
                         },
                         Modifier.testTag("rack-row-version-${row.id}"),
                     )
@@ -2961,10 +2961,17 @@ private fun RaftComputerCardFactsLine(facts: RaftComputerCardFacts, modifier: Mo
     val hint = RaftTheme.colors.foregroundHint
     when (facts) {
         is RaftComputerCardFacts.Offline -> {
-            val offline = stringResource(Res.string.settings_computers_status_offline)
+            val statusLabel =
+                stringResource(
+                    when (facts.cloudState?.trim()?.lowercase()) {
+                        "asleep" -> Res.string.member_machine_run_computer_asleep
+                        "waking" -> Res.string.member_machine_run_computer_waking
+                        else -> Res.string.settings_computers_status_offline
+                    }
+                )
             val text =
-                facts.lastSeenAt?.let { "$offline · " + stringResource(Res.string.settings_computers_rack_offline_last_seen, raftRelativeTimestampLabel(it)) }
-                    ?: offline
+                facts.lastSeenAt?.let { "$statusLabel · " + stringResource(Res.string.settings_computers_rack_offline_last_seen, raftRelativeTimestampLabel(it)) }
+                    ?: statusLabel
             RaftText(text, modifier = modifier, style = style, color = hint)
         }
         is RaftComputerCardFacts.Online -> {
@@ -5252,6 +5259,8 @@ private fun RaftComputerStatus(computer: RaftComputerRowModel) {
                 computer.restarting -> stringResource(Res.string.settings_computers_readiness_computer_restarting_title)
                 computer.online -> stringResource(Res.string.settings_computers_status_connected)
                 computer.revoked -> stringResource(Res.string.settings_computers_revoked_status)
+                computer.cloudState?.trim()?.lowercase() == "asleep" -> stringResource(Res.string.member_machine_run_computer_asleep)
+                computer.cloudState?.trim()?.lowercase() == "waking" -> stringResource(Res.string.member_machine_run_computer_waking)
                 else -> stringResource(Res.string.settings_computers_status_offline)
             },
             maxWidth = 160.dp,

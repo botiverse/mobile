@@ -72,6 +72,7 @@ internal fun AgentProfileV2NowCard(
     onCopyComputerCommand: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
     sentPreviewsOverride: Map<MessageId, SentMessagePreview>? = null,
+    startDisabled: Boolean = false,
     status: @Composable () -> Unit,
 ) {
     if (computerOfflineCard != null) {
@@ -201,11 +202,19 @@ internal fun AgentProfileV2NowCard(
 
             if (showStartButton) {
                 RaftButton(
-                    text = stringResource(Res.string.agent_profile_v2_start),
+                    text =
+                        stringResource(
+                            if (startDisabled) {
+                                Res.string.agent_detail_computer_waking
+                            } else {
+                                Res.string.agent_profile_v2_start
+                            }
+                        ),
                     onClick = onStartAgent,
                     variant = RaftButtonVariant.Primary,
                     size = RaftButtonSize.Md,
-                    loading = startInProgress,
+                    enabled = !startDisabled,
+                    loading = startInProgress && !startDisabled,
                     leadingIcon = { RaftSlotIcon(RaftLucideIconName.Play) },
                     modifier = Modifier.fillMaxWidth().testTag("agent-profile-start"),
                 )

@@ -32,8 +32,10 @@ import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.AgentDetailSummary
 import build.raft.app.data.AgentProfileUpdateRequest
 import build.raft.app.data.DataResult
+import build.raft.app.data.MachineCloudPause
 import build.raft.app.data.ScreenError
 import build.raft.app.data.SharedAgentDetailActions
+import build.raft.app.data.agentRuntimeControls
 import build.raft.app.localizedErrorPresentationStrings
 import build.raft.app.members.iconName
 import build.raft.app.members.EmptyRaftMemberAvatarResolver
@@ -56,8 +58,8 @@ import build.raft.app.members.membersAgentServerRoleSaveOutcome
 import build.raft.app.members.membersFormattedPermissionError
 import build.raft.app.members.membersFormattedScreenError
 import build.raft.app.members.membersLocalizedCreatedDateOrNull
-import build.raft.app.members.membersResolvedPrimaryLifecycleAction
 import build.raft.app.members.membersRoleDisplayName
+import build.raft.app.members.membersRowAgentOnline
 import build.raft.app.members.membersStringTemplate
 import build.raft.app.members.toStrictMemberProfile
 import build.raft.app.model.MemberProfile
@@ -642,21 +644,25 @@ internal fun AgentProfileV2ActionsGroup(
     onCopyDiagnostics: () -> Unit,
     onReportIssue: () -> Unit,
     modifier: Modifier = Modifier,
+    cloudPause: MachineCloudPause? = null,
+    stoppedByPerson: Boolean = false,
 ) {
     val showManagerActions = canManage && !deleted && !appManaged
     val showPauseOnly = !showManagerActions && onPauseAssistant != null && !deleted && !appManaged
     if (!showManagerActions && !showPauseOnly) return
 
-    val primaryAction =
-        membersResolvedPrimaryLifecycleAction(
-            resolvedStatus = resolvedStatus?.status,
-            detailFallbackStatus = null,
-            deleted = false,
-            hasResolvedPresence = true,
+    val controls =
+        agentRuntimeControls(
+            canControl = showManagerActions && !isExternalAgent,
+            canStop = showManagerActions && !isExternalAgent,
+            online = membersRowAgentOnline(resolvedStatus?.status),
+            computerOffline = computerOffline,
+            stoppedByPerson = stoppedByPerson,
+            cloudPause = cloudPause,
         )
     // Web offerStart = false: only Stop is shown here; Start sits in the Now card.
-    val showStop = showManagerActions && !isExternalAgent && primaryAction == MembersAgentLifecycleAction.Stop
-    val showRestartReset = showManagerActions && !isExternalAgent && !computerOffline
+    val showStop = controls.stop
+    val showRestartReset = controls.restartReset
     val copyState = diagnosticActionState?.takeIf { it.actionKey == "copy" }
     val reportState = diagnosticActionState?.takeIf { it.actionKey == "report" }
     val diagnosticBusy = diagnosticActionState?.inProgress == true

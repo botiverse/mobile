@@ -129,6 +129,8 @@ internal data class RaftComputerRowModel(
     val attention: ComputerReadinessAttention? = null,
     /** Server `readiness` projection (slock #14554 / #14587 / #14602): Restarting/Updating windows and per-runtime readiness. */
     val readiness: ComputerReadinessSnapshot? = null,
+    /** Cloud Computer state (`MachineCloudStateFields`, slock #20235): `asleep`, `waking`, `error`, `running`, etc.; null when absent. */
+    val cloudState: String? = null,
 )
 
 /**
@@ -424,6 +426,7 @@ internal fun SettingsComputerSnapshot.toRaftComputerRow(nowMillis: Long? = null)
         sameMachineGroup = sameMachineGroup?.trim()?.takeIf { it.isNotBlank() },
         attention = computerAttention,
         readiness = computerReadiness,
+        cloudState = cloudState?.trim()?.takeIf { it.isNotBlank() },
     )
 }
 
@@ -743,7 +746,7 @@ internal sealed interface RaftComputerCardFacts {
         val notice: RaftComputerVersionNotice?,
     ) : RaftComputerCardFacts
 
-    data class Offline(val lastSeenAt: String?) : RaftComputerCardFacts
+    data class Offline(val lastSeenAt: String?, val cloudState: String? = null) : RaftComputerCardFacts
 }
 
 /** Online, updating, or in a planned restart window: drawn as present (never an outage). */
@@ -753,7 +756,7 @@ internal fun RaftComputerRowModel.cardFacts(): RaftComputerCardFacts =
     if (present) {
         RaftComputerCardFacts.Online(osName = osName, kind = kind, version = version, notice = versionNotice)
     } else {
-        RaftComputerCardFacts.Offline(lastSeenAt)
+        RaftComputerCardFacts.Offline(lastSeenAt = lastSeenAt, cloudState = cloudState)
     }
 
 /**

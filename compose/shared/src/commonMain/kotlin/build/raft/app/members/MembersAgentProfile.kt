@@ -6,11 +6,15 @@ import build.raft.designsystem.components.RaftTextFieldDefaults
 import build.raft.app.agents.AgentMovingProfileBadge
 import build.raft.app.agents.rememberAgentMovingText
 import build.raft.app.data.AgentBlockedState
+import build.raft.app.data.AgentComputerHold
 import build.raft.app.data.AgentMigrationNotice
+import build.raft.app.data.MachineCloudPause
 import build.raft.app.data.MovingAgentStatusLabel
+import build.raft.app.data.agentRuntimeControls
 import build.raft.app.data.isAgentMovingDisplay
 import build.raft.app.data.isComputerOfflineBlocked
 import build.raft.app.data.normalizedAgentRuntimeStatus
+import build.raft.app.data.statusLabelRes
 import build.raft.app.assistant.AssistantProfilePausedNotice
 import build.raft.app.assistant.AssistantOwnerSection
 import build.raft.app.badgeVariant
@@ -343,6 +347,8 @@ internal fun MembersMachineRunLabel.resource(): StringResource =
         is MembersMachineRunLabel.DaemonVersion -> Res.string.member_machine_run_daemon_version
         MembersMachineRunLabel.ComputerOnline -> Res.string.member_machine_run_computer_online
         MembersMachineRunLabel.DaemonOnline -> Res.string.member_machine_run_daemon_online
+        MembersMachineRunLabel.ComputerAsleep -> Res.string.member_machine_run_computer_asleep
+        MembersMachineRunLabel.ComputerWaking -> Res.string.member_machine_run_computer_waking
         MembersMachineRunLabel.ComputerOffline -> Res.string.member_machine_run_computer_offline
         MembersMachineRunLabel.DaemonOffline -> Res.string.member_machine_run_daemon_offline
     }
@@ -389,6 +395,8 @@ internal fun MembersMachineRunLabel.formatArg(): String? =
         is MembersMachineRunLabel.DaemonVersion -> version
         MembersMachineRunLabel.ComputerOnline,
         MembersMachineRunLabel.DaemonOnline,
+        MembersMachineRunLabel.ComputerAsleep,
+        MembersMachineRunLabel.ComputerWaking,
         MembersMachineRunLabel.ComputerOffline,
         MembersMachineRunLabel.DaemonOffline -> null
     }
@@ -568,6 +576,7 @@ internal fun MembersAgentProfileHeader(
     movingServerId: String? = null,
     migrationNotice: AgentMigrationNotice? = null,
     onRevealMove: (() -> Unit)? = null,
+    computerHold: AgentComputerHold = AgentComputerHold.None,
 ) {
     Column(
         modifier = Modifier
@@ -735,6 +744,7 @@ internal fun MembersAgentProfileHeader(
                         movingServerId = movingServerId,
                         migrationNotice = migrationNotice,
                         onRevealMove = onRevealMove,
+                        computerHold = computerHold,
                     )
                 }
             }
@@ -772,12 +782,52 @@ internal fun MembersAgentProfileStatus(
     movingServerId: String? = null,
     migrationNotice: AgentMigrationNotice? = null,
     onRevealMove: (() -> Unit)? = null,
+    computerHold: AgentComputerHold = AgentComputerHold.None,
 ) {
     val appBot = !member.managedByAppInstallId.isNullOrBlank()
     // Web AgentDisplayState.blocked (botiverse/slock #13575): held agents say why, not their activity.
     val blocked = (agentStatusIndicatorState ?: agentStatusObservedState)?.blocked?.takeIf { !appBot }
     val external = member.isExternal || summary?.isExternal == true || agentStatusIndicatorState?.external == true
     val paused = !member.assistantPausedAt.isNullOrBlank()
+    // Web resolveAgentDisplayState + AgentStatusBadge (slock #20235): an agent held by an asleep
+    // or waking Cloud Computer reads "Computer asleep" / "Computer waking" in offline stone, taking
+    // precedence over stale `computer_offline` readiness while still yielding to `blocked` and "stopped".
+    val cloudHoldRes =
+        if (
+            !appBot &&
+            blocked == null &&
+            (computerHold == AgentComputerHold.Asleep || computerHold == AgentComputerHold.Waking) &&
+            membersAgentHeldByOfflineComputer(
+                computerOffline = true,
+                indicator = agentStatusIndicatorState ?: agentStatusObservedState,
+                lifecycleStatus = summary?.status ?: member.agentLifecycleStatus,
+                external = external,
+            )
+        ) {
+            computerHold.statusLabelRes
+        } else {
+            null
+        }
+    if (cloudHoldRes != null) {
+        Row(
+            modifier =
+                Modifier
+                    .padding(top = itemTop)
+                    .fillMaxWidth()
+                    .testTag(AgentStatusRetryTestTags.Row),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RaftBadge(
+                text = stringResource(cloudHoldRes),
+                appearance = RaftBadgeAppearance.Soft,
+                variant = RaftBadgeVariant.Muted,
+                modifier = Modifier.weight(1f, fill = false).testTag(AgentReadinessTestTags.ProfileChip),
+                icon = { RaftStatusIndicator(color = RaftColor.PresenceOffline) },
+            )
+        }
+        return
+    }
     val rawMovingFlag =
         !appBot &&
             !external &&
@@ -1508,6 +1558,8 @@ internal class MembersAgentLifecycleInputs(
     val migrationNotice: AgentMigrationNotice? = null,
     /** Reveals/scrolls to the profile's migration section when tapping the "Moving" status badge. */
     val onRevealMove: (() -> Unit)? = null,
+    /** Cloud Computer asleep / waking hold for the agent's status chip (slock #20235). */
+    val computerHold: AgentComputerHold = AgentComputerHold.None,
 )
 
 /**
@@ -2656,6 +2708,7 @@ private fun MembersAgentProfileIdentity(
                 movingServerId = lifecycle.movingServerId,
                 migrationNotice = lifecycle.migrationNotice,
                 onRevealMove = lifecycle.onRevealMove,
+                computerHold = lifecycle.computerHold,
             )
             lifecycle.computerOfflineCard?.let { offlineCard ->
                 // Web AgentDetailPanel: `<div className="px-5 pb-4"><AgentComputerOfflineCard /></div>`,
@@ -2707,6 +2760,7 @@ private fun MembersAgentProfileIdentity(
                             movingServerId = lifecycle.movingServerId,
                             migrationNotice = lifecycle.migrationNotice,
                             onRevealMove = lifecycle.onRevealMove,
+                            computerHold = lifecycle.computerHold,
                         )
                     }
                     Spacer(Modifier.height(MembersProfileSectionPaddingY))
@@ -2747,7 +2801,8 @@ internal fun MembersAgentProfileActionsSection(
     reportIssueOffered: Boolean,
     /** Web `computerOffline` (the agent's machine is known and offline): Restart / reset is not offered. */
     computerOffline: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cloudPause: MachineCloudPause? = null,
 ) {
     val summary = detail?.summary
     val deleted = summary?.deletedAt?.isNotBlank() == true
@@ -2755,21 +2810,31 @@ internal fun MembersAgentProfileActionsSection(
 
     // The action reads the same process presence SSOT as the header/avatar.
     // Detail/profile snapshots never decide a production lifecycle action.
-    val primaryAction =
-        membersResolvedPrimaryLifecycleAction(
-            resolvedStatus = resolvedStatus?.status,
-            detailFallbackStatus = null,
-            deleted = false,
-            hasResolvedPresence = true
+    val stoppedByPerson = (summary?.status ?: member.agentLifecycleStatus) == "stopped"
+    val controls =
+        agentRuntimeControls(
+            canControl = !member.isExternal,
+            canStop = !member.isExternal,
+            online = membersRowAgentOnline(resolvedStatus?.status),
+            computerOffline = computerOffline,
+            stoppedByPerson = stoppedByPerson,
+            cloudPause = cloudPause,
         )
+    val primaryAction =
+        when {
+            controls.stop -> MembersAgentLifecycleAction.Stop
+            controls.start -> MembersAgentLifecycleAction.Start
+            else -> null
+        }
     val primaryLabel =
-        when (primaryAction) {
-            MembersAgentLifecycleAction.Start -> stringResource(Res.string.member_action_start_agent)
-            MembersAgentLifecycleAction.Stop -> stringResource(Res.string.member_action_stop_agent)
-            null -> stringResource(Res.string.member_action_start_agent)
-            else -> primaryAction.localizedLabel()
+        when {
+            controls.stop -> stringResource(Res.string.member_action_stop_agent)
+            controls.startDisabled -> stringResource(Res.string.agent_detail_computer_waking)
+            primaryAction == MembersAgentLifecycleAction.Start -> stringResource(Res.string.member_action_start_agent)
+            else -> stringResource(Res.string.member_action_start_agent)
         }
     val primaryBusy = lifecycleInFlight == primaryAction?.actionKey
+    val primaryEnabled = lifecycleInFlight == null && !controls.startDisabled
     val copyState = diagnosticActionState?.takeIf { it.actionKey == "copy" }
     val reportState = diagnosticActionState?.takeIf { it.actionKey == "report" }
     val diagnosticBusy = diagnosticActionState?.inProgress == true
@@ -2785,16 +2850,16 @@ internal fun MembersAgentProfileActionsSection(
             if (primaryAction != null) {
                 MembersAgentActionRow(
                     testTag = "agent-${primaryAction.actionKey}-action",
-                    label = if (primaryBusy) primaryAction.localizedBusyLabel() else primaryLabel,
+                    label = if (primaryBusy && !controls.startDisabled) primaryAction.localizedBusyLabel() else primaryLabel,
                     iconName = primaryAction.iconName,
-                    enabled = lifecycleInFlight == null,
+                    enabled = primaryEnabled,
                     divider = false,
                     risk = membersAgentProfileActionRisk(primaryAction),
                     onClick = { onRunLifecycleAction(primaryAction) }
                 )
             }
             // Web `restartResetOffered(canControl, computerOffline)`.
-            if (!computerOffline) {
+            if (controls.restartReset) {
                 MembersAgentActionRow(
                     testTag = "agent-restart-reset-action",
                     label = stringResource(Res.string.member_label_restart_reset),
@@ -2810,7 +2875,7 @@ internal fun MembersAgentProfileActionsSection(
                 label = copyState?.successLabel ?: stringResource(Res.string.member_action_copy_diagnostic_info),
                 iconName = if (copyState?.successLabel != null) RaftLucideIconName.Check else RaftLucideIconName.Copy,
                 enabled = !diagnosticBusy,
-                divider = primaryAction != null || !computerOffline,
+                divider = primaryAction != null || controls.restartReset,
                 risk = null,
                 onClick = onCopyDiagnostics
             )

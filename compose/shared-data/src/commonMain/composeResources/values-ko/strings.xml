@@ -1805,6 +1805,7 @@
     <string name="member_report_issue_transcript_not_attached">세션 기록 없이 전송됐어요. 에이전트의 컴퓨터가 기록을 제공하지 않았어요.</string>
     <string name="member_action_switch_runtime_config">런타임 설정 전환</string>
     <string name="member_action_start_agent">에이전트 시작</string>
+    <string name="agent_detail_computer_waking">컴퓨터를 깨우는 중…</string>
     <string name="member_action_stop_agent">에이전트 중지</string>
     <string name="member_action_stop_agent_confirm_title">에이전트를 중지할까요?</string>
     <string name="member_action_stop_confirm">중지</string>
@@ -2215,6 +2216,8 @@
     <string name="member_machine_run_computer_online">온라인</string>
     <string name="member_machine_run_daemon_online">온라인</string>
     <string name="member_machine_run_computer_offline">오프라인</string>
+    <string name="member_machine_run_computer_asleep">절전 중</string>
+    <string name="member_machine_run_computer_waking">깨우는 중</string>
     <string name="member_machine_run_daemon_offline">오프라인</string>
     <string name="member_machine_no_computer_assigned">할당된 컴퓨터 없음</string>
     <string name="member_label_created">생성일</string>
@@ -5962,6 +5965,8 @@
     <string name="agent_revoked_move">또는 이 에이전트를 다른 컴퓨터로 옮기세요.</string>
     <string name="agent_status_computer_update_required">컴퓨터 업데이트 필요</string>
     <string name="agent_status_computer_offline">컴퓨터 오프라인</string>
+    <string name="agent_status_computer_asleep">컴퓨터 절전 중</string>
+    <string name="agent_status_computer_waking">컴퓨터 깨우는 중</string>
     <string name="agent_computer_offline_card_title">%1$s은(는) %2$s부터 오프라인이에요</string>
     <string name="agent_computer_offline_card_title_no_time">%1$s은(는) 오프라인이에요</string>
     <string name="agent_computer_offline_step_power_owner">%1$s님의 컴퓨터 %2$s을(를) 켜고 절전 모드로 들어가지 않게 하세요</string>

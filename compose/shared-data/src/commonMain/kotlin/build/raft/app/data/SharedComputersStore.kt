@@ -788,7 +788,8 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                                         ?: if (machine.workerRuntimesTurnedOn == null) previous?.workerRuntimesChangeBy else null
                                 // Note: `voiceWorker` is live capability state emitted on sync rows by `buildMachineList`
                                 // (slock #18055), so it always takes `machine.voiceWorker` and is never carried over from `previous`;
-                                // `codexRealtimeVoice` (slock agentCodexRealtime.ts) is the same kind of live state and follows the same rule.
+                                // `codexRealtimeVoice` (slock agentCodexRealtime.ts) and `cloudState` (slock #20235) are the
+                                // same kind of live state and follow the same rule.
                             )
                         }
                 val kept = current.machines.filterNot { it.id in deletes }
@@ -1337,7 +1338,9 @@ private fun RaftComputersDurableRecord.toServerSlice(): SharedComputersServerSli
                     // Live capability state (slock #18055): never restored as true from durable cold cache.
                     voiceWorker = false,
                     // Same for Codex Realtime voice calls: a cold cache never offers a Call button.
-                    codexRealtimeVoice = false
+                    codexRealtimeVoice = false,
+                    // Live Cloud Computer state (slock #20235): never restored stale from cold cache.
+                    cloudState = null
                 )
             },
         machineCount = machineCount,
@@ -1392,6 +1395,7 @@ private fun List<ComputerSummary>.toCreateAgentMachineOptions(userId: String?): 
             computerVersion = machine.computerVersion ?: machine.daemonVersion,
             runtimeDetection = machine.runtimeDetection,
             controlledByCurrentUser = machine.controlledByCurrentUser,
+            cloudState = machine.cloudState,
         )
     }
 

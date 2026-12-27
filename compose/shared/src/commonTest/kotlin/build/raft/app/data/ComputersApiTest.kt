@@ -935,6 +935,33 @@ class ComputersApiTest {
         }
     }
 
+    @Test
+    fun machinesListParsesOptionalCloudStateAdditively() = runPortableCoroutineTest {
+        val body =
+            """
+            {
+              "machines": [
+                {"id": "cloud-asleep", "name": "Cloud 1", "status": "offline", "isComputer": true, "cloudState": "asleep"},
+                {"id": "cloud-waking", "name": "Cloud 2", "status": "offline", "isComputer": true, "cloudState": " waking "},
+                {"id": "cloud-error", "name": "Cloud 3", "status": "offline", "isComputer": true, "cloudState": "error"},
+                {"id": "cloud-future", "name": "Cloud 4", "status": "offline", "isComputer": true, "cloudState": "suspending"},
+                {"id": "cloud-blank", "name": "Cloud 5", "status": "offline", "isComputer": true, "cloudState": "   "},
+                {"id": "ordinary", "name": "Laptop", "status": "offline", "isComputer": true}
+              ]
+            }
+            """.trimIndent()
+        val result = assertIs<DataResult.Content<ComputerListSummary>>(
+            RaftComputersApiClient(RecordingComputersApi(machinesBody = body)).machines(ServerId("server-1"))
+        ).data
+        val byId = result.machines.associateBy { it.id }
+        assertEquals("asleep", byId.getValue("cloud-asleep").cloudState)
+        assertEquals("waking", byId.getValue("cloud-waking").cloudState)
+        assertEquals("error", byId.getValue("cloud-error").cloudState)
+        assertEquals("suspending", byId.getValue("cloud-future").cloudState)
+        assertNull(byId.getValue("cloud-blank").cloudState)
+        assertNull(byId.getValue("ordinary").cloudState)
+    }
+
     // Shared with ComputerControllerPermissionsTest.
     internal class RecordingComputersApi(
         private val machinesBody: String =

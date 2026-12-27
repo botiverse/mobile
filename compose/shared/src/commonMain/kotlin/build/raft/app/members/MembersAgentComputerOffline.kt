@@ -31,6 +31,9 @@ import build.raft.app.currentRaftEffectiveDateTimeContext
 import build.raft.app.data.ComputerStatus
 import build.raft.app.data.ComputerSummary
 import build.raft.app.data.SettingsComputerCommandContext
+import build.raft.app.data.defaultNowMillis
+import build.raft.app.data.isCloudAsleepOrWaking
+import build.raft.app.data.machineCloudPauseOf
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.RaftTimeContext
@@ -156,11 +159,15 @@ internal fun resolveMembersAgentComputerOfflineCardState(
     isExternalAgent: Boolean = false,
     isBoundedPublicProjection: Boolean = false,
     offlineFromRefusalIds: Set<String> = emptySet(),
+    cloudWakeAskedAtMs: Map<String, Long> = emptyMap(),
+    nowMs: Long = defaultNowMillis(),
 ): MembersAgentComputerOfflineCardState? {
     if (deleted || isExternalAgent || isBoundedPublicProjection) return null
     val id = machineId?.trim()?.takeIf { it.isNotBlank() } ?: return null
     val machine = machines.firstOrNull { it.id == id } ?: return null
     if (machine.status != ComputerStatus.Offline) return null
+    // A Cloud Computer asleep or waking is not offline: no "turn that computer on" card; Start wakes it (slock #20235).
+    if (machineCloudPauseOf(machine.status, machine.cloudState, cloudWakeAskedAtMs[id], nowMs).isCloudAsleepOrWaking) return null
     val fromRefusal = id in offlineFromRefusalIds
     val observedAt = if (fromRefusal) null else offlineObservedAtMs[id]
     val lastHeartbeat =

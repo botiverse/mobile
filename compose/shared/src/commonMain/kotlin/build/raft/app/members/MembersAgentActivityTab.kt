@@ -20,6 +20,8 @@ import androidx.compose.runtime.setValue
 import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
 import build.raft.app.data.AgentActivityEntry
+import build.raft.app.data.AgentComputerHold
+import build.raft.app.data.statusLabelRes
 import build.raft.app.data.agentActivitySubagentRowPresence
 import build.raft.app.data.groupAgentActivitySubagents
 import build.raft.app.data.AgentActivityOverviewIntent
@@ -126,6 +128,8 @@ internal fun MembersAgentActivityTab(
     /** One-shot request from Profile › Active Workers to land directly on Workers or a Worker's timeline (`slock#19515`). */
     pendingWorkersRequest: MembersAgentWorkersOpenRequest? = null,
     onConsumeWorkersRequest: ((Long) -> Unit)? = null,
+    /** Cloud Computer asleep / waking hold for the overview Now status (slock #20235). */
+    computerHold: AgentComputerHold = if (heldByOfflineComputer) AgentComputerHold.Offline else AgentComputerHold.None,
 ) {
     val copySucceeded =
         diagnosticActionState?.actionKey == "copy" && diagnosticActionState.successLabel != null
@@ -372,7 +376,7 @@ internal fun MembersAgentActivityTab(
                             now = MembersAgentActivityNow(
                                 label =
                                     if (heldByOfflineComputer) {
-                                        stringResource(Res.string.agent_status_computer_offline)
+                                        stringResource(computerHold.statusLabelRes ?: Res.string.agent_status_computer_offline)
                                     } else {
                                         membersLiveAgentStatusLabel(
                                             indicatorState = agentStatusIndicatorState,
