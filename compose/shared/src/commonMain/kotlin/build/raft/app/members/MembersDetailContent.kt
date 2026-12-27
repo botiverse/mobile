@@ -1367,10 +1367,10 @@ internal fun MembersDetailContent(
                                 agentId = targetAgentId,
                                 kind = MembersAgentPanelNoticeKind.Other,
                                 message =
-                                    when {
-                                        isMigrationActive -> archiveMigrationActiveFallback
-                                        !error.serverMessage.isNullOrBlank() -> error.serverMessage
-                                        else -> archiveFailedFallback
+                                    if (isMigrationActive) {
+                                        archiveMigrationActiveFallback
+                                    } else {
+                                        error.serverMessage?.takeIf { it.isNotBlank() } ?: archiveFailedFallback
                                     },
                                 traceId = error.traceId,
                                 error = error,

@@ -147,7 +147,7 @@ internal fun AgentServerMoveStatus(
                 cancelError = null
             },
             variant = RaftButtonVariant.Default,
-            size = RaftButtonSize.Sm,
+            size = RaftButtonSize.Md,
             enabled = dataSource != null && !canceling,
             modifier = Modifier.testTag(AgentServerMoveTestTags.CancelButton),
         )
