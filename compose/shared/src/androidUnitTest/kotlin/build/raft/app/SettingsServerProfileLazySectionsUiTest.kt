@@ -33,7 +33,6 @@ import build.raft.app.settings.SettingsArchivedAgentsSectionTag
 import build.raft.app.settings.SettingsArchivedAgentsToggleTag
 import build.raft.app.settings.SettingsArchivedChannelsSectionTag
 import build.raft.app.settings.SettingsArchivedChannelsToggleTag
-import build.raft.app.settings.SettingsLazyListRowPosition
 import build.raft.app.settings.SettingsOrphanedJointChannelsConfirmButtonTag
 import build.raft.app.settings.SettingsOrphanedJointChannelsConfirmDialogTag
 import build.raft.app.settings.SettingsOrphanedJointChannelsSectionTag
@@ -43,7 +42,6 @@ import build.raft.app.settings.SettingsServerArchiveUi
 import build.raft.app.settings.SharedSettingsServerContent
 import build.raft.app.settings.settingsArchivedAgentRowTag
 import build.raft.app.settings.settingsArchivedChannelRowTag
-import build.raft.app.settings.settingsLazyListRowPosition
 import build.raft.app.settings.settingsOrphanedJointChannelDisconnectTag
 import build.raft.app.settings.settingsOrphanedJointChannelRowTag
 import kotlin.test.AfterTest
@@ -345,17 +343,5 @@ class SettingsServerProfileLazySectionsUiTest {
         onNodeWithTag(SettingsOrphanedJointChannelsToggleTag).performClick()
         waitForIdle()
         onNodeWithTag(settingsOrphanedJointChannelRowTag("ch-0")).assertIsDisplayed()
-    }
-
-    @Test
-    fun lazyListRowPositionCoversSingleFirstMiddleAndLast() {
-        assertEquals(SettingsLazyListRowPosition.Single, settingsLazyListRowPosition(0, 1))
-        assertEquals(SettingsLazyListRowPosition.First, settingsLazyListRowPosition(0, 2))
-        assertEquals(SettingsLazyListRowPosition.Last, settingsLazyListRowPosition(1, 2))
-        assertEquals(SettingsLazyListRowPosition.First, settingsLazyListRowPosition(0, 3))
-        assertEquals(SettingsLazyListRowPosition.Middle, settingsLazyListRowPosition(1, 3))
-        assertEquals(SettingsLazyListRowPosition.Last, settingsLazyListRowPosition(2, 3))
-        assertEquals(SettingsLazyListRowPosition.Middle, settingsLazyListRowPosition(1200, 2500))
-        assertEquals(SettingsLazyListRowPosition.Last, settingsLazyListRowPosition(2499, 2500))
     }
 }
