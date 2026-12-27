@@ -295,6 +295,8 @@ class RaftAttachmentDiffPreviewTest {
         val addedSegments = visualLines.drop(3).dropLast(1) // trailing newline yields final empty Context row
         assertEquals(3, addedSegments.size)
         assertTrue(addedSegments.all { it.kind == RaftUnifiedDiffLineKind.Addition })
+        assertTrue(addedSegments.all { it.isSplitLongLine })
+        assertTrue(visualLines.take(3).none { it.isSplitLongLine })
         assertTrue(addedSegments.all { it.text.length <= 1_000 })
         assertEquals(longAddedLine, addedSegments.joinToString("") { it.text })
         assertTrue(addedSegments.last().text.endsWith(tail))
@@ -321,5 +323,167 @@ class RaftAttachmentDiffPreviewTest {
         assertEquals(2, estimateDiffVisualColumns("\uD83D\uDE00"))
         assertEquals(0, estimateDiffVisualColumns("\u200B\uFEFF"))
         assertEquals(2, estimateDiffVisualColumns("“”"))
+    }
+
+    @Test
+    fun resolveDiffWidthPlanKeepsPureUltraLongPatchAtViewportAndPromotesUnsplitOverflow() {
+        val ios3x = Density(3f)
+        val iphoneConstraints = Constraints(minWidth = 1_125, maxWidth = 1_125, minHeight = 0, maxHeight = 2_436)
+        val charPx = 24
+        val paddingPx = 144
+
+        // 1. Pure ultra-long line patch (like Hands 40ae8a0c): split segments never inflate contentWidth.
+        val pureLongPatch = "diff --git a/a.js b/a.js\n@@ -1,1 +1,1 @@\n+" + "a".repeat(61_637)
+        val pureLines = buildUnifiedDiffVisualLines(pureLongPatch)
+        val purePlan =
+            resolveDiffWidthPlan(
+                constraints = iphoneConstraints,
+                density = ios3x,
+                visualLines = pureLines,
+                unsplitMetricsSortedDesc = buildUnsplitLineMetricsSortedDesc(pureLines),
+                maxAsciiCharWidthPx = charPx.toFloat(),
+                paddingAndBufferPx = paddingPx,
+                measureRowWidthPx = { it.length * charPx + paddingPx },
+            )
+        assertEquals(1_125, purePlan.viewportWidthPx)
+        assertEquals(1_125, purePlan.contentWidthPx)
+        assertFalse(purePlan.canScrollHorizontally)
+        assertEquals(0, purePlan.maxHorizontalOffsetPx)
+        assertTrue(purePlan.overflowWrappedIndices.isEmpty())
+
+        // 2. Mixed patch: 160-char normal code line + 700-char unsplit overflow (> 4000dp = 12000px @3x) + 61KB split line.
+        val wideNormalLine = "+" + "w".repeat(160) // 161 * 24 + 144 = 4,008 px (> 2x 1,125, <= 12,000)
+        val unsplitOverflowLine = "+" + "o".repeat(700) // 701 * 24 + 144 = 16,968 px (> 12,000)
+        val splitLongLine = "+" + "a".repeat(5_000)
+        val mixedPatch = "diff --git a/mix.js b/mix.js\n$wideNormalLine\n$unsplitOverflowLine\n$splitLongLine"
+        val mixedLines = buildUnifiedDiffVisualLines(mixedPatch)
+        val mixedPlan =
+            resolveDiffWidthPlan(
+                constraints = iphoneConstraints,
+                density = ios3x,
+                visualLines = mixedLines,
+                unsplitMetricsSortedDesc = buildUnsplitLineMetricsSortedDesc(mixedLines),
+                maxAsciiCharWidthPx = charPx.toFloat(),
+                paddingAndBufferPx = paddingPx,
+                measureRowWidthPx = { it.length * charPx + paddingPx },
+            )
+        assertEquals(1_125, mixedPlan.viewportWidthPx)
+        assertEquals(161 * charPx + paddingPx, mixedPlan.contentWidthPx)
+        assertTrue(mixedPlan.canScrollHorizontally)
+        assertEquals(setOf(2), mixedPlan.overflowWrappedIndices)
+        assertEquals(mixedPlan.contentWidthPx - 1_125, mixedPlan.maxHorizontalOffsetPx)
+
+        // 3. Tall viewport crossing 18-bit height bucket (70,000 px -> 8,190 px max width) promotes 400-char unsplit line.
+        val tallConstraints = Constraints(minWidth = 1_125, maxWidth = 1_125, minHeight = 0, maxHeight = 70_000)
+        val line400 = "+" + "t".repeat(400) // 401 * 24 + 144 = 9,768 px (> 8,190)
+        val tallLines = buildUnifiedDiffVisualLines("@@ -1 +1 @@\n$line400")
+        val tallPlan =
+            resolveDiffWidthPlan(
+                constraints = tallConstraints,
+                density = ios3x,
+                visualLines = tallLines,
+                unsplitMetricsSortedDesc = buildUnsplitLineMetricsSortedDesc(tallLines),
+                maxAsciiCharWidthPx = charPx.toFloat(),
+                paddingAndBufferPx = paddingPx,
+                measureRowWidthPx = { it.length * charPx + paddingPx },
+            )
+        assertEquals(setOf(1), tallPlan.overflowWrappedIndices)
+        assertEquals(1_125, tallPlan.contentWidthPx)
+        assertTrue(tallPlan.contentWidthPx <= 8_190)
+    }
+
+    @Test
+    fun resolveDiffWidthPlanNeverPrunesLongerAsciiPastTabCjkOrBmpEmojiLinesAndFastPathsAsciiOverflow() {
+        val ios3x = Density(3f)
+        val iphoneConstraints = Constraints(minWidth = 1_125, maxWidth = 1_125, minHeight = 0, maxHeight = 2_436)
+        val charPx = 24
+        val paddingPx = 144
+
+        // 1. Tab-indented lines (rendered narrow like Android StaticLayout / SkParagraph) ahead of
+        //    a longer 105-char ASCII code line must not prune the ASCII line.
+        val tabbedLine = "+" + "\t".repeat(12) + "x".repeat(60)
+        val longAsciiLine = "+" + "a".repeat(105)
+        val tabDiff = listOf(tabbedLine, tabbedLine, tabbedLine, tabbedLine, longAsciiLine).joinToString("\n")
+        val tabLines = buildUnifiedDiffVisualLines(tabDiff)
+        val tabPlan =
+            resolveDiffWidthPlan(
+                constraints = iphoneConstraints,
+                density = ios3x,
+                visualLines = tabLines,
+                unsplitMetricsSortedDesc = buildUnsplitLineMetricsSortedDesc(tabLines),
+                maxAsciiCharWidthPx = charPx.toFloat(),
+                paddingAndBufferPx = paddingPx,
+                // Simulate 1-space tab width (narrower than 8-space upper bound).
+                measureRowWidthPx = { it.length * charPx + paddingPx },
+            )
+        assertEquals(106 * charPx + paddingPx, tabPlan.contentWidthPx)
+        assertTrue(tabPlan.canScrollHorizontally)
+
+        // 2. CJK-heavy lines (~1.67x mono width) ahead of a longer 155-char ASCII code line must
+        //    not prune the 155-char line.
+        val cjkLine = "+" + "中".repeat(80)
+        val ascii155 = "+" + "c".repeat(155)
+        val cjkDiff = listOf(cjkLine, cjkLine, cjkLine, cjkLine, ascii155).joinToString("\n")
+        val cjkLines = buildUnifiedDiffVisualLines(cjkDiff)
+        val cjkPlan =
+            resolveDiffWidthPlan(
+                constraints = iphoneConstraints,
+                density = ios3x,
+                visualLines = cjkLines,
+                unsplitMetricsSortedDesc = buildUnsplitLineMetricsSortedDesc(cjkLines),
+                maxAsciiCharWidthPx = charPx.toFloat(),
+                paddingAndBufferPx = paddingPx,
+                measureRowWidthPx = { line ->
+                    val widthPx =
+                        line.sumOf { ch ->
+                            if (ch in '\u0020'..'\u007E') charPx else 40 // 40 px ≈ 1.67x of 24 px
+                        }
+                    widthPx + paddingPx
+                },
+            )
+        assertEquals(156 * charPx + paddingPx, cjkPlan.contentWidthPx)
+
+        // 3. BMP emoji line (✅ U+2705 at ~2.3x mono width = 55 px) exceeding 12,000 px cap even
+        //    when preceded by 4 fitting ASCII lines must still be measured and promoted to wrap.
+        val bmpEmojiOverflow = "+" + "\u2705".repeat(230) // 230 * 55 + 24 + 144 = 12,818 > 12,000
+        val ascii180 = "+" + "b".repeat(180) // 181 * 24 + 144 = 4,488
+        val emojiDiff = listOf(ascii180, ascii180, ascii180, ascii180, bmpEmojiOverflow).joinToString("\n")
+        val emojiLines = buildUnifiedDiffVisualLines(emojiDiff)
+        val emojiPlan =
+            resolveDiffWidthPlan(
+                constraints = iphoneConstraints,
+                density = ios3x,
+                visualLines = emojiLines,
+                unsplitMetricsSortedDesc = buildUnsplitLineMetricsSortedDesc(emojiLines),
+                maxAsciiCharWidthPx = charPx.toFloat(),
+                paddingAndBufferPx = paddingPx,
+                measureRowWidthPx = { line ->
+                    val widthPx = line.sumOf { ch -> if (ch == '\u2705') 55 else charPx }
+                    widthPx + paddingPx
+                },
+            )
+        assertEquals(setOf(4), emojiPlan.overflowWrappedIndices)
+        assertEquals(181 * charPx + paddingPx, emojiPlan.contentWidthPx)
+
+        // 4. Hundreds of unsplit 700-char ASCII lines (lower bound > 12,000 px) are promoted without
+        //    invoking synchronous measureRowWidthPx.
+        val manyOverflowLines = buildUnifiedDiffVisualLines((1..200).joinToString("\n") { "+" + "z".repeat(700) })
+        var measureCalls = 0
+        val fastPathPlan =
+            resolveDiffWidthPlan(
+                constraints = iphoneConstraints,
+                density = ios3x,
+                visualLines = manyOverflowLines,
+                unsplitMetricsSortedDesc = buildUnsplitLineMetricsSortedDesc(manyOverflowLines),
+                maxAsciiCharWidthPx = charPx.toFloat(),
+                paddingAndBufferPx = paddingPx,
+                measureRowWidthPx = {
+                    measureCalls++
+                    it.length * charPx + paddingPx
+                },
+            )
+        assertEquals(0, measureCalls, "Expected ASCII lower-bound fast-path to avoid measuring obvious overflow lines")
+        assertEquals(200, fastPathPlan.overflowWrappedIndices.size)
+        assertEquals(1_125, fastPathPlan.contentWidthPx)
     }
 }
