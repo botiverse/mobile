@@ -251,7 +251,13 @@ class RaftOverlayScene<T : Any>(
 class RaftOverlaySceneStrategy<T : Any>(
     val enabled: Boolean = true,
 ) : SceneStrategy<T> {
-    override fun SceneStrategyScope<T>.calculateScene(entries: List<NavEntry<T>>): Scene<T>? {
+    override fun SceneStrategyScope<T>.calculateScene(entries: List<NavEntry<T>>): Scene<T>? =
+        calculateOverlayScene(entries = entries, onBack = onBack)
+
+    internal fun calculateOverlayScene(
+        entries: List<NavEntry<T>>,
+        onBack: () -> Unit = {},
+    ): Scene<T>? {
         val top = entries.lastOrNull() ?: return null
         if (!raftOverlaySceneApplies(wide = enabled, entryCount = entries.size, topPresentation = top.raftPagePresentation())) {
             return null

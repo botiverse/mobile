@@ -133,7 +133,7 @@ class RaftOverlaySceneLightboxUiTest {
                     Modifier
                         .fillMaxWidth()
                         .testTag("workspace-bump")
-                        .raftClickable { localClicks++ },
+                        .raftClickable(onClick = { localClicks++ }),
             )
             BasicText("state:$token:$localClicks", Modifier.testTag("workspace-state:$token:$localClicks"))
         }

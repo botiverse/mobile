@@ -56,9 +56,8 @@ class RaftOverlaySceneStrategyTest {
         val shell = entry(RAFT_APP_SHELL_PAGE, "shell#0")
         val preview = entry(RAFT_FILE_PREVIEW_PAGE, "preview#1")
         val strategy = RaftOverlaySceneStrategy<String>(enabled = true)
-        val scope = SceneStrategyScope<String>(onBack = {})
 
-        val scene = with(strategy) { scope.calculateScene(listOf(shell, preview)) }
+        val scene = strategy.calculateOverlayScene(listOf(shell, preview))
         val overlay = assertIs<RaftOverlayScene<String>>(scene)
         assertEquals("preview#1", overlay.key)
         assertEquals(listOf(preview), overlay.entries)
@@ -71,9 +70,8 @@ class RaftOverlaySceneStrategyTest {
         val shell = entry(RAFT_APP_SHELL_PAGE, "shell#0")
         val preview = entry(RAFT_FILE_PREVIEW_PAGE, "preview#1")
         val strategy = RaftOverlaySceneStrategy<String>(enabled = false)
-        val scope = SceneStrategyScope<String>(onBack = {})
 
-        val scene = with(strategy) { scope.calculateScene(listOf(shell, preview)) }
+        val scene = strategy.calculateOverlayScene(listOf(shell, preview))
         assertNull(scene)
     }
 
@@ -81,9 +79,8 @@ class RaftOverlaySceneStrategyTest {
     fun singleRootDialogLightboxReturnsNullToPreserveNonEmptyOverlaidEntries() {
         val previewOnly = entry(RAFT_FILE_PREVIEW_PAGE, "preview#0")
         val strategy = RaftOverlaySceneStrategy<String>(enabled = true)
-        val scope = SceneStrategyScope<String>(onBack = {})
 
-        val scene = with(strategy) { scope.calculateScene(listOf(previewOnly)) }
+        val scene = strategy.calculateOverlayScene(listOf(previewOnly))
         assertNull(scene)
     }
 
@@ -95,11 +92,10 @@ class RaftOverlaySceneStrategyTest {
         val details = entry(CHANNEL_SETTINGS_PAGE, "details#3")
         val account = entry(SETTINGS_ACCOUNT_PAGE, "account#4")
         val strategy = RaftOverlaySceneStrategy<String>(enabled = true)
-        val scope = SceneStrategyScope<String>(onBack = {})
 
-        assertNull(with(strategy) { scope.calculateScene(listOf(shell, preview, about)) })
-        assertNull(with(strategy) { scope.calculateScene(listOf(shell, details)) })
-        assertNull(with(strategy) { scope.calculateScene(listOf(shell, account)) })
+        assertNull(strategy.calculateOverlayScene(listOf(shell, preview, about)))
+        assertNull(strategy.calculateOverlayScene(listOf(shell, details)))
+        assertNull(strategy.calculateOverlayScene(listOf(shell, account)))
     }
 
     @Test
