@@ -205,4 +205,76 @@ class AndroidShellWindowContractTest {
         assertFalse(sanitized.has(build.raft.app.AndroidExternalShareTokenKey))
     }
 
+    @Test
+    fun supersededActivityDelayedOnDestroyCannotUnregisterOrReleaseSuccessorShellScope() {
+        // Hands cb002af1: Activity A registers android-default-app-shell, Activity B takes over the same
+        // shellInstanceId before Activity A's onDestroy runs. Activity A's delayed onDestroy must NOT
+        // unregister Activity B or tear down its shared store scope.
+        val target = AndroidShellLaunchTarget(DEFAULT_ANDROID_SHELL_INSTANCE_ID, "server-a", documentShell = false)
+        AndroidShellWindowRegistry.register(target, taskId = 21, ownerToken = "activity-a")
+        assertTrue(AndroidShellWindowRegistry.isOwner(target.shellInstanceId, "activity-a"))
+
+        // Activity B takes over the same shell slot before Activity A destroys.
+        AndroidShellWindowRegistry.register(target, taskId = 22, ownerToken = "activity-b")
+        assertFalse(AndroidShellWindowRegistry.isOwner(target.shellInstanceId, "activity-a"))
+        assertTrue(AndroidShellWindowRegistry.isOwner(target.shellInstanceId, "activity-b"))
+
+        var releaseCount = 0
+        val staleReleased =
+            releaseAndroidShellWindowIfOwned(target, ownerToken = "activity-a") {
+                releaseCount += 1
+            }
+        assertFalse("superseded Activity A must not release Activity B's shell", staleReleased)
+        assertEquals(0, releaseCount)
+        assertTrue("Activity B must remain registered", AndroidShellWindowRegistry.isOwner(target.shellInstanceId, "activity-b"))
+        assertEquals(22, AndroidShellWindowRegistry.windowOrNull(target.shellInstanceId)?.second)
+
+        // When Activity B itself later finishes, ownership matches and release runs cleanly once.
+        val ownerReleased =
+            releaseAndroidShellWindowIfOwned(target, ownerToken = "activity-b") {
+                releaseCount += 1
+            }
+        assertTrue("active owner Activity B must release cleanly", ownerReleased)
+        assertEquals(1, releaseCount)
+        assertNull(AndroidShellWindowRegistry.windowOrNull(target.shellInstanceId))
+
+        // Duplicate or late release after slot is empty also does not re-fire teardown.
+        val secondRelease =
+            releaseAndroidShellWindowIfOwned(target, ownerToken = "activity-b") {
+                releaseCount += 1
+            }
+        assertFalse(secondRelease)
+        assertEquals(1, releaseCount)
+    }
+
+    @Test
+    fun onNewIntentUnregisterAndMultiWindowReleaseHonorShellOwnership() {
+        val defaultTarget = AndroidShellLaunchTarget(DEFAULT_ANDROID_SHELL_INSTANCE_ID, "server-a", documentShell = false)
+        val docTarget = AndroidShellLaunchTarget("raft-shell://window/doc-1", "server-b", documentShell = true)
+
+        AndroidShellWindowRegistry.register(defaultTarget, taskId = 31, ownerToken = "activity-1")
+        AndroidShellWindowRegistry.register(docTarget, taskId = 32, ownerToken = "activity-doc")
+
+        // Releasing a document shell does not affect the default shell.
+        var releasedDoc = 0
+        assertTrue(releaseAndroidShellWindowIfOwned(docTarget, ownerToken = "activity-doc") { releasedDoc += 1 })
+        assertEquals(1, releasedDoc)
+        assertTrue(AndroidShellWindowRegistry.isOwner(DEFAULT_ANDROID_SHELL_INSTANCE_ID, "activity-1"))
+        assertEquals("activity-1", AndroidShellWindowRegistry.ownerTokenOrNull(DEFAULT_ANDROID_SHELL_INSTANCE_ID))
+
+        // Direct unregister with a stale token (onNewIntent path) must fail while live owner holds the slot.
+        AndroidShellWindowRegistry.register(defaultTarget, taskId = 33, ownerToken = "activity-2")
+        assertFalse(AndroidShellWindowRegistry.unregister(DEFAULT_ANDROID_SHELL_INSTANCE_ID, ownerToken = "activity-1"))
+        assertEquals("activity-2", AndroidShellWindowRegistry.ownerTokenOrNull(DEFAULT_ANDROID_SHELL_INSTANCE_ID))
+
+        // Same owner unregister + re-register on non-preserved onNewIntent succeeds and later releases cleanly.
+        assertTrue(AndroidShellWindowRegistry.unregister(DEFAULT_ANDROID_SHELL_INSTANCE_ID, ownerToken = "activity-2"))
+        assertNull(AndroidShellWindowRegistry.ownerTokenOrNull(DEFAULT_ANDROID_SHELL_INSTANCE_ID))
+        AndroidShellWindowRegistry.register(defaultTarget, taskId = 33, ownerToken = "activity-2")
+        var releasedDefault = 0
+        assertTrue(releaseAndroidShellWindowIfOwned(defaultTarget, ownerToken = "activity-2") { releasedDefault += 1 })
+        assertEquals(1, releasedDefault)
+        assertNull(AndroidShellWindowRegistry.ownerTokenOrNull(DEFAULT_ANDROID_SHELL_INSTANCE_ID))
+    }
+
 }

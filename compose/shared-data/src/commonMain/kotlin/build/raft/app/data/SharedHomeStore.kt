@@ -83,9 +83,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.concurrent.Volatile
 import kotlin.time.ComparableTimeMark
 import kotlin.time.TimeSource
 
@@ -130,7 +132,7 @@ private data class HomeNotificationAuthority(
 @RaftCoreInternalApi class SharedHomeStore(
     private val authStore: RaftAuthSessionStore,
     private var dataSource: SharedHomeDataSource,
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
     private var diagnosticsLogger: (String) -> Unit = {},
     /**
      * Incremental sync's reload ledger: the Home read settles a Home reload a sync change asked
@@ -327,7 +329,20 @@ private data class HomeNotificationAuthority(
      * or automatic foreground refreshes.
      */
     private val refreshServerRoleIfGuest: (suspend (String) -> StoredAuthSession?)? = null,
+    /**
+     * Optional recovery hook invoked only when a `loadsHome` dispatch arrives after [scope] became
+     * inactive while this store is still the live registered owner (Hands cb002af1). Returns a live
+     * replacement scope tracked by the owner, or null when the shell has been released/superseded so
+     * no retired store resurrects or leaks coroutines.
+     */
+    private val recoverScope: ((SharedHomeStore) -> CoroutineScope?)? = null,
 ) : SharedConversationIdentityProvider {
+    @Volatile
+    private var scope: CoroutineScope = scope
+    private val scopeRecoveryLock = SynchronizedObject()
+    private var lastLoggedInactiveScope: CoroutineScope? = null
+    private var lifecycleAppForeground: Flow<Boolean>? = null
+    private var lifecycleJob: Job? = null
     private val _state = raftStoreState(SharedHomeState(), "SharedHomeStore")
     val state: StateFlow<SharedHomeState> = _state.asStateFlow()
     private val _readToggleNotices = MutableSharedFlow<RaftReadToggleNotice>(extraBufferCapacity = 4)
@@ -642,7 +657,8 @@ private data class HomeNotificationAuthority(
             scope = scope,
             label = "home_unread",
             diagnosticsLogger = { diagnosticsLogger(it) },
-            delayMillis = staleRecoveryDelayMillis
+            delayMillis = staleRecoveryDelayMillis,
+            scopeProvider = { this.scope },
         )
     private val dismissedLocalNotificationIds = mutableSetOf<String>()
     private var readPredictionRevisions: Map<ChannelId, Long> = emptyMap()
@@ -655,7 +671,7 @@ private data class HomeNotificationAuthority(
     private val followedRefreshTriggeredByNotListed = atomic(false)
     private val followedThreadUnreadRefresh =
         HomeCoalescedRefresh.withCoalescedCount(
-            scope = scope,
+            scopeProvider = { this.scope },
             isVisible = { homeSurfaceVisible },
         ) { coalesced ->
             refreshFollowedThreadUnread(coalesced)
@@ -684,6 +700,7 @@ private data class HomeNotificationAuthority(
             },
             nextAskDelayMillis = followedSummaryAskDelayMillis,
             diagnosticsLogger = { diagnosticsLogger(it) },
+            scopeProvider = { this.scope },
         )
     // `slock #16474` (`loungeFollowListing.ts`): coalesced `GET /channels/dm?include=lounges` read
     // keeping Agent Lounge `listed` state in sync on follow/unfollow frames and unplaced follows.
@@ -697,7 +714,7 @@ private data class HomeNotificationAuthority(
     private val pendingThreadUnfollowParents = mutableMapOf<String, String>()
     private val threadNotificationPrefsVersions = mutableMapOf<String, Long>()
     private val loungeDmListRefresh =
-        HomeCoalescedRefresh(scope = scope, delayMillis = loungeDmListRefreshDelayMillis) {
+        HomeCoalescedRefresh(scopeProvider = { this.scope }, delayMillis = loungeDmListRefreshDelayMillis) {
             refreshDirectMessagesForLoungeListing()
         }
     // requestUnreadCountsReconcile: the running visible reconcile (its token) and whether asks came in meanwhile.
@@ -711,7 +728,7 @@ private data class HomeNotificationAuthority(
     // Coalesced `servers/unread-summary` refresh triggered by non-selected server realtime events
     // (runs whether Home is visible or hidden so `serverActivityUnread` stays accurate for badges).
     private val backgroundServerActivityUnreadRefresh =
-        HomeCoalescedRefresh(scope = scope, delayMillis = backgroundServerActivityUnreadRefreshDelayMillis) {
+        HomeCoalescedRefresh(scopeProvider = { this.scope }, delayMillis = backgroundServerActivityUnreadRefreshDelayMillis) {
             refreshServerActivityUnreadOnly()
         }
 
@@ -895,6 +912,46 @@ private data class HomeNotificationAuthority(
         diagnosticsLogger("home_runtime_integrations_updated")
     }
 
+    private fun resolveDispatchScope(intent: SharedHomeIntent): CoroutineScope {
+        val current = scope
+        if (current.isActive) return current
+        var shouldLog = false
+        var recoveredFlag = false
+        val resolved =
+            synchronized(scopeRecoveryLock) {
+                val latest = scope
+                if (latest.isActive) return@synchronized latest
+                val recovered =
+                    if (intent.loadsHome) {
+                        recoverScope?.invoke(this)?.takeIf { it.isActive }
+                    } else {
+                        null
+                    }
+                if (recovered != null) {
+                    scope = recovered
+                    lastLoggedInactiveScope = null
+                    lifecycleAppForeground?.let { flow ->
+                        lifecycleJob?.cancel()
+                        lifecycleJob = launchAppLifecycleCollector(recovered, flow)
+                    }
+                    recoveredFlag = true
+                    shouldLog = true
+                } else if (intent.loadsHome || lastLoggedInactiveScope !== latest) {
+                    lastLoggedInactiveScope = latest
+                    shouldLog = true
+                }
+                recovered ?: latest
+            }
+        if (shouldLog) {
+            diagnosticsLogger(
+                "home_dispatch_inactive_scope intent=${intent.toSharedHomeIntentDiagnosticsLabel()} " +
+                    "loadsHome=${intent.loadsHome} recovered=$recoveredFlag " +
+                    "state=${_state.value.toSharedHomeStateDiagnosticsSummary()}"
+            )
+        }
+        return resolved
+    }
+
     fun dispatch(intent: SharedHomeIntent) {
         when (intent) {
             is SharedHomeIntent.ApplyReadReceiptPrediction -> {
@@ -911,21 +968,30 @@ private data class HomeNotificationAuthority(
             if (debounceInFlightHomeLoad(intent)) {
                 return
             }
+            val dispatchScope = resolveDispatchScope(intent)
+            val scopeActive = dispatchScope.isActive
             diagnosticsLogger(
                 "home_dispatch_launch_load intent=${intent.toSharedHomeIntentDiagnosticsLabel()} " +
-                    "cancelPrevious=${loadJob != null} state=${_state.value.toSharedHomeStateDiagnosticsSummary()}"
+                    "cancelPrevious=${loadJob != null} scopeActive=$scopeActive " +
+                    "state=${_state.value.toSharedHomeStateDiagnosticsSummary()}"
             )
             loadJob?.cancel()
             loadOutcome?.complete(false)
             agentDirectMessageStatusJob?.cancel()
             agentDirectMessageStatusJob = null
+            if (!scopeActive) {
+                loadJob = null
+                loadOutcome = null
+                loadJobLaunchIntent = null
+                return
+            }
             loadJobLaunchIntent = intent
             loadJobLaunchedAtMillis = nowMillis()
             loadJobLaunchedDirtySeq = hiddenHomeSnapshotDirtySeq
             val outcome = CompletableDeferred<Boolean>()
             loadOutcome = outcome
             loadJob =
-                scope.launch {
+                dispatchScope.launch {
                     var succeeded = false
                     try {
                         succeeded = acceptLoadIntent(intent)
@@ -936,7 +1002,9 @@ private data class HomeNotificationAuthority(
                     launched.invokeOnCompletion { outcome.complete(false) }
                 }
         } else {
-            scope.launch {
+            val dispatchScope = resolveDispatchScope(intent)
+            if (!dispatchScope.isActive) return
+            dispatchScope.launch {
                 accept(intent)
             }
         }
@@ -2193,7 +2261,17 @@ private data class HomeNotificationAuthority(
     @RaftCoreInternalApi fun followAppLifecycle(
         appForeground: Flow<Boolean> = this.appForeground,
     ): Job =
-        scope.launch {
+        synchronized(scopeRecoveryLock) {
+            lifecycleAppForeground = appForeground
+            lifecycleJob?.cancel()
+            launchAppLifecycleCollector(scope, appForeground).also { lifecycleJob = it }
+        }
+
+    private fun launchAppLifecycleCollector(
+        targetScope: CoroutineScope,
+        appForeground: Flow<Boolean>,
+    ): Job =
+        targetScope.launch {
             var previous: Boolean? = null
             appForeground.collect { foreground ->
                 val returned = foreground && previous == false

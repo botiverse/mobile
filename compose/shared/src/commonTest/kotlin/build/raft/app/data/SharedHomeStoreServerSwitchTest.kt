@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -25,6 +26,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -285,6 +287,196 @@ class SharedHomeStoreServerSwitchTest {
         h.close()
     }
 
+    @Test
+    fun selectServerDispatchLogsScopeActiveAndRecoversWhenScopeBecameInactive() = runTest {
+        // Hands cb002af1: if SharedHomeStore's scope became inactive while the live UI still holds
+        // the store, dispatch(SelectServer) logs scopeActive and recovers via recoverScope so the
+        // switch completes instead of silently dropping every tap.
+        var recoveredScope: CoroutineScope? = null
+        val h =
+            harness(
+                captureAllLogs = true,
+                recoverScope = {
+                    CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler)).also {
+                        recoveredScope = it
+                    }
+                },
+            )
+        assertEquals("server-1", h.serverId())
+
+        h.scope.cancel()
+        h.store.dispatch(SharedHomeIntent.SelectServer("server-2"))
+        runCurrent()
+
+        assertEquals("server-2", h.serverId(), "server switch must succeed on recovered scope")
+        assertTrue(
+            h.logs.any { "home_dispatch_inactive_scope" in it && "recovered=true" in it },
+            h.logs.joinToString("\n"),
+        )
+        assertTrue(
+            h.logs.any { "home_dispatch_launch_load" in it && "scopeActive=true" in it },
+            h.logs.joinToString("\n"),
+        )
+        recoveredScope?.cancel()
+        h.close()
+    }
+
+    @Test
+    fun selectServerDispatchOnCancelledScopeWithoutRecoveryLogsScopeActiveFalseAndAvoidsStaleLoadJob() = runTest {
+        val h = harness(captureAllLogs = true, recoverScope = null)
+        h.scope.cancel()
+
+        h.store.dispatch(SharedHomeIntent.SelectServer("server-2"))
+        h.store.dispatch(SharedHomeIntent.SelectServer("server-2"))
+        runCurrent()
+
+        assertEquals("server-1", h.serverId())
+        val launchLines = h.logs.filter { "home_dispatch_launch_load" in it }
+        assertEquals(2, launchLines.size, h.logs.joinToString("\n"))
+        assertTrue(
+            launchLines.all { "scopeActive=false" in it && "cancelPrevious=false" in it },
+            launchLines.joinToString("\n"),
+        )
+        assertTrue(
+            h.logs.any { "home_dispatch_inactive_scope" in it && "recovered=false" in it },
+            h.logs.joinToString("\n"),
+        )
+        h.close()
+    }
+
+    @Test
+    fun nonLoadDispatchOnCancelledScopeDoesNotInvokeRecoverScope() = runTest {
+        var recoverCalls = 0
+        val h =
+            harness(
+                captureAllLogs = true,
+                recoverScope = {
+                    recoverCalls += 1
+                    CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+                },
+            )
+        h.scope.cancel()
+
+        // Passive non-load dispatches log once per inactive scope (no per-event log spam).
+        h.store.dispatch(SharedHomeIntent.SelectConversation("channel-1"))
+        h.store.dispatch(SharedHomeIntent.SelectConversation("channel-2"))
+        runCurrent()
+
+        assertEquals(0, recoverCalls, "passive non-load dispatches must not resurrect a cancelled scope")
+        assertEquals(
+            1,
+            h.logs.count { "home_dispatch_inactive_scope" in it && "loadsHome=false" in it && "recovered=false" in it },
+            h.logs.joinToString("\n"),
+        )
+        h.close()
+    }
+
+    @Test
+    fun ownedShellStoreScopeRecoveryBlocksReleasedAndSupersededStoresAndRestartsLiveOwner() = runTest {
+        // Production ownership contract (recoverOwnedShellStoreScope + releaseOwnedShellStoreScope):
+        // 1) A live registered owner recovers atomically when its scope became inactive, and its
+        //    followAppLifecycle collector restarts on the replacement scope.
+        // 2) Once released (removed from stores), late dispatches on the retired store NEVER resurrect
+        //    the shell or re-insert a zombie scope.
+        // 3) Once a successor store owns the slot, a stale store NEVER recovers or hijacks the
+        //    successor's active scope.
+        val stores = RaftShellScopedStoreCache<SharedHomeStore>()
+        val scopes = RaftShellScopedStoreCache<CoroutineScope>()
+        val shellKey = RaftShellStoreScope.create("android-default-app-shell")
+        val appForeground = kotlinx.coroutines.flow.MutableStateFlow(true)
+        var createdScopes = 0
+        val newTestScope = {
+            createdScopes += 1
+            CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        }
+
+        val initialScope = scopes.getOrReplaceIf(shellKey, shouldReplace = { !it.isActive }, create = newTestScope)
+        val h1 =
+            harness(
+                captureAllLogs = true,
+                scopeOverride = initialScope,
+                recoverScope = { owner ->
+                    recoverOwnedShellStoreScope(shellKey, owner, stores, scopes, newTestScope)
+                },
+            )
+        stores.getOrPut(shellKey) { h1.store }
+        val initialLifecycleJob = h1.store.followAppLifecycle(appForeground)
+        assertTrue(initialLifecycleJob.isActive)
+
+        // Live registered owner recovers when its scope was cancelled without releasing the shell.
+        initialScope.cancel()
+        assertFalse(initialLifecycleJob.isActive)
+        h1.store.dispatch(SharedHomeIntent.SelectServer("server-2"))
+        runCurrent()
+        assertEquals("server-2", h1.serverId())
+        val recoveredScope = assertNotNull(scopes.get(shellKey))
+        assertTrue(recoveredScope.isActive)
+        assertEquals(2, createdScopes)
+
+        // Releasing the shell atomically removes both store and scope; late dispatches on h1 must
+        // NOT resurrect the shell or allocate a new scope.
+        val (removedStore, removedScope) = releaseOwnedShellStoreScope(shellKey, stores, scopes)
+        assertEquals(h1.store, removedStore)
+        assertEquals(recoveredScope, removedScope)
+        removedStore?.clear()
+        removedScope?.cancel()
+        assertNull(stores.get(shellKey))
+        assertNull(scopes.get(shellKey))
+
+        h1.store.dispatch(SharedHomeIntent.SelectServer("server-3"))
+        runCurrent()
+        assertEquals("server-2", h1.serverId(), "released shell store must not resurrect on late dispatch")
+        assertNull(stores.get(shellKey), "released shell must remain absent from stores")
+        assertNull(scopes.get(shellKey), "released shell must not leak a new scope")
+        assertEquals(2, createdScopes)
+
+        // Successor store h2 takes over shellKey; stale h1 must NOT hijack h2's active scope.
+        val successorScope = scopes.getOrReplaceIf(shellKey, shouldReplace = { !it.isActive }, create = newTestScope)
+        val h2 =
+            harness(
+                captureAllLogs = true,
+                scopeOverride = successorScope,
+                recoverScope = { owner ->
+                    recoverOwnedShellStoreScope(shellKey, owner, stores, scopes, newTestScope)
+                },
+            )
+        stores.getOrPut(shellKey) { h2.store }
+        h1.store.dispatch(SharedHomeIntent.SelectServer("server-3"))
+        runCurrent()
+        assertEquals("server-2", h1.serverId(), "stale store must not run on successor's active scope")
+        assertEquals(h2.store, stores.get(shellKey))
+        assertEquals(successorScope, scopes.get(shellKey))
+        assertEquals(3, createdScopes)
+
+        // Successor h2 works normally.
+        h2.store.dispatch(SharedHomeIntent.SelectServer("server-3"))
+        runCurrent()
+        assertEquals("server-3", h2.serverId())
+
+        successorScope.cancel()
+        h1.close()
+        h2.close()
+    }
+
+    @Test
+    fun shellScopedStoreCacheReplacesInactiveScopeAtomically() {
+        val cache = RaftShellScopedStoreCache<CoroutineScope>()
+        val scopeKey = RaftShellStoreScope.create("android-default-app-shell")
+        val first = CoroutineScope(SupervisorJob())
+        val kept = cache.getOrReplaceIf(scopeKey, shouldReplace = { !it.isActive }) { first }
+        assertEquals(first, kept)
+
+        val stillActive = cache.getOrReplaceIf(scopeKey, shouldReplace = { !it.isActive }) { CoroutineScope(SupervisorJob()) }
+        assertEquals(first, stillActive)
+
+        first.cancel()
+        val replacement = CoroutineScope(SupervisorJob())
+        val replaced = cache.getOrReplaceIf(scopeKey, shouldReplace = { !it.isActive }) { replacement }
+        assertEquals(replacement, replaced)
+        assertEquals(replacement, cache.get(scopeKey))
+        replacement.cancel()
+    }
+
     private enum class Outcome { Content, Error, Throw }
 
     /** Home API per server: answers, fails, throws, or waits on a gate. */
@@ -346,8 +538,13 @@ class SharedHomeStoreServerSwitchTest {
         fun close() = scope.cancel()
     }
 
-    private suspend fun TestScope.harness(timeoutMillis: Long = 3_600_000L): Harness {
-        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+    private suspend fun TestScope.harness(
+        timeoutMillis: Long = 3_600_000L,
+        captureAllLogs: Boolean = false,
+        scopeOverride: CoroutineScope? = null,
+        recoverScope: ((SharedHomeStore) -> CoroutineScope?)? = null,
+    ): Harness {
+        val scope = scopeOverride ?: CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
         val servers = authServerFixtures() + StoredAuthServer(id = "server-3", name = "Three", slug = "three")
         val auth = InMemoryRaftAuthSessionStore(authSessionFixture(servers = servers))
         val api = SwitchHomeApi()
@@ -370,8 +567,11 @@ class SharedHomeStoreServerSwitchTest {
                         }
                     ),
                 scope = scope,
-                diagnosticsLogger = { line -> if ("switch" in line || "drop" in line || "retired" in line) logs += line },
+                diagnosticsLogger = { line ->
+                    if (captureAllLogs || "switch" in line || "drop" in line || "retired" in line) logs += line
+                },
                 serverSwitchTimeoutMillis = timeoutMillis,
+                recoverScope = recoverScope,
             )
         store.accept(SharedHomeIntent.Start)
         return Harness(scope, store, auth, api, logs)

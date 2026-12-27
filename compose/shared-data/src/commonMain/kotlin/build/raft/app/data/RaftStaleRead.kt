@@ -347,6 +347,7 @@ object RaftStaleReadRecoverySignals {
         { attempt, retryAfter -> raftStaleRecoveryDelayMillis(attempt, retryAfter) },
     private val foreground: StateFlow<Boolean> = RaftStaleReadRecoverySignals.foreground,
     private val nudges: Flow<String> = RaftStaleReadRecoverySignals.nudges,
+    private val scopeProvider: () -> CoroutineScope = { scope },
 ) {
     private val lock = SynchronizedObject()
     private var armedRead: (suspend () -> Boolean)? = null
@@ -364,8 +365,9 @@ object RaftStaleReadRecoverySignals {
         synchronized(lock) {
             armedRead = read
             readRunning = false
+            val launchScope = scopeProvider()
             if (nudgeListener?.isActive != true) {
-                nudgeListener = scope.launch { nudges.collect { reason -> nudge(reason) } }
+                nudgeListener = launchScope.launch { nudges.collect { reason -> nudge(reason) } }
             }
             if (timer?.isActive == true) return
             val step = attempt
@@ -373,7 +375,7 @@ object RaftStaleReadRecoverySignals {
             attempt += 1
             diagnosticsLogger("stale_read_recovery_scheduled surface=$label attempt=$step delayMs=$waitMillis")
             timer =
-                scope.launch {
+                launchScope.launch {
                     delay(waitMillis)
                     val self = coroutineContext[Job]
                     synchronized(lock) { if (timer === self) timer = null }
@@ -394,7 +396,7 @@ object RaftStaleReadRecoverySignals {
             timer = null
         }
         if (!foreground.value) return
-        scope.launch { run(reason) }
+        scopeProvider().launch { run(reason) }
     }
 
     fun reset() {

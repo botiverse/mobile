@@ -959,6 +959,7 @@ internal open class RaftCmpActivity :
     private var pendingThreadCameraCapture: PendingThreadCameraCapture? = null
     private var pendingAttachmentSaveAs: PendingAndroidAttachmentSaveAs? = null
     private var androidShellLaunchTarget: AndroidShellLaunchTarget? = null
+    private val shellWindowOwnerToken: String = "raft-activity-${androidShellWindowOwnerSequence.incrementAndGet()}"
     private val realtimeVisibilityOwnerId: String by lazy {
         androidShellLaunchTarget?.shellInstanceId
             ?: pageSpec?.pageData?.shellInstanceId?.trim()?.takeIf(String::isNotBlank)
@@ -1784,7 +1785,10 @@ internal open class RaftCmpActivity :
             AndroidLoginTransitionRouting.onDestroyed(this, loginTransitionToken, changingConfigurations = false)
             loginTransitionToken = null
         }
-        androidShellLaunchTarget?.let { AndroidShellWindowRegistry.unregister(it.shellInstanceId) }
+        androidShellLaunchTarget?.let { target ->
+            AndroidShellWindowRegistry.unregister(target.shellInstanceId, ownerToken = shellWindowOwnerToken)
+        }
+        androidShellLaunchTarget = null
         val openDownloadCenterOnRecreate =
             shouldOpenDownloadCenterFromPageData(resolvedPageData(intent).text)
         setIntent(intent)
@@ -1941,17 +1945,33 @@ internal open class RaftCmpActivity :
         RaftPerformanceDiagnostics.uninstall(window)
         if (shouldReleaseAndroidShellWindow(isFinishing, isChangingConfigurations)) {
             androidShellLaunchTarget?.let { target ->
-                AndroidShellWindowRegistry.unregister(target.shellInstanceId)
-                AndroidShellWindowStore.remove(target.shellInstanceId)
-                target.serverId?.takeIf(String::isNotBlank)?.let { serverId ->
-                    AndroidAppScopeRealtimeOwner.releaseRealtimeOwner(
-                        serverId = ServerId(serverId),
-                        shellInstanceId = target.shellInstanceId,
-                        explicitClose = true
-                    )
-                }
-                ProcessAndroidAttachmentOwners.retireShell(target.shellInstanceId)
-                releaseRaftShellStoreScope(target.shellInstanceId, target.serverId)
+                val released =
+                    releaseAndroidShellWindowIfOwned(
+                        target = target,
+                        ownerToken = shellWindowOwnerToken,
+                    ) { ownedTarget ->
+                        AndroidShellWindowStore.remove(ownedTarget.shellInstanceId)
+                        ownedTarget.serverId?.takeIf(String::isNotBlank)?.let { serverId ->
+                            AndroidAppScopeRealtimeOwner.releaseRealtimeOwner(
+                                serverId = ServerId(serverId),
+                                shellInstanceId = ownedTarget.shellInstanceId,
+                                explicitClose = true
+                            )
+                        }
+                        ProcessAndroidAttachmentOwners.retireShell(ownedTarget.shellInstanceId)
+                        releaseRaftShellStoreScope(ownedTarget.shellInstanceId, ownedTarget.serverId)
+                    }
+                val line =
+                    if (released) {
+                        "shell_window_released shellInstanceId=${target.shellInstanceId} ownerToken=$shellWindowOwnerToken"
+                    } else {
+                        val currentOwner = AndroidShellWindowRegistry.ownerTokenOrNull(target.shellInstanceId)
+                        val reason = if (currentOwner == null) "already_released" else "superseded"
+                        "shell_window_release_skipped shellInstanceId=${target.shellInstanceId} " +
+                            "ownerToken=$shellWindowOwnerToken currentOwner=${currentOwner ?: "none"} reason=$reason"
+                    }
+                RaftAppLog.record("SlockKuiklyActivity", line)
+                RaftAndroidLocalDiagnostics.recordLog(if (released) "info" else "warn", "SlockKuiklyActivity", line)
             }
         }
         super.onDestroy()
@@ -1995,7 +2015,7 @@ internal open class RaftCmpActivity :
         if (resolvedPageName(intent) != PAGE_APP_SHELL) return
         val target = androidShellLaunchTargetFromPageData(appShellPageDataFromIntent(intent)) ?: return
         androidShellLaunchTarget = target
-        AndroidShellWindowRegistry.register(target, taskId = taskId)
+        AndroidShellWindowRegistry.register(target, taskId = taskId, ownerToken = shellWindowOwnerToken)
         AndroidShellWindowStore.recordRegistered(
             target = target,
             taskId = taskId,
@@ -2004,7 +2024,8 @@ internal open class RaftCmpActivity :
         RaftAppLog.record(
             "SlockKuiklyActivity",
             "shell_window_registered shellInstanceId=${target.shellInstanceId} " +
-                "serverId=${target.serverId.orEmpty()} document=${target.documentShell}",
+                "serverId=${target.serverId.orEmpty()} document=${target.documentShell} " +
+                "ownerToken=$shellWindowOwnerToken",
         )
     }
 
@@ -3838,6 +3859,7 @@ internal open class RaftCmpActivity :
 
     companion object {
         private const val TAG = "SlockCmpHost"
+        private val androidShellWindowOwnerSequence = AtomicLong(0L)
 
         // Last bars and horizontal safe areas seen by any host window; seeds a new window
         // before its own insets arrive.
