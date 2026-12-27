@@ -157,6 +157,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
@@ -5794,14 +5795,17 @@ internal class RaftSharedStoreProvider private constructor(
             )
             return store
         }
-        return homeStores.getOrPut(scope) {
-            SharedHomeStore(
-                authStore = windowAuthStore(scope),
-                dataSource = dataSource,
-                scope =
-                    homeStoreScopes.getOrPut(scope) {
-                        if (scope == RaftShellStoreScope.Legacy) homeStoreScope else RaftStoreThreading.newScope()
-                    },
+        var createdNew = false
+        val store =
+            homeStores.getOrPut(scope) {
+                createdNew = true
+                SharedHomeStore(
+                    authStore = windowAuthStore(scope),
+                    dataSource = dataSource,
+                    scope =
+                        homeStoreScopes.getOrReplaceIf(scope, shouldReplace = { !it.isActive }) {
+                            if (scope == RaftShellStoreScope.Legacy) homeStoreScope else RaftStoreThreading.newScope()
+                        },
                 diagnosticsLogger = diagnosticsLogger,
                 syncReloads = syncReloadLedger,
                 loadSidebarOrder = loadSidebarOrder,
@@ -5942,10 +5946,25 @@ internal class RaftSharedStoreProvider private constructor(
                         next = publication.state,
                     )
                 },
-            ).also { store ->
-                store.followAppLifecycle(RaftStaleReadRecoverySignals.foreground)
-            }
+                recoverScope = { owner ->
+                    if (scope == RaftShellStoreScope.Legacy) {
+                        homeStoreScope.takeIf { it.isActive }
+                    } else {
+                        recoverOwnedShellStoreScope(
+                            scope = scope,
+                            owner = owner,
+                            stores = homeStores,
+                            scopes = homeStoreScopes,
+                            newScope = { RaftStoreThreading.newScope() },
+                        )
+                    }
+                },
+            )
         }
+        if (createdNew) {
+            store.followAppLifecycle(RaftStaleReadRecoverySignals.foreground)
+        }
+        return store
     }
 
     /** The Activity store already created for [scope], or null; never creates one. */
@@ -6054,7 +6073,7 @@ internal class RaftSharedStoreProvider private constructor(
                 taskWaitingOnYouEnabled = ::taskWaitingOnYouEnabled,
                 onIngestActivityPreviews = ::ingestActivityPreviewsAsync,
                 scope =
-                    homeActivityStoreScopes.getOrPut(scope) {
+                    homeActivityStoreScopes.getOrReplaceIf(scope, shouldReplace = { !it.isActive }) {
                         if (scope == RaftShellStoreScope.Legacy) homeActivityStoreScope else RaftStoreThreading.newScope()
                     },
                 diagnosticsLogger = diagnosticsLogger ?: {}
@@ -6480,13 +6499,24 @@ internal class RaftSharedStoreProvider private constructor(
             }
         }
         selectedServerStores.get(scope)?.dispose()
-        homeStores.remove(scope)?.clear()
-        homeActivityStores.remove(scope)?.clear()
+        val (removedHomeStore, removedHomeScope) =
+            releaseOwnedShellStoreScope(scope, homeStores, homeStoreScopes)
+        removedHomeStore?.clear()
+        removedHomeScope?.cancel()
+        val (removedActivityStore, removedActivityScope) =
+            releaseOwnedShellStoreScope(scope, homeActivityStores, homeActivityStoreScopes)
+        removedActivityStore?.clear()
+        removedActivityScope?.cancel()
         synchronized(homeSearchSavedStoresLock) {
             homeSearchSavedStores.remove(scope)
         }
-        homeStoreScopes.remove(scope)?.cancel()
-        homeActivityStoreScopes.remove(scope)?.cancel()
+        runCatching {
+            sharedInfoLogger("SlockSharedStore", "shell_scope")(
+                "shell_store_scope_released shell=${scope.shellInstanceId} " +
+                    "hadHomeStore=${removedHomeStore != null} hadHomeScope=${removedHomeScope != null} " +
+                    "hadActivityStore=${removedActivityStore != null} hadActivityScope=${removedActivityScope != null}"
+            )
+        }
         shellNetworkClients.remove(scope)
         conversationServerBindings.remove(scope)
         shellAuthStores.remove(scope)

@@ -83,17 +83,41 @@ internal object AndroidShellWindowRegistry {
     private data class RegisteredShell(
         val target: AndroidShellLaunchTarget,
         val taskId: Int?,
+        val ownerToken: String?,
     )
 
     private val shellsById = ConcurrentHashMap<String, RegisteredShell>()
 
-    fun register(target: AndroidShellLaunchTarget, taskId: Int? = null) {
-        shellsById[target.shellInstanceId] = RegisteredShell(target = target, taskId = taskId)
+    fun register(
+        target: AndroidShellLaunchTarget,
+        taskId: Int? = null,
+        ownerToken: String? = null,
+    ) {
+        shellsById[target.shellInstanceId] =
+            RegisteredShell(target = target, taskId = taskId, ownerToken = ownerToken)
     }
 
-    fun unregister(shellInstanceId: String) {
-        shellsById.remove(shellInstanceId)
+    /**
+     * Removes [shellInstanceId] from the registry. When [ownerToken] is supplied, removal succeeds
+     * atomically only if that token still owns the slot — preventing a superseded Activity's delayed
+     * `onDestroy` from tearing down the live successor's shell window and store scope (Hands cb002af1).
+     */
+    fun unregister(shellInstanceId: String, ownerToken: String? = null): Boolean {
+        if (ownerToken == null) {
+            return shellsById.remove(shellInstanceId) != null
+        }
+        while (true) {
+            val current = shellsById[shellInstanceId] ?: return false
+            if (current.ownerToken != ownerToken) return false
+            if (shellsById.remove(shellInstanceId, current)) return true
+        }
     }
+
+    fun isOwner(shellInstanceId: String, ownerToken: String): Boolean =
+        shellsById[shellInstanceId]?.ownerToken == ownerToken
+
+    fun ownerTokenOrNull(shellInstanceId: String): String? =
+        shellsById[shellInstanceId]?.ownerToken
 
     fun targetForServer(serverId: String): AndroidShellLaunchTarget? =
         shellsById.values.firstOrNull { registered -> registered.target.serverId == serverId }?.target
@@ -114,6 +138,23 @@ internal object AndroidShellWindowRegistry {
     fun clearForTest() {
         shellsById.clear()
     }
+}
+
+/**
+ * Atomically relinquishes [target]'s registry slot iff [ownerToken] still owns it, then invokes
+ * [onReleased] on the caller's thread (Android Activity lifecycle callbacks are main-thread
+ * serialized). Returns true iff the slot was owned and released.
+ */
+internal fun releaseAndroidShellWindowIfOwned(
+    target: AndroidShellLaunchTarget,
+    ownerToken: String,
+    onReleased: (AndroidShellLaunchTarget) -> Unit,
+): Boolean {
+    if (!AndroidShellWindowRegistry.unregister(target.shellInstanceId, ownerToken = ownerToken)) {
+        return false
+    }
+    onReleased(target)
+    return true
 }
 
 internal fun resolveAndroidShellLaunchTarget(

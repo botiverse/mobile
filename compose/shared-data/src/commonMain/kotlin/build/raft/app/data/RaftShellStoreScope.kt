@@ -4,6 +4,7 @@ import build.raft.app.RaftCoreInternalApi
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -87,6 +88,38 @@ import kotlinx.serialization.json.Json
         return synchronized(lock) { values.getOrPut(scope, create) }
     }
 
+    /**
+     * Returns the cached value for [scope] when present and [shouldReplace] is false; otherwise
+     * creates, stores, and returns a fresh value atomically under the cache lock.
+     */
+    fun getOrReplaceIf(
+        scope: RaftShellStoreScope,
+        shouldReplace: (Value) -> Boolean,
+        create: () -> Value,
+    ): Value =
+        synchronized(lock) {
+            val existing = values[scope]
+            if (existing != null && !shouldReplace(existing)) {
+                existing
+            } else {
+                create().also { values[scope] = it }
+            }
+        }
+
+    /**
+     * Evaluates [block] with the current cached value for [scope] while holding the cache lock,
+     * allowing atomic ownership checks coupled with a companion cache (Hands cb002af1).
+     */
+    fun <R> withLockedValue(scope: RaftShellStoreScope, block: (Value?) -> R): R =
+        synchronized(lock) { block(values[scope]) }
+
+    /**
+     * Removes [scope] from this cache and runs [onLocked] while still holding the cache lock, so
+     * paired store/scope maps can be torn down atomically in the same lock hierarchy.
+     */
+    fun removeWith(scope: RaftShellStoreScope, onLocked: (Value?) -> Unit): Value? =
+        synchronized(lock) { values.remove(scope).also(onLocked) }
+
     fun remove(scope: RaftShellStoreScope): Value? = synchronized(lock) { values.remove(scope) }
 
     fun clear(): List<Value> =
@@ -97,6 +130,48 @@ import kotlinx.serialization.json.Json
 
     val size: Int
         get() = synchronized(lock) { values.size }
+}
+
+/**
+ * Atomically recovers an inactive [CoroutineScope] for [owner] ONLY when [owner] is still the live
+ * registered value in [stores] for [scope]. A released shell (removed from [stores]) or a stale
+ * store superseded by a successor returns null, preventing closed-window resurrection, scope leaks,
+ * and successor scope hijacking (Hands cb002af1).
+ *
+ * Lock order: `stores.lock` -> `scopes.lock` (matching `getOrPut` creation and
+ * [releaseOwnedShellStoreScope]).
+ */
+@RaftCoreInternalApi fun <Store : Any> recoverOwnedShellStoreScope(
+    scope: RaftShellStoreScope,
+    owner: Store,
+    stores: RaftShellScopedStoreCache<Store>,
+    scopes: RaftShellScopedStoreCache<CoroutineScope>,
+    newScope: () -> CoroutineScope,
+): CoroutineScope? =
+    stores.withLockedValue(scope) { currentOwner ->
+        if (currentOwner !== owner) {
+            null
+        } else {
+            scopes.getOrReplaceIf(scope, shouldReplace = { !it.isActive }, create = newScope)
+        }
+    }
+
+/**
+ * Atomically removes both the store entry and its companion [CoroutineScope] entry under the same
+ * `stores.lock` -> `scopes.lock` hierarchy used by creation and [recoverOwnedShellStoreScope],
+ * returning both so the caller can clear/cancel them outside the lock.
+ */
+@RaftCoreInternalApi fun <Store : Any> releaseOwnedShellStoreScope(
+    scope: RaftShellStoreScope,
+    stores: RaftShellScopedStoreCache<Store>,
+    scopes: RaftShellScopedStoreCache<CoroutineScope>,
+): Pair<Store?, CoroutineScope?> {
+    var removedScope: CoroutineScope? = null
+    val removedStore =
+        stores.removeWith(scope) {
+            removedScope = scopes.remove(scope)
+        }
+    return removedStore to removedScope
 }
 
 /**

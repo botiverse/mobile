@@ -592,7 +592,7 @@ enum class HomeThreadUnfollowPhase {
  * - [flushIfPending] schedules a deferred run once [isVisible] returns true.
  */
 @RaftCoreInternalApi class HomeCoalescedRefresh private constructor(
-    private val scope: CoroutineScope,
+    private val scopeProvider: () -> CoroutineScope,
     private val delayMillis: Long,
     private val isVisible: () -> Boolean,
     private val runWithCoalesced: suspend (coalesced: Int) -> Unit,
@@ -602,7 +602,18 @@ enum class HomeThreadUnfollowPhase {
         delayMillis: Long = HOME_FOLLOWED_THREAD_REFRESH_DELAY_MS,
         run: suspend () -> Unit,
     ) : this(
-        scope = scope,
+        scopeProvider = { scope },
+        delayMillis = delayMillis,
+        isVisible = { true },
+        runWithCoalesced = { _ -> run() },
+    )
+
+    constructor(
+        scopeProvider: () -> CoroutineScope,
+        delayMillis: Long = HOME_FOLLOWED_THREAD_REFRESH_DELAY_MS,
+        run: suspend () -> Unit,
+    ) : this(
+        scopeProvider = scopeProvider,
         delayMillis = delayMillis,
         isVisible = { true },
         runWithCoalesced = { _ -> run() },
@@ -616,7 +627,20 @@ enum class HomeThreadUnfollowPhase {
             run: suspend (coalesced: Int) -> Unit,
         ): HomeCoalescedRefresh =
             HomeCoalescedRefresh(
-                scope = scope,
+                scopeProvider = { scope },
+                delayMillis = delayMillis,
+                isVisible = isVisible,
+                runWithCoalesced = run,
+            )
+
+        @RaftCoreInternalApi fun withCoalescedCount(
+            scopeProvider: () -> CoroutineScope,
+            delayMillis: Long = HOME_FOLLOWED_THREAD_REFRESH_DELAY_MS,
+            isVisible: () -> Boolean = { true },
+            run: suspend (coalesced: Int) -> Unit,
+        ): HomeCoalescedRefresh =
+            HomeCoalescedRefresh(
+                scopeProvider = scopeProvider,
                 delayMillis = delayMillis,
                 isVisible = isVisible,
                 runWithCoalesced = run,
@@ -642,7 +666,7 @@ enum class HomeThreadUnfollowPhase {
                 }
                 deferred = false
                 if (job.isLive()) return@synchronized null
-                scope.launch(start = CoroutineStart.LAZY) { drain() }.also { job = it }
+                scopeProvider().launch(start = CoroutineStart.LAZY) { drain() }.also { job = it }
             }
         toStart?.start()
     }
@@ -667,7 +691,7 @@ enum class HomeThreadUnfollowPhase {
                 if (job.isLive()) {
                     null
                 } else {
-                    scope.launch(start = CoroutineStart.LAZY) { drain() }.also { job = it }
+                    scopeProvider().launch(start = CoroutineStart.LAZY) { drain() }.also { job = it }
                 }
             }
         toStart?.start()
@@ -682,7 +706,7 @@ enum class HomeThreadUnfollowPhase {
                 deferred = false
                 immediate = false
                 if (asks <= 0 || job.isLive()) return@synchronized null
-                scope.launch(start = CoroutineStart.LAZY) { drain() }.also { job = it }
+                scopeProvider().launch(start = CoroutineStart.LAZY) { drain() }.also { job = it }
             }
         toStart?.start()
     }

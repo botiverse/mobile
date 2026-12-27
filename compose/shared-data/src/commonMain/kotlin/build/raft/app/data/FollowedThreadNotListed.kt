@@ -258,6 +258,7 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
     private val reloadRequestNow: () -> Unit = reloadRequest,
     private val nextAskDelayMillis: () -> Long = ::defaultFollowedSummaryAskDelayMillis,
     private val diagnosticsLogger: (String) -> Unit = {},
+    private val scopeProvider: () -> CoroutineScope = { scope },
 ) {
     private data class SummaryRead(
         val channelId: String,
@@ -803,7 +804,7 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
         if (batchJob.isLive()) return null
         val expectedGen = generation
         val delayMs = nextAskDelayMillis().coerceAtLeast(0L)
-        return scope.launch(start = CoroutineStart.LAZY) {
+        return scopeProvider().launch(start = CoroutineStart.LAZY) {
             if (delayMs > 0L) delay(delayMs)
             flushPending(expectedGen)
         }.also { batchJob = it }
@@ -869,7 +870,7 @@ private val RuledOutByAnswerCauses: Set<ActivityUnfollowedListingCause> =
             val at = generation
             running += 1
             val job =
-                scope.launch(start = CoroutineStart.LAZY) {
+                scopeProvider().launch(start = CoroutineStart.LAZY) {
                     val selfJob = currentCoroutineContext()[Job]
                     try {
                         readSummaries(read, at)
