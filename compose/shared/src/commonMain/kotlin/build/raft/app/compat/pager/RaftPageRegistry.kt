@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import build.raft.app.compat.ui.ProvideRaftPlatformImeInsets
 import build.raft.app.compat.ui.RaftProvidePageActive
+import build.raft.app.ProvideProcessChannelEntityStore
 import build.raft.app.RaftProvideAppTypeScale
 import build.raft.app.RaftProvideTextRendering
 import build.raft.app.settings.RaftAskSeatsDialogHost
@@ -52,6 +53,7 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import build.raft.app.cmp.RaftFontScaleWrapper
 import build.raft.app.cmp.RaftOverlayProvider
 import build.raft.app.cmp.RaftPageProvider
+import build.raft.app.cmp.RaftRootContentWrapper
 import build.raft.app.cmp.RaftCmpRouter
 import build.raft.app.cmp.host.LocalRaftHost
 import build.raft.app.cmp.host.LocalRaftPageArgs
@@ -131,6 +133,14 @@ object RaftPageRegistry {
                 @Composable
                 override fun Wrap(content: @Composable () -> Unit) {
                     RaftProvideAppFontScale(content = content)
+                }
+            }
+        )
+        RaftCmpRouter.installRootContentWrapper(
+            object : RaftRootContentWrapper {
+                @Composable
+                override fun Wrap(content: @Composable () -> Unit) {
+                    ProvideProcessChannelEntityStore(content = content)
                 }
             }
         )
@@ -317,6 +327,8 @@ fun RaftPagerHost(
     ) {
         // Whole-app device-local font scaling (no-op when already applied at RaftCmpRoot / RaftCmpToastLayer).
         RaftProvideAppFontScale {
+        // Process-wide canonical channel entity store (no-op when already provided at RaftCmpRoot).
+        ProvideProcessChannelEntityStore {
         // The app's RaftType sizes follow this window's scale from the page's first frame, not
         // from whenever a design-system theme first composes (RaftProvideAppTypeScale).
         RaftProvideAppTypeScale {
@@ -347,6 +359,7 @@ fun RaftPagerHost(
                     }
                 }
             }
+        }
         }
         }
         }

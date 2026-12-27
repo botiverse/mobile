@@ -2,6 +2,7 @@ package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
 
+import build.raft.app.model.ChannelId
 import build.raft.app.model.ServerId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -200,6 +201,20 @@ fun parseSharedArchivedAgents(bodyText: String?): List<ArchivedAgent>? {
                     serverIdOverride = serverId,
                 )
             if (response.isSuccessful) {
+                val parsedRow = response.bodyText?.let(::parseSharedChannelRowResult)
+                RaftDataStoreRegistry.currentOrNull()?.channelEntityStore?.applyPatch(
+                    serverId = serverId,
+                    channelId = ChannelId(channelId),
+                    patch =
+                        ChannelEntityPatch(
+                            name = parsedRow?.name,
+                            description = parsedRow?.subtitle,
+                            updateDescription = parsedRow != null,
+                            channelType = parsedRow?.channelType,
+                            visitorVisible = parsedRow?.guestVisible,
+                            archived = false,
+                        ),
+                )
                 DataResult.Content(Unit)
             } else {
                 val envelope = response.parseHttpErrorEnvelope()

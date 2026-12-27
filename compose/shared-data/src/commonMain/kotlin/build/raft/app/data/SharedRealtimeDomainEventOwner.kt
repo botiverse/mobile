@@ -649,7 +649,9 @@ private class RealtimeGuardedSinkRegistration(
                     acceptedEvent.channelName != null ||
                         acceptedEvent.channelDescriptionPresent ||
                         acceptedEvent.channelType != null ||
-                        acceptedEvent.channelGuestVisible != null
+                        acceptedEvent.channelGuestVisible != null ||
+                        acceptedEvent.channelArchived != null ||
+                        acceptedEvent.channelAnnouncement != null
                 )
             ) {
                 val targetServerId =

@@ -759,6 +759,8 @@ internal class RealChannelSettingsDataSource(
             sessionStore = authStore,
             networkClient = networkClient,
             warningLogger = { logger("channel $it") },
+            channelAuthorityStore = null,
+            routeServerIdProvider = { route.serverId.value },
         )
 
     private fun memberRepository(networkClient: build.raft.app.data.RaftNetworkClient): RealMemberRepository =

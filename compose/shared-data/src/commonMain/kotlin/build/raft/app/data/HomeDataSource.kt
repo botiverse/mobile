@@ -60,9 +60,13 @@ class SharedHomeDataSource(
      */
     parseDispatcher: CoroutineDispatcher = RaftJsonParseDispatcher,
     private val channelAuthorityStore: SharedChannelAuthorityStore? = null,
+    private val channelEntityStore: SharedChannelEntityStore? = null,
 ) {
     private fun resolveChannelAuthorityStore(): SharedChannelAuthorityStore? =
         channelAuthorityStore ?: RaftDataStoreRegistry.currentOrNull()?.channelAuthorityStore
+
+    private fun resolveChannelEntityStore(): SharedChannelEntityStore? =
+        channelEntityStore ?: RaftDataStoreRegistry.currentOrNull()?.channelEntityStore
     private val typedApi = RaftHomeApiClient(api, diagnosticsLogger, parseDispatcher)
     private val typedAnnouncementsApi = announcementsApi?.let(::RaftAnnouncementsRemindersApiClient)
     private val typedComputersApi = computersApi?.let(::RaftComputersApiClient)
@@ -118,6 +122,8 @@ class SharedHomeDataSource(
         diagnosticsLogger("home_bootstrap_start priority=$priority serverSelected=true")
         val authorityStore = resolveChannelAuthorityStore()
         val authorityRequestToken = authorityStore?.captureRequestToken(resolvedServerId.value)
+        val entityStore = resolveChannelEntityStore()
+        val entityRequestToken = entityStore?.beginRequest(resolvedServerId.value)
 
         val payload =
             try {
@@ -149,6 +155,12 @@ class SharedHomeDataSource(
         }
         val result = parseHome(payload, session)
         if (result is DataResult.Content) {
+            if (entityStore != null && entityRequestToken != null) {
+                entityStore.ingestServerChannels(
+                    token = entityRequestToken,
+                    entities = result.data.channels.mapNotNull { it.toCanonicalChannelEntity(result.data.server.id) },
+                )
+            }
             val directMessagePeerProfiles =
                 payload.directMessagePeerProfiles(result.data.server.id, diagnosticsLogger)
             diagnosticsLogger(

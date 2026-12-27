@@ -133,6 +133,8 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
     private val networkClient: RaftNetworkClient,
     private val warningLogger: (String) -> Unit = {},
     private val channelAuthorityStore: SharedChannelAuthorityStore?,
+    private val channelEntityStore: SharedChannelEntityStore? = null,
+    private val routeServerIdProvider: (() -> String?)? = null,
 ) : ChannelRepository {
     @OptIn(RaftCoreInternalApi::class)
     constructor(
@@ -144,9 +146,19 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
         networkClient = networkClient,
         warningLogger = warningLogger,
         channelAuthorityStore = null,
+        channelEntityStore = null,
+        routeServerIdProvider = null,
     )
     private fun resolveChannelAuthorityStore(): SharedChannelAuthorityStore? =
         channelAuthorityStore ?: RaftDataStoreRegistry.currentOrNull()?.channelAuthorityStore
+
+    private fun resolveChannelEntityStore(): SharedChannelEntityStore? =
+        channelEntityStore ?: RaftDataStoreRegistry.currentOrNull()?.channelEntityStore
+
+    private suspend fun resolvedMutationServerId(fallbackContext: SharedChannelServerContext? = null): ServerId? =
+        routeServerIdProvider?.invoke()?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId)
+            ?: fallbackContext?.server?.id
+            ?: sessionStore.readSession()?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId)
 
     private val homeDataSource =
         SharedHomeDataSource(
@@ -157,6 +169,7 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
             },
             diagnosticsLogger = { message -> warningLogger("home_data_source $message") },
             channelAuthorityStore = channelAuthorityStore,
+            channelEntityStore = channelEntityStore,
         )
 
     override suspend fun getHome(serverId: ServerId): DataResult<HomeSnapshot> =
@@ -225,7 +238,9 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
             return DataResult.Error(ScreenError(code = "channel_name_invalid", retryable = false))
         }
         val authorityStore = resolveChannelAuthorityStore()
-        val authorityToken = authorityStore?.captureRequestToken(context.server.id.value)
+        val targetServerId = resolvedMutationServerId(context) ?: context.server.id
+        val authorityToken = authorityStore?.captureRequestToken(targetServerId.value)
+        val entityStore = resolveChannelEntityStore()
         return executeChannel(
             emptyReason = EmptyReason.NoChannels,
             block = { networkClient.createChannel(DataRequestPriority.Foreground, buildCreateChannelBody(request)) },
@@ -239,6 +254,9 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
                         authorityStore.writeSingleAnswer(authorityToken, channelId, authority)
                     }
                 }
+                result.channel.toCanonicalChannelEntity(targetServerId)?.let { entity ->
+                    entityStore?.ingestConfirmedChannel(targetServerId, entity)
+                }
                 result.copy(
                     addedAgentMemberIds = request.agentMemberIds.cleanCreateChannelIds(),
                     addedUserMemberIds = request.userMemberIds.cleanCreateChannelIds()
@@ -248,59 +266,107 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
     }
 
     override suspend fun joinChannel(channelId: ChannelId): DataResult<ChannelJoinResult> {
-        currentContext() ?: return authRequired()
+        val context = currentContext() ?: return authRequired()
         if (channelId.value.isBlank()) return DataResult.Empty(EmptyReason.NoChannels)
+        val targetServerId = resolvedMutationServerId(context)
         return executeChannel(
             emptyReason = EmptyReason.NoChannels,
             block = { networkClient.joinChannel(DataRequestPriority.Foreground, channelId) },
             source = "channel_join",
             mapper = { bodyText ->
-                parseSharedChannelJoinResult(bodyText, channelId)
-                    ?: throw IllegalStateException("Join channel response missing ok")
+                val result =
+                    parseSharedChannelJoinResult(bodyText, channelId)
+                        ?: throw IllegalStateException("Join channel response missing ok")
+                if (targetServerId != null) {
+                    resolveChannelEntityStore()?.applyPatch(
+                        serverId = targetServerId,
+                        channelId = channelId,
+                        patch = ChannelEntityPatch(joined = true),
+                    )
+                }
+                result
             }
         )
     }
 
     override suspend fun leaveChannel(channelId: ChannelId): DataResult<ChannelLeaveResult> {
-        currentContext() ?: return authRequired()
+        val context = currentContext() ?: return authRequired()
         if (channelId.value.isBlank()) return DataResult.Empty(EmptyReason.NoChannels)
+        val targetServerId = resolvedMutationServerId(context)
         return executeChannel(
             emptyReason = EmptyReason.NoChannels,
             block = { networkClient.leaveChannel(DataRequestPriority.Foreground, channelId) },
             source = "channel_leave",
             mapper = { bodyText ->
-                parseSharedChannelLeaveResult(bodyText, channelId)
-                    ?: throw IllegalStateException("Leave channel response missing ok")
+                val result =
+                    parseSharedChannelLeaveResult(bodyText, channelId)
+                        ?: throw IllegalStateException("Leave channel response missing ok")
+                if (targetServerId != null) {
+                    resolveChannelEntityStore()?.applyPatch(
+                        serverId = targetServerId,
+                        channelId = channelId,
+                        patch = ChannelEntityPatch(joined = false),
+                    )
+                }
+                result
             }
         )
     }
 
     override suspend fun archiveChannel(channelId: ChannelId): DataResult<ChannelArchiveResult> {
-        currentContext() ?: return authRequired()
+        val context = currentContext() ?: return authRequired()
         if (channelId.value.isBlank()) return DataResult.Empty(EmptyReason.NoChannels)
+        val targetServerId = resolvedMutationServerId(context)
         return executeChannel(
             emptyReason = EmptyReason.NoChannels,
             block = { networkClient.archiveChannel(DataRequestPriority.Foreground, channelId) },
             source = "channel_archive",
             mapper = { bodyText ->
-                parseSharedChannelArchiveResult(bodyText, channelId)
-                    ?: throw IllegalStateException("Archive channel response missing channel")
+                val result =
+                    parseSharedChannelArchiveResult(bodyText, channelId)
+                        ?: throw IllegalStateException("Archive channel response missing channel")
+                if (targetServerId != null) {
+                    resolveChannelEntityStore()?.applyPatch(
+                        serverId = targetServerId,
+                        channelId = channelId,
+                        patch = ChannelEntityPatch(archived = true),
+                    )
+                }
+                result
             }
         )
     }
 
     /** `POST channels/:id/unarchive`; the server answers with the updated channel row. */
     override suspend fun unarchiveChannel(channelId: ChannelId): DataResult<HomeChannelRow> {
-        currentContext() ?: return authRequired()
+        val context = currentContext() ?: return authRequired()
         if (channelId.value.isBlank()) return DataResult.Empty(EmptyReason.NoChannels)
+        val targetServerId = resolvedMutationServerId(context)
         return executeChannel(
             emptyReason = EmptyReason.NoChannels,
             block = { networkClient.unarchiveChannel(DataRequestPriority.Foreground, channelId) },
             source = "channel_unarchive",
             mapper = { bodyText ->
-                parseSharedChannelRowResult(bodyText)
-                    ?.takeIf { it.channelId == channelId }
-                    ?: throw IllegalStateException("Unarchive channel response missing channel")
+                val row =
+                    parseSharedChannelRowResult(bodyText)
+                        ?.takeIf { it.channelId == channelId }
+                        ?: throw IllegalStateException("Unarchive channel response missing channel")
+                if (targetServerId != null) {
+                    resolveChannelEntityStore()?.applyPatch(
+                        serverId = targetServerId,
+                        channelId = channelId,
+                        patch =
+                            ChannelEntityPatch(
+                                name = row.name,
+                                description = row.subtitle,
+                                updateDescription = true,
+                                channelType = row.channelType,
+                                visitorVisible = row.guestVisible,
+                                archived = false,
+                            ),
+                    )
+                }
+                row
             }
         )
     }
@@ -310,8 +376,9 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
         channelId: ChannelId,
         visitorVisible: Boolean,
     ): DataResult<HomeChannelRow> {
-        currentContext() ?: return authRequired()
+        val context = currentContext() ?: return authRequired()
         if (channelId.value.isBlank()) return DataResult.Empty(EmptyReason.NoChannels)
+        val targetServerId = resolvedMutationServerId(context)
         return executeChannel(
             emptyReason = EmptyReason.NoChannels,
             block = {
@@ -323,29 +390,49 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
             },
             source = "channel_visitor_visible",
             mapper = { bodyText ->
-                parseSharedChannelRowResult(bodyText)
-                    ?.takeIf { it.channelId == channelId }
-                    ?: throw IllegalStateException("Visitor visible update response missing channel")
+                val row =
+                    parseSharedChannelRowResult(bodyText)
+                        ?.takeIf { it.channelId == channelId }
+                        ?: throw IllegalStateException("Visitor visible update response missing channel")
+                if (targetServerId != null) {
+                    resolveChannelEntityStore()?.applyPatch(
+                        serverId = targetServerId,
+                        channelId = channelId,
+                        patch =
+                            ChannelEntityPatch(
+                                channelType = row.channelType,
+                                visitorVisible = row.guestVisible,
+                            ),
+                    )
+                }
+                row
             }
         )
     }
 
     override suspend fun deleteChannel(channelId: ChannelId): DataResult<ChannelDeleteResult> {
-        currentContext() ?: return authRequired()
+        val context = currentContext() ?: return authRequired()
         if (channelId.value.isBlank()) return DataResult.Empty(EmptyReason.NoChannels)
+        val targetServerId = resolvedMutationServerId(context)
         return executeChannel(
             emptyReason = EmptyReason.NoChannels,
             block = { networkClient.deleteChannel(DataRequestPriority.Foreground, channelId) },
             source = "channel_delete",
             mapper = { bodyText ->
-                parseSharedChannelDeleteResult(bodyText, channelId)
-                    ?: throw IllegalStateException("Delete channel response missing ok")
+                val result =
+                    parseSharedChannelDeleteResult(bodyText, channelId)
+                        ?: throw IllegalStateException("Delete channel response missing ok")
+                if (targetServerId != null) {
+                    resolveChannelEntityStore()?.removeChannel(targetServerId, channelId)
+                }
+                result
             }
         )
     }
 
     override suspend fun updateChannel(channelId: ChannelId, visibility: ChannelVisibility): DataResult<ChannelUpdateResult> {
         if (channelId.value.isBlank()) return DataResult.Empty(EmptyReason.NoChannels)
+        val targetServerId = resolvedMutationServerId()
         return executeChannel(
             emptyReason = EmptyReason.NoChannels,
             block = { networkClient.updateChannel(DataRequestPriority.Foreground, channelId, visibility) },
@@ -353,11 +440,24 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
             mapper = { bodyText ->
                 val row = parseSharedChannelRowResult(bodyText)?.takeIf { it.channelId == channelId }
                 val fallbackType = if (visibility == ChannelVisibility.Private) "private" else "channel"
-                ChannelUpdateResult(
-                    channelId = channelId,
-                    channelType = row?.channelType ?: fallbackType,
-                    guestVisible = row?.guestVisible,
-                )
+                val result =
+                    ChannelUpdateResult(
+                        channelId = channelId,
+                        channelType = row?.channelType ?: fallbackType,
+                        guestVisible = row?.guestVisible,
+                    )
+                if (targetServerId != null) {
+                    resolveChannelEntityStore()?.applyPatch(
+                        serverId = targetServerId,
+                        channelId = channelId,
+                        patch =
+                            ChannelEntityPatch(
+                                channelType = result.channelType,
+                                visitorVisible = result.guestVisible,
+                            ),
+                    )
+                }
+                result
             }
         )
     }
@@ -365,7 +465,7 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
     override suspend fun updateChannelProfile(
         request: ChannelProfileUpdateRequest
     ): DataResult<ChannelProfileUpdateResult> {
-        currentContext() ?: return authRequired()
+        val context = currentContext() ?: return authRequired()
         val channelId = request.channelId
         val name = request.name.trim()
         if (channelId.value.isBlank()) return DataResult.Empty(EmptyReason.NoChannels)
@@ -376,6 +476,7 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
         if (canonicalRequest.description.length > 500) {
             return DataResult.Error(ScreenError(code = "channel_description_too_long", retryable = false))
         }
+        val targetServerId = resolvedMutationServerId(context)
         val result = executeChannel(
             emptyReason = EmptyReason.NoChannels,
             block = {
@@ -398,6 +499,18 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
             )
             return DataResult.Error(
                 ScreenError(code = "channel_update_identity_mismatch", retryable = false)
+            )
+        }
+        if (targetServerId != null) {
+            resolveChannelEntityStore()?.applyPatch(
+                serverId = targetServerId,
+                channelId = channelId,
+                patch =
+                    ChannelEntityPatch(
+                        name = content.data.name,
+                        description = content.data.description,
+                        updateDescription = true,
+                    ),
             )
         }
         return content
@@ -433,6 +546,8 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
     ): DataResult<ChannelSnapshot> {
         val authorityStore = resolveChannelAuthorityStore()
         val authorityToken = authorityStore?.captureRequestToken(context.server.id.value)
+        val entityStore = resolveChannelEntityStore()
+        val entityToken = entityStore?.beginRequest(context.server.id.value)
         return executeChannel(
             emptyReason = EmptyReason.NoChannels,
             block = { networkClient.channels(DataRequestPriority.Visible, context.server.id, includeArchived) },
@@ -445,7 +560,14 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
                 if (authorityStore != null && authorityToken != null) {
                     authorityStore.writeAnswers(authorityToken, parseChannelViewerAuthorityList(bodyText))
                 }
-                parsed.copy(channels = parsed.channels.dedupeChannelRows())
+                val deduped = parsed.channels.dedupeChannelRows()
+                if (entityStore != null && entityToken != null) {
+                    entityStore.ingestServerChannels(
+                        token = entityToken,
+                        entities = deduped.mapNotNull { it.toCanonicalChannelEntity(context.server.id) },
+                    )
+                }
+                parsed.copy(channels = deduped)
             }
         )
     }

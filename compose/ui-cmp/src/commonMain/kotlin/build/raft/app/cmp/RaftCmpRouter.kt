@@ -61,6 +61,17 @@ interface RaftFontScaleWrapper {
 }
 
 /**
+ * Root wrapper mounted inside every [RaftCmpRoot] above both page content and [OverlayContent],
+ * giving primary windows, secondary Desktop/iPad windows, pushed pages, wide `RaftOverlayScene`
+ * modal lightboxes, and global overlays shared ambient CompositionLocals (such as
+ * `LocalChannelEntityStore`) without `:ui-cmp` depending on `:shared`.
+ */
+interface RaftRootContentWrapper {
+    @Composable
+    fun Wrap(content: @Composable () -> Unit)
+}
+
+/**
  * Decides what a CMP host renders for a page name. Since the CMP switch every page renders on CMP:
  * the registered set is the :ui-cmp pages admitted in this build plus everything the installed
  * [RaftPageProvider] knows. There is no per-page rollback any more (there is no Kuikly host left
@@ -79,6 +90,9 @@ object RaftCmpRouter {
     @Volatile
     private var fontScaleWrapper: RaftFontScaleWrapper? = null
 
+    @Volatile
+    private var rootContentWrapper: RaftRootContentWrapper? = null
+
     /** Installs the :shared page registry (`RaftPageRegistry.install()`, called by each host at startup). */
     fun installPageProvider(provider: RaftPageProvider) {
         pageProvider = provider
@@ -94,10 +108,26 @@ object RaftCmpRouter {
         fontScaleWrapper = wrapper
     }
 
+    /** Installs the :shared root content wrapper (`RaftPageRegistry.install()`). */
+    fun installRootContentWrapper(wrapper: RaftRootContentWrapper?) {
+        rootContentWrapper = wrapper
+    }
+
     /** Wraps [content] with the installed [RaftFontScaleWrapper], if any. */
     @Composable
     internal fun WrapFontScale(content: @Composable () -> Unit) {
         val wrapper = fontScaleWrapper
+        if (wrapper != null) {
+            wrapper.Wrap(content)
+        } else {
+            content()
+        }
+    }
+
+    /** Wraps [content] with the installed [RaftRootContentWrapper], if any. */
+    @Composable
+    internal fun WrapRootContent(content: @Composable () -> Unit) {
+        val wrapper = rootContentWrapper
         if (wrapper != null) {
             wrapper.Wrap(content)
         } else {

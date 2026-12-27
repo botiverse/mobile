@@ -38,6 +38,7 @@ import kotlinx.serialization.json.booleanOrNull
     val updateDescription: Boolean = false,
     val channelType: String? = null,
     val guestVisible: Boolean? = null,
+    val archived: Boolean? = null,
 )
 
 /**
@@ -81,6 +82,12 @@ import kotlinx.serialization.json.booleanOrNull
      * across in-memory and durable caches alongside the Home/Activity refresh.
      */
     suspend fun applyChannelProfileRows(serverId: String, updates: List<RaftSyncChannelProfileUpdate>) = Unit
+
+    /**
+     * `channel` deletes or removed channel scopes from `GET /api/sync/changes`: removes those
+     * channels from canonical entity caches alongside the Home/Activity refresh.
+     */
+    suspend fun applyChannelDeletes(serverId: String, channelIds: Set<ChannelId>) = Unit
 
     /**
      * Home (channels, DMs, sidebar order, server order, followed threads, unread) reloads through
@@ -541,7 +548,14 @@ import kotlinx.serialization.json.booleanOrNull
                 val guestVisible =
                     (row["visitorVisible"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
                         ?: (row["guestVisible"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
-                if (name == null && !updateDescription && channelType == null && guestVisible == null) {
+                val archived =
+                    when (val archivedAt = row["archivedAt"]) {
+                        null -> null
+                        is JsonNull -> false
+                        is JsonPrimitive -> if (archivedAt.isString) archivedAt.content.isNotBlank() else null
+                        else -> null
+                    }
+                if (name == null && !updateDescription && channelType == null && guestVisible == null && archived == null) {
                     return@mapNotNull null
                 }
                 RaftSyncChannelProfileUpdate(
@@ -551,10 +565,17 @@ import kotlinx.serialization.json.booleanOrNull
                     updateDescription = updateDescription,
                     channelType = channelType,
                     guestVisible = guestVisible,
+                    archived = archived,
                 )
             }
         if (channelProfileUpdates.isNotEmpty()) {
             targets.applyChannelProfileRows(serverId, channelProfileUpdates)
+        }
+        val deletedChannelIds =
+            plan.deletesOf(RaftSyncRowEntity.Channel)
+                .mapNotNullTo(LinkedHashSet()) { id -> id.trim().takeIf(String::isNotEmpty)?.let(::ChannelId) }
+        if (deletedChannelIds.isNotEmpty()) {
+            targets.applyChannelDeletes(serverId, deletedChannelIds)
         }
         val conversations = applyConversationStates(serverId, plan, settledRows)
         val homeChanged =

@@ -220,11 +220,13 @@ private fun RaftCmpPage(
                 // round this root: Android's and the desktop's page stacks, or iOS's scene-level
                 // transparent overlay window via [toastWindow]).
                 RaftCmpToastLayer(origin = host.capabilities, externalWindow = toastWindow) {
-                    Box(Modifier.fillMaxSize().background(canvas).raftObserveFocusInteractions()) {
-                        CompositionLocalProvider(LocalRaftFocusInteractionObserverInstalled provides true) {
-                            val content = RaftCmpRouter.content(args.pageName)
-                            if (content != null) content() else UnknownCmpPage(args.pageName)
-                            RaftCmpRouter.OverlayContent()
+                    RaftCmpRouter.WrapRootContent {
+                        Box(Modifier.fillMaxSize().background(canvas).raftObserveFocusInteractions()) {
+                            CompositionLocalProvider(LocalRaftFocusInteractionObserverInstalled provides true) {
+                                val content = RaftCmpRouter.content(args.pageName)
+                                if (content != null) content() else UnknownCmpPage(args.pageName)
+                                RaftCmpRouter.OverlayContent()
+                            }
                         }
                     }
                 }

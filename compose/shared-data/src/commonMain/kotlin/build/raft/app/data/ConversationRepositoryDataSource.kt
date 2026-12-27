@@ -343,6 +343,7 @@ class RealConversationRepository private constructor(
      * reservation-bearing mutations and must not be reachable through a selector-backed facade. */
     private val directSessionAuthority: RaftExpectedAuthBinding? = null,
     private val channelAuthorityStore: SharedChannelAuthorityStore? = null,
+    private val channelEntityStore: SharedChannelEntityStore? = null,
     private val onThreadUnfollowed: ((ServerId, ChannelId) -> Unit)? = null,
     /**
      * Where conversation response bodies are decoded. Production keeps them off the store/caller
@@ -353,6 +354,9 @@ class RealConversationRepository private constructor(
 ) : ConversationRepository, ProgressiveConversationAttachmentUploader {
     private fun resolvedChannelAuthorityStore(): SharedChannelAuthorityStore? =
         channelAuthorityStore ?: RaftDataStoreRegistry.currentOrNull()?.channelAuthorityStore
+
+    private fun resolvedChannelEntityStore(): SharedChannelEntityStore? =
+        channelEntityStore ?: RaftDataStoreRegistry.currentOrNull()?.channelEntityStore
     /**
      * Upper bound the targeted reply-summary join waits for the account-wide followed-thread
      * list (task #1142). Channel summaries are the authority for reply rows; the followed list
@@ -403,6 +407,7 @@ class RealConversationRepository private constructor(
         routeEnvironmentIdProvider = routeEnvironmentIdProvider,
         directSessionAuthority = null,
         channelAuthorityStore = null,
+        channelEntityStore = null,
         onThreadUnfollowed = onThreadUnfollowed,
         parseDispatcher = parseDispatcher,
     )
@@ -415,6 +420,7 @@ class RealConversationRepository private constructor(
         warningLogger: (String) -> Unit = projectionRejectingDiagnosticsLogger,
         routeEnvironmentIdProvider: (() -> String?)? = null,
         channelAuthorityStore: SharedChannelAuthorityStore?,
+        channelEntityStore: SharedChannelEntityStore? = null,
         onThreadUnfollowed: ((ServerId, ChannelId) -> Unit)? = null,
         parseDispatcher: CoroutineDispatcher = RaftJsonParseDispatcher,
     ) : this(
@@ -425,6 +431,7 @@ class RealConversationRepository private constructor(
         routeEnvironmentIdProvider = routeEnvironmentIdProvider,
         directSessionAuthority = null,
         channelAuthorityStore = channelAuthorityStore,
+        channelEntityStore = channelEntityStore,
         onThreadUnfollowed = onThreadUnfollowed,
         parseDispatcher = parseDispatcher,
     )
@@ -459,6 +466,7 @@ class RealConversationRepository private constructor(
             warningLogger = warningLogger,
             directSessionAuthority = expectedAuthority,
             channelAuthorityStore = channelAuthorityStore,
+            channelEntityStore = channelEntityStore,
             onThreadUnfollowed = onThreadUnfollowed,
             parseDispatcher = parseDispatcher,
         )
@@ -497,6 +505,8 @@ class RealConversationRepository private constructor(
         val context = currentContext() ?: return authRequired()
         val authorityStore = resolvedChannelAuthorityStore()
         val authorityToken = authorityStore?.captureRequestToken(context.server.id.value)
+        val entityStore = resolvedChannelEntityStore()
+        val entityToken = entityStore?.beginRequest(context.server.id.value)
         return executeConversation(
             emptyReason = EmptyReason.NoMessages,
             block = {
@@ -513,10 +523,17 @@ class RealConversationRepository private constructor(
                         authorityStore.writeSingleAnswer(authorityToken, parsedChannelId, authority)
                     }
                 }
-                parseRaftChannelDetail(bodyText, warningLogger)
-                    ?.toConversationSummary()
-                    ?.normalizeSyntheticChannelMembership()
-                    ?: throw IllegalStateException("Conversation detail response missing channel")
+                val summary =
+                    parseRaftChannelDetail(bodyText, warningLogger)
+                        ?.toConversationSummary()
+                        ?.normalizeSyntheticChannelMembership()
+                        ?: throw IllegalStateException("Conversation detail response missing channel")
+                if (entityStore != null && entityToken != null) {
+                    summary.toCanonicalChannelEntity(context.server.id)?.let { entity ->
+                        entityStore.ingestChannelDetail(entityToken, entity)
+                    }
+                }
+                summary
             },
         )
     }
