@@ -227,36 +227,52 @@ import kotlinx.atomicfu.locks.synchronized
      * When the ack carries no [readStateVersion], any pre-existing older checkpoint already in the shared ledger
      * ([priorLedger]) predates this read and is marked folded so the next answer does not mistake it for a Mark as
      * Unread; any newer version arriving after the ack still folds normally.
+     *
+     * Returns `true` when this versioned ack was already superseded by a strictly newer folded read state whose
+     * cursor rewound below [maxReadSeq] (e.g. a remote counted Mark as Unread that arrived via socket while this
+     * read POST was still in flight); callers must drop any local read hold for [scopeId] in that case.
      */
     fun noteReadAck(
         scopeId: String,
         maxReadSeq: Long?,
         readStateVersion: Long?,
         priorLedger: ActivityLedgerReadState? = null,
-    ) {
-        val cursor = maxReadSeq?.takeIf { it >= 0L } ?: return
+    ): Boolean {
+        val cursor = maxReadSeq?.takeIf { it >= 0L } ?: return false
         val cursorSeq = cursor.toString()
         val version = readStateVersion?.takeIf { it > 0L }
         synchronized(lock) {
+            val last = folded[scopeId]
             // A versioned ack strictly older than the version already folded cannot override a newer read/mark state.
-            if (version != null && version < (folded[scopeId]?.readStateVersion ?: 0L)) return
+            if (version != null && last != null && version < last.readStateVersion) {
+                if (last.maxReadSeq < cursor) {
+                    val cleared = readSeqs.remove(scopeId)
+                    val ceilingSeq =
+                        listOfNotNull(readSeqCeilings[scopeId]?.seq, cleared, cursorSeq).maxWith(::compareActivityRowSeq)
+                    readSeqCeilings.remove(scopeId)
+                    readSeqCeilings[scopeId] = ReadSeqCeiling(seq = ceilingSeq, version = last.readStateVersion)
+                    while (readSeqCeilings.size > cap) readSeqCeilings.remove(readSeqCeilings.keys.first())
+                    return true
+                }
+                return false
+            }
             if (raiseReadSeqLocked(scopeId, cursorSeq, version = version)) {
                 readAppliedLocked(scopeId, cursorSeq)
             }
             if (version != null) {
-                if (version <= (folded[scopeId]?.readStateVersion ?: 0L)) return
-                if (version <= (readAcks[scopeId]?.readStateVersion ?: 0L)) return
+                if (version <= (last?.readStateVersion ?: 0L)) return false
+                if (version <= (readAcks[scopeId]?.readStateVersion ?: 0L)) return false
                 readAcks.remove(scopeId)
                 readAcks[scopeId] = ActivityLedgerReadState(maxReadSeq = cursor, readStateVersion = version)
                 while (readAcks.size > cap) readAcks.remove(readAcks.keys.first())
             } else if (priorLedger != null && priorLedger.maxReadSeq < cursor) {
-                val last = folded[scopeId]
                 if (last == null || priorLedger.readStateVersion > last.readStateVersion) {
                     folded.remove(scopeId)
                     folded[scopeId] = priorLedger
                     while (folded.size > cap) folded.remove(folded.keys.first())
                 }
             }
+            return false
         }
     }
 

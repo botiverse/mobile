@@ -11291,12 +11291,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         if (serverId != null && serverId.value == _state.value.ownerServerId) {
                             ackOwned = true
                             // The read ack: an answer the server computed before it does not bring the unread back.
-                            rowPositions.noteReadAck(
-                                targetChannelId.value,
-                                ackMaxReadSeq,
-                                ack?.readStateVersion,
-                                priorLedger = acceptedReadStateLookupLocked(_state.value)(targetChannelId.value),
-                            )
+                            if (
+                                rowPositions.noteReadAck(
+                                    targetChannelId.value,
+                                    ackMaxReadSeq,
+                                    ack?.readStateVersion,
+                                    priorLedger = acceptedReadStateLookupLocked(_state.value)(targetChannelId.value),
+                                )
+                            ) {
+                                forgetUnreadClearedForScopeLocked(targetChannelId.value)
+                            }
                             foldLedgerRead(targetChannelId.value)
                         }
                     }
@@ -11599,12 +11603,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     // #raft-architecture:#81: record the ack and settle any deferred ledger fold atomically under
                     // realtimeOwnerLock so a concurrent answer or read state cannot race between confirmReadAll
                     // and noteReadAck.
-                    rowPositions.noteReadAck(
-                        scopeId,
-                        effectiveMaxReadSeq,
-                        readStateVersion,
-                        priorLedger = acceptedReadStateLookupLocked(current)(scopeId),
-                    )
+                    if (
+                        rowPositions.noteReadAck(
+                            scopeId,
+                            effectiveMaxReadSeq,
+                            readStateVersion,
+                            priorLedger = acceptedReadStateLookupLocked(current)(scopeId),
+                        )
+                    ) {
+                        forgetUnreadClearedForScopeLocked(scopeId)
+                    }
                     foldLedgerRead(scopeId)
                     return@synchronized true
                 }
@@ -11616,12 +11624,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 if (offPageRevision != null && request.revision >= offPageRevision) {
                     offPageReadPredictionRevisions = offPageReadPredictionRevisions - request.channelId
                 }
-                rowPositions.noteReadAck(
-                    scopeId,
-                    effectiveMaxReadSeq,
-                    readStateVersion,
-                    priorLedger = acceptedReadStateLookupLocked(current)(scopeId),
-                )
+                if (
+                    rowPositions.noteReadAck(
+                        scopeId,
+                        effectiveMaxReadSeq,
+                        readStateVersion,
+                        priorLedger = acceptedReadStateLookupLocked(current)(scopeId),
+                    )
+                ) {
+                    forgetUnreadClearedForScopeLocked(scopeId)
+                }
                 foldLedgerRead(scopeId)
                 val snapshot = current.snapshot
                 val unlisted =
