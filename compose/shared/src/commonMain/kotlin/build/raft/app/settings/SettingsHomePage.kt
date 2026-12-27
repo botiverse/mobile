@@ -6238,26 +6238,16 @@ private fun RaftAppShellReadyContent(
             onOpenEdit = { railPlacesEditOpen = true },
             closeMoreSignal = serverMenuState.open || railHelpOpen || appShellTopBar.bellOpen.value,
         )
-    val shellProfileDescriptionArtifacts = rememberShellProfileDescriptionArtifactHost(sharedStores, readyServerId)
     val mainRouteSurface: @Composable () -> Unit = {
-        CompositionLocalProvider(
-            LocalRaftAppShellTopBar provides appShellTopBar.takeIf { navRailActive },
-            LocalRaftDuoWideVerticalTabs provides duoWideVerticalTabs,
-            LocalRaftWorkingNow provides workingNowSource,
-            // One channel-kind glyph per channel (search, drafts, pickers): this server's Home rows.
-            LocalRaftChannelKinds provides rememberRaftChannelKindsState(homeState),
-            LocalChannelEntityStore provides rememberChannelEntityComposeSourceOrAmbient(sharedStores.channelEntityStore),
-            LocalRaftBridgeSyncAudience provides rememberRaftBridgeSyncAudienceState(homeState),
-            // App-shell inline surfaces (wide search, Artifacts rail page, split panes) share the shell's scope.
-            LocalRaftArtifactOpenStoreScope provides storeScope,
-            LocalRaftProfileDescriptionArtifacts provides shellProfileDescriptionArtifacts,
-            // To answer's list kept live app-wide behind `to_answer_list` (web MainLayout + useToAnswerListLive, slock #18642).
-            LocalToAnswerWaitingIndex provides
-                rememberAppShellToAnswerWaitingIndex(
-                    toAnswerStore = sharedStores.toAnswerStore,
-                    serverFeatureFlags = sharedStores.serverFeatureFlags,
-                    serverId = readyServerId?.takeIf { readySession != null && it.isNotBlank() },
-                ),
+        ProvideAppShellMainRouteLocals(
+            sharedStores = sharedStores,
+            storeScope = storeScope,
+            homeState = homeState,
+            readyServerId = readyServerId,
+            signedIn = readySession != null,
+            appShellTopBar = appShellTopBar.takeIf { navRailActive },
+            duoWideVerticalTabs = duoWideVerticalTabs,
+            workingNowSource = workingNowSource,
         ) {
         RaftAppShellSurface(
             shellScope = shellScope,
@@ -10184,5 +10174,42 @@ private fun AppShellDuoWideVerticalBarHost(
             onDismissServerMenu()
             appShellTopBar.bellOpen.value = !appShellTopBar.bellOpen.value
         },
+    )
+}
+
+@Composable
+private fun ProvideAppShellMainRouteLocals(
+    sharedStores: RaftSharedStoreProvider,
+    storeScope: RaftShellStoreScope,
+    homeState: SharedHomeState,
+    readyServerId: String?,
+    signedIn: Boolean,
+    appShellTopBar: RaftAppShellTopBarState?,
+    duoWideVerticalTabs: Boolean,
+    workingNowSource: build.raft.app.RaftWorkingNowSource?,
+    content: @Composable () -> Unit,
+) {
+    val shellProfileDescriptionArtifacts = rememberShellProfileDescriptionArtifactHost(sharedStores, readyServerId)
+    val channelEntitySource = rememberChannelEntityComposeSourceOrAmbient(sharedStores.channelEntityStore)
+    CompositionLocalProvider(
+        LocalRaftAppShellTopBar provides appShellTopBar,
+        LocalRaftDuoWideVerticalTabs provides duoWideVerticalTabs,
+        LocalRaftWorkingNow provides workingNowSource,
+        // One channel-kind glyph per channel (search, drafts, pickers): this server's Home rows
+        // overlaid with canonical entities from SharedChannelEntityStore.
+        LocalRaftChannelKinds provides rememberRaftChannelKindsState(homeState, channelEntitySource),
+        LocalChannelEntityStore provides channelEntitySource,
+        LocalRaftBridgeSyncAudience provides rememberRaftBridgeSyncAudienceState(homeState),
+        // App-shell inline surfaces (wide search, Artifacts rail page, split panes) share the shell's scope.
+        LocalRaftArtifactOpenStoreScope provides storeScope,
+        LocalRaftProfileDescriptionArtifacts provides shellProfileDescriptionArtifacts,
+        // To answer's list kept live app-wide behind `to_answer_list` (web MainLayout + useToAnswerListLive, slock #18642).
+        LocalToAnswerWaitingIndex provides
+            rememberAppShellToAnswerWaitingIndex(
+                toAnswerStore = sharedStores.toAnswerStore,
+                serverFeatureFlags = sharedStores.serverFeatureFlags,
+                serverId = readyServerId?.takeIf { signedIn && it.isNotBlank() },
+            ),
+        content = content,
     )
 }

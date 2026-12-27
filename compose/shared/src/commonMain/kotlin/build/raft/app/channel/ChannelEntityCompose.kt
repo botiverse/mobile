@@ -101,6 +101,10 @@ internal interface ChannelEntityComposeSource {
 
     fun readPendingPatch(serverId: String?, channelId: String?): ChannelPendingPatchOverlay? = null
 
+    fun readServerEntities(serverId: String?): Map<String, CanonicalChannelEntity> = emptyMap()
+
+    fun readServerPendingPatches(serverId: String?): Map<String, ChannelPendingPatchOverlay> = emptyMap()
+
     fun isDirectlyBackedBy(store: SharedChannelEntityStore): Boolean = false
 }
 
@@ -133,6 +137,12 @@ private class SnapshotBackedChannelEntityComposeSource(
 
     override fun readPendingPatch(serverId: String?, channelId: String?): ChannelPendingPatchOverlay? =
         directoryState.value.pendingPatchOf(serverId, channelId)
+
+    override fun readServerEntities(serverId: String?): Map<String, CanonicalChannelEntity> =
+        directoryState.value.forServer(serverId)
+
+    override fun readServerPendingPatches(serverId: String?): Map<String, ChannelPendingPatchOverlay> =
+        directoryState.value.pendingPatchesForServer(serverId)
 
     override fun isDirectlyBackedBy(store: SharedChannelEntityStore): Boolean =
         directStoreProvider() === store

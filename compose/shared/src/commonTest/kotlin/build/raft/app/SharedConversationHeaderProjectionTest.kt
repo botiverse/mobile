@@ -1,6 +1,9 @@
 package build.raft.app
 
+import build.raft.app.data.CanonicalChannelEntity
+import build.raft.app.data.ChannelPendingPatchOverlay
 import build.raft.app.data.SharedConversationDirectoryProjection
+import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
@@ -14,6 +17,7 @@ import build.raft.app.thread.threadHeaderFallbackTitle
 import build.raft.app.thread.threadHeaderProjectionInput
 import build.raft.app.thread.threadHeaderProjectionRoutePayload
 import build.raft.app.thread.resolveThreadRouteIdentity
+import build.raft.app.thread.withCanonicalChannelEntity
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -317,6 +321,104 @@ class SharedConversationHeaderProjectionTest {
         assertFalse(privateIdentity.isPendingSendEquivalentTo(jointIdentity))
         assertFalse(privateIdentity.canRetainThreadPageFor(otherChannelIdentity))
         assertFalse(privateIdentity.isPendingSendEquivalentTo(otherChannelIdentity))
+    }
+
+    @Test
+    fun canonicalChannelEntityOverridesStaleDirectoryProjectionAndGuardsDmTaskReplyAndJoint() {
+        val privateRoute = channelLaunchPayload().copy(channelKind = "private")
+        val input = privateRoute.threadHeaderProjectionRoutePayload().threadHeaderProjectionInput()
+        val staleDirectory = channelProjection("channel-1", setOf("channel-1"), "private", "secret-room")
+        val baseDisplay = input.displayModel(staleDirectory, privateRoute).copy(serverPublicPageLive = true)
+        assertEquals("secret-room", baseDisplay.title)
+        assertEquals(RaftChannelKindGlyph.Lock, baseDisplay.channelKindGlyph)
+
+        // 1. Canonical entity overrides stale directory projection for channel title, subtitle, visibility, public-page, external, bridge, archived.
+        val publicEntity =
+            CanonicalChannelEntity(
+                serverId = ServerId("server-1"),
+                channelId = ChannelId("channel-1"),
+                name = "open-launch",
+                description = "Public launch room",
+                channelType = "channel",
+                visitorVisible = true,
+                archived = false,
+                hasExternalRelation = false,
+            )
+        val publicDisplay = baseDisplay.withCanonicalChannelEntity(privateRoute, publicEntity)
+        assertEquals("open-launch", publicDisplay.title)
+        assertEquals("Public launch room", publicDisplay.subtitle)
+        assertEquals("channel", publicDisplay.channelKind)
+        assertEquals(RaftChannelKindGlyph.PublicPage, publicDisplay.channelKindGlyph)
+
+        val slackEntity = publicEntity.copy(visitorVisible = false, bridgeProvider = "slack", channelType = "private")
+        val slackDisplay = publicDisplay.withCanonicalChannelEntity(privateRoute, slackEntity)
+        assertEquals(RaftChannelKindGlyph.SlackPrivate, slackDisplay.channelKindGlyph)
+
+        // 2. Pending pre-fetch patch overlays stale directory projection before full entity loads.
+        val pendingDisplay =
+            baseDisplay.withCanonicalChannelEntity(
+                routePayload = privateRoute,
+                entity = null,
+                pendingPatch = ChannelPendingPatchOverlay(name = "pending-room", channelType = "channel", visitorVisible = true),
+            )
+        assertEquals("pending-room", pendingDisplay.title)
+        assertEquals("channel", pendingDisplay.channelKind)
+        assertEquals(RaftChannelKindGlyph.PublicPage, pendingDisplay.channelKindGlyph)
+
+        // 3. Incompatible joint entity on a regular private route is rejected.
+        val jointEntity =
+            CanonicalChannelEntity(
+                serverId = ServerId("server-1"),
+                channelId = ChannelId("channel-1"),
+                name = "wrong-joint",
+                channelType = "joint",
+            )
+        val afterJoint = baseDisplay.withCanonicalChannelEntity(privateRoute, jointEntity)
+        assertEquals("secret-room", afterJoint.title)
+        assertEquals("private", afterJoint.channelKind)
+
+        // 4. ReplyThread in Channel overlays parent subtitle (#name) and channelKind; DM & unresolvable-parent ReplyThreads are untouched.
+        val replyInChannel = activityReplyThreadPayload(subtitle = "#secret-room").copy(parentChannelKind = "private")
+        val replyBase =
+            replyInChannel.threadHeaderProjectionRoutePayload().threadHeaderProjectionInput()
+                .displayModel(staleDirectory, replyInChannel)
+        val replyUpdated = replyBase.withCanonicalChannelEntity(replyInChannel, publicEntity)
+        assertEquals("#open-launch", replyUpdated.subtitle)
+        assertEquals("channel", replyUpdated.channelKind)
+        assertEquals(RaftChannelKindGlyph.Hash, replyUpdated.channelKindGlyph)
+
+        val replyUnresolvableParent = replyInChannel.copy(parentSurfaceKind = "unknown")
+        val replyUntouched = replyBase.withCanonicalChannelEntity(replyUnresolvableParent, publicEntity)
+        assertEquals(replyBase, replyUntouched)
+
+        // 5. DirectMessage and Task conversations are never overlaid by CanonicalChannelEntity.
+        val dmRoute =
+            RaftThreadScreenPayload(
+                instanceId = "channel-1",
+                title = "Alice",
+                status = "content",
+                surfaceKind = RaftThreadSurfaceKind.DirectMessage,
+                channelKind = "dm",
+                sourceThreadId = "channel-1",
+                streamChannelId = "channel-1",
+            )
+        val dmBase = dmRoute.threadHeaderProjectionRoutePayload().threadHeaderProjectionInput().displayModel(null, dmRoute)
+        assertEquals(dmBase, dmBase.withCanonicalChannelEntity(dmRoute, publicEntity))
+
+        val taskRoute =
+            RaftThreadScreenPayload(
+                instanceId = "task-conv-1",
+                title = "Task #778",
+                subtitle = "Keep task title",
+                status = "content",
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                channelKind = RaftTaskConversationChannelKind,
+                sourceThreadId = "task-conv-1",
+                streamChannelId = "task-conv-1",
+                parentChannelId = "channel-1",
+            )
+        val taskBase = taskRoute.threadHeaderProjectionRoutePayload().threadHeaderProjectionInput().displayModel(null, taskRoute)
+        assertEquals(taskBase, taskBase.withCanonicalChannelEntity(taskRoute, publicEntity))
     }
 
     private fun channelLaunchPayload(): RaftThreadScreenPayload =

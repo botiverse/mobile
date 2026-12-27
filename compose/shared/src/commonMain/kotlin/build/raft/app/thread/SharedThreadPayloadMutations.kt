@@ -4,6 +4,8 @@ import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.canRetainThreadPageFor
 import build.raft.app.normalizedNonDmChannelTypeOrNull
 import build.raft.app.parsedThreadParentSurfaceKindOrNull
+import build.raft.app.data.CanonicalChannelEntity
+import build.raft.app.data.ChannelPendingPatchOverlay
 import build.raft.app.data.DataResult
 import build.raft.app.data.isAuthSessionError
 import build.raft.app.data.isOlderMessageCardRevision
@@ -258,6 +260,113 @@ internal fun RaftThreadScreenPayload.withChannelMetadataUpdate(
                 this
             } else {
                 copy(parentChannelKind = cleanType)
+            }
+        }
+        else -> this
+    }
+}
+
+/**
+ * Overlays canonical channel metadata from `SharedChannelEntityStore` (or a pre-fetch pending
+ * patch) onto a non-DM, non-task [RaftThreadScreenPayload] (channel or channel reply thread).
+ */
+internal fun RaftThreadScreenPayload.withCanonicalChannelEntity(
+    entity: CanonicalChannelEntity?,
+    pendingPatch: ChannelPendingPatchOverlay? = null,
+): RaftThreadScreenPayload {
+    if (entity == null && pendingPatch == null) return this
+    if (surfaceKind == RaftThreadSurfaceKind.DirectMessage || isTaskConversationSurface()) return this
+    val targetChannelId = canonicalChannelEntityIdOrNull() ?: return this
+    return when (surfaceKind) {
+        RaftThreadSurfaceKind.Channel -> {
+            if (entity != null) {
+                if (entity.channelId.value.trim() != targetChannelId) return this
+                if (!acceptsCanonicalChannelType(entity.channelType)) return this
+                val nextTitle =
+                    if (title.trim().removePrefix("#").trim() == entity.name) title else entity.name
+                val nextSubtitle =
+                    if (subtitle?.trim()?.takeIf { it.isNotEmpty() } == entity.description) subtitle else entity.description
+                val nextChannelKind = entity.channelType
+                val nextMemberScopedMentions = entity.channelType == "private" || entity.channelType == "joint"
+                val nextArchived = entity.archived
+                if (
+                    nextTitle == title &&
+                    nextSubtitle == subtitle &&
+                    nextChannelKind == channelKind &&
+                    nextMemberScopedMentions == memberScopedMentions &&
+                    nextArchived == channelArchived
+                ) {
+                    this
+                } else {
+                    copy(
+                        title = nextTitle,
+                        subtitle = nextSubtitle,
+                        channelKind = nextChannelKind,
+                        memberScopedMentions = nextMemberScopedMentions,
+                        channelArchived = nextArchived,
+                    )
+                }
+            } else {
+                val pending = pendingPatch ?: return this
+                val pendingType = pending.channelType
+                if (pendingType != null && !acceptsCanonicalChannelType(pendingType)) return this
+                val nextTitle =
+                    pending.name?.let { if (title.trim().removePrefix("#").trim() == it) title else it } ?: title
+                val nextSubtitle =
+                    if (pending.updateDescription) {
+                        if (subtitle?.trim()?.takeIf { it.isNotEmpty() } == pending.description) subtitle else pending.description
+                    } else {
+                        subtitle
+                    }
+                val nextChannelKind = pendingType ?: channelKind
+                val nextMemberScopedMentions =
+                    if (pendingType != null) {
+                        pendingType == "private" || pendingType == "joint"
+                    } else {
+                        memberScopedMentions
+                    }
+                val nextArchived = pending.archived ?: channelArchived
+                if (
+                    nextTitle == title &&
+                    nextSubtitle == subtitle &&
+                    nextChannelKind == channelKind &&
+                    nextMemberScopedMentions == memberScopedMentions &&
+                    nextArchived == channelArchived
+                ) {
+                    this
+                } else {
+                    copy(
+                        title = nextTitle,
+                        subtitle = nextSubtitle,
+                        channelKind = nextChannelKind,
+                        memberScopedMentions = nextMemberScopedMentions,
+                        channelArchived = nextArchived,
+                    )
+                }
+            }
+        }
+        RaftThreadSurfaceKind.ReplyThread -> {
+            if (entity != null) {
+                if (entity.channelId.value.trim() != targetChannelId) return this
+                if (!acceptsCanonicalChannelType(entity.channelType)) return this
+                val nextParentKind = entity.channelType
+                val nextArchived = entity.archived
+                if (nextParentKind == parentChannelKind && nextArchived == channelArchived) {
+                    this
+                } else {
+                    copy(parentChannelKind = nextParentKind, channelArchived = nextArchived)
+                }
+            } else {
+                val pending = pendingPatch ?: return this
+                val pendingType = pending.channelType
+                if (pendingType != null && !acceptsCanonicalChannelType(pendingType)) return this
+                val nextParentKind = pendingType ?: parentChannelKind
+                val nextArchived = pending.archived ?: channelArchived
+                if (nextParentKind == parentChannelKind && nextArchived == channelArchived) {
+                    this
+                } else {
+                    copy(parentChannelKind = nextParentKind, channelArchived = nextArchived)
+                }
             }
         }
         else -> this

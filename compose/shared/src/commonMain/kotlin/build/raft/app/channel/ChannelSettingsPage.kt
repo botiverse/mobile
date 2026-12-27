@@ -719,6 +719,7 @@ internal fun createChannelSettingsStore(
             authStore = sharedStores.authStore(storeScope),
             owner = routeOwner,
             gateway = sharedStores.authenticatedRouteAuthorityGateway(storeScope),
+            channelEntityStore = sharedStores.channelEntityStore,
             logger = logger,
         )
     return ChannelSettingsStore(
@@ -747,7 +748,7 @@ internal fun createChannelSettingsStore(
                 guestVisible = guestVisible,
             )
         },
-        channelMetadataUpdatedEvents = sharedStores.channelMetadataUpdatedEvents,
+        channelEntityStore = sharedStores.channelEntityStore,
     )
 }
 
@@ -942,17 +943,9 @@ private fun ChannelSettingsPageScreen() {
 
     LaunchedEffect(settingsState.effect) {
         when (val effect = settingsState.effect) {
-            ChannelSettingsEffect.ProfileSaved -> {
-                settingsState.channel?.let { updated ->
-                    sharedStores.applyChannelRenamed(
-                        serverId = route.serverId,
-                        channelId = updated.channelId,
-                        name = updated.name.removePrefix("#"),
-                        description = updated.subtitle,
-                        updateDescription = true,
-                    )
-                }
-            }
+            // Profile save already propagates via ChannelSettingsStore -> SharedChannelEntityStore
+            // (and dual-write onProfileUpdated during migration), so no second fan-out here.
+            ChannelSettingsEffect.ProfileSaved -> Unit
             is ChannelSettingsEffect.Updated -> {
                 confirm = null
                 homeStore?.dispatch(SharedHomeIntent.Refresh)

@@ -4,8 +4,11 @@ import build.raft.app.thread.ThreadRealtimeFolding.InFlightRealtimeFold
 import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.threadPayloadOwnerScopeId
 import build.raft.app.traceId
-import build.raft.app.data.ChannelMetadataUpdatedEvent
+import build.raft.app.data.CanonicalChannelEntity
+import build.raft.app.data.ChannelEntityPatch
+import build.raft.app.data.ChannelPendingPatchOverlay
 import build.raft.app.data.ConversationReadOnSight
+import build.raft.app.data.SharedChannelEntityStore
 import build.raft.app.data.raftConversationReadOnSight
 import build.raft.app.data.DataResult
 import build.raft.app.data.EmptyReason
@@ -45,6 +48,7 @@ import build.raft.app.messages
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
 import build.raft.app.model.RealtimeEvent
+import build.raft.app.model.ServerId
 import build.raft.app.network.sync.CanonicalMessageV2ThreadJoinConfirmed
 import build.raft.app.network.sync.MessageSyncScopeChangeReason
 import build.raft.app.network.sync.ReplyPreview
@@ -220,7 +224,7 @@ internal class SharedThreadStore(
     private val projectionDispatcher: CoroutineDispatcher? = null,
     private val activityPreviewSilentRetryDelaysMillis: List<Long> = SharedThreadActivityPreviewSilentRetryDelaysMillis,
     private val isNetworkAvailable: () -> Boolean = { ProcessRaftHostNetworkState.online.value },
-    private val channelMetadataUpdatedEvents: SharedFlow<ChannelMetadataUpdatedEvent>? = null,
+    private val channelEntityStore: SharedChannelEntityStore? = null,
 ) {
     private val freshnessLock = SynchronizedObject()
     private val freshnessGate =
@@ -271,6 +275,21 @@ internal class SharedThreadStore(
             currentRouteStaleToken = { routeStaleToken },
             reduceState = ::reduceState,
             reducePayloadPatch = ::reducePayloadPatch,
+            onProfileCommitted = { canonical ->
+                val targetServerId = activeChannelEntityServerId()?.let(::ServerId)
+                if (targetServerId != null) {
+                    channelEntityStore?.applyPatch(
+                        serverId = targetServerId,
+                        channelId = canonical.channelId,
+                        patch =
+                            ChannelEntityPatch(
+                                name = canonical.name,
+                                description = canonical.description,
+                                updateDescription = true,
+                            ),
+                    )
+                }
+            },
         )
 
     fun payloadFlow(): Flow<RaftThreadScreenPayload> =
@@ -687,35 +706,57 @@ internal class SharedThreadStore(
                 messages = held,
             )
         }
-        if (channelMetadataUpdatedEvents != null) {
+        if (channelEntityStore != null) {
             channelMetadataObserveJob =
                 scope.launch {
-                    channelMetadataUpdatedEvents.collect { event ->
-                        val activeServerId =
-                            dataSource.currentReplyCacheProvenance()?.serverId?.trim()?.takeIf(String::isNotEmpty)
-                                ?: freshnessServerId?.trim()?.takeIf(String::isNotEmpty)
-                                ?: return@collect
-                        if (activeServerId != event.serverId.value.trim()) return@collect
-                        lastRoutePayload =
-                            lastRoutePayload?.withChannelMetadataUpdate(
-                                channelId = event.channelId.value,
-                                name = event.name,
-                                description = event.description,
-                                updateDescription = event.updateDescription,
-                                channelType = event.channelType,
-                            )
-                        reducePayloadPatch(cachePayload = true) { payload ->
-                            payload.withChannelMetadataUpdate(
-                                channelId = event.channelId.value,
-                                name = event.name,
-                                description = event.description,
-                                updateDescription = event.updateDescription,
-                                channelType = event.channelType,
+                    channelEntityStore.state
+                        .map { entityState ->
+                            val activeServerId = activeChannelEntityServerId() ?: return@map null
+                            val activeChannelId =
+                                _state.value.payload.canonicalChannelEntityIdOrNull()
+                                    ?: lastRoutePayload?.canonicalChannelEntityIdOrNull()
+                                    ?: return@map null
+                            ObservedChannelEntity(
+                                serverId = activeServerId,
+                                channelId = activeChannelId,
+                                entity = entityState.entityOf(activeServerId, activeChannelId),
+                                pending = entityState.pendingPatchOf(activeServerId, activeChannelId),
                             )
                         }
-                    }
+                        .distinctUntilChanged()
+                        .collect { observed ->
+                            if (observed == null || (observed.entity == null && observed.pending == null)) {
+                                return@collect
+                            }
+                            lastRoutePayload =
+                                lastRoutePayload?.withCanonicalChannelEntity(observed.entity, observed.pending)
+                            reducePayloadPatch(cachePayload = true) { payload ->
+                                payload.withCanonicalChannelEntity(observed.entity, observed.pending)
+                            }
+                        }
                 }
         }
+    }
+
+    private data class ObservedChannelEntity(
+        val serverId: String,
+        val channelId: String,
+        val entity: CanonicalChannelEntity?,
+        val pending: ChannelPendingPatchOverlay?,
+    )
+
+    private fun activeChannelEntityServerId(): String? =
+        dataSource.currentReplyCacheProvenance()?.serverId?.trim()?.takeIf(String::isNotEmpty)
+            ?: freshnessServerId?.trim()?.takeIf(String::isNotEmpty)
+
+    private fun RaftThreadScreenPayload.overlayCanonicalChannelEntityIfPresent(): RaftThreadScreenPayload {
+        val store = channelEntityStore ?: return this
+        val activeServerId = activeChannelEntityServerId() ?: return this
+        val targetChannelId = canonicalChannelEntityIdOrNull() ?: return this
+        val entityState = store.state.value
+        val entity = entityState.entityOf(activeServerId, targetChannelId)
+        val pending = if (entity == null) entityState.pendingPatchOf(activeServerId, targetChannelId) else null
+        return withCanonicalChannelEntity(entity, pending)
     }
 
     private fun beginInFlightRealtimeFold(staleToken: MviStaleToken): InFlightRealtimeFold =
@@ -4524,6 +4565,41 @@ internal class SharedThreadStore(
         event: RealtimeEvent,
         activeReplyParentMessageId: MessageId? = null
     ) {
+        if (
+            event is build.raft.app.model.RealtimeRefreshRequired &&
+            event.reason == build.raft.app.data.realtime.RealtimeSocketEvents.ChannelUpdated
+        ) {
+            val currentPayload = _state.value.payload
+            val targetChannelId = event.channelId
+            val activeCanonicalId =
+                currentPayload.canonicalChannelEntityIdOrNull()
+                    ?: lastRoutePayload?.canonicalChannelEntityIdOrNull()
+            if (
+                targetChannelId != null &&
+                activeCanonicalId == targetChannelId.value.trim() &&
+                !event.channelType.equals("dm", ignoreCase = true) &&
+                !event.channelType.equals("thread", ignoreCase = true) &&
+                !event.channelType.equals("task", ignoreCase = true)
+            ) {
+                val targetServerId = event.serverId ?: activeChannelEntityServerId()?.let(::ServerId)
+                if (targetServerId != null) {
+                    channelEntityStore?.applyPatch(
+                        serverId = targetServerId,
+                        channelId = targetChannelId,
+                        patch =
+                            ChannelEntityPatch(
+                                name = event.channelName,
+                                description = event.channelDescription,
+                                updateDescription = event.channelDescriptionPresent,
+                                channelType = event.channelType,
+                                visitorVisible = event.channelGuestVisible,
+                                archived = event.channelArchived,
+                                hasAnnouncement = event.channelAnnouncement?.let { it.artifactId != null },
+                            ),
+                    )
+                }
+            }
+        }
         threadRealtimeFolding.applyRealtimeEvent(event, activeReplyParentMessageId)
         if (event is build.raft.app.model.RealtimeRefreshRequired) {
             lastRoutePayload = lastRoutePayload?.withChannelUpdate(event)
@@ -5072,6 +5148,17 @@ internal class SharedThreadStore(
                 if (!payload.resolveThreadRouteIdentity().isPendingSendEquivalentTo(expectedRoute)) {
                     false
                 } else {
+                    if (errorCode?.trim() == ThreadSendChannelArchivedErrorCode) {
+                        val targetServerId = activeChannelEntityServerId()?.let(::ServerId)
+                        val targetChannelId = payload.canonicalChannelEntityIdOrNull()?.let(::ChannelId)
+                        if (targetServerId != null && targetChannelId != null) {
+                            channelEntityStore?.applyPatch(
+                                serverId = targetServerId,
+                                channelId = targetChannelId,
+                                patch = ChannelEntityPatch(archived = true),
+                            )
+                        }
+                    }
                     reducePayloadPatch { current ->
                         current.withLocalSendFailure(messageId, errorCode, errorMessage)
                             .withSendRefusedAsArchived(errorCode)
@@ -6148,7 +6235,30 @@ internal class SharedThreadStore(
         return applied && coveredLocally
     }
 
-    private fun applyChannelProfile(intent: SharedThreadIntent.ApplyChannelProfile) = channelProfileUpdater.applyChannelProfile(intent)
+    private fun applyChannelProfile(intent: SharedThreadIntent.ApplyChannelProfile) {
+        val currentPayload = _state.value.payload
+        val cleanChannelId = intent.channelId.trim().takeIf { it.isNotEmpty() }
+        if (
+            cleanChannelId != null &&
+            currentPayload.surfaceKind == RaftThreadSurfaceKind.Channel &&
+            currentPayload.canonicalChannelEntityIdOrNull() == cleanChannelId
+        ) {
+            val targetServerId = activeChannelEntityServerId()?.let(::ServerId)
+            if (targetServerId != null) {
+                channelEntityStore?.applyPatch(
+                    serverId = targetServerId,
+                    channelId = ChannelId(cleanChannelId),
+                    patch =
+                        ChannelEntityPatch(
+                            name = intent.name,
+                            description = intent.description,
+                            updateDescription = true,
+                        ),
+                )
+            }
+        }
+        channelProfileUpdater.applyChannelProfile(intent)
+    }
 
     private suspend fun updateChannelProfile(intent: SharedThreadIntent.UpdateChannelProfile) =
         channelProfileUpdater.updateChannelProfile(intent)
@@ -6176,11 +6286,13 @@ internal class SharedThreadStore(
                 if (candidateState.payload === previousState.payload) {
                     candidateState.payload
                 } else {
-                    readStateProjection.project(
-                        payload = candidateState.payload,
-                        ownerScopeId = visiblePayloadOwnerScopeId,
-                        replyMetadataByParentId = previousState.replyMetadataByParentId,
-                    )
+                    readStateProjection
+                        .project(
+                            payload = candidateState.payload,
+                            ownerScopeId = visiblePayloadOwnerScopeId,
+                            replyMetadataByParentId = previousState.replyMetadataByParentId,
+                        )
+                        .overlayCanonicalChannelEntityIfPresent()
                 }
             val payloadUpdated =
                 if (projectedPayload === candidateState.payload) {
@@ -6341,7 +6453,7 @@ internal class SharedThreadViewModel(
     private val resolvedQuotesStore: build.raft.app.data.SharedResolvedQuotesStore? = null,
     private val localMessageWriteCoordinator: SyncCoreLocalMessageWriteCoordinator? = null,
     private val projectionDispatcher: CoroutineDispatcher? = null,
-    private val channelMetadataUpdatedEvents: SharedFlow<ChannelMetadataUpdatedEvent>? = null,
+    private val channelEntityStore: SharedChannelEntityStore? = null,
 ) : ViewModel() {
     private val storeDelegate =
         lazy {
@@ -6353,7 +6465,7 @@ internal class SharedThreadViewModel(
                 resolvedQuotesStore = resolvedQuotesStore,
                 localMessageWriteCoordinator = localMessageWriteCoordinator,
                 projectionDispatcher = projectionDispatcher,
-                channelMetadataUpdatedEvents = channelMetadataUpdatedEvents,
+                channelEntityStore = channelEntityStore,
             )
         }
     private val store: SharedThreadStore by storeDelegate

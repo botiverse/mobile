@@ -6,6 +6,8 @@ import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.accepts
 import build.raft.app.areCompatibleRegularChannelKinds
 import build.raft.app.canRetainThreadPageFor
+import build.raft.app.data.CanonicalChannelEntity
+import build.raft.app.data.ChannelPendingPatchOverlay
 import build.raft.app.data.SharedConversationDirectoryProjection
 import build.raft.app.get
 import build.raft.app.messages
@@ -80,6 +82,170 @@ internal data class ThreadHeaderDisplayModel(
                 // A reply thread's header is not the channel's: its type alone.
                 raftChannelKindGlyph(channelKind, channelOnPublicPage)
             }
+}
+
+/**
+ * Resolves the canonical non-DM channel ID whose metadata governs this route, or `null` for DMs,
+ * DM reply threads, unresolvable-parent reply threads, and task conversations (which carry
+ * `parentChannelId` for their host channel, not their own channel entity).
+ */
+internal fun RaftThreadScreenPayload.canonicalChannelEntityIdOrNull(): String? {
+    if (isTaskConversationSurface()) return null
+    return when (surfaceKind) {
+        RaftThreadSurfaceKind.Channel ->
+            resolveThreadRouteIdentity().timelineChannelId
+                ?: joinChannelTargetId()?.value?.trim()?.takeIf { it.isNotEmpty() }
+        RaftThreadSurfaceKind.ReplyThread ->
+            if (parentSurfaceKind.parsedThreadParentSurfaceKindOrNull() == RaftThreadSurfaceKind.Channel) {
+                parentChannelId?.trim()?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+        else -> null
+    }
+}
+
+/**
+ * Mirrors [acceptsConversationHeaderProjection] / [acceptsReplyThreadParentHeaderProjection] kind
+ * compatibility: regular server channels (`channel` <-> `private`) toggle visibility in place,
+ * untyped `"channel"` routes accept any canonical non-DM kind, and typed `"private"` / `"joint"`
+ * routes reject cross-kind mismatches.
+ */
+internal fun RaftThreadScreenPayload.acceptsCanonicalChannelType(canonicalType: String): Boolean {
+    val cleanCanonical = canonicalType.normalizedHeaderChannelKind() ?: return false
+    val expectedKind =
+        if (surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
+            parentChannelKind.normalizedHeaderChannelKind()
+        } else {
+            resolveThreadRouteIdentity().channelKind.normalizedHeaderChannelKind()
+                ?: channelKind.normalizedHeaderChannelKind()
+        }
+    if (expectedKind == null || expectedKind == RaftThreadSurfaceKind.Channel) return true
+    return cleanCanonical == expectedKind || areCompatibleRegularChannelKinds(expectedKind, cleanCanonical)
+}
+
+/**
+ * Overlays canonical channel metadata from `SharedChannelEntityStore` (or a pre-fetch pending
+ * patch) onto a resolved [ThreadHeaderDisplayModel]. Both Compose `ThreadPageHeader` and iOS
+ * native `UINavigationBar` (Frame-0 prefill + live bridge) consume this projection.
+ *
+ * Strictly a no-op for DMs, DM reply threads, unresolvable-parent reply threads, task
+ * conversations, mismatched channel IDs, and incompatible channel kinds (`private` vs `joint`).
+ */
+internal fun ThreadHeaderDisplayModel.withCanonicalChannelEntity(
+    routePayload: RaftThreadScreenPayload,
+    entity: CanonicalChannelEntity?,
+    pendingPatch: ChannelPendingPatchOverlay? = null,
+): ThreadHeaderDisplayModel {
+    if (entity == null && pendingPatch == null) return this
+    if (surfaceKind == RaftThreadSurfaceKind.DirectMessage || routePayload.isTaskConversationSurface()) {
+        return this
+    }
+    val expectedChannelId = routePayload.canonicalChannelEntityIdOrNull() ?: return this
+    return when (surfaceKind) {
+        RaftThreadSurfaceKind.Channel -> {
+            if (entity != null) {
+                if (entity.channelId.value.trim() != expectedChannelId) return this
+                if (!routePayload.acceptsCanonicalChannelType(entity.channelType)) return this
+                val safeTitle =
+                    threadHeaderSafeTitleOrNull(entity.name, routePayload.conversationHeaderLookupIds().toSet())
+                        ?.let { threadHeaderDisplayTitle(it, surfaceKind) }
+                        ?: title
+                val nextSubtitle = entity.description?.takeIf { it.isNotBlank() }
+                if (
+                    safeTitle == title &&
+                    nextSubtitle == subtitle &&
+                    entity.channelType == channelKind &&
+                    entity.bridgeProvider == bridgeProvider &&
+                    entity.bridgeSyncProblem == bridgeSyncProblem &&
+                    entity.bridgeSyncReason == bridgeSyncReason &&
+                    entity.visitorVisible == channelGuestVisible &&
+                    entity.archived == channelArchived &&
+                    entity.hasExternalRelation == channelHasExternalRelation
+                ) {
+                    this
+                } else {
+                    copy(
+                        title = safeTitle,
+                        subtitle = nextSubtitle,
+                        channelKind = entity.channelType,
+                        bridgeProvider = entity.bridgeProvider,
+                        bridgeSyncProblem = entity.bridgeSyncProblem,
+                        bridgeSyncReason = entity.bridgeSyncReason,
+                        channelGuestVisible = entity.visitorVisible,
+                        channelArchived = entity.archived,
+                        channelHasExternalRelation = entity.hasExternalRelation,
+                    )
+                }
+            } else {
+                val pending = pendingPatch ?: return this
+                val pendingType = pending.channelType
+                if (pendingType != null && !routePayload.acceptsCanonicalChannelType(pendingType)) return this
+                val nextTitle =
+                    pending.name
+                        ?.let { threadHeaderSafeTitleOrNull(it, routePayload.conversationHeaderLookupIds().toSet()) }
+                        ?.let { threadHeaderDisplayTitle(it, surfaceKind) }
+                        ?: title
+                val nextSubtitle =
+                    if (pending.updateDescription) {
+                        pending.description?.takeIf { it.isNotBlank() }
+                    } else {
+                        subtitle
+                    }
+                val nextChannelKind = pendingType ?: channelKind
+                val nextGuestVisible = pending.expectedVisitorVisibleFor(nextTitle) ?: channelGuestVisible
+                val nextArchived = pending.archived ?: channelArchived
+                if (
+                    nextTitle == title &&
+                    nextSubtitle == subtitle &&
+                    nextChannelKind == channelKind &&
+                    nextGuestVisible == channelGuestVisible &&
+                    nextArchived == channelArchived
+                ) {
+                    this
+                } else {
+                    copy(
+                        title = nextTitle,
+                        subtitle = nextSubtitle,
+                        channelKind = nextChannelKind,
+                        channelGuestVisible = nextGuestVisible,
+                        channelArchived = nextArchived,
+                    )
+                }
+            }
+        }
+        RaftThreadSurfaceKind.ReplyThread -> {
+            if (entity != null) {
+                if (entity.channelId.value.trim() != expectedChannelId) return this
+                if (!routePayload.acceptsCanonicalChannelType(entity.channelType)) return this
+                val nextSubtitle = threadChannelHeaderSubtitle(entity.name) ?: subtitle
+                val nextChannelKind = entity.channelType.normalizedHeaderChannelKind() ?: channelKind
+                if (nextSubtitle == subtitle && nextChannelKind == channelKind) {
+                    this
+                } else {
+                    copy(
+                        subtitle = nextSubtitle,
+                        channelKind = nextChannelKind,
+                    )
+                }
+            } else {
+                val pending = pendingPatch ?: return this
+                val pendingType = pending.channelType
+                if (pendingType != null && !routePayload.acceptsCanonicalChannelType(pendingType)) return this
+                val nextSubtitle = pending.name?.let(::threadChannelHeaderSubtitle) ?: subtitle
+                val nextChannelKind = pendingType?.normalizedHeaderChannelKind() ?: channelKind
+                if (nextSubtitle == subtitle && nextChannelKind == channelKind) {
+                    this
+                } else {
+                    copy(
+                        subtitle = nextSubtitle,
+                        channelKind = nextChannelKind,
+                    )
+                }
+            }
+        }
+        else -> this
+    }
 }
 
 internal sealed interface ThreadHeaderProjectionInput {

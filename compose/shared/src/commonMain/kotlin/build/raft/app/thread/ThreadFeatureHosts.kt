@@ -659,6 +659,7 @@ internal fun rememberThreadProvidedValues(
     linkNavigator: RaftLinkNavigator? = null,
     threadHeaderCatchUpFlow: kotlinx.coroutines.flow.StateFlow<Boolean>? = null,
 ): Array<ProvidedValue<*>> {
+    val channelEntitySource = rememberChannelEntityComposeSourceOrAmbient(sharedStores.channelEntityStore)
     val threadProvidedValues = raftMarkdownProvidedValuesWith(
         listOfNotNull<ProvidedValue<*>>(
             linkNavigator?.let { LocalRaftLinkNavigator provides it },
@@ -715,8 +716,12 @@ internal fun rememberThreadProvidedValues(
             LocalRaftChannelJointServers provides channelJointServers,
             // One channel-kind glyph per channel (forward targets, composer suggestions). Read
             // from values this lambda already captures (see the JVM-limit note below).
-            LocalRaftChannelKinds provides rememberRaftChannelKindsState(sharedHomeStore.homeStateForPage()),
-            LocalChannelEntityStore provides rememberChannelEntityComposeSourceOrAmbient(sharedStores.channelEntityStore),
+            LocalChannelEntityStore provides channelEntitySource,
+            LocalRaftChannelKinds provides
+                rememberRaftChannelKindsState(
+                    homeState = sharedHomeStore.homeStateForPage(),
+                    channelEntitySource = channelEntitySource,
+                ),
             LocalRaftBridgeSyncAudience provides rememberRaftBridgeSyncAudienceState(sharedHomeStore.homeStateForPage()),
             LocalRaftMemberPreviewCardSource provides memberPreviewCardSource,
             LocalThreadAppLinkPreviewHost provides appLinkPreviewHost,

@@ -10,6 +10,7 @@ import build.raft.app.SharedThreadTimelineCacheMaxConversationsPerServer
 import build.raft.app.data.DataResult
 import build.raft.app.data.PrewarmRateLimitPause
 import build.raft.app.data.ScreenError
+import build.raft.app.data.SharedChannelEntityStore
 import build.raft.app.data.SharedForegroundLoadGate
 import build.raft.app.data.SharedReferenceResolver
 import build.raft.app.data.ThreadSnapshot
@@ -145,6 +146,8 @@ internal class SharedThreadPayloadStore(
     private val prewarmStartTimeSource: TimeSource = TimeSource.Monotonic,
     /** artin #111: the age limit of a ready prewarm, see [SharedThreadPrewarmReadyMaxAgeMillis]. */
     private val prewarmReadyMaxAgeMillis: Long = SharedThreadPrewarmReadyMaxAgeMillis,
+    /** Process-wide canonical channel entity store overlaid onto cached channel/reply payloads on read. */
+    private val channelEntityStore: SharedChannelEntityStore? = null,
     private val prewarmReadyTimeSource: TimeSource = TimeSource.Monotonic,
 ) {
     /**
@@ -828,6 +831,7 @@ internal class SharedThreadPayloadStore(
             ?.let { payload ->
                 freshnessLedger.applyReplyCountFacts(serverId, threadId, environmentId, principalId, payload)
             }
+            ?.let { payload -> overlayCanonicalChannelEntity(serverId, payload) }
     }
 
     /**
@@ -854,6 +858,19 @@ internal class SharedThreadPayloadStore(
             ?.let { payload ->
                 freshnessLedger.applyReplyCountFacts(serverId, threadId, environmentId, principalId, payload)
             }
+            ?.let { payload -> overlayCanonicalChannelEntity(serverId, payload) }
+    }
+
+    private fun overlayCanonicalChannelEntity(
+        serverId: String,
+        payload: RaftThreadScreenPayload,
+    ): RaftThreadScreenPayload {
+        val store = channelEntityStore ?: return payload
+        val channelId = payload.canonicalChannelEntityIdOrNull() ?: return payload
+        val entityState = store.state.value
+        val entity = entityState.entityOf(serverId, channelId)
+        val pending = if (entity == null) entityState.pendingPatchOf(serverId, channelId) else null
+        return payload.withCanonicalChannelEntity(entity, pending)
     }
 
     fun put(

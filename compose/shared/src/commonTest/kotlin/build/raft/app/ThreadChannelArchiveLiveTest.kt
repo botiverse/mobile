@@ -4,8 +4,10 @@ import build.raft.app.SharedThreadStoreTest.Companion.basePayload
 import build.raft.app.SharedThreadStoreTest.Companion.messagesResponse
 import build.raft.app.SharedThreadStoreTest.Companion.sampleSession
 import build.raft.app.SharedThreadStoreTest.FakeThreadApi
-import build.raft.app.data.ChannelMetadataUpdatedEvent
+import build.raft.app.data.CanonicalChannelEntity
+import build.raft.app.data.ChannelEntityPatch
 import build.raft.app.data.InMemoryRaftAuthSessionStore
+import build.raft.app.data.SharedChannelEntityStore
 import build.raft.app.data.realtime.RealtimeEventMapper
 import build.raft.app.data.realtime.RealtimeSocketEvents
 import build.raft.app.model.ChannelId
@@ -29,9 +31,9 @@ import build.raft.app.thread.resolveThreadRouteIdentity
 import build.raft.app.thread.threadComposerMemberScopedMentions
 import build.raft.app.thread.threadFooterShowsArchived
 import build.raft.app.thread.threadHeaderShowsArchivedBadge
+import build.raft.app.thread.withCanonicalChannelEntity
 import build.raft.app.thread.withChannelMetadataUpdate
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -103,8 +105,8 @@ class ThreadChannelArchiveLiveTest {
 
     @Test
     fun channelVisibilityUpdatesOpenChannelMentionScopeAndCachedPayloadStore() = runTest {
-        val metadataEvents = MutableSharedFlow<ChannelMetadataUpdatedEvent>(extraBufferCapacity = 4)
-        val payloadStore = SharedThreadPayloadStore(scope = backgroundScope)
+        val entityStore = SharedChannelEntityStore()
+        val payloadStore = SharedThreadPayloadStore(scope = backgroundScope, channelEntityStore = entityStore)
         val dataSource =
             testSharedThreadDataSource(
                 networkApi = FakeThreadApi(bodyText = messagesResponse("hello", channelId = "channel-1", historyLimited = false)),
@@ -117,7 +119,7 @@ class ThreadChannelArchiveLiveTest {
             SharedThreadStore(
                 dataSource = dataSource,
                 scope = backgroundScope,
-                channelMetadataUpdatedEvents = metadataEvents,
+                channelEntityStore = entityStore,
             )
         val privateRoute = basePayload().copy(channelKind = "private", memberScopedMentions = true)
         store.accept(SharedThreadIntent.Start(privateRoute))
@@ -127,37 +129,33 @@ class ThreadChannelArchiveLiveTest {
         assertTrue(store.state.value.payload.memberScopedMentions)
         assertTrue(store.state.value.payload.threadComposerMemberScopedMentions())
 
-        // Make private -> public via process SSOT event (e.g. own ChannelSettings action before socket arrives).
-        metadataEvents.tryEmit(
-            ChannelMetadataUpdatedEvent(
-                serverId = ServerId("server-1"),
-                channelId = ChannelId("channel-1"),
-                channelType = "channel",
-            )
+        // Make private -> public via SharedChannelEntityStore (e.g. own ChannelSettings action before socket arrives).
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("channel-1"),
+            patch = ChannelEntityPatch(channelType = "channel"),
         )
         runCurrent()
         assertEquals("channel", store.state.value.payload.channelKind)
         assertFalse(store.state.value.payload.memberScopedMentions)
         assertFalse(store.state.value.payload.threadComposerMemberScopedMentions())
 
-        // Refresh after visibility switch must keep "channel" (lastRoutePayload updated, never reverts to "private").
+        // Refresh after visibility switch must keep "channel" (lastRoutePayload updated + canonical overlay never reverts to "private").
         store.accept(SharedThreadIntent.Refresh)
         runCurrent()
         assertEquals("channel", store.state.value.payload.channelKind)
         assertFalse(store.state.value.payload.memberScopedMentions)
 
-        // Cross-server metadata event must be ignored.
-        metadataEvents.tryEmit(
-            ChannelMetadataUpdatedEvent(
-                serverId = ServerId("server-other"),
-                channelId = ChannelId("channel-1"),
-                channelType = "private",
-            )
+        // Cross-server entity patch must be ignored.
+        entityStore.applyPatch(
+            serverId = ServerId("server-other"),
+            channelId = ChannelId("channel-1"),
+            patch = ChannelEntityPatch(channelType = "private"),
         )
         runCurrent()
         assertEquals("channel", store.state.value.payload.channelKind)
 
-        // Live realtime channel:updated switching public -> private updates channelKind and mention scope.
+        // Live realtime channel:updated switching public -> private updates channelKind, mention scope, and entityStore.
         val livePrivate =
             assertIs<RealtimeRefreshRequired>(
                 RealtimeEventMapper().map(
@@ -198,6 +196,18 @@ class ThreadChannelArchiveLiveTest {
                 streamChannelId = "task-conv-1",
                 parentChannelId = "channel-1",
             )
+        val hostEntity =
+            CanonicalChannelEntity(
+                serverId = ServerId("server-1"),
+                channelId = ChannelId("channel-1"),
+                name = "renamed-host",
+                description = "host desc",
+                channelType = "channel",
+            )
+        val afterHostEntity = taskConversation.withCanonicalChannelEntity(hostEntity)
+        assertEquals(RaftTaskConversationChannelKind, afterHostEntity.channelKind)
+        assertEquals("Task #775", afterHostEntity.title)
+        assertEquals("Keep task surface", afterHostEntity.subtitle)
         val afterHostUpdate =
             taskConversation.withChannelMetadataUpdate(
                 channelId = "channel-1",
@@ -210,7 +220,7 @@ class ThreadChannelArchiveLiveTest {
         assertEquals("Task #775", afterHostUpdate.title)
         assertEquals("Keep task surface", afterHostUpdate.subtitle)
 
-        // Cached payload store also patches channel & reply-thread entries in place.
+        // Cached payload store overlays SharedChannelEntityStore onto cached channel & reply-thread reads automatically.
         val provenance = requireNotNull(dataSource.currentReplyCacheProvenance())
         val ownerScopeId = requireNotNull(provenance.threadPayloadOwnerScopeId)
         val replyCached =
@@ -226,7 +236,12 @@ class ThreadChannelArchiveLiveTest {
                 parentChannelKind = "private",
             )
         payloadStore.put("server-1", "thread-1", replyCached, ownerScopeId)
-        payloadStore.applyChannelMetadataUpdated(serverId = "server-1", channelId = "channel-1", channelType = "channel")
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("channel-1"),
+            patch = ChannelEntityPatch(name = "public-cache", channelType = "channel"),
+        )
+        runCurrent()
         assertEquals(
             "channel",
             payloadStore.get(
@@ -236,6 +251,16 @@ class ThreadChannelArchiveLiveTest {
                 provenance.principalId,
                 ownerScopeId,
             )?.channelKind,
+        )
+        assertEquals(
+            "public-cache",
+            payloadStore.get(
+                "server-1",
+                "channel-1",
+                provenance.environmentId,
+                provenance.principalId,
+                ownerScopeId,
+            )?.title,
         )
         assertEquals(
             "channel",
