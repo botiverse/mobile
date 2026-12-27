@@ -2,6 +2,7 @@
 type: fixed
 area: chat
 platforms: [android, ios, desktop]
+pull_request: 7258
 rollout: flag
 flag: mention_nicknames_v0
 ---
