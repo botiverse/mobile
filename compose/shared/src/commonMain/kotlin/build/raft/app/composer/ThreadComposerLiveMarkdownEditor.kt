@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
+import kotlin.concurrent.Volatile
 
 internal const val ThreadComposerLiveMarkdownActiveTestTag = "composer-live-markdown-active"
 
@@ -125,6 +126,8 @@ internal data class LiveMarkdownRenderPlan(
     val spanStyles: List<LiveMarkdownStyledSpan>,
     val paragraphStyles: List<LiveMarkdownParagraphSpan>,
     val outputLength: Int,
+    /** Output-space `[start, end)` ranges of rendered mention units for rounded-pill drawing. */
+    val mentionUnitRanges: List<TextRange> = emptyList(),
 ) {
     fun applyToString(source: String): String {
         if (replacements.isEmpty()) return source
@@ -369,12 +372,13 @@ internal fun buildLiveMarkdownRenderPlan(
         addSpan(mark.from, mark.to, syntaxStyle)
     }
 
-    // Picked mentions: when mention_nicknames_v0 units are active, draw each unit with light fill,
-    // bold nickname, and optional monospace namesake handle; otherwise bold ink matching legacy.
+    // Picked mentions: when mention_nicknames_v0 units are active, record their output ranges for
+    // rounded-sticker pill background drawing (`composerMentionPillBackground`) and apply bold
+    // nickname + optional monospace namesake handle spans without square `SpanStyle.background`.
+    val mentionUnitRanges = ArrayList<TextRange>(drawableMentionUnits.size)
     if (drawableMentionUnits.isNotEmpty()) {
         val chipStyle =
             SpanStyle(
-                background = theme.mentionUnitBackground,
                 fontWeight = FontWeight.Bold,
                 color = theme.mentionColor,
             )
@@ -387,8 +391,9 @@ internal fun buildLiveMarkdownRenderPlan(
             )
         for ((place, unit) in drawableMentionUnits) {
             val start = mapOffset(place.from, isEnd = false)
-            val end = (start + unit.renderedText.length).coerceIn(start, outputLength)
+            val end = mapOffset(place.to, isEnd = true).coerceIn(start, outputLength)
             if (start < end) {
+                mentionUnitRanges += TextRange(start, end)
                 spanStyles += LiveMarkdownStyledSpan(start, end, chipStyle)
                 if (!unit.handle.isNullOrBlank()) {
                     val handleStart = (start + unit.label.length).coerceIn(start, end)
@@ -426,6 +431,7 @@ internal fun buildLiveMarkdownRenderPlan(
         spanStyles = spanStyles,
         paragraphStyles = paragraphStyles,
         outputLength = outputLength,
+        mentionUnitRanges = mentionUnitRanges,
     )
 }
 
@@ -446,6 +452,26 @@ internal class ThreadComposerLiveMarkdownController(
     var activeTypedMentionStart: Int? by mutableStateOf(null)
     var theme: LiveMarkdownEditorTheme by mutableStateOf(initialTheme)
     var rawCopyTracker: ComposerRawCopySelectionTracker? = null
+
+    @Volatile
+    private var lastRenderedMentions: ComposerRenderedMentionSnapshot = ComposerRenderedMentionSnapshot.Empty
+
+    internal val renderedMentionRanges: List<TextRange>
+        get() = lastRenderedMentions.ranges
+
+    internal fun readRenderedMentionSnapshot(): ComposerRenderedMentionSnapshot {
+        // Subscribe the draw phase to controller state so mention-unit toggles invalidate draw
+        // even when transformed text/layout stays unchanged.
+        val units = mentionUnits
+        if (units.isNullOrEmpty()) return ComposerRenderedMentionSnapshot.Empty
+        @Suppress("UNUSED_VARIABLE")
+        val isFocused = focused
+        @Suppress("UNUSED_VARIABLE")
+        val activeComposing = composingRange
+        @Suppress("UNUSED_VARIABLE")
+        val activeTyped = activeTypedMentionStart
+        return lastRenderedMentions
+    }
 
     private var cachedSource: String? = null
     private var cachedSpans: List<LiveMarkdownSpan> = emptyList()
@@ -481,6 +507,7 @@ internal class ThreadComposerLiveMarkdownController(
 
         val source = buffer.asCharSequence().toString()
         if (source.isEmpty()) {
+            lastRenderedMentions = ComposerRenderedMentionSnapshot.Empty
             if (currentUnits != null) {
                 rawCopyTracker?.onOutputTransform(
                     rawSource = source,
@@ -537,6 +564,15 @@ internal class ThreadComposerLiveMarkdownController(
         }
         // Apply styles strictly after all text replacements (TextFieldBuffer.addStyle contract).
         val finalLength = buffer.length
+        lastRenderedMentions =
+            if (plan.mentionUnitRanges.isEmpty()) {
+                ComposerRenderedMentionSnapshot.Empty
+            } else {
+                ComposerRenderedMentionSnapshot(
+                    renderedText = buffer.asCharSequence().toString(),
+                    ranges = plan.mentionUnitRanges,
+                )
+            }
         for (span in plan.spanStyles) {
             if (span.start in 0 until span.end && span.end <= finalLength) {
                 buffer.addStyle(span.style, span.start, span.end)

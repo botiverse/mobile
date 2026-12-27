@@ -1,5 +1,6 @@
 package build.raft.app
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldBuffer
@@ -8,15 +9,27 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import build.raft.app.data.ThreadSendMessageMention
 import build.raft.app.data.normalizeRaftUnicodeNfc
+import build.raft.designsystem.tokens.RaftRadius
 import kotlin.concurrent.Volatile
 
 /**
@@ -823,6 +836,311 @@ internal data class ComposerMentionUnitStyle(
     val handleColor: Color get() = textColor.copy(alpha = MentionNamesakeHandleAlpha)
 }
 
+/**
+ * Snapshot of transformed visual mention ranges produced by an [OutputTransformation] pass, paired
+ * with the exact transformed text so [composerMentionPillBackground] never paints against a stale
+ * [TextLayoutResult] during fast typing, IME commits, or deletions.
+ */
+@Immutable
+internal data class ComposerRenderedMentionSnapshot(
+    val renderedText: String,
+    val ranges: List<TextRange>,
+) {
+    companion object {
+        val Empty = ComposerRenderedMentionSnapshot(renderedText = "", ranges = emptyList())
+    }
+}
+
+// Subtle horizontal breathing room on mention pills without reserving extra advance width;
+// 1.5dp stays narrower than half a space (~1.8-2.2dp on 14-16sp) so adjacent mentions stay distinct.
+internal val ComposerMentionPillHorizontalOutset: Dp = 1.5.dp
+
+// Insets pill top/bottom 1dp inside the line box (matching raft-ui `py-px` / lineHeight - 2dp)
+// so consecutive wrapped lines never visually merge or clip against the text viewport edge.
+internal val ComposerMentionPillVerticalInset: Dp = 1.dp
+
+/**
+ * One rounded-sticker pill rectangle in viewport pixel coordinates (already scroll-translated)
+ * for a single wrapped line segment of a rendered composer mention unit (`box-decoration-clone`).
+ */
+@Immutable
+internal data class ComposerMentionPillRect(
+    val lineIndex: Int,
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+)
+
+/**
+ * Minimal layout-metrics adapter around [TextLayoutResult] so composer mention pill geometry,
+ * wrapping, RTL bounds, scroll translation, and stale-layout guards are unit-tested in `commonTest`.
+ */
+internal interface ComposerMentionTextLayoutMetrics {
+    val text: CharSequence
+    val lineCount: Int
+    val layoutWidth: Float
+
+    fun lineForOffset(offset: Int): Int
+
+    fun lineStart(lineIndex: Int): Int
+
+    fun lineVisibleEnd(lineIndex: Int): Int
+
+    fun lineTop(lineIndex: Int): Float
+
+    fun lineBottom(lineIndex: Int): Float
+
+    fun charLeft(offset: Int): Float
+
+    fun charRight(offset: Int): Float
+
+    fun horizontalPosition(offset: Int, usePrimaryDirection: Boolean): Float
+}
+
+private class ComposeMentionTextLayoutMetrics(
+    private val layout: TextLayoutResult,
+) : ComposerMentionTextLayoutMetrics {
+    override val text: CharSequence
+        get() = layout.layoutInput.text
+
+    override val lineCount: Int
+        get() = layout.lineCount
+
+    override val layoutWidth: Float
+        get() = layout.size.width.toFloat()
+
+    override fun lineForOffset(offset: Int): Int = layout.getLineForOffset(offset)
+
+    override fun lineStart(lineIndex: Int): Int = layout.getLineStart(lineIndex)
+
+    override fun lineVisibleEnd(lineIndex: Int): Int = layout.getLineEnd(lineIndex, visibleEnd = true)
+
+    override fun lineTop(lineIndex: Int): Float = layout.getLineTop(lineIndex)
+
+    override fun lineBottom(lineIndex: Int): Float = layout.getLineBottom(lineIndex)
+
+    override fun charLeft(offset: Int): Float = layout.getBoundingBox(offset).left
+
+    override fun charRight(offset: Int): Float = layout.getBoundingBox(offset).right
+
+    override fun horizontalPosition(offset: Int, usePrimaryDirection: Boolean): Float =
+        layout.getHorizontalPosition(offset, usePrimaryDirection)
+}
+
+internal fun composerRenderedTextMatches(a: CharSequence, b: CharSequence): Boolean {
+    if (a.length != b.length) return false
+    for (i in 0 until a.length) {
+        if (a[i] != b[i]) return false
+    }
+    return true
+}
+
+/**
+ * Computes the translation offset from `TextLayoutResult`'s unscrolled text-layout space into the
+ * visible `innerTextField()` viewport space for [ScrollState.value].
+ */
+internal fun computeComposerMentionScrollOffset(
+    scrollValuePx: Float,
+    singleLine: Boolean,
+    isRtl: Boolean,
+    viewportWidth: Float,
+    layoutWidth: Float,
+): Offset {
+    val scrollX =
+        if (singleLine) {
+            if (isRtl) {
+                viewportWidth - layoutWidth + scrollValuePx
+            } else {
+                -scrollValuePx
+            }
+        } else {
+            0f
+        }
+    val scrollY = if (singleLine) 0f else -scrollValuePx
+    return Offset(scrollX, scrollY)
+}
+
+/**
+ * Computes per-line rounded pill rectangles in visible viewport pixel coordinates for every
+ * rendered mention unit in [snapshot].
+ *
+ * - Guards against stale/mismatched [TextLayoutResult] text or out-of-bounds ranges (never throws).
+ * - Splits wrapped mentions per visual line (`box-decoration-clone`) and trims leading/trailing
+ *   whitespace on each line fragment so wrapped spaces never paint stray slivers.
+ * - Unions per-character glyph bounds (normalizing reversed `left > right` bounds) with a safe
+ *   `horizontalPosition` fallback for degenerate zero-width boxes (LTR, RTL, BiDi, emoji).
+ * - Applies subtle horizontal outset clamped within unscrolled line bounds so rounded corners at
+ *   line start/end stay intact, vertical inset inside `[lineTop, lineBottom]`, scroll translation,
+ *   and viewport culling for completely off-screen rects.
+ */
+internal fun computeComposerMentionPillRects(
+    snapshot: ComposerRenderedMentionSnapshot,
+    metrics: ComposerMentionTextLayoutMetrics,
+    horizontalOutsetPx: Float,
+    verticalInsetPx: Float,
+    viewportWidth: Float,
+    viewportHeight: Float,
+    scrollOffsetX: Float = 0f,
+    scrollOffsetY: Float = 0f,
+    singleLine: Boolean = false,
+): List<ComposerMentionPillRect> {
+    if (snapshot.ranges.isEmpty() || metrics.lineCount <= 0) return emptyList()
+    val layoutText = metrics.text
+    if (layoutText.isEmpty() || !composerRenderedTextMatches(layoutText, snapshot.renderedText)) {
+        return emptyList()
+    }
+    val textLength = layoutText.length
+    val maxUnscrolledRight =
+        when {
+            singleLine -> maxOf(metrics.layoutWidth, viewportWidth)
+            viewportWidth > 0f -> viewportWidth
+            else -> metrics.layoutWidth
+        }
+    val outsetX = horizontalOutsetPx.coerceAtLeast(0f)
+    val insetY = verticalInsetPx.coerceAtLeast(0f)
+    val rects = ArrayList<ComposerMentionPillRect>(snapshot.ranges.size)
+
+    for (range in snapshot.ranges) {
+        val rangeStart = range.min
+        val rangeEnd = range.max
+        if (rangeStart < 0 || rangeEnd > textLength || rangeStart >= rangeEnd) continue
+
+        val firstLine = metrics.lineForOffset(rangeStart).coerceIn(0, metrics.lineCount - 1)
+        val lastLine = metrics.lineForOffset(rangeEnd - 1).coerceIn(firstLine, metrics.lineCount - 1)
+
+        for (line in firstLine..lastLine) {
+            val lineStart = metrics.lineStart(line).coerceIn(0, textLength)
+            val lineEnd = metrics.lineVisibleEnd(line).coerceIn(lineStart, textLength)
+            var segStart = maxOf(rangeStart, lineStart)
+            var segEnd = minOf(rangeEnd, lineEnd)
+            while (segStart < segEnd && layoutText[segStart].isWhitespace()) segStart += 1
+            while (segEnd > segStart && layoutText[segEnd - 1].isWhitespace()) segEnd -= 1
+            if (segStart >= segEnd) continue
+
+            var minLeft = Float.POSITIVE_INFINITY
+            var maxRight = Float.NEGATIVE_INFINITY
+            for (offset in segStart until segEnd) {
+                val rawLeft = metrics.charLeft(offset)
+                val rawRight = metrics.charRight(offset)
+                if (rawLeft.isFinite() && rawRight.isFinite()) {
+                    val lo = minOf(rawLeft, rawRight)
+                    val hi = maxOf(rawLeft, rawRight)
+                    if (hi > lo) {
+                        if (lo < minLeft) minLeft = lo
+                        if (hi > maxRight) maxRight = hi
+                    }
+                }
+            }
+            if (!minLeft.isFinite() || !maxRight.isFinite() || maxRight <= minLeft) {
+                val p1 = metrics.horizontalPosition(segStart, usePrimaryDirection = true)
+                val p2 = metrics.horizontalPosition(segEnd, usePrimaryDirection = true)
+                if (p1.isFinite() && p2.isFinite()) {
+                    minLeft = minOf(p1, p2)
+                    maxRight = maxOf(p1, p2)
+                }
+            }
+            if (!minLeft.isFinite() || !maxRight.isFinite() || maxRight <= minLeft) continue
+
+            val rawLeft = (minLeft - outsetX).coerceAtLeast(0f)
+            val rawRight =
+                if (maxUnscrolledRight > 0f) {
+                    (maxRight + outsetX).coerceAtMost(maxUnscrolledRight)
+                } else {
+                    maxRight + outsetX
+                }
+            if (rawRight <= rawLeft) continue
+
+            val lineTop = metrics.lineTop(line)
+            val lineBottom = metrics.lineBottom(line)
+            if (!lineTop.isFinite() || !lineBottom.isFinite() || lineBottom <= lineTop) continue
+            val effectiveInsetY = insetY.coerceIn(0f, ((lineBottom - lineTop) / 4f).coerceAtLeast(0f))
+            val rawTop = lineTop + effectiveInsetY
+            val rawBottom = lineBottom - effectiveInsetY
+            if (rawBottom <= rawTop) continue
+
+            val left = rawLeft + scrollOffsetX
+            val right = rawRight + scrollOffsetX
+            val top = rawTop + scrollOffsetY
+            val bottom = rawBottom + scrollOffsetY
+
+            if (viewportHeight > 0f && (bottom <= 0f || top >= viewportHeight)) continue
+            if (viewportWidth > 0f && (right <= 0f || left >= viewportWidth)) continue
+
+            rects +=
+                ComposerMentionPillRect(
+                    lineIndex = line,
+                    left = left,
+                    top = top,
+                    right = right,
+                    bottom = bottom,
+                )
+        }
+    }
+    return rects
+}
+
+/**
+ * Draws rounded-sticker (`RaftRadius.Sticker`, 4dp) backgrounds behind rendered composer mention
+ * units inside `BasicTextField`'s `innerTextFieldModifier` wrapper, matching web `rounded-sticker`
+ * + `box-decoration-clone` while staying locked to [scrollState] and clipped to the text viewport.
+ */
+internal fun Modifier.composerMentionPillBackground(
+    enabled: Boolean,
+    renderedMentionsProvider: () -> ComposerRenderedMentionSnapshot,
+    layoutResultProvider: () -> TextLayoutResult?,
+    scrollState: ScrollState,
+    chipBackground: Color,
+    cornerRadius: Dp = RaftRadius.Sticker,
+    horizontalOutset: Dp = ComposerMentionPillHorizontalOutset,
+    verticalInset: Dp = ComposerMentionPillVerticalInset,
+    singleLine: Boolean = false,
+): Modifier {
+    if (!enabled || !chipBackground.isSpecified || chipBackground.alpha <= 0f) return this
+    return drawBehind {
+        val snapshot = renderedMentionsProvider()
+        if (snapshot.ranges.isEmpty()) return@drawBehind
+        val layout = layoutResultProvider() ?: return@drawBehind
+        val metrics = ComposeMentionTextLayoutMetrics(layout)
+        val scrollOffset =
+            computeComposerMentionScrollOffset(
+                scrollValuePx = scrollState.value.toFloat(),
+                singleLine = singleLine,
+                isRtl = layoutDirection == LayoutDirection.Rtl,
+                viewportWidth = size.width,
+                layoutWidth = metrics.layoutWidth,
+            )
+        val rects =
+            computeComposerMentionPillRects(
+                snapshot = snapshot,
+                metrics = metrics,
+                horizontalOutsetPx = horizontalOutset.toPx(),
+                verticalInsetPx = verticalInset.toPx(),
+                viewportWidth = size.width,
+                viewportHeight = size.height,
+                scrollOffsetX = scrollOffset.x,
+                scrollOffsetY = scrollOffset.y,
+                singleLine = singleLine,
+            )
+        if (rects.isEmpty()) return@drawBehind
+        val radiusPx = cornerRadius.toPx().coerceAtLeast(0f)
+        clipRect {
+            for (rect in rects) {
+                val width = rect.right - rect.left
+                val height = rect.bottom - rect.top
+                if (width <= 0f || height <= 0f) continue
+                val clampedRadius = radiusPx.coerceAtMost(minOf(width, height) / 2f)
+                drawRoundRect(
+                    color = chipBackground,
+                    topLeft = Offset(rect.left, rect.top),
+                    size = Size(width, height),
+                    cornerRadius = CornerRadius(clampedRadius, clampedRadius),
+                )
+            }
+        }
+    }
+}
+
 internal data class ComposerCopyReplacement(
     val rawFrom: Int,
     val rawTo: Int,
@@ -987,17 +1305,36 @@ internal class ThreadComposerMentionNicknamesController(
     var style: ComposerMentionUnitStyle by mutableStateOf(initialStyle)
     var rawCopyTracker: ComposerRawCopySelectionTracker? = null
 
+    @Volatile
+    private var lastRenderedMentions: ComposerRenderedMentionSnapshot = ComposerRenderedMentionSnapshot.Empty
+
+    internal val renderedMentionRanges: List<TextRange>
+        get() = lastRenderedMentions.ranges
+
+    internal fun readRenderedMentionSnapshot(): ComposerRenderedMentionSnapshot {
+        // Subscribe the draw phase to mention-unit state so toggles invalidate draw even if
+        // transformed text length stays unchanged (e.g. nickname == handle).
+        if (!enabled || mentionUnits.isEmpty()) return ComposerRenderedMentionSnapshot.Empty
+        @Suppress("UNUSED_VARIABLE")
+        val activeComposing = composingRange
+        @Suppress("UNUSED_VARIABLE")
+        val activeTyped = activeTypedHandleStart
+        return lastRenderedMentions
+    }
+
     val outputTransformation: OutputTransformation = OutputTransformation {
         applyToBuffer(this)
     }
 
     internal fun applyToBuffer(buffer: TextFieldBuffer) {
         if (!enabled) {
+            lastRenderedMentions = ComposerRenderedMentionSnapshot.Empty
             rawCopyTracker?.clear()
             return
         }
         val units = mentionUnits
         if (units.isEmpty()) {
+            lastRenderedMentions = ComposerRenderedMentionSnapshot.Empty
             rawCopyTracker?.onOutputTransform(
                 rawSource = buffer.asCharSequence().toString(),
                 rawSelection = buffer.originalSelection,
@@ -1007,6 +1344,7 @@ internal class ThreadComposerMentionNicknamesController(
         }
         val source = buffer.asCharSequence().toString()
         if (source.isEmpty() || !source.contains('@')) {
+            lastRenderedMentions = ComposerRenderedMentionSnapshot.Empty
             rawCopyTracker?.onOutputTransform(
                 rawSource = source,
                 rawSelection = buffer.originalSelection,
@@ -1025,6 +1363,7 @@ internal class ThreadComposerMentionNicknamesController(
                 activeTypedHandleStart = activeTypedHandleStart,
             )
         if (occurrences.isEmpty()) {
+            lastRenderedMentions = ComposerRenderedMentionSnapshot.Empty
             rawCopyTracker?.onOutputTransform(
                 rawSource = source,
                 rawSelection = buffer.originalSelection,
@@ -1042,9 +1381,10 @@ internal class ThreadComposerMentionNicknamesController(
         )
 
         val currentStyle = style
+        // Rounded-sticker pill background is painted behind text via `composerMentionPillBackground`
+        // rather than square `SpanStyle(background = ...)`.
         val chipBaseStyle =
             SpanStyle(
-                background = currentStyle.chipBackground,
                 fontWeight = FontWeight.Bold,
                 color = currentStyle.textColor,
             )
@@ -1066,12 +1406,14 @@ internal class ThreadComposerMentionNicknamesController(
 
         // Compute final mapped ranges left-to-right and apply chip + namesake handle styles.
         val finalLength = buffer.length
+        val renderedRanges = ArrayList<TextRange>(occurrences.size)
         var delta = 0
         for ((place, unit) in occurrences) {
             val rendered = unit.renderedText
             val start = (place.from + delta).coerceIn(0, finalLength)
             val end = (start + rendered.length).coerceIn(start, finalLength)
             if (start < end) {
+                renderedRanges += TextRange(start, end)
                 buffer.addStyle(chipBaseStyle, start, end)
                 if (!unit.handle.isNullOrBlank()) {
                     val handleStart = (start + unit.label.length).coerceIn(start, end)
@@ -1082,6 +1424,15 @@ internal class ThreadComposerMentionNicknamesController(
             }
             delta += rendered.length - (place.to - place.from)
         }
+        lastRenderedMentions =
+            if (renderedRanges.isEmpty()) {
+                ComposerRenderedMentionSnapshot.Empty
+            } else {
+                ComposerRenderedMentionSnapshot(
+                    renderedText = buffer.asCharSequence().toString(),
+                    ranges = renderedRanges,
+                )
+            }
     }
 }
 

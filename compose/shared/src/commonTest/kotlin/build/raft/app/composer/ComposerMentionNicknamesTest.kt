@@ -1,5 +1,6 @@
 package build.raft.app.composer
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
@@ -9,9 +10,12 @@ import build.raft.app.ComposerMentionAtomicBackspaceExpansion
 import build.raft.app.ComposerMentionAtomicBackspaceState
 import build.raft.app.ComposerMentionCandidate
 import build.raft.app.ComposerMentionEditTracker
+import build.raft.app.ComposerMentionPillRect
+import build.raft.app.ComposerMentionTextLayoutMetrics
 import build.raft.app.ComposerMentionUnit
 import build.raft.app.ComposerRawCopyMapping
 import build.raft.app.ComposerRawCopySelectionTracker
+import build.raft.app.ComposerRenderedMentionSnapshot
 import build.raft.app.ComposerStructuredMentionAgentType
 import build.raft.app.ComposerStructuredMentionExternalType
 import build.raft.app.ComposerStructuredMentionUserType
@@ -29,6 +33,8 @@ import build.raft.app.composerMentionAtomicBackspaceRange
 import build.raft.app.composerMentionPlaces
 import build.raft.app.composerMentionsWritten
 import build.raft.app.composerWrittenMentionHandles
+import build.raft.app.computeComposerMentionPillRects
+import build.raft.app.computeComposerMentionScrollOffset
 import build.raft.app.computeComposerRawCopyMapping
 import build.raft.app.computeComposerRawCopyMappings
 import build.raft.app.data.MENTION_NICKNAMES_FEATURE_FLAG_KEY
@@ -422,9 +428,25 @@ class ComposerMentionNicknamesTest {
                 mentionUnits = units,
                 allMentionHandles = units.keys,
             )
-        assertEquals("hi @Kakyoin and @小林 lin-design!", planOn.applyToString(source))
-        val chipSpans = planOn.spanStyles.filter { it.style.background == theme.mentionUnitBackground && it.style.fontWeight == FontWeight.Bold }
+        val renderedOn = planOn.applyToString(source)
+        assertEquals("hi @Kakyoin and @小林 lin-design!", renderedOn)
+        assertEquals(
+            listOf(TextRange(3, 11), TextRange(16, 30)),
+            planOn.mentionUnitRanges,
+        )
+        assertEquals("@Kakyoin", renderedOn.substring(planOn.mentionUnitRanges[0].start, planOn.mentionUnitRanges[0].end))
+        assertEquals("@小林 lin-design", renderedOn.substring(planOn.mentionUnitRanges[1].start, planOn.mentionUnitRanges[1].end))
+        val chipSpans =
+            planOn.spanStyles.filter {
+                it.style.fontWeight == FontWeight.Bold &&
+                    it.style.color == theme.mentionColor &&
+                    it.style.background == Color.Unspecified
+            }
         assertEquals(2, chipSpans.size)
+        assertTrue(
+            planOn.spanStyles.none { it.style.background == theme.mentionUnitBackground },
+            "Mention chip SpanStyle must not draw square background once rounded pill drawing is active",
+        )
         val handleSpans =
             planOn.spanStyles.filter {
                 it.style.fontFamily == FontFamily.Monospace &&
@@ -433,6 +455,25 @@ class ComposerMentionNicknamesTest {
                     it.style.color == Color.Black.copy(alpha = MentionNamesakeHandleAlpha)
             }
         assertEquals(1, handleSpans.size)
+
+        // Hidden markdown syntax ahead of a mention shifts mentionUnitRanges into exact output coordinates.
+        val mdSource = "**hi** @rose!"
+        val mdPlan =
+            buildLiveMarkdownRenderPlan(
+                source = mdSource,
+                spans = threadComposerLiveMarkdownSpans(mdSource),
+                selection = TextRange(mdSource.length),
+                focused = true,
+                mentionRanges = emptyList(),
+                composingRange = null,
+                theme = theme,
+                mentionUnits = units,
+                allMentionHandles = units.keys,
+            )
+        val mdRendered = mdPlan.applyToString(mdSource)
+        assertEquals("hi @Kakyoin!", mdRendered)
+        assertEquals(listOf(TextRange(3, 11)), mdPlan.mentionUnitRanges)
+        assertEquals("@Kakyoin", mdRendered.substring(mdPlan.mentionUnitRanges[0].start, mdPlan.mentionUnitRanges[0].end))
 
         // Composing range touching `@lin-design` leaves it unreplaced while keeping earlier `@rose` intact.
         val planComposing =
@@ -448,6 +489,333 @@ class ComposerMentionNicknamesTest {
                 allMentionHandles = units.keys,
             )
         assertEquals("hi @Kakyoin and @lin-design!", planComposing.applyToString(source))
+        assertEquals(listOf(TextRange(3, 11)), planComposing.mentionUnitRanges)
+    }
+
+    private class FakeMentionLayoutMetrics(
+        private val lines: List<String>,
+        private val charWidth: Float,
+        private val lineHeight: Float,
+        private val rtlLineWidth: Float? = null,
+        private val reversedCharBounds: Boolean = false,
+        private val degenerateCharBoxes: Boolean = false,
+        override val layoutWidth: Float = rtlLineWidth ?: ((lines.maxOfOrNull { it.length } ?: 0) * charWidth),
+    ) : ComposerMentionTextLayoutMetrics {
+        private val fullText: String = lines.joinToString(separator = "")
+        private val lineStarts: IntArray =
+            IntArray(lines.size).also { starts ->
+                var pos = 0
+                for (i in lines.indices) {
+                    starts[i] = pos
+                    pos += lines[i].length
+                }
+            }
+
+        override val text: CharSequence
+            get() = fullText
+
+        override val lineCount: Int
+            get() = lines.size
+
+        override fun lineForOffset(offset: Int): Int {
+            for (i in lines.indices) {
+                val start = lineStarts[i]
+                val end = start + lines[i].length
+                if (offset < end || i == lines.lastIndex) return i
+            }
+            return 0
+        }
+
+        override fun lineStart(lineIndex: Int): Int = lineStarts[lineIndex]
+
+        override fun lineVisibleEnd(lineIndex: Int): Int {
+            val line = lines[lineIndex]
+            var visible = line.length
+            while (visible > 0 && line[visible - 1].isWhitespace()) visible -= 1
+            return lineStarts[lineIndex] + visible
+        }
+
+        override fun lineTop(lineIndex: Int): Float = lineIndex * lineHeight
+
+        override fun lineBottom(lineIndex: Int): Float = (lineIndex + 1) * lineHeight
+
+        private fun rawLeft(offset: Int): Float {
+            if (degenerateCharBoxes) return 0f
+            val line = lineForOffset(offset)
+            val col = offset - lineStarts[line]
+            val rtl = rtlLineWidth
+            return if (rtl != null) rtl - (col + 1) * charWidth else col * charWidth
+        }
+
+        private fun rawRight(offset: Int): Float {
+            if (degenerateCharBoxes) return 0f
+            val line = lineForOffset(offset)
+            val col = offset - lineStarts[line]
+            val rtl = rtlLineWidth
+            return if (rtl != null) rtl - col * charWidth else (col + 1) * charWidth
+        }
+
+        override fun charLeft(offset: Int): Float = if (reversedCharBounds) rawRight(offset) else rawLeft(offset)
+
+        override fun charRight(offset: Int): Float = if (reversedCharBounds) rawLeft(offset) else rawRight(offset)
+
+        override fun horizontalPosition(offset: Int, usePrimaryDirection: Boolean): Float {
+            val line = lineForOffset(offset.coerceAtMost((fullText.length - 1).coerceAtLeast(0)))
+            val col = offset - lineStarts[line]
+            val rtl = rtlLineWidth
+            return if (rtl != null) rtl - col * charWidth else col * charWidth
+        }
+    }
+
+    @Test
+    fun mentionPillRectsComputeSingleLineClampedEdgesAndMultiLineWrappedSegments() {
+        // 1. Single-line mid-text mention: subtle horizontal outset + vertical inset inside [lineTop, lineBottom].
+        val midText = "hi @Kakyoin ok"
+        val midMetrics = FakeMentionLayoutMetrics(lines = listOf(midText), charWidth = 10f, lineHeight = 24f, layoutWidth = 200f)
+        val midRects =
+            computeComposerMentionPillRects(
+                snapshot = ComposerRenderedMentionSnapshot(renderedText = midText, ranges = listOf(TextRange(3, 11))),
+                metrics = midMetrics,
+                horizontalOutsetPx = 1.5f,
+                verticalInsetPx = 1f,
+                viewportWidth = 200f,
+                viewportHeight = 96f,
+            )
+        assertEquals(
+            listOf(ComposerMentionPillRect(lineIndex = 0, left = 28.5f, top = 1f, right = 111.5f, bottom = 23f)),
+            midRects,
+        )
+
+        // 2. Mention flush with line start (x = 0) and viewport right edge clamps cleanly to [0f, viewportWidth]
+        // so rounded corners are never sliced off by clipRect.
+        val edgeText = "@Kakyoin"
+        val edgeMetrics = FakeMentionLayoutMetrics(lines = listOf(edgeText), charWidth = 10f, lineHeight = 24f, layoutWidth = 80f)
+        val edgeRects =
+            computeComposerMentionPillRects(
+                snapshot = ComposerRenderedMentionSnapshot(renderedText = edgeText, ranges = listOf(TextRange(0, 8))),
+                metrics = edgeMetrics,
+                horizontalOutsetPx = 2f,
+                verticalInsetPx = 1f,
+                viewportWidth = 80f,
+                viewportHeight = 48f,
+            )
+        assertEquals(
+            listOf(ComposerMentionPillRect(lineIndex = 0, left = 0f, top = 1f, right = 80f, bottom = 23f)),
+            edgeRects,
+        )
+
+        // 3. Multi-line wrapped mention (`box-decoration-clone`): each wrapped line gets its own rounded rect,
+        // trailing space on line 0 is excluded, and vertical inset leaves a clean gap between line 0 and line 1.
+        // Line 0: "hi @Long " (0..9, visibleEnd 8 -> "@Long" is 3..8 -> [30, 80])
+        // Line 1: "Name ok"   (9..16 -> "Name" is 9..13 -> [0, 40])
+        val wrappedLines = listOf("hi @Long ", "Name ok")
+        val wrappedText = wrappedLines.joinToString("")
+        val wrappedMetrics = FakeMentionLayoutMetrics(lines = wrappedLines, charWidth = 10f, lineHeight = 24f, layoutWidth = 120f)
+        val wrappedRects =
+            computeComposerMentionPillRects(
+                snapshot = ComposerRenderedMentionSnapshot(renderedText = wrappedText, ranges = listOf(TextRange(3, 13))),
+                metrics = wrappedMetrics,
+                horizontalOutsetPx = 1.5f,
+                verticalInsetPx = 1f,
+                viewportWidth = 120f,
+                viewportHeight = 96f,
+            )
+        assertEquals(
+            listOf(
+                ComposerMentionPillRect(lineIndex = 0, left = 28.5f, top = 1f, right = 81.5f, bottom = 23f),
+                ComposerMentionPillRect(lineIndex = 1, left = 0f, top = 25f, right = 41.5f, bottom = 47f),
+            ),
+            wrappedRects,
+        )
+        assertTrue(wrappedRects[0].bottom < wrappedRects[1].top, "Adjacent wrapped pill rects must not collide vertically")
+    }
+
+    @Test
+    fun mentionPillRectsHandleRtlReversedBoundsFallbackAndScrollViewportTranslation() {
+        // 1. RTL + reversed left/right char bounds normalize cleanly to [minLeft, maxRight].
+        val rtlText = "@مرحبا"
+        val rtlMetrics =
+            FakeMentionLayoutMetrics(
+                lines = listOf(rtlText),
+                charWidth = 10f,
+                lineHeight = 24f,
+                rtlLineWidth = 100f,
+                reversedCharBounds = true,
+            )
+        val rtlRects =
+            computeComposerMentionPillRects(
+                snapshot = ComposerRenderedMentionSnapshot(renderedText = rtlText, ranges = listOf(TextRange(0, 6))),
+                metrics = rtlMetrics,
+                horizontalOutsetPx = 1.5f,
+                verticalInsetPx = 1f,
+                viewportWidth = 100f,
+                viewportHeight = 48f,
+            )
+        assertEquals(
+            listOf(ComposerMentionPillRect(lineIndex = 0, left = 38.5f, top = 1f, right = 100f, bottom = 23f)),
+            rtlRects,
+        )
+
+        // 2. Degenerate zero-width glyph boxes fall back safely to horizontalPosition.
+        val fallbackMetrics =
+            FakeMentionLayoutMetrics(
+                lines = listOf("@rose"),
+                charWidth = 10f,
+                lineHeight = 22f,
+                degenerateCharBoxes = true,
+                layoutWidth = 100f,
+            )
+        val fallbackRects =
+            computeComposerMentionPillRects(
+                snapshot = ComposerRenderedMentionSnapshot(renderedText = "@rose", ranges = listOf(TextRange(0, 5))),
+                metrics = fallbackMetrics,
+                horizontalOutsetPx = 1.5f,
+                verticalInsetPx = 1f,
+                viewportWidth = 100f,
+                viewportHeight = 44f,
+            )
+        assertEquals(
+            listOf(ComposerMentionPillRect(lineIndex = 0, left = 0f, top = 1f, right = 51.5f, bottom = 21f)),
+            fallbackRects,
+        )
+
+        // 3. Multiline vertical scroll translation & viewport culling:
+        // 4 lines of 24px each (total 96px) inside a 48px viewport scrolled down by 30px.
+        // Line 0 (top 1..23 -> -29..-7) is culled above viewport.
+        // Line 1 (top 25..47 -> -5..17) is partially visible (kept for clipRect).
+        // Line 2 (top 49..71 -> 19..41) is fully visible.
+        // Line 3 (top 73..95 -> 43..65) is partially visible at bottom (kept for clipRect).
+        val scrollLines = listOf("@a0\n", "@a1\n", "@a2\n", "@a3")
+        val scrollText = scrollLines.joinToString("")
+        val scrollMetrics = FakeMentionLayoutMetrics(lines = scrollLines, charWidth = 10f, lineHeight = 24f, layoutWidth = 100f)
+        val scrollOffset =
+            computeComposerMentionScrollOffset(
+                scrollValuePx = 30f,
+                singleLine = false,
+                isRtl = false,
+                viewportWidth = 100f,
+                layoutWidth = 100f,
+            )
+        assertEquals(Offset(0f, -30f), scrollOffset)
+        val scrolledRects =
+            computeComposerMentionPillRects(
+                snapshot =
+                    ComposerRenderedMentionSnapshot(
+                        renderedText = scrollText,
+                        ranges = listOf(TextRange(0, 3), TextRange(4, 7), TextRange(8, 11), TextRange(12, 15)),
+                    ),
+                metrics = scrollMetrics,
+                horizontalOutsetPx = 1.5f,
+                verticalInsetPx = 1f,
+                viewportWidth = 100f,
+                viewportHeight = 48f,
+                scrollOffsetX = scrollOffset.x,
+                scrollOffsetY = scrollOffset.y,
+                singleLine = false,
+            )
+        assertEquals(
+            listOf(
+                ComposerMentionPillRect(lineIndex = 1, left = 0f, top = -5f, right = 31.5f, bottom = 17f),
+                ComposerMentionPillRect(lineIndex = 2, left = 0f, top = 19f, right = 31.5f, bottom = 41f),
+                ComposerMentionPillRect(lineIndex = 3, left = 0f, top = 43f, right = 31.5f, bottom = 65f),
+            ),
+            scrolledRects,
+        )
+
+        // 4. Single-line horizontal scroll offset (LTR and RTL).
+        assertEquals(
+            Offset(-25f, 0f),
+            computeComposerMentionScrollOffset(
+                scrollValuePx = 25f,
+                singleLine = true,
+                isRtl = false,
+                viewportWidth = 100f,
+                layoutWidth = 160f,
+            ),
+        )
+        assertEquals(
+            Offset(-35f, 0f),
+            computeComposerMentionScrollOffset(
+                scrollValuePx = 25f,
+                singleLine = true,
+                isRtl = true,
+                viewportWidth = 100f,
+                layoutWidth = 160f,
+            ),
+        )
+    }
+
+    @Test
+    fun mentionPillRectsGuardStaleLayoutsOutOfBoundsRangesAndDegenerateLinesSafely() {
+        val text = "hi @Kakyoin"
+        val metrics = FakeMentionLayoutMetrics(lines = listOf(text), charWidth = 10f, lineHeight = 24f, layoutWidth = 150f)
+
+        // Stale TextLayoutResult with shorter or longer text returns emptyList with zero exceptions.
+        assertTrue(
+            computeComposerMentionPillRects(
+                snapshot = ComposerRenderedMentionSnapshot(renderedText = "hi @Kakyoin extra", ranges = listOf(TextRange(3, 17))),
+                metrics = metrics,
+                horizontalOutsetPx = 1.5f,
+                verticalInsetPx = 1f,
+                viewportWidth = 150f,
+                viewportHeight = 48f,
+            ).isEmpty(),
+        )
+        // Same length but diverged content (e.g. rapid replacement before layout catches up) returns emptyList.
+        assertTrue(
+            computeComposerMentionPillRects(
+                snapshot = ComposerRenderedMentionSnapshot(renderedText = "hi @Different", ranges = listOf(TextRange(3, 13))),
+                metrics = FakeMentionLayoutMetrics(lines = listOf("hi @Kakyoin!!"), charWidth = 10f, lineHeight = 24f),
+                horizontalOutsetPx = 1.5f,
+                verticalInsetPx = 1f,
+                viewportWidth = 150f,
+                viewportHeight = 48f,
+            ).isEmpty(),
+        )
+        // Empty layout returns emptyList.
+        assertTrue(
+            computeComposerMentionPillRects(
+                snapshot = ComposerRenderedMentionSnapshot(renderedText = text, ranges = listOf(TextRange(3, 11))),
+                metrics = FakeMentionLayoutMetrics(lines = emptyList(), charWidth = 10f, lineHeight = 24f),
+                horizontalOutsetPx = 1.5f,
+                verticalInsetPx = 1f,
+                viewportWidth = 150f,
+                viewportHeight = 48f,
+            ).isEmpty(),
+        )
+        // Out-of-bounds & empty ranges are skipped without throwing while valid & reversed ranges still compute.
+        val guardedRects =
+            computeComposerMentionPillRects(
+                snapshot =
+                    ComposerRenderedMentionSnapshot(
+                        renderedText = text,
+                        ranges = listOf(TextRange(50, 60), TextRange(3, 3), TextRange(5, 99), TextRange(11, 3)),
+                    ),
+                metrics = metrics,
+                horizontalOutsetPx = 1.5f,
+                verticalInsetPx = 1f,
+                viewportWidth = 150f,
+                viewportHeight = 48f,
+            )
+        assertEquals(
+            listOf(ComposerMentionPillRect(lineIndex = 0, left = 28.5f, top = 1f, right = 111.5f, bottom = 23f)),
+            guardedRects,
+        )
+        // Short line height clamps vertical inset so pill height stays positive.
+        val tightMetrics = FakeMentionLayoutMetrics(lines = listOf("@a"), charWidth = 10f, lineHeight = 2f, layoutWidth = 40f)
+        val tightRects =
+            computeComposerMentionPillRects(
+                snapshot = ComposerRenderedMentionSnapshot(renderedText = "@a", ranges = listOf(TextRange(0, 2))),
+                metrics = tightMetrics,
+                horizontalOutsetPx = 1.5f,
+                verticalInsetPx = 4f,
+                viewportWidth = 40f,
+                viewportHeight = 20f,
+            )
+        assertEquals(
+            listOf(ComposerMentionPillRect(lineIndex = 0, left = 0f, top = 0.5f, right = 21.5f, bottom = 1.5f)),
+            tightRects,
+        )
     }
 
     @Test
