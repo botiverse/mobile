@@ -41,4 +41,6 @@ data class AgentMigrationComputer(
     val runtimeDetectionPending: Boolean = false,
     /** Session-observed offline timestamp ms (`SharedComputersServerSlice.offlineObservedAtMs[id]`). */
     val offlineObservedAtMs: Long? = null,
+    /** False when this Computer's allowed-users list refuses the viewer (`canPlaceAgents: false`, slock #19911). */
+    val canPlaceAgents: Boolean = true,
 )

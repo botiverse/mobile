@@ -1730,7 +1730,12 @@ data class AgentDetailSummary(
      * [runtime] / [model] (web AgentProfileInfo `runningConfigHint`, botiverse/slock #13372).
      */
     val runningRuntime: String? = null,
-    val runningModel: String? = null
+    val runningModel: String? = null,
+    /**
+     * Computers that refused to take this agent while it is on none (`GET /api/agents/:id`
+     * `notTakenBy`, slock #19904/#19911, `computer_allowed_users_v0`). Empty when absent.
+     */
+    val notTakenBy: List<AgentNotTakenBy> = emptyList()
 )
 
 data class AgentCreatorSummary(
@@ -2779,7 +2784,9 @@ data class SettingsComputerSnapshot(
     /** Codex Realtime voice calls on this Computer (`MachineCodexRealtimeVoiceFields`): live machine state, false when absent. */
     val codexRealtimeVoice: Boolean = false,
     /** Cloud Computer state (`MachineCloudStateFields`, slock #20235): `asleep`, `waking`, `error`, `running`, etc.; null when absent. */
-    val cloudState: String? = null
+    val cloudState: String? = null,
+    /** Computer allowed-users placement hint (`MachinePlacementFields`, slock #19911): false when this Computer's list refuses the viewer. */
+    val canPlaceAgents: Boolean = true
 )
 
 /**

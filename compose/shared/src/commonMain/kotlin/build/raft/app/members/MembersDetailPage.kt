@@ -48,6 +48,7 @@ import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.app.base.Utils
 import build.raft.app.canSeeAgentMigrationLog
+import build.raft.app.rememberComputerAllowedUsersFlag
 import build.raft.app.base.BridgeModule
 import build.raft.app.data.isOpening
 import build.raft.app.data.AGENT_MIGRATION_HOSTED_FEATURE_FLAG_KEY
@@ -80,6 +81,9 @@ import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.data.HomeDirectMessageRow
 import build.raft.app.data.MemberRepository
 import build.raft.app.data.OpenDirectMessageResult
+import build.raft.app.data.RealtimeGuardedActiveThreadSink
+import build.raft.app.data.RealtimeRefreshRequired
+import build.raft.app.data.RealtimeRefreshScope
 import build.raft.app.data.SharedAgentDetailActions
 import build.raft.app.data.SharedAgentDetailIntent
 import build.raft.app.data.SharedAgentDetailLoadStatus
@@ -1535,6 +1539,54 @@ internal fun MemberDetailPageContent(
                             accountId = current.currentUserId.orEmpty(),
                             serverId = current.server.id.value,
                         )
+                    val computerAllowedUsersEnabled =
+                        rememberComputerAllowedUsersFlag(
+                            serverFeatureFlags = provider.serverFeatureFlags,
+                            environmentId = provider.apiEnvironmentStore.current().apiBaseUrl,
+                            accountId = current.currentUserId.orEmpty(),
+                            serverId = current.server.id.value,
+                        )
+                    val agentAwaitsComputerForNotTaken =
+                        computerAllowedUsersEnabled &&
+                            membersAgentAwaitsComputer(
+                                machineId = selectedAgentDetail.summary?.machineId ?: member.membersComputerId,
+                                deleted =
+                                    !selectedAgentDetail.summary?.deletedAt.isNullOrBlank() ||
+                                        !member.agentDeletedAt.isNullOrBlank(),
+                                isExternalAgent = member.isExternal,
+                                runtime = selectedAgentDetail.summary?.runtime,
+                                managedByApp =
+                                    !selectedAgentDetail.summary?.managedByAppInstallId.isNullOrBlank() ||
+                                        !member.managedByAppInstallId.isNullOrBlank(),
+                                isBoundedPublicProjection =
+                                    !current.accessMode.allowsPrivateAgentSurfaces ||
+                                        (selectedAgentDetail.summary?.profileProjection?.takeIf { it.isNotBlank() }
+                                            ?: member.profileProjection) == "channel_summary",
+                            )
+                    DisposableEffect(
+                        provider.realtimeDomainEventOwner,
+                        current.server.id.value,
+                        member.id.value,
+                        agentAwaitsComputerForNotTaken,
+                    ) {
+                        val realtime = provider.realtimeDomainEventOwner
+                        if (!agentAwaitsComputerForNotTaken || realtime == null) {
+                            return@DisposableEffect onDispose {}
+                        }
+                        val targetServerId = current.server.id.value
+                        val sink =
+                            RealtimeGuardedActiveThreadSink { eventServerId, event ->
+                                if (
+                                    eventServerId == targetServerId &&
+                                    event is RealtimeRefreshRequired &&
+                                    event.scope == RealtimeRefreshScope.Machines
+                                ) {
+                                    localAgentDetailRefreshKey += 1
+                                }
+                            }
+                        realtime.registerGuardedActiveThreadSink(sink)
+                        onDispose { realtime.unregisterGuardedActiveThreadSink(sink) }
+                    }
                     val reminderRunsEnabled =
                         rememberReminderRunsFlag(
                             serverFeatureFlags = provider.serverFeatureFlags,
@@ -1903,6 +1955,14 @@ internal fun MemberDetailPageContent(
                                 }
                             },
                             onOpenComputer = onOpenComputer,
+                            onOpenComputerById = { machineId ->
+                                settingsComputerRouteIdentity(current.server.id.value, machineId)?.let { target ->
+                                    pager.openSettingsComputerPage(
+                                        storeScope = provider.storeScope,
+                                        target = target,
+                                    )
+                                }
+                            },
                             onOpenManagedApp = onOpenManagedApp,
                             onCopyMemberId = {
                                 provider.copyMemberId(member, memberIdCopied)
@@ -2036,6 +2096,7 @@ internal fun MemberDetailPageContent(
                             // The agent's DM settings: only where the reader may see the private tabs.
                             agentDmPolicyEnabled = agentDmPolicyEnabled && current.accessMode.allowsPrivateAgentSurfaces,
                             agentServerMoveEnabled = agentServerMoveEnabled && current.accessMode.allowsPrivateAgentSurfaces,
+                            computerAllowedUsersEnabled = computerAllowedUsersEnabled,
                             onAgentPanelTabOrderChange = { orderedTabs ->
                                 val previousOrder = agentPanelTabOrder
                                 val nextOrder = orderedTabs.toMembersAgentPanelTabOrderWireKeys()

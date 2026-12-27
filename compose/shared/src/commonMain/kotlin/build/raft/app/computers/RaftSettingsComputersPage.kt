@@ -40,6 +40,7 @@ import build.raft.app.data.ComputerRuntimeRescanResult
 import build.raft.app.data.DataResult
 import build.raft.app.data.isRuntimeDeprecatedOnServer
 import build.raft.app.data.NetworkComputerHandoverRepository
+import build.raft.app.data.NetworkComputerPlacementRepository
 import build.raft.app.data.NetworkComputerPrivateNetworkGrantsRepository
 import build.raft.app.data.RaftAgentCreateEntry
 import build.raft.app.data.RaftRackUsageLinesMemory
@@ -3496,6 +3497,74 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
         remember(sharedStores.serverFeatureFlags, workerV1FlagServerId, workerV1FlagRevision) {
             sharedStores.serverFeatureFlags.isWorkerV1Enabled(workerV1FlagServerId)
         }
+    val computerAllowedUsersEnabled =
+        rememberComputerAllowedUsersFlag(
+            serverFeatureFlags = sharedStores.serverFeatureFlags,
+            environmentId = sharedStores.apiEnvironmentStore.current().apiBaseUrl,
+            accountId = routeOwner?.accountId.orEmpty(),
+            serverId = rescanServerId,
+        )
+    val placementRepository =
+        remember(sharedStores, environment.storeScope) {
+            NetworkComputerPlacementRepository(sharedStores.networkClient(environment.storeScope))
+        }
+    val placementController =
+        remember(placementRepository, procJobsServerId, target.machineId) {
+            RaftComputerPlacementController(repository = placementRepository)
+        }
+    val placementRealtimeOwner =
+        remember(sharedStores, environment.storeScope) {
+            sharedStores.realtimeDomainEventOwner(environment.storeScope)
+        }
+    rememberComputerPlacementEffect(
+        controller = placementController,
+        serverId = procJobsServerId?.let(::ServerId),
+        machineId = target.machineId,
+        enabled = computerAllowedUsersEnabled && computerIsManaged,
+        refreshTick = procJobsRefreshTick,
+        realtimeOwner = placementRealtimeOwner,
+    )
+    val placementChangeFailedFallback = stringResource(Res.string.settings_computers_placement_change_failed)
+    val placementBinding =
+        RaftComputerPlacementBinding(
+            enabled = computerAllowedUsersEnabled,
+            placement = placementController.placement,
+            choosingMode = placementController.choosingMode,
+            saving = placementController.saving,
+            modeError = placementController.modeError,
+            listError = placementController.listError,
+            onSetMode = { mode ->
+                procJobsScope.launch {
+                    placementController.setMode(
+                        serverId = procJobsServerId?.let(::ServerId),
+                        machineId = target.machineId,
+                        mode = mode,
+                        fallbackError = placementChangeFailedFallback,
+                    )
+                }
+            },
+            onAddUser = { userId ->
+                procJobsScope.launch {
+                    placementController.addUser(
+                        serverId = procJobsServerId?.let(::ServerId),
+                        machineId = target.machineId,
+                        userId = userId,
+                        fallbackError = placementChangeFailedFallback,
+                    )
+                }
+            },
+            onRemoveUser = { userId ->
+                procJobsScope.launch {
+                    placementController.removeUser(
+                        serverId = procJobsServerId?.let(::ServerId),
+                        machineId = target.machineId,
+                        userId = userId,
+                        fallbackError = placementChangeFailedFallback,
+                    )
+                }
+            },
+            onOpenAgentById = ::openAgentProfile,
+        )
     val rescanComputersApi =
         remember(sharedStores, environment.storeScope) {
             RaftComputersApiClient(RaftComputersNetworkApi(sharedStores.networkClient(environment.storeScope)))
@@ -3667,6 +3736,7 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
                 othersAgentsRepository = othersAgentsRepository,
                 workerV1Enabled = workerV1Enabled,
                 privateNetworkGrants = privateNetworkGrantsController.state,
+                placementBinding = placementBinding,
                 onCopyCommand = environment.settingsCapabilities::tryBridgeCopyToClipboard,
             )
         }
@@ -3777,6 +3847,8 @@ internal fun RaftSettingsComputerDetailContent(
     workerV1Enabled: Boolean = false,
     /** Private-network grants in force on this server (`GET /api/integrations/private-network-grants?machineId=<id>`, slock #19057/#19081). */
     privateNetworkGrants: ComputerPrivateNetworkGrants = ComputerPrivateNetworkGrants.Empty,
+    /** Who can put agents on this Computer (`computer_allowed_users_v0`, slock #19911); null hides the section. */
+    placementBinding: RaftComputerPlacementBinding? = null,
     /** Copies a Computer command directly and reports whether the clipboard write succeeded. */
     onCopyCommand: ((String) -> Boolean)? = null,
 ) {
@@ -3833,6 +3905,7 @@ internal fun RaftSettingsComputerDetailContent(
                     othersAgentsRepository = othersAgentsRepository,
                     workerV1Enabled = workerV1Enabled,
                     privateNetworkGrants = privateNetworkGrants,
+                    placementBinding = placementBinding,
                     onCopyCommand = onCopyCommand,
                 )
         }
@@ -3867,6 +3940,7 @@ private fun RaftComputerDetailBody(
     othersAgentsRepository: ComputerOthersAgentsRepository? = null,
     workerV1Enabled: Boolean = false,
     privateNetworkGrants: ComputerPrivateNetworkGrants = ComputerPrivateNetworkGrants.Empty,
+    placementBinding: RaftComputerPlacementBinding? = null,
     onCopyCommand: ((String) -> Boolean)? = null,
 ) {
     val computer = model.computer
@@ -4229,6 +4303,16 @@ private fun RaftComputerDetailBody(
                     Spacer(Modifier.height(8.dp))
                     RaftComputerReleaseNotesLink(notes)
                 }
+            }
+        }
+        if (placementBinding != null && shouldShowComputerPlacementSection(placementBinding.enabled, snapshot.computer.isComputer, placementBinding.placement)) {
+            item(key = "computer-placement") {
+                RaftComputerPlacementSection(
+                    binding = placementBinding,
+                    members = ownerMembers,
+                    currentUserId = snapshot.currentUserId,
+                    serverId = serverId,
+                )
             }
         }
         if (shouldShowComputerWorkerRuntimesSection(workerV1Enabled, snapshot.computer)) {

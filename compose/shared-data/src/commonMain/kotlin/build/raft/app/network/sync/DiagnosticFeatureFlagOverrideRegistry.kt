@@ -9,6 +9,7 @@ import build.raft.app.data.AGENT_PROFILE_V2_FEATURE_FLAG_KEY
 import build.raft.app.data.REMINDER_RUNS_FEATURE_FLAG_KEY
 import build.raft.app.data.AGENT_DM_POLICY_FEATURE_FLAG_KEY
 import build.raft.app.data.AGENT_SERVER_MOVE_FEATURE_FLAG_KEY
+import build.raft.app.data.COMPUTER_ALLOWED_USERS_FEATURE_FLAG_KEY
 import build.raft.app.data.DICTATION_VOICE_PROCESSING_V0_FEATURE_FLAG_KEY
 import build.raft.app.data.MOBILE_ACTIVITY_STABLE_ORDER_FEATURE_FLAG_KEY
 import build.raft.app.data.MOBILE_IOS_NATIVE_TEXT_INPUT_FEATURE_FLAG_KEY
@@ -521,6 +522,12 @@ class DiagnosticFeatureFlagOverrideRegistry(
                 nowMillis = nowMillis,
                 expiryScheduler = expiryScheduler,
                 onChanged = { bumpRevision(AGENT_SERVER_MOVE_FEATURE_FLAG_KEY) },
+            ),
+            ServerExactDiagnosticFeatureFlagConsumer(
+                key = COMPUTER_ALLOWED_USERS_FEATURE_FLAG_KEY,
+                nowMillis = nowMillis,
+                expiryScheduler = expiryScheduler,
+                onChanged = { bumpRevision(COMPUTER_ALLOWED_USERS_FEATURE_FLAG_KEY) },
             ),
         ).associateBy { it.key }
 

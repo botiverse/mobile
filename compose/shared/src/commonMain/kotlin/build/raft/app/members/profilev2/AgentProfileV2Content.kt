@@ -49,6 +49,7 @@ import build.raft.app.currentRaftTimeContextProvider
 import build.raft.app.data.AGENT_PROFILE_V2_FEATURE_FLAG_KEY
 import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.AgentDetailSummary
+import build.raft.app.data.AgentNotTakenBy
 import build.raft.app.data.AgentWorkerOpenTimeline
 import build.raft.app.data.AgentMigrationState
 import build.raft.app.data.AgentUsageRange
@@ -98,6 +99,7 @@ import build.raft.app.members.MembersAgentDetailVisualMode
 import build.raft.app.members.MembersAgentDiagnosticActionState
 import build.raft.app.members.MembersAgentHostedRuntimeSection
 import build.raft.app.members.MembersAgentMigrationBinding
+import build.raft.app.members.MembersAgentNotTakenNotice
 import build.raft.app.members.MembersAgentOfflineComputerInputs
 import build.raft.app.members.MembersAgentPanelNotice
 import build.raft.app.members.MembersAgentStartErrorNotice
@@ -282,6 +284,8 @@ internal class AgentProfileV2Inputs(
     val onRefreshServerMove: () -> Unit = {},
     val onOpenServerMove: (() -> Unit)? = null,
     val serverMoveExpandComputerTick: Int = 0,
+    val notTakenBy: List<AgentNotTakenBy> = emptyList(),
+    val canEditMachines: Boolean = false,
 )
 
 /**
@@ -795,10 +799,13 @@ private fun ColumnScope.AgentProfileV2RootPage(
         )
     val showDescriptionBlock =
         !description.isNullOrBlank() || (canEdit && !inputs.managedByApp)
+    val showNotTakenBlock =
+        inputs.notTakenBy.isNotEmpty() && !inputs.deleted && !inputs.isBoundedPublicProjection && !inputs.managedByApp
     val rowsItemIndex =
         1 +
             (if (showStateNoticeBlock) 1 else 0) +
             (if (showDescriptionBlock) 1 else 0) +
+            (if (showNotTakenBlock) 1 else 0) +
             (if (!inputs.deleted && !inputs.managedByApp) 2 else 0) +
             (if (inputs.deleted && inputs.canViewPrivate) 1 else 0) +
             (if (!inputs.deleted && !inputs.isBoundedPublicProjection && !inputs.managedByApp) 1 else 0)
@@ -854,6 +861,23 @@ private fun ColumnScope.AgentProfileV2RootPage(
                 AgentProfileV2Description(
                     text = description,
                     onAdd = if (canEdit && !inputs.managedByApp) onOpenEditProfile else null,
+                    modifier = Modifier.padding(horizontal = MembersAgentProfileInset),
+                )
+            }
+        }
+
+        if (showNotTakenBlock) {
+            val serverMembers =
+                inputs.currentServerId?.trim()?.takeIf { it.isNotEmpty() }?.let { sid ->
+                    inputs.serverMembersState.entryFor(ServerId(sid))?.members.orEmpty()
+                }.orEmpty()
+            item(key = "agent-v2-${member.id.value}-not-taken") {
+                MembersAgentNotTakenNotice(
+                    entries = inputs.notTakenBy,
+                    currentUserId = inputs.currentUserId,
+                    canEditMachines = inputs.canEditMachines,
+                    serverMembers = serverMembers,
+                    onOpenComputerById = inputs.actions.onOpenComputerById,
                     modifier = Modifier.padding(horizontal = MembersAgentProfileInset),
                 )
             }

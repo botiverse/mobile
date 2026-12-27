@@ -27,6 +27,10 @@ package build.raft.app
     val controlledByCurrentUser: Boolean? = null,
     /** Cloud Computer state (`MachineCloudStateFields`, slock #20235): `asleep`, `waking`, `error`, `running`, etc.; null when absent. */
     val cloudState: String? = null,
+    /** False when this Computer's allowed-users list refuses the viewer (`canPlaceAgents: false`, slock #19911). */
+    val canPlaceAgents: Boolean = true,
+    /** Display name (else handle) of who attached this Computer (`creator`), for refusal copy ("lin can add you"). */
+    val creatorName: String? = null,
 )
 
 @RaftCoreInternalApi data class SharedCreateAgentRuntimeModelOption(

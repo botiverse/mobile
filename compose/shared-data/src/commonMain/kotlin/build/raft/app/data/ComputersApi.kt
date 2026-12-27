@@ -1346,7 +1346,14 @@ sealed interface ComputerProcJobStopResult {
      * slock #20235): `asleep`, `waking`, `error`, `running`, etc. Present only for the server's Cloud
      * Computer while `cloud_computer_v0` is on; absent (null) for every other machine and older servers.
      */
-    val cloudState: String? = null
+    val cloudState: String? = null,
+    /**
+     * Computer allowed-users placement hint (`GET /api/servers/:id/machines` `canPlaceAgents`,
+     * shared `MachinePlacementFields`, slock #19911): false only when this Computer's list keeps
+     * the viewer from putting agents there while `computer_allowed_users_v0` is on; absent (true)
+     * everywhere else (allowed, flag off, or older server). Live state also emitted on sync rows.
+     */
+    val canPlaceAgents: Boolean = true
 )
 
 /**
@@ -1753,7 +1760,11 @@ private data class ComputerDto(
     // routes/servers.ts buildMachineList): `asleep`, `waking`, `error`, `running`, etc. Absent/null for every
     // other machine, when `cloud_computer_v0` is off, and on older servers. Plain string so unknown future states
     // decode cleanly and read as none.
-    val cloudState: String? = null
+    val cloudState: String? = null,
+    // Computer allowed-users placement hint (slock #19911, packages/shared/src/computerPlacement.ts
+    // `MachinePlacementFields`, routes/servers.ts buildMachineList): `false` only when this Computer's
+    // list keeps the viewer from putting agents there; absent (null) everywhere else.
+    val canPlaceAgents: Boolean? = null
 )
 
 /** Outcome of `POST /servers/:id/machines/:machineId/runtimes/rescan` (slock #16477). */
@@ -2140,7 +2151,8 @@ private fun ComputerDto.toSummary(): ComputerSummary? {
             workerRuntimesChangeBy?.trim()?.takeIf { it == "owner_or_admin" || it == "any_member" },
         voiceWorker = voiceWorker == true,
         codexRealtimeVoice = codexRealtimeVoice == true,
-        cloudState = cloudState?.trim()?.takeIf { it.isNotBlank() }
+        cloudState = cloudState?.trim()?.takeIf { it.isNotBlank() },
+        canPlaceAgents = canPlaceAgents != false
     )
 }
 

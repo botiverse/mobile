@@ -43,6 +43,7 @@ internal fun migrationCopyResource(copy: MigrationCopy): StringResource =
         MigrationCopy.ErrorTargetNotInServer -> Res.string.agent_migration_error_target_not_in_server
         MigrationCopy.ErrorTargetMatchesSource -> Res.string.agent_migration_error_target_matches_source
         MigrationCopy.ErrorCapabilityInsufficient -> Res.string.agent_migration_error_capability_insufficient
+        MigrationCopy.ErrorTargetNotAllowed -> Res.string.agent_migration_error_target_not_allowed
         MigrationCopy.ErrorSourceOffline -> Res.string.agent_migration_error_source_offline
         MigrationCopy.ErrorSourceOfflineNamed -> Res.string.agent_migration_error_source_offline_named
         MigrationCopy.ErrorTargetOffline -> Res.string.agent_migration_error_target_offline

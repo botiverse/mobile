@@ -400,6 +400,8 @@ internal class MembersDetailActions(
     /** A Message tap waits on the server: the button shows its loading state. */
     val directMessageOpening: Boolean = false,
     val onOpenComputer: (() -> Unit)? = null,
+    /** Opens any Computer by its machineId (e.g. from the agent not-taken notice); null leaves names unlinked. */
+    val onOpenComputerById: ((String) -> Unit)? = null,
     /** Opens an App bot's owning App installed detail (`?installed_app=`, slock #14286); null when unavailable. */
     val onOpenManagedApp: (() -> Unit)? = null,
     val onCopyMemberId: () -> Unit,
@@ -473,6 +475,8 @@ internal class MembersAgentDetailPresentation(
     val agentDmPolicyEnabled: Boolean = false,
     /** `agent_server_move_v0` on for this server: Move to another server entry & archived Moved to row. */
     val agentServerMoveEnabled: Boolean = false,
+    /** `computer_allowed_users_v0` on for this server: shows which Computers did not take this agent. */
+    val computerAllowedUsersEnabled: Boolean = false,
 )
 
 @Composable
@@ -1711,6 +1715,28 @@ internal fun MembersDetailContent(
             if (member.kind == MemberKind.Agent) build.raft.app.data.RaftRuntimeCatalogNames.observeCatalogs()
             val runtimeErrorDisplay = member.membersAgentRuntimeErrorDisplay(detail, agentStatusIndicatorState, canViewPrivate)
             val runtimeErrorText = runtimeErrorDisplay?.let { agentRuntimeErrorDisplayText(it) }
+            val agentNotTakenEntries =
+                if (
+                    member.kind == MemberKind.Agent &&
+                    presentation.computerAllowedUsersEnabled &&
+                    membersAgentAwaitsComputer(
+                        machineId = detail?.summary?.machineId ?: member.membersComputerId,
+                        deleted = deleted || member.agentDeletedAt?.isNotBlank() == true,
+                        isExternalAgent = isExternalAgent,
+                        runtime = detail?.summary?.runtime,
+                        managedByApp = managedByApp,
+                        isBoundedPublicProjection = isBoundedPublicProjection,
+                    )
+                ) {
+                    detail?.summary?.notTakenBy.orEmpty()
+                } else {
+                    emptyList()
+                }
+            val agentNotTakenCanEditMachines = membersServerRoleCanEditMachines(remoteControls?.serverRole)
+            val agentNotTakenServerMembers =
+                currentServerId?.trim()?.takeIf { it.isNotEmpty() }?.let { sid ->
+                    serverMembersState.entryFor(ServerId(sid))?.members.orEmpty()
+                }.orEmpty()
             if (member.kind == MemberKind.Agent && presentation.agentProfileV2Enabled) {
                 AgentProfileV2Content(
                     inputs =
@@ -1804,6 +1830,8 @@ internal fun MembersDetailContent(
                             onRefreshServerMove = serverMoveWatch.refresh,
                             onOpenServerMove = { serverMoveDialogFor = member.id.value },
                             serverMoveExpandComputerTick = serverMoveExpandComputerTick,
+                            notTakenBy = agentNotTakenEntries,
+                            canEditMachines = agentNotTakenCanEditMachines,
                         ),
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -2209,6 +2237,11 @@ internal fun MembersDetailContent(
                                                         null
                                                     },
                                                 computerHold = computerHold,
+                                                notTakenBy = agentNotTakenEntries,
+                                                canEditMachines = agentNotTakenCanEditMachines,
+                                                notTakenCurrentUserId = currentUserId,
+                                                notTakenServerMembers = agentNotTakenServerMembers,
+                                                onOpenComputerById = actions.onOpenComputerById,
                                             ),
                                             machineStatusRow = machineStatusRow,
                                             timeContext = timeContext,

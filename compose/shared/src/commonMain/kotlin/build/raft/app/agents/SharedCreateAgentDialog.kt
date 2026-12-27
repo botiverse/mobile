@@ -355,26 +355,49 @@ internal fun rememberCreateAgentMachineQuotaLines(
 ): Map<String, String> =
     rememberRuntimeQuotaLines(access, remember(machines, runtimeId) { machines.map { it.quotaRequest(runtimeId) } })
 
-/** The computer picker's options, combining each computer's owner description and quota line. */
+/**
+ * The computer picker's options, combining each computer's owner description and quota line.
+ * Computers that refuse this viewer (`item.refused`) are placed last under [cantCreateHereGroup],
+ * disabled, with their refusal text instead of owner description / quota.
+ */
 internal fun createAgentMachineChoiceOptions(
     items: List<CreateAgentDropdownItem>,
-    quotaLines: Map<String, String>
-): List<RaftComboboxOption<String>> =
-    items.map { item ->
-        val description =
-            listOfNotNull(
-                item.description?.trim()?.takeIf { it.isNotEmpty() },
-                quotaLines[item.id]?.trim()?.takeIf { it.isNotEmpty() }
-            ).joinToString("\n").ifBlank { null }
-        RaftComboboxOption(item.id, item.label, description = description, enabled = item.enabled)
-    }
+    quotaLines: Map<String, String>,
+    cantCreateHereGroup: String? = null,
+    hostedOption: RaftComboboxOption<String>? = null,
+): List<RaftComboboxOption<String>> {
+    val (refused, available) = items.partition { it.refused }
+    val groupLabel = cantCreateHereGroup?.trim()?.takeIf { it.isNotEmpty() }
+    val availableOptions =
+        available.map { item ->
+            val description =
+                listOfNotNull(
+                    item.description?.trim()?.takeIf { it.isNotEmpty() },
+                    quotaLines[item.id]?.trim()?.takeIf { it.isNotEmpty() }
+                ).joinToString("\n").ifBlank { null }
+            RaftComboboxOption(item.id, item.label, description = description, enabled = item.enabled)
+        }
+    val refusedOptions =
+        refused.map { item ->
+            RaftComboboxOption(
+                value = item.id,
+                label = item.label,
+                description = item.description?.trim()?.takeIf { it.isNotEmpty() },
+                group = groupLabel,
+                enabled = false,
+                testTag = "create-agent-refused-computer-${item.id}",
+            )
+        }
+    return availableOptions + listOfNotNull(hostedOption) + refusedOptions
+}
 
 internal data class CreateAgentDropdownItem(
     val id: String,
     val label: String,
     val description: String? = null,
     val custom: Boolean = false,
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    val refused: Boolean = false,
 )
 
 internal const val CREATE_AGENT_NO_MACHINE_RUNTIMES_ERROR =
@@ -400,25 +423,30 @@ internal fun createAgentRuntimeAvailabilityError(
 internal fun createAgentMachineDropdownItems(
     machines: List<SharedCreateAgentMachineOption>,
     requiredComputer: String?,
-    offlineSuffix: String = " · Offline"
+    offlineSuffix: String = " · Offline",
+    refusalOf: (SharedCreateAgentMachineOption) -> String? = { null },
 ): List<CreateAgentDropdownItem> =
     machines.map { machine ->
         val isOffline = machine.status != "online"
         val blockedByRequired = !requiredComputer.isNullOrBlank() && machine.id != requiredComputer
+        val refusal = refusalOf(machine)?.trim()?.takeIf { it.isNotEmpty() }
         CreateAgentDropdownItem(
             id = machine.id,
             label = machine.name + if (isOffline) offlineSuffix else "",
-            description = machine.description?.trim()?.takeIf { it.isNotEmpty() },
-            enabled = !isOffline && !blockedByRequired
+            // Why it can't be picked takes the place of its owner's note, as in the migrate dialog's list.
+            description = refusal ?: machine.description?.trim()?.takeIf { it.isNotEmpty() },
+            enabled = !isOffline && !blockedByRequired && refusal == null,
+            refused = refusal != null,
         )
     }
 
 /**
- * The computer the form opens on: the [requiredComputer] (or none while it is offline), else the
- * [initialComputer] the entry opened it for (a Computer card's Create agent), else the
- * [suggestedComputer], else the first online one of the viewer's own (web `pickFallbackMachine`:
- * the person creating the agent usually means their own computer), else the first online one. An
- * offline [initialComputer] falls through, so the user picks another as usual.
+ * The computer the form opens on: the [requiredComputer] (or none while it is offline or refuses
+ * this viewer), else the [initialComputer] the entry opened it for (a Computer card's Create
+ * agent), else the [suggestedComputer], else the first online allowed one of the viewer's own
+ * (web `pickFallbackMachine`: the person creating the agent usually means their own computer), else
+ * the first online allowed one. An offline or refused [initialComputer] falls through, so the user
+ * picks another as usual.
  */
 internal fun createAgentInitialMachineSelection(
     machines: List<SharedCreateAgentMachineOption>,
@@ -426,15 +454,15 @@ internal fun createAgentInitialMachineSelection(
     suggestedComputer: String?,
     initialComputer: String? = null
 ): String? {
-    fun online(id: String?): String? =
-        id?.takeIf { candidate -> machines.any { it.id == candidate && it.status == "online" } }
+    fun usable(id: String?): String? =
+        id?.takeIf { candidate -> machines.any { it.id == candidate && it.status == "online" && it.canPlaceAgents } }
     if (!requiredComputer.isNullOrBlank()) {
-        return online(requiredComputer)
+        return usable(requiredComputer)
     }
-    return online(initialComputer)
-        ?: online(suggestedComputer)
-        ?: machines.firstOrNull { it.status == "online" && it.mine }?.id
-        ?: machines.firstOrNull { it.status == "online" }?.id
+    return usable(initialComputer)
+        ?: usable(suggestedComputer)
+        ?: machines.firstOrNull { it.status == "online" && it.canPlaceAgents && it.mine }?.id
+        ?: machines.firstOrNull { it.status == "online" && it.canPlaceAgents }?.id
 }
 
 internal fun createAgentAvailableMachineId(
@@ -509,6 +537,8 @@ internal fun SharedCreateAgentDialog(
     runtimeFormV2Override: RuntimeFormV2Access? = null,
     /** Optional override for tests/fixtures so Advanced env-var copying stays store-free when injected. */
     envVarsCopyOverride: RuntimeEnvVarsCopySource? = null,
+    /** Optional override for tests/fixtures for whether the viewer has `editMachines` (owner/admin). */
+    canEditMachinesOverride: Boolean? = null,
     errorFieldKeys: Set<String> = emptySet(),
     takenAgentNames: List<String> = emptyList(),
     /** iOS view-only Billing: "View your plan" on the agent-limit banner (and [errorMessage] when [errorOffersViewPlan]). */
@@ -792,6 +822,38 @@ internal fun SharedCreateAgentDialog(
     val seatLimitReached = !agentCapReached && seatLimit?.reached == true
     val atLimit = agentCapReached || seatLimitReached
     val selectedMachine = machines.firstOrNull { it.id == selectedMachineId }
+    val placementRefusalCopy = rememberComputerPlacementRefusalCopy()
+    val canAddSelfToComputerList = canEditMachinesOverride ?: rescanViewer.canEditMachines
+    val computerRefusalOf: (SharedCreateAgentMachineOption) -> String? = { machine ->
+        if (machine.canPlaceAgents) {
+            null
+        } else {
+            formatPlacementRefusalText(
+                self = canAddSelfToComputerList,
+                who = machine.creatorName,
+                copy = placementRefusalCopy,
+            )
+        }
+    }
+    val refusedEverywhere =
+        if (machines.isNotEmpty() && machines.all { !it.canPlaceAgents }) {
+            stringResource(
+                if (canAddSelfToComputerList) {
+                    Res.string.agent_create_on_no_list_self
+                } else {
+                    Res.string.agent_create_on_no_list_other
+                }
+            )
+        } else {
+            null
+        }
+    val prefilledMachine =
+        (requiredComputer ?: initialComputer ?: suggestedComputer)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { id -> machines.firstOrNull { it.id == id } }
+    // None of them, or the one picked for this dialog: an action card's, or one whose list changed since.
+    val computerRefusal = refusedEverywhere ?: (selectedMachine ?: prefilledMachine)?.let(computerRefusalOf)
     val envVarsCopy =
         envVarsCopyOverride
             ?: rememberSameComputerEnvVarCopySource(
@@ -834,6 +896,8 @@ internal fun SharedCreateAgentDialog(
     val selectedMachineBlocked = !skipsComputer &&
         (selectedMachine == null ||
             selectedMachine.status != "online" ||
+            !selectedMachine.canPlaceAgents ||
+            computerRefusal != null ||
             (!requiredComputer.isNullOrBlank() && selectedMachine.id != requiredComputer))
     val canSubmit = trimmedName.isNotBlank() &&
         inlineNameError == null &&
@@ -958,6 +1022,9 @@ internal fun SharedCreateAgentDialog(
                             hostedOption =
                                 if (hostedAvailable == true) stringResource(Res.string.agent_create_hosted_option) else null,
                             hostedSelected = hostedMode,
+                            refusalOf = computerRefusalOf,
+                            computerRefusal = computerRefusal,
+                            cantCreateHereGroup = stringResource(Res.string.agent_create_cant_create_here),
                             onSelectHosted = {
                                 focusManager.clearFocus(force = true)
                                 if (!hostedMode && selectedMachineId != null) dropModelSuggestion()
@@ -1492,11 +1559,14 @@ internal fun MachinePicker(
     /** The cloud agent's row after the computers (web `computerOptions`); null where it isn't offered. */
     hostedOption: String? = null,
     hostedSelected: Boolean = false,
+    refusalOf: (SharedCreateAgentMachineOption) -> String? = { null },
+    computerRefusal: String? = null,
+    cantCreateHereGroup: String? = null,
     onSelectHosted: () -> Unit = {},
     onSelect: (String) -> Unit
 ) {
     val selectedComputerNote =
-        if (hostedSelected) {
+        if (hostedSelected || !computerRefusal.isNullOrBlank()) {
             null
         } else {
             machines.firstOrNull { it.id == selectedMachineId }?.description?.trim()?.takeIf { it.isNotEmpty() }
@@ -1517,7 +1587,7 @@ internal fun MachinePicker(
             description = fieldDescription,
             enabled = enabled,
             required = true,
-            reserveMessage = selectedComputerNote == null
+            reserveMessage = selectedComputerNote == null && (hostedSelected || computerRefusal.isNullOrBlank())
         ) {
             when {
                 machinesLoading -> Text(
@@ -1550,7 +1620,8 @@ internal fun MachinePicker(
                         createAgentMachineDropdownItems(
                             machines = machines,
                             requiredComputer = requiredComputer,
-                            offlineSuffix = stringResource(Res.string.agent_create_suffix_offline)
+                            offlineSuffix = stringResource(Res.string.agent_create_suffix_offline),
+                            refusalOf = refusalOf,
                         )
                     // Web CreateAgentDialog: a select at any count (artin 2026-11-02: no radios), raft-ui
                     // ComboboxSelect — the list under the trigger up to ten, a searchable sheet above.
@@ -1562,8 +1633,12 @@ internal fun MachinePicker(
                         RaftCombobox(
                             value = if (hostedSelected) CREATE_AGENT_HOSTED_CHOICE else selectedMachineId,
                             options =
-                                createAgentMachineChoiceOptions(machineItems, quotaLines) +
-                                    listOfNotNull(hostedOption?.let { RaftComboboxOption(CREATE_AGENT_HOSTED_CHOICE, it) }),
+                                createAgentMachineChoiceOptions(
+                                    items = machineItems,
+                                    quotaLines = quotaLines,
+                                    cantCreateHereGroup = cantCreateHereGroup,
+                                    hostedOption = hostedOption?.let { RaftComboboxOption(CREATE_AGENT_HOSTED_CHOICE, it) },
+                                ),
                             onValueChange = { id -> if (id == CREATE_AGENT_HOSTED_CHOICE) onSelectHosted() else onSelect(id) },
                             emptyText = { query -> noMatches.replace("\u0001", query) },
                             placeholder = stringResource(Res.string.agent_create_placeholder_select_computer),
@@ -1575,6 +1650,18 @@ internal fun MachinePicker(
                     }
                 }
             }
+        }
+        if (!hostedSelected && !computerRefusal.isNullOrBlank()) {
+            RaftText(
+                text = computerRefusal,
+                style = RaftTheme.typography.caption,
+                color = RaftTheme.colors.foregroundMuted,
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (fieldDescription == null) 6.dp else 2.dp)
+                        .testTag("create-agent-computer-refused")
+            )
         }
         // Web CreateAgentDialog `ComputerNoteHint` (#16578, #triage:#620): show the chosen computer's
         // owner note whole under the closed Computer field (wrapping, never truncated), for ordinary,

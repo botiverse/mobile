@@ -365,6 +365,10 @@ internal fun rememberAgentMigrationTargetReasonCopy(): AgentMigrationTargetReaso
     val canSignInAgainOther = stringResource(Res.string.agent_migration_target_reason_can_sign_in_again_other, "\u0001")
     val canFixSelf = stringResource(Res.string.agent_migration_target_reason_can_fix_self)
     val canFixOther = stringResource(Res.string.agent_migration_target_reason_can_fix_other, "\u0001")
+    val placementRefusesYou = stringResource(Res.string.settings_computers_placement_refuses_you)
+    val placementCanAddYouSelf = stringResource(Res.string.settings_computers_placement_can_add_you_self)
+    val placementCanAddYouOther = stringResource(Res.string.settings_computers_placement_can_add_you_other, "\u0001")
+    val placementAdminCanAddYou = stringResource(Res.string.settings_computers_placement_admin_can_add_you)
     val minOne = stringResource(Res.string.agent_migration_target_duration_minutes_one, 1)
     val minOther = stringResource(Res.string.agent_migration_target_duration_minutes_other, 999)
     val hourOne = stringResource(Res.string.agent_migration_target_duration_hours_one, 1)
@@ -394,6 +398,10 @@ internal fun rememberAgentMigrationTargetReasonCopy(): AgentMigrationTargetReaso
         canSignInAgainOther,
         canFixSelf,
         canFixOther,
+        placementRefusesYou,
+        placementCanAddYouSelf,
+        placementCanAddYouOther,
+        placementAdminCanAddYou,
         minOne,
         minOther,
         hourOne,
@@ -424,6 +432,10 @@ internal fun rememberAgentMigrationTargetReasonCopy(): AgentMigrationTargetReaso
             canSignInAgainOther = { canSignInAgainOther.replace("\u0001", it) },
             canFixSelf = canFixSelf,
             canFixOther = { canFixOther.replace("\u0001", it) },
+            placementRefusesYou = placementRefusesYou,
+            placementCanAddYouSelf = placementCanAddYouSelf,
+            placementCanAddYouOther = { placementCanAddYouOther.replace("\u0001", it) },
+            placementAdminCanAddYou = placementAdminCanAddYou,
             formatDuration = { unit, count ->
                 val one = count == 1
                 when (unit) {
