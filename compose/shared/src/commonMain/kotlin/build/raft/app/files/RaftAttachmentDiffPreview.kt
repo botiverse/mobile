@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,6 +35,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftAppSpacing
 import build.raft.app.data.AttachmentPreviewContent
@@ -44,6 +46,7 @@ import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.gesture.raftKeepsHorizontalDrags
+import build.raft.designsystem.gesture.rememberRaftBackSwipeScroll
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import kotlinx.coroutines.CancellationException
@@ -332,9 +335,11 @@ internal fun computeUnifiedDiffStats(rawDiff: String): AttachmentPreviewContent.
 internal data class RaftUnifiedDiffVisualLine(
     val text: String,
     val kind: RaftUnifiedDiffLineKind,
+    val isSplitLongLine: Boolean = false,
 )
 
 internal const val RaftFilePreviewDiffListTestTag = "raft_file_preview_diff_list"
+internal const val RaftFilePreviewDiffHorizontalScrollTestTag = "raft_file_preview_diff_hscroll"
 internal const val RaftDiffPreviewMaxSegmentChars = 1_000
 internal val RaftDiffPreviewMaxCanvasWidthDp = 4_000.dp
 internal const val RaftDiffPreviewMaxCanvasWidthPx = 16_384
@@ -372,7 +377,12 @@ internal fun buildUnifiedDiffVisualLines(
                 ) {
                     end--
                 }
-                result += RaftUnifiedDiffVisualLine(text = rawLine.substring(start, end), kind = kind)
+                result +=
+                    RaftUnifiedDiffVisualLine(
+                        text = rawLine.substring(start, end),
+                        kind = kind,
+                        isSplitLongLine = true,
+                    )
                 start = end
             }
         }
@@ -461,13 +471,103 @@ internal fun safePxToDpWithinLimit(
     return if (with(density) { steppedDown.roundToPx() } <= limit) steppedDown else 0.dp
 }
 
-internal fun resolveSafeDiffContentWidthDp(
+internal data class RaftDiffUnsplitLineMetrics(
+    val index: Int,
+    val asciiPrintableCount: Int,
+    val tabCount: Int,
+    val wideOrNonAsciiCount: Int,
+) {
+    /**
+     * Sort key proportional to [upperBoundPx] (independent of font size and padding), allowing a
+     * single `O(N)` classification pass and `O(N log N)` float-only sort per `content`.
+     */
+    val upperBoundUnits: Float
+        get() = asciiPrintableCount * 1.05f + tabCount * 8f + wideOrNonAsciiCount * 3f
+
+    fun upperBoundPx(
+        maxAsciiCharWidthPx: Float,
+        paddingAndBufferPx: Int,
+    ): Float = upperBoundUnits * maxAsciiCharWidthPx.coerceAtLeast(1f) + paddingAndBufferPx.toFloat()
+
+    /**
+     * Conservative lower bound computed solely from printable ASCII (`0x20..0x7E`) so lines that
+     * unconditionally exceed `effectiveMaxWidthPx` can be promoted to viewport-wrapping without
+     * synchronous `TextMeasurer.measure` calls on the main thread.
+     */
+    fun lowerBoundPx(
+        minAsciiCharWidthPx: Float,
+        paddingAndBufferPx: Int,
+    ): Float = asciiPrintableCount * (minAsciiCharWidthPx.coerceAtLeast(1f) * 0.95f) + paddingAndBufferPx.toFloat()
+}
+
+internal fun computeDiffUnsplitLineMetrics(
+    index: Int,
+    line: String,
+): RaftDiffUnsplitLineMetrics {
+    var asciiPrintable = 0
+    var tabs = 0
+    var wideOrNonAscii = 0
+    var i = 0
+    while (i < line.length) {
+        val ch = line[i]
+        when {
+            ch == '\u200B' || ch == '\u200C' || ch == '\u200D' || ch == '\uFEFF' || ch == '\r' || ch == '\n' -> {
+                i++
+            }
+            ch == '\t' -> {
+                tabs++
+                i++
+            }
+            ch in '\u0020'..'\u007E' -> {
+                asciiPrintable++
+                i++
+            }
+            ch.isHighSurrogate() && i + 1 < line.length && line[i + 1].isLowSurrogate() -> {
+                wideOrNonAscii++
+                i += 2
+            }
+            else -> {
+                wideOrNonAscii++
+                i++
+            }
+        }
+    }
+    return RaftDiffUnsplitLineMetrics(
+        index = index,
+        asciiPrintableCount = asciiPrintable,
+        tabCount = tabs,
+        wideOrNonAsciiCount = wideOrNonAscii,
+    )
+}
+
+internal fun buildUnsplitLineMetricsSortedDesc(
+    visualLines: List<RaftUnifiedDiffVisualLine>,
+): List<RaftDiffUnsplitLineMetrics> =
+    visualLines.indices
+        .asSequence()
+        .filter { !visualLines[it].isSplitLongLine }
+        .map { index -> computeDiffUnsplitLineMetrics(index, visualLines[index].text) }
+        .filter { it.upperBoundUnits > 0f }
+        .sortedByDescending { it.upperBoundUnits }
+        .toList()
+
+internal data class RaftDiffWidthPlan(
+    val viewportWidthDp: Dp,
+    val contentWidthDp: Dp,
+    val viewportWidthPx: Int,
+    val contentWidthPx: Int,
+    val overflowWrappedIndices: Set<Int>,
+) {
+    val maxHorizontalOffsetPx: Int get() = (contentWidthPx - viewportWidthPx).coerceAtLeast(0)
+    val canScrollHorizontally: Boolean get() = maxHorizontalOffsetPx > 0
+}
+
+internal fun resolveSafeDiffEffectiveMaxWidthPx(
     constraints: Constraints,
-    measuredLongestWidthPx: Int,
     density: Density,
     maxCanvasWidthDp: Dp = RaftDiffPreviewMaxCanvasWidthDp,
     maxCanvasWidthPx: Int = RaftDiffPreviewMaxCanvasWidthPx,
-): Dp {
+): Pair<Int, Int> {
     val constraintsLimitPx = maxRepresentableConstraintsWidthPx(constraints)
     val viewportWidthPx =
         (if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth)
@@ -478,9 +578,111 @@ internal fun resolveSafeDiffContentWidthDp(
             maxCanvasWidthPx.toLong(),
         ).coerceAtLeast(0L).coerceAtMost(constraintsLimitPx.toLong()).toInt()
     val effectiveMaxWidthPx = minOf(constraintsLimitPx, maxOf(viewportWidthPx, preferredCanvasPx))
+    return viewportWidthPx to effectiveMaxWidthPx
+}
+
+internal fun resolveSafeDiffContentWidthDp(
+    constraints: Constraints,
+    measuredLongestWidthPx: Int,
+    density: Density,
+    maxCanvasWidthDp: Dp = RaftDiffPreviewMaxCanvasWidthDp,
+    maxCanvasWidthPx: Int = RaftDiffPreviewMaxCanvasWidthPx,
+): Dp {
+    val (viewportWidthPx, effectiveMaxWidthPx) =
+        resolveSafeDiffEffectiveMaxWidthPx(
+            constraints = constraints,
+            density = density,
+            maxCanvasWidthDp = maxCanvasWidthDp,
+            maxCanvasWidthPx = maxCanvasWidthPx,
+        )
     val desiredWidthPx = maxOf(viewportWidthPx, measuredLongestWidthPx.coerceAtLeast(0))
     val targetWidthPx = desiredWidthPx.coerceIn(viewportWidthPx, effectiveMaxWidthPx)
     return safePxToDpWithinLimit(px = targetWidthPx, maxPx = effectiveMaxWidthPx, density = density)
+}
+
+/**
+ * Resolves viewport width, horizontal canvas width, and which unsplit lines must wrap to the
+ * viewport. Enforces the invariant that no diff row simultaneously wraps vertically and extends
+ * wider than the viewport horizontally:
+ * - Split ultra-long lines ([RaftUnifiedDiffVisualLine.isSplitLongLine]) never inflate
+ *   `contentWidthDp` and always wrap within `viewportWidthDp`.
+ * - Any unsplit line whose single-line measured width still exceeds the safe canvas cap (for
+ *   example a 600–1,000 char line above `4,000.dp` or a line crossing Compose's shared 31-bit
+ *   width+height budget in a tall viewport) is promoted to [RaftDiffWidthPlan.overflowWrappedIndices]
+ *   and excluded from `contentWidthDp` so it also wraps within `viewportWidthDp`.
+ * - Candidates are ordered strictly descending by [RaftDiffUnsplitLineMetrics.upperBoundUnits] and
+ *   pruned only when `upperBoundPx` cannot exceed either `effectiveMaxWidthPx` or the widest
+ *   fitting line already measured, avoiding heuristic early breaks on tab-, CJK-, or emoji-heavy
+ *   diffs. Lines whose conservative ASCII lower bound already exceeds `effectiveMaxWidthPx` are
+ *   promoted without invoking `measureRowWidthPx`.
+ */
+internal fun resolveDiffWidthPlan(
+    constraints: Constraints,
+    density: Density,
+    visualLines: List<RaftUnifiedDiffVisualLine>,
+    unsplitMetricsSortedDesc: List<RaftDiffUnsplitLineMetrics>,
+    maxAsciiCharWidthPx: Float,
+    minAsciiCharWidthPx: Float = maxAsciiCharWidthPx,
+    paddingAndBufferPx: Int,
+    measureRowWidthPx: (String) -> Int,
+    maxCanvasWidthDp: Dp = RaftDiffPreviewMaxCanvasWidthDp,
+    maxCanvasWidthPx: Int = RaftDiffPreviewMaxCanvasWidthPx,
+): RaftDiffWidthPlan {
+    val (viewportWidthPx, effectiveMaxWidthPx) =
+        resolveSafeDiffEffectiveMaxWidthPx(
+            constraints = constraints,
+            density = density,
+            maxCanvasWidthDp = maxCanvasWidthDp,
+            maxCanvasWidthPx = maxCanvasWidthPx,
+        )
+    val overflowWrapped = mutableSetOf<Int>()
+    var widestFittingWidthPx = 0
+    val effectiveMaxFloat = effectiveMaxWidthPx.toFloat()
+
+    for (metrics in unsplitMetricsSortedDesc) {
+        val upperBoundPx = metrics.upperBoundPx(maxAsciiCharWidthPx, paddingAndBufferPx)
+        if (upperBoundPx <= effectiveMaxFloat && upperBoundPx <= widestFittingWidthPx.toFloat()) {
+            break
+        }
+        if (metrics.lowerBoundPx(minAsciiCharWidthPx, paddingAndBufferPx) > effectiveMaxFloat) {
+            overflowWrapped += metrics.index
+            continue
+        }
+        val measuredPx = measureRowWidthPx(visualLines[metrics.index].text).coerceAtLeast(0)
+        if (measuredPx > effectiveMaxWidthPx) {
+            overflowWrapped += metrics.index
+        } else if (measuredPx > widestFittingWidthPx) {
+            widestFittingWidthPx = measuredPx
+        }
+    }
+
+    val contentWidthDp =
+        resolveSafeDiffContentWidthDp(
+            constraints = constraints,
+            measuredLongestWidthPx = widestFittingWidthPx,
+            density = density,
+            maxCanvasWidthDp = maxCanvasWidthDp,
+            maxCanvasWidthPx = maxCanvasWidthPx,
+        )
+    val contentWidthPx = with(density) { contentWidthDp.roundToPx() }.coerceIn(0, effectiveMaxWidthPx)
+    val viewportWidthDp =
+        if (constraints.hasBoundedWidth && viewportWidthPx > 0) {
+            safePxToDpWithinLimit(
+                px = viewportWidthPx,
+                maxPx = effectiveMaxWidthPx,
+                density = density,
+            )
+        } else {
+            contentWidthDp
+        }
+    val safeViewportPx = with(density) { viewportWidthDp.roundToPx() }.coerceIn(0, contentWidthPx)
+    return RaftDiffWidthPlan(
+        viewportWidthDp = viewportWidthDp,
+        contentWidthDp = contentWidthDp,
+        viewportWidthPx = safeViewportPx,
+        contentWidthPx = contentWidthPx,
+        overflowWrappedIndices = if (overflowWrapped.isEmpty()) emptySet() else overflowWrapped.toSet(),
+    )
 }
 
 /**
@@ -494,34 +696,53 @@ internal fun RaftFilePreviewDiffPanel(
     modifier: Modifier = Modifier,
 ) {
     val visualLines = remember(content) { buildUnifiedDiffVisualLines(content) }
-    val widestLine = remember(visualLines) { visualLines.maxByOrNull { estimateDiffVisualColumns(it.text) }?.text.orEmpty() }
+    val unsplitMetricsSortedDesc =
+        remember(visualLines) {
+            buildUnsplitLineMetricsSortedDesc(visualLines)
+        }
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val monoStyle = RaftTheme.typography.monoCode
     val horizontalPadding = RaftAppSpacing.Md * 2
-    val measuredLongestWidthPx =
-        remember(widestLine, monoStyle, density, textMeasurer) {
-            if (widestLine.isEmpty()) {
-                0
-            } else {
-                val textPx =
-                    textMeasurer
-                        .measure(
-                            text = widestLine,
-                            style = monoStyle.copy(fontWeight = FontWeight.SemiBold),
-                            softWrap = false,
-                            maxLines = 1,
-                        )
-                        .size
-                        .width
-                        .toLong()
-                        .coerceAtLeast(0L)
-                val paddingAndBufferPx =
-                    with(density) { (horizontalPadding + 16.dp).roundToPx() }.toLong().coerceAtLeast(0L)
-                (textPx + paddingAndBufferPx).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-            }
+    val paddingAndBufferPx =
+        remember(density, horizontalPadding) {
+            with(density) { (horizontalPadding + 16.dp).roundToPx() }.coerceAtLeast(0)
+        }
+    val (maxAsciiCharWidthPx, minAsciiCharWidthPx) =
+        remember(monoStyle, density, textMeasurer) {
+            val boldMono = monoStyle.copy(fontWeight = FontWeight.SemiBold)
+            val widePx =
+                textMeasurer
+                    .measure(
+                        text = "MMMMMMMMMM",
+                        style = boldMono,
+                        softWrap = false,
+                        maxLines = 1,
+                    )
+                    .size
+                    .width / 10f
+            val narrowPx =
+                textMeasurer
+                    .measure(
+                        text = "iiiiiiiiii",
+                        style = boldMono,
+                        softWrap = false,
+                        maxLines = 1,
+                    )
+                    .size
+                    .width / 10f
+            val safeMax = maxOf(widePx, narrowPx).coerceAtLeast(1f)
+            val safeMin = minOf(widePx, narrowPx).coerceAtLeast(1f)
+            safeMax to safeMin
         }
     val horizontalScroll = rememberScrollState()
+    var lastContent by remember { mutableStateOf(content) }
+    LaunchedEffect(content) {
+        if (lastContent != content) {
+            lastContent = content
+            horizontalScroll.scrollTo(0)
+        }
+    }
     val filesLabel =
         stringResource(
             if (stats.files == 1) Res.string.thread_attachment_diff_files_one else Res.string.thread_attachment_diff_files_other,
@@ -567,28 +788,81 @@ internal fun RaftFilePreviewDiffPanel(
                     .weight(1f)
                     .raftSafeAreaHorizontalPadding(),
         ) {
-            val contentWidth =
-                resolveSafeDiffContentWidthDp(
-                    constraints = constraints,
-                    measuredLongestWidthPx = measuredLongestWidthPx,
-                    density = density,
+            val widthPlan =
+                remember(
+                    constraints,
+                    density,
+                    visualLines,
+                    unsplitMetricsSortedDesc,
+                    monoStyle,
+                    maxAsciiCharWidthPx,
+                    minAsciiCharWidthPx,
+                    paddingAndBufferPx,
+                    textMeasurer,
+                ) {
+                    resolveDiffWidthPlan(
+                        constraints = constraints,
+                        density = density,
+                        visualLines = visualLines,
+                        unsplitMetricsSortedDesc = unsplitMetricsSortedDesc,
+                        maxAsciiCharWidthPx = maxAsciiCharWidthPx,
+                        minAsciiCharWidthPx = minAsciiCharWidthPx,
+                        paddingAndBufferPx = paddingAndBufferPx,
+                        measureRowWidthPx = { lineText ->
+                            val textPx =
+                                textMeasurer
+                                    .measure(
+                                        text = lineText,
+                                        style = monoStyle.copy(fontWeight = FontWeight.SemiBold),
+                                        softWrap = false,
+                                        maxLines = 1,
+                                    )
+                                    .size
+                                    .width
+                                    .toLong()
+                                    .coerceAtLeast(0L)
+                            (textPx + paddingAndBufferPx.toLong())
+                                .coerceAtMost(Int.MAX_VALUE.toLong())
+                                .toInt()
+                        },
+                    )
+                }
+            val backSwipe =
+                rememberRaftBackSwipeScroll(
+                    state = horizontalScroll,
+                    enabled = widthPlan.canScrollHorizontally,
                 )
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
+                        .testTag(RaftFilePreviewDiffHorizontalScrollTestTag)
                         .raftKeepsHorizontalDrags()
-                        .horizontalScroll(horizontalScroll),
+                        .then(backSwipe.modifier)
+                        .horizontalScroll(
+                            state = horizontalScroll,
+                            enabled = widthPlan.canScrollHorizontally && backSwipe.userScrollEnabled,
+                        ),
             ) {
                 LazyColumn(
                     modifier =
                         Modifier
-                            .width(contentWidth)
+                            .width(widthPlan.contentWidthDp)
                             .fillMaxHeight()
                             .testTag(RaftFilePreviewDiffListTestTag),
                     contentPadding = PaddingValues(vertical = RaftAppSpacing.Sm),
                 ) {
-                    itemsIndexed(visualLines, key = { index, _ -> index }) { _, visualLine ->
+                    itemsIndexed(
+                        items = visualLines,
+                        key = { index, _ -> index },
+                        contentType = { index, line ->
+                            if (line.isSplitLongLine || index in widthPlan.overflowWrappedIndices) {
+                                "wrapped"
+                            } else {
+                                "normal"
+                            }
+                        },
+                    ) { index, visualLine ->
                         val kind = visualLine.kind
                         val bg =
                             when (kind) {
@@ -608,21 +882,65 @@ internal fun RaftFilePreviewDiffPanel(
                             }
                         val weight =
                             if (kind == RaftUnifiedDiffLineKind.FileHeader) FontWeight.SemiBold else FontWeight.Normal
-                        SelectionContainer {
-                            Row(
+                        val wrapToViewport =
+                            visualLine.isSplitLongLine || index in widthPlan.overflowWrappedIndices
+                        if (wrapToViewport) {
+                            Box(
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()
-                                        .background(bg)
-                                        .padding(horizontal = RaftAppSpacing.Md, vertical = 1.dp),
+                                        .background(bg),
                             ) {
-                                RaftText(
-                                    text = visualLine.text.ifEmpty { " " },
-                                    style = monoStyle.copy(fontWeight = weight),
-                                    color = fg,
-                                    softWrap = true,
-                                    maxLines = Int.MAX_VALUE,
-                                )
+                                SelectionContainer(
+                                    modifier =
+                                        Modifier
+                                            .width(widthPlan.viewportWidthDp)
+                                            .then(
+                                                if (widthPlan.canScrollHorizontally) {
+                                                    Modifier.offset {
+                                                        IntOffset(
+                                                            x = horizontalScroll.value.coerceIn(0, widthPlan.maxHorizontalOffsetPx),
+                                                            y = 0,
+                                                        )
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                ) {
+                                    Row(
+                                        modifier =
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = RaftAppSpacing.Md, vertical = 1.dp),
+                                    ) {
+                                        RaftText(
+                                            text = visualLine.text.ifEmpty { " " },
+                                            style = monoStyle.copy(fontWeight = weight),
+                                            color = fg,
+                                            softWrap = true,
+                                            maxLines = Int.MAX_VALUE,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            SelectionContainer {
+                                Row(
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .background(bg)
+                                            .padding(horizontal = RaftAppSpacing.Md, vertical = 1.dp),
+                                ) {
+                                    RaftText(
+                                        text = visualLine.text.ifEmpty { " " },
+                                        style = monoStyle.copy(fontWeight = weight),
+                                        color = fg,
+                                        softWrap = true,
+                                        maxLines = Int.MAX_VALUE,
+                                    )
+                                }
                             }
                         }
                     }
