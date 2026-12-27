@@ -143,6 +143,64 @@ enum class TasksViewMode {
 }
 
 /**
+ * Scope of a channel's Tasks panel (web `ChannelTasksFilter`, `botiverse/slock#20100`):
+ * [All] shows every task in the channel; [ForMe] shows tasks assigned to the signed-in viewer.
+ * Choosing an assignee filter switches back to [All], and picking [ForMe] clears chosen assignees;
+ * a creator filter stays with either.
+ */
+@RaftCoreInternalApi
+enum class ChannelTasksScope(val storageKey: String) {
+    All("all"),
+    ForMe("mine");
+
+    companion object {
+        fun fromStorageKey(key: String): ChannelTasksScope? =
+            entries.firstOrNull { it.storageKey == key }
+    }
+}
+
+/**
+ * Open work counted on a channel Tasks panel's `All` and `For me` badges (`botiverse/slock#20100`
+ * `ACTIVE_STATUSES`): `Todo`, `In progress`, and any legacy task still in the retired `In review`.
+ * `Backlog`, `Done`, `Closed`, and `Unknown` are excluded.
+ */
+@RaftCoreInternalApi
+fun TaskStatus.isChannelTaskActive(): Boolean =
+    this == TaskStatus.Todo || this == TaskStatus.InProgress || this == TaskStatus.InReview
+
+/** Whether [this] task is assigned to the signed-in human viewer (web `ChannelTasksPanel.isTaskOnViewer`). */
+@RaftCoreInternalApi
+fun TaskSummary.isChannelTaskForViewer(viewerUserId: String?): Boolean {
+    val cleanViewerId = viewerUserId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val currentAssignee = assignee ?: return false
+    return currentAssignee.kind == MemberKind.Human && currentAssignee.id.value == cleanViewerId
+}
+
+/** Channel-wide active task counts for the `All` and `For me` scope segments. */
+@RaftCoreInternalApi
+data class ChannelTasksScopeCounts(
+    val allActive: Int,
+    val forMeActive: Int,
+)
+
+/**
+ * Counts active tasks (`Todo`, `In progress`, retired `In review`) in a channel for `All` and
+ * `For me`. Computed from the full channel task list so counts stay the channel's own regardless
+ * of active Assignee/Creator filters (`botiverse/slock#20100`).
+ */
+@RaftCoreInternalApi
+fun List<TaskSummary>.channelTasksScopeCounts(viewerUserId: String?): ChannelTasksScopeCounts {
+    var allActive = 0
+    var forMeActive = 0
+    for (task in this) {
+        if (!task.status.isChannelTaskActive()) continue
+        allActive += 1
+        if (task.isChannelTaskForViewer(viewerUserId)) forMeActive += 1
+    }
+    return ChannelTasksScopeCounts(allActive = allActive, forMeActive = forMeActive)
+}
+
+/**
  * UI-only state for the Tasks screen. Lives next to [TasksUiState] but holds purely
  * presentational concerns that don't round-trip to the API: which chip popover is open, what's
  * typed into a popover search box, what columns the user collapsed, which assignee chips are
@@ -164,7 +222,8 @@ data class TasksPresentationState(
     val openFilterId: String? = null,
     val channelSearch: String = "",
     val creatorSearch: String = "",
-    val assigneeSearch: String = ""
+    val assigneeSearch: String = "",
+    val channelScope: ChannelTasksScope = ChannelTasksScope.All,
 ) {
     companion object {
         val Default = TasksPresentationState()
@@ -459,6 +518,7 @@ sealed interface TasksPresentationIntent {
     data class SetChannelSearch(val text: String) : TasksPresentationIntent
     data class SetCreatorSearch(val text: String) : TasksPresentationIntent
     data class SetAssigneeSearch(val text: String) : TasksPresentationIntent
+    data class SelectChannelScope(val scope: ChannelTasksScope) : TasksPresentationIntent
     data object ClearAllFilters : TasksPresentationIntent
 }
 
@@ -2631,18 +2691,28 @@ fun TasksPresentationState.reduce(intent: TasksPresentationIntent): TasksPresent
         TasksPresentationIntent.ClearCreators -> copy(selectedCreatorIds = emptySet())
         is TasksPresentationIntent.PruneUnavailableCreators ->
             copy(selectedCreatorIds = selectedCreatorIds.filter { it in intent.availableMemberIds }.toSet())
-        is TasksPresentationIntent.ToggleAssignee ->
+        is TasksPresentationIntent.ToggleAssignee -> {
+            val nextAssignees =
+                if (intent.memberId in selectedAssigneeIds) {
+                    selectedAssigneeIds - intent.memberId
+                } else {
+                    selectedAssigneeIds + intent.memberId
+                }
             copy(
-                selectedAssigneeIds =
-                    if (intent.memberId in selectedAssigneeIds) {
-                        selectedAssigneeIds - intent.memberId
-                    } else {
-                        selectedAssigneeIds + intent.memberId
-                    }
+                selectedAssigneeIds = nextAssignees,
+                // Mutual exclusion: choosing an assignee goes to All (web ChannelTasksPanel).
+                channelScope = if (nextAssignees.isNotEmpty()) ChannelTasksScope.All else channelScope,
             )
+        }
         TasksPresentationIntent.ClearAssignees -> copy(selectedAssigneeIds = emptySet())
         is TasksPresentationIntent.PruneUnavailableAssignees ->
             copy(selectedAssigneeIds = selectedAssigneeIds.filter { it in intent.availableMemberIds }.toSet())
+        is TasksPresentationIntent.SelectChannelScope ->
+            copy(
+                channelScope = intent.scope,
+                // Mutual exclusion: switching to For me clears chosen assignees while keeping creators.
+                selectedAssigneeIds = if (intent.scope == ChannelTasksScope.ForMe) emptySet() else selectedAssigneeIds,
+            )
         is TasksPresentationIntent.SetOpenFilter ->
             copy(
                 openFilterId = intent.filterId,
@@ -2663,7 +2733,8 @@ fun TasksContent.visibleContent(
     selectedFilter: TaskStatus?,
     presentationState: TasksPresentationState,
     showChannelFilter: Boolean,
-    identityOptions: List<MemberProfile> = emptyList()
+    identityOptions: List<MemberProfile> = emptyList(),
+    viewerUserId: String? = null,
 ): TasksVisibleContent {
     val channelOptions =
         if (showChannelFilter) {
@@ -2683,18 +2754,32 @@ fun TasksContent.visibleContent(
             .sortedWith(compareBy({ it.displayName.lowercase() }, { it.tasksIdentityFilterId() }))
     val creatorOptions = sharedIdentityOptions
     val assigneeOptions = sharedIdentityOptions
+    val viewerIdentityId = viewerUserId?.trim()?.takeIf { it.isNotBlank() }?.let { "user:$it" }
     val selectedChannels =
         if (showChannelFilter) {
             presentationState.selectedChannelNames.filter { it in channelOptions }.toSet()
         } else {
             emptySet()
         }
-    val availableCreatorIds = creatorOptions.mapTo(mutableSetOf()) { it.tasksIdentityFilterId() }
+    val availableCreatorIds =
+        buildSet {
+            viewerIdentityId?.let(::add)
+            creatorOptions.forEach { add(it.tasksIdentityFilterId()) }
+        }
     val selectedCreatorIds =
         presentationState.selectedCreatorIds.filter { it in availableCreatorIds }.toSet()
-    val availableAssigneeIds = tasksAvailableAssigneeFilterIds(assigneeOptions)
+    val availableAssigneeIds =
+        tasksAvailableAssigneeFilterIds(assigneeOptions).let { base ->
+            // Channel mode leaves out the viewer under Assignee because "For me" covers them.
+            if (!showChannelFilter && viewerIdentityId != null) base - viewerIdentityId else base
+        }
+    val forMeInChannel = !showChannelFilter && presentationState.channelScope == ChannelTasksScope.ForMe
     val selectedAssigneeIds =
-        presentationState.selectedAssigneeIds.filter { it in availableAssigneeIds }.toSet()
+        if (forMeInChannel) {
+            emptySet()
+        } else {
+            presentationState.selectedAssigneeIds.filter { it in availableAssigneeIds }.toSet()
+        }
     val channelScopedTasks =
         if (selectedChannels.isEmpty()) {
             tasks
@@ -2710,11 +2795,17 @@ fun TasksContent.visibleContent(
                 tasks = channelScopedTasks
             )
         }
+    val scopeTasks =
+        if (forMeInChannel) {
+            channelScopedTasks.filter { task -> task.isChannelTaskForViewer(viewerUserId) }
+        } else {
+            channelScopedTasks
+        }
     val creatorScopedTasks =
         if (selectedCreatorIds.isEmpty()) {
-            channelScopedTasks
+            scopeTasks
         } else {
-            channelScopedTasks.filter { task -> task.creator?.tasksIdentityFilterId() in selectedCreatorIds }
+            scopeTasks.filter { task -> task.creator?.tasksIdentityFilterId() in selectedCreatorIds }
         }
     val assigneeScopedTasks =
         if (selectedAssigneeIds.isEmpty()) {

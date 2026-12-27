@@ -14,6 +14,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -24,7 +25,11 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import build.raft.app.ChannelTasksHeadController
+import build.raft.app.ChannelTasksPhoneHeaderActions
 import build.raft.app.DualPaneMinimumWidthDp
+import build.raft.app.LocalChannelTasksHeadController
+import build.raft.app.SharedTasksToolbarTags
 import build.raft.app.shell.RAFT_PANE_GRID_MAIN_MIN_WIDTH_DP
 import build.raft.app.RaftAppStroke
 import build.raft.app.RaftColor
@@ -40,6 +45,8 @@ import build.raft.app.RaftPaneGridColumns
 import build.raft.app.RaftPanelBackHeader
 import build.raft.app.resources.*
 import build.raft.designsystem.components.LocalRaftPaneGridHeadTabs
+import build.raft.designsystem.components.RaftGlyph
+import build.raft.designsystem.components.RaftPaneGridHeadAction
 import build.raft.designsystem.components.RaftTab
 import build.raft.designsystem.components.RaftTabStrip
 import build.raft.designsystem.components.RaftTabs
@@ -277,6 +284,7 @@ internal fun ConversationSideCardsCover(
 ) {
     val shown = cards.shown ?: return
     val swipeClose = rememberRaftBackSwipeDismiss(onDismiss = onSwipeClose)
+    val tasksHead = remember { ChannelTasksHeadController() }
     // A phone/overlay cover sits under the conversation header and never steals the grid's row
     // tabs or the page's native UINavigationBar (owned by ThreadPageHeader, keeping the channel
     // title, Search, and More/Tasks toggle reachable while the card covers the body).
@@ -284,6 +292,7 @@ internal fun ConversationSideCardsCover(
         LocalRaftPaneGridHeadTabs provides null,
         LocalRaftNativeNavBar provides null,
         LocalRaftNativeNavBarScript provides null,
+        LocalChannelTasksHeadController provides tasksHead,
     ) {
         Column(
             modifier
@@ -294,7 +303,24 @@ internal fun ConversationSideCardsCover(
                 .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
         ) {
             if (cards.openCards.size > 1) ConversationSideCardsSwitch(cards.openCards, shown, onPick, inColumn = false)
-            RaftPanelBackHeader(title = shown.title(), subtitle = null, onBack = onBack)
+            RaftPanelBackHeader(
+                title = shown.title(),
+                subtitle = null,
+                onBack = onBack,
+                trailingContent =
+                    if (shown == ConversationSideCard.Tasks && tasksHead.registered) {
+                        {
+                            ChannelTasksPhoneHeaderActions(
+                                selectedMode = tasksHead.selectedMode,
+                                onSelectMode = { mode -> tasksHead.onSelectMode?.invoke(mode) },
+                                showCreateButton = tasksHead.showCreateButton,
+                                onCreateClick = { tasksHead.onCreateClick?.invoke() },
+                            )
+                        }
+                    } else {
+                        null
+                    },
+            )
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (shown) {
                     ConversationSideCard.Tasks -> tasksContent()
@@ -467,12 +493,41 @@ internal fun conversationSideCardsColumn(
                     defaultShare = if (card == ConversationSideCard.Tasks) 0.6f else 0.4f,
                 ) {
                     RaftFocusRegionHost(region = RaftFocusRegion.SupportingPane, modifier = Modifier.fillMaxSize()) {
-                        RaftPaneGridCard(
-                            title = titles.getValue(card),
-                            closeLabel = closeLabels.getValue(card),
-                            onClose = { currentOnClose(card) },
-                        ) {
-                            if (card == ConversationSideCard.Tasks) currentTasks() else currentFiles()
+                        if (card == ConversationSideCard.Tasks) {
+                            val tasksHead = remember { ChannelTasksHeadController() }
+                            val newTaskLabel = stringResource(Res.string.tasks_action_new_task)
+                            val ownActions =
+                                if (tasksHead.registered && tasksHead.showCreateButton) {
+                                    listOf(
+                                        RaftPaneGridHeadAction(
+                                            id = "new-task",
+                                            label = newTaskLabel,
+                                            onSelect = { tasksHead.onCreateClick?.invoke() },
+                                            glyph = RaftGlyph.Plus,
+                                            testTag = SharedTasksToolbarTags.NewTask,
+                                        ),
+                                    )
+                                } else {
+                                    emptyList()
+                                }
+                            CompositionLocalProvider(LocalChannelTasksHeadController provides tasksHead) {
+                                RaftPaneGridCard(
+                                    title = titles.getValue(card),
+                                    closeLabel = closeLabels.getValue(card),
+                                    onClose = { currentOnClose(card) },
+                                    ownActions = ownActions,
+                                ) {
+                                    currentTasks()
+                                }
+                            }
+                        } else {
+                            RaftPaneGridCard(
+                                title = titles.getValue(card),
+                                closeLabel = closeLabels.getValue(card),
+                                onClose = { currentOnClose(card) },
+                            ) {
+                                currentFiles()
+                            }
                         }
                     }
                 }

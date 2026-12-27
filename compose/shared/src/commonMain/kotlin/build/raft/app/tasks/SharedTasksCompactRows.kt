@@ -131,6 +131,7 @@ internal object SharedTasksCompactRowTags {
     const val Assignee = "tasks-compact-row-assignee"
     const val Status = "tasks-compact-row-status"
     const val Time = "tasks-compact-row-time"
+    const val Chevron = "tasks-compact-row-chevron"
     const val Replies = "tasks-compact-row-replies"
     const val RepliesUnread = "tasks-compact-row-replies-unread"
 }
@@ -201,6 +202,8 @@ internal fun SharedTasksCompactRow(
     showAssignee: Boolean = true,
     showUnassigned: Boolean = true,
     showTime: Boolean = true,
+    /** Omit "ago" on screen (`"48m"`, `"4d"`; web `TaskActivityTime compact`, `botiverse/slock#20100`), keeping "ago" in semantics. */
+    compactTime: Boolean = false,
     hasDraft: Boolean = false,
     surfaceInset: Dp = SharedTasksCompactRowPageInset,
     timeContext: RaftTimeContext? = null,
@@ -244,9 +247,19 @@ internal fun SharedTasksCompactRow(
         }
     val effectiveTimeContext = currentRaftTimeContext(timeContext)
     val activityTimestamp = task.activityAt ?: task.updatedAtLabel
-    val timeLabel =
+    val spokenTimeLabel =
         if (showTime && activityTimestamp.isNotBlank()) {
             raftShortRelativeTimestampLabel(activityTimestamp, effectiveTimeContext).takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+    val timeLabel =
+        if (showTime && activityTimestamp.isNotBlank()) {
+            if (compactTime) {
+                raftElapsedRelativeTimestampLabel(activityTimestamp, effectiveTimeContext).takeIf { it.isNotBlank() }
+            } else {
+                spokenTimeLabel
+            }
         } else {
             null
         }
@@ -330,7 +343,8 @@ internal fun SharedTasksCompactRow(
     val assignee = rawAssignee?.takeIf { resolvedAssigneeLabel != null }
     val showUnassignedText = showAssignee && showUnassigned && assignee == null
     val iconOnlyStatus = showStatus && showChannel && narrow
-    val showChevron = variant == SharedTasksCompactRowVariant.Plain
+    // Web TaskChipList (`botiverse/slock#20100`): a plain row shows its trailing time instead of the chevron.
+    val showChevron = variant == SharedTasksCompactRowVariant.Plain && !showTime
     val hasMeta = channelTag != null || assignee != null || showUnassignedText || showStatus || timeLabel != null || showChevron
     val avatarCutout = if (highlighted) colors.fillCellSelected else if (variant == SharedTasksCompactRowVariant.Page) colors.layerCard else colors.layerCanvas
     val density = LocalDensity.current
@@ -527,15 +541,22 @@ internal fun SharedTasksCompactRow(
                         time =
                             timeLabel?.let { label ->
                                 {
+                                    val spokenBase = spokenTimeLabel ?: label
                                     val staleNote = if (stale) stringResource(Res.string.tasks_activity_stale_three_days) else null
+                                    val spokenDescription =
+                                        when {
+                                            staleNote != null -> "$spokenBase $staleNote"
+                                            compactTime && spokenBase != label -> spokenBase
+                                            else -> null
+                                        }
                                     RaftText(
                                         text = label,
                                         modifier =
                                             Modifier
                                                 .testTag(SharedTasksCompactRowTags.Time)
                                                 .then(
-                                                    if (staleNote != null) {
-                                                        Modifier.semantics { contentDescription = "$label $staleNote" }
+                                                    if (spokenDescription != null) {
+                                                        Modifier.semantics { contentDescription = spokenDescription }
                                                     } else {
                                                         Modifier
                                                     },
@@ -552,6 +573,7 @@ internal fun SharedTasksCompactRow(
                                 {
                                     RaftGlyphIcon(
                                         RaftGlyph.ChevronRight,
+                                        modifier = Modifier.testTag(SharedTasksCompactRowTags.Chevron),
                                         size = 14.dp,
                                         color = colors.foregroundHint,
                                     )

@@ -838,6 +838,9 @@
     <string name="relative_time_short_hour_past">%1$dh ago</string>
     <string name="relative_time_short_day_past_one">1d ago</string>
     <string name="relative_time_short_day_past_many">%1$dd ago</string>
+    <string name="relative_time_elapsed_minute">%1$dm</string>
+    <string name="relative_time_elapsed_hour">%1$dh</string>
+    <string name="relative_time_elapsed_day">%1$dd</string>
     <string name="thread_author_you">You</string>
     <string name="thread_error_open_thread_missing_identity">Unable to open thread: some of its details are missing. Go back to the list and open it again.</string>
     <string name="thread_error_open_thread_stale_source">Unable to open thread: the page has just changed. Tap it again.</string>
@@ -2623,6 +2626,15 @@
     <string name="tasks_assignee_deleted_agent">Deleted agent</string>
     <string name="tasks_filter_created_by_me">Created by me</string>
     <string name="tasks_filter_assigned_to_me">Assigned to me</string>
+    <string name="tasks_side_panel_for_me">For me</string>
+    <string name="tasks_side_panel_scope_label">Show all tasks or only tasks assigned to you</string>
+    <string name="tasks_side_panel_empty_mine">Nothing is waiting on you</string>
+    <string name="tasks_filter_menu_button">Filter</string>
+    <string name="tasks_filter_menu_button_applied">Filter, %1$d applied</string>
+    <string name="tasks_filter_menu_search_placeholder">Filter…</string>
+    <string name="tasks_filter_menu_no_match">No filter matches “%1$s”</string>
+    <string name="tasks_filter_menu_no_people">No one found</string>
+    <string name="tasks_filter_menu_chips_label">Applied filters</string>
     <string name="tasks_detail_task_identifier">Task #%1$d</string>
     <string name="tasks_state_updating">Updating</string>
     <string name="tasks_status_backlog">Backlog</string>

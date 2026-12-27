@@ -74,6 +74,8 @@ import build.raft.app.data.SharedTasksRouteIntent
 import build.raft.app.data.taskStatusChoices
 import build.raft.app.data.taskStatusPickAsksBacklogReason
 import build.raft.app.data.currentTaskSummary
+import build.raft.app.data.ChannelTasksScope
+import build.raft.app.data.ChannelTasksScopeCounts
 import build.raft.app.data.DefaultTaskCreateStatus
 import build.raft.app.data.TasksContent
 import build.raft.app.data.TasksPageFolds
@@ -98,6 +100,7 @@ import build.raft.app.data.scopeCounts
 import build.raft.app.data.sections
 import build.raft.app.data.hasCompletedTasksSnapshot
 import build.raft.app.data.boardColumns
+import build.raft.app.data.channelTasksScopeCounts
 import build.raft.app.data.inConversationSectionOrder
 import build.raft.app.data.isCreatingTasksFor
 import build.raft.app.data.LocalTaskChannelWriteCheck
@@ -127,6 +130,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -790,6 +794,9 @@ private fun SharedTasksLoadedBodyContent(
     // Web canWriteTasksInChannel (slock #15155): task writes only where the reader may write the channel.
     val canWriteTaskChannel = LocalTaskChannelWriteCheck.current
     val useServerQuery = query != null
+    val channelMode = !showChannelFilter
+    val resolvedViewerUserId = viewerUserId ?: query?.state?.viewerId
+    val resolvedViewerIdentityId = resolvedViewerUserId?.trim()?.takeIf { it.isNotBlank() }?.let { "user:$it" }
     val sharedIdentityOptions =
         remember(identityOptions) {
             identityOptions
@@ -801,8 +808,12 @@ private fun SharedTasksLoadedBodyContent(
             // Server-query mode renders server-sorted lanes directly; skip O(N log N) client sort on large servers.
             if (useServerQuery) content else content.copy(tasks = content.tasks.sortedByTaskDisplayOrder())
         }
+    val channelScopeCounts =
+        remember(sortedContent.tasks, resolvedViewerUserId, channelMode) {
+            if (channelMode) sortedContent.tasks.channelTasksScopeCounts(resolvedViewerUserId) else null
+        }
     val visibleContent =
-        remember(sortedContent, state.selectedFilter, presentationState, sharedIdentityOptions, showChannelFilter, useServerQuery) {
+        remember(sortedContent, state.selectedFilter, presentationState, sharedIdentityOptions, showChannelFilter, useServerQuery, resolvedViewerUserId) {
             if (useServerQuery) {
                 TasksVisibleContent(
                     channelOptions = emptyList(),
@@ -820,12 +831,11 @@ private fun SharedTasksLoadedBodyContent(
                     selectedFilter = state.selectedFilter,
                     presentationState = presentationState,
                     showChannelFilter = showChannelFilter,
-                    identityOptions = sharedIdentityOptions
+                    identityOptions = sharedIdentityOptions,
+                    viewerUserId = resolvedViewerUserId,
                 )
             }
         }
-    val resolvedViewerUserId = viewerUserId ?: query?.state?.viewerId
-    val resolvedViewerIdentityId = resolvedViewerUserId?.trim()?.takeIf { it.isNotBlank() }?.let { "user:$it" }
     val availableChannelIds = remember(visibleContent.channelOptions) {
         visibleContent.channelOptions.toSet()
     }
@@ -835,10 +845,11 @@ private fun SharedTasksLoadedBodyContent(
             visibleContent.creatorOptions.forEach { add(it.tasksIdentityFilterId()) }
         }
     }
-    val availableAssigneeIds = remember(visibleContent.assigneeOptions, resolvedViewerIdentityId) {
+    val availableAssigneeIds = remember(visibleContent.assigneeOptions, resolvedViewerIdentityId, channelMode) {
         buildSet {
-            resolvedViewerIdentityId?.let(::add)
+            if (!channelMode) resolvedViewerIdentityId?.let(::add)
             addAll(tasksAvailableAssigneeFilterIds(visibleContent.assigneeOptions))
+            if (channelMode && resolvedViewerIdentityId != null) remove(resolvedViewerIdentityId)
         }
     }
     // Preserve selected channel filter across channel renames, then drop stale chip selections
@@ -1098,6 +1109,7 @@ private fun SharedTasksLoadedBodyContent(
             presentationState.selectedChannelNames,
             presentationState.selectedCreatorIds,
             presentationState.selectedAssigneeIds,
+            presentationState.channelScope,
             serverId,
         ) {
             listOf(
@@ -1107,6 +1119,7 @@ private fun SharedTasksLoadedBodyContent(
                 presentationState.selectedChannelNames,
                 presentationState.selectedCreatorIds,
                 presentationState.selectedAssigneeIds,
+                presentationState.channelScope,
                 serverId,
             )
         }
@@ -1306,6 +1319,17 @@ private fun SharedTasksLoadedBodyContent(
                 queryOnly = query != null,
             )
         }
+    // Channel Tasks leaves out "Assigned to me" under Assignee because "For me" sits beside Filter (botiverse/slock#20100).
+    val channelAssigneeComboboxOptions =
+        remember(visibleContent.assigneeOptions, resolvedViewerUserId, unassignedAssigneeLabel) {
+            tasksIdentityComboboxOptions(
+                members = visibleContent.assigneeOptions,
+                viewerUserId = resolvedViewerUserId,
+                selfLabel = null,
+                unassignedLabel = unassignedAssigneeLabel,
+                queryOnly = false,
+            )
+        }
     val membersByIdentityId =
         remember(visibleContent.creatorOptions, visibleContent.assigneeOptions) {
             (visibleContent.creatorOptions + visibleContent.assigneeOptions).associateBy { it.tasksIdentityFilterId() }
@@ -1474,6 +1498,40 @@ private fun SharedTasksLoadedBodyContent(
                         traceId = error.traceId,
                     )
                 }
+                val showToolbarCreateButton =
+                    (createTasksChannelId != null && canWriteTaskChannel(createTasksChannelId)) ||
+                        (createTasksChannelId == null && onGlobalNewTask != null && !state.standIn)
+                val handleToolbarModeSelected: (TasksViewMode) -> Unit = { mode ->
+                    viewModeRepository.selectTasksViewModeSync(mode)
+                    presentationState = presentationState.reduce(TasksPresentationIntent.SelectMode(mode))
+                }
+                val handleToolbarCreateClick: () -> Unit = {
+                    if (createTasksChannelId == null && onGlobalNewTask != null) {
+                        onGlobalNewTask()
+                    } else {
+                        createBaselineAttempt = state.createAttempt
+                        createSubmitted = false
+                        createFailureVisible = false
+                        createDialogOpen = true
+                    }
+                }
+                val channelHeadController = LocalChannelTasksHeadController.current
+                if (query == null && channelMode && channelHeadController != null) {
+                    SideEffect {
+                        channelHeadController.selectedMode = presentationState.selectedMode
+                        channelHeadController.onSelectMode = handleToolbarModeSelected
+                        channelHeadController.showCreateButton = showToolbarCreateButton
+                        channelHeadController.onCreateClick = handleToolbarCreateClick
+                        channelHeadController.registered = true
+                    }
+                    DisposableEffect(channelHeadController) {
+                        onDispose {
+                            channelHeadController.registered = false
+                            channelHeadController.onSelectMode = null
+                            channelHeadController.onCreateClick = null
+                        }
+                    }
+                }
                 if (query != null && queryState != null) {
                     SharedTasksQueryToolbar(
                         state = queryState,
@@ -1506,21 +1564,62 @@ private fun SharedTasksLoadedBodyContent(
                         serverId = serverId,
                         onDismissFilter = closeFilter,
                     )
+                } else if (channelMode) {
+                    if (channelHeadController == null) {
+                        ChannelTasksTitleLine(
+                            selectedMode = presentationState.selectedMode,
+                            onSelectMode = handleToolbarModeSelected,
+                            showCreateButton = showToolbarCreateButton,
+                            onCreateClick = handleToolbarCreateClick,
+                        )
+                    }
+                    ChannelTasksToolbarAndChips(
+                        scope = presentationState.channelScope,
+                        scopeCounts = channelScopeCounts ?: ChannelTasksScopeCounts(0, 0),
+                        onSelectScope = { scope ->
+                            presentationState = presentationState.reduce(TasksPresentationIntent.SelectChannelScope(scope))
+                        },
+                        assigneeOptions = channelAssigneeComboboxOptions,
+                        creatorOptions = creatorComboboxOptions,
+                        selectedAssigneeIds = visibleContent.selectedAssigneeIds,
+                        selectedCreatorIds = visibleContent.selectedCreatorIds,
+                        onToggleAssignee = { assigneeId ->
+                            presentationState = presentationState.reduce(TasksPresentationIntent.ToggleAssignee(assigneeId))
+                        },
+                        onClearAssignees = {
+                            presentationState = presentationState.reduce(TasksPresentationIntent.ClearAssignees)
+                        },
+                        onToggleCreator = { creatorId ->
+                            presentationState = presentationState.reduce(TasksPresentationIntent.ToggleCreator(creatorId))
+                        },
+                        onClearCreators = {
+                            presentationState = presentationState.reduce(TasksPresentationIntent.ClearCreators)
+                        },
+                        onClearAll = {
+                            presentationState = presentationState.reduce(TasksPresentationIntent.ClearAllFilters)
+                        },
+                        filterOpen = presentationState.openFilterId == "channel-filter",
+                        onFilterOpenChange = { open ->
+                            presentationState =
+                                presentationState.reduce(
+                                    TasksPresentationIntent.SetOpenFilter(if (open) "channel-filter" else null)
+                                )
+                        },
+                        membersByIdentityId = membersByIdentityId,
+                        viewerIdentityId = resolvedViewerIdentityId,
+                        serverId = serverId,
+                        horizontalPadding = surfaceInset,
+                    )
                 } else SharedTasksToolbar(
-                    channelMode = !showChannelFilter,
+                    channelMode = false,
                     selectedChannels = visibleContent.selectedChannelNames,
                     selectedCreatorIds = visibleContent.selectedCreatorIds,
                     selectedAssigneeIds = visibleContent.selectedAssigneeIds,
                     selectedMode = presentationState.selectedMode,
                     showChannelFilter = showChannelFilter,
                     openFilterId = presentationState.openFilterId,
-                    showCreateButton =
-                        (createTasksChannelId != null && canWriteTaskChannel(createTasksChannelId)) ||
-                            (createTasksChannelId == null && onGlobalNewTask != null && !state.standIn),
-                    onModeSelected = { mode ->
-                        viewModeRepository.selectTasksViewModeSync(mode)
-                        presentationState = presentationState.reduce(TasksPresentationIntent.SelectMode(mode))
-                    },
+                    showCreateButton = showToolbarCreateButton,
+                    onModeSelected = handleToolbarModeSelected,
                     onFilterClick = { id ->
                         presentationState =
                             presentationState.reduce(
@@ -1551,16 +1650,7 @@ private fun SharedTasksLoadedBodyContent(
                     onClearAll = {
                         presentationState = presentationState.reduce(TasksPresentationIntent.ClearAllFilters)
                     },
-                    onCreateClick = {
-                        if (createTasksChannelId == null && onGlobalNewTask != null) {
-                            onGlobalNewTask()
-                        } else {
-                            createBaselineAttempt = state.createAttempt
-                            createSubmitted = false
-                            createFailureVisible = false
-                            createDialogOpen = true
-                        }
-                    },
+                    onCreateClick = handleToolbarCreateClick,
                     channelOptions = channelComboboxOptions,
                     channelIcons = channelIconsById,
                     channelLoungeAgentIds = channelLoungeAgentIdsById,
@@ -1761,11 +1851,18 @@ private fun SharedTasksLoadedBodyContent(
                         )
                     } else {
                         if (visibleContent.filteredTasks.isEmpty()) {
+                            val hasPresentationFilter = state.selectedFilter != null || visibleContent.hasAnyPresentationFilter()
                             val emptyCopy =
-                                localizedSharedTasksEmptyStateCopy(
-                                    hasAnyFilter = state.selectedFilter != null || visibleContent.hasAnyPresentationFilter(),
-                                    isChannelMode = createTasksChannelId != null
-                                )
+                                if (channelMode && !hasPresentationFilter && presentationState.channelScope == ChannelTasksScope.ForMe) {
+                                    SharedTasksEmptyStateCopy(
+                                        title = stringResource(Res.string.tasks_side_panel_empty_mine)
+                                    )
+                                } else {
+                                    localizedSharedTasksEmptyStateCopy(
+                                        hasAnyFilter = hasPresentationFilter,
+                                        isChannelMode = createTasksChannelId != null
+                                    )
+                                }
                             SharedTasksStateBody(
                                 title = emptyCopy.title,
                                 detail = emptyCopy.description,
@@ -1874,10 +1971,12 @@ private fun SharedTasksLoadedBodyContent(
                                                 showStatus = false,
                                                 showAssignee = true,
                                                 showUnassigned = false,
-                                                showTime = false,
+                                                showTime = true,
+                                                compactTime = true,
                                                 hasDraft = draftProjection.hasDraftForTask(task),
                                                 surfaceInset = surfaceInset,
                                                 timeContext = timeContext,
+                                                viewerId = resolvedViewerUserId,
                                                 serverId = serverId,
                                                 fallbackChannelId = createTasksChannelId,
                                                 captureLongPressAnchor = !listModeListState.isScrollInProgress,

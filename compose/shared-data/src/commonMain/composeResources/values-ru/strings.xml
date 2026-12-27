@@ -838,6 +838,9 @@
     <string name="relative_time_short_hour_past">%1$d ч назад</string>
     <string name="relative_time_short_day_past_one">1 дн. назад</string>
     <string name="relative_time_short_day_past_many">%1$d дн. назад</string>
+    <string name="relative_time_elapsed_minute">%1$d мин.</string>
+    <string name="relative_time_elapsed_hour">%1$d ч</string>
+    <string name="relative_time_elapsed_day">%1$d дн.</string>
     <string name="thread_author_you">Вы</string>
     <string name="thread_error_open_thread_missing_identity">Не удалось открыть ветку: не хватает части её данных. Вернитесь к списку и откройте её снова.</string>
     <string name="thread_error_open_thread_stale_source">Не удалось открыть ветку: страница только что обновилась. Нажмите на неё ещё раз.</string>
@@ -2619,6 +2622,15 @@
     <string name="tasks_assignee_deleted_agent">Удалённый агент</string>
     <string name="tasks_filter_created_by_me">Созданные мной</string>
     <string name="tasks_filter_assigned_to_me">Назначенные мне</string>
+    <string name="tasks_side_panel_for_me">Для меня</string>
+    <string name="tasks_side_panel_scope_label">Показать все задачи или только назначенные вам</string>
+    <string name="tasks_side_panel_empty_mine">Нет задач, ожидающих вас</string>
+    <string name="tasks_filter_menu_button">Фильтр</string>
+    <string name="tasks_filter_menu_button_applied">Фильтр, применено: %1$d</string>
+    <string name="tasks_filter_menu_search_placeholder">Фильтр…</string>
+    <string name="tasks_filter_menu_no_match">Нет фильтров, соответствующих «%1$s»</string>
+    <string name="tasks_filter_menu_no_people">Никого не найдено</string>
+    <string name="tasks_filter_menu_chips_label">Применённые фильтры</string>
     <string name="tasks_detail_task_identifier">Задача #%1$d</string>
     <string name="tasks_state_updating">Обновление…</string>
     <string name="tasks_status_backlog">Отложено</string>

@@ -838,6 +838,9 @@
     <string name="relative_time_short_hour_past">%1$d 小時前</string>
     <string name="relative_time_short_day_past_one">1 天前</string>
     <string name="relative_time_short_day_past_many">%1$d 天前</string>
+    <string name="relative_time_elapsed_minute">%1$d 分鐘</string>
+    <string name="relative_time_elapsed_hour">%1$d 小時</string>
+    <string name="relative_time_elapsed_day">%1$d 天</string>
     <string name="thread_author_you">你</string>
     <string name="thread_error_open_thread_missing_identity">無法開啟討論串：缺少這個對話的資訊，請返回清單重新開啟。</string>
     <string name="thread_error_open_thread_stale_source">無法開啟討論串：頁面剛剛更新了，請再點一次。</string>
@@ -2619,6 +2622,15 @@
     <string name="tasks_assignee_deleted_agent">已刪除的 Agent</string>
     <string name="tasks_filter_created_by_me">我建立的</string>
     <string name="tasks_filter_assigned_to_me">指派給我的</string>
+    <string name="tasks_side_panel_for_me">我的</string>
+    <string name="tasks_side_panel_scope_label">顯示全部任務或只顯示指派給你的任務</string>
+    <string name="tasks_side_panel_empty_mine">沒有等你處理的任務</string>
+    <string name="tasks_filter_menu_button">篩選</string>
+    <string name="tasks_filter_menu_button_applied">篩選，已套用 %1$d 項</string>
+    <string name="tasks_filter_menu_search_placeholder">篩選…</string>
+    <string name="tasks_filter_menu_no_match">沒有符合「%1$s」的篩選條件</string>
+    <string name="tasks_filter_menu_no_people">找不到相符成員</string>
+    <string name="tasks_filter_menu_chips_label">已套用的篩選</string>
     <string name="tasks_detail_task_identifier">任務 #%1$d</string>
     <string name="tasks_state_updating">更新中</string>
     <string name="tasks_status_backlog">暫緩</string>
