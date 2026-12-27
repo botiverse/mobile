@@ -2,7 +2,7 @@
 area: channels
 type: fixed
 platforms: [android, ios, desktop]
-pull_request: TBD
+pull_request: 7257
 rollout: full
 ---
 
