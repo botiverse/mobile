@@ -66,7 +66,6 @@ import build.raft.app.data.SharedReferenceResolver
 import build.raft.app.data.ThreadSnapshot
 import build.raft.app.data.ThreadListSnapshot
 import build.raft.app.data.RawMessagePage
-import build.raft.app.data.StickerRef
 import build.raft.app.data.ThreadApiResult
 import build.raft.app.data.ThreadPendingSendJournal
 import build.raft.app.data.toThreadAttachmentCommentsFailureProjection
@@ -2118,12 +2117,8 @@ internal class SharedThreadDataSource(
         randomId: String? = null,
         /** Structured `mentions` exactly as the composer recorded them (a retry resends this same list). */
         mentions: List<ThreadSendMessageMention> = emptyList(),
-        sticker: Boolean = false,
-        stickerRef: StickerRef? = null,
     ): ThreadApiResult<ThreadMessagesPage> =
-        if (sticker) {
-            api.sendSticker(channelId, body, attachmentIds.single(), requireNotNull(randomId), sticker = stickerRef)
-        } else if (mentions.isEmpty()) {
+        if (mentions.isEmpty()) {
             api.sendMessage(channelId = channelId, body = body, asTask = asTask, attachmentIds = attachmentIds, randomId = randomId)
         } else {
             api.sendMessageWithMentions(
@@ -2141,22 +2136,6 @@ internal class SharedThreadDataSource(
         resolutionIds: List<String>
     ): ThreadApiResult<List<PendingMentionActionExecuteResult>> =
         api.executePendingMentionActions(action = action, resolutionIds = resolutionIds)
-
-    internal suspend fun uploadSticker(
-        channel: String,
-        file: PlatformFile,
-        source: String?,
-        expected: RaftExpectedAuthBinding,
-    ): DataResult<AttachmentUploadResult>? {
-        val repository = conversationRepository as? build.raft.app.data.RealConversationRepository ?: return null
-        val request = build.raft.app.data.AttachmentUploadRequest(build.raft.app.model.ChannelId(channel), listOf(file))
-        val bound = repository.boundTo(expected) ?: return null
-        if (source != null) {
-            val key = build.raft.app.data.newAttachmentUploadClientRequestId()
-            bound.reuseSticker(source, channel, key)?.let { return it }
-        }
-        return bound.uploadAttachments(request)
-    }
 
     suspend fun uploadAttachments(
         channelId: String,

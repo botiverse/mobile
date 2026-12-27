@@ -1250,7 +1250,6 @@ data class AttachmentUploadCapabilities(
     val directUploadThresholdBytes: Long? = null,
     /** Optional session lifetime hint, in seconds. */
     val sessionExpiresInSeconds: Int? = null,
-    val stickers: StickerLimits? = null,
     /** Present only when chunked upload is enabled for this server; null on older servers / flag OFF. */
     @RaftCoreInternalApi val chunkedUpload: AttachmentChunkedUploadCapability? = null,
     /** Present only when `video_send_compression_v0` is enabled for this server; null on older servers / flag OFF. */

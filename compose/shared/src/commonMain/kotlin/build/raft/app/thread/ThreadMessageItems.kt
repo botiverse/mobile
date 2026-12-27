@@ -1,6 +1,5 @@
 package build.raft.app.thread
 
-import build.raft.app.data.StickerRef
 import build.raft.app.data.memberOrigin
 import build.raft.app.data.ThreadAttachmentCommentItem
 import build.raft.app.data.ThreadAttachmentCommentsPage
@@ -189,8 +188,6 @@ internal data class RaftThreadMessageItem(
     val createdAtEpochMillis: Long? = null,
     /** Stable order for same-instant optimistic sends; null for canonical server messages. */
     val localSendOrder: Long? = null,
-    // The route owns these rows until the local send journal admits a real attachment.
-    val isStickerUploadPreview: Boolean = false,
 )
 
 internal const val ThreadMessageDeliverySending = "sending"
@@ -201,8 +198,6 @@ internal const val ThreadMessageDeliveryFailed = "failed"
 internal data class RaftThreadPendingSendContext(
     val channelId: String,
     val body: String,
-    val stickerSourceKey: String? = null,
-    val stickerRef: StickerRef? = null,
     val asTask: Boolean = false,
     val attachmentIds: List<String> = emptyList(),
     val attachments: List<RaftPendingAttachmentItem> = emptyList(),
@@ -319,7 +314,7 @@ internal fun RaftThreadMessageItem.isFailedLocalSend(): Boolean =
     deliveryState.equals(ThreadMessageDeliveryFailed, ignoreCase = true) && pendingSendContext != null
 
 internal fun RaftThreadMessageItem.canShowRaftMessageMenu(): Boolean =
-    !isStickerUploadPreview && (!hasLocalSendState() || isFailedLocalSend() || isSendingLocalSend())
+    !hasLocalSendState() || isFailedLocalSend() || isSendingLocalSend()
 
 internal fun RaftThreadMessageItem.isSendingLocalSend(): Boolean =
     deliveryState.equals(ThreadMessageDeliverySending, ignoreCase = true) && pendingSendContext != null
@@ -376,8 +371,6 @@ internal data class RaftThreadAttachmentItem(
     val height: Int? = null,
     val rasterPreviewUrl: String? = null,
     val hasThumbnail: Boolean? = null,
-    val presentation: String? = null,
-    val sticker: StickerRef? = null,
     /** How a video's bytes were made (`client_compressed` | `original`); unknown values kept raw. */
     val videoEncoding: String? = null,
 )

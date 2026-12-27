@@ -723,8 +723,6 @@ internal fun Attachment.toCommentImageAttachmentItem(): RaftThreadAttachmentItem
         height = height,
         rasterPreviewUrl = rasterPreviewUrl,
         hasThumbnail = hasThumbnail,
-        presentation = presentation,
-        sticker = sticker,
         videoEncoding = videoEncoding,
     )
 

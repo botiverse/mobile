@@ -49,47 +49,6 @@ private val ISO_INSTANT_PATTERN = Regex(
 ) : IllegalArgumentException("direct upload create response is invalid", cause)
 
 @Serializable
-@RaftCoreInternalApi data class StickerPackCapabilityDto(
-    val packId: String = "",
-    val versions: List<Int> = emptyList(),
-)
-
-@Serializable
-@RaftCoreInternalApi data class StickerLimits(
-    val maxBytes: Long,
-    val maxEdgePx: Int,
-    val mimeTypes: List<String>,
-    /**
-     * Built-in packs this server accepts (`slock#19290`). `null` when an older server omits the
-     * field (client falls back to sending bundled stickers with `attachmentPresentations` alone).
-     */
-    val packs: List<StickerPackCapabilityDto>? = null,
-) {
-    /** Whether the server advertises support for [ref]'s pack and version (`slock#19290`). */
-    fun supportsSticker(ref: StickerRef): Boolean =
-        packs?.any { it.packId == ref.packId && ref.version in it.versions } == true
-
-    /**
-     * Bundled packs & versions also advertised by the server (intersection of both sides, keeping
-     * the latest mutually-supported version per pack id). Returns `null` when [packs] is absent
-     * (older server).
-     */
-    fun supportedStickerPacks(): List<StickerPackManifest>? {
-        val advertised = packs ?: return null
-        val latestByPackId = linkedMapOf<String, StickerPackManifest>()
-        for (pack in STICKER_PACKS) {
-            if (advertised.any { it.packId == pack.packId && pack.version in it.versions }) {
-                val existing = latestByPackId[pack.packId]
-                if (existing == null || pack.version > existing.version) {
-                    latestByPackId[pack.packId] = pack
-                }
-            }
-        }
-        return latestByPackId.values.toList()
-    }
-}
-
-@Serializable
 private data class AttachmentChunkedUploadCapabilityDto(
     val minBytes: Long = 0L,
     val partSizeBytes: Long = 0L,
@@ -111,7 +70,6 @@ private data class AttachmentVideoCompressionCapabilityDto(
 
 @Serializable
 private data class AttachmentUploadCapabilitiesDto(
-    val stickers: StickerLimits? = null,
     val directUploadEnabled: Boolean = false,
     val directUploadThresholdBytes: Long? = null,
     val maxBytes: Long = 0L,
@@ -303,7 +261,6 @@ private data class AttachmentUploadSessionCompleteDto(
         directUploadEnabled = dto.directUploadEnabled,
         directUploadThresholdBytes = dto.directUploadThresholdBytes,
         sessionExpiresInSeconds = dto.sessionExpiresInSeconds,
-        stickers = dto.stickers,
         chunkedUpload = chunkedUpload,
         videoCompression = videoCompression,
     )

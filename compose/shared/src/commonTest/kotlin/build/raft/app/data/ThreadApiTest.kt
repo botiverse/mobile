@@ -5,9 +5,6 @@ import build.raft.app.model.ServerId
 import build.raft.app.network.MultipartFile
 import kotlin.test.Test
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -746,62 +743,27 @@ class ThreadApiTest {
             HomeNetworkResponse(code = 200, bodyText = contextBody)
     }
 
-    // botiverse/slock ad70fdaa, packages/server/src/routes/attachmentStickers.api.test.ts
     @Test
-    fun stickerRequestAndLegacyFallbackAreDistinct() = runTest {
-        val network = RecordingThreadNetworkClient()
-        val api = NetworkRaftThreadApi(network)
-        val id = "0a1f5959-c35c-4a61-ad7e-97f1d764160d"
-        api.sendSticker("channel", "[1 attachment]", id, "rid")
-        val body = Json.parseToJsonElement(network.calls.single().substringAfter("body=")).jsonObject
-        assertEquals("sticker", body.getValue("attachmentPresentations").jsonObject.getValue(id).jsonPrimitive.content)
-        assertFalse("attachmentStickers" in body)
-        val ref = StickerRef(packId = "raft.otters", version = 1, stickerId = "thumbs-up")
-        api.sendSticker("channel", "先别发", id, "rid-v2", sticker = ref)
-        val v2Body = Json.parseToJsonElement(network.calls.last().substringAfter("body=")).jsonObject
-        assertEquals("先别发", v2Body.getValue("content").jsonPrimitive.content)
-        assertEquals("sticker", v2Body.getValue("attachmentPresentations").jsonObject.getValue(id).jsonPrimitive.content)
-        val wireRef = v2Body.getValue("attachmentStickers").jsonObject.getValue(id).jsonObject
-        assertEquals("raft.otters", wireRef.getValue("packId").jsonPrimitive.content)
-        assertEquals(1, wireRef.getValue("version").jsonPrimitive.content.toInt())
-        assertEquals("thumbs-up", wireRef.getValue("stickerId").jsonPrimitive.content)
-        api.sendMessage("channel", "[1 attachment]", false, listOf(id), "rid-2")
-        assertFalse("attachmentPresentations" in network.calls.last())
-        assertFalse("attachmentStickers" in network.calls.last())
-        val limits = parseSharedAttachmentUploadCapabilities(
-            """{"maxBytes":52428800,"stickers":{"maxBytes":262144,"maxEdgePx":512,"mimeTypes":["image/webp","image/png"]}}"""
-        ).stickers
-        assertEquals(512, limits?.maxEdgePx)
-        assertEquals(262144L, limits?.maxBytes)
-        assertEquals(null, limits?.packs)
-        val v2Limits = parseSharedAttachmentUploadCapabilities(
+    fun legacyStickerPayloadsDegradeToPlainImagesAndIgnoredCapabilities() = runTest {
+        assertFalse("mobile_stickers_v0" in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        val caps = parseSharedAttachmentUploadCapabilities(
             """{"maxBytes":52428800,"stickers":{"maxBytes":262144,"maxEdgePx":512,"mimeTypes":["image/webp","image/png"],"packs":[{"packId":"raft.otters","versions":[1]}]}}"""
-        ).stickers
-        assertEquals(true, v2Limits?.supportsSticker(ref))
-        assertEquals(null, parseSharedAttachmentUploadCapabilities("""{"maxBytes":52428800}""").stickers)
-    }
+        )
+        assertEquals(52428800L, caps.maxBytes)
 
-    @Test
-    fun sendAndHistoryUseExplicitMarkerNotFilename() = runTest {
         val network = RecordingThreadNetworkClient()
         val api = RaftThreadApiClient(NetworkRaftThreadApi(network))
         val att = """{"id":"a","filename":"thumbs-up.webp","mimeType":"image/webp","sizeBytes":52412,"presentation":"sticker","sticker":{"packId":"raft.otters","version":1,"stickerId":"thumbs-up"}}"""
         val msg = """{"id":"m1","seq":1,"content":"先别发","attachments":[$att]}"""
-        network.fixture = msg
-        val ref = StickerRef("raft.otters", 1, "thumbs-up")
-        val sent = assertIs<ThreadApiResult.Success<ThreadMessagesPage>>(api.sendSticker("channel","先别发","a","rid", sticker = ref))
-        assertEquals("sticker", sent.data.messages.single().attachments.single().presentation)
-        assertEquals(ref, sent.data.messages.single().attachments.single().sticker)
         network.fixture = """{"messages":[$msg],"historyLimited":false}"""
         val history = assertIs<ThreadApiResult.Success<ThreadMessagesPage>>(api.channelMessages("channel", limit = 10))
-        val domainAtt = history.data.messages.single().attachments.single().toDomainAttachment()
-        assertEquals("sticker", domainAtt.presentation)
-        assertEquals(ref, domainAtt.sticker)
-        val plain = Json.decodeFromString<WireAttachment>(
-            """{"id":"a","filename":"raft-sticker-otter-v1-0.webp","mimeType":"image/webp"}"""
-        )
-        assertEquals(null, plain.toDomainAttachment().presentation)
-        assertEquals(null, plain.toDomainAttachment().sticker)
+        val message = history.data.messages.single()
+        assertEquals("先别发", message.content)
+        val domainAtt = message.attachments.single().toDomainAttachment()
+        assertEquals("a", domainAtt.id.value)
+        assertEquals("thumbs-up.webp", domainAtt.name)
+        assertEquals("image/webp", domainAtt.mimeType)
+        assertEquals(52412L, domainAtt.sizeBytes)
     }
 
     private class RecordingThreadNetworkClient : RaftNetworkClient {

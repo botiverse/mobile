@@ -35,8 +35,6 @@ import build.raft.app.data.parseAgentRunningWorkers
 import build.raft.app.data.parseAgentServiceTier
 import build.raft.app.data.parseAgentSubagentLineageStartedAt
 import build.raft.app.data.parseAgentSubagentLineageTitle
-import build.raft.app.data.StickerRef
-import build.raft.app.data.validatedOrNull
 import build.raft.app.data.parseRaftCredentialRefused
 import build.raft.app.commentHostTypeOrNull
 import build.raft.app.commentHostRouteKindOrNull
@@ -1018,8 +1016,6 @@ private data class AttachmentWireDto(
     val commentCount: Int = 0,
     val rasterPreviewUrl: String? = null,
     val hasThumbnail: Boolean? = null,
-    val presentation: String? = null,
-    val sticker: StickerRef? = null,
     val videoEncoding: String? = null,
 )
 
@@ -2170,8 +2166,6 @@ private fun AttachmentWireDto.toDomain(): Attachment = Attachment(
     commentCount = commentCount.coerceAtLeast(0),
     rasterPreviewUrl = rasterPreviewUrl,
     hasThumbnail = hasThumbnail,
-    presentation = presentation,
-    sticker = sticker?.validatedOrNull(),
     videoEncoding = videoEncoding,
 )
 

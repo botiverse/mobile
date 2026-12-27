@@ -280,7 +280,7 @@ internal fun ThreadRouteRealtimeSinkEffects(
 }
 
 /**
- * Retries inline image/sticker fallback URL fetches that failed while offline once either the
+ * Retries inline image fallback URL fetches that failed while offline once either the
  * host reports network recovery or the realtime transport reconnects (#proj-mobile:#692).
  */
 @Composable

@@ -512,8 +512,6 @@ internal fun buildThreadPendingSendMessage(
         attachments =
             context.attachments.map { attachment ->
                 RaftThreadAttachmentItem(
-                    presentation = if (context.stickerSourceKey != null || context.stickerRef != null) "sticker" else null,
-                    sticker = context.stickerRef,
                     id = attachment.id,
                     name = attachment.fileName,
                     mimeType = attachment.mimeType.orEmpty(),
@@ -2940,10 +2938,6 @@ private fun SharedThreadRouteContentContent(
     val composerSendKeyEnabled = rememberComposerSendKeyEnabled(chatLayoutPreferenceStore, eventBus)
     val composerSendKey = build.raft.app.data.RaftComposerSendKeyRuntime.observeSendKey()
     var loadingSlotsBuilder: (@Composable () -> ThreadRouteScaffoldSlots)? = null
-    val stickerOutbox = rememberRaftStickerOutbox(
-        sharedStores.serverFeatureFlags, replyCacheProvenance, threadInstanceKey,
-    )
-    var stickerActions: ThreadRouteComposerActions? = null
     var featureSlotsBuilder: (@Composable () -> ThreadRouteScaffoldSlots)? = null
     if (routeMountPlan == ThreadRouteMountPlan.LoadingShell) {
         val loadingServerId = headerProjectionServerId?.value ?: currentSession?.currentServerId
@@ -3728,7 +3722,6 @@ private fun SharedThreadRouteContentContent(
     val voiceCallRecordViewerHost = rememberThreadVoiceCallRecordViewerHost(threadInstanceKey)
     val renderedTimelineSlice =
         timelineSlice
-            .withRaftStickerPreviews(stickerOutbox)
             .withPendingLocalDeletes(pendingLocalDeletes, replyMetadataByParentId)
             .withThreadWriteActionsEnabled(renderSlice.writeActionsEnabled && !threadLimitLocked)
             .withThreadViewerMessageActions(
@@ -4539,7 +4532,6 @@ private fun SharedThreadRouteContentContent(
             markdownTaskOpenRequestGate = markdownTaskOpenRequestGate,
         )
     val threadRouteComposerActions = buildThreadRouteComposerActions()
-    stickerActions = threadRouteComposerActions
     fun performComposerSend(): Boolean = threadRouteComposerActions.performComposerSend()
     // The external-share auto-send below runs in an effect keyed only on the thread: it must
     // send with the latest session, provenance and upload store, not the first frame's (null
@@ -5675,13 +5667,11 @@ private fun SharedThreadRouteContentContent(
             )
         }
     }
-    RaftStickerHost(stickerOutbox, stickerActions, active && routeMountPlan != ThreadRouteMountPlan.LoadingShell) {
-        ThreadRouteScaffoldStage(
-            isLoadingShell = routeMountPlan == ThreadRouteMountPlan.LoadingShell,
-            loadingSlots = loadingSlotsBuilder,
-            featureSlots = featureSlotsBuilder,
-        )
-    }
+    ThreadRouteScaffoldStage(
+        isLoadingShell = routeMountPlan == ThreadRouteMountPlan.LoadingShell,
+        loadingSlots = loadingSlotsBuilder,
+        featureSlots = featureSlotsBuilder,
+    )
 }
 
 @Composable

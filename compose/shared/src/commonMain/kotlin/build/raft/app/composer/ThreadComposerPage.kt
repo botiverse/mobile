@@ -5353,12 +5353,6 @@ private fun ThreadComposerToolbarRow(
             attachments += RaftComposerAttachmentAction(
                 RaftLucideIconName.Paperclip, stringResource(Res.string.composer_attach_file),
             ) { onEvent("attachFile", null, null, null) }
-            val openStickers = build.raft.app.thread.raftStickerPickerAction()
-            if (state.attachmentReorderEnabled && openStickers != null) {
-                attachments += RaftComposerAttachmentAction(
-                    RaftLucideIconName.SmilePlus, stringResource(Res.string.thread_otter_title), onClick = openStickers,
-                )
-            }
         }
         val video = state.originalVideo
         val originalVideo: (@Composable (withSize: Boolean) -> Unit)? =

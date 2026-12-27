@@ -245,8 +245,6 @@ private fun WireAttachment.toAttachmentItem(index: Int): RaftThreadAttachmentIte
         height = height,
         rasterPreviewUrl = rasterPreviewUrl,
         hasThumbnail = hasThumbnail,
-        presentation = presentation,
-        sticker = sticker?.validatedOrNull(),
         videoEncoding = videoEncoding,
     )
 

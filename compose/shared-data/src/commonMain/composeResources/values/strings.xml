@@ -8569,15 +8569,6 @@
     <string name="message_ui_chart_mark">%1$s, %2$s: %3$s</string>
     <string name="message_ui_chart_category">Category</string>
     <string name="message_ui_chart_truncated">Showing the first %1$d of %2$d rows.</string>
-    <string name="thread_otter_title">Stickers</string>
-    <string name="thread_otter_star">Favorite</string>
-    <string name="thread_otter_unstar">Unfavorite</string>
-    <string name="thread_otter_caption">Caption (optional)</string>
-    <string name="thread_otter_hint">Tap to send · Hold to edit</string>
-    <string name="thread_otter_edit">Add text</string>
-    <string name="thread_otter_pose">Otter %1$d</string>
-    <string name="thread_otter_original">Open image</string>
-    <string name="thread_otter_saved">Favorite poses</string>
     <string name="settings_controller_ptt_title">Game controller push-to-talk</string>
     <string name="settings_controller_ptt_description">Hold a connected game controller button to dictate with your phone or headset microphone.</string>
     <string name="settings_controller_ptt_enabled_title">Controller push-to-talk</string>

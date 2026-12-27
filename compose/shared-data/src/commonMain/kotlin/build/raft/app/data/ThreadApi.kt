@@ -68,14 +68,6 @@ private val threadApiJson = Json {
     suspend fun gapCatchUpChannelMessages(threadId: String, limit: Int): ThreadApiResult<ThreadMessagesPage> =
         channelMessages(threadId = threadId, limit = limit)
     suspend fun messageContext(messageId: String, channelId: String? = null): ThreadApiResult<SharedMessagesPayload>
-    suspend fun sendSticker(
-        channelId: String,
-        body: String,
-        id: String,
-        randomId: String,
-        sticker: StickerRef? = null,
-    ): ThreadApiResult<ThreadMessagesPage> =
-        sendMessage(channelId, body, false, listOf(id), randomId)
 
     suspend fun sendMessage(
         channelId: String,
@@ -298,19 +290,6 @@ private val threadApiJson = Json {
         }
         return ThreadApiResult.Success(payload)
     }
-
-    override suspend fun sendSticker(
-        channelId: String,
-        body: String,
-        id: String,
-        randomId: String,
-        sticker: StickerRef?,
-    ) =
-        transport.sendSticker(channelId, body, id, randomId, sticker).mapThreadSendBody(
-            contractCode = "thread_send_contract_mismatch",
-            diagnosticsLogger = diagnosticsLogger,
-            parseDispatcher = parseDispatcher
-        )
 
     override suspend fun sendMessage(
         channelId: String,
@@ -635,42 +614,6 @@ private val threadApiJson = Json {
                     "limit" to limit.toString(),
                     "channel_id" to channelId.trim()
                 )
-        )
-
-    override suspend fun sendSticker(
-        channelId: String,
-        body: String,
-        id: String,
-        randomId: String,
-        sticker: StickerRef?,
-    ) =
-        networkClient.request(
-            priority = DataRequestPriority.Foreground,
-            path = SendMessagePath,
-            method = "POST",
-            bodyText =
-                if (sticker != null) {
-                    threadApiJson.encodeToString(
-                        StickerMessageBodyWithRef(
-                            channelId = channelId,
-                            content = body,
-                            randomId = randomId,
-                            attachmentIds = listOf(id),
-                            attachmentPresentations = mapOf(id to "sticker"),
-                            attachmentStickers = mapOf(id to sticker),
-                        )
-                    )
-                } else {
-                    threadApiJson.encodeToString(
-                        StickerMessageBody(
-                            channelId = channelId,
-                            content = body,
-                            randomId = randomId,
-                            attachmentIds = listOf(id),
-                            attachmentPresentations = mapOf(id to "sticker"),
-                        )
-                    )
-                }
         )
 
     override suspend fun sendMessage(
@@ -1671,26 +1614,6 @@ data class ThreadSendMessageMention(
     val type: String,
     val id: String,
     val name: String,
-)
-
-// slock #19169 / #19290 packages/server/src/routes/messages.ts. Ordinary sends omit these maps entirely.
-@Serializable
-internal data class StickerMessageBody(
-    val channelId: String,
-    val content: String,
-    val randomId: String,
-    val attachmentIds: List<String>,
-    val attachmentPresentations: Map<String, String>,
-)
-
-@Serializable
-internal data class StickerMessageBodyWithRef(
-    val channelId: String,
-    val content: String,
-    val randomId: String,
-    val attachmentIds: List<String>,
-    val attachmentPresentations: Map<String, String>,
-    val attachmentStickers: Map<String, StickerRef>,
 )
 
 @Serializable
