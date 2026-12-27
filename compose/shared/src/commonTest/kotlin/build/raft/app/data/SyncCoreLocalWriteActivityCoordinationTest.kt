@@ -230,6 +230,52 @@ class SyncCoreLocalWriteActivityCoordinationTest {
     }
 
     @Test
+    fun optimisticSendSurvivesLaggingRefreshWithRowPositionEnabled() = runTest {
+        // #raft-architecture:#81 Gap D: with inbox_row_position_v1 on, a lagging list_refresh while
+        // OptimisticSendStaged is in flight must keep the optimistic preview and unread=0 instead of
+        // clearing realtimeHighWater and reverting unread back to > 0.
+        val network =
+            ScriptedInboxNetwork(
+                this,
+                listOf(
+                    inbox(row(seq = 41, preview = "old hi", unread = 3, channelId = "general")),
+                    inbox(row(seq = 41, preview = "old hi", unread = 3, channelId = "general")),
+                    inbox(row(seq = 42, preview = "hello from me (server)", unread = 0, channelId = "general")),
+                )
+            )
+        val store = loadedStore(network, initialKeys = listOf("channel:general"), rowPosition = true)
+        val owner = ownerOf(store)
+
+        store.applyLocalMessageWrite(
+            SyncCoreLocalMessageWrite.OptimisticSendStaged(
+                owner = owner,
+                streamChannelId = ChannelId("general"),
+                localMessageId = "local-pos-1",
+                randomId = "rand-pos-1",
+                body = "hello from me",
+                timestampLabel = "2026-10-25T10:00:00Z",
+                author = viewerProfile(owner.principalId),
+            )
+        )
+        assertEquals(0, store.state.value.items.single().unreadCount)
+
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        val afterLaggingRefresh = store.state.value.items.single()
+        assertEquals(0, afterLaggingRefresh.unreadCount, "lagging list_refresh must not revert optimistic unread=0")
+        assertEquals("hello from me", afterLaggingRefresh.lastMessagePreview)
+        assertEquals(MessageId("local-pos-1"), afterLaggingRefresh.lastMessageId)
+
+        // Newer canonical answer (seq 42 > baseline 41) supersedes the optimistic send cleanly.
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        val afterCaughtUp = store.state.value.items.single()
+        assertEquals("hello from me (server)", afterCaughtUp.lastMessagePreview)
+        assertEquals("42", afterCaughtUp.latestActivitySeq)
+        assertEquals(0, afterCaughtUp.unreadCount)
+    }
+
+    @Test
     fun localEditRetractAndDeleteForMeUpdateBothChannelAndThreadRowsAndIsolateOwners() = runTest {
         val network =
             ScriptedInboxNetwork(
@@ -332,6 +378,7 @@ class SyncCoreLocalWriteActivityCoordinationTest {
     private fun TestScope.loadedStore(
         network: ScriptedInboxNetwork,
         initialKeys: List<String>,
+        rowPosition: Boolean = false,
     ): SharedActivityStore {
         val session = InMemoryRaftAuthSessionStore(sampleSession())
         val store =
@@ -340,6 +387,8 @@ class SyncCoreLocalWriteActivityCoordinationTest {
                 inboxRepository = RealInboxRepository(session, network, parseDispatcher = UnconfinedTestDispatcher(testScheduler)),
                 authStore = session,
                 realtimeBackgroundRefreshIntervalMillis = ActivityRealtimeBackgroundRefreshIntervalMillis,
+                inboxInPlaceEnabled = { rowPosition },
+                inboxRowPositionEnabled = { rowPosition },
             )
         store.dispatch(SharedActivityIntent.LoadInitial)
         runCurrent()

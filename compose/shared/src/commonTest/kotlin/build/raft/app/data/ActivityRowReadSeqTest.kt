@@ -146,4 +146,107 @@ class ActivityRowReadSeqTest {
         ledger.foldLedgerRead("channel-1", ledgerRead(13L, 4L), markedUnread = true)
         assertEquals(true, ledger.keptForTest("channel-1")?.applied?.last()?.counts)
     }
+
+    @Test
+    fun noteReadAndNoteReadAckMarkAppliedSeqsReadAndRespectCeiling() {
+        val ledger = ActivityRowPositionLedger()
+        val row = activityItem("channel-1").copy(latestActivitySeq = "10")
+        var state = ledger.stateOf(row)
+        for (seq in listOf("11", "12")) {
+            state = state.then(ActivityRowEvent.Live(seq, counts = true, mentionsViewer = true, moves = true))
+        }
+        ledger.keep("channel-1", state)
+
+        // noteReadAck clears applied seqs <= cursor so a stale answer below them does not resurrect unread.
+        ledger.noteReadAck("channel-1", 11L, readStateVersion = 2L)
+        assertEquals(listOf(false, true), ledger.keptForTest("channel-1")?.applied?.map { it.counts })
+        assertEquals(listOf(false, true), ledger.keptForTest("channel-1")?.applied?.map { it.mention })
+
+        // Mark as Unread sets ceiling at 11; a late unversioned read at 11 must not clear applied seqs or raise readSeq.
+        ledger.forgetRead("channel-1")
+        ledger.noteRead("channel-1", "11")
+        assertNull(ledger.readSeqForTest("channel-1"))
+        assertEquals(listOf(false, true), ledger.keptForTest("channel-1")?.applied?.map { it.counts })
+
+        // A read past the ceiling lifts it and clears applied seqs up to the new cursor.
+        ledger.noteRead("channel-1", "12")
+        assertEquals("12" to null, ledger.readSeqForTest("channel-1") to ledger.readSeqCeilingForTest("channel-1"))
+        assertEquals(listOf(false, false), ledger.keptForTest("channel-1")?.applied?.map { it.counts })
+    }
+
+    @Test
+    fun mergeAnswerDoesNotResurrectAboveEntriesAtOrBelowReadSeq() {
+        // Live 101 applied above 100; answer carries readSeq=101 (or row already had readSeq=101).
+        val base =
+            activityRowFromAnswer(answer(0, "100"))
+                .then(ActivityRowEvent.Live("101", counts = true, mentionsViewer = true))
+                .then(ActivityRowEvent.Live("102", counts = true, mentionsViewer = false))
+        val mergedWithAnswerReadSeq =
+            base.then(
+                ActivityRowEvent.Answer(
+                    ActivityRowAnswer(unreadCount = 0, hasMention = false, position = "100", mentionOnly = false, readSeq = "101")
+                )
+            )
+        assertEquals(1, mergedWithAnswerReadSeq.unreadCount, "only 102 (> readSeq 101) stays unread")
+        assertEquals(false, mergedWithAnswerReadSeq.hasMention, "101's mention is covered by readSeq 101")
+
+        // Even if readSeq was raised directly on the state without clearing applied flags, mergeAnswer enforces it.
+        val withRawReadSeq = base.copy(readSeq = "101")
+        val merged = withRawReadSeq.then(ActivityRowEvent.Answer(answer(0, "100")))
+        assertEquals(1, merged.unreadCount)
+        assertEquals(false, merged.hasMention)
+    }
+
+    @Test
+    fun pendingLocalReadDefersUnflaggedRewindUntilAckResolvesVersionOrder() {
+        val ledger = ActivityRowPositionLedger()
+        ledger.noteRead("channel-1", "100")
+
+        // Pre-ack: an older checkpoint (95, v1) must not false-rewind while a local read is in flight.
+        val deferred = ledger.foldLedgerRead("channel-1", ledgerRead(95L, 1L), markedUnread = false, deferRewindForPendingLocalRead = true)
+        assertEquals(ActivityLedgerFoldOutcome.Events(emptyList()), deferred)
+        assertEquals("100" to null, ledger.readSeqForTest("channel-1") to ledger.readSeqCeilingForTest("channel-1"))
+
+        // Ack lands at (100, v3): folding the older v1 now sees v1 < v3 and ignores it.
+        ledger.noteReadAck("channel-1", 100L, readStateVersion = 3L)
+        val afterAckOlder = ledger.foldLedgerRead("channel-1", ledgerRead(95L, 1L), markedUnread = false)
+        assertEquals(ActivityLedgerFoldOutcome.Events(emptyList()), afterAckOlder)
+        assertEquals("100" to null, ledger.readSeqForTest("channel-1") to ledger.readSeqCeilingForTest("channel-1"))
+
+        // A genuinely newer remote Mark as Unread (95, v4) deferred while another read is in flight still folds once settled.
+        val deferredMark = ledger.foldLedgerRead("channel-1", ledgerRead(95L, 4L), markedUnread = false, deferRewindForPendingLocalRead = true)
+        assertEquals(ActivityLedgerFoldOutcome.Events(emptyList()), deferredMark)
+        val settledMark = ledger.foldLedgerRead("channel-1", ledgerRead(95L, 4L), markedUnread = false, deferRewindForPendingLocalRead = false)
+        assertEquals(
+            ActivityLedgerFoldOutcome.Events(listOf(ActivityLedgerFoldEvent.MarkUnread, ActivityLedgerFoldEvent.Read)),
+            settledMark,
+        )
+        assertEquals(null to "100", ledger.readSeqForTest("channel-1") to ledger.readSeqCeilingForTest("channel-1"))
+
+        // Re-reading the same message (100) at a strictly newer version (v5 > v4) lifts the v4 ceiling.
+        ledger.noteReadAck("channel-1", 100L, readStateVersion = 5L)
+        assertEquals("100" to null, ledger.readSeqForTest("channel-1") to ledger.readSeqCeilingForTest("channel-1"))
+    }
+
+    @Test
+    fun noVersionReadAckConsumesPreExistingOlderCheckpointWithoutBlockingLaterRewind() {
+        val ledger = ActivityRowPositionLedger()
+        val olderCheckpoint = ledgerRead(95L, 1L)
+        ledger.noteReadAck("channel-1", 100L, readStateVersion = null, priorLedger = olderCheckpoint)
+        assertEquals("100" to null, ledger.readSeqForTest("channel-1") to ledger.readSeqCeilingForTest("channel-1"))
+
+        // Re-folding the pre-existing v1 checkpoint is a no-op (not a false rewind).
+        assertEquals(
+            ActivityLedgerFoldOutcome.Events(emptyList()),
+            ledger.foldLedgerRead("channel-1", olderCheckpoint, markedUnread = false),
+        )
+        assertEquals("100", ledger.readSeqForTest("channel-1"))
+
+        // A genuinely newer remote Mark as Unread (v2) arriving after the ack still rewinds.
+        assertEquals(
+            ActivityLedgerFoldOutcome.Events(listOf(ActivityLedgerFoldEvent.MarkUnread, ActivityLedgerFoldEvent.Read)),
+            ledger.foldLedgerRead("channel-1", ledgerRead(90L, 2L), markedUnread = false),
+        )
+        assertEquals(null to "100", ledger.readSeqForTest("channel-1") to ledger.readSeqCeilingForTest("channel-1"))
+    }
 }

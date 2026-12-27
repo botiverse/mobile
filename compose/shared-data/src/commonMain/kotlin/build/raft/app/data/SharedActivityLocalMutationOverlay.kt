@@ -563,6 +563,16 @@ private const val ActivityKeptUnknown = "unknown"
         synchronized(lock) { entries[owner]?.containsKey(key) == true }
 
     /**
+     * #raft-architecture:#81: whether [key] currently holds an unacknowledged local read on this device
+     * (write still in flight, no server ack yet, and hold not expired).
+     */
+    fun hasPendingLocalRead(owner: ActivityOverlayOwner, key: String): Boolean =
+        synchronized(lock) {
+            val entry = entries[owner]?.get(key) ?: return@synchronized false
+            entry.readCursor && !entry.acked && entry.ackSeq == null && nowMillis() <= entry.expiresAtMillis
+        }
+
+    /**
      * #wg-mobile-sync:#619 (slock #20039, web `isReopenedByLiveMessage`): returns the armed Done
      * hold entry reopened by a live message with [seq]/[messageId]/[messageAtMillis], or null if
      * none of [keys] holds a live Done that this message supersedes.
@@ -751,17 +761,25 @@ private const val ActivityKeptUnknown = "unknown"
         }
 
     /**
-     * #raft-architecture:#81: [item] is served at no newer message than the row showed when it was read here, and its
-     * read marker (none served, or an older one) does not have that read: everything it counts was read, whatever its
-     * read-state frontier says. A newer latest seq, or a read marker at or past the read, is the server's word.
+     * #raft-architecture:#81: [item] is served at no newer counting message than this read covered
+     * (`latestActivitySeq <= max(shownSeq, ackSeq)`, capped by `readCapSeq` for a remote read), and is
+     * not marked unread. RisingWave's `unreadCount` and `latestActivitySeq` come from one materialized
+     * row that lags Postgres by ~1-2s, whereas `readState.maxReadSeq` and `readState.latestActivity.seq`
+     * are stitched live from Postgres: an answer can therefore carry fresh `readStateMaxReadSeq >= through`
+     * (and a quiet-line `readStateLatestActivitySeq > ackSeq`) alongside stale RisingWave `unreadCount > 0`
+     * at `latestActivitySeq <= through`. Everything RisingWave counted is at or below `through`, so the
+     * hold keeps it read until RisingWave serves a newer `latestActivitySeq > through`, the row is marked
+     * unread, or the hold expires.
      */
     private fun servedWithinRead(entry: Entry, item: InboxItem): Boolean {
+        if (item.markedUnread) return false
         val shown = entry.shownSeq ?: return false
-        val through = entry.readCapSeq?.takeIf { compareActivitySeq(it, shown) < 0 } ?: shown
+        val ack = entry.ackSeq
+        val covered =
+            if (ack != null && compareActivitySeq(ack, shown) > 0) ack else shown
+        val through = entry.readCapSeq?.takeIf { compareActivitySeq(it, covered) < 0 } ?: covered
         val served = item.latestActivitySeq?.takeIf(::isCanonicalActivitySeq) ?: return false
-        if (compareActivitySeq(served, through) > 0) return false
-        val servedRead = item.readStateMaxReadSeq?.takeIf(::isCanonicalActivitySeq) ?: return true
-        return compareActivitySeq(servedRead, through) < 0
+        return compareActivitySeq(served, through) <= 0
     }
 
     /**

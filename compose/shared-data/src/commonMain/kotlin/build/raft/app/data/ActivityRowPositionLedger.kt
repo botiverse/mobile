@@ -103,11 +103,13 @@ import kotlinx.atomicfu.locks.synchronized
     private val cap: Int = ActivityRowPositionStateCap,
     private val nowMillis: () -> Long = { 0L },
 ) {
+    private data class ReadSeqCeiling(val seq: String, val version: Long? = null)
+
     private val lock = SynchronizedObject()
     private val states = LinkedHashMap<String, ActivityRowClientState>()
     private val readSeqs = LinkedHashMap<String, String>()
-    /** Per row, the read seq a Mark as Unread cleared ([ActivityRowState.readSeqCeiling]). */
-    private val readSeqCeilings = LinkedHashMap<String, String>()
+    /** Per row, the read seq a Mark as Unread cleared ([ActivityRowState.readSeqCeiling]), with the fold version if known. */
+    private val readSeqCeilings = LinkedHashMap<String, ReadSeqCeiling>()
     /** Per row, the accepted read state last folded into its read seq ([foldLedgerRead]). Web `folded`. */
     private val folded = LinkedHashMap<String, ActivityLedgerReadState>()
     /**
@@ -121,7 +123,7 @@ import kotlinx.atomicfu.locks.synchronized
     fun stateOf(row: InboxItem): ActivityRowState {
         val scopeId = row.activityRowScopeId()
         val kept = scopeId?.let { synchronized(lock) { states[it] } }
-        val (readSeq, readSeqCeiling) = scopeId?.let { synchronized(lock) { readSeqs[it] to readSeqCeilings[it] } } ?: (null to null)
+        val (readSeq, readSeqCeiling) = scopeId?.let { synchronized(lock) { readSeqs[it] to readSeqCeilings[it]?.seq } } ?: (null to null)
         val shown = row.latestActivitySeq
         val valid = kept != null && kept.displayPosition() == shown
         val applied = if (valid) kept!!.applied else emptyList()
@@ -202,11 +204,17 @@ import kotlinx.atomicfu.locks.synchronized
 
     /**
      * A read of the conversation through [seq] (a local read of the row, a read ack): raises its read seq, never
-     * lowers it; at or below a Mark as Unread's ceiling it changes nothing, above it the ceiling goes.
+     * lowers it; at or below a Mark as Unread's ceiling it changes nothing, above it the ceiling goes. Also marks
+     * kept applied live seqs at or below [seq] as read so a lagging answer below them cannot count them again
+     * (#raft-architecture:#81).
      */
     fun noteRead(scopeId: String, seq: String?) {
         if (seq == null || !isCanonicalActivitySeq(seq)) return
-        synchronized(lock) { raiseReadSeqLocked(scopeId, seq) }
+        synchronized(lock) {
+            if (raiseReadSeqLocked(scopeId, seq)) {
+                readAppliedLocked(scopeId, seq)
+            }
+        }
     }
 
     /**
@@ -215,17 +223,56 @@ import kotlinx.atomicfu.locks.synchronized
      * a read state older than the ack is never folded after it. The checkpoint folded here does not take the ack, so
      * [foldLedgerRead] compares the versions: without that, an earlier read's state (a lower cursor) arriving after
      * the ack read as a cursor moved back, and dropped the read just made.
+     *
+     * When the ack carries no [readStateVersion], any pre-existing older checkpoint already in the shared ledger
+     * ([priorLedger]) predates this read and is marked folded so the next answer does not mistake it for a Mark as
+     * Unread; any newer version arriving after the ack still folds normally.
+     *
+     * Returns `true` when this versioned ack was already superseded by a strictly newer folded read state whose
+     * cursor rewound below [maxReadSeq] (e.g. a remote counted Mark as Unread that arrived via socket while this
+     * read POST was still in flight); callers must drop any local read hold for [scopeId] in that case.
      */
-    fun noteReadAck(scopeId: String, maxReadSeq: Long?, readStateVersion: Long?) {
-        val cursor = maxReadSeq?.takeIf { it >= 0L } ?: return
+    fun noteReadAck(
+        scopeId: String,
+        maxReadSeq: Long?,
+        readStateVersion: Long?,
+        priorLedger: ActivityLedgerReadState? = null,
+    ): Boolean {
+        val cursor = maxReadSeq?.takeIf { it >= 0L } ?: return false
+        val cursorSeq = cursor.toString()
+        val version = readStateVersion?.takeIf { it > 0L }
         synchronized(lock) {
-            raiseReadSeqLocked(scopeId, cursor.toString())
-            val version = readStateVersion?.takeIf { it > 0L } ?: return
-            if (version <= (folded[scopeId]?.readStateVersion ?: 0L)) return
-            if (version <= (readAcks[scopeId]?.readStateVersion ?: 0L)) return
-            readAcks.remove(scopeId)
-            readAcks[scopeId] = ActivityLedgerReadState(maxReadSeq = cursor, readStateVersion = version)
-            while (readAcks.size > cap) readAcks.remove(readAcks.keys.first())
+            val last = folded[scopeId]
+            // A versioned ack strictly older than the version already folded cannot override a newer read/mark state.
+            if (version != null && last != null && version < last.readStateVersion) {
+                if (last.maxReadSeq < cursor) {
+                    val cleared = readSeqs.remove(scopeId)
+                    val ceilingSeq =
+                        listOfNotNull(readSeqCeilings[scopeId]?.seq, cleared, cursorSeq).maxWith(::compareActivityRowSeq)
+                    readSeqCeilings.remove(scopeId)
+                    readSeqCeilings[scopeId] = ReadSeqCeiling(seq = ceilingSeq, version = last.readStateVersion)
+                    while (readSeqCeilings.size > cap) readSeqCeilings.remove(readSeqCeilings.keys.first())
+                    return true
+                }
+                return false
+            }
+            if (raiseReadSeqLocked(scopeId, cursorSeq, version = version)) {
+                readAppliedLocked(scopeId, cursorSeq)
+            }
+            if (version != null) {
+                if (version <= (last?.readStateVersion ?: 0L)) return false
+                if (version <= (readAcks[scopeId]?.readStateVersion ?: 0L)) return false
+                readAcks.remove(scopeId)
+                readAcks[scopeId] = ActivityLedgerReadState(maxReadSeq = cursor, readStateVersion = version)
+                while (readAcks.size > cap) readAcks.remove(readAcks.keys.first())
+            } else if (priorLedger != null && priorLedger.maxReadSeq < cursor) {
+                if (last == null || priorLedger.readStateVersion > last.readStateVersion) {
+                    folded.remove(scopeId)
+                    folded[scopeId] = priorLedger
+                    while (folded.size > cap) folded.remove(folded.keys.first())
+                }
+            }
+            return false
         }
     }
 
@@ -305,7 +352,12 @@ import kotlinx.atomicfu.locks.synchronized
      * - no accepted state any more, or an older version than the one folded (the cursor row deleted, e.g. access
      *   lost, and begun again from v1): the fold, the read seq and its ceiling go, so a new v1 is not ignored.
      */
-    fun foldLedgerRead(scopeId: String, accepted: ActivityLedgerReadState?, markedUnread: Boolean): ActivityLedgerFoldOutcome =
+    fun foldLedgerRead(
+        scopeId: String,
+        accepted: ActivityLedgerReadState?,
+        markedUnread: Boolean,
+        deferRewindForPendingLocalRead: Boolean = false,
+    ): ActivityLedgerFoldOutcome =
         synchronized(lock) {
             val last = folded[scopeId]
             if (last != null && (accepted == null || accepted.readStateVersion < last.readStateVersion)) {
@@ -318,16 +370,21 @@ import kotlinx.atomicfu.locks.synchronized
             if (accepted == null || (last != null && accepted.readStateVersion <= last.readStateVersion)) {
                 return@synchronized ActivityLedgerFoldOutcome.Events(emptyList())
             }
-            folded.remove(scopeId)
-            folded[scopeId] = accepted
-            while (folded.size > cap) folded.remove(folded.keys.first())
             val ack = readAcks[scopeId]
             if (ack != null) {
-                if (accepted.readStateVersion < ack.readStateVersion) return@synchronized ActivityLedgerFoldOutcome.Events(emptyList())
+                if (accepted.readStateVersion < ack.readStateVersion) {
+                    folded.remove(scopeId)
+                    folded[scopeId] = accepted
+                    while (folded.size > cap) folded.remove(folded.keys.first())
+                    return@synchronized ActivityLedgerFoldOutcome.Events(emptyList())
+                }
                 readAcks.remove(scopeId)
             }
             if (markedUnread) {
-                forgetReadLocked(scopeId)
+                folded.remove(scopeId)
+                folded[scopeId] = accepted
+                while (folded.size > cap) folded.remove(folded.keys.first())
+                forgetReadLocked(scopeId, version = accepted.readStateVersion)
                 return@synchronized recordFoldLocked(
                     scopeId,
                     ActivityLedgerFoldOutcome.Events(listOf(ActivityLedgerFoldEvent.MarkUnread)),
@@ -338,13 +395,24 @@ import kotlinx.atomicfu.locks.synchronized
             val rewound =
                 (last != null && accepted.maxReadSeq < last.maxReadSeq) ||
                     (readSeq != null && compareActivityRowSeq(cursor, readSeq) < 0)
-            if (rewound) forgetReadLocked(scopeId)
+            // #raft-architecture:#81: while this device's own read POST is still in flight (no ack version yet),
+            // an unflagged read state below the local read seq (an earlier checkpoint from Home, or an earlier
+            // read's socket event) cannot be ordered against the in-flight write. Defer folding it (leaving
+            // `folded` untouched) so it neither false-rewinds nor gets lost if it turns out to be newer than the
+            // ack once the write settles.
+            if (rewound && deferRewindForPendingLocalRead) {
+                return@synchronized ActivityLedgerFoldOutcome.Events(emptyList())
+            }
+            folded.remove(scopeId)
+            folded[scopeId] = accepted
+            while (folded.size > cap) folded.remove(folded.keys.first())
+            if (rewound) forgetReadLocked(scopeId, version = accepted.readStateVersion)
             val events =
                 buildList {
                     if (rewound) add(ActivityLedgerFoldEvent.MarkUnread)
                     if (isCanonicalActivitySeq(cursor)) {
                         readAppliedLocked(scopeId, cursor)
-                        raiseReadSeqLocked(scopeId, cursor)
+                        raiseReadSeqLocked(scopeId, cursor, version = accepted.readStateVersion)
                         add(ActivityLedgerFoldEvent.Read)
                     }
                 }
@@ -377,24 +445,39 @@ import kotlinx.atomicfu.locks.synchronized
         states[scopeId] = kept.copy(applied = kept.applied.map { if (covered(it)) it.copy(counts = false, mention = false) else it })
     }
 
-    private fun forgetReadLocked(scopeId: String) {
-        val cleared = readSeqs.remove(scopeId) ?: return
-        val ceiling = readSeqCeilings[scopeId]?.takeIf { compareActivityRowSeq(it, cleared) > 0 } ?: cleared
+    private fun forgetReadLocked(scopeId: String, version: Long? = null) {
+        val cleared = readSeqs.remove(scopeId)
+        val existing = readSeqCeilings[scopeId]
+        if (cleared == null) {
+            if (existing != null && version != null && (existing.version == null || version > existing.version)) {
+                readSeqCeilings[scopeId] = existing.copy(version = version)
+            }
+            return
+        }
+        val ceilingSeq = existing?.seq?.takeIf { compareActivityRowSeq(it, cleared) > 0 } ?: cleared
+        val ceilingVersion =
+            if (version == null) {
+                null
+            } else {
+                existing?.version?.let { maxOf(it, version) } ?: version
+            }
         readSeqCeilings.remove(scopeId)
-        readSeqCeilings[scopeId] = ceiling
+        readSeqCeilings[scopeId] = ReadSeqCeiling(seq = ceilingSeq, version = ceilingVersion)
         while (readSeqCeilings.size > cap) readSeqCeilings.remove(readSeqCeilings.keys.first())
     }
 
-    private fun raiseReadSeqLocked(scopeId: String, seq: String) {
+    private fun raiseReadSeqLocked(scopeId: String, seq: String, version: Long? = null): Boolean {
         val ceiling = readSeqCeilings[scopeId]
         if (ceiling != null) {
-            if (compareActivityRowSeq(seq, ceiling) <= 0) return
+            val liftedByVersion = version != null && ceiling.version != null && version > ceiling.version
+            if (!liftedByVersion && compareActivityRowSeq(seq, ceiling.seq) <= 0) return false
             readSeqCeilings.remove(scopeId)
         }
         val kept = readSeqs[scopeId]
-        if (kept != null && compareActivityRowSeq(seq, kept) <= 0) return
+        if (kept != null && compareActivityRowSeq(seq, kept) <= 0) return true
         readSeqs.remove(scopeId)
         putReadSeqLocked(scopeId, seq)
+        return true
     }
 
     private fun putReadSeqLocked(scopeId: String, seq: String) {
@@ -430,7 +513,7 @@ import kotlinx.atomicfu.locks.synchronized
 
     @RaftCoreInternalApi fun readSeqForTest(scopeId: String): String? = synchronized(lock) { readSeqs[scopeId] }
 
-    @RaftCoreInternalApi fun readSeqCeilingForTest(scopeId: String): String? = synchronized(lock) { readSeqCeilings[scopeId] }
+    @RaftCoreInternalApi fun readSeqCeilingForTest(scopeId: String): String? = synchronized(lock) { readSeqCeilings[scopeId]?.seq }
 
     @RaftCoreInternalApi fun resetLastFoldForTest(scopeId: String) {
         synchronized(lock) { lastFolds.remove(scopeId) }

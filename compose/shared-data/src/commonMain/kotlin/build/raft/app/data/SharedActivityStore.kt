@@ -6139,6 +6139,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     val scopeId = item.activityRowScopeId() ?: return@map item
                     val entry = askedByScope[scopeId] ?: return@map item
                     judged += scopeId
+                    if (optimisticSendHeldOverLocked(item, row)) {
+                        keptCount += 1
+                        return@map item
+                    }
                     val next = mergeServedRowLocked(item, row, base = row, emitLog = false)
                     if (next.kept && !next.newer) keptCount += 1 else mergedCount += 1
                     if (next.newer) newerCount += 1
@@ -6615,6 +6619,14 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     return@map item
                 }
                 if (append) return@map item
+                // #raft-architecture:#81: an in-flight optimistic local send that `reconcileRealtimeHighWater` kept
+                // has no canonical seq yet; keep the optimistic row until confirmation or a newer canonical seq.
+                if (realtimeHighWater[item.key]?.optimisticLocalMessageId != null) {
+                    keptCount += 1
+                    kept += item.key
+                    delta += item.unreadCount - answered.unreadCount
+                    return@map item
+                }
                 // The realtime hold does not judge these rows: the merged unread replaces what it kept.
                 realtimeHighWater.remove(item.key)
                 val next = mergeServedRowLocked(before, answered, base = answered, emitLog = false)
@@ -6932,6 +6944,51 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     /**
+     * #raft-architecture:#81: whether [current] is showing an in-flight optimistic local send that should
+     * survive a lagging row re-read or sync upsert ([served]) until confirmation, revert, or a canonical seq
+     * strictly past the optimistic baseline. Clears the stale optimistic hold when [served] supersedes it.
+     */
+    private fun optimisticSendHeldOverLocked(current: InboxItem, served: InboxItem): Boolean {
+        val localVersion = realtimeHighWater[current.key] ?: return false
+        val localId = localVersion.optimisticLocalMessageId ?: return false
+        val holdLapsed = localVersion.holdUntilMillis?.let { until -> nowMillis() > until } ?: true
+        val stillShowingOptimistic =
+            if (current.kind == InboxItemKind.Thread) {
+                current.latestActivityMessageId?.value == localId
+            } else {
+                current.lastMessageId?.value == localId
+            }
+        val canonicalPassedBaseline =
+            if (served.isJointActivityRow()) {
+                served.jointOptimisticPassedBaseline(optimisticSendBaselines[current.key])
+            } else {
+                localVersion.baselineSeq != null &&
+                    served.latestActivitySeq != null &&
+                    isCanonicalActivitySeq(localVersion.baselineSeq) &&
+                    isCanonicalActivitySeq(served.latestActivitySeq) &&
+                    compareActivitySeq(served.latestActivitySeq, localVersion.baselineSeq) > 0
+            }
+        if (holdLapsed || !stillShowingOptimistic || served.latestHiddenForMe || canonicalPassedBaseline) {
+            realtimeHighWater.remove(current.key)
+            optimisticSendBaselines.remove(current.key)
+            pendingOptimisticLocalIds.remove(current.key)
+            return false
+        }
+        return true
+    }
+
+    private fun hasPendingLocalReadLocked(scopeId: String): Boolean {
+        if (ChannelId(scopeId) in readPredictionHolds) return true
+        val arrivalPending =
+            synchronized(arrivalReadLock) { scopeId in pendingArrivalReads || scopeId in sentArrivalReads }
+        if (arrivalPending) return true
+        val owner = overlayOwner() ?: return false
+        return readOverlay.hasPendingLocalRead(owner, "channel:$scopeId") ||
+            readOverlay.hasPendingLocalRead(owner, "dm:$scopeId") ||
+            readOverlay.hasPendingLocalRead(owner, "thread:$scopeId")
+    }
+
+    /**
      * Web `foldLedgerReadByPosition` (botiverse/slock #15307): the read state the ledger holds for the
      * conversation, accepted since the last fold by any path, into its row's read seq
      * ([ActivityRowPositionLedger.foldLedgerRead]). [markedUnread]: the held state is a mark.
@@ -6942,8 +6999,18 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * keeps its @ past the read seq; the row's dot follows `markedUnread` on the row, not the read seq. The
      * realtime fact and the Mark as Unread answer carry the flag and fold with it.
      */
-    private fun foldLedgerRead(scopeId: String, markedUnread: Boolean = false): ActivityLedgerFoldOutcome {
-        val outcome = rowPositions.foldLedgerRead(scopeId, acceptedReadStateLookupLocked(_state.value)(scopeId), markedUnread)
+    private fun foldLedgerRead(
+        scopeId: String,
+        markedUnread: Boolean = false,
+        deferPendingLocalRead: Boolean = !markedUnread && hasPendingLocalReadLocked(scopeId),
+    ): ActivityLedgerFoldOutcome {
+        val outcome =
+            rowPositions.foldLedgerRead(
+                scopeId,
+                acceptedReadStateLookupLocked(_state.value)(scopeId),
+                markedUnread = markedUnread,
+                deferRewindForPendingLocalRead = deferPendingLocalRead,
+            )
         if (markedUnread || outcome.dropsReadHold()) {
             forgetUnreadClearedForScopeLocked(scopeId)
         }
@@ -7031,7 +7098,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 diagnosticsLogger("activity_read_state_absent scopeId=$scopeId result=checkpoint_cleared")
             }
             rowPositions.forgetReadAck(scopeId)
-            foldLedgerRead(scopeId)
+            foldLedgerRead(scopeId, deferPendingLocalRead = false)
         }
     }
 
@@ -7375,7 +7442,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             perReceiverStateVersionStore.readReadStateCheckpoint(serverId, memberId, readScope.scopeId)
                                 .takeIf { it.version > 0L }
                                 ?.let { ActivityLedgerReadState(maxReadSeq = it.maxReadSeq, readStateVersion = it.version) },
-                            markedUnread = readScope.markedUnread
+                            markedUnread = readScope.markedUnread,
+                            deferRewindForPendingLocalRead =
+                                !readScope.markedUnread && hasPendingLocalReadLocked(readScope.scopeId.value),
                         )
                     if (readScope.markedUnread || foldOutcome.dropsReadHold()) {
                         forgetUnreadClearedForScopeLocked(readScope.scopeId.value)
@@ -11112,7 +11181,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val coordinator = readReceiptCoordinator
         if (owner != null && coordinator != null) {
             activityPinsStore?.applyLocalRead(owner.serverId, item.key, read = true)
-            val knownSeq = item.readStateLatestActivitySeq?.toLongOrNull()
+            val knownSeq =
+                if (item.isJointActivityRow()) {
+                    item.readStateLatestActivitySeq?.toLongOrNull()
+                } else {
+                    listOfNotNull(
+                        item.readStateLatestActivitySeq?.toLongOrNull(),
+                        item.latestActivitySeq?.toLongOrNull(),
+                    ).maxOrNull()
+                }
             val prediction =
                 try {
                     synchronized(realtimeOwnerLock) {
@@ -11133,7 +11210,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         val retainedState = _state.value
         val retainedSnapshot = retainedState.snapshot ?: return
         val overlayOwner = overlayOwner(retainedState)
-        synchronized(realtimeOwnerLock) { invalidateKnownFollowedThreadUnreadBaselineLocked(targetChannelId.value) }
+        synchronized(realtimeOwnerLock) {
+            invalidateKnownFollowedThreadUnreadBaselineLocked(targetChannelId.value)
+            // Fold any pre-existing ledger checkpoint before arming this local read hold (deferring any rewind).
+            rowPositions.foldLedgerRead(
+                targetChannelId.value,
+                acceptedReadStateLookupLocked(retainedState)(targetChannelId.value),
+                markedUnread = false,
+                deferRewindForPendingLocalRead = true,
+            )
+        }
         val readGenerations = rememberUnreadCleared(overlayOwner, listOf(item))
         val keepsRow = retainedState.keepsReadRow(key)
         val updatedItems =
@@ -11190,27 +11276,45 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     refreshAfterFailure(previous, "activity_mark_read_failed")
                 } else {
                     // No coordinator: this answer is the read ack (web `markRead` -> `noteLocalReadAck`); its
-                    // `maxReadSeq` bounds the hold (#raft-architecture:#67).
+                    // `maxReadSeq` bounds the hold (#raft-architecture:#67). Keep `noteReadAck` inside
+                    // `realtimeOwnerLock` alongside `confirmReadAll` so no concurrent answer can race between them.
                     val ack = (result as? DataResult.Content)?.data
-                    val ackSeq = (ack?.maxReadSeq ?: ack?.seq)?.takeIf { it >= 0L }?.toString()
-                    val reread = readOverlay.confirmReadAll(overlayOwner, readGenerations) { ackSeq }
-                    if (reread.isNotEmpty()) {
-                        synchronized(realtimeOwnerLock) { rereadRowsPastReadAckLocked(listOfNotNull(item.activityRowScopeId())) }?.start()
+                    val ackMaxReadSeq = ack?.maxReadSeq ?: ack?.seq
+                    val ackSeq = ackMaxReadSeq?.takeIf { it >= 0L }?.toString()
+                    var rereadJob: Job? = null
+                    var ackOwned = false
+                    synchronized(realtimeOwnerLock) {
+                        val reread = readOverlay.confirmReadAll(overlayOwner, readGenerations) { ackSeq }
+                        if (reread.isNotEmpty()) {
+                            rereadJob = rereadRowsPastReadAckLocked(listOfNotNull(item.activityRowScopeId()))
+                        }
+                        if (serverId != null && serverId.value == _state.value.ownerServerId) {
+                            ackOwned = true
+                            // The read ack: an answer the server computed before it does not bring the unread back.
+                            if (
+                                rowPositions.noteReadAck(
+                                    targetChannelId.value,
+                                    ackMaxReadSeq,
+                                    ack?.readStateVersion,
+                                    priorLedger = acceptedReadStateLookupLocked(_state.value)(targetChannelId.value),
+                                )
+                            ) {
+                                forgetUnreadClearedForScopeLocked(targetChannelId.value)
+                            }
+                            foldLedgerRead(targetChannelId.value)
+                        }
                     }
+                    rereadJob?.start()
                     onUnreadCountsChanged()
-                    val readSeq = (result as? DataResult.Content)?.data?.readSeq
+                    val readSeq = ack?.readSeq
                     recordVersionedBadgeLocalLowering(
                         serverId = serverId?.value,
                         loweredUnreadCount = item.unreadCount,
                         readSeq = readSeq,
                         isTimeOnlyAction = false,
                     )
-                    if (serverId != null && serverId.value == _state.value.ownerServerId) {
-                        val answer = (result as? DataResult.Content)?.data
-                        val ackSeq = answer?.maxReadSeq
-                        // The read ack: an answer the server computed before it does not bring the unread back.
-                        rowPositions.noteReadAck(targetChannelId.value, ackSeq, answer?.readStateVersion)
-                        localReadAckHold.noteAck(targetChannelId.value, ackSeq)
+                    if (ackOwned) {
+                        localReadAckHold.noteAck(targetChannelId.value, ackMaxReadSeq)
                     }
                 }
             }
@@ -11343,6 +11447,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 return@synchronized
             }
             offPageReadPredictionRevisions = offPageReadPredictionRevisions - prediction.channelId
+            // Fold any pre-existing ledger checkpoint before arming this local read hold (deferring any rewind).
+            rowPositions.foldLedgerRead(
+                prediction.channelId.value,
+                acceptedReadStateLookupLocked(current)(prediction.channelId.value),
+                markedUnread = false,
+                deferRewindForPendingLocalRead = true,
+            )
             // Pending until the coordinator reports this channel's write result
             // (handleReadReceiptResult); the hold starts at server confirmation.
             val (unreadOnly, wholeRead) = matchingUnread.partition { item -> item.key in unreadOnlyKeys }
@@ -11456,29 +11567,53 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     ) {
         if (!succeeded) return
         settleArrivalRead(request, succeeded = true)
+        val effectiveMaxReadSeq = maxReadSeq ?: (request as? ReadReceiptRequest.ToSeq)?.seq?.takeIf { it >= 0L }
         var offPageReconcileJob: Job? = null
         var loweredUnreadForBadge = 0
         val owned =
             synchronized(realtimeOwnerLock) {
                 val current = _state.value
                 if (!current.matchesReadReceiptOwner(request.owner)) return@synchronized false
-                invalidateKnownFollowedThreadUnreadBaselineLocked(request.channelId.value)
+                val scopeId = request.channelId.value
+                invalidateKnownFollowedThreadUnreadBaselineLocked(scopeId)
                 // #raft-architecture:#67 (report-android §7.2): the next drift check of the row says where the ack read to.
-                maxReadSeq?.let { inPlaceDriftCheck.noteReadAck(request.channelId.value, it) }
+                effectiveMaxReadSeq?.let { inPlaceDriftCheck.noteReadAck(scopeId, it) }
                 val removedEntry = readPredictionRemovedUnread[request.channelId]
                 val held = readPredictionHolds[request.channelId]
                 if (held != null) {
                     val (revision, generations) = held
-                    if (request.revision < revision) return@synchronized true
+                    if (request.revision < revision) {
+                        rowPositions.noteReadAck(
+                            scopeId,
+                            effectiveMaxReadSeq,
+                            readStateVersion,
+                            priorLedger = acceptedReadStateLookupLocked(current)(scopeId),
+                        )
+                        return@synchronized true
+                    }
                     if (removedEntry != null && request.revision >= removedEntry.first) {
                         loweredUnreadForBadge = removedEntry.second
                         readPredictionRemovedUnread = readPredictionRemovedUnread - request.channelId
                     }
-                    val ackSeq = maxReadSeq?.takeIf { it >= 0L }?.toString()
+                    val ackSeq = effectiveMaxReadSeq?.takeIf { it >= 0L }?.toString()
                     val reread = readOverlay.confirmReadAll(overlayOwner(current), generations) { ackSeq }
-                    if (reread.isNotEmpty()) offPageReconcileJob = rereadRowsPastReadAckLocked(listOf(request.channelId.value))
+                    if (reread.isNotEmpty()) offPageReconcileJob = rereadRowsPastReadAckLocked(listOf(scopeId))
                     readPredictionHolds = readPredictionHolds - request.channelId
                     offPageReadPredictionRevisions = offPageReadPredictionRevisions - request.channelId
+                    // #raft-architecture:#81: record the ack and settle any deferred ledger fold atomically under
+                    // realtimeOwnerLock so a concurrent answer or read state cannot race between confirmReadAll
+                    // and noteReadAck.
+                    if (
+                        rowPositions.noteReadAck(
+                            scopeId,
+                            effectiveMaxReadSeq,
+                            readStateVersion,
+                            priorLedger = acceptedReadStateLookupLocked(current)(scopeId),
+                        )
+                    ) {
+                        forgetUnreadClearedForScopeLocked(scopeId)
+                    }
+                    foldLedgerRead(scopeId)
                     return@synchronized true
                 }
                 if (removedEntry != null && request.revision >= removedEntry.first) {
@@ -11489,6 +11624,17 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 if (offPageRevision != null && request.revision >= offPageRevision) {
                     offPageReadPredictionRevisions = offPageReadPredictionRevisions - request.channelId
                 }
+                if (
+                    rowPositions.noteReadAck(
+                        scopeId,
+                        effectiveMaxReadSeq,
+                        readStateVersion,
+                        priorLedger = acceptedReadStateLookupLocked(current)(scopeId),
+                    )
+                ) {
+                    forgetUnreadClearedForScopeLocked(scopeId)
+                }
+                foldLedgerRead(scopeId)
                 val snapshot = current.snapshot
                 val unlisted =
                     snapshot != null &&
@@ -11496,11 +11642,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 if (
                     snapshot != null &&
                     unlisted &&
-                    !hasLocalReadOverlayForChannelLocked(current, request.channelId.value) &&
+                    !hasLocalReadOverlayForChannelLocked(current, scopeId) &&
                     current.mayHaveUnlistedUnread(snapshot)
                 ) {
                     diagnosticsLogger(
-                        "activity_off_page_read_reconcile channelId=${request.channelId.value} " +
+                        "activity_off_page_read_reconcile channelId=$scopeId " +
                             "totalUnread=${snapshot.totalUnreadCount} hasMore=${snapshot.hasMore}"
                     )
                     offPageReconcileJob = scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.ReadPersisted)
@@ -11510,9 +11656,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         offPageReconcileJob?.start()
         // Web `markRead` -> `noteLocalReadAck(channelId, maxReadSeq)` (slock #15197), off the realtime lock.
         if (owned) {
-            // The read ack: an answer the server computed before it does not bring the unread back.
-            rowPositions.noteReadAck(request.channelId.value, maxReadSeq, readStateVersion)
-            localReadAckHold.noteAck(request.channelId.value, maxReadSeq)
+            localReadAckHold.noteAck(request.channelId.value, effectiveMaxReadSeq)
             if (loweredUnreadForBadge > 0) {
                 recordVersionedBadgeLocalLowering(
                     serverId = request.owner.serverId,
@@ -11569,7 +11713,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         // the ledger accepted unfolded is folded first, so it cannot raise the read seq after the mark (web
         // markUnreadByPosition).
         item.activityRowScopeId()?.let { scopeId ->
-            foldLedgerRead(scopeId)
+            foldLedgerRead(scopeId, deferPendingLocalRead = false)
             rowPositions.forgetRead(scopeId)
             readAllSettledTrace.noteMarkedUnread(overlayOwner(previous), scopeId)
         }
@@ -11622,7 +11766,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 // Again once answered: the mark waits for earlier reads to settle, and an ack landing then
                 // (above the ceiling set when the mark started) raised the read seq. Clearing it here
                 // makes that ack's seq the ceiling, so a later stale ack cannot raise it again.
-                foldLedgerRead(targetChannelId.value)
+                foldLedgerRead(targetChannelId.value, deferPendingLocalRead = false)
                 rowPositions.forgetRead(targetChannelId.value)
                 // The read point moved back, or stayed and the conversation was marked unread: the next
                 // open must send its read again (that is what clears it), not reuse an acknowledgement.
@@ -11944,6 +12088,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             }
                             if (index >= 0) {
                                 val shown = items[index]
+                                if (optimisticSendHeldOverLocked(shown, served)) {
+                                    syncKeptCount += 1
+                                    continue
+                                }
                                 realtimeHighWater.remove(shown.key)
                                 val next =
                                     mergeServedRowLocked(

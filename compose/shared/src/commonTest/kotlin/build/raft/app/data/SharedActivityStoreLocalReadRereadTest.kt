@@ -3,11 +3,13 @@ package build.raft.app.data
 import build.raft.app.data.realtime.PerReceiverReadStateCheckpoint
 import build.raft.app.data.realtime.PerReceiverStateVersionStore
 import build.raft.app.model.ChannelId
+import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MessageNew
 import build.raft.app.model.PerReceiverReadStateChanged
 import build.raft.app.model.PerReceiverReadStateScope
 import build.raft.app.model.ServerId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -207,13 +209,266 @@ class SharedActivityStoreLocalReadRereadTest {
             runCurrent()
             assertEquals(0 to false, f.unread(), "answer marker $marker")
         }
-        // An answer that has the read (its marker at it) is the server's word: taken.
+        // #raft-architecture:#81: RisingWave lags Postgres, so fresh Postgres `readStateMaxReadSeq = 100`
+        // paired with stale RisingWave `unreadCount = 1` at the same `latestActivitySeq = 100` (plus quiet
+        // line `readStateLatestActivitySeq = 102`) must stay read.
         f.inbox.list =
             snapshot(
                 listOf(row(Shape.ReadChannel, seq = 100L, unread = 1).copy(readStateLatestActivitySeq = "102", readStateMaxReadSeq = "100", readStateVersion = 3L))
             )
         f.store.dispatch(SharedActivityIntent.Refresh)
         runCurrent()
-        assertEquals(1 to true, f.unread(), "a read marker at the local read wins")
+        assertEquals(0 to false, f.unread(), "fresh Postgres read marker with lagging RW unread at same latest seq stays read")
+
+        // A genuinely newer counting message (latestActivitySeq = 101 > 100) releases the hold immediately.
+        f.inbox.list =
+            snapshot(
+                listOf(row(Shape.ReadChannel, seq = 101L, unread = 1).copy(readStateLatestActivitySeq = "102", readStateMaxReadSeq = "100", readStateVersion = 3L))
+            )
+        f.store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(1 to true, f.unread(), "a newer counting latest seq releases the hold")
+    }
+
+    @Test
+    fun concurrentListRefreshAndPostAckRereadWithPreExistingCheckpointStayRead() = runTest {
+        // #raft-architecture:#81 Gap A: a concurrent GET in flight during local_read (and a stale GET 1.2s after
+        // read POST 200 — with or without readStateVersion) must not false-rewind on an older checkpoint.
+        for (ackVersion in listOf(3L, null)) {
+            for (shape in Shape.entries) {
+                val label = "$shape ackVersion=$ackVersion"
+                val f = loadedStore(shape)
+                // Older checkpoint from Home or earlier session.
+                f.versions.writeReadStateCheckpoint(
+                    ServerId("server-1"),
+                    MemberId("user-1"),
+                    ChannelId(shape.scopeId),
+                    PerReceiverReadStateCheckpoint(version = 1L, maxReadSeq = 95L),
+                )
+                // Start local read (prediction armed; POST still in flight).
+                val channelId = ChannelId(shape.scopeId)
+                f.store.dispatch(
+                    SharedActivityIntent.ApplyReadReceiptPrediction(ReadReceiptPrediction(owner, channelId, 1L, shape.target))
+                )
+                runCurrent()
+                assertEquals(0 to false, f.unread(), "$label: cleared at prediction")
+
+                // Concurrent list_refresh arrives BEFORE the read POST acks, returning stale unread=5.
+                f.inbox.list = snapshot(listOf(row(shape, seq = 100L, unread = 5, marker = AnswerMarker.Older)))
+                f.store.dispatch(SharedActivityIntent.Refresh)
+                runCurrent()
+                assertEquals(0 to false, f.unread(), "$label: concurrent list_refresh stays read")
+
+                // Read POST returns 200 (with or without readStateVersion).
+                advanceTimeBy(120L)
+                val request =
+                    when (val target = shape.target) {
+                        ReadReceiptTarget.All -> ReadReceiptRequest.All(channelId, owner, revision = 1L)
+                        is ReadReceiptTarget.ToSeq -> ReadReceiptRequest.ToSeq(channelId, target.seq, owner, revision = 1L)
+                    }
+                f.store.dispatch(
+                    SharedActivityIntent.ApplyReadReceiptResult(request, succeeded = true, maxReadSeq = 100L, readStateVersion = ackVersion)
+                )
+                runCurrent()
+
+                // 1.2s after read POST 200: stale list_refresh and background_reread both stay read.
+                advanceTimeBy(1_200L)
+                f.inbox.list = snapshot(listOf(row(shape, seq = 100L, unread = 5, marker = AnswerMarker.Older)))
+                f.store.dispatch(SharedActivityIntent.Refresh)
+                runCurrent()
+                assertEquals(0 to false, f.unread(), "$label: post-ack list_refresh stays read")
+
+                reread(f, row(shape, seq = 100L, unread = 5, marker = AnswerMarker.Older))
+                assertEquals(0 to false, f.unread(), "$label: post-ack background_reread stays read")
+            }
+        }
+    }
+
+    @Test
+    fun remoteMarkUnreadArrivingWhileReadAckInFlightStillAppliesOnceAckLands() = runTest {
+        // #raft-architecture:#81 Gap A: a remote counted Mark as Unread (v4) arriving before our older read's
+        // HTTP response (v3) must not be lost — once our v3 ack settles, v4 > v3 rewinds and shows unread.
+        val f = loadedStore(Shape.ReadChannel)
+        val channelId = ChannelId(Shape.ReadChannel.scopeId)
+        f.store.dispatch(
+            SharedActivityIntent.ApplyReadReceiptPrediction(ReadReceiptPrediction(owner, channelId, 1L, Shape.ReadChannel.target))
+        )
+        runCurrent()
+        assertEquals(0 to false, f.unread())
+
+        // Remote Mark as Unread (v4, cursor 95) arrives via socket while HTTP ack (v3) is still in flight.
+        readState(f, maxReadSeq = 95L, version = 4L)
+
+        // Our older HTTP response (v3, cursor 100) returns: v4 > v3 takes effect and drops the read hold.
+        f.store.dispatch(
+            SharedActivityIntent.ApplyReadReceiptResult(
+                ReadReceiptRequest.ToSeq(channelId, 100L, owner, revision = 1L),
+                succeeded = true,
+                maxReadSeq = 100L,
+                readStateVersion = 3L,
+            )
+        )
+        runCurrent()
+        f.inbox.list =
+            snapshot(listOf(row(Shape.ReadChannel, seq = 100L, unread = 5).copy(readStateMaxReadSeq = "95", readStateVersion = 4L)))
+        f.store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(5 to true, f.unread(), "remote Mark as Unread v4 > ack v3 shows unread")
+    }
+
+    @Test
+    fun readAckClearsAppliedLiveSeqsSoStaleRereadBelowThemDoesNotResurrectUnread() = runTest {
+        // #raft-architecture:#81 Gap B: live message 101 applied above served position 100, then read locally
+        // and acked at 101. Even after the read hold expires (or is absent), a stale list_refresh /
+        // background_reread at position 100 must not replay 101 back as unread.
+        val f = loadedStore(Shape.ReadChannel)
+        f.store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(MessageNew(message("m-101", channelId = "channel-1", seq = 101L)))
+        )
+        runCurrent()
+        assertEquals(6 to true, f.unread())
+
+        val channelId = ChannelId("channel-1")
+        f.store.dispatch(
+            SharedActivityIntent.ApplyReadReceiptPrediction(ReadReceiptPrediction(owner, channelId, 1L, ReadReceiptTarget.ToSeq(101L)))
+        )
+        runCurrent()
+        assertEquals(0 to false, f.unread())
+        f.store.dispatch(
+            SharedActivityIntent.ApplyReadReceiptResult(
+                ReadReceiptRequest.ToSeq(channelId, 101L, owner, revision = 1L),
+                succeeded = true,
+                maxReadSeq = 101L,
+                readStateVersion = 3L,
+            )
+        )
+        runCurrent()
+
+        // Advance past readOverlay hold expiry so only rowPositions (readSeq + applied) protects the row.
+        advanceTimeBy(ActivityLocalMutationHoldMillis + 1_000L)
+        f.inbox.list =
+            snapshot(listOf(row(Shape.ReadChannel, seq = 100L, unread = 5).copy(readStateMaxReadSeq = "101", readStateVersion = 3L)))
+        f.store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(0 to false, f.unread(), "stale list_refresh at 100 must not resurrect read live seq 101")
+
+        reread(f, row(Shape.ReadChannel, seq = 100L, unread = 5).copy(readStateMaxReadSeq = "101", readStateVersion = 3L))
+        assertEquals(0 to false, f.unread(), "stale background_reread at 100 must not resurrect read live seq 101")
+
+        // A genuinely newer live message 102 after the read still counts.
+        f.store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(MessageNew(message("m-102", channelId = "channel-1", seq = 102L)))
+        )
+        runCurrent()
+        assertEquals(1 to false, f.unread(), "live message 102 past readSeq 101 counts")
+    }
+
+    @Test
+    fun laggingRwUnreadWithFreshPostgresReadStateAndQuietLineStaysReadInBothModes() = runTest {
+        // #raft-architecture:#81 Gap C: 1.5s after read POST 200, Postgres has fresh readStateMaxReadSeq=100
+        // and quiet line readStateLatestActivitySeq=102, while RisingWave still serves unreadCount=5 at
+        // latestActivitySeq=100. Must stay read on both list_refresh and background_reread; genuine
+        // markedUnread=true or newer latestActivitySeq=101 must still show unread.
+        for (rowPosition in listOf(false, true)) {
+            val f = loadedStore(Shape.ReadChannel, rowPosition = rowPosition)
+            readHere(f)
+            advanceTimeBy(1_500L)
+
+            val laggingWithFreshReadState =
+                row(Shape.ReadChannel, seq = 100L, unread = 5)
+                    .copy(readStateLatestActivitySeq = "102", readStateMaxReadSeq = "100", readStateVersion = 3L)
+            f.inbox.list = snapshot(listOf(laggingWithFreshReadState))
+            f.store.dispatch(SharedActivityIntent.Refresh)
+            runCurrent()
+            assertEquals(0 to false, f.unread(), "rowPosition=$rowPosition: list_refresh stays read")
+
+            if (rowPosition) {
+                reread(f, laggingWithFreshReadState)
+                assertEquals(0 to false, f.unread(), "rowPosition=true: background_reread stays read")
+            }
+
+            // Genuine newer counting message at 101 shows unread.
+            f.inbox.list =
+                snapshot(
+                    listOf(
+                        row(Shape.ReadChannel, seq = 101L, unread = 1)
+                            .copy(readStateLatestActivitySeq = "102", readStateMaxReadSeq = "100", readStateVersion = 3L)
+                    )
+                )
+            f.store.dispatch(SharedActivityIntent.Refresh)
+            runCurrent()
+            assertEquals(1 to true, f.unread(), "rowPosition=$rowPosition: newer counting seq 101 is unread")
+        }
+
+        // Genuine markedUnread=true on the served row releases the hold even at latestActivitySeq=100.
+        val markedFixture = loadedStore(Shape.ReadChannel, rowPosition = false)
+        readHere(markedFixture)
+        markedFixture.inbox.list =
+            snapshot(
+                listOf(
+                    row(Shape.ReadChannel, seq = 100L, unread = 1)
+                        .copy(
+                            readStateLatestActivitySeq = "102",
+                            readStateMaxReadSeq = "100",
+                            readStateVersion = 4L,
+                            markedUnread = true,
+                        )
+                )
+            )
+        markedFixture.store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(1 to true, markedFixture.unread(), "markedUnread=true releases the hold")
+    }
+
+    @Test
+    fun markReadFallsBackToLatestActivitySeqForNonJointKnownSeqOnly() = runTest {
+        // #raft-architecture:#81 Gap D: markRead uses max(readStateLatestActivitySeq, latestActivitySeq) as
+        // knownSeq for non-joint rows so the offline outbox does not drop or lag behind live patches, while
+        // keeping readStateLatestActivitySeq alone for joint rows.
+        val pendingStore = ReadReceiptPendingStore(InMemoryRaftKeyValueStore())
+        val gate = CompletableDeferred<DataResult<ReadReceiptResult>>()
+        val readRepo =
+            object : ReadReceiptRepository by FakeReadReceiptRepository() {
+                override suspend fun markChannelReadAll(channelId: ChannelId): DataResult<ReadReceiptResult> = gate.await()
+                override suspend fun markChannelReadAll(serverId: ServerId, channelId: ChannelId): DataResult<ReadReceiptResult> = gate.await()
+            }
+        val coordinator =
+            ReadReceiptCoordinator(
+                scope = backgroundScope,
+                repository = readRepo,
+                pendingStore = pendingStore,
+            )
+        val nonJointRow =
+            activityItem("channel-1", unreadCount = 2).copy(
+                latestActivitySeq = "105",
+                readStateLatestActivitySeq = "100",
+            )
+        val jointRow =
+            activityItem("joint-1", unreadCount = 2).copy(
+                channelKind = ConversationKind.Joint,
+                channelType = "joint",
+                latestActivitySeq = "999",
+                readStateLatestActivitySeq = "50",
+            )
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = FakeInboxRepository(listOf(snapshot(listOf(nonJointRow, jointRow)))),
+                nowMillis = { testScheduler.currentTime },
+                readReceiptOwnerFactory = { serverId, userId -> ReadReceiptOwner("production", userId, serverId) },
+            )
+        store.updateRuntimeIntegrations(
+            readReceiptCoordinator = coordinator,
+            readReceiptOwnerFactory = { serverId, userId -> ReadReceiptOwner("production", userId, serverId) },
+        )
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        store.dispatch(SharedActivityIntent.MarkRead(nonJointRow))
+        store.dispatch(SharedActivityIntent.MarkRead(jointRow))
+        runCurrent()
+
+        assertEquals(105L, pendingStore.seq(owner, ChannelId("channel-1")), "non-joint row uses higher latestActivitySeq")
+        assertEquals(50L, pendingStore.seq(owner, ChannelId("joint-1")), "joint row never mixes latestActivitySeq into knownSeq")
     }
 }
