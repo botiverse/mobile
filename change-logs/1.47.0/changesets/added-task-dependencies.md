@@ -2,6 +2,7 @@
 type: added
 area: tasks
 platforms: [android, ios, desktop]
+pull_request: 7253
 rollout: flag:task_dependencies_write
 ---
 
