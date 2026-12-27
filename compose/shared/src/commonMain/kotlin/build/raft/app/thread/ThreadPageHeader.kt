@@ -234,6 +234,7 @@ import kotlinx.coroutines.channels.Channel
 internal const val ThreadReplyPageTitle = "Thread"
 internal const val ThreadReplyEmptyTitle = "No replies yet"
 internal const val ThreadReplyEmptyDetail = ""
+internal const val ThreadHeaderDmAvatarTestTag = "thread-header-dm-avatar"
 private val ThreadComposerBottomBasePadding = 12.dp
 private val ThreadComposerBottomSafeAreaLift = 2.dp
 // raft-ui `PanelAction` on a phone (`h-11 min-w-11`, `[&>svg]:size-[22px]`, text-foreground):
@@ -796,6 +797,43 @@ internal fun ThreadPageHeader(
                 )
             formatAgentConversationTriggerAccessibilityLabel(base, otherUnreadLabel)
         }
+    val dmHeaderOpenProfile: (() -> Unit)? =
+        if (showActions && headerDisplay.surfaceKind == RaftThreadSurfaceKind.DirectMessage) {
+            headerDisplay.dmPeerIdentity?.let { identity ->
+                { onOpenMemberProfile(identity) }
+            } ?: lounge?.onOpenAgentProfile
+        } else {
+            null
+        }
+    val effectiveOnTitleClick: (() -> Unit)? = onTitleClick ?: dmHeaderOpenProfile
+    val trackedTitleClick: (() -> Unit)? =
+        effectiveOnTitleClick?.let { click ->
+            {
+                threadHeaderTitleClickProductEvent(
+                    surfaceKind = headerDisplay.surfaceKind,
+                    taskConversation = taskConversation,
+                    isLounge = loungeHeader != null,
+                    settingsOpen = settingsOpen,
+                )?.let { action ->
+                    trackHeader(action, RaftConversationHeaderSurface.Title)
+                }
+                click()
+            }
+        }
+    val nativeHeaderTitleClick: (() -> Unit)? =
+        when {
+            taskConversation -> null
+            toggleOriginalPull != null -> toggleOriginalPull
+            trackedTitleClick != null -> trackedTitleClick
+            showActions && loungeHeader != null && activeConversationSwitch == null ->
+                loungeHeader.onOpenAgentProfile?.let { open ->
+                    {
+                        trackHeader(RaftConversationHeaderAction.OpenProfile, RaftConversationHeaderSurface.Title)
+                        open()
+                    }
+                }
+            else -> null
+        }
     val headerDensity = LocalDensity.current
     var headerWidthDp by remember { mutableStateOf(0f) }
     val headRowTabs = LocalRaftPaneGridHeadTabs.current
@@ -810,7 +848,7 @@ internal fun ThreadPageHeader(
         headerStatus = headerStatus,
         headerStatusShowDelayMillis = headerStatusShowDelayMillis,
         nativeSubtitle = nativeHeaderSubtitle,
-        nativeOnTitleClick = toggleOriginalPull,
+        nativeOnTitleClick = nativeHeaderTitleClick,
         nativeOnSubtitleClick =
             channelLinkLabel?.let {
                 {
@@ -931,10 +969,10 @@ internal fun ThreadPageHeader(
                             },
                         cacheServerId = headerDisplay.dmPeerIdentity?.sourceServerId?.value,
                         onClick =
-                            headerDisplay.dmPeerIdentity?.let { identity ->
+                            dmHeaderOpenProfile?.let { openProfile ->
                                 {
                                     trackHeader(RaftConversationHeaderAction.OpenProfile, RaftConversationHeaderSurface.Title)
-                                    onOpenMemberProfile(identity)
+                                    openProfile()
                                 }
                             }
                     )
@@ -959,20 +997,6 @@ internal fun ThreadPageHeader(
                 val copyText =
                     loungeTitle?.takeIf { loungeHeader != null }
                         ?: threadHeaderCopyText(headerDisplay.title, headerDisplay.surfaceKind)
-                val trackedTitleClick =
-                    onTitleClick?.let { click ->
-                        {
-                            threadHeaderTitleClickProductEvent(
-                                surfaceKind = headerDisplay.surfaceKind,
-                                taskConversation = taskConversation,
-                                isLounge = loungeHeader != null,
-                                settingsOpen = settingsOpen,
-                            )?.let { action ->
-                                trackHeader(action, RaftConversationHeaderSurface.Title)
-                            }
-                            click()
-                        }
-                    }
                 val enclosingCopyAction = rememberRaftCopyAction()
                 val copyTrackedHandler =
                     remember(enclosingCopyAction, headerConversation, baseCompact) {
@@ -2569,6 +2593,7 @@ private fun ThreadDmPeerAvatarTile(
     Box(
         modifier =
             Modifier
+                .testTag(ThreadHeaderDmAvatarTestTag)
                 .size(ThreadHeaderDmAvatarSize)
                 .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier) // raw-click: an avatar face, see above
     ) {

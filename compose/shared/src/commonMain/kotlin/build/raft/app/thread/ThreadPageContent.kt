@@ -1492,6 +1492,11 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                         ) {
                             // raft-design channel.md: the channel's name opens its details, as in other chat apps.
                             showSettings
+                        } else if (headerDisplay.surfaceKind == RaftThreadSurfaceKind.DirectMessage) {
+                            // #proj-mobile:#771: tapping a DM header avatar or name opens the peer's profile/config.
+                            headerDisplay.dmPeerIdentity?.let { identity ->
+                                { onOpenMemberProfile(identity) }
+                            } ?: data.lounge?.onOpenAgentProfile
                         } else {
                             null
                         },

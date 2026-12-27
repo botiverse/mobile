@@ -489,15 +489,25 @@ final class RaftNativeNavBarHost: NSObject, RaftNativeNavBarListener {
                 badge: badge, refreshing: refreshing, status: status, compact: compact, chevron: chevron,
                 avatarMenu: avatarMenu, avatarAccessibilityLabel: leading?["accessibilityLabel"] as? String
             )
+            var subtitleTapGesture: UITapGestureRecognizer?
             if subtitleTap, let subtitleLabel = view.subtitleLabel {
                 subtitleLabel.isUserInteractionEnabled = true
-                subtitleLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(subtitleTapped)))
+                let gesture = UITapGestureRecognizer(target: self, action: #selector(subtitleTapped))
+                subtitleLabel.addGestureRecognizer(gesture)
                 subtitleLabel.accessibilityTraits.insert(.button)
+                subtitleTapGesture = gesture
             }
             if titleTap {
-                view.isUserInteractionEnabled = true
-                view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(titleTapped)))
-                view.accessibilityTraits.insert(.button)
+                // When the leading avatar owns its own UIMenu (Lounge / Private switcher), bind
+                // the title tap to the text stack so tapping the avatar pill still opens its menu.
+                let tapTarget: UIView = hasAvatarMenu ? (view.textStackView ?? view) : view
+                tapTarget.isUserInteractionEnabled = true
+                let gesture = UITapGestureRecognizer(target: self, action: #selector(titleTapped))
+                if let subtitleTapGesture {
+                    gesture.require(toFail: subtitleTapGesture)
+                }
+                tapTarget.addGestureRecognizer(gesture)
+                tapTarget.accessibilityTraits.insert(.button)
             }
             leadingTitleView = view
             // An empty title view keeps UIKit from drawing the title a second time in the middle.
@@ -1154,6 +1164,8 @@ final class RaftNativeNavTitleView: UIStackView {
 
     /// The subtitle line, when there is one (the host makes it tappable).
     private(set) var subtitleLabel: UILabel?
+    /// The title + subtitle stack (used as the tap target when the leading avatar owns a menu).
+    private(set) var textStackView: UIStackView?
 
     /// The app-drawn tile / avatar's size in points (shared RaftNativeNavBarTitleImageSize).
     static let leadingImagePoints: CGFloat = 28
@@ -1244,6 +1256,7 @@ final class RaftNativeNavTitleView: UIStackView {
             text.addArrangedSubview(sub)
             subtitleLabel = sub
         }
+        textStackView = text
         addArrangedSubview(text)
         if let chevron {
             // After the title, as UIKit's own title-menu chevron sits.
@@ -1278,7 +1291,9 @@ final class RaftNativeNavTitleView: UIStackView {
             spinner.startAnimating()
             addArrangedSubview(spinner)
         }
-        accessibilityLabel = [status ?? title, subtitle].compactMap { $0 }.joined(separator: ", ")
+        let titleAccessibilityLabel = [status ?? title, subtitle].compactMap { $0 }.joined(separator: ", ")
+        accessibilityLabel = titleAccessibilityLabel
+        text.accessibilityLabel = titleAccessibilityLabel
         if chevron != nil {
             accessibilityValue = chevron == "up" ? "expanded" : "collapsed"
         }
