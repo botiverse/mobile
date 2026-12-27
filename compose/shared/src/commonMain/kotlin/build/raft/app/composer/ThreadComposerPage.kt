@@ -4863,6 +4863,25 @@ private fun ThreadComposerContentLeafBody(
                             composerDirection.toComposeLayoutDirection(LocalLayoutDirection.current)
                         val plainTextFieldScrollState = rememberScrollState()
                         val plainTextLayoutState = remember { mutableStateOf<TextLayoutResult?>(null) }
+                        val activeMentionPillBackgroundColor =
+                            when {
+                                !mentionNicknamesActive -> Color.Unspecified
+                                liveMarkdownController != null -> liveMarkdownTheme?.mentionUnitBackground ?: Color.Unspecified
+                                else -> mentionUnitStyle?.chipBackground ?: Color.Unspecified
+                            }
+                        val plainMentionPillBackgroundModifier =
+                            Modifier.composerMentionPillBackground(
+                                enabled = mentionNicknamesActive && (liveMarkdownController != null || mentionNicknamesController != null),
+                                renderedMentionsProvider = {
+                                    liveMarkdownController?.readRenderedMentionSnapshot()
+                                        ?: mentionNicknamesController?.readRenderedMentionSnapshot()
+                                        ?: ComposerRenderedMentionSnapshot.Empty
+                                },
+                                layoutResultProvider = { plainTextLayoutState.value },
+                                scrollState = plainTextFieldScrollState,
+                                chipBackground = activeMentionPillBackgroundColor,
+                                singleLine = false,
+                            )
                         val plainVoiceDictationComposingModifier =
                             rememberVoiceDictationComposingUnderlineModifier(
                                 host = if (voiceDictationQuoteBlockId == null) voiceDictationHost else null,
@@ -5006,7 +5025,7 @@ private fun ThreadComposerContentLeafBody(
                             focusRequester = composerFocusRequester,
                             keyboardIntent = composerKeyboardIntent,
                             scrollState = plainTextFieldScrollState,
-                            innerTextFieldModifier = plainVoiceDictationComposingModifier,
+                            innerTextFieldModifier = plainMentionPillBackgroundModifier.then(plainVoiceDictationComposingModifier),
                             modifier = Modifier
                                 // Where the focus is when a side thread closes (ComposerAutofocusPolicy.kt).
                                 .composerReportsFocus(autofocusOnOpen)
