@@ -22,7 +22,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -32,6 +31,7 @@ import androidx.navigation3.scene.OverlayScene
 import androidx.navigation3.scene.Scene
 import androidx.navigation3.scene.SceneStrategy
 import androidx.navigation3.scene.SceneStrategyScope
+import build.raft.app.RaftBackHandler
 import build.raft.app.compat.pager.RaftPageRegistry
 import build.raft.app.shell.LocalRaftNativeNavBar
 import build.raft.app.shell.LocalRaftNativeNavBarScript
@@ -42,6 +42,7 @@ import build.raft.designsystem.components.raftTapSink
 import build.raft.designsystem.components.rememberRaftStableWindowInsets
 import build.raft.designsystem.focus.RaftFocusRegion
 import build.raft.designsystem.focus.RaftFocusRegionHost
+import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 
 /** Test tag of the full-window dark translucent scrim behind a wide [RaftOverlayScene] lightbox. */
@@ -50,8 +51,6 @@ const val RAFT_OVERLAY_SCRIM_TEST_TAG = "raftOverlayLightboxScrim"
 /** Test tag of the bounded lightbox card container rendered by [RaftOverlayScene]. */
 const val RAFT_OVERLAY_CARD_TEST_TAG = "raftOverlayLightboxCard"
 
-// raft-color: dark lightbox backdrop scrim over the live wide workspace
-private val RaftOverlayScrimColor = Color.Black.copy(alpha = 0.72f)
 private val RaftOverlayEdgeInset = 24.dp
 private val RaftOverlayMaxWidth = 1120.dp
 private val RaftOverlayMaxHeight = 860.dp
@@ -148,6 +147,15 @@ class RaftOverlayScene<T : Any>(
 
     override val content: @Composable () -> Unit = {
         val currentOnBack by rememberUpdatedState(onBack)
+        // Registered BEFORE entry.Content() so in-page steps (e.g. image editor) dismiss first,
+        // and the next Back / Escape / Cmd+[ pops ONLY this lightbox overlay cleanly.
+        RaftBackHandler(
+            enabled = true,
+            label = "raft_overlay_lightbox",
+            blocksBackSwipe = true,
+        ) {
+            currentOnBack()
+        }
         val shape = RoundedCornerShape(RaftRadius.Dialog)
         val paneContext =
             remember {
@@ -167,7 +175,7 @@ class RaftOverlayScene<T : Any>(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .background(RaftOverlayScrimColor)
+                        .background(RaftTheme.scrim)
                         .testTag(RAFT_OVERLAY_SCRIM_TEST_TAG)
                         // raw-click: lightbox scrim dismiss over live workspace
                         .clickable(

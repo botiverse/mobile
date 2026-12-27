@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -42,6 +44,7 @@ fun RaftPageStackDisplay(
     if (stack.pages.isEmpty()) return
     val wide = isWide ?: raftOverlaySceneWindowWide()
     val overlaidTopIndex = raftStackOverlaidTopIndex(stack.pages, wide = wide)
+    val currentOverlaidTopIndex by rememberUpdatedState(overlaidTopIndex)
     val stackSceneStrategy = remember { RaftStackSceneStrategy<RaftStackPage>() }
     val sceneStrategies =
         remember(wide, stackSceneStrategy) {
@@ -62,7 +65,7 @@ fun RaftPageStackDisplay(
             entryProvider = { page ->
                 NavEntry(page, contentKey = page.contentKey, metadata = raftPagePresentationMetadata(page.args.pageName, page.key.pageData)) {
                     val top = stack.pages.lastOrNull() === page
-                    val coveredByOverlay = overlaidTopIndex >= 0 && stack.pages.getOrNull(overlaidTopIndex) === page
+                    val coveredByOverlay = currentOverlaidTopIndex >= 0 && stack.pages.getOrNull(currentOverlaidTopIndex) === page
                     val maxLifecycle =
                         when {
                             top -> Lifecycle.State.RESUMED

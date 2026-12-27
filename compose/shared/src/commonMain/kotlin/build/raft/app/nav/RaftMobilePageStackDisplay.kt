@@ -8,6 +8,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.compositionLocalOf
@@ -130,6 +132,8 @@ fun RaftMobilePageStackDisplay(
         }
     }
 
+    val currentTopIsOverlay by rememberUpdatedState(topIsOverlay)
+    val currentOverlaidTopIndex by rememberUpdatedState(overlaidTopIndex)
     val mobileSceneStrategy =
         remember(motion, tracker, transitions != null) {
             RaftMobileStackSceneStrategy<RaftStackPage>(motion, tracker.takeIf { transitions != null })
@@ -169,8 +173,8 @@ fun RaftMobilePageStackDisplay(
                         RaftStackPageViewModels {
                             val pageCover = remember(page) { RaftStackPageCover(stack, motion, page) }
                             val top = stack.pages.lastOrNull() === page
-                            val isOverlayTop = top && topIsOverlay
-                            val coveredByOverlay = overlaidTopIndex > 0 && stack.pages.getOrNull(overlaidTopIndex) === page
+                            val isOverlayTop = top && currentTopIsOverlay
+                            val coveredByOverlay = currentOverlaidTopIndex > 0 && stack.pages.getOrNull(currentOverlaidTopIndex) === page
                             val settled = isOverlayTop || motion.settledTop == page.contentKey
                             // Popped or replaced: still composed while it slides out, never shown again.
                             val leaving = stack.pages.none { it === page }
