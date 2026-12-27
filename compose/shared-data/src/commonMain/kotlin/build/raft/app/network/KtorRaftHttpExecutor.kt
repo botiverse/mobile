@@ -40,10 +40,12 @@ import kotlin.time.TimeSource
  * The [RaftHttpExecutor] contract (the one the removed NetworkKMM executor had): transport failures map to
  * code 0 with an errorBodyText and a `kind=` diagnostics token, HTTP errors never throw, cancellation
  * is rethrown, and every attempt runs under [RaftNetworkRequestLifetimeCoordinator] so a process
- * visibility edge retires reads exactly as before. The engine may silently re-run a GET/HEAD on a
- * fresh connection when a pooled one turns out dead ([RaftKtorCallKind.Idempotent]), never a
- * POST/PUT/PATCH/DELETE; where it does not (NSURLSession), the executor runs such a GET once more
- * itself ([runCall]), within the call's budget.
+ * visibility edge retires reads exactly as before. The engine may silently re-run an idempotent
+ * call (GET/HEAD/OPTIONS, or a server-verified idempotent write sent via [executeIdempotent]) on a
+ * fresh connection when a pooled one turns out dead ([RaftKtorCallKind.Idempotent]), never an
+ * unkeyed non-idempotent POST/PUT/PATCH/DELETE; where the platform engine does not retry on its
+ * own (NSURLSession, or after a stalled-pool generation recycle), the executor runs such a call
+ * once more itself ([runCall]), within the call's budget.
  */
 @RaftCoreInternalApi class KtorRaftHttpExecutor(
     private val warningLogger: (String) -> Unit = {},
@@ -89,6 +91,7 @@ import kotlin.time.TimeSource
             totalTimeoutMillis = RAFT_KTOR_REQUEST_TIMEOUT_MILLIS,
             // The lane's own read / write idle timeouts (20 s) apply.
             socketTimeoutMillis = null,
+            idempotent = false,
         )
 
     override suspend fun executeWithTotalTimeout(
@@ -106,6 +109,23 @@ import kotlin.time.TimeSource
             // No shorter idle timeout: a server that answers only after its own storage check (the
             // upload's complete) sends nothing until then, and the lane's 20 s would cut it off.
             socketTimeoutMillis = totalTimeoutMillis,
+            idempotent = false,
+        )
+
+    override suspend fun executeIdempotent(
+        priority: RaftRequestPriority,
+        url: String,
+        method: String,
+        headers: Map<String, String>,
+        bodyText: String?,
+        jsonBody: Boolean,
+        totalTimeoutMillis: Long?,
+    ): RaftHttpExecutorResponse =
+        executeText(
+            priority, url, method, headers, bodyText, jsonBody,
+            totalTimeoutMillis = totalTimeoutMillis ?: RAFT_KTOR_REQUEST_TIMEOUT_MILLIS,
+            socketTimeoutMillis = totalTimeoutMillis,
+            idempotent = true,
         )
 
     private suspend fun executeText(
@@ -117,6 +137,7 @@ import kotlin.time.TimeSource
         jsonBody: Boolean,
         totalTimeoutMillis: Long,
         socketTimeoutMillis: Long?,
+        idempotent: Boolean,
     ): RaftHttpExecutorResponse {
         val normalizedMethod = method.trim().uppercase()
         val traceHeaders = raftTraceHeaders(headers)
@@ -137,7 +158,7 @@ import kotlin.time.TimeSource
                 url = url,
                 method = normalizedMethod,
                 priority = priority,
-                kind = RaftKtorCallKind.forMethod(normalizedMethod),
+                kind = if (idempotent) RaftKtorCallKind.Idempotent else RaftKtorCallKind.forMethod(normalizedMethod),
                 headers = requestHeaders,
                 content = { content },
                 requestBytes = bodyText?.encodeToByteArray()?.size?.toLong() ?: 0L,
@@ -584,6 +605,9 @@ import kotlin.time.TimeSource
         val upload = spec.kind == RaftKtorCallKind.MultipartUpload || spec.kind == RaftKtorCallKind.PresignedUpload
         // The file bytes of the body: a multipart POST's framing (which holds the file name) is not counted.
         val requestBodyBytes: Long? = spec.requestBytes.takeIf { it > 0L }
+        // Capture the lane generation before selecting a client so a draining retry reset is always
+        // attributed to the generation it ran on, never a newer generation rotated while in flight.
+        val callGeneration = attemptGeneration ?: clients.generation(spec.priority)
         // Whether this attempt's whole budget is no longer than its socket (idle) timeout: its request
         // timeout then also means the connection gave nothing for that long.
         var budgetIsSocketTimeout = false
@@ -689,6 +713,19 @@ import kotlin.time.TimeSource
             // it would end the job without completing the call and the caller would wait out its whole budget.
             if (kind == RaftTransportFailureKind.CANCELLED && error is CancellationException && !currentCoroutineContext().isActive) {
                 throw error
+            }
+            if (kind != RaftTransportFailureKind.CANCELLED) {
+                try {
+                    clients.recordTransportReset(
+                        priority = spec.priority,
+                        generation = callGeneration,
+                        error = error,
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // Never abort runAttempt or leak request-lifetime tracking if a pool hook throws.
+                }
             }
             val facts = transportFacts(clientRequestId)
             val response = RaftHttpExecutorResponse(
@@ -798,10 +835,14 @@ private const val KTOR_REQUEST_ID_HEADER = "x-request-id"
 
 /** Which engine client a call runs on. Lanes ([RaftRequestPriority]) are orthogonal. */
 @RaftCoreInternalApi enum class RaftKtorCallKind {
-    /** GET / HEAD / OPTIONS: the engine may re-run it once on a fresh connection after a connection failure. */
+    /**
+     * GET / HEAD / OPTIONS, or a server-verified idempotent write opted in via
+     * [RaftHttpExecutor.executeIdempotent]: the engine may re-run it once on a fresh connection
+     * after a pooled connection reset or stall recycle.
+     */
     Idempotent,
 
-    /** Everything else: never re-sent by the engine. */
+    /** Non-idempotent writes: never re-sent by the engine once they may have left the device. */
     NonIdempotent,
 
     /** Presigned object-store PUT: never re-sent, separate HTTP/1.1 connection on Android. */
@@ -833,9 +874,12 @@ private const val KTOR_REQUEST_ID_HEADER = "x-request-id"
     fun client(priority: RaftRequestPriority, kind: RaftKtorCallKind): HttpClient
 
     /**
-     * Which transport generation of [priority]'s lane [client] currently hands out. It changes when the
-     * platform replaces the lane's connections ([recordOutcome]); Android never does (OkHttp pings and
-     * health-checks its HTTP/2 connections), iOS does (NSURLSession has neither, Hands 43837e84).
+     * Which transport generation of [priority]'s lane [client] currently hands out. It changes when
+     * the platform replaces the lane's or pool's connections ([recordOutcome],
+     * [recordConnectionLost], [recordTransportReset], [refreshConnections]): iOS swaps the lane's
+     * `NSURLSession` (Hands 43837e84), Android/JVM rotates the shared OkHttp `ConnectionPool`
+     * generation so new calls escape a half-open HTTP/2 connection even while earlier streams remain
+     * stuck in flight (Hands 4d56f4cf).
      */
     fun generation(priority: RaftRequestPriority): Long = 0L
 
@@ -849,13 +893,15 @@ private const val KTOR_REQUEST_ID_HEADER = "x-request-id"
      * Replace every lane's connections now ([reason] for the log), e.g. after the process was in the
      * background long enough for its pooled connections to have died (#proj-mobile:#602). Calls already
      * running finish on the connections they have: the old pool is only closed to new calls.
+     * Must be safe to call from the UI/main thread without blocking or performing socket I/O inline.
      */
     fun refreshConnections(reason: String) = Unit
 
     /**
      * Whether [error] says the connection the call went out on was lost under it (iOS
      * `NSURLErrorNetworkConnectionLost`): a pooled connection that died while it sat idle. OkHttp
-     * re-runs such a GET itself (`retryOnConnectionFailure`), so Android answers false.
+     * re-runs such an [RaftKtorCallKind.Idempotent] call itself (`retryOnConnectionFailure`), so
+     * Android answers false.
      */
     fun isConnectionLost(error: Throwable): Boolean = false
 
@@ -864,6 +910,15 @@ private const val KTOR_REQUEST_ID_HEADER = "x-request-id"
      * the platform may replace the lane's connections before the call runs again.
      */
     fun recordConnectionLost(priority: RaftRequestPriority, generation: Long) = Unit
+
+    /**
+     * Any non-cancelled call (including non-idempotent POSTs) ended in a transport failure [error] on
+     * [generation] of [priority]'s lane. On Android/OkHttp, an HTTP/2 `StreamResetException`
+     * (`PROTOCOL_ERROR`, etc.) or `ConnectionShutdownException` rotates the shared `ConnectionPool`
+     * generation (retiring the old pool off-main without cancelling in-flight streams) so subsequent
+     * requests open fresh connections instead of reusing a degraded middlebox path (Hands 4d56f4cf).
+     */
+    fun recordTransportReset(priority: RaftRequestPriority, generation: Long, error: Throwable) = Unit
 }
 
 @RaftCoreInternalApi object RaftKtorProcessClients {

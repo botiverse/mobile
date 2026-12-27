@@ -129,6 +129,44 @@ interface RaftNetworkClient {
         )
 
     /**
+     * [request] for a server-verified idempotent write or read-like POST (for example
+     * `POST actions/:id/close`, `POST channels/:id/read`, `POST channels/saved/check`, or
+     * `POST v2/messages` carrying a non-blank `randomId`). Routes through the transport's
+     * idempotent retry path on both Android (OkHttp `retryOnConnectionFailure(true)`) and iOS
+     * (Darwin connection-lost / fresh-session retry), while preserving write cache invalidation
+     * and mutation lifecycle semantics.
+     */
+    suspend fun requestIdempotent(
+        priority: DataRequestPriority,
+        path: String,
+        method: String = "POST",
+        query: List<Pair<String, String>> = emptyList(),
+        serverIdOverride: ServerId? = null,
+        bodyText: String? = null,
+        headers: Map<String, String> = emptyMap(),
+    ): HomeNetworkResponse =
+        if (headers.isEmpty()) {
+            request(
+                priority = priority,
+                path = path,
+                method = method,
+                query = query,
+                serverIdOverride = serverIdOverride,
+                bodyText = bodyText,
+            )
+        } else {
+            requestWithHeaders(
+                priority = priority,
+                path = path,
+                headers = headers,
+                method = method,
+                query = query,
+                serverIdOverride = serverIdOverride,
+                bodyText = bodyText,
+            )
+        }
+
+    /**
      * Account-scoped authenticated request without an `X-Server-Id` header (e.g. `GET /api/me/badge`).
      * Works even before a server is selected. Clients that do not distinguish account-scoped calls
      * fall back to [request] / [requestWithHeaders].
@@ -410,6 +448,40 @@ interface RaftNetworkClient {
             expectedAuthority = expectedAuthority
         )
 
+    /** [requestBound] for a server-verified idempotent write; see [RaftNetworkClient.requestIdempotent]. */
+    suspend fun requestBoundIdempotent(
+        priority: DataRequestPriority,
+        path: String,
+        method: String = "POST",
+        query: List<Pair<String, String>> = emptyList(),
+        serverIdOverride: ServerId? = null,
+        bodyText: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        expectedAuthority: RaftExpectedAuthBinding,
+    ): HomeNetworkResponse =
+        if (headers.isEmpty()) {
+            requestBound(
+                priority = priority,
+                path = path,
+                method = method,
+                query = query,
+                serverIdOverride = serverIdOverride,
+                bodyText = bodyText,
+                expectedAuthority = expectedAuthority,
+            )
+        } else {
+            requestBoundWithHeaders(
+                priority = priority,
+                path = path,
+                headers = headers,
+                method = method,
+                query = query,
+                serverIdOverride = serverIdOverride,
+                bodyText = bodyText,
+                expectedAuthority = expectedAuthority,
+            )
+        }
+
     suspend fun uploadAttachmentsBound(
         priority: DataRequestPriority,
         channelId: ChannelId,
@@ -569,6 +641,26 @@ interface RaftNetworkClient {
                 serverIdOverride = serverIdOverride,
                 bodyText = bodyText,
                 expectedAuthority = expectedAuthority
+            ) ?: authorityBindingUnsupportedResponse()
+
+        override suspend fun requestIdempotent(
+            priority: DataRequestPriority,
+            path: String,
+            method: String,
+            query: List<Pair<String, String>>,
+            serverIdOverride: ServerId?,
+            bodyText: String?,
+            headers: Map<String, String>,
+        ): HomeNetworkResponse =
+            bound?.requestBoundIdempotent(
+                priority = priority,
+                path = path,
+                method = method,
+                query = query,
+                serverIdOverride = serverIdOverride,
+                bodyText = bodyText,
+                headers = headers,
+                expectedAuthority = expectedAuthority,
             ) ?: authorityBindingUnsupportedResponse()
 
         // An absolute URL (a signed attachment URL) carries no session token, so there is no

@@ -5,6 +5,7 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.request.get
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
@@ -288,6 +289,376 @@ class RaftOkHttpTransportTest {
         for (line in debugLogs) {
             assertFalse("Zx9-Qm3_vT8kLp2Ws4Rt6Yu0Io1Pa5Sd7Fg9Hj2Kl4" in line, line)
             assertFalse("Sv1-secret_Value" in line, line)
+        }
+    }
+
+    @Test
+    fun okHttpPingIntervalPoolRotationPolicyAndOffThreadEviction() = runBlocking {
+        // Hands 4d56f4cf: tightened 5 s HTTP/2 ping (10 s worst-case half-open detection vs 20 s),
+        // shared RaftConnectionRecyclePolicy driving pool rotation on consecutive stalled timeouts,
+        // HTTP/2 protocol resets, and foreground resume, off-thread idle eviction, and shared lane
+        // dispatchers surviving Ktor engine close.
+        val defaultBase = buildRaftBaseOkHttpClient(eventListenerFactory = null)
+        assertEquals(5_000, defaultBase.pingIntervalMillis)
+
+        val protocolError = okhttp3.internal.http2.StreamResetException(okhttp3.internal.http2.ErrorCode.PROTOCOL_ERROR)
+        val internalError = okhttp3.internal.http2.StreamResetException(okhttp3.internal.http2.ErrorCode.INTERNAL_ERROR)
+        val benignCancel = okhttp3.internal.http2.StreamResetException(okhttp3.internal.http2.ErrorCode.CANCEL)
+        val shutdown = okhttp3.internal.http2.ConnectionShutdownException()
+
+        assertTrue(isRaftOkHttpPoolResetFailure(protocolError))
+        assertTrue(isRaftOkHttpPoolResetFailure(internalError))
+        assertTrue(isRaftOkHttpPoolResetFailure(RuntimeException("wrapped", protocolError)))
+        assertTrue(isRaftOkHttpPoolResetFailure(shutdown))
+        assertFalse(isRaftOkHttpPoolResetFailure(benignCancel))
+        assertFalse(isRaftOkHttpPoolResetFailure(java.net.SocketTimeoutException("timeout")))
+        assertFalse(isRaftOkHttpPoolResetFailure(java.io.IOException("Canceled")))
+
+        val callerThread = Thread.currentThread()
+        val evictThreads = java.util.Collections.synchronizedList(mutableListOf<Thread>())
+        val evictLatch = java.util.concurrent.CountDownLatch(3)
+        val executor =
+            java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "raft-okhttp-evict-test").apply { isDaemon = true }
+            }
+        val trackedDispatcher =
+            object : kotlinx.coroutines.CoroutineDispatcher() {
+                override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                    executor.execute {
+                        evictThreads += Thread.currentThread()
+                        try {
+                            block.run()
+                        } finally {
+                            evictLatch.countDown()
+                        }
+                    }
+                }
+            }
+        try {
+            var fakeNowMs = 1_000L
+            val lanes =
+                RaftOkHttpLanes(
+                    base = defaultBase,
+                    nowMillis = { fakeNowMs },
+                    evictDispatcher = trackedDispatcher,
+                    policy = RaftConnectionRecyclePolicy(timeoutsToRecycle = 2, minIntervalMillis = 10_000L),
+                )
+            val provider = lanes.ktorProvider()
+            val gen0Pool = lanes.okHttp(RaftRequestPriority.Foreground, RaftKtorCallKind.Idempotent).connectionPool
+            val sharedDispatcher = lanes.okHttp(RaftRequestPriority.Foreground, RaftKtorCallKind.Idempotent).dispatcher
+            // Instantiate a Ktor client on gen 0 so retiring exercises client.close() without killing sharedDispatcher.
+            provider.client(RaftRequestPriority.Foreground, RaftKtorCallKind.Idempotent)
+
+            // 1) Two consecutive stalled timeouts rotate generation 0 -> 1.
+            assertEquals(0L, provider.generation(RaftRequestPriority.Foreground))
+            provider.recordOutcome(RaftRequestPriority.Background, 0L, timedOut = true)
+            assertEquals(0L, provider.generation(RaftRequestPriority.Foreground))
+            provider.recordOutcome(RaftRequestPriority.Background, 0L, timedOut = true)
+            assertEquals(1L, provider.generation(RaftRequestPriority.Foreground))
+            val gen1Pool = lanes.okHttp(RaftRequestPriority.Foreground, RaftKtorCallKind.Idempotent).connectionPool
+            assertTrue(gen1Pool !== gen0Pool, "pool rotation must allocate a fresh ConnectionPool")
+            assertTrue(
+                lanes.okHttp(RaftRequestPriority.Foreground, RaftKtorCallKind.Idempotent).dispatcher === sharedDispatcher,
+                "lane Dispatcher concurrency budget must remain shared across pool rotations",
+            )
+
+            // 2) Benign CANCEL reset and reset inside cooldown window do not rotate; after cooldown, PROTOCOL_ERROR rotates 1 -> 2.
+            provider.recordTransportReset(RaftRequestPriority.Foreground, 1L, benignCancel)
+            assertEquals(1L, provider.generation(RaftRequestPriority.Foreground))
+            fakeNowMs = 5_000L
+            provider.recordTransportReset(RaftRequestPriority.Foreground, 1L, protocolError)
+            assertEquals(1L, provider.generation(RaftRequestPriority.Foreground))
+            fakeNowMs = 12_000L
+            provider.recordTransportReset(RaftRequestPriority.Foreground, 1L, protocolError)
+            assertEquals(2L, provider.generation(RaftRequestPriority.Foreground))
+
+            // 3) Explicit refreshConnections bypasses cooldown (2 -> 3) and schedules idle eviction off caller thread.
+            fakeNowMs = 12_500L
+            provider.refreshConnections("foreground_resume")
+            assertEquals(3L, provider.generation(RaftRequestPriority.Foreground))
+
+            assertTrue(evictLatch.await(5, TimeUnit.SECONDS), "expected 3 off-thread pool evictions")
+            assertEquals(3, evictThreads.size)
+            assertTrue(
+                evictThreads.all { it !== callerThread && it.name == "raft-okhttp-evict-test" },
+                "pool eviction must never close sockets on the calling (main) thread: $evictThreads",
+            )
+            assertFalse(
+                sharedDispatcher.executorService.isShutdown,
+                "closing retired Ktor HttpClients must never shut down the shared lane Dispatcher",
+            )
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun idempotentPostAutoRetriesOnNewHttp2ConnectionEvenWhileSiblingStreamRemainsInFlight() = runBlocking {
+        // First-principles Hands 4d56f4cf verification (DiRenJie #wg-mobile-feedback:b5e3a749):
+        // With a sibling GET actively in-flight on HTTP/2 connection #0 (so connection #0 is NOT idle),
+        // BOTH a bodyless idempotent POST (`actions/m1/close`) and a JSON-body idempotent POST
+        // (`v2/messages` carrying `randomId`) routed via `executeIdempotent` hit real
+        // `RST_STREAM PROTOCOL_ERROR` on connection #0 and are AUTOMATICALLY retried by OkHttp on a
+        // brand-new HTTP/2 connection without per-endpoint retry code and without killing the sibling GET.
+        val h2Server = MockWebServer()
+        h2Server.protocols = listOf(okhttp3.Protocol.H2_PRIOR_KNOWLEDGE)
+        val slowStarted = java.util.concurrent.CountDownLatch(1)
+        val slowRelease = java.util.concurrent.CountDownLatch(1)
+        val serverConnByPath = java.util.Collections.synchronizedList(mutableListOf<Triple<String, Int, Int>>())
+        val attemptsByPath = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+        val bodiesByPath = java.util.Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+        val nextResetReady = java.util.concurrent.atomic.AtomicBoolean(false)
+        h2Server.dispatcher =
+            object : mockwebserver3.Dispatcher() {
+                override fun peek(): MockResponse =
+                    if (nextResetReady.compareAndSet(true, false)) {
+                        MockResponse.Builder()
+                            .onResponseStart(SocketEffect.CloseStream(http2ErrorCode = 1 /* PROTOCOL_ERROR */))
+                            .build()
+                    } else {
+                        MockResponse()
+                    }
+
+                override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                    val path = request.target
+                    serverConnByPath += Triple(path, request.connectionIndex, request.exchangeIndex)
+                    val attempt = attemptsByPath.computeIfAbsent(path) { java.util.concurrent.atomic.AtomicInteger(0) }.incrementAndGet()
+                    if (request.body != null) {
+                        bodiesByPath += path to request.body!!.utf8()
+                    }
+                    return when (path) {
+                        "/api/slow-inflight" -> {
+                            slowStarted.countDown()
+                            slowRelease.await(15, TimeUnit.SECONDS)
+                            MockResponse.Builder().code(200).body("""{"ok":true}""").build()
+                        }
+                        "/api/actions/m1/close" ->
+                            if (attempt == 1) {
+                                MockResponse.Builder()
+                                    .onResponseStart(SocketEffect.CloseStream(http2ErrorCode = 1 /* PROTOCOL_ERROR */))
+                                    .build()
+                            } else {
+                                MockResponse.Builder()
+                                    .code(200)
+                                    .body("""{"messageId":"m1","metadata":{"kind":"action-card","state":"closed","action":{"type":"question:ask"}}}""")
+                                    .build()
+                            }
+                        "/api/v2/messages" ->
+                            if (attempt == 1) {
+                                MockResponse.Builder()
+                                    .onResponseStart(SocketEffect.CloseStream(http2ErrorCode = 1 /* PROTOCOL_ERROR */))
+                                    .build()
+                            } else {
+                                MockResponse.Builder()
+                                    .code(201)
+                                    .body("""{"message":{"id":"msg-1","channelId":"c-1","content":"hello","randomId":"rnd-1"}}""")
+                                    .build()
+                            }
+                        else -> MockResponse.Builder().code(404).build()
+                    }
+                }
+            }
+        h2Server.start()
+        try {
+            val clientConnIds = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Int>>())
+            val trackingListenerFactory =
+                okhttp3.EventListener.Factory { call ->
+                    object : okhttp3.EventListener() {
+                        override fun connectionAcquired(call: okhttp3.Call, connection: okhttp3.Connection) {
+                            clientConnIds += call.request().url.encodedPath to System.identityHashCode(connection)
+                        }
+                    }
+                }
+            val base =
+                buildRaftBaseOkHttpClient(eventListenerFactory = trackingListenerFactory)
+                    .newBuilder()
+                    .protocols(listOf(okhttp3.Protocol.H2_PRIOR_KNOWLEDGE))
+                    .build()
+            val lanes = RaftOkHttpLanes(base = base)
+            val executor =
+                KtorRaftHttpExecutor(
+                    clients = lanes.ktorProvider(),
+                    requestLifetimeCoordinator = RaftNetworkRequestLifetimeCoordinator(),
+                    transportFacts = { null },
+                    engineLabel = "ktor_okhttp",
+                )
+            val baseUrl = h2Server.url("/api/").toString().trimEnd('/')
+
+            // 1) Hold a sibling GET in-flight on HTTP/2 connection #0 so connection #0 stays busy (non-idle).
+            val slowCall =
+                async(kotlinx.coroutines.Dispatchers.IO) {
+                    executor.execute(
+                        priority = RaftRequestPriority.Visible,
+                        url = "$baseUrl/slow-inflight",
+                        method = "GET",
+                        headers = emptyMap(),
+                        bodyText = null,
+                        jsonBody = false,
+                    )
+                }
+            assertTrue(slowStarted.await(10, TimeUnit.SECONDS), "slow sibling stream must be active on connection #0")
+
+            // 2) Single bodyless executeIdempotent call (`POST /api/actions/m1/close`) hits RST_STREAM PROTOCOL_ERROR
+            //    on connection #0 and OkHttp automatically retries on brand-new connection #1 in one executor call.
+            nextResetReady.set(true)
+            val closeResponse =
+                executor.executeIdempotent(
+                    priority = RaftRequestPriority.Foreground,
+                    url = "$baseUrl/actions/m1/close",
+                    method = "POST",
+                    headers = emptyMap(),
+                    bodyText = null,
+                    jsonBody = false,
+                )
+            assertEquals(200, closeResponse.code, closeResponse.transportDiagnostics)
+
+            val slowServerConn = serverConnByPath.first { it.first == "/api/slow-inflight" }.second
+            val closeServerConns = serverConnByPath.filter { it.first == "/api/actions/m1/close" }
+            assertEquals(2, closeServerConns.size, "expected 1 reset + 1 OkHttp auto-retry: $serverConnByPath")
+            assertEquals(slowServerConn, closeServerConns[0].second, "attempt 1 must share active h2 connection with sibling GET")
+            assertTrue(closeServerConns[1].second != slowServerConn, "OkHttp auto-retry must switch to a brand-new h2 connection")
+
+            val slowClientConn = clientConnIds.first { it.first == "/api/slow-inflight" }.second
+            val closeClientConns = clientConnIds.filter { it.first == "/api/actions/m1/close" }.map { it.second }
+            assertEquals(2, closeClientConns.size, "clientConnIds=$clientConnIds")
+            assertEquals(slowClientConn, closeClientConns[0], "attempt 1 must share client connection with in-flight GET")
+            assertTrue(closeClientConns[1] != slowClientConn, "attempt 2 must acquire a distinct OkHttp Connection")
+
+            // 3) Single JSON-body executeIdempotent call (`POST /api/v2/messages` with `randomId`) also auto-retries
+            //    with the identical repeatable JSON body on a fresh HTTP/2 connection.
+            val sendBody = """{"channelId":"c-1","content":"hello","randomId":"rnd-1"}"""
+            nextResetReady.set(true)
+            val sendResponse =
+                executor.executeIdempotent(
+                    priority = RaftRequestPriority.Foreground,
+                    url = "$baseUrl/v2/messages",
+                    method = "POST",
+                    headers = emptyMap(),
+                    bodyText = sendBody,
+                    jsonBody = true,
+                )
+            assertEquals(201, sendResponse.code, sendResponse.transportDiagnostics)
+            val sendServerConns = serverConnByPath.filter { it.first == "/api/v2/messages" }
+            assertEquals(2, sendServerConns.size, "expected 1 reset + 1 auto-retry for JSON-body idempotent POST: $serverConnByPath")
+            assertTrue(sendServerConns[1].second != sendServerConns[0].second, "JSON-body auto-retry must switch to a new h2 connection")
+            val sendBodies = bodiesByPath.filter { it.first == "/api/v2/messages" }.map { it.second }
+            assertEquals(listOf(sendBody, sendBody), sendBodies, "repeatable JSON body must be resent identically")
+
+            // 4) Release the sibling GET on connection #0: it must still finish cleanly with 200.
+            slowRelease.countDown()
+            val slowResponse = slowCall.await()
+            assertEquals(200, slowResponse.code, slowResponse.transportDiagnostics)
+        } finally {
+            slowRelease.countDown()
+            runCatching { h2Server.close() }
+        }
+    }
+
+    @Test
+    fun consecutiveStalledTimeoutsRotateOkHttpPoolAndEscapeActiveZombieHttp2Connection() = runBlocking {
+        // First-principles Hands 4d56f4cf Layer 2 verification:
+        // `ConnectionPool.evictAll()` skips connections with in-flight calls, so new calls keep
+        // multiplexing onto a half-open HTTP/2 connection until the ping timeout kills it. Rotating
+        // the ConnectionPool generation on consecutive stalled timeouts lets new calls escape onto a
+        // fresh HTTP/2 connection immediately while the older in-flight stream finishes undisturbed.
+        val h2Server = MockWebServer()
+        h2Server.protocols = listOf(okhttp3.Protocol.H2_PRIOR_KNOWLEDGE)
+        val stuckStarted = java.util.concurrent.CountDownLatch(1)
+        val stuckRelease = java.util.concurrent.CountDownLatch(1)
+        val serverConnByPath = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Int>>())
+        h2Server.dispatcher =
+            object : mockwebserver3.Dispatcher() {
+                override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                    serverConnByPath += request.target to request.connectionIndex
+                    return when (request.target) {
+                        "/api/stuck" -> {
+                            stuckStarted.countDown()
+                            stuckRelease.await(15, TimeUnit.SECONDS)
+                            MockResponse.Builder().code(200).body("""{"ok":true}""").build()
+                        }
+                        "/api/actions/m2/close" ->
+                            MockResponse.Builder()
+                                .code(200)
+                                .body("""{"messageId":"m2","metadata":{"kind":"action-card","state":"closed","action":{"type":"question:ask"}}}""")
+                                .build()
+                        else -> MockResponse.Builder().code(404).build()
+                    }
+                }
+            }
+        h2Server.start()
+        try {
+            val clientConnIds = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Int>>())
+            val trackingListenerFactory =
+                okhttp3.EventListener.Factory { call ->
+                    object : okhttp3.EventListener() {
+                        override fun connectionAcquired(call: okhttp3.Call, connection: okhttp3.Connection) {
+                            clientConnIds += call.request().url.encodedPath to System.identityHashCode(connection)
+                        }
+                    }
+                }
+            val base =
+                buildRaftBaseOkHttpClient(eventListenerFactory = trackingListenerFactory)
+                    .newBuilder()
+                    .protocols(listOf(okhttp3.Protocol.H2_PRIOR_KNOWLEDGE))
+                    .build()
+            val lanes = RaftOkHttpLanes(base = base)
+            val provider = lanes.ktorProvider()
+            val executor =
+                KtorRaftHttpExecutor(
+                    clients = provider,
+                    requestLifetimeCoordinator = RaftNetworkRequestLifetimeCoordinator(),
+                    transportFacts = { null },
+                    engineLabel = "ktor_okhttp",
+                )
+            val baseUrl = h2Server.url("/api/").toString().trimEnd('/')
+
+            // 1) Keep an active stream stuck on gen-0 HTTP/2 connection #0.
+            val stuckCall =
+                async(kotlinx.coroutines.Dispatchers.IO) {
+                    executor.execute(
+                        priority = RaftRequestPriority.Visible,
+                        url = "$baseUrl/stuck",
+                        method = "GET",
+                        headers = emptyMap(),
+                        bodyText = null,
+                        jsonBody = false,
+                    )
+                }
+            assertTrue(stuckStarted.await(10, TimeUnit.SECONDS))
+
+            // 2) Two consecutive stalled timeouts (e.g., two 5s sync/changes timeouts) rotate pool 0 -> 1.
+            provider.recordOutcome(RaftRequestPriority.Background, 0L, timedOut = true)
+            provider.recordOutcome(RaftRequestPriority.Background, 0L, timedOut = true)
+            assertEquals(1L, provider.generation(RaftRequestPriority.Foreground))
+
+            // 3) New foreground call immediately escapes onto a brand-new HTTP/2 connection while /stuck is still active.
+            val escaped =
+                executor.executeIdempotent(
+                    priority = RaftRequestPriority.Foreground,
+                    url = "$baseUrl/actions/m2/close",
+                    method = "POST",
+                    headers = emptyMap(),
+                    bodyText = null,
+                    jsonBody = false,
+                )
+            assertEquals(200, escaped.code, escaped.transportDiagnostics)
+
+            val stuckServerConn = serverConnByPath.first { it.first == "/api/stuck" }.second
+            val closeServerConn = serverConnByPath.first { it.first == "/api/actions/m2/close" }.second
+            assertTrue(
+                closeServerConn != stuckServerConn,
+                "post-rotation request must open a fresh h2 connection even while gen-0 stream stays in-flight: $serverConnByPath",
+            )
+            val stuckClientConn = clientConnIds.first { it.first == "/api/stuck" }.second
+            val closeClientConn = clientConnIds.first { it.first == "/api/actions/m2/close" }.second
+            assertTrue(closeClientConn != stuckClientConn, "post-rotation request must acquire a distinct OkHttp Connection")
+
+            // 4) Releasing the gen-0 stream confirms pool rotation never cancelled in-flight calls.
+            stuckRelease.countDown()
+            assertEquals(200, stuckCall.await().code)
+        } finally {
+            stuckRelease.countDown()
+            runCatching { h2Server.close() }
         }
     }
 

@@ -78,6 +78,32 @@ data class RaftWireTransferProgress(
         totalTimeoutMillis: Long,
     ): RaftHttpExecutorResponse = execute(priority, url, method, headers, bodyText, jsonBody)
 
+    /**
+     * [execute] (or [executeWithTotalTimeout] when [totalTimeoutMillis] is non-null) for a call
+     * that is explicitly server-idempotent regardless of HTTP verb (for example `POST
+     * actions/:id/close`, `POST channels/:id/read`, `POST channels/saved/check`, or `POST
+     * v2/messages` carrying a `randomId`). Routes through the transport's idempotent retry path on
+     * Android (OkHttp `retryOnConnectionFailure(true)`) and iOS (Darwin connection-lost /
+     * fresh-session retry) while keeping mutation lifecycle semantics (`ProcessMutation`).
+     *
+     * The default delegates to [execute] / [executeWithTotalTimeout] so test doubles stay
+     * source-compatible.
+     */
+    suspend fun executeIdempotent(
+        priority: RaftRequestPriority,
+        url: String,
+        method: String,
+        headers: Map<String, String>,
+        bodyText: String?,
+        jsonBody: Boolean,
+        totalTimeoutMillis: Long? = null,
+    ): RaftHttpExecutorResponse =
+        if (totalTimeoutMillis == null) {
+            execute(priority, url, method, headers, bodyText, jsonBody)
+        } else {
+            executeWithTotalTimeout(priority, url, method, headers, bodyText, jsonBody, totalTimeoutMillis)
+        }
+
     suspend fun executeMultipart(
         priority: RaftRequestPriority,
         url: String,

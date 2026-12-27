@@ -137,7 +137,7 @@ private suspend fun RaftNetworkClient.markInboxDone(
     serverId: ServerId? = null,
 ): HomeNetworkResponse =
     retryingReadMutationBusy {
-        request(priority, "channels/inbox/done", method = "POST", serverIdOverride = serverId, bodyText = bodyText)
+        requestIdempotent(priority = priority, path = "channels/inbox/done", method = "POST", serverIdOverride = serverId, bodyText = bodyText)
     }
 
 private suspend fun RaftNetworkClient.saved(
@@ -184,14 +184,14 @@ private suspend fun RaftNetworkClient.saveMessage(
     bodyText: String,
     serverId: ServerId
 ): HomeNetworkResponse =
-    request(priority, "channels/saved", method = "POST", bodyText = bodyText, serverIdOverride = serverId)
+    requestIdempotent(priority = priority, path = "channels/saved", method = "POST", bodyText = bodyText, serverIdOverride = serverId)
 
 private suspend fun RaftNetworkClient.unsaveMessage(
     priority: DataRequestPriority,
     messageId: MessageId,
     serverId: ServerId
 ): HomeNetworkResponse =
-    request(priority, "channels/saved/${messageId.value}", method = "DELETE", serverIdOverride = serverId)
+    requestIdempotent(priority = priority, path = "channels/saved/${messageId.value}", method = "DELETE", serverIdOverride = serverId)
 
 /** Server cap on `POST /api/channels/saved/check` (`slock` `routes/channels.ts`: `message_ids_too_many`). */
 const val SAVED_MESSAGE_CHECK_MAX_BATCH_SIZE: Int = 200
@@ -201,7 +201,7 @@ private suspend fun RaftNetworkClient.checkSavedMessages(
     bodyText: String,
     serverId: ServerId
 ): HomeNetworkResponse =
-    request(priority, "channels/saved/check", method = "POST", bodyText = bodyText, serverIdOverride = serverId)
+    requestIdempotent(priority = priority, path = "channels/saved/check", method = "POST", bodyText = bodyText, serverIdOverride = serverId)
 
 private suspend fun RaftNetworkClient.searchMessages(
     priority: DataRequestPriority,

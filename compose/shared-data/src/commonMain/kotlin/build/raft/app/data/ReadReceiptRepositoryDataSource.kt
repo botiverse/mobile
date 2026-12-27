@@ -28,9 +28,9 @@ private suspend fun RaftNetworkClient.markChannelReadToSeq(
     serverId: ServerId? = null
 ): HomeNetworkResponse =
     retryingReadMutationBusy {
-        request(
-            priority,
-            "channels/${channelId.value}/read",
+        requestIdempotent(
+            priority = priority,
+            path = "channels/${channelId.value}/read",
             method = "POST",
             serverIdOverride = serverId,
             bodyText = bodyText
@@ -43,9 +43,9 @@ private suspend fun RaftNetworkClient.markChannelReadAll(
     serverId: ServerId? = null
 ): HomeNetworkResponse =
     retryingReadMutationBusy {
-        request(
-            priority,
-            "channels/${channelId.value}/read-all",
+        requestIdempotent(
+            priority = priority,
+            path = "channels/${channelId.value}/read-all",
             method = "POST",
             serverIdOverride = serverId
         )
@@ -67,9 +67,9 @@ private suspend fun RaftNetworkClient.markConversationReadAll(
     serverId: ServerId
 ): HomeNetworkResponse =
     retryingReadMutationBusy {
-        request(
-            priority,
-            conversationReadAllPath(channelId),
+        requestIdempotent(
+            priority = priority,
+            path = conversationReadAllPath(channelId),
             method = "POST",
             serverIdOverride = serverId
         )
@@ -81,7 +81,7 @@ private suspend fun RaftNetworkClient.markChannelUnread(
     serverId: ServerId? = null,
 ): HomeNetworkResponse =
     retryingReadMutationBusy {
-        request(priority, "channels/${channelId.value}/unread", method = "POST", serverIdOverride = serverId)
+        requestIdempotent(priority = priority, path = "channels/${channelId.value}/unread", method = "POST", serverIdOverride = serverId)
     }
 
 private suspend fun RaftNetworkClient.markInboxReadAll(
@@ -91,17 +91,13 @@ private suspend fun RaftNetworkClient.markInboxReadAll(
 ): HomeNetworkResponse {
     val cleanRequestId = clientRequestId?.takeIf(::isValidActivityClientRequestId)
     return retryingReadMutationBusy {
-        if (cleanRequestId != null) {
-            requestWithHeaders(
-                priority = priority,
-                path = "channels/inbox/read-all",
-                method = "POST",
-                serverIdOverride = serverId,
-                headers = mapOf(ActivityClientRequestIdHeader to cleanRequestId),
-            )
-        } else {
-            request(priority, "channels/inbox/read-all", method = "POST", serverIdOverride = serverId)
-        }
+        requestIdempotent(
+            priority = priority,
+            path = "channels/inbox/read-all",
+            method = "POST",
+            serverIdOverride = serverId,
+            headers = cleanRequestId?.let { mapOf(ActivityClientRequestIdHeader to it) } ?: emptyMap(),
+        )
     }
 }
 

@@ -50,6 +50,7 @@ import build.raft.app.data.resolvedMcpServerId
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.expiredAsOf
 import build.raft.app.data.isActionCardExpiredRefusal
+import build.raft.app.data.isAmbiguousActionCloseTransportFailure
 import build.raft.app.data.isConnectMcpAction
 import build.raft.app.data.markedExpired
 import build.raft.app.data.isFeedbackSubmitAction
@@ -68,6 +69,7 @@ import build.raft.app.parseConversationKindOrNull
 import build.raft.app.settings.raftFeedbackCardEntryEnabled
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -910,6 +912,8 @@ internal class ThreadActionCardSpecStore(
     private var markedInviteExternalMessageId: String? = null
     /** Message ids whose inline submit succeeded and applied a terminal card, latched until [CardUpdated] observes it. */
     private val settledInlineAwaitingCard = mutableSetOf<String>()
+    /** Message ids observed in a terminal state via [CardUpdated] so an in-flight close failure never overwrites realtime truth. */
+    private val terminalCardIds = mutableSetOf<String>()
 
     fun dispatch(intent: ThreadActionCardSpecIntent) {
         when (intent) {
@@ -1046,63 +1050,102 @@ internal class ThreadActionCardSpecStore(
             if (card.hasEnded && !rawCard.hasEnded) applyCard(messageId, card)
             return
         }
+        terminalCardIds -= messageId
         update { it.copy(busy = it.busy + (messageId to elementId), errors = it.errors - messageId) }
         scope.launch {
-            val result = closeActionCard(messageId, card)
-            var refused403 = false
-            var shouldReread = false
-            var expiredRefusal = false
-            val error =
-                when (result) {
-                    is DataResult.Content ->
-                        when (val outcome = result.data) {
-                            is ActionCardCloseOutcome.Closed -> {
-                                outcome.card?.let { applyCard(messageId, it) }
-                                null
+            var settled = false
+            try {
+                val result = closeActionCard(messageId, card)
+                var refused403 = false
+                var shouldReread = false
+                var expiredRefusal = false
+                val error =
+                    when (result) {
+                        is DataResult.Content ->
+                            when (val outcome = result.data) {
+                                is ActionCardCloseOutcome.Closed -> {
+                                    outcome.card?.let { applyCard(messageId, it) }
+                                    null
+                                }
+                                is ActionCardCloseOutcome.AlreadyExecuted -> {
+                                    outcome.card?.let { applyCard(messageId, it) }
+                                    null
+                                }
                             }
-                            is ActionCardCloseOutcome.AlreadyExecuted -> {
-                                outcome.card?.let { applyCard(messageId, it) }
-                                null
+                        is DataResult.Empty -> ThreadActionCardSpecError.Failed()
+                        is DataResult.Error -> {
+                            val httpStatus = result.error.actionCardHttpStatusOrNull()
+                            if (httpStatus == 403) refused403 = true
+                            if (httpStatus == 409) shouldReread = true
+                            expiredRefusal = result.error.isActionCardExpiredRefusal()
+                            if (result.error.isAmbiguousActionCloseTransportFailure()) {
+                                val refreshed = rereadActionCardSafe(messageId)
+                                if (refreshed != null) {
+                                    applyCard(messageId, refreshed)
+                                    if (refreshed.hasEnded || refreshed.isExecuted) {
+                                        null
+                                    } else {
+                                        ThreadActionCardSpecError.Failed(
+                                            result.error.serverMessage?.takeIf { it.isNotBlank() },
+                                            result.error.traceId,
+                                        )
+                                    }
+                                } else {
+                                    ThreadActionCardSpecError.Failed(
+                                        result.error.serverMessage?.takeIf { it.isNotBlank() },
+                                        result.error.traceId,
+                                    )
+                                }
+                            } else {
+                                ThreadActionCardSpecError.Failed(
+                                    result.error.serverMessage?.takeIf { it.isNotBlank() },
+                                    result.error.traceId,
+                                )
                             }
                         }
-                    is DataResult.Empty -> ThreadActionCardSpecError.Failed()
-                    is DataResult.Error -> {
-                        val httpStatus = result.error.actionCardHttpStatusOrNull()
-                        if (httpStatus == 403) refused403 = true
-                        if (httpStatus == 409) shouldReread = true
-                        expiredRefusal = result.error.isActionCardExpiredRefusal()
-                        ThreadActionCardSpecError.Failed(
-                            result.error.serverMessage?.takeIf { it.isNotBlank() },
-                            result.error.traceId,
-                        )
+                        is DataResult.NoPermission ->
+                            if (onNoPermission(result)) {
+                                null
+                            } else {
+                                ThreadActionCardSpecError.Failed(
+                                    result.blocker.serverMessage?.takeIf { it.isNotBlank() },
+                                    result.blocker.traceId,
+                                )
+                            }
                     }
-                    is DataResult.NoPermission ->
-                        if (onNoPermission(result)) {
-                            null
-                        } else {
-                            ThreadActionCardSpecError.Failed(
-                                result.blocker.serverMessage?.takeIf { it.isNotBlank() },
-                                result.blocker.traceId,
-                            )
-                        }
+                settled = true
+                val effectiveError = if (messageId in terminalCardIds) null else error
+                update {
+                    it.copy(
+                        busy = it.busy - messageId,
+                        errors = if (effectiveError != null) it.errors + (messageId to effectiveError) else it.errors - messageId,
+                        closeRefused = if (refused403 && messageId !in terminalCardIds) it.closeRefused + messageId else it.closeRefused,
+                    )
                 }
-            update {
-                it.copy(
-                    busy = it.busy - messageId,
-                    errors = if (error != null) it.errors + (messageId to error) else it.errors - messageId,
-                    closeRefused = if (refused403) it.closeRefused + messageId else it.closeRefused,
-                )
-            }
-            if (shouldReread) {
-                val refreshed = runCatching { rereadActionCard(messageId) }.getOrNull()
-                if (refreshed != null) {
-                    applyCard(messageId, refreshed)
-                } else if (expiredRefusal) {
-                    applyCard(messageId, card.markedExpired())
+                if (shouldReread) {
+                    val refreshed = rereadActionCardSafe(messageId)
+                    if (refreshed != null) {
+                        applyCard(messageId, refreshed)
+                    } else if (expiredRefusal) {
+                        applyCard(messageId, card.markedExpired())
+                    }
+                }
+            } finally {
+                if (!settled) {
+                    update { it.copy(busy = it.busy - messageId) }
                 }
             }
         }
     }
+
+    private suspend fun rereadActionCardSafe(messageId: String): ThreadActionCard? =
+        try {
+            rereadActionCard(messageId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        }
 
     /**
      * `seats:add` Add Seats flow (web `useSeatRequestFlow`, slock #16449, #16453): asks the card's
@@ -1112,6 +1155,7 @@ internal class ThreadActionCardSpecStore(
      * with no charge; otherwise opens the add-seats sheet using the server's pricing.
      */
     private fun startSeatRequest(messageId: String, elementId: String, card: ThreadActionCard) {
+        terminalCardIds -= messageId
         update { it.copy(busy = it.busy + (messageId to elementId), errors = it.errors - messageId) }
         scope.launch {
             when (val checkResult = checkSeatRequest(messageId, card)) {
@@ -1224,6 +1268,7 @@ internal class ThreadActionCardSpecStore(
     )
 
     private fun runExecute(messageId: String, elementId: String, card: ThreadActionCard) {
+        terminalCardIds -= messageId
         update { it.copy(busy = it.busy + (messageId to elementId), errors = it.errors - messageId) }
         scope.launch {
             val result = executeSteppingUp(messageId, card, null)
@@ -1417,40 +1462,68 @@ internal class ThreadActionCardSpecStore(
             }
             return
         }
+        terminalCardIds -= messageId
         update { it.copy(busy = it.busy + (messageId to ACTION_CARD_CLOSE_ELEMENT_ID), errors = it.errors - messageId) }
         scope.launch {
-            val result = closeQuestion(messageId, card)
-            val error =
-                when (result) {
-                    is DataResult.Content ->
-                        when (val outcome = result.data) {
-                            is ActionCardCloseOutcome.Closed -> {
-                                outcome.card?.let { applyCard(messageId, it) }
-                                null
+            var settled = false
+            try {
+                val result = closeQuestion(messageId, card)
+                val error =
+                    when (result) {
+                        is DataResult.Content ->
+                            when (val outcome = result.data) {
+                                is ActionCardCloseOutcome.Closed -> {
+                                    outcome.card?.let { applyCard(messageId, it) }
+                                    null
+                                }
+                                is ActionCardCloseOutcome.AlreadyExecuted -> {
+                                    outcome.card?.let { applyCard(messageId, it) }
+                                    null
+                                }
                             }
-                            is ActionCardCloseOutcome.AlreadyExecuted -> {
-                                outcome.card?.let { applyCard(messageId, it) }
-                                null
+                        is DataResult.Empty -> ThreadActionCardSpecError.Failed()
+                        is DataResult.Error -> {
+                            if (result.error.isAmbiguousActionCloseTransportFailure()) {
+                                val refreshed = rereadActionCardSafe(messageId)
+                                if (refreshed != null) {
+                                    applyCard(messageId, refreshed)
+                                    if (refreshed.hasEnded || refreshed.isExecuted) {
+                                        null
+                                    } else {
+                                        expiredOrError(messageId, card, result.error)
+                                    }
+                                } else {
+                                    expiredOrError(messageId, card, result.error)
+                                }
+                            } else {
+                                expiredOrError(messageId, card, result.error)
                             }
                         }
-                    is DataResult.Empty -> ThreadActionCardSpecError.Failed()
-                    is DataResult.Error -> expiredOrError(messageId, card, result.error)
-                    is DataResult.NoPermission ->
-                        if (onNoPermission(result)) null else ThreadActionCardSpecError.Failed(result.blocker.serverMessage?.takeIf { it.isNotBlank() }, result.blocker.traceId)
+                        is DataResult.NoPermission ->
+                            if (onNoPermission(result)) null else ThreadActionCardSpecError.Failed(result.blocker.serverMessage?.takeIf { it.isNotBlank() }, result.blocker.traceId)
+                    }
+                settledInlineAwaitingCard -= messageId
+                settled = true
+                val effectiveError = if (messageId in terminalCardIds) null else error
+                update {
+                    if (effectiveError != null) {
+                        it.copy(
+                            busy = it.busy - messageId,
+                            errors = it.errors + (messageId to effectiveError),
+                        )
+                    } else {
+                        it.copy(
+                            busy = it.busy - messageId,
+                            errors = it.errors - messageId,
+                            inlineValues = it.inlineValues - messageId,
+                            inlineIssues = it.inlineIssues - messageId,
+                        )
+                    }
                 }
-            settledInlineAwaitingCard -= messageId
-            update {
-                if (error != null) {
-                    it.copy(
-                        busy = it.busy - messageId,
-                        errors = it.errors + (messageId to error),
-                    )
-                } else {
-                    it.copy(
-                        busy = it.busy - messageId,
-                        inlineValues = it.inlineValues - messageId,
-                        inlineIssues = it.inlineIssues - messageId,
-                    )
+            } finally {
+                if (!settled) {
+                    settledInlineAwaitingCard -= messageId
+                    update { it.copy(busy = it.busy - messageId) }
                 }
             }
         }
@@ -1475,6 +1548,7 @@ internal class ThreadActionCardSpecStore(
             return
         }
         markedInviteExternalMessageId = null
+        terminalCardIds -= messageId
         update { it.copy(busy = it.busy + (messageId to elementId), errors = it.errors - messageId) }
         scope.launch {
             val result = readExternalInviteAddresses(messageId, card)
@@ -1549,36 +1623,66 @@ internal class ThreadActionCardSpecStore(
             if (card.hasEnded && !intent.card.hasEnded) applyCard(messageId, card)
             return
         }
+        terminalCardIds -= messageId
         update { it.copy(busy = it.busy + (messageId to ACTION_CARD_INVITE_EXTERNAL_DECLINE_ELEMENT_ID), errors = it.errors - messageId) }
         scope.launch {
-            val result = declineExternalInvite(messageId, card)
-            update { it.copy(busy = it.busy - messageId) }
-            val error =
-                when (result) {
-                    is DataResult.Content ->
-                        when (val outcome = result.data) {
-                            is ActionCardCloseOutcome.Closed -> {
-                                outcome.card?.let { applyCard(messageId, it) }
-                                null
+            var settled = false
+            try {
+                val result = declineExternalInvite(messageId, card)
+                val error =
+                    when (result) {
+                        is DataResult.Content ->
+                            when (val outcome = result.data) {
+                                is ActionCardCloseOutcome.Closed -> {
+                                    outcome.card?.let { applyCard(messageId, it) }
+                                    null
+                                }
+                                is ActionCardCloseOutcome.AlreadyExecuted -> {
+                                    outcome.card?.let { applyCard(messageId, it) }
+                                    null
+                                }
                             }
-                            is ActionCardCloseOutcome.AlreadyExecuted -> {
-                                outcome.card?.let { applyCard(messageId, it) }
-                                null
+                        is DataResult.Empty -> ThreadActionCardSpecError.Failed()
+                        is DataResult.Error -> {
+                            if (result.error.isAmbiguousActionCloseTransportFailure()) {
+                                val refreshed = rereadActionCardSafe(messageId)
+                                if (refreshed != null) {
+                                    applyCard(messageId, refreshed)
+                                    if (refreshed.hasEnded || refreshed.isExecuted) {
+                                        null
+                                    } else {
+                                        expiredOrError(messageId, card, result.error)
+                                    }
+                                } else {
+                                    expiredOrError(messageId, card, result.error)
+                                }
+                            } else {
+                                expiredOrError(messageId, card, result.error)
                             }
                         }
-                    is DataResult.Empty -> ThreadActionCardSpecError.Failed()
-                    is DataResult.Error -> expiredOrError(messageId, card, result.error)
-                    is DataResult.NoPermission ->
-                        if (onNoPermission(result)) {
-                            null
-                        } else {
-                            ThreadActionCardSpecError.Failed(
-                                result.blocker.serverMessage?.takeIf { it.isNotBlank() },
-                                result.blocker.traceId,
-                            )
-                        }
+                        is DataResult.NoPermission ->
+                            if (onNoPermission(result)) {
+                                null
+                            } else {
+                                ThreadActionCardSpecError.Failed(
+                                    result.blocker.serverMessage?.takeIf { it.isNotBlank() },
+                                    result.blocker.traceId,
+                                )
+                            }
+                    }
+                settled = true
+                val effectiveError = if (messageId in terminalCardIds) null else error
+                update {
+                    it.copy(
+                        busy = it.busy - messageId,
+                        errors = if (effectiveError != null) it.errors + (messageId to effectiveError) else it.errors - messageId,
+                    )
                 }
-            if (error != null) update { it.copy(errors = it.errors + (messageId to error)) }
+            } finally {
+                if (!settled) {
+                    update { it.copy(busy = it.busy - messageId) }
+                }
+            }
         }
     }
 
@@ -1847,7 +1951,12 @@ internal class ThreadActionCardSpecStore(
      */
     private fun cardUpdated(messageId: String, card: ThreadActionCard) {
         val terminalCard = card.isExecuted || card.hasEnded
-        if (terminalCard) clearActionCardFormDrafts(messageId)
+        if (terminalCard) {
+            terminalCardIds += messageId
+            clearActionCardFormDrafts(messageId)
+        } else {
+            terminalCardIds -= messageId
+        }
         val releaseLatchedInline = terminalCard && settledInlineAwaitingCard.remove(messageId)
         val current = _state.value
         val handledElsewhere = card.isExecuted || card.isFrozen
@@ -1859,6 +1968,7 @@ internal class ThreadActionCardSpecStore(
         val next =
             current.copy(
                 busy = if (releaseLatchedInline) current.busy - messageId else current.busy,
+                errors = if (terminalCard) current.errors - messageId else current.errors,
                 inlineValues = if (terminalCard) current.inlineValues - messageId else current.inlineValues,
                 inlineIssues = if (terminalCard) current.inlineIssues - messageId else current.inlineIssues,
                 confirm =

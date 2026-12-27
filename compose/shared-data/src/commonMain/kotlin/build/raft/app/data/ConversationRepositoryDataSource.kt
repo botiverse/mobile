@@ -270,13 +270,13 @@ private suspend fun RaftNetworkClient.followThread(
     priority: DataRequestPriority,
     bodyText: String
 ): HomeNetworkResponse =
-    request(priority, "channels/threads/follow", method = "POST", bodyText = bodyText)
+    requestIdempotent(priority = priority, path = "channels/threads/follow", method = "POST", bodyText = bodyText)
 
 private suspend fun RaftNetworkClient.unfollowThread(
     priority: DataRequestPriority,
     bodyText: String
 ): HomeNetworkResponse =
-    request(priority, "channels/threads/unfollow", method = "POST", bodyText = bodyText)
+    requestIdempotent(priority = priority, path = "channels/threads/unfollow", method = "POST", bodyText = bodyText)
 
 private suspend fun RaftNetworkClient.markThreadDone(
     priority: DataRequestPriority,
@@ -284,14 +284,14 @@ private suspend fun RaftNetworkClient.markThreadDone(
     serverId: ServerId? = null,
 ): HomeNetworkResponse =
     retryingReadMutationBusy {
-        request(priority, "channels/threads/done", method = "POST", serverIdOverride = serverId, bodyText = bodyText)
+        requestIdempotent(priority = priority, path = "channels/threads/done", method = "POST", serverIdOverride = serverId, bodyText = bodyText)
     }
 
 private suspend fun RaftNetworkClient.markThreadUndone(
     priority: DataRequestPriority,
     bodyText: String
 ): HomeNetworkResponse =
-    request(priority, "channels/threads/undone", method = "POST", bodyText = bodyText)
+    requestIdempotent(priority = priority, path = "channels/threads/undone", method = "POST", bodyText = bodyText)
 
 private suspend fun RaftNetworkClient.attachmentUrl(
     priority: DataRequestPriority,
@@ -318,9 +318,14 @@ private suspend fun RaftNetworkClient.channelFiles(
 
 private suspend fun RaftNetworkClient.sendMessage(
     priority: DataRequestPriority,
-    bodyText: String
+    bodyText: String,
+    idempotent: Boolean = false,
 ): HomeNetworkResponse =
-    request(priority, SendMessagePath, method = "POST", bodyText = bodyText)
+    if (idempotent) {
+        requestIdempotent(priority = priority, path = SendMessagePath, method = "POST", bodyText = bodyText)
+    } else {
+        request(priority, SendMessagePath, method = "POST", bodyText = bodyText)
+    }
 
 private suspend fun RaftNetworkClient.executePendingMentionActions(
     priority: DataRequestPriority,
@@ -1882,15 +1887,18 @@ class RealConversationRepository private constructor(
         return executeConversation(
             emptyReason = EmptyReason.NoMessages,
             block = {
+                val normalizedRandomId = randomId?.takeIf { it.isNotBlank() }
                 networkClient.sendMessage(
-                    DataRequestPriority.Foreground,
-                    buildSharedThreadSendMessageBody(
-                        channelId = channelId.value,
-                        body = body,
-                        attachmentIds = attachmentIds.map { it.value },
-                        asTask = asTask,
-                        randomId = randomId
-                    )
+                    priority = DataRequestPriority.Foreground,
+                    bodyText =
+                        buildSharedThreadSendMessageBody(
+                            channelId = channelId.value,
+                            body = body,
+                            attachmentIds = attachmentIds.map { it.value },
+                            asTask = asTask,
+                            randomId = normalizedRandomId
+                        ),
+                    idempotent = normalizedRandomId != null,
                 )
             },
             source = "messages_send",
