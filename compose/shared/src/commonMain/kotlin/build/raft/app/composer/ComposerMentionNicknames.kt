@@ -1712,6 +1712,7 @@ internal class ComposerMentionEditTracker {
         private set
 
     private val changedMentions = ArrayList<PlacedMention>()
+    private val composingBorderMentions = ArrayList<PlacedMention>()
     private val lostHistory = ArrayList<PlacedMention>()
     private var cutSnapshot: CutSnapshot? = null
 
@@ -1722,6 +1723,7 @@ internal class ComposerMentionEditTracker {
     fun forgetDraftState() {
         activeTypedHandleStart = null
         changedMentions.clear()
+        composingBorderMentions.clear()
         lostHistory.clear()
         cutSnapshot = null
     }
@@ -1771,6 +1773,7 @@ internal class ComposerMentionEditTracker {
                 }
             }
         }
+        composingBorderMentions.clear()
         onSelectionChanged(text, selection)
     }
 
@@ -1895,9 +1898,42 @@ internal class ComposerMentionEditTracker {
             }
         }
 
+        // Defense-in-depth: also remember mentions kept alive by an active IME composition
+        // right at their right edge (`@rose` + composing `de`) so if a caller dropped the
+        // structured mention mid-composition, committing CJK (`@rose的`) still restores it.
+        val activeNextComp = normalizedActiveComposingRange(nextText.length, nextComposition)
+        val nextComposingBorder = ArrayList<PlacedMention>()
+        for (existing in composingBorderMentions) {
+            val mapped = mapPos(existing.from) ?: continue
+            val rewritesHandle = prefixLen <= existing.from + existing.mention.name.length && prevEnd > existing.from
+            if (!rewritesHandle || deletedLen > 0) {
+                nextComposingBorder += existing.copy(from = mapped)
+            }
+        }
+        if (activeNextComp != null) {
+            for (placed in beforePlaced) {
+                val mapped = mapPos(placed.from) ?: continue
+                if (mapped + placed.mention.name.length + 1 == activeNextComp.min) {
+                    nextComposingBorder += placed.copy(from = mapped)
+                }
+            }
+        }
+
         // Check whether any changed or lost-history mentions just became valid again in nextText.
         val restoredCandidates = ArrayList<PlacedMention>()
         restoredCandidates += nextChanged
+        if (activeNextComp == null) {
+            val prevIds = previousMentions.mapTo(HashSet(previousMentions.size)) { mentionIdentity(it.type, it.id) }
+            for (placed in nextComposingBorder) {
+                if (mentionIdentity(placed.mention.type, placed.mention.id) !in prevIds) {
+                    restoredCandidates += placed
+                }
+            }
+            composingBorderMentions.clear()
+        } else {
+            composingBorderMentions.clear()
+            composingBorderMentions.addAll(nextComposingBorder.distinct())
+        }
         val isPasteLike = insertedText.length > 1 && nextComposition == null
         val isSingleSpaceOrNewline = insertedText.isNotEmpty() && insertedText[0].isWhitespace()
         val cut = if (isPasteLike) cutSnapshot else null
