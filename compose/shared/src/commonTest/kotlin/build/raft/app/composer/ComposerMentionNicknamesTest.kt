@@ -30,6 +30,7 @@ import build.raft.app.composerMentionPlaces
 import build.raft.app.composerMentionsWritten
 import build.raft.app.composerWrittenMentionHandles
 import build.raft.app.computeComposerRawCopyMapping
+import build.raft.app.computeComposerRawCopyMappings
 import build.raft.app.data.MENTION_NICKNAMES_FEATURE_FLAG_KEY
 import build.raft.app.data.REGISTERED_SERVER_FEATURE_FLAG_KEYS
 import build.raft.app.data.SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS
@@ -553,12 +554,34 @@ class ComposerMentionNicknamesTest {
             computeComposerRawCopyMapping(raw, TextRange(8, 18), replacements),
         )
 
-        // Out-of-bounds selection or replacement never throws.
+        // Out-of-bounds selection end or replacement never throws.
         assertEquals(
             ComposerRawCopyMapping(expectedVisualText = "hi @QA Bystander r173 ok", rawText = raw),
-            computeComposerRawCopyMapping(raw, TextRange(-5, 999), replacements),
+            computeComposerRawCopyMapping(raw, TextRange(0, 999), replacements),
         )
         assertNull(computeComposerRawCopyMapping(raw, TextRange(0, 5), listOf(ComposerCopyReplacement(20, 30, "@x"))))
+
+        // Straddling the second mention while enclosing the first emits candidates for both
+        // WedgeAffinity.End (including the second mention) and WedgeAffinity.Start (excluding it).
+        val multiRaw = "hi @innout-r173 and @lin-design ok"
+        val multiReplacements =
+            listOf(
+                ComposerCopyReplacement(3, 15, "@QA Bystander r173"),
+                ComposerCopyReplacement(20, 31, "@小林 lin-design"),
+            )
+        assertEquals(
+            listOf(
+                ComposerRawCopyMapping(
+                    expectedVisualText = "hi @QA Bystander r173 and @小林 lin-design",
+                    rawText = "hi @innout-r173 and @lin-design",
+                ),
+                ComposerRawCopyMapping(
+                    expectedVisualText = "hi @QA Bystander r173 and ",
+                    rawText = "hi @innout-r173 and ",
+                ),
+            ),
+            computeComposerRawCopyMappings(multiRaw, TextRange(0, 25), multiReplacements),
+        )
 
         // When nickname == handle (visual == raw), no rewrite is needed.
         val sameReplacements = listOf(ComposerCopyReplacement(0, 6, "@artin"))

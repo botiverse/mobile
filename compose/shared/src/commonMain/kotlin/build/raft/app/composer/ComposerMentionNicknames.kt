@@ -835,25 +835,26 @@ internal data class ComposerRawCopyMapping(
 )
 
 /**
- * Computes the `(expectedVisualText, rawText)` pair for [rawSelection] under [replacements] so
- * clipboard Copy/Cut writes the raw `@handle` backing text instead of `OutputTransformation`'s
+ * Computes candidate `(expectedVisualText, rawText)` pairs for [rawSelection] under [replacements]
+ * so clipboard Copy/Cut writes the raw `@handle` backing text instead of `OutputTransformation`'s
  * rendered nickname text (`#proj-mobile:#770`).
  *
- * Mirrors Compose's `TransformedTextFieldState.mapToTransformed` endpoint behavior: a selection
- * boundary falling strictly inside a replacement `(rawFrom, rawTo)` expands to the full enclosing
- * replacement span so the visual span and copied raw mention unit stay aligned without tearing
- * handles or going out of bounds. Returns `null` when the selection is collapsed, no replacement
- * affects the selected text, or the visual text already equals the raw text.
+ * When a selection boundary falls strictly inside a replacement `(rawFrom, rawTo)`, Compose's
+ * `TransformedTextFieldState.mapToTransformed` snaps that boundary to either `visStart`
+ * (`WedgeAffinity.Start`) or `visEnd` (`WedgeAffinity.End`), depending on internal wedge affinity.
+ * Emitting candidates for both boundary choices (at most 4 when both endpoints straddle
+ * replacements; 1 in the common case) keeps the copied raw `@handle` text aligned with the exact
+ * visual slice Compose selected without tearing handles or going out of bounds.
  */
-internal fun computeComposerRawCopyMapping(
+internal fun computeComposerRawCopyMappings(
     rawSource: String,
     rawSelection: TextRange,
     replacements: List<ComposerCopyReplacement>,
-): ComposerRawCopyMapping? {
-    if (rawSource.isEmpty() || rawSelection.collapsed || replacements.isEmpty()) return null
+): List<ComposerRawCopyMapping> {
+    if (rawSource.isEmpty() || rawSelection.collapsed || replacements.isEmpty()) return emptyList()
     val selMin = rawSelection.min.coerceIn(0, rawSource.length)
     val selMax = rawSelection.max.coerceIn(selMin, rawSource.length)
-    if (selMin >= selMax) return null
+    if (selMin >= selMax) return emptyList()
 
     val ordered =
         if (replacements.size <= 1) {
@@ -869,44 +870,64 @@ internal fun computeComposerRawCopyMapping(
         valid += r
         prevEnd = r.rawTo
     }
-    if (valid.isEmpty()) return null
+    if (valid.isEmpty()) return emptyList()
 
-    var effectiveRawStart = selMin
-    var effectiveRawEnd = selMax
-    for (r in valid) {
-        if (r.rawFrom < effectiveRawStart && effectiveRawStart < r.rawTo) {
-            effectiveRawStart = r.rawFrom
-        }
-        if (r.rawFrom < effectiveRawEnd && effectiveRawEnd < r.rawTo) {
-            effectiveRawEnd = r.rawTo
-        }
+    val startOptions = ArrayList<Int>(2)
+    val endOptions = ArrayList<Int>(2)
+    val straddlingStart = valid.firstOrNull { it.rawFrom < selMin && selMin < it.rawTo }
+    if (straddlingStart != null) {
+        startOptions += straddlingStart.rawFrom
+        startOptions += straddlingStart.rawTo
+    } else {
+        startOptions += selMin
+    }
+    val straddlingEnd = valid.firstOrNull { it.rawFrom < selMax && selMax < it.rawTo }
+    if (straddlingEnd != null) {
+        endOptions += straddlingEnd.rawTo
+        endOptions += straddlingEnd.rawFrom
+    } else {
+        endOptions += selMax
     }
 
-    val rawSelected = rawSource.substring(effectiveRawStart, effectiveRawEnd)
-    val visualBuilder = StringBuilder(rawSelected.length)
-    var cursor = effectiveRawStart
-    var anyReplacementApplied = false
-    for (r in valid) {
-        if (r.rawTo <= effectiveRawStart) continue
-        if (r.rawFrom >= effectiveRawEnd) break
-        if (r.rawFrom > cursor) {
-            visualBuilder.append(rawSource, cursor, r.rawFrom)
+    val mappings = ArrayList<ComposerRawCopyMapping>(startOptions.size * endOptions.size)
+    for (rawStart in startOptions) {
+        for (rawEnd in endOptions) {
+            if (rawStart >= rawEnd) continue
+            val rawSelected = rawSource.substring(rawStart, rawEnd)
+            val visualBuilder = StringBuilder(rawSelected.length)
+            var cursor = rawStart
+            var anyReplacementApplied = false
+            for (r in valid) {
+                if (r.rawTo <= rawStart) continue
+                if (r.rawFrom >= rawEnd) break
+                if (r.rawFrom > cursor) {
+                    visualBuilder.append(rawSource, cursor, r.rawFrom)
+                }
+                visualBuilder.append(r.visualText)
+                cursor = r.rawTo
+                anyReplacementApplied = true
+            }
+            if (!anyReplacementApplied) continue
+            if (cursor < rawEnd) {
+                visualBuilder.append(rawSource, cursor, rawEnd)
+            }
+            val expectedVisual = visualBuilder.toString()
+            if (expectedVisual.isNotEmpty() && expectedVisual != rawSelected) {
+                val candidate = ComposerRawCopyMapping(expectedVisualText = expectedVisual, rawText = rawSelected)
+                if (candidate !in mappings) {
+                    mappings += candidate
+                }
+            }
         }
-        visualBuilder.append(r.visualText)
-        cursor = r.rawTo
-        anyReplacementApplied = true
     }
-    if (!anyReplacementApplied) return null
-    if (cursor < effectiveRawEnd) {
-        visualBuilder.append(rawSource, cursor, effectiveRawEnd)
-    }
-    val expectedVisual = visualBuilder.toString()
-    if (expectedVisual.isEmpty() || expectedVisual == rawSelected) return null
-    return ComposerRawCopyMapping(
-        expectedVisualText = expectedVisual,
-        rawText = rawSelected,
-    )
+    return mappings
 }
+
+internal fun computeComposerRawCopyMapping(
+    rawSource: String,
+    rawSelection: TextRange,
+    replacements: List<ComposerCopyReplacement>,
+): ComposerRawCopyMapping? = computeComposerRawCopyMappings(rawSource, rawSelection, replacements).firstOrNull()
 
 /**
  * Tracks the latest non-collapsed visual-to-raw selection mapping produced by the composer's
@@ -917,14 +938,14 @@ internal fun computeComposerRawCopyMapping(
  * deletes the selected text from `TextFieldState` *before* calling `Clipboard.setClipEntry(...)`.
  * We therefore record the mapping whenever `originalSelection` is non-collapsed, preserve it across
  * any subsequent collapsed pass until consumed, and only rewrite outgoing clipboard text when it
- * matches [ComposerRawCopyMapping.expectedVisualText] exactly.
+ * matches a recorded [ComposerRawCopyMapping.expectedVisualText] exactly.
  */
 internal class ComposerRawCopySelectionTracker {
     @Volatile
-    private var lastMapping: ComposerRawCopyMapping? = null
+    private var lastMappings: List<ComposerRawCopyMapping> = emptyList()
 
     fun clear() {
-        lastMapping = null
+        lastMappings = emptyList()
     }
 
     fun onOutputTransform(
@@ -933,18 +954,19 @@ internal class ComposerRawCopySelectionTracker {
         replacements: List<ComposerCopyReplacement>,
     ) {
         if (rawSelection.collapsed) return
-        lastMapping = computeComposerRawCopyMapping(rawSource, rawSelection, replacements)
+        lastMappings = computeComposerRawCopyMappings(rawSource, rawSelection, replacements)
     }
 
     fun resolveCopiedPlainText(
         copiedText: String,
         selectionCollapsed: Boolean,
     ): String {
-        val mapping = lastMapping ?: return copiedText
+        val mappings = lastMappings
+        if (mappings.isEmpty()) return copiedText
         if (selectionCollapsed) {
-            lastMapping = null
+            lastMappings = emptyList()
         }
-        return if (copiedText == mapping.expectedVisualText) mapping.rawText else copiedText
+        return mappings.firstOrNull { it.expectedVisualText == copiedText }?.rawText ?: copiedText
     }
 }
 

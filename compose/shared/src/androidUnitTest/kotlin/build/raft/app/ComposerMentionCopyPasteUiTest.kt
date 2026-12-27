@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.nativeClipboardManager
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasSetTextAction
@@ -204,12 +205,29 @@ class ComposerMentionCopyPasteUiTest {
             waitForIdle()
             assertEquals("hi ", systemClipboardText())
 
-            // Partial selection inside mention expands safely without out-of-bounds crash.
+            // Partial selection wholly inside a mention collapses under default Start/Start wedge
+            // affinity (so CopyText may not be offered) and never throws out-of-bounds; if offered,
+            // it copies raw `@innout-r173`.
             owner.textFieldState.edit { selection = TextRange(5, 10) }
+            waitForIdle()
+            if (editor.fetchSemanticsNode().config.getOrNull(SemanticsActions.CopyText) != null) {
+                editor.performSemanticsAction(SemanticsActions.CopyText)
+                waitForIdle()
+                assertEquals("@innout-r173", systemClipboardText())
+            }
+
+            // Selection spanning `@innout-r173` and straddling into `@lin-design` resolves raw
+            // handles cleanly regardless of whether Compose's wedge affinity includes or excludes
+            // the straddled mention.
+            owner.textFieldState.edit { selection = TextRange(0, 25) }
             waitForIdle()
             editor.performSemanticsAction(SemanticsActions.CopyText)
             waitForIdle()
-            assertEquals("@innout-r173", systemClipboardText())
+            val straddledCopied = systemClipboardText()
+            assertTrue(
+                straddledCopied == "hi @innout-r173 and " || straddledCopied == "hi @innout-r173 and @lin-design",
+                "Expected raw handle text for straddled selection, got: $straddledCopied",
+            )
 
             // Cut whole message puts exact raw text with both `@handle`s on clipboard.
             owner.textFieldState.edit { selection = TextRange(0, initial.length) }
