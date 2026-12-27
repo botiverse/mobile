@@ -6,7 +6,6 @@ import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.ThreadActionCardClosedBy
 import build.raft.app.data.ThreadActionCardHandledBy
 import build.raft.app.data.ThreadActionCardSeatOutcome
-import build.raft.app.data.toCanonicalStickerWire
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MessageType
 import kotlinx.coroutines.CancellationException
@@ -282,8 +281,6 @@ import kotlinx.serialization.json.jsonObject
                                     height = it.height,
                                     thumbnailUrl = it.thumbnailUrl,
                                     hasThumbnail = it.hasThumbnail,
-                                    presentation = it.presentation,
-                                    sticker = it.sticker?.toCanonicalStickerWire(),
                                     videoEncoding = it.videoEncoding,
                                 )
                             },

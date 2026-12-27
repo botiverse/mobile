@@ -83,8 +83,6 @@ private data class MessagesWireAttachment(
     val commentCount: Int = 0,
     val rasterPreviewUrl: String? = null,
     val hasThumbnail: Boolean? = null,
-    val presentation: String? = null,
-    val sticker: StickerRef? = null,
     val videoEncoding: String? = null,
 )
 
@@ -759,8 +757,6 @@ private fun MessagesWireAttachment.toDomain(): Attachment = Attachment(
     commentCount = commentCount.coerceAtLeast(0),
     rasterPreviewUrl = rasterPreviewUrl,
     hasThumbnail = hasThumbnail,
-    presentation = presentation,
-    sticker = sticker?.validatedOrNull(),
     videoEncoding = videoEncoding,
 )
 

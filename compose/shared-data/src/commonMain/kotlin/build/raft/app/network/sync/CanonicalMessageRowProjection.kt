@@ -4,7 +4,6 @@ import build.raft.app.model.AvatarReference
 import build.raft.app.toRaftAvatarLabel
 import build.raft.app.MemberKindWireContract
 import build.raft.app.canonical.message.CanonicalAttachmentWire
-import build.raft.app.data.toStickerRefOrNull
 import build.raft.app.canonical.message.CanonicalCommentHostSourceWire
 import build.raft.app.canonical.message.CanonicalCommentRefWire
 import build.raft.app.canonical.message.CanonicalConversationContextWire
@@ -171,8 +170,6 @@ private fun CanonicalAttachmentWire.toAppAttachment(): Attachment = Attachment(
     // Viewer-scoped commentCount is explicitly excluded from the canonical shared row.
     commentCount = 0,
     hasThumbnail = hasThumbnail,
-    presentation = presentation,
-    sticker = sticker?.toStickerRefOrNull(),
     videoEncoding = videoEncoding,
 )
 

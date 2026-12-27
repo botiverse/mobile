@@ -148,8 +148,6 @@ private fun RaftThreadFilesPayload.findThreadImageAttachmentGroup(attachmentId: 
                     thumbnailUrl = item.thumbnailUrl,
                     rasterPreviewUrl = item.rasterPreviewUrl,
                     hasThumbnail = item.hasThumbnail,
-                    presentation = item.presentation,
-                    sticker = item.sticker,
                     videoEncoding = item.videoEncoding,
                 )
             }
@@ -168,8 +166,6 @@ private fun RaftThreadFilesPayload.findThreadAttachment(attachmentId: String): R
             thumbnailUrl = item.thumbnailUrl,
             rasterPreviewUrl = item.rasterPreviewUrl,
             hasThumbnail = item.hasThumbnail,
-            presentation = item.presentation,
-            sticker = item.sticker,
             videoEncoding = item.videoEncoding,
         )
     }

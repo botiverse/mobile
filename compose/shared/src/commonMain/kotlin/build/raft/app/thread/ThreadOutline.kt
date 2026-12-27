@@ -221,10 +221,7 @@ internal fun RaftThreadMessageItem.toThreadOutlineItem(): ThreadOutlineItem =
         createdAt = timestampLabel,
         senderId = authorId,
         senderName = authorName,
-        preview =
-            stickerPreviewTextOrNull(build.raft.app.resources.raftCurrentUiLocaleTag())
-                ?.let(::threadOutlinePreview)
-                ?: threadOutlinePreview(body),
+        preview = threadOutlinePreview(body),
         attachmentCount = attachments.size,
     )
 

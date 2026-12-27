@@ -661,8 +661,6 @@ private fun RaftThreadAttachmentItem.toAttachment(): Attachment =
         commentCount = commentCount,
         rasterPreviewUrl = rasterPreviewUrl,
         hasThumbnail = hasThumbnail,
-        presentation = presentation,
-        sticker = sticker,
         videoEncoding = videoEncoding,
     )
 
@@ -773,8 +771,6 @@ internal fun Message.toRaftThreadMessageItem(currentUserId: String?): RaftThread
                 height = attachment.height,
                 rasterPreviewUrl = attachment.rasterPreviewUrl,
                 hasThumbnail = attachment.hasThumbnail,
-                presentation = attachment.presentation,
-                sticker = attachment.sticker,
                 videoEncoding = attachment.videoEncoding,
             )
         },

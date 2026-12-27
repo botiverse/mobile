@@ -309,11 +309,9 @@ internal fun ThreadQuotedPermalinkCard(
                         memberId = item.authorId,
                         jointSurface = memberAvatarResolver.jointSurface,
                     )
-            val quotedLocale = build.raft.app.resources.rememberRaftUiLocaleTag()
             build.raft.designsystem.components.RaftMessageQuotedPreview(
                 authorName = item.localizedAuthorName().ifBlank { stringResource(Res.string.thread_comments_unknown_author) },
-                text = item.stickerPreviewTextOrNull(quotedLocale)?.takeIf { it.isNotBlank() }
-                    ?: markdownToPreviewText(item.body).takeIf { it.isNotBlank() }
+                text = markdownToPreviewText(item.body).takeIf { it.isNotBlank() }
                     ?: stringResource(Res.string.thread_quoted_permalink_no_content),
                 modifier = modifier,
                 // A resolved DM title names the peer; without one the fallback reads as a place.
@@ -1358,11 +1356,7 @@ private fun ThreadMessageCardContent(
             hasLocalSendState = message.hasLocalSendState(),
             isSaved = message.isSaved
         )
-    val stickerOutbox = LocalRaftStickerOutbox.current
-    val stickerPreview = if (message.isSendingLocalSend()) stickerOutbox?.pending?.get(message.id) else null
-    val stickerAttachment = message.attachments.raftStickerOrNull(stickerOutbox != null)
-    val showSending = message.isSendingLocalSend() && stickerPreview == null &&
-        (stickerOutbox == null || message.attachments.singleOrNull()?.presentation != "sticker")
+    val showSending = message.isSendingLocalSend()
     val reserveInlineTrailingSpace = richContentEnabled && showSending && !alignOwnMessageRight
     // artin: the sending spinner (row and image overlay) only draws once a send has been in flight
     // for 5 s; its space stays reserved meanwhile, so it appears without a layout jump.
@@ -1734,19 +1728,6 @@ private fun ThreadMessageCardContent(
                     val forwardBundle = message.forwardBundle
                     // RFC 082: a card message's card, else its text below.
                     val messageCard = if (richContentEnabled && actionCard == null) rememberThreadMessageCard(message.metadata) else null
-                    val stickerOverlayCaption =
-                        when {
-                            stickerPreview != null && translation == null -> stickerPreview.overlayCaption
-                            stickerAttachment != null &&
-                                !rowRetracted &&
-                                actionCard == null &&
-                                messageCard == null &&
-                                voiceCallRecordMetadata == null &&
-                                forwardBundle == null &&
-                                message.commentRef == null &&
-                                translation == null -> stickerOverlayCaptionOrNull(message.body)
-                            else -> null
-                        }
                     // artin 10-26 + Hands 60eace4a + #6487: an untruncated Activity preview stand-in
                     // reveals a subtle loading spinner after the reveal delay while the canonical
                     // refresh is still in flight. Render it in an already-present header/gutter slot
@@ -2113,7 +2094,7 @@ private fun ThreadMessageCardContent(
                                             .threadMessageInlineControl(role = "voice_call_record")
                                             .threadMessageContentWidth(messageMaxWidthFraction),
                                 )
-                            } else if (message.body.isNotBlank() && !attachmentsOnlyPlaceholderBody && stickerOverlayCaption == null) {
+                            } else if (message.body.isNotBlank() && !attachmentsOnlyPlaceholderBody) {
                                 if (richContentEnabled) {
                                     message.commentRef?.let { commentRef ->
                                         ThreadMessageCommentRefChip(
@@ -2557,16 +2538,12 @@ private fun ThreadMessageCardContent(
                             if (hasThreadAttachments) {
                                 Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
                                     ThreadMessageInlineControl(role = "attachments") {
-                                        if (stickerPreview != null) {
-                                            RaftStickerPreview(stickerPreview)
-                                        } else ThreadMessageAttachments(
+                                        ThreadMessageAttachments(
                                             attachments = message.attachments,
                                             alignEnd = alignOwnMessageRight,
                                             pending = message.isSendingLocalSend(),
                                             pendingIndicatorVisible = sendingIndicatorVisible,
                                             attachmentOpenStates = attachmentOpenStates,
-                                            messageBody = message.body,
-                                            stickerOverlayCaption = stickerOverlayCaption,
                                             onOpenAttachment = onOpenAttachment,
                                             onDownloadAttachment = onDownloadAttachment
                                         )

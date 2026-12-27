@@ -193,8 +193,6 @@ internal fun ThreadMessageAttachments(
     /** Images dim under a spinner; only once the send is slow ([rememberDelayedSendingVisible]). */
     pendingIndicatorVisible: Boolean = pending,
     attachmentOpenStates: Map<String, ThreadAttachmentOpenUiState> = emptyMap(),
-    messageBody: String = "",
-    stickerOverlayCaption: String? = null,
     onOpenAttachment: (String) -> Unit,
     onDownloadAttachment: (String) -> Unit = {}
 ) {
@@ -209,15 +207,7 @@ internal fun ThreadMessageAttachments(
         verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
         horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start
     ) {
-        val sticker = attachments.raftStickerOrNull(LocalRaftStickerOutbox.current != null)
-        if (sticker != null) {
-            RaftStickerMessage(
-                attachment = sticker,
-                messageBody = messageBody,
-                overlayCaption = stickerOverlayCaption,
-                pending = pending,
-            ) { onOpenAttachment(sticker.id) }
-        } else if (imageAttachments.isNotEmpty()) {
+        if (imageAttachments.isNotEmpty()) {
             val imageDimensions =
                 remember(imageAttachments) {
                     imageAttachments.map { RaftMessageImageDimensions(width = it.width, height = it.height) }
@@ -333,7 +323,7 @@ internal fun ThreadImageAttachmentContent(
     val sentImages = build.raft.app.image.RaftSentAttachmentLocalImages.registry
     val localModelFlow = remember(attachment.id) { sentImages.localModelFlow(attachment.id) }
     val localModel by localModelFlow.collectAsState(initial = sentImages.localModel(attachment.id))
-    val mayAnimate = attachment.presentation != "sticker" && raftImageMayBeAnimated(attachment.mimeType, attachment.name)
+    val mayAnimate = raftImageMayBeAnimated(attachment.mimeType, attachment.name)
     val sourcePlan =
         threadInlineImageSourcePlan(
             thumbnailUrl = effectiveThumbnailUrl,

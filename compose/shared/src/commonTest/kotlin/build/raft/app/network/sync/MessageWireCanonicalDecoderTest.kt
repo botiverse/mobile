@@ -112,11 +112,10 @@ class MessageWireCanonicalDecoderTest {
         )
         assertNull(decoded.row.attachments[1].sticker)
         val appMsg = assertNotNull(decoded.row.toAppMessage(diagnostics = {}))
-        assertEquals(
-            build.raft.app.data.StickerRef("raft.otters", 1, "thumbs-up"),
-            appMsg.attachments[0].sticker,
-        )
-        assertNull(appMsg.attachments[1].sticker)
+        assertEquals(2, appMsg.attachments.size)
+        assertEquals("thumbs-up.webp", appMsg.attachments[0].name)
+        assertEquals("image/webp", appMsg.attachments[0].mimeType)
+        assertEquals("bad.webp", appMsg.attachments[1].name)
     }
 
     @Test

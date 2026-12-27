@@ -227,8 +227,6 @@ internal class ThreadRoutePendingSender(
                                 body = context.body,
                                 asTask = context.asTask,
                                 attachmentIds = context.attachmentIds,
-                                sticker = context.stickerSourceKey != null,
-                                stickerRef = context.stickerRef,
                                 randomId = sendAttemptState.randomId,
                                 mentions = context.mentions,
                             )
@@ -365,16 +363,6 @@ internal class ThreadRoutePendingSender(
                     )
                     keepSendingUnconfirmed("empty_response", "empty_response")
                     return@launch
-                }
-                context.stickerSourceKey?.let { key ->
-                    val linked = sentPage.messages.flatMap { it.attachments }.firstOrNull {
-                        it.presentation == "sticker" && it.id in context.attachmentIds
-                    }
-                    if (linked != null && sendAuthorityStillCurrent()) {
-                        build.raft.app.data.runCatchingPreservingCancellation {
-                            build.raft.app.data.raftSharedPreferenceStore().putString(key, linked.id)
-                        }
-                    }
                 }
                 threadViewModel.accept(
                     SharedThreadIntent.ReplaceLocalSendWithSentPage(

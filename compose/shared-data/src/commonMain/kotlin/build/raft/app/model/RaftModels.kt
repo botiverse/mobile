@@ -1,7 +1,6 @@
 package build.raft.app.model
 
 import build.raft.app.RaftCoreInternalApi
-import build.raft.app.data.StickerRef
 
 import build.raft.app.toRaftAvatarLabel
 import build.raft.app.canonical.message.CanonicalMessageCarry
@@ -1203,8 +1202,6 @@ data class Attachment(
     val commentCount: Int = 0,
     val rasterPreviewUrl: String? = null,
     val hasThumbnail: Boolean? = null,
-    val presentation: String? = null,
-    val sticker: StickerRef? = null,
     /** Declared video encoding (`"client_compressed"` | `"original"` | unknown future values, #raft-architecture:#85). */
     val videoEncoding: String? = null,
 )
