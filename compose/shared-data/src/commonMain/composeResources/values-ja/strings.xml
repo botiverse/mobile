@@ -838,6 +838,9 @@
     <string name="relative_time_short_hour_past">%1$d時間前</string>
     <string name="relative_time_short_day_past_one">1日前</string>
     <string name="relative_time_short_day_past_many">%1$d日前</string>
+    <string name="relative_time_elapsed_minute">%1$d分</string>
+    <string name="relative_time_elapsed_hour">%1$d時間</string>
+    <string name="relative_time_elapsed_day">%1$d日</string>
     <string name="thread_author_you">あなた</string>
     <string name="thread_error_open_thread_missing_identity">スレッドを開けませんでした：この会話の情報が不足しています。一覧に戻ってもう一度開いてください。</string>
     <string name="thread_error_open_thread_stale_source">スレッドを開けませんでした：ページが更新されました。もう一度タップしてください。</string>
@@ -2622,6 +2625,15 @@
     <string name="tasks_assignee_deleted_agent">削除済みのエージェント</string>
     <string name="tasks_filter_created_by_me">自分が作成</string>
     <string name="tasks_filter_assigned_to_me">自分に割り当て</string>
+    <string name="tasks_side_panel_for_me">自分宛て</string>
+    <string name="tasks_side_panel_scope_label">すべてのタスクまたは自分に割り当てられたタスクのみを表示</string>
+    <string name="tasks_side_panel_empty_mine">対応待ちのタスクはありません</string>
+    <string name="tasks_filter_menu_button">フィルター</string>
+    <string name="tasks_filter_menu_button_applied">フィルター、%1$d件適用中</string>
+    <string name="tasks_filter_menu_search_placeholder">フィルター…</string>
+    <string name="tasks_filter_menu_no_match">「%1$s」に一致するフィルターがありません</string>
+    <string name="tasks_filter_menu_no_people">該当するメンバーが見つかりません</string>
+    <string name="tasks_filter_menu_chips_label">適用中のフィルター</string>
     <string name="tasks_detail_task_identifier">タスク #%1$d</string>
     <string name="tasks_state_updating">更新中</string>
     <string name="tasks_status_backlog">保留</string>

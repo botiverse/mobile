@@ -191,6 +191,42 @@ private fun RaftRelativeTimeLabel.Relative.localizedShort(): String {
 }
 
 /**
+ * Elapsed relative time without "ago" (web `formatElapsedTime`, `botiverse/slock#20100`, e.g.
+ * `"now"`, `"48m"`, `"3h"`, `"4d"`, or `"现在"`, `"48 分钟"`, `"4 天"` in Chinese), for the
+ * trailing end of a compact channel task row where the column is narrow. Pair with
+ * [raftShortRelativeTimestampLabel] in accessibility semantics so screen readers still hear "ago".
+ */
+@Composable
+internal fun raftElapsedRelativeTimestampLabel(
+    value: String?,
+    timeContext: RaftTimeContext? = null,
+): String {
+    val effectiveContext = currentRaftTimeContext(timeContext)
+    val resolved = resolveRaftRelativeTimeLabel(value, effectiveContext).clampedFutureToNow()
+    return when (resolved) {
+        RaftRelativeTimeLabel.Empty -> ""
+        RaftRelativeTimeLabel.Unknown -> {
+            val fmt = if (effectiveContext != null) effectiveContext.timeFormat else RaftTimeFormatRuntime.observe()
+            raftDeviceZoneAbsoluteLabel(value, timeFormat = fmt)
+                ?: stringResource(Res.string.relative_time_unknown)
+        }
+        is RaftRelativeTimeLabel.Literal -> resolved.value
+        is RaftRelativeTimeLabel.Relative -> resolved.localizedElapsed()
+    }
+}
+
+@Composable
+private fun RaftRelativeTimeLabel.Relative.localizedElapsed(): String {
+    val count = absoluteValue()
+    if (count == 0) return stringResource(Res.string.relative_time_short_now)
+    return when (unit) {
+        RaftRelativeTimeUnit.Minute -> stringResource(Res.string.relative_time_elapsed_minute, count)
+        RaftRelativeTimeUnit.Hour -> stringResource(Res.string.relative_time_elapsed_hour, count)
+        RaftRelativeTimeUnit.Day -> stringResource(Res.string.relative_time_elapsed_day, count)
+    }
+}
+
+/**
  * A readable time with no time context: the absolute local time in the device zone ("14:05",
  * "11-06 12:10"), never "unknown time" for a timestamp that parses (artin 11-05). Every page has
  * a base context now (BasePager), so this is only the last fallback; null when [value] is not a
