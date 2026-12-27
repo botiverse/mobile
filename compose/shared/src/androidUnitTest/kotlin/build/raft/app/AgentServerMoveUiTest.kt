@@ -264,6 +264,9 @@ class AgentServerMoveUiTest {
                     deletedAt = deletedAt,
                     moving = moving,
                 ),
+            directMessages = emptyList(),
+            reminders = emptyList(),
+            activity = emptyList(),
             fromSeed = false,
         )
 
@@ -332,8 +335,14 @@ class AgentServerMoveUiTest {
                         MembersAgentDetailCallbacks(
                             onUpdateAgentProfile = null,
                             onUploadAgentAvatar = null,
-                            onAgentLifecycleAction = { _, _, _ ->
-                                DataResult.Content(AgentLifecycleActionResult(success = true))
+                            onAgentLifecycleAction = { actionAgentId, action, _ ->
+                                DataResult.Content(
+                                    AgentLifecycleActionResult(
+                                        agentId = actionAgentId,
+                                        success = true,
+                                        action = action.name,
+                                    )
+                                )
                             },
                             agentWorkspaceTreeLoader = null,
                             agentWorkspaceChildrenLoader = null,
