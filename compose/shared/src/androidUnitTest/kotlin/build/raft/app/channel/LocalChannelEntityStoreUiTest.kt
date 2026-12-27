@@ -233,9 +233,10 @@ class LocalChannelEntityStoreUiTest {
 
                 setContent {
                     ProvideProcessChannelEntityStore {
+                        val currentSource = LocalChannelEntityStore.current
                         SideEffect {
                             rootRecompositions += 1
-                            ambientSource = LocalChannelEntityStore.current
+                            ambientSource = currentSource
                         }
                         ProcessChannelEntityLeaf(onEntity = { latestEntity = it })
                     }
