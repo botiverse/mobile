@@ -25,6 +25,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -86,10 +88,15 @@ fun RaftPullDownPanel(
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val thresholdPx = with(LocalDensity.current) { RaftPullDownSwipeClose.toPx() }
     val swipe = remember { RaftPullDownSwipe() }
+    val pointerScrolling = remember { BooleanArray(1) }
     val swipeConnection =
-        remember(swipe, thresholdPx) {
+        remember(swipe, pointerScrolling, thresholdPx) {
             object : NestedScrollConnection {
                 override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    if (pointerScrolling[0]) {
+                        swipe.reset()
+                        return Offset.Zero
+                    }
                     if (source == NestedScrollSource.UserInput && swipe.onUnconsumed(available.y, thresholdPx, consumed.y)) {
                         swipe.reset()
                         currentOnDismiss()
@@ -106,7 +113,23 @@ fun RaftPullDownPanel(
     val windowHeightPx = LocalWindowInfo.current.containerSize.height
     Layout(
         content = {
-            Column(Modifier.fillMaxWidth().nestedScroll(swipeConnection).verticalScroll(rememberScrollState()), content = content)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .pointerInput(pointerScrolling) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val pointerType = event.changes.firstOrNull()?.type ?: continue
+                                pointerScrolling[0] =
+                                    raftPullToRefreshPointerScrolling(pointerScrolling[0], event.type, pointerType)
+                            }
+                        }
+                    }
+                    .nestedScroll(swipeConnection)
+                    .verticalScroll(rememberScrollState()),
+                content = content,
+            )
         },
         modifier =
             modifier
