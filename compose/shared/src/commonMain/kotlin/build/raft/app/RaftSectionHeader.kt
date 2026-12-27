@@ -10,6 +10,7 @@ import build.raft.designsystem.components.RaftHeaderStatusTitleDefaults
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.CompositionLocalProvider
 import build.raft.designsystem.components.RaftStatusBarBackdropClaim
+import build.raft.app.nav.raftEffectivePaneContext
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
 import build.raft.app.shell.LocalRaftNativeNavBar
@@ -173,17 +174,18 @@ internal fun RaftPaneAwareBackButton(onClick: () -> Unit) {
 }
 
 /**
- * A wide side pane's Close (×, [RaftCloseButton]), the last control of its page's head (web PanelHeader actions: …,
- * ⋯, Expand, Close): closes the pane, and only it, the conversation beside it staying ([RaftSidePanePage.close]).
- * Nothing outside a side pane.
+ * A pane's trailing Close (×, [RaftCloseButton]), the last control of its page's head (web PanelHeader actions: …,
+ * ⋯, Expand, Close): closes the pane, and only it, the conversation beside it staying. Reads
+ * [raftEffectivePaneContext] (preferring `LocalRaftPaneContext`, falling back to legacy `LocalRaftSidePanePage`).
+ * Renders nothing outside a closable pane (never in `FullWindow` or `DetailSubStack`).
  */
 @Composable
 internal fun RaftSidePaneCloseButton(onBeforeClose: (() -> Unit)? = null) {
-    val pane = LocalRaftSidePanePage.current ?: return
+    val closePane = raftEffectivePaneContext().resolveCloseAction() ?: return
     RaftCloseButton(
         onClick = {
             onBeforeClose?.invoke()
-            pane.close()
+            closePane()
         },
         label = stringResource(Res.string.common_close),
     )

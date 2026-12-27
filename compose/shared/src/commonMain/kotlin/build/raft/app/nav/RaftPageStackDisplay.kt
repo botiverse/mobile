@@ -43,7 +43,7 @@ fun RaftPageStackDisplay(
         onBack = { if (stack.pages.size > 1) stack.back() },
         sceneStrategies = listOf(sceneStrategy),
         entryProvider = { page ->
-            NavEntry(page, contentKey = page.contentKey, metadata = raftPaneRoleMetadata(page.args.pageName)) {
+            NavEntry(page, contentKey = page.contentKey, metadata = raftPaneRoleMetadata(page.args.pageName, page.key.pageData)) {
                 val top = stack.pages.lastOrNull() === page
                 RaftStackPageViewModels {
                     RaftStackPageActivity(resumed = top, active = top, toastAvoidActive = top) {

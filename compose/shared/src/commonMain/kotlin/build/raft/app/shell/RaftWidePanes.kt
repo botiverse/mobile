@@ -33,6 +33,9 @@ import build.raft.app.cmp.host.RaftCmpHost
 import build.raft.app.cmp.host.RaftCmpNavigator
 import build.raft.app.compat.pager.RaftPageRegistry
 import build.raft.app.compat.pager.RaftPaneRole
+import build.raft.app.nav.RaftPanePlacement
+import build.raft.app.nav.raftEffectivePaneContext
+import build.raft.app.nav.raftPaneHeadChrome
 import build.raft.app.get
 import build.raft.app.resources.*
 import build.raft.app.thread.THREAD_PAGE
@@ -287,24 +290,31 @@ internal enum class RaftSidePaneHeadButton { Back, Close }
 /**
  * What the head of a side pane's page at [depth] shows: Close always, which closes the pane; Back only over a page of
  * the pane's own stack ([depth] > 1, `RaftPaneStack.entries.size > 1` for its top page), which goes back one page in
- * the pane.
+ * the pane. Backed by [raftPaneHeadChrome] so supporting-pane chrome rules have a single source of truth.
  */
-internal fun raftSidePaneHeadButtons(depth: Int): Set<RaftSidePaneHeadButton> =
-    if (depth > 1) setOf(RaftSidePaneHeadButton.Back, RaftSidePaneHeadButton.Close) else setOf(RaftSidePaneHeadButton.Close)
+internal fun raftSidePaneHeadButtons(depth: Int): Set<RaftSidePaneHeadButton> {
+    val chrome = raftPaneHeadChrome(RaftPanePlacement.Supporting, depth)
+    return buildSet {
+        if (chrome.showBack) add(RaftSidePaneHeadButton.Back)
+        if (chrome.showClose) add(RaftSidePaneHeadButton.Close)
+    }
+}
 
-/** Whether a head here leads with Back: always outside a side pane, in one only over a page of its stack. */
+/** Whether a head here leads with Back, derived from [raftEffectivePaneContext]. */
 @Composable
 @ReadOnlyComposable
-internal fun raftSidePaneShowsBack(): Boolean =
-    LocalRaftSidePanePage.current?.let { RaftSidePaneHeadButton.Back in raftSidePaneHeadButtons(it.depth) } ?: true
+internal fun raftSidePaneShowsBack(): Boolean = raftEffectivePaneContext().headChrome().showBack
 
 /**
- * Whether a head with [onBack] (a way out of its page) ends in its side pane's Close ([RaftSidePaneCloseButton]): in a
- * side pane, where Close is the way out of the pane.
+ * Whether a head with [onBack] (a way out of its page) ends in its pane's Close ([RaftSidePaneCloseButton]):
+ * true in a closable pane ([RaftPanePlacement.Supporting] or [RaftPanePlacement.DialogLightbox]) when
+ * [raftEffectivePaneContext] provides a close action; always false for [RaftPanePlacement.FullWindow]
+ * and [RaftPanePlacement.DetailSubStack].
  */
 @Composable
 @ReadOnlyComposable
-internal fun raftSidePaneHeadCloses(onBack: (() -> Unit)?): Boolean = onBack != null && LocalRaftSidePanePage.current != null
+internal fun raftSidePaneHeadCloses(onBack: (() -> Unit)?): Boolean =
+    onBack != null && raftEffectivePaneContext().resolveCloseAction() != null
 
 /**
  * Where an agent's profile page in the profile column reports the tab it shows (MembersDetailContent), so the beside
