@@ -5977,7 +5977,7 @@ private fun RaftAppShellReadyContent(
                         { serverId -> serverSwitcherInviteServerId = serverId }
                     ) { serverMenuState.dismiss() },
                 topInset =
-                    if (topBar && !railWithoutTopBar) raftAppShellTopBarMenuTopInset(shellScope.topSafeArea) else shellScope.topSafeArea,
+                    if (topBar && !railWithoutTopBar) raftAppShellTopBarMenuTopInset(shellScope.topBarSafeArea) else shellScope.topSafeArea,
                 screenHeight =
                     shellScope.adaptivePane
                         .takeIf { it.heightPx > 0 && it.density > 0f }
@@ -6660,7 +6660,7 @@ private fun RaftAppShellReadyContent(
                                 shellScope.adaptivePane
                                     .takeIf { it.widthPx > 0 && it.density > 0f }
                                     ?.let { (it.widthPx / it.density).dp } ?: 0.dp,
-                            topSafeArea = shellScope.topSafeArea,
+                            topSafeArea = shellScope.topBarSafeArea,
                             bell = appShellTopBar,
                             onBellToggle = { serverMenuState.dismiss() },
                             history =
@@ -6709,7 +6709,7 @@ private fun RaftAppShellReadyContent(
                         }
                         RaftAppTopBarNotificationOverlay(
                             appShellTopBar,
-                            if (duoWideVerticalTabs) shellScope.topSafeArea else raftAppShellTopBarMenuTopInset(shellScope.topSafeArea),
+                            if (duoWideVerticalTabs) shellScope.topSafeArea else raftAppShellTopBarMenuTopInset(shellScope.topBarSafeArea),
                             besideRail = leftRailDrawn && railWithoutTopBar,
                             besideSideColumn = duoWideVerticalTabs,
                             bottomInset = shellScope.bottomSafeArea,
@@ -6780,7 +6780,7 @@ private fun RaftAppShellReadyContent(
                                 env = mobileAppTabEnv,
                                 navRailActive = true,
                                 bottomInset = shellScope.bottomSafeArea,
-                                topInset = if (railWithoutTopBar) shellScope.topSafeArea else raftAppShellTopBarMenuTopInset(shellScope.topSafeArea),
+                                topInset = if (railWithoutTopBar) shellScope.topSafeArea else raftAppShellTopBarMenuTopInset(shellScope.topBarSafeArea),
                                 onSwitchToTab = { nextTab -> selectAppShellTab(nextTab, directChildSwitch = true) },
                                 onEditNavigationBar = {},
                             )
@@ -6792,7 +6792,12 @@ private fun RaftAppShellReadyContent(
         ) {
                     // The wide top bar clears the status bar: the pages under it start at its seam.
                     @Suppress("NAME_SHADOWING")
-                    val shellScope = if (leftRailDrawn && !railWithoutTopBar) shellScope.copy(topSafeArea = 0.dp) else shellScope
+                    val shellScope =
+                        if (leftRailDrawn && !railWithoutTopBar) {
+                            shellScope.copy(topSafeArea = 0.dp, topBarSafeArea = 0.dp)
+                        } else {
+                            shellScope
+                        }
                     if (duoWideVerticalTabs) {
                         AppShellDuoWideVerticalBarHost(
                             canGoBack = wideNavHistory.canGoBack,

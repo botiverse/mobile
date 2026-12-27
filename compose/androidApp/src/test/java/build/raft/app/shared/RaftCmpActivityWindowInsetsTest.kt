@@ -133,6 +133,51 @@ class RaftCmpActivityWindowInsetsTest {
     }
 
     @Test
+    @Config(sdk = [30, 34])
+    fun api30MultiWindowFreeformDoesNotFlagStatusBarHidden() {
+        val insets =
+            WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.statusBars(), Insets.of(0, 0, 0, 0))
+                .setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, 0))
+                .setVisible(WindowInsets.Type.statusBars(), false)
+                .build()
+
+        val extracted = extractAndroidRuntimeWindowInsets(insets, sdkInt = 34, inMultiWindowMode = true)
+        assertFalse(extracted.statusBarHidden)
+        assertEquals(0, extracted.statusBarHeightPx)
+    }
+
+    @Test
+    @Config(sdk = [30, 34])
+    fun api30MultiWindowTopSplitKeepsRealStatusBarHeightWithoutHiddenFlag() {
+        val insets =
+            WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.statusBars(), Insets.of(0, 72, 0, 0))
+                .setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, 0))
+                .setVisible(WindowInsets.Type.statusBars(), true)
+                .build()
+
+        val extracted = extractAndroidRuntimeWindowInsets(insets, sdkInt = 34, inMultiWindowMode = true)
+        assertFalse(extracted.statusBarHidden)
+        assertEquals(72, extracted.statusBarHeightPx)
+    }
+
+    @Test
+    @Config(sdk = [30, 34])
+    fun api30CaptionBarPresenceDoesNotFlagStatusBarHidden() {
+        val insets =
+            WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.statusBars(), Insets.of(0, 0, 0, 0))
+                .setInsets(WindowInsets.Type.captionBar(), Insets.of(0, 96, 0, 0))
+                .setVisible(WindowInsets.Type.statusBars(), false)
+                .build()
+
+        val extracted = extractAndroidRuntimeWindowInsets(insets, sdkInt = 34, inMultiWindowMode = false)
+        assertFalse(extracted.statusBarHidden)
+        assertEquals(0, extracted.statusBarHeightPx)
+    }
+
+    @Test
     @Config(sdk = [29])
     fun api29CombinesSystemWindowAndDisplayCutoutAndExcludesImeBottom() {
         val cutout = DisplayCutout(Insets.of(108, 0, 0, 0), Rect(0, 200, 108, 300), null, null, null)
