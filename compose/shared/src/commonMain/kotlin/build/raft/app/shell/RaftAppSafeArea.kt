@@ -308,13 +308,13 @@ internal val LocalRaftTopSafeAreaConsumed = staticCompositionLocalOf { false }
  * Page content uses [raftTopSafeAreaPadding].
  */
 @Composable
-internal fun raftWindowTopSafeAreaPadding(): Dp {
-    val host = raftHostTopSafeAreaPadding()
+internal fun raftWindowTopSafeAreaPadding(allowHiddenStatusBarFallback: Boolean = true): Dp {
+    val host = raftHostTopSafeAreaPadding(allowHiddenStatusBarFallback = allowHiddenStatusBarFallback)
     return if (LocalRaftSideColumnPosture.current.sideColumn) maxOf(host, RaftSideColumnTopInset) else host
 }
 
 @Composable
-private fun raftHostTopSafeAreaPadding(): Dp {
+private fun raftHostTopSafeAreaPadding(allowHiddenStatusBarFallback: Boolean = true): Dp {
     val windowId = raftHostWindowIdEnsuringObserver()
     val pageData = (LocalActivity.current.getPager() as Pager).pageData
     val params = pageData.params
@@ -324,14 +324,16 @@ private fun raftHostTopSafeAreaPadding(): Dp {
     val live = RaftHostWindowInsets.observe(windowId)
     // When the host hides the status bar (immersive / fullscreen), the reported
     // bar height would reserve a strip of dead space; keep a small fixed
-    // padding instead so page headers are not flush against the top edge.
+    // padding instead so bare page headers are not flush against the top edge.
     // A Mac has no status bar (raftHostStatusBarHidden): it takes the live inset, like desktop.
+    // Framed top bars (RaftAppShellTopBar) already have their own chrome padding and opt out
+    // of the synthetic fallback ([allowHiddenStatusBarFallback] = false).
     val statusBarHidden =
         raftHostStatusBarHidden(
             reported = live?.statusBarHidden ?: params.optBoolean(KEY_STATUS_BAR_HIDDEN, false),
             onMac = raftPlatformIsiOSAppOnMac(),
         )
-    if (statusBarHidden) return RaftAppSpacing.Md
+    if (statusBarHidden) return if (allowHiddenStatusBarFallback) RaftAppSpacing.Md else 0.dp
     // A live host snapshot is authoritative (it replaces, so 0 means 0), except that a
     // sheet-presented page keeps its header off the sheet's top edge. The renderer-native and
     // attach-time params are fallbacks for windows with no host measurement.

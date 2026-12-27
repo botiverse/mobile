@@ -1898,6 +1898,12 @@ internal open class RaftCmpActivity :
         }
     }
 
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        val decorView = window?.decorView ?: return
+        decorView.rootWindowInsets?.let(::publishWindowInsets) ?: decorView.requestApplyInsets()
+    }
+
     override fun onDestroy() {
         val pendingChooserCallback = pendingWebViewFileChooserCallback
         pendingWebViewFileChooserCallback = null
@@ -3275,6 +3281,7 @@ internal open class RaftCmpActivity :
             return extractAndroidRuntimeWindowInsets(
                     insets = insets,
                     legacyStatusBarVisible = androidStatusBarVisible(),
+                    inMultiWindowMode = isInMultiWindowMode,
             )
         }
         return lastKnownAndroidRuntimeWindowInsets(statusBarHidden = !androidStatusBarVisible())
@@ -3287,12 +3294,17 @@ internal open class RaftCmpActivity :
     // systemUiVisibility), pageData.statusBarHeight still reports the bar's
     // nominal height and the shared layer would reserve a full strip of dead
     // space at the top of every page. Flag it so the shared side can fall back
-    // to a small fixed padding instead. Undetectable => visible => flag off.
+    // to a small fixed padding instead. In multi-window / freeform desktop mode
+    // (or when a system caption bar is present), the window sits under its own
+    // window chrome rather than a hidden status bar, so do not trigger the
+    // immersive fallback. Undetectable => visible => flag off.
     private fun androidStatusBarVisible(): Boolean {
+        if (isInMultiWindowMode) return true
         val decorView = window?.decorView ?: return true
         if (Build.VERSION.SDK_INT >= 30) {
             val insets = decorView.rootWindowInsets
             if (insets != null) {
+                if (insets.getInsets(WindowInsets.Type.captionBar()).top > 0) return true
                 return insets.isVisible(WindowInsets.Type.statusBars())
             }
         }
@@ -3669,6 +3681,7 @@ internal open class RaftCmpActivity :
                 extractAndroidRuntimeWindowInsets(
                         insets = insets,
                         legacyStatusBarVisible = androidStatusBarVisible(),
+                        inMultiWindowMode = isInMultiWindowMode,
                 )
         val key = runtimeInsets.publishKey()
         if (key == lastPublishedInsetsKey) return
@@ -11186,6 +11199,7 @@ internal fun extractAndroidRuntimeWindowInsets(
     insets: WindowInsets,
     sdkInt: Int = Build.VERSION.SDK_INT,
     legacyStatusBarVisible: Boolean = true,
+    inMultiWindowMode: Boolean = false,
 ): AndroidRuntimeWindowInsets {
     if (sdkInt >= 30) {
         val top = insets.getInsets(WindowInsets.Type.statusBars()).top.coerceAtLeast(0)
@@ -11193,12 +11207,13 @@ internal fun extractAndroidRuntimeWindowInsets(
         val gestureBottom = insets.getInsets(WindowInsets.Type.systemGestures()).bottom
         val horizontalSafeArea =
             insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+        val hasCaptionBar = insets.getInsets(WindowInsets.Type.captionBar()).top > 0
         return AndroidRuntimeWindowInsets(
             statusBarHeightPx = top,
             navigationBarHeightPx = maxOf(navigationBottom, gestureBottom).coerceAtLeast(0),
             safeAreaLeftPx = horizontalSafeArea.left.coerceAtLeast(0),
             safeAreaRightPx = horizontalSafeArea.right.coerceAtLeast(0),
-            statusBarHidden = !insets.isVisible(WindowInsets.Type.statusBars()),
+            statusBarHidden = !inMultiWindowMode && !hasCaptionBar && !insets.isVisible(WindowInsets.Type.statusBars()),
         )
     }
     @Suppress("DEPRECATION")
@@ -11217,7 +11232,7 @@ internal fun extractAndroidRuntimeWindowInsets(
         navigationBarHeightPx = bottom,
         safeAreaLeftPx = left,
         safeAreaRightPx = right,
-        statusBarHidden = !legacyStatusBarVisible,
+        statusBarHidden = !inMultiWindowMode && !legacyStatusBarVisible,
     )
 }
 

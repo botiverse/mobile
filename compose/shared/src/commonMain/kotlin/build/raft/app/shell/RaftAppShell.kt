@@ -90,7 +90,13 @@ internal data class RaftAppShellScope(
     val bottomSafeArea: Dp,
     val bottomTabBarContentInset: Dp,
     val bottomTabBarOverlaysContent: Boolean,
-    val adaptivePane: RaftAdaptivePaneState = RaftAdaptivePaneState()
+    val adaptivePane: RaftAdaptivePaneState = RaftAdaptivePaneState(),
+    /**
+     * Top inset for the wide [RaftAppShellTopBar]: real status-bar/window inset only, without
+     * the synthetic 16dp hidden-status-bar fallback (the framed bar already centres its own
+     * controls inside its 44/48dp height; desktop/windowed modes have no status bar above it).
+     */
+    val topBarSafeArea: Dp = topSafeArea,
 ) {
     fun topInset(includeTopSafeArea: Boolean): Dp =
         if (includeTopSafeArea) topSafeArea else 0.dp
@@ -141,22 +147,31 @@ internal fun rememberRaftAppShellScope(
     // Under the wide top bar (LocalRaftTopSafeAreaConsumed) or the minimum build gate's notice
     // (LocalRaftTopSafeAreaClearedAbovePage), the band above already cleared the status bar, so
     // inline list panes (Saved, Drafts, Search) must not pad it again (#proj-mobile:#754).
+    val topSafeAreaCleared = LocalRaftTopSafeAreaConsumed.current || LocalRaftTopSafeAreaClearedAbovePage.current
+    val nativeTabBarTop = raftNativeTabBarEdgeInsets().top
     val topSafeArea =
-        if (LocalRaftTopSafeAreaConsumed.current || LocalRaftTopSafeAreaClearedAbovePage.current) {
+        if (topSafeAreaCleared) {
             0.dp
         } else {
-            maxOf(raftWindowTopSafeAreaPadding(), raftNativeTabBarEdgeInsets().top)
+            maxOf(raftWindowTopSafeAreaPadding(), nativeTabBarTop)
+        }
+    val topBarSafeArea =
+        if (topSafeAreaCleared) {
+            0.dp
+        } else {
+            maxOf(raftWindowTopSafeAreaPadding(allowHiddenStatusBarFallback = false), nativeTabBarTop)
         }
     val bottomSafeArea = raftBottomSafeAreaPadding()
     val bottomTabBarContentInset = raftAppBottomTabBarContentInset(bottomSafeArea)
     val bottomTabBarOverlaysContent = raftAppBottomTabBarOverlaysContent()
-    return remember(topSafeArea, bottomSafeArea, bottomTabBarContentInset, bottomTabBarOverlaysContent, adaptivePane) {
+    return remember(topSafeArea, topBarSafeArea, bottomSafeArea, bottomTabBarContentInset, bottomTabBarOverlaysContent, adaptivePane) {
         RaftAppShellScope(
             topSafeArea = topSafeArea,
             bottomSafeArea = bottomSafeArea,
             bottomTabBarContentInset = bottomTabBarContentInset,
             bottomTabBarOverlaysContent = bottomTabBarOverlaysContent,
-            adaptivePane = adaptivePane
+            adaptivePane = adaptivePane,
+            topBarSafeArea = topBarSafeArea,
         )
     }
 }
