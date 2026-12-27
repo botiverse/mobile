@@ -115,6 +115,52 @@ private val ActivityInPlaceUnjudgedResults =
 @RaftCoreInternalApi const val ActivityArrivalReadDroppedMarkedUnread = "marked_unread"
 
 /**
+ * #raft-architecture:#67 (Tenny 79eef789 / 033d9f4b): hard cap on deferring a `checkSyncRow` verdict while an
+ * arrival read covering the patched row is pending, in flight, or in outbox replay. Never extended for 5s /
+ * 15s / 45s retry backoff: past 10s without ack + convergence, emit `conflict` (with `;pending_replay=1` when
+ * replaying).
+ */
+@RaftCoreInternalApi const val ActivitySyncRowArrivalReadMaxWaitMillis = 10_000L
+
+@RaftCoreInternalApi const val ActivityArrivalReadDeferMatched = "matched"
+@RaftCoreInternalApi const val ActivityArrivalReadDeferTimeout = "timeout"
+@RaftCoreInternalApi const val ActivityArrivalReadDeferConflict = "conflict"
+@RaftCoreInternalApi const val ActivityArrivalReadDeferDropped = "dropped"
+
+/**
+ * #raft-architecture:#67 (Tenny 033d9f4b / AndyLok 979bf981): `result` when a row carrying an active partial read
+ * (`local > served` while waiting for the server to compute the remaining unread count) adopts the server's
+ * count and converges. Always emitted at `sampleRate = 1` with `;partial_read_pending=1;partial_read_age_ms=<ms>`
+ * and `;partial_read_converged=1`. If the adopted row still disagrees with the server, or if `local < served`,
+ * the check remains `outcome = conflict`.
+ */
+@RaftCoreInternalApi const val ActivityPartialReadSettledResult = "partial_read_settled"
+
+/**
+ * Bounded lifetime for a pending partial-read tag: well above observed ~52s partial-read lag, while
+ * guaranteeing a stale entry can never survive indefinitely and turn a later unrelated conflict into
+ * a false `partial_read_settled` noop.
+ */
+@RaftCoreInternalApi const val ActivityPartialReadMaxAgeMillis = 5 * 60 * 1_000L
+
+/**
+ * Outcome of [ActivityInPlaceDriftCheck.checkSyncRowWithDeferral]: either nothing to emit, an immediate check,
+ * or a bounded deferral (<= [ActivitySyncRowArrivalReadMaxWaitMillis] from the patch) waiting for the covering
+ * arrival read to ack and be re-compared.
+ */
+@RaftCoreInternalApi sealed interface ActivitySyncRowCheckOutcome {
+    data object None : ActivitySyncRowCheckOutcome
+    data class Emit(val check: ActivityInPlaceCheck) : ActivitySyncRowCheckOutcome
+    data class Deferred(
+        val scopeId: String,
+        val targetSeq: Long,
+        val heldReadSeq: Long,
+        val deadlineMillis: Long,
+        val deferredCount: Int,
+    ) : ActivitySyncRowCheckOutcome
+}
+
+/**
  * #raft-architecture:#67 (Tenny 8797581b, Scout's edge case as web): a re-check's answer is from a read model behind
  * this device's own read: a read it sent covers the row's [targetSeq] ([sentReadSeq] at or past it) and the answer's
  * read seq ([servedReadSeq]) is below that read. Such a re-check judges nothing (`not_judged`, `read_model_behind`).
@@ -232,6 +278,12 @@ data class ActivityInPlaceCheck(
      * place it; null on all other rows (not sent).
      */
     val readAnchor: String? = null,
+    /**
+     * `inbox.inplace.arrival_read_pending` (`#raft-architecture:#67`, Tenny 2a490857 / 033d9f4b):
+     * `"true"` when this check was deferred (or timed out past 10s) waiting on an arrival read.
+     * Null on all other checks (not sent).
+     */
+    val arrivalReadPending: Boolean? = null,
 )
 
 /** Mobile: why the judging list read ran, and whether it was the first one after a return to the foreground. */
@@ -572,6 +624,7 @@ enum class ActivityAuditFollowupOrigin(val wireValue: String) {
         checkId?.let { put("inbox.inplace.check_id", it) }
         converged?.let { put("inbox.inplace.converged", if (it) "true" else "false") }
         readAnchor?.let { put("inbox.inplace.read_anchor", it) }
+        arrivalReadPending?.let { put("inbox.inplace.arrival_read_pending", if (it) "true" else "false") }
     }
 
 /**
@@ -689,6 +742,41 @@ private fun InboxItem.isConversationRow(): Boolean =
          * before sending (`missed_messages` or `marked_unread`), `;arrival_read_dropped=<reason>`.
          */
         var arrivalReadDropped: String? = null,
+        /**
+         * #raft-architecture:#67 (Tenny 2a490857 / 033d9f4b): true when the patched live message was read on
+         * arrival, enabling bounded 10s `checkSyncRow` deferral while its arrival read is pending/in-flight/replaying.
+         */
+        val readOnArrival: Boolean = false,
+        /** Number of times `checkSyncRow` deferred judging this expectation while an arrival read was pending. */
+        var arrivalReadDeferredCount: Int = 0,
+        /** Timestamp of the first `checkSyncRow` deferral for `;arrival_read_defer_ms=`. */
+        var arrivalReadFirstDeferredAt: Long? = null,
+        /** Highest pending/held arrival read seq observed when deferring (`;held_read_seq=`). */
+        var arrivalReadHeldSeq: Long? = null,
+        /**
+         * Hard cap deadline (`at + ActivitySyncRowArrivalReadMaxWaitMillis`) carried across live updates so
+         * continuous chatter on an open conversation can never keep deferring past 10 seconds.
+         */
+        var arrivalReadDeferDeadline: Long? = null,
+    )
+
+    /**
+     * #raft-architecture:#67 (Tenny 033d9f4b / AndyLok 979bf981): active partial read (`readSeq < latestActivitySeq`)
+     * for which mobile intentionally kept the older higher unread count until the server computes the exact remaining
+     * count. [startedAtMillis] is preserved across repeated partial reads so `;partial_read_age_ms=` measures the
+     * full dwell time on the stale count.
+     */
+    private data class PartialReadPending(
+        val readSeq: Long,
+        val startedAtMillis: Long,
+    )
+
+    private data class PartialReadEvaluation(
+        val ageMillis: Long,
+        val adoptedMatches: Boolean,
+        val settledAsNoop: Boolean,
+        val detail: String,
+        val clearAfterCheck: Boolean,
     )
 
     private class PendingServedAheadFollowup(
@@ -710,6 +798,7 @@ private fun InboxItem.isConversationRow(): Boolean =
     }
 
     private val expectations = LinkedHashMap<String, Expectation>()
+    private val partialReads = LinkedHashMap<String, PartialReadPending>()
     private val servedAheadFollowups = LinkedHashMap<String, PendingServedAheadFollowup>()
 
     /**
@@ -733,8 +822,13 @@ private fun InboxItem.isConversationRow(): Boolean =
     fun nextServedAheadExpiryAtMillis(): Long? =
         servedAheadFollowups.values.minOfOrNull { it.until }
 
+    fun hasPendingExpectation(scopeId: String): Boolean = scopeId in expectations
+
+    fun isDeferredExpectation(scopeId: String): Boolean = (expectations[scopeId]?.arrivalReadDeferredCount ?: 0) > 0
+
     fun clear() {
         expectations.clear()
+        partialReads.clear()
         servedAheadFollowups.clear()
         upToAnswerRows.clear()
     }
@@ -760,16 +854,37 @@ private fun InboxItem.isConversationRow(): Boolean =
     }
 
     /** A row patched in place by a live message. */
-    fun notePatched(row: InboxItem, trigger: InboxRefreshTrigger, reread: String? = null, cause: String = "", readBefore: Boolean = false) {
+    fun notePatched(
+        row: InboxItem,
+        trigger: InboxRefreshTrigger,
+        reread: String? = null,
+        cause: String = "",
+        readBefore: Boolean = false,
+        readOnArrival: Boolean = false,
+    ) {
         val scopeId = row.inPlaceScopeId() ?: return
         remember(
             scopeId,
-            Expectation(trigger, existed = true, seq = row.latestActivitySeq, until = 0L, reread = reread, cause = cause, readBefore = readBefore),
+            Expectation(
+                trigger = trigger,
+                existed = true,
+                seq = row.latestActivitySeq,
+                until = 0L,
+                reread = reread,
+                cause = cause,
+                readBefore = readBefore,
+                readOnArrival = readOnArrival,
+            ),
         )
     }
 
     /** An unlisted followed thread inserted live in place from `thread:updated` (web `noteInsertedRow` + `noteInPlaceRow`). */
-    fun noteInserted(row: InboxItem, trigger: InboxRefreshTrigger = InboxRefreshTrigger.ThreadReply, cause: String = "") {
+    fun noteInserted(
+        row: InboxItem,
+        trigger: InboxRefreshTrigger = InboxRefreshTrigger.ThreadReply,
+        cause: String = "",
+        readOnArrival: Boolean = false,
+    ) {
         val scopeId = row.inPlaceScopeId() ?: return
         remember(
             scopeId,
@@ -780,6 +895,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 until = 0L,
                 reread = ActivityInPlaceRereadInserted,
                 cause = cause,
+                readOnArrival = readOnArrival,
             )
         )
     }
@@ -800,13 +916,68 @@ private fun InboxItem.isConversationRow(): Boolean =
     }
 
     /** #raft-architecture:#67 (report-android §7.2): this device's read of [scopeId] was acked at [maxReadSeq] (`;ack=`). */
-    fun noteReadAck(scopeId: String, maxReadSeq: Long) {
-        val expected = expectations[scopeId] ?: return
-        expected.ack = maxReadSeq
-        val targetSeq = expected.seq?.toLongOrNull()
-        if (targetSeq != null && maxReadSeq >= targetSeq) {
-            expected.arrivalReadDropped = null
+    fun noteReadAck(scopeId: String, maxReadSeq: Long, rowLatestSeq: Long? = null) {
+        val expected = expectations[scopeId]
+        val expectationSeq = expected?.seq?.toLongOrNull()
+        if (expected != null) {
+            expected.ack = maxReadSeq
+            if (expectationSeq != null && maxReadSeq >= expectationSeq) {
+                expected.arrivalReadDropped = null
+                partialReads.remove(scopeId)
+            }
         }
+        // Clear pending partial read even when no live expectation exists, if the ack covers the row's latest seq.
+        if (rowLatestSeq != null && maxReadSeq >= rowLatestSeq) {
+            partialReads.remove(scopeId)
+        }
+    }
+
+    /**
+     * Prunes a pending partial-read entry when a non-stale served row arrives — including when
+     * [hasPendingWork] is false — so settled partial reads cannot linger and misclassify later conflicts.
+     */
+    fun reconcilePartialReadSettled(
+        scopeId: String,
+        servedUnreadCount: Int,
+        servedHasMention: Boolean,
+        servedReadSeq: String?,
+    ) {
+        val pending = partialReads[scopeId] ?: return
+        val now = nowMillis()
+        val expired = now - pending.startedAtMillis > ActivityPartialReadMaxAgeMillis
+        val servedCoversPartial = servedReadSeq?.toLongOrNull()?.let { it >= pending.readSeq } == true
+        if (expired || servedCoversPartial || (servedUnreadCount == 0 && !servedHasMention)) {
+            partialReads.remove(scopeId)
+        }
+    }
+
+    /**
+     * #raft-architecture:#67 (Tenny 033d9f4b / AndyLok 979bf981): records that a partial read (`readSeq < rowSeq`)
+     * left [scopeId] holding its prior unread count until the server computes the remaining count. Keeps the first
+     * [startedAtMillis] so `;partial_read_age_ms=` reports the full time spent on the old number.
+     */
+    fun notePartialReadPending(scopeId: String, readSeq: Long) {
+        val now = nowMillis()
+        val existing = partialReads.remove(scopeId)
+        partialReads[scopeId] =
+            if (existing != null) {
+                existing.copy(readSeq = maxOf(existing.readSeq, readSeq))
+            } else {
+                PartialReadPending(readSeq = readSeq, startedAtMillis = now)
+            }
+        while (partialReads.size > ActivityInPlaceExpectationsCap) {
+            partialReads.remove(partialReads.keys.first())
+        }
+    }
+
+    /** Clears any pending partial-read tag for [scopeId] (e.g. once a full read, Done, or Mark Unread replaces it). */
+    fun clearPartialReadPending(scopeId: String) {
+        partialReads.remove(scopeId)
+    }
+
+    /** Clears all pending partial-read tags (e.g. Mark All Read). */
+    fun clearAllPartialReads() {
+        partialReads.clear()
     }
 
     /**
@@ -830,9 +1001,10 @@ private fun InboxItem.isConversationRow(): Boolean =
         remember(scopeId, Expectation(trigger, existed = false, seq = seq, until = 0L, reread = ActivityInPlaceRereadUnfollowed))
     }
 
-    /** A `sync_inbox_rows` delete removed the row: clear any pending expectation so it does not expire later. */
+    /** A `sync_inbox_rows` delete removed the row: clear any pending expectation and partial-read mark so it does not expire later. */
     fun noteSyncRowDeleted(scopeId: String) {
         expectations.remove(scopeId)
+        partialReads.remove(scopeId)
     }
 
     private val Expectation.hasLocalRow: Boolean
@@ -842,11 +1014,12 @@ private fun InboxItem.isConversationRow(): Boolean =
         val now = nowMillis()
         // #raft-architecture:#67 (report-android §7.3): a read state that came before this patch is not forgotten.
         val earlier = expectations.remove(scopeId)
+        val carryDeferral = earlier != null && earlier.arrivalReadDeferredCount > 0
         expectations[scopeId] =
             Expectation(
-                expected.trigger,
-                expected.existed,
-                expected.seq,
+                trigger = expected.trigger,
+                existed = expected.existed,
+                seq = expected.seq,
                 until = now + ActivityInPlaceCheckTtlMillis,
                 reread = expected.reread,
                 at = now,
@@ -855,12 +1028,78 @@ private fun InboxItem.isConversationRow(): Boolean =
                 readStateSeq = earlier?.readStateSeq,
                 readBefore = expected.readBefore,
                 arrivalReadDropped = earlier?.arrivalReadDropped,
+                readOnArrival = expected.readOnArrival,
+                arrivalReadDeferredCount = if (carryDeferral) earlier!!.arrivalReadDeferredCount else 0,
+                arrivalReadFirstDeferredAt = if (carryDeferral) earlier!!.arrivalReadFirstDeferredAt else null,
+                arrivalReadHeldSeq = if (carryDeferral) earlier!!.arrivalReadHeldSeq else null,
+                arrivalReadDeferDeadline = if (carryDeferral) earlier!!.arrivalReadDeferDeadline else null,
             )
         if (expectations.size <= ActivityInPlaceExpectationsCap) return
         expectations.entries.removeAll { (_, known) -> now > known.until }
         while (expectations.size > ActivityInPlaceExpectationsCap) {
             expectations.remove(expectations.keys.first())
         }
+    }
+
+    private fun evaluatePartialRead(
+        scopeId: String,
+        localRow: InboxItem,
+        servedRow: InboxItem,
+        adoptedRow: InboxItem?,
+        servedReadSeq: String?,
+        drift: List<String>,
+        now: Long,
+    ): PartialReadEvaluation? {
+        val pending = partialReads[scopeId] ?: return null
+        val ageMs = (now - pending.startedAtMillis).coerceAtLeast(0L)
+        if (ageMs > ActivityPartialReadMaxAgeMillis) {
+            partialReads.remove(scopeId)
+            return null
+        }
+        // Fail closed: if the caller did not supply the post-merge adopted row, treat the row as unadopted (localRow).
+        val adopted = adoptedRow ?: localRow
+        val adoptedMatches = adopted.unreadCount == servedRow.unreadCount && adopted.hasMention == servedRow.hasMention
+        // Partial-read lag can ONLY explain mobile staying at an older higher unread/mention count;
+        // mobile having fewer unreads or missing a mention than the server stays a real conflict.
+        val strictlyHigherOrEqualLocal =
+            localRow.unreadCount >= servedRow.unreadCount && (localRow.hasMention || !servedRow.hasMention)
+        val onlyUnreadMentionDrift = drift.isNotEmpty() && drift.all { it == "unread" || it == "mention" }
+        val settledAsNoop = onlyUnreadMentionDrift && strictlyHigherOrEqualLocal && adoptedMatches
+        val servedCoversPartial = servedReadSeq?.toLongOrNull()?.let { it >= pending.readSeq } == true
+        val clearAfterCheck =
+            adoptedMatches &&
+                (servedCoversPartial ||
+                    adopted.unreadCount < localRow.unreadCount ||
+                    (!adopted.hasMention && localRow.hasMention) ||
+                    (adopted.unreadCount == 0 && !adopted.hasMention))
+        val detail =
+            ";partial_read_pending=1;partial_read_age_ms=$ageMs;partial_read_converged=${if (adoptedMatches) 1 else 0}" +
+                if (!adoptedMatches) {
+                    ";adopted_unread=${adopted.unreadCount}" +
+                        if (adopted.hasMention != servedRow.hasMention) ";adopted_mention=${if (adopted.hasMention) 1 else 0}" else ""
+                } else {
+                    ""
+                }
+        return PartialReadEvaluation(
+            ageMillis = ageMs,
+            adoptedMatches = adoptedMatches,
+            settledAsNoop = settledAsNoop,
+            detail = detail,
+            clearAfterCheck = clearAfterCheck,
+        )
+    }
+
+    private fun arrivalReadDeferralDetail(
+        expected: Expectation,
+        deferOutcome: String,
+        now: Long,
+    ): String {
+        val deferMs = expected.arrivalReadFirstDeferredAt?.let { (now - it).coerceAtLeast(0L) } ?: 0L
+        return ";arrival_read_pending=1" +
+            ";arrival_read_deferred=${expected.arrivalReadDeferredCount}" +
+            ";arrival_read_defer_ms=$deferMs" +
+            ";arrival_read_defer_outcome=$deferOutcome" +
+            (expected.arrivalReadHeldSeq?.let { ";held_read_seq=$it" } ?: "")
     }
 
     /**
@@ -1216,6 +1455,8 @@ private fun InboxItem.isConversationRow(): Boolean =
         liveMoved: (InboxItem) -> Boolean = { false },
         jointNoAnchor: Set<String> = emptySet(),
         readSeqsFor: (scopeId: String, servedReadSeq: String?) -> String = { _, _ -> "" },
+        adopted: List<InboxItem>? = null,
+        deferredPendingArrival: (scopeId: String, targetSeq: Long, servedReadSeq: String?) -> Long? = { _, _, _ -> null },
     ): List<ActivityInPlaceCheck> {
         if (!hasPendingWork) return emptyList()
         val now = nowMillis()
@@ -1247,10 +1488,12 @@ private fun InboxItem.isConversationRow(): Boolean =
                 expiredCheck(localRow?.key ?: scopeId, expected, now, backend, read)?.let(checks::add)
                 continue
             }
-            val result: String
+            var result: String
             var detail = ""
             var servedAheadDrift = false
             var driftList: List<String> = emptyList()
+            var timedOutArrivalRead = false
+            var partialRead: PartialReadEvaluation? = null
             if (!expected.hasLocalRow) {
                 // Still absent: maybe the lag; wait. Arrived: the re-read was what showed it.
                 if (servedRow == null) continue
@@ -1287,9 +1530,40 @@ private fun InboxItem.isConversationRow(): Boolean =
                 // same lag of this list, not a row here past the answer.
                 val servedAheadOnly = seqOrder > 0 && drift.isEmpty() && ahead.isEmpty()
                 servedAheadDrift = seqOrder > 0 && !servedAheadOnly
+                // If an active `checkSyncRow` arrival-read deferral is still within its 10s cap and the
+                // arrival read is still pending, keep waiting rather than emitting a premature conflict.
+                // Past the 10s cap, record `timedOutArrivalRead` so list check reports `timeout` consistently.
+                val targetSeq = expected.seq?.toLongOrNull()
+                if (!servedAheadDrift && drift.isNotEmpty() && expected.arrivalReadDeferredCount > 0 &&
+                    expected.arrivalReadDropped == null && targetSeq != null
+                ) {
+                    val deadline = expected.arrivalReadDeferDeadline ?: (expected.at + ActivitySyncRowArrivalReadMaxWaitMillis)
+                    val pendingSeq = deferredPendingArrival(scopeId, targetSeq, servedRow.readStateMaxReadSeq)
+                    if (now < deadline) {
+                        if (pendingSeq != null && pendingSeq >= targetSeq) {
+                            continue
+                        }
+                    } else if (pendingSeq != null && pendingSeq >= targetSeq) {
+                        timedOutArrivalRead = true
+                    }
+                }
+                if (!servedAheadDrift) {
+                    val adoptedRow = adopted?.firstOrNull { it.inPlaceScopeId() == scopeId }
+                    partialRead =
+                        evaluatePartialRead(
+                            scopeId = scopeId,
+                            localRow = localRow,
+                            servedRow = servedRow,
+                            adoptedRow = adoptedRow,
+                            servedReadSeq = servedRow.readStateMaxReadSeq,
+                            drift = drift,
+                            now = now,
+                        )
+                }
                 result =
                     when {
                         servedAheadDrift -> "served_ahead"
+                        partialRead?.settledAsNoop == true -> ActivityPartialReadSettledResult
                         drift.isEmpty() -> "match"
                         else -> drift.joinToString("+")
                     }
@@ -1300,15 +1574,28 @@ private fun InboxItem.isConversationRow(): Boolean =
                         ";ahead=${ahead.size}" +
                         ";behind=$behindCount" +
                         (if (servedAheadOnly) ";served_ahead=1" else "") +
-                        readSeqsFor(scopeId, servedRow.readStateMaxReadSeq)
+                        readSeqsFor(scopeId, servedRow.readStateMaxReadSeq) +
+                        (partialRead?.detail ?: "")
             }
             iterator.remove()
+            if (partialRead?.clearAfterCheck == true) partialReads.remove(scopeId)
+            val wasDeferred = expected.arrivalReadDeferredCount > 0
             if (servedAheadDrift) {
                 val checkId = nextCheckId()
                 val field = classifyInPlaceDriftField(driftList) ?: ActivityInPlaceDriftField.Position
                 val entityId = localRow?.key ?: servedRow?.key ?: scopeId
                 val rawDrift = if (driftList.isEmpty()) "ahead" else driftList.joinToString("+")
                 val readAnchor = readAnchorOrNull(scopeId in jointNoAnchor)
+                val deferSuffix =
+                    if (wasDeferred) {
+                        arrivalReadDeferralDetail(
+                            expected,
+                            deferOutcome = if (expected.arrivalReadDropped != null) ActivityArrivalReadDeferDropped else ActivityArrivalReadDeferConflict,
+                            now = now,
+                        )
+                    } else {
+                        ""
+                    }
                 rememberServedAheadFollowup(
                     scopeId = scopeId,
                     checkId = checkId,
@@ -1334,7 +1621,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                         outcomeDetail =
                             "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=served_ahead" +
                                 "$detail;served_ahead_drift=$rawDrift;field=${field.wireValue};check_id=$checkId" +
-                                readAnchorDetail(readAnchor) +
+                                readAnchorDetail(readAnchor) + deferSuffix +
                                 webListSuffix(expected, now, readBehindAlways = false) + read.detail,
                         timestampMillis = now,
                         scope = ActivityInPlaceScopeList,
@@ -1345,19 +1632,36 @@ private fun InboxItem.isConversationRow(): Boolean =
                         field = field,
                         checkId = checkId,
                         readAnchor = readAnchor,
+                        arrivalReadPending = if (wasDeferred) true else null,
                     )
                 continue
             }
             val agrees =
                 result == "match" ||
+                    result == ActivityPartialReadSettledResult ||
                     (result == "appeared" && expected.reread != ActivityInPlaceRereadUnfollowed)
             val entityId = localRow?.key ?: servedRow?.key ?: scopeId
             // Every conflict; one agreement in ActivityInPlaceNoopSample (counted, so exact over a session),
-            // unless the row waits for its full judgment after an `_up_to_answer` check or had an arrival read dropped.
-            val sampled = agrees && expected.arrivalReadDropped == null && !awaitsFullJudgment(entityId)
+            // unless the row waits for its full judgment after `_up_to_answer`, had an arrival read dropped/deferred,
+            // or carried an active partial read (all reported at sample rate 1).
+            val sampled =
+                agrees && !wasDeferred && expected.arrivalReadDropped == null && partialRead == null && !awaitsFullJudgment(entityId)
             if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) continue
             val conflictField = if (agrees) null else classifyInPlaceDriftField(driftList)
             val readAnchor = readAnchorOrNull(scopeId in jointNoAnchor)
+            val deferSuffix =
+                if (wasDeferred) {
+                    val deferOutcome =
+                        when {
+                            expected.arrivalReadDropped != null -> ActivityArrivalReadDeferDropped
+                            timedOutArrivalRead -> ActivityArrivalReadDeferTimeout
+                            agrees -> ActivityArrivalReadDeferMatched
+                            else -> ActivityArrivalReadDeferConflict
+                        }
+                    arrivalReadDeferralDetail(expected, deferOutcome = deferOutcome, now = now)
+                } else {
+                    ""
+                }
             checks += withUpToAnswerMark(
                 ActivityInPlaceCheck(
                     entityId = entityId,
@@ -1369,7 +1673,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                     outcomeDetail =
                         "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=$result$detail" +
                             (conflictField?.let { ";field=${it.wireValue}" } ?: "") +
-                            readAnchorDetail(readAnchor) +
+                            readAnchorDetail(readAnchor) + deferSuffix +
                             webListSuffix(expected, now, readBehindAlways = false) + read.detail,
                     timestampMillis = now,
                     scope = ActivityInPlaceScopeList,
@@ -1378,7 +1682,9 @@ private fun InboxItem.isConversationRow(): Boolean =
                     fetchReason = read.fetchReason ?: "none",
                     resumed = read.resumed,
                     field = conflictField,
+                    converged = partialRead?.adoptedMatches,
                     readAnchor = readAnchor,
+                    arrivalReadPending = if (wasDeferred) true else null,
                 )
             )
         }
@@ -1400,32 +1706,97 @@ private fun InboxItem.isConversationRow(): Boolean =
         jointNoAnchor: Boolean = false,
         /** #raft-architecture:#67 (Tenny 8797581b): [activityReadSeqDetail], appended where the row's values are. */
         readSeqs: String = "",
-    ): ActivityInPlaceCheck? {
-        val expected = expectations[scopeId] ?: return null
+        adoptedRow: InboxItem? = null,
+        servedReadSeq: String? = servedRow.readStateMaxReadSeq,
+    ): ActivityInPlaceCheck? =
+        when (
+            val outcome =
+                checkSyncRowWithDeferral(
+                    scopeId = scopeId,
+                    localRow = localRow,
+                    servedRow = servedRow,
+                    adoptedRow = adoptedRow,
+                    servedReadSeq = servedReadSeq,
+                    readBehind = readBehind,
+                    jointNoAnchor = jointNoAnchor,
+                    readSeqs = readSeqs,
+                )
+        ) {
+            is ActivitySyncRowCheckOutcome.Emit -> outcome.check
+            ActivitySyncRowCheckOutcome.None,
+            is ActivitySyncRowCheckOutcome.Deferred -> null
+        }
+
+    /**
+     * #raft-architecture:#67 (Tenny 2a490857 / 033d9f4b & AndyLok 979bf981): `checkSyncRow` with bounded 10s
+     * arrival-read deferral (`[ActivitySyncRowArrivalReadMaxWaitMillis]`, never extended for 5s/15s/45s backoff
+     * replay) and non-exempt partial-read tagging (`;partial_read_pending=1;partial_read_age_ms=<ms>`).
+     *
+     * Every deferred settlement (`matched` / `timeout` / `conflict` / `dropped`), every `arrival_read_dropped`,
+     * and every `partial_read_pending` check is emitted at `sampleRate = 1`.
+     */
+    fun checkSyncRowWithDeferral(
+        scopeId: String,
+        localRow: InboxItem?,
+        servedRow: InboxItem,
+        adoptedRow: InboxItem? = null,
+        servedReadSeq: String? = servedRow.readStateMaxReadSeq,
+        readBehind: Boolean = false,
+        jointNoAnchor: Boolean = false,
+        /** #raft-architecture:#67 (Tenny 8797581b): [activityReadSeqDetail], appended where the row's values are. */
+        readSeqs: String = "",
+        /**
+         * Highest seq of a pending/in-flight/replaying (or newly acked but read-model-behind) arrival read for
+         * [scopeId]; null when none covers the row. Only considered when `expected.readOnArrival == true`.
+         */
+        pendingArrivalReadSeq: Long? = null,
+        /** False when settling at the 10s hard cap, on arrival-read drop, or on post-ack re-check. */
+        allowDeferral: Boolean = true,
+        /** Explicit `arrival_read_defer_outcome` override (`timeout` or `dropped`) when settled externally. */
+        deferOutcomeOverride: String? = null,
+    ): ActivitySyncRowCheckOutcome {
+        val expected = expectations[scopeId] ?: return ActivitySyncRowCheckOutcome.None
         val now = nowMillis()
         val read = ActivityInPlaceRead(fetchReason = "sync_inbox_rows", resumed = false)
-        if (now > expected.until) {
+        val forcedSettle = deferOutcomeOverride != null
+        if (!forcedSettle && now > expected.until) {
             expectations.remove(scopeId)
-            if (expected.hasLocalRow && (localRow == null || localRow.latestActivitySeq != expected.seq)) return null
-            return expiredCheck(localRow?.key ?: servedRow.key, expected, now, backend = null, read = read, scope = ActivityInPlaceScopeSyncRow)
+            if (expected.hasLocalRow && (localRow == null || localRow.latestActivitySeq != expected.seq)) {
+                return ActivitySyncRowCheckOutcome.None
+            }
+            return expiredCheck(
+                localRow?.key ?: servedRow.key,
+                expected,
+                now,
+                backend = null,
+                read = read,
+                scope = ActivityInPlaceScopeSyncRow,
+            )?.let(ActivitySyncRowCheckOutcome::Emit) ?: ActivitySyncRowCheckOutcome.None
         }
         val result: String
         val detail: String
         var servedAheadDrift = false
         var driftList: List<String> = emptyList()
+        var timedOutArrivalRead = false
+        var partialRead: PartialReadEvaluation? = null
         if (!expected.hasLocalRow) {
             result = "appeared"
             driftList = listOf("appeared")
             detail = ";served_unread=${servedRow.unreadCount}"
-        } else if (localRow == null || localRow.latestActivitySeq != expected.seq) {
+        } else if (localRow == null || (!forcedSettle && localRow.latestActivitySeq != expected.seq)) {
             expectations.remove(scopeId)
-            return null
+            return ActivitySyncRowCheckOutcome.None
         } else {
-            val seqOrder = compareActivitySeq(servedRow.latestActivitySeq, expected.seq)
-            if (seqOrder < 0) return null
-            if (readBehind) {
+            val seqOrder =
+                if (forcedSettle) {
+                    0
+                } else {
+                    compareActivitySeq(servedRow.latestActivitySeq, expected.seq)
+                }
+            if (seqOrder < 0) return ActivitySyncRowCheckOutcome.None
+            if (!forcedSettle && readBehind) {
                 expected.readBehind += 1
-                return null
+                return ActivitySyncRowCheckOutcome.None
             }
             val drift =
                 buildList {
@@ -1435,23 +1806,73 @@ private fun InboxItem.isConversationRow(): Boolean =
             driftList = drift
             val servedAheadOnly = seqOrder > 0 && drift.isEmpty()
             servedAheadDrift = seqOrder > 0 && !servedAheadOnly
+            val targetSeq = expected.seq?.toLongOrNull()
+            if (!servedAheadDrift && drift.isNotEmpty() && expected.readOnArrival &&
+                expected.arrivalReadDropped == null && targetSeq != null &&
+                pendingArrivalReadSeq != null && pendingArrivalReadSeq >= targetSeq
+            ) {
+                val deadline = expected.arrivalReadDeferDeadline ?: (expected.at + ActivitySyncRowArrivalReadMaxWaitMillis)
+                if (allowDeferral && now < deadline) {
+                    expected.arrivalReadDeferredCount += 1
+                    if (expected.arrivalReadFirstDeferredAt == null) expected.arrivalReadFirstDeferredAt = now
+                    expected.arrivalReadHeldSeq = maxOf(expected.arrivalReadHeldSeq ?: pendingArrivalReadSeq, pendingArrivalReadSeq)
+                    expected.arrivalReadDeferDeadline = deadline
+                    return ActivitySyncRowCheckOutcome.Deferred(
+                        scopeId = scopeId,
+                        targetSeq = targetSeq,
+                        heldReadSeq = expected.arrivalReadHeldSeq!!,
+                        deadlineMillis = deadline,
+                        deferredCount = expected.arrivalReadDeferredCount,
+                    )
+                }
+                if (expected.arrivalReadHeldSeq == null) expected.arrivalReadHeldSeq = pendingArrivalReadSeq
+                if (now >= deadline) timedOutArrivalRead = true
+            }
+            if (!servedAheadDrift && !forcedSettle) {
+                partialRead =
+                    evaluatePartialRead(
+                        scopeId = scopeId,
+                        localRow = localRow,
+                        servedRow = servedRow,
+                        adoptedRow = adoptedRow,
+                        servedReadSeq = servedReadSeq,
+                        drift = drift,
+                        now = now,
+                    )
+            }
             result =
                 when {
                     servedAheadDrift -> "served_ahead"
+                    partialRead?.settledAsNoop == true -> ActivityPartialReadSettledResult
                     drift.isEmpty() -> "match"
                     else -> drift.joinToString("+")
                 }
             detail =
                 ";unread=${localRow.unreadCount}/${servedRow.unreadCount}" +
                     ";mention=${if (localRow.hasMention) 1 else 0}/${if (servedRow.hasMention) 1 else 0}" +
-                    (if (servedAheadOnly) ";served_ahead=1" else "") + readSeqs
+                    (if (servedAheadOnly) ";served_ahead=1" else "") + readSeqs +
+                    (partialRead?.detail ?: "")
         }
         expectations.remove(scopeId)
+        if (partialRead?.clearAfterCheck == true) partialReads.remove(scopeId)
+        val wasDeferred = expected.arrivalReadDeferredCount > 0 || timedOutArrivalRead || deferOutcomeOverride != null
         if (servedAheadDrift) {
             val checkId = nextCheckId()
             val field = classifyInPlaceDriftField(driftList) ?: ActivityInPlaceDriftField.Unread
             val entityId = localRow?.key ?: servedRow.key
             val readAnchor = readAnchorOrNull(jointNoAnchor)
+            val deferSuffix =
+                if (wasDeferred) {
+                    arrivalReadDeferralDetail(
+                        expected,
+                        deferOutcome =
+                            deferOutcomeOverride
+                                ?: if (expected.arrivalReadDropped != null) ActivityArrivalReadDeferDropped else ActivityArrivalReadDeferConflict,
+                        now = now,
+                    )
+                } else {
+                    ""
+                }
             rememberServedAheadFollowup(
                 scopeId = scopeId,
                 checkId = checkId,
@@ -1466,58 +1887,83 @@ private fun InboxItem.isConversationRow(): Boolean =
                 readAnchor = readAnchor,
                 now = now,
             )
-            return ActivityInPlaceCheck(
-                entityId = entityId,
-                trigger = expected.trigger,
-                rowExisted = expected.existed,
-                result = "served_ahead",
-                outcome = ActivityInPlaceCheckOutcome.Noop,
-                sampleRate = 1,
-                outcomeDetail =
-                    "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=served_ahead" +
-                        "$detail;served_ahead_drift=${driftList.joinToString("+")};field=${field.wireValue};check_id=$checkId" +
-                        readAnchorDetail(readAnchor) +
-                        webListSuffix(expected, now, readBehindAlways = false) + read.detail,
-                timestampMillis = now,
-                scope = ActivityInPlaceScopeSyncRow,
-                reread = expected.reread,
-                backend = null,
-                fetchReason = read.fetchReason ?: "none",
-                resumed = read.resumed,
-                field = field,
-                checkId = checkId,
-                readAnchor = readAnchor,
+            return ActivitySyncRowCheckOutcome.Emit(
+                ActivityInPlaceCheck(
+                    entityId = entityId,
+                    trigger = expected.trigger,
+                    rowExisted = expected.existed,
+                    result = "served_ahead",
+                    outcome = ActivityInPlaceCheckOutcome.Noop,
+                    sampleRate = 1,
+                    outcomeDetail =
+                        "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=served_ahead" +
+                            "$detail;served_ahead_drift=${driftList.joinToString("+")};field=${field.wireValue};check_id=$checkId" +
+                            readAnchorDetail(readAnchor) + deferSuffix +
+                            webListSuffix(expected, now, readBehindAlways = false) + read.detail,
+                    timestampMillis = now,
+                    scope = ActivityInPlaceScopeSyncRow,
+                    reread = expected.reread,
+                    backend = null,
+                    fetchReason = read.fetchReason ?: "none",
+                    resumed = read.resumed,
+                    field = field,
+                    checkId = checkId,
+                    readAnchor = readAnchor,
+                    arrivalReadPending = if (wasDeferred) true else null,
+                )
             )
         }
         val agrees =
             result == "match" ||
+                result == ActivityPartialReadSettledResult ||
                 (result == "appeared" && expected.reread != ActivityInPlaceRereadUnfollowed)
         val entityId = localRow?.key ?: servedRow.key
-        val sampled = agrees && expected.arrivalReadDropped == null && !awaitsFullJudgment(entityId)
-        if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) return null
+        val sampled =
+            agrees && !wasDeferred && expected.arrivalReadDropped == null && partialRead == null && !awaitsFullJudgment(entityId)
+        if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) return ActivitySyncRowCheckOutcome.None
         val conflictField = if (agrees) null else classifyInPlaceDriftField(driftList)
         val readAnchor = readAnchorOrNull(jointNoAnchor)
-        return withUpToAnswerMark(ActivityInPlaceCheck(
-            entityId = entityId,
-            trigger = expected.trigger,
-            rowExisted = expected.existed,
-            result = result,
-            outcome = if (agrees) ActivityInPlaceCheckOutcome.Noop else ActivityInPlaceCheckOutcome.Conflict,
-            sampleRate = if (sampled) ActivityInPlaceNoopSample else 1,
-            outcomeDetail =
-                "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=$result$detail" +
-                    (conflictField?.let { ";field=${it.wireValue}" } ?: "") +
-                    readAnchorDetail(readAnchor) +
-                    webListSuffix(expected, now, readBehindAlways = false) + read.detail,
-            timestampMillis = now,
-            scope = ActivityInPlaceScopeSyncRow,
-            reread = expected.reread,
-            backend = null,
-            fetchReason = read.fetchReason ?: "none",
-            resumed = read.resumed,
-            field = conflictField,
-            readAnchor = readAnchor,
-        ))
+        val deferSuffix =
+            if (wasDeferred) {
+                val deferOutcome =
+                    deferOutcomeOverride
+                        ?: when {
+                            expected.arrivalReadDropped != null -> ActivityArrivalReadDeferDropped
+                            timedOutArrivalRead -> ActivityArrivalReadDeferTimeout
+                            agrees -> ActivityArrivalReadDeferMatched
+                            else -> ActivityArrivalReadDeferConflict
+                        }
+                arrivalReadDeferralDetail(expected, deferOutcome = deferOutcome, now = now)
+            } else {
+                ""
+            }
+        return ActivitySyncRowCheckOutcome.Emit(
+            withUpToAnswerMark(
+                ActivityInPlaceCheck(
+                    entityId = entityId,
+                    trigger = expected.trigger,
+                    rowExisted = expected.existed,
+                    result = result,
+                    outcome = if (agrees) ActivityInPlaceCheckOutcome.Noop else ActivityInPlaceCheckOutcome.Conflict,
+                    sampleRate = if (sampled) ActivityInPlaceNoopSample else 1,
+                    outcomeDetail =
+                        "trigger=${expected.trigger.wireValue};existed=${if (expected.existed) 1 else 0};result=$result$detail" +
+                            (conflictField?.let { ";field=${it.wireValue}" } ?: "") +
+                            readAnchorDetail(readAnchor) + deferSuffix +
+                            webListSuffix(expected, now, readBehindAlways = false) + read.detail,
+                    timestampMillis = now,
+                    scope = ActivityInPlaceScopeSyncRow,
+                    reread = expected.reread,
+                    backend = null,
+                    fetchReason = read.fetchReason ?: "none",
+                    resumed = read.resumed,
+                    field = conflictField,
+                    converged = partialRead?.adoptedMatches,
+                    readAnchor = readAnchor,
+                    arrivalReadPending = if (wasDeferred) true else null,
+                )
+            )
+        )
     }
 
     /**
@@ -1691,12 +2137,38 @@ private fun InboxItem.isConversationRow(): Boolean =
                 "$detail;behind_exhausted=1",
             ) to null
         }
-        val sampled = agrees && audit == null && !upToAnswer && !awaitsFullJudgment(local.key)
+        val partialRead =
+            if (!upToAnswer) {
+                local.inPlaceScopeId()?.let { scopeId ->
+                    evaluatePartialRead(
+                        scopeId = scopeId,
+                        localRow = local,
+                        servedRow = judged,
+                        adoptedRow = merged ?: served,
+                        servedReadSeq = servedReadSeq,
+                        drift = drift,
+                        now = now,
+                    )
+                }
+            } else {
+                null
+            }
+        if (partialRead?.clearAfterCheck == true) {
+            local.inPlaceScopeId()?.let(partialReads::remove)
+        }
+        val settledAgrees = agrees || partialRead?.settledAsNoop == true
+        val sampled = settledAgrees && audit == null && !upToAnswer && partialRead == null && !awaitsFullJudgment(local.key)
         if (sampled && noopChecks++ % ActivityInPlaceNoopSample != 0L) return null to null
-        val result = (if (agrees) "match" else drift.joinToString("+")) + if (upToAnswer) "_up_to_answer" else ""
-        val conflictField = if (agrees) null else classifyInPlaceDriftField(drift)
+        val result =
+            when {
+                partialRead?.settledAsNoop == true -> ActivityPartialReadSettledResult
+                drift.isEmpty() -> "match"
+                else -> drift.joinToString("+")
+            } + if (upToAnswer) "_up_to_answer" else ""
+        val conflictField = if (settledAgrees) null else classifyInPlaceDriftField(drift)
         val fullDetail =
             detail +
+                (partialRead?.detail ?: "") +
                 (conflictField?.let { ";field=${it.wireValue}" } ?: "") +
                 if (upToAnswer) ";answer_behind=1;merged=${judged.unreadCount}/${judgedSeq ?: "-"}$mergeNote" else ""
         val check =
@@ -1704,7 +2176,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 entityId = local.key,
                 trigger = trigger,
                 // A check up to an older answer is never a conflict, its drift included: read by its result (Tenny 56812907).
-                outcome = if (agrees || upToAnswer) ActivityInPlaceCheckOutcome.Noop else ActivityInPlaceCheckOutcome.Conflict,
+                outcome = if (settledAgrees || upToAnswer) ActivityInPlaceCheckOutcome.Noop else ActivityInPlaceCheckOutcome.Conflict,
                 result = result,
                 detail = fullDetail,
                 sampleRate = if (sampled) ActivityInPlaceNoopSample else 1,
@@ -1712,6 +2184,7 @@ private fun InboxItem.isConversationRow(): Boolean =
                 notJudgedCause = null,
                 now = now,
                 field = conflictField,
+                converged = partialRead?.adoptedMatches,
                 readAnchor = readAnchor,
             )
         return withUpToAnswerMark(check) to if (upToAnswer && audit != null) ActivityAuditFollowupAsk(ActivityAuditFollowupOrigin.Behind, detail) else null
@@ -1748,6 +2221,7 @@ private fun InboxItem.isConversationRow(): Boolean =
         now: Long,
         field: ActivityInPlaceDriftField? = null,
         checkId: String? = null,
+        converged: Boolean? = null,
         readAnchor: String? = null,
     ): ActivityInPlaceCheck =
         ActivityInPlaceCheck(
@@ -1766,6 +2240,7 @@ private fun InboxItem.isConversationRow(): Boolean =
             notJudgedCause = notJudgedCause,
             field = field,
             checkId = checkId,
+            converged = converged,
             readAnchor = readAnchor,
         )
 

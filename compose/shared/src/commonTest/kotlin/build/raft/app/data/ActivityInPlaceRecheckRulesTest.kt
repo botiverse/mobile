@@ -4,6 +4,7 @@ import build.raft.app.model.MessageSystemProvenance
 import build.raft.app.model.MessageType
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -247,5 +248,396 @@ class ActivityInPlaceRecheckRulesTest {
         driftCheck.noteReadAck("channel-1", maxReadSeq = 14L)
         val cleared = driftCheck.checkSyncRow("channel-1", row, row.copy(unreadCount = 2))!!
         assertNull(cleared.fields()["arrival_read_dropped"], cleared.outcomeDetail)
+    }
+
+    @Test
+    fun checkSyncRowWithDeferralRespectsTenSecondCapAndEmitsCountableTelemetry() {
+        var now = 1_000L
+        val driftCheck = ActivityInPlaceDriftCheck(nowMillis = { now })
+        val local = channelRow.copy(latestActivitySeq = "14", unreadCount = 0)
+        val servedUnread = local.copy(unreadCount = 1, readStateMaxReadSeq = "10")
+        val servedMatched = local.copy(unreadCount = 0, readStateMaxReadSeq = "14")
+
+        // 1. Defers within 10s when readOnArrival=true and pendingArrivalReadSeq covers targetSeq.
+        driftCheck.notePatched(local, InboxRefreshTrigger.MessageNew, readOnArrival = true)
+        now = 1_300L
+        val deferred =
+            driftCheck.checkSyncRowWithDeferral(
+                scopeId = "channel-1",
+                localRow = local,
+                servedRow = servedUnread,
+                pendingArrivalReadSeq = 14L,
+            )
+        assertTrue(deferred is ActivitySyncRowCheckOutcome.Deferred, "expected deferral: $deferred")
+        assertEquals(11_000L, (deferred as ActivitySyncRowCheckOutcome.Deferred).deadlineMillis)
+        assertEquals(1, deferred.deferredCount)
+
+        // When a subsequent sync row agrees within 10s, emits match at sampleRate=1 with countable deferral telemetry.
+        now = 3_500L
+        val settled =
+            driftCheck.checkSyncRowWithDeferral(
+                scopeId = "channel-1",
+                localRow = local,
+                servedRow = servedMatched,
+                pendingArrivalReadSeq = null,
+            )
+        assertTrue(settled is ActivitySyncRowCheckOutcome.Emit)
+        val matchCheck = (settled as ActivitySyncRowCheckOutcome.Emit).check
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, matchCheck.outcome)
+        assertEquals("match", matchCheck.result)
+        assertEquals(1, matchCheck.sampleRate)
+        assertEquals(true, matchCheck.arrivalReadPending)
+        assertEquals("true", matchCheck.stateTransitionTraceAttrs()["inbox.inplace.arrival_read_pending"].toString().trim('"'))
+        assertEquals("1", matchCheck.fields()["arrival_read_pending"])
+        assertEquals("1", matchCheck.fields()["arrival_read_deferred"])
+        assertEquals("2200", matchCheck.fields()["arrival_read_defer_ms"])
+        assertEquals(ActivityArrivalReadDeferMatched, matchCheck.fields()["arrival_read_defer_outcome"])
+        assertEquals("14", matchCheck.fields()["held_read_seq"])
+
+        // 2. Continuous live messages on the same open conversation MUST NOT extend the 10s hard cap.
+        now = 20_000L
+        driftCheck.notePatched(local, InboxRefreshTrigger.MessageNew, readOnArrival = true)
+        now = 20_500L
+        val firstDefer =
+            driftCheck.checkSyncRowWithDeferral(
+                scopeId = "channel-1",
+                localRow = local,
+                servedRow = servedUnread,
+                pendingArrivalReadSeq = 14L,
+            ) as ActivitySyncRowCheckOutcome.Deferred
+        assertEquals(30_000L, firstDefer.deadlineMillis)
+
+        // Newer message seq 15 arrives at t=26s: deadline remains 30_000L, NOT 36_000L.
+        now = 26_000L
+        val local15 = local.copy(latestActivitySeq = "15")
+        driftCheck.notePatched(local15, InboxRefreshTrigger.MessageNew, readOnArrival = true)
+        now = 30_000L
+        val timedOut =
+            driftCheck.checkSyncRowWithDeferral(
+                scopeId = "channel-1",
+                localRow = local15,
+                servedRow = local15.copy(unreadCount = 2, readStateMaxReadSeq = "10"),
+                readSeqs = activityReadSeqDetail(15L, "10", pendingReplay = true),
+                pendingArrivalReadSeq = 15L,
+            ) as ActivitySyncRowCheckOutcome.Emit
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, timedOut.check.outcome)
+        assertEquals(1, timedOut.check.sampleRate)
+        assertEquals(true, timedOut.check.arrivalReadPending)
+        assertEquals(ActivityArrivalReadDeferTimeout, timedOut.check.fields()["arrival_read_defer_outcome"])
+        assertEquals("1", timedOut.check.fields()["pending_replay"])
+    }
+
+    @Test
+    fun partialReadTagsAgeAndOnlySettlesWhenHigherLocalCountAdoptsServerTruth() {
+        var now = 10_000L
+        val driftCheck = ActivityInPlaceDriftCheck(nowMillis = { now })
+        val local3 = channelRow.copy(latestActivitySeq = "20", unreadCount = 3)
+        val served2 = local3.copy(unreadCount = 2, readStateMaxReadSeq = "18")
+
+        // Partial read to seq 18 (< 20) leaves local at 3.
+        driftCheck.notePatched(local3, InboxRefreshTrigger.MessageNew)
+        driftCheck.notePartialReadPending("channel-1", readSeq = 18L)
+
+        // Intermediate answer still behind partial read (maxReadSeq=10, unread=3) keeps partialReadPending & original startedAtMillis.
+        now = 15_000L
+        val preSettle =
+            driftCheck.checkSyncRow(
+                scopeId = "channel-1",
+                localRow = local3,
+                servedRow = local3.copy(readStateMaxReadSeq = "10"),
+                adoptedRow = local3,
+                servedReadSeq = "10",
+            )!!
+        assertEquals("match", preSettle.result)
+        assertEquals(1, preSettle.sampleRate)
+        assertEquals("5000", preSettle.fields()["partial_read_age_ms"])
+
+        // 25s after partial read started, server delivers reduced count (2) and mobile adopts 2 -> partial_read_settled (Noop, sampleRate=1).
+        now = 35_000L
+        driftCheck.notePatched(local3, InboxRefreshTrigger.MessageNew)
+        val settled =
+            driftCheck.checkSyncRow(
+                scopeId = "channel-1",
+                localRow = local3,
+                servedRow = served2,
+                adoptedRow = served2,
+                servedReadSeq = "18",
+            )!!
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, settled.outcome)
+        assertEquals(ActivityPartialReadSettledResult, settled.result)
+        assertEquals(1, settled.sampleRate)
+        assertEquals(true, settled.converged)
+        assertEquals("3/2", settled.fields()["unread"])
+        assertEquals("1", settled.fields()["partial_read_pending"])
+        assertEquals("25000", settled.fields()["partial_read_age_ms"])
+        assertEquals("1", settled.fields()["partial_read_converged"])
+
+        // Tag cleared once settled: next check has no partial_read_pending.
+        driftCheck.notePatched(served2, InboxRefreshTrigger.MessageNew)
+        val afterClear = driftCheck.checkSyncRow("channel-1", served2, served2.copy(unreadCount = 4))!!
+        assertNull(afterClear.fields()["partial_read_pending"])
+
+        // Post-adoption still mismatched (adopted stays 3 vs served 2) -> Conflict with partial_read_converged=0!
+        now = 50_000L
+        driftCheck.notePatched(local3, InboxRefreshTrigger.MessageNew)
+        driftCheck.notePartialReadPending("channel-1", readSeq = 18L)
+        now = 58_000L
+        val stillMismatched =
+            driftCheck.checkSyncRow(
+                scopeId = "channel-1",
+                localRow = local3,
+                servedRow = served2,
+                adoptedRow = local3,
+                servedReadSeq = "18",
+            )!!
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, stillMismatched.outcome)
+        assertEquals("unread", stillMismatched.result)
+        assertEquals(1, stillMismatched.sampleRate)
+        assertEquals(false, stillMismatched.converged)
+        assertEquals("1", stillMismatched.fields()["partial_read_pending"])
+        assertEquals("8000", stillMismatched.fields()["partial_read_age_ms"])
+        assertEquals("0", stillMismatched.fields()["partial_read_converged"])
+        assertEquals("3", stillMismatched.fields()["adopted_unread"])
+
+        // Mobile under-counting (local=1 < served=3) is NEVER settled by partial_read_pending -> Conflict!
+        // Reset independent sub-scenario cleanly after verifying unadopted mismatch kept the original startedAtMillis.
+        driftCheck.clearPartialReadPending("channel-1")
+        now = 70_000L
+        val local1 = local3.copy(unreadCount = 1)
+        val served3 = local3.copy(unreadCount = 3, readStateMaxReadSeq = "18")
+        driftCheck.notePatched(local1, InboxRefreshTrigger.MessageNew)
+        driftCheck.notePartialReadPending("channel-1", readSeq = 18L)
+        now = 74_000L
+        val underCounted =
+            driftCheck.checkSyncRow(
+                scopeId = "channel-1",
+                localRow = local1,
+                servedRow = served3,
+                adoptedRow = served3,
+                servedReadSeq = "18",
+            )!!
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, underCounted.outcome)
+        assertEquals("unread", underCounted.result)
+        assertEquals("1", underCounted.fields()["partial_read_pending"])
+        assertEquals("4000", underCounted.fields()["partial_read_age_ms"])
+
+        // checkRow also tags and settles partial reads cleanly.
+        now = 90_000L
+        driftCheck.notePartialReadPending("channel-1", readSeq = 18L)
+        now = 96_000L
+        val (rowCheck, _) =
+            driftCheck.checkRow(
+                local = local3,
+                served = served2,
+                trigger = InboxRefreshTrigger.PositionAudit,
+                backend = "postgres",
+                audit = ActivityRowAudit(moved = false, followup = null),
+                merged = served2,
+                mergeNote = "",
+                servedReadSeq = "18",
+            )
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, rowCheck!!.outcome)
+        assertEquals(ActivityPartialReadSettledResult, rowCheck.result)
+        assertEquals(true, rowCheck.converged)
+        assertEquals("6000", rowCheck.fields()["partial_read_age_ms"])
+        assertEquals("1", rowCheck.fields()["partial_read_converged"])
+    }
+
+    @Test
+    fun partialReadFailsClosedWithoutAdoptedRowAndPrunesOnSettledServeOrTtlExpiry() {
+        var now = 1_000L
+        val driftCheck = ActivityInPlaceDriftCheck(nowMillis = { now })
+        val local3 = channelRow.copy(latestActivitySeq = "20", unreadCount = 3)
+        val served2 = local3.copy(unreadCount = 2, readStateMaxReadSeq = "18")
+
+        // 1. Fail-closed: adoptedRow == null treats row as unadopted (localRow) -> Conflict, never false noop.
+        driftCheck.notePatched(local3, InboxRefreshTrigger.MessageNew)
+        driftCheck.notePartialReadPending("channel-1", readSeq = 18L)
+        now = 5_000L
+        val missingAdopted =
+            driftCheck.checkSyncRow(
+                scopeId = "channel-1",
+                localRow = local3,
+                servedRow = served2,
+                adoptedRow = null,
+                servedReadSeq = "18",
+            )!!
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, missingAdopted.outcome)
+        assertEquals(false, missingAdopted.converged)
+        assertEquals("0", missingAdopted.fields()["partial_read_converged"])
+
+        // 2. reconcilePartialReadSettled clears pending partial read even with no pending expectation,
+        //    so a later unrelated local > served bug stays a real Conflict.
+        driftCheck.reconcilePartialReadSettled("channel-1", servedUnreadCount = 2, servedHasMention = false, servedReadSeq = "18")
+        now = 20_000L
+        driftCheck.notePatched(local3, InboxRefreshTrigger.MessageNew)
+        val realConflict =
+            driftCheck.checkSyncRow(
+                scopeId = "channel-1",
+                localRow = local3,
+                servedRow = served2,
+                adoptedRow = served2,
+                servedReadSeq = "18",
+            )!!
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, realConflict.outcome)
+        assertEquals(null, realConflict.fields()["partial_read_pending"])
+
+        // 3. TTL expiry (> ActivityPartialReadMaxAgeMillis) prevents stale partial read from ever settling a later conflict.
+        now = 30_000L
+        driftCheck.notePartialReadPending("channel-1", readSeq = 18L)
+        now = 30_000L + ActivityPartialReadMaxAgeMillis + 1L
+        driftCheck.notePatched(local3, InboxRefreshTrigger.MessageNew)
+        val expiredTagConflict =
+            driftCheck.checkSyncRow(
+                scopeId = "channel-1",
+                localRow = local3,
+                servedRow = served2,
+                adoptedRow = served2,
+                servedReadSeq = "18",
+            )!!
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, expiredTagConflict.outcome)
+        assertEquals(null, expiredTagConflict.fields()["partial_read_pending"])
+
+        // 4. noteReadAck covering rowLatestSeq clears pending partial read even with no pending expectation.
+        now = 500_000L
+        driftCheck.notePartialReadPending("channel-1", readSeq = 18L)
+        driftCheck.noteReadAck("channel-1", maxReadSeq = 20L, rowLatestSeq = 20L)
+        driftCheck.notePatched(local3, InboxRefreshTrigger.MessageNew)
+        val afterFullAck =
+            driftCheck.checkSyncRow(
+                scopeId = "channel-1",
+                localRow = local3,
+                servedRow = served2,
+                adoptedRow = served2,
+                servedReadSeq = "20",
+            )!!
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, afterFullAck.outcome)
+        assertEquals(null, afterFullAck.fields()["partial_read_pending"])
+    }
+
+    @Test
+    fun genuineNeverEnqueuedMissIsNeverDeferredAndForcedTimeoutSurvivesExpiredTtl() {
+        var now = 1_000L
+        val driftCheck = ActivityInPlaceDriftCheck(nowMillis = { now })
+        val local0 = channelRow.copy(latestActivitySeq = "11", unreadCount = 0)
+        val served1 = local0.copy(unreadCount = 1, readStateMaxReadSeq = "10")
+
+        // 1. Genuine never-enqueued miss: readOnArrival=true, pendingArrivalReadSeq=null -> immediate Conflict.
+        driftCheck.notePatched(local0, InboxRefreshTrigger.MessageNew, readOnArrival = true)
+        now = 1_500L
+        val immediate =
+            driftCheck.checkSyncRowWithDeferral(
+                scopeId = "channel-1",
+                localRow = local0,
+                servedRow = served1,
+                adoptedRow = served1,
+                servedReadSeq = "10",
+                pendingArrivalReadSeq = null,
+            )
+        assertIs<ActivitySyncRowCheckOutcome.Emit>(immediate)
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, immediate.check.outcome)
+        assertEquals(null, immediate.check.arrivalReadPending)
+        assertEquals(null, immediate.check.fields()["arrival_read_defer_outcome"])
+
+        // 2. Forced timeout past the 90s expectation TTL (e.g. device sleep) MUST still emit timeout Conflict, not expired Noop.
+        now = 10_000L
+        driftCheck.notePatched(local0, InboxRefreshTrigger.MessageNew, readOnArrival = true)
+        now = 10_500L
+        val deferred =
+            driftCheck.checkSyncRowWithDeferral(
+                scopeId = "channel-1",
+                localRow = local0,
+                servedRow = served1,
+                adoptedRow = local0,
+                servedReadSeq = "10",
+                pendingArrivalReadSeq = 11L,
+            )
+        assertIs<ActivitySyncRowCheckOutcome.Deferred>(deferred)
+        now = 200_000L // past 90s TTL
+        val forced =
+            driftCheck.checkSyncRowWithDeferral(
+                scopeId = "channel-1",
+                localRow = local0,
+                servedRow = served1,
+                adoptedRow = local0,
+                servedReadSeq = "10",
+                pendingArrivalReadSeq = 11L,
+                allowDeferral = false,
+                deferOutcomeOverride = ActivityArrivalReadDeferTimeout,
+            )
+        assertIs<ActivitySyncRowCheckOutcome.Emit>(forced)
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, forced.check.outcome)
+        assertEquals("unread", forced.check.result)
+        assertEquals(true, forced.check.arrivalReadPending)
+        assertEquals(ActivityArrivalReadDeferTimeout, forced.check.fields()["arrival_read_defer_outcome"])
+    }
+
+    @Test
+    fun listCheckDefersWithinTenSecondCapAndEmitsTimeoutPastCap() {
+        var now = 1_000L
+        val driftCheck = ActivityInPlaceDriftCheck(nowMillis = { now })
+        val local0 = channelRow.copy(latestActivitySeq = "11", unreadCount = 0)
+        val served1 = local0.copy(unreadCount = 1, readStateMaxReadSeq = "10")
+
+        driftCheck.notePatched(local0, InboxRefreshTrigger.MessageNew, readOnArrival = true)
+        now = 1_500L
+        assertIs<ActivitySyncRowCheckOutcome.Deferred>(
+            driftCheck.checkSyncRowWithDeferral(
+                scopeId = "channel-1",
+                localRow = local0,
+                servedRow = served1,
+                adoptedRow = local0,
+                servedReadSeq = "10",
+                pendingArrivalReadSeq = 11L,
+            )
+        )
+
+        // List refresh within 10s cap while arrival read is still pending keeps waiting.
+        now = 5_000L
+        val earlyList =
+            driftCheck.check(
+                local = listOf(local0),
+                served = listOf(served1),
+                adopted = listOf(local0),
+                deferredPendingArrival = { _, _, _ -> 11L },
+            )
+        assertEquals(emptyList(), earlyList)
+
+        // List refresh past 10s cap while arrival read is still pending emits Conflict with outcome=timeout.
+        now = 11_500L
+        val lateList =
+            driftCheck.check(
+                local = listOf(local0),
+                served = listOf(served1),
+                adopted = listOf(local0),
+                deferredPendingArrival = { _, _, _ -> 11L },
+            )
+        assertEquals(1, lateList.size)
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, lateList.single().outcome)
+        assertEquals(true, lateList.single().arrivalReadPending)
+        assertEquals(ActivityArrivalReadDeferTimeout, lateList.single().fields()["arrival_read_defer_outcome"])
+    }
+
+    @Test
+    fun noteInsertedWithReadOnArrivalDefersSyncRowCheck() {
+        var now = 1_000L
+        val driftCheck = ActivityInPlaceDriftCheck(nowMillis = { now })
+        val insertedRow = channelRow.copy(latestActivitySeq = "15", unreadCount = 0)
+        val servedUnread = insertedRow.copy(unreadCount = 1, readStateMaxReadSeq = "10")
+
+        driftCheck.noteInserted(insertedRow, InboxRefreshTrigger.ThreadReply, readOnArrival = true)
+        now = 1_400L
+        val deferred =
+            driftCheck.checkSyncRowWithDeferral(
+                scopeId = "channel-1",
+                localRow = insertedRow,
+                servedRow = servedUnread,
+                adoptedRow = insertedRow,
+                servedReadSeq = "10",
+                pendingArrivalReadSeq = 15L,
+            )
+        assertIs<ActivitySyncRowCheckOutcome.Deferred>(deferred)
+        assertEquals(15L, deferred.targetSeq)
+        assertEquals(11_000L, deferred.deadlineMillis)
     }
 }

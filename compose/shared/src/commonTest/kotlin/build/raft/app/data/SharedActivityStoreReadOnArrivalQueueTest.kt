@@ -101,21 +101,48 @@ class SharedActivityStoreReadOnArrivalQueueTest {
         readOnSightThrough: (String) -> Long? = { null },
         syncInboxRows: Boolean = false,
         withPendingStore: Boolean = false,
+        initialRowOverride: InboxItem? = null,
+        rowLoadAnswer: (() -> List<InboxItem>)? = null,
+        forwardReadResults: Boolean = false,
     ): Fixture {
         val readRepo = GatedReadReceiptRepository(gated)
         val pendingStore = if (withPendingStore) ReadReceiptPendingStore(InMemoryRaftKeyValueStore()) else null
+        lateinit var storeRef: SharedActivityStore
         val coordinator =
             ReadReceiptCoordinator(
                 scope = backgroundScope,
                 repository = readRepo,
                 pendingStore = pendingStore,
+                onResult = { request, result ->
+                    if (forwardReadResults) {
+                        val content = (result as? DataResult.Content)?.data
+                        storeRef.dispatch(
+                            SharedActivityIntent.ApplyReadReceiptResult(
+                                request = request,
+                                succeeded = result is DataResult.Content,
+                                maxReadSeq = content?.maxReadSeq ?: content?.seq,
+                                readSeq = content?.readSeq,
+                                readStateVersion = content?.readStateVersion,
+                            )
+                        )
+                    }
+                },
             )
         val registry = ConversationReadOnSight()
         reading?.let { registry.show(page, it) }
         val foreground = MutableStateFlow(true)
         val checks = mutableListOf<ActivityInPlaceCheck>()
-        val row = activityItem("channel-1").copy(latestActivitySeq = "10", readStateLatestActivitySeq = "10")
-        val inbox = FakeInboxRepository(initialSnapshots = listOf(snapshot(listOf(row))) + laterRows.map { snapshot(listOf(it)) })
+        val row = initialRowOverride ?: activityItem("channel-1").copy(latestActivitySeq = "10", readStateLatestActivitySeq = "10")
+        val baseInbox = FakeInboxRepository(initialSnapshots = listOf(snapshot(listOf(row))) + laterRows.map { snapshot(listOf(it)) })
+        val inbox =
+            if (rowLoadAnswer == null) {
+                baseInbox
+            } else {
+                object : InboxRepository by baseInbox {
+                    override suspend fun loadRows(serverId: ServerId, rowIds: List<String>): DataResult<InboxSnapshot> =
+                        DataResult.Content(snapshot(rowLoadAnswer()))
+                }
+            }
         val store =
             activityStore(
                 scope = backgroundScope,
@@ -133,14 +160,20 @@ class SharedActivityStoreReadOnArrivalQueueTest {
                 readOnSightThrough = readOnSightThrough,
                 appForeground = foreground,
             )
+        storeRef = store
         store.updateRuntimeIntegrations(readReceiptCoordinator = coordinator)
         // As the app does: the coordinator's final failures reach the list.
         backgroundScope.launch {
             coordinator.failures.collect { store.dispatch(SharedActivityIntent.ApplyReadReceiptFailure(it.request)) }
         }
+        if (forwardReadResults) {
+            backgroundScope.launch {
+                coordinator.predictions.collect { store.dispatch(SharedActivityIntent.ApplyReadReceiptPrediction(it)) }
+            }
+        }
         store.dispatch(SharedActivityIntent.LoadInitial)
         runCurrent()
-        return Fixture(store, readRepo, coordinator, registry, foreground, inbox, checks)
+        return Fixture(store, readRepo, coordinator, registry, foreground, baseInbox, checks)
     }
 
     private fun syncChanges(vararg changes: String): List<RaftSyncInboxRowChange> =
@@ -509,21 +542,34 @@ class SharedActivityStoreReadOnArrivalQueueTest {
         assertEquals(mapOf(channel to 11L), f.coordinator.pendingReadSeqs(owner), "outbox retains seq 11")
         assertEquals(mapOf(channel to 11L), f.coordinator.pendingReplayReadSeqs(owner), "backoff read flagged as pending replay")
 
-        // sync_inbox_rows arrives before the 5s replay fires: must report sent_read_seq=11 + pending_replay=1.
+        // sync_inbox_rows arrives at t=500ms while seq 11 sits in 5s retry backoff:
+        // PR 2 defers up to the 10s hard cap, and MUST NOT extend the cap for 5s/15s/45s retry backoff.
         f.store.applySyncInboxRows(
             "server-1",
             syncChanges(syncInboxRowUpsert(1, "channel-1", syncInboxChannelRow("channel-1", "11", unread = 1, maxReadSeq = "10"))),
         )
-        val conflict = f.checks.single()
+        assertTrue(
+            f.checks.none { it.scope == ActivityInPlaceScopeSyncRow },
+            "within 10s cap: sync_row verdict is deferred while outbox replay waits",
+        )
+
+        // Advance to the 10s hard cap (5s retry also returns 503 -> enters 15s backoff, past 10s cap).
+        f.readRepo.ungate()
+        wait(ActivitySyncRowArrivalReadMaxWaitMillis)
+        val conflict = f.checks.single { it.scope == ActivityInPlaceScopeSyncRow }
         assertEquals(ActivityInPlaceCheckOutcome.Conflict, conflict.outcome)
         assertEquals("unread", conflict.result)
+        assertEquals(1, conflict.sampleRate)
+        assertEquals(true, conflict.arrivalReadPending)
         assertTrue(";sent_read_seq=11;" in conflict.outcomeDetail || conflict.outcomeDetail.endsWith(";sent_read_seq=11"), conflict.outcomeDetail)
+        assertTrue(";arrival_read_pending=1;" in conflict.outcomeDetail, conflict.outcomeDetail)
+        assertTrue(";arrival_read_defer_outcome=timeout" in conflict.outcomeDetail, conflict.outcomeDetail)
         assertTrue(";served_read_seq=10" in conflict.outcomeDetail, conflict.outcomeDetail)
         assertTrue(";pending_replay=1" in conflict.outcomeDetail, conflict.outcomeDetail)
 
-        // Replay succeeds after 5s backoff -> outbox cleared, acknowledgedSeqs raised, no longer pending_replay.
+        // Replay succeeds after 15s backoff (5s retry already failed at t=5.5s during the 10s cap) -> outbox cleared.
         f.readRepo.readAnswer = null
-        wait(readReceiptReplayRetryDelayMillis(1) + 500L)
+        wait(readReceiptReplayRetryDelayMillis(2) + 500L)
         assertEquals(emptyMap(), f.coordinator.pendingReadSeqs(owner))
         assertEquals(emptyMap(), f.coordinator.pendingReplayReadSeqs(owner))
         assertEquals(mapOf(channel to 11L), f.coordinator.acknowledgedReadSeqs(owner))
@@ -670,7 +716,7 @@ class SharedActivityStoreReadOnArrivalQueueTest {
             "server-1",
             syncChanges(syncInboxRowUpsert(3, "channel-1", syncInboxChannelRow("channel-1", "11", unread = 1, maxReadSeq = "10"))),
         )
-        val check = f.checks.single()
+        val check = f.checks.single { it.scope == ActivityInPlaceScopeSyncRow }
         assertEquals(1, check.sampleRate)
         assertTrue(";arrival_read_dropped=marked_unread" in check.outcomeDetail, check.outcomeDetail)
     }
@@ -799,5 +845,394 @@ class SharedActivityStoreReadOnArrivalQueueTest {
         val listed = f.store.state.value.items.first { it.key == "channel:channel-unlisted" }
         assertEquals("14", listed.latestActivitySeq)
         assertEquals(1, listed.unreadCount, "replayed absentLive message must count unread after its arrival read was dropped")
+    }
+
+    @Test
+    fun syncRowDeferredDuringCoalesceWindowRechecksAfterAckAndMatchesWithinTenSeconds() = runTest {
+        // Tenny Bucket 1 (#raft-architecture:#67): sync_inbox_rows arrives before arrival read leaves -> deferred ->
+        // read flushes & acks -> post-ack single-row re-check runs and confirms match at sampleRate=1.
+        val rowAt11Read = activityItem("channel-1").copy(latestActivitySeq = "11", unreadCount = 0, readStateMaxReadSeq = "11")
+        val f =
+            fixture(
+                syncInboxRows = true,
+                forwardReadResults = true,
+                rowLoadAnswer = { listOf(rowAt11Read) },
+            )
+
+        f.store.dispatch(live("m-11", seq = 11L))
+        wait(200L)
+        assertEquals(0, f.unread)
+
+        f.store.applySyncInboxRows(
+            "server-1",
+            syncChanges(syncInboxRowUpsert(1, "channel-1", syncInboxChannelRow("channel-1", "11", unread = 1, maxReadSeq = "10"))),
+        )
+        assertTrue(f.checks.none { it.scope == ActivityInPlaceScopeSyncRow }, "deferred during coalesce window")
+
+        // Arrival read flushes at 500ms, acks, then post-ack recheck runs after 1500ms (< 10s cap).
+        wait(ActivityReadOnArrivalQuietMillis + ActivityRowRereadDelayMillis + 200L)
+        val check = f.checks.single { it.scope == ActivityInPlaceScopeSyncRow }
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, check.outcome)
+        assertEquals("match", check.result)
+        assertEquals(1, check.sampleRate)
+        assertEquals(true, check.arrivalReadPending)
+        assertTrue(";arrival_read_pending=1;" in check.outcomeDetail, check.outcomeDetail)
+        assertTrue(";arrival_read_deferred=1;" in check.outcomeDetail, check.outcomeDetail)
+        assertTrue(";arrival_read_defer_outcome=matched;" in check.outcomeDetail, check.outcomeDetail)
+        assertTrue(";held_read_seq=11" in check.outcomeDetail, check.outcomeDetail)
+    }
+
+    @Test
+    fun syncRowDeferredRecheckAfterAckStillDisagreeingEmitsConflict() = runTest {
+        // Tenny condition 1: deferral is NOT exemption — if server still disagrees after ack, emit Conflict.
+        val rowAt11StillUnread = activityItem("channel-1").copy(latestActivitySeq = "11", unreadCount = 1, readStateMaxReadSeq = "11")
+        val f =
+            fixture(
+                syncInboxRows = true,
+                forwardReadResults = true,
+                rowLoadAnswer = { listOf(rowAt11StillUnread) },
+            )
+
+        f.store.dispatch(live("m-11", seq = 11L))
+        wait(200L)
+        f.store.applySyncInboxRows(
+            "server-1",
+            syncChanges(syncInboxRowUpsert(1, "channel-1", syncInboxChannelRow("channel-1", "11", unread = 1, maxReadSeq = "10"))),
+        )
+        assertTrue(f.checks.none { it.scope == ActivityInPlaceScopeSyncRow })
+
+        wait(ActivityReadOnArrivalQuietMillis + ActivityRowRereadDelayMillis + 200L)
+        val conflict = f.checks.single { it.scope == ActivityInPlaceScopeSyncRow }
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, conflict.outcome)
+        assertEquals("unread", conflict.result)
+        assertEquals(1, conflict.sampleRate)
+        assertEquals(true, conflict.arrivalReadPending)
+        assertTrue(";arrival_read_defer_outcome=conflict;" in conflict.outcomeDetail, conflict.outcomeDetail)
+    }
+
+    @Test
+    fun syncRowDeferredCheckSettlesImmediatelyOnMissedMessagesDrop() = runTest {
+        // Tenny Bucket 3: deferred sync_row check settles immediately when held arrival read drops for missed_messages.
+        val f = fixture(syncInboxRows = true, readOnSightThrough = { 10L })
+
+        f.store.dispatch(live("m-14", seq = 14L))
+        wait(200L)
+        f.store.applySyncInboxRows(
+            "server-1",
+            syncChanges(syncInboxRowUpsert(1, "channel-1", syncInboxChannelRow("channel-1", "14", unread = 1, maxReadSeq = "10"))),
+        )
+        assertTrue(f.checks.none { it.scope == ActivityInPlaceScopeSyncRow }, "deferred while waiting on gap fill")
+
+        // Gap fill fails after 5s -> drops arrival read -> immediately settles deferred check as dropped + retracts local unread.
+        wait(ActivityReadOnArrivalUnfilledMillis + ActivityReadOnArrivalQuietMillis)
+        assertEquals(1, f.unread, "suppressed unread retracted immediately")
+        val dropped = f.checks.single { it.scope == ActivityInPlaceScopeSyncRow }
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, dropped.outcome)
+        assertEquals(1, dropped.sampleRate)
+        assertEquals(true, dropped.arrivalReadPending)
+        assertTrue(";arrival_read_dropped=missed_messages" in dropped.outcomeDetail, dropped.outcomeDetail)
+        assertTrue(";arrival_read_defer_outcome=dropped;" in dropped.outcomeDetail, dropped.outcomeDetail)
+    }
+
+    @Test
+    fun continuousChatterOnOpenConversationCannotExtendTenSecondDeferralCap() = runTest {
+        // Tenny condition 1: continuous arrivals on an open conversation cannot push the 10s deferral deadline forward.
+        val f = fixture(gated = true, syncInboxRows = true)
+
+        f.store.dispatch(live("m-11", seq = 11L))
+        wait(300L)
+        f.store.applySyncInboxRows(
+            "server-1",
+            syncChanges(syncInboxRowUpsert(1, "channel-1", syncInboxChannelRow("channel-1", "11", unread = 1, maxReadSeq = "10"))),
+        )
+        assertTrue(f.checks.none { it.scope == ActivityInPlaceScopeSyncRow })
+
+        // More live messages arrive at 4s and 8s while read receipt stays blocked on network.
+        wait(3_700L)
+        f.store.dispatch(live("m-12", seq = 12L))
+        runCurrent()
+        wait(4_000L)
+        f.store.dispatch(live("m-13", seq = 13L))
+        runCurrent()
+        assertTrue(f.checks.none { it.scope == ActivityInPlaceScopeSyncRow }, "still within original 10s window")
+
+        // Reaching t=10_000ms fires the original hard cap without extending to 14s or 18s.
+        wait(2_000L)
+        val timeout = f.checks.single { it.scope == ActivityInPlaceScopeSyncRow }
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, timeout.outcome)
+        assertEquals(1, timeout.sampleRate)
+        assertEquals(true, timeout.arrivalReadPending)
+        assertTrue(";arrival_read_defer_outcome=timeout;" in timeout.outcomeDetail, timeout.outcomeDetail)
+    }
+
+    @Test
+    fun partialReadStaysReportedWithAgeAndSettlesAfterAdoptingServerCount() = runTest {
+        // AndyLok 979bf981 + Tenny 033d9f4b: partial read (ToSeq < rowSeq) leaves local unread at old higher count;
+        // when sync_inbox_rows arrives 12s later with reduced server count and mobile adopts it, emits partial_read_settled
+        // at sampleRate=1 with partial_read_pending=1, partial_read_age_ms=12000, partial_read_converged=1.
+        val initialRow = activityItem("channel-1", unreadCount = 2).copy(latestActivitySeq = "19", readStateLatestActivitySeq = "19")
+        val f =
+            fixture(
+                reading = null,
+                syncInboxRows = true,
+                initialRowOverride = initialRow,
+                forwardReadResults = true,
+            )
+
+        // Message seq 20 raises unread to 3 and creates a pending expectation.
+        f.store.dispatch(live("m-20", seq = 20L))
+        runCurrent()
+        assertEquals(3, f.unread)
+
+        // Partial read up to seq 18 (< 20): mobile intentionally keeps unread=3 until server answers.
+        f.coordinator.markReadToSeq(owner, channel, 18L)
+        runCurrent()
+        assertEquals(3, f.unread)
+
+        // 12 seconds later, sync_inbox_rows brings the server's reduced count (2) at maxReadSeq=18.
+        wait(12_000L)
+        f.store.applySyncInboxRows(
+            "server-1",
+            syncChanges(syncInboxRowUpsert(1, "channel-1", syncInboxChannelRow("channel-1", "20", unread = 2, maxReadSeq = "18"))),
+        )
+        assertEquals(2, f.unread, "mobile adopted server's reduced unread count")
+        val check = f.checks.single { it.scope == ActivityInPlaceScopeSyncRow }
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, check.outcome)
+        assertEquals(ActivityPartialReadSettledResult, check.result)
+        assertEquals(1, check.sampleRate)
+        assertEquals(true, check.converged)
+        assertTrue(";unread=3/2;" in check.outcomeDetail, check.outcomeDetail)
+        assertTrue(";partial_read_pending=1;" in check.outcomeDetail, check.outcomeDetail)
+        assertTrue(";partial_read_age_ms=12000;" in check.outcomeDetail, check.outcomeDetail)
+        assertTrue(";partial_read_converged=1;" in check.outcomeDetail, check.outcomeDetail)
+    }
+
+    @Test
+    fun retractDroppedReadTreatsPersistedOutboxAsCoveredByOtherRead() = runTest {
+        // Lagoon PR 2 polish: coveredByOtherRead uses sentReadSeqSnapshot so a persisted outbox read >= held.seq
+        // prevents retracting unread or mis-tagging arrival_read_dropped.
+        val f = fixture(gated = true, syncInboxRows = true, withPendingStore = true, readOnSightThrough = { 10L })
+        f.readRepo.readAnswer = DataResult.Error(ScreenError(code = "http_503", retryable = true))
+
+        // Put seq 14 into persisted outbox (in retry backoff, channels[key] empty).
+        f.coordinator.markReadToSeq(owner, channel, 14L)
+        runCurrent()
+        f.readRepo.release.complete(Unit)
+        runCurrent()
+        assertEquals(emptyMap(), f.coordinator.queuedReadSeqs(owner))
+        assertEquals(mapOf(channel to 14L), f.coordinator.pendingReadSeqs(owner))
+
+        // Message seq 14 arrives over a hole while outbox already holds seq 14 -> dropping held read must NOT bump unread.
+        f.store.dispatch(live("m-14", seq = 14L))
+        runCurrent()
+        f.foreground.value = false
+        runCurrent()
+        assertEquals(0, f.unread, "persisted outbox seq 14 covers held seq 14")
+    }
+
+    @Test
+    fun deferredSyncRowAdvancesTargetSeqAndCancelsStaleAckRecheckWhenNewerMessageArrives() = runTest {
+        // P0 #3: seq 11 defers & acks, then before 1.5s recheck runs seq 12 arrives and defers (unacked).
+        // Stale seq-11 ack recheck MUST be cancelled and original 10s cap re-armed so seq 12 does not get a premature conflict.
+        var rowLoads = 0
+        var serveUnread = 1
+        var serveSeq = "12"
+        var serveMaxReadSeq = "11"
+        val f =
+            fixture(
+                gated = true,
+                syncInboxRows = true,
+                forwardReadResults = true,
+                rowLoadAnswer = {
+                    rowLoads += 1
+                    listOf(
+                        activityItem("channel-1", unreadCount = serveUnread).copy(
+                            latestActivitySeq = serveSeq,
+                            readStateLatestActivitySeq = serveSeq,
+                            readStateMaxReadSeq = serveMaxReadSeq,
+                        )
+                    )
+                },
+            )
+
+        // Seq 11 arrives -> sync_row defers at t=200ms -> seq 11 acks at t=500ms (schedules 1.5s recheck).
+        f.store.dispatch(live("m-11", seq = 11L))
+        wait(200L)
+        f.store.applySyncInboxRows(
+            "server-1",
+            syncChanges(syncInboxRowUpsert(1, "channel-1", syncInboxChannelRow("channel-1", "11", unread = 1, maxReadSeq = "10"))),
+        )
+        wait(ActivityReadOnArrivalQuietMillis - 200L)
+        f.readRepo.release.complete(Unit)
+        runCurrent()
+        assertEquals(mapOf(channel to 11L), f.coordinator.acknowledgedReadSeqs(owner))
+
+        // Before seq-11's 1.5s recheck fires, seq 12 arrives (gated) and sync_row arrives for seq 12.
+        f.readRepo.gateNext()
+        wait(300L)
+        f.store.dispatch(live("m-12", seq = 12L))
+        wait(100L)
+        f.store.applySyncInboxRows(
+            "server-1",
+            syncChanges(syncInboxRowUpsert(2, "channel-1", syncInboxChannelRow("channel-1", "12", unread = 1, maxReadSeq = "11"))),
+        )
+        // Wait past when seq-11's 1.5s recheck WOULD have fired (2000ms) while seq-12 read is still gated.
+        wait(2_000L)
+        assertEquals(0, rowLoads, "stale seq-11 ack recheck must be cancelled when seq 12 raises targetSeq")
+        assertTrue(f.checks.none { it.scope == ActivityInPlaceScopeSyncRow }, "no premature conflict while seq 12 read is in flight")
+
+        // Now seq-12 read acks and server converges -> single matched verdict within original 10s cap.
+        serveUnread = 0
+        serveMaxReadSeq = "12"
+        f.readRepo.release.complete(Unit)
+        wait(ActivityRowRereadDelayMillis + 200L)
+        val matched = f.checks.single { it.scope == ActivityInPlaceScopeSyncRow }
+        assertEquals(ActivityInPlaceCheckOutcome.Noop, matched.outcome)
+        assertEquals("match", matched.result)
+        assertEquals(true, matched.arrivalReadPending)
+        assertTrue(";arrival_read_defer_outcome=matched;" in matched.outcomeDetail, matched.outcomeDetail)
+    }
+
+    @Test
+    fun deferredSyncRowLaggingOrBehindAckRecheckSettlesAsTimeoutConflictAtTenSecondHardCap() = runTest {
+        // P0 #1a/#1b: if post-ack loadRows keeps returning laggingSeq (or behindOwnRead) past 10s,
+        // settle as Conflict with arrival_read_defer_outcome=timeout (never Noop/match, never past 10s).
+        val f =
+            fixture(
+                gated = false,
+                syncInboxRows = true,
+                forwardReadResults = true,
+                rowLoadAnswer = {
+                    // Server stays stuck at lagging seq 10 with unread=0 even though local is at seq 11.
+                    listOf(
+                        activityItem("channel-1", unreadCount = 0).copy(
+                            latestActivitySeq = "10",
+                            readStateLatestActivitySeq = "10",
+                            readStateMaxReadSeq = "10",
+                        )
+                    )
+                },
+            )
+
+        f.store.dispatch(live("m-11", seq = 11L))
+        wait(200L)
+        f.store.applySyncInboxRows(
+            "server-1",
+            syncChanges(syncInboxRowUpsert(1, "channel-1", syncInboxChannelRow("channel-1", "11", unread = 1, maxReadSeq = "10"))),
+        )
+        assertTrue(f.checks.none { it.scope == ActivityInPlaceScopeSyncRow })
+
+        // Let arrival read ack and let rechecks retry until the 10s hard cap.
+        wait(ActivitySyncRowArrivalReadMaxWaitMillis + 500L)
+        val timedOut = f.checks.single { it.scope == ActivityInPlaceScopeSyncRow }
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, timedOut.outcome)
+        assertEquals("unread", timedOut.result)
+        assertEquals(1, timedOut.sampleRate)
+        assertEquals(true, timedOut.arrivalReadPending)
+        assertTrue(";arrival_read_defer_outcome=timeout;" in timedOut.outcomeDetail, timedOut.outcomeDetail)
+    }
+
+    @Test
+    fun deferredSyncRowMarkedUnreadDropSettlesImmediatelyAndDoneCancelsDeferral() = runTest {
+        // 1. Marked unread during an active deferral settles immediately as Conflict with outcome=dropped.
+        val dropFix = fixture(gated = true, syncInboxRows = true)
+        dropFix.store.dispatch(live("m-11", seq = 11L))
+        wait(200L)
+        dropFix.store.applySyncInboxRows(
+            "server-1",
+            syncChanges(syncInboxRowUpsert(1, "channel-1", syncInboxChannelRow("channel-1", "11", unread = 1, maxReadSeq = "10"))),
+        )
+        assertTrue(dropFix.checks.none { it.scope == ActivityInPlaceScopeSyncRow })
+
+        dropFix.coordinator.settleReadsBeforeUnread(owner, channel)
+        wait(ActivityReadOnArrivalQuietMillis)
+        val dropped = dropFix.checks.single { it.scope == ActivityInPlaceScopeSyncRow }
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, dropped.outcome)
+        assertEquals(true, dropped.arrivalReadPending)
+        assertTrue(";arrival_read_dropped=marked_unread" in dropped.outcomeDetail, dropped.outcomeDetail)
+        assertTrue(";arrival_read_defer_outcome=dropped;" in dropped.outcomeDetail, dropped.outcomeDetail)
+
+        // 2. Local markDone cancels active deferral so 10s timeout never fires on a Done row.
+        val doneFix = fixture(gated = true, syncInboxRows = true)
+        doneFix.store.dispatch(live("m-11", seq = 11L))
+        wait(200L)
+        doneFix.store.applySyncInboxRows(
+            "server-1",
+            syncChanges(syncInboxRowUpsert(1, "channel-1", syncInboxChannelRow("channel-1", "11", unread = 1, maxReadSeq = "10"))),
+        )
+        assertTrue(doneFix.checks.none { it.scope == ActivityInPlaceScopeSyncRow })
+        val currentItem = doneFix.store.state.value.items.single()
+        doneFix.store.dispatch(SharedActivityIntent.MarkDone(currentItem))
+        wait(ActivitySyncRowArrivalReadMaxWaitMillis + 1_000L)
+        assertTrue(doneFix.checks.none { it.scope == ActivityInPlaceScopeSyncRow }, "MarkDone must cancel pending deferral")
+    }
+
+    @Test
+    fun settledPartialReadWithoutPendingExpectationDoesNotSwallowLaterRealConflict() = runTest {
+        // P0 #2: partial read happens while hasPendingWork == false, server settles via sync_inbox_rows;
+        // a later real local > served bug MUST emit Conflict (not false partial_read_settled Noop).
+        val initialRow = activityItem("channel-1", unreadCount = 3).copy(latestActivitySeq = "20", readStateLatestActivitySeq = "20")
+        val f =
+            fixture(
+                reading = null,
+                syncInboxRows = true,
+                initialRowOverride = initialRow,
+                forwardReadResults = true,
+            )
+
+        // Partial read to seq 18 (< 20) with NO live message expectation in inPlaceDriftCheck.
+        f.coordinator.markReadToSeq(owner, channel, 18L)
+        runCurrent()
+        // Server delivers settled reduced count (2) at maxReadSeq=18 while hasPendingWork == false.
+        f.store.applySyncInboxRows(
+            "server-1",
+            syncChanges(syncInboxRowUpsert(1, "channel-1", syncInboxChannelRow("channel-1", "20", unread = 2, maxReadSeq = "18"))),
+        )
+        assertEquals(2, f.unread)
+
+        // Later, a new message seq 21 raises local unread to 3, but server says 2 (a real bug, NOT a partial read).
+        wait(5_000L)
+        f.store.dispatch(live("m-21", seq = 21L))
+        runCurrent()
+        assertEquals(3, f.unread)
+        f.store.applySyncInboxRows(
+            "server-1",
+            syncChanges(syncInboxRowUpsert(2, "channel-1", syncInboxChannelRow("channel-1", "21", unread = 2, maxReadSeq = "18"))),
+        )
+        val realConflict = f.checks.single { it.scope == ActivityInPlaceScopeSyncRow }
+        assertEquals(ActivityInPlaceCheckOutcome.Conflict, realConflict.outcome)
+        assertEquals("unread", realConflict.result)
+        assertFalse(";partial_read_pending=1" in realConflict.outcomeDetail, realConflict.outcomeDetail)
+    }
+
+    @Test
+    fun clearAndInboxRowDeleteCancelActiveSyncRowDeferrals() = runTest {
+        // P1 #4a/#10: clear() and InboxRowDelete cancel active deferrals with no leaked timeout conflict.
+        val clearFix = fixture(gated = true, syncInboxRows = true)
+        clearFix.store.dispatch(live("m-11", seq = 11L))
+        wait(200L)
+        clearFix.store.applySyncInboxRows(
+            "server-1",
+            syncChanges(syncInboxRowUpsert(1, "channel-1", syncInboxChannelRow("channel-1", "11", unread = 1, maxReadSeq = "10"))),
+        )
+        assertTrue(clearFix.checks.none { it.scope == ActivityInPlaceScopeSyncRow })
+        clearFix.store.clear()
+        wait(ActivitySyncRowArrivalReadMaxWaitMillis + 1_000L)
+        assertTrue(clearFix.checks.none { it.scope == ActivityInPlaceScopeSyncRow }, "clear() must cancel pending deferral")
+
+        val deleteFix = fixture(gated = true, syncInboxRows = true)
+        deleteFix.store.dispatch(live("m-11", seq = 11L))
+        wait(200L)
+        deleteFix.store.applySyncInboxRows(
+            "server-1",
+            syncChanges(syncInboxRowUpsert(1, "channel-1", syncInboxChannelRow("channel-1", "11", unread = 1, maxReadSeq = "10"))),
+        )
+        assertTrue(deleteFix.checks.none { it.scope == ActivityInPlaceScopeSyncRow })
+        deleteFix.store.applySyncInboxRows(
+            "server-1",
+            syncChanges(syncInboxRowDelete(2, "channel-1", position = "11")),
+        )
+        wait(ActivitySyncRowArrivalReadMaxWaitMillis + 1_000L)
+        assertTrue(deleteFix.checks.none { it.scope == ActivityInPlaceScopeSyncRow }, "InboxRowDelete must cancel pending deferral")
     }
 }
