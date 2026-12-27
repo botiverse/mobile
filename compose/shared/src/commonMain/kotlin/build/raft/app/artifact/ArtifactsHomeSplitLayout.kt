@@ -10,15 +10,20 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import build.raft.app.cmp.host.LocalRaftHost
-import build.raft.app.compat.pager.RaftPaneRole
+import build.raft.app.nav.RaftBackArbiter
+import build.raft.app.nav.RaftBackArbiterState
+import build.raft.app.nav.RaftSupportingPaneSlot
 import build.raft.app.resources.*
 import build.raft.app.shell.LocalRaftArtifactFullscreen
+import build.raft.app.shell.RAFT_ARTIFACT_COLUMN_CELL
 import build.raft.app.shell.RaftArtifactColumnCell
 import build.raft.app.shell.RaftArtifactColumnPane
 import build.raft.app.shell.RaftChildPage
+import build.raft.app.shell.RaftColumnCellShownReport
 import build.raft.app.shell.RaftPaneEntry
 import build.raft.app.shell.RaftPaneGrid
 import build.raft.app.shell.RaftPaneHost
+import build.raft.app.shell.RaftShownCells
 import build.raft.app.shell.raftArtifactColumn
 import build.raft.designsystem.components.RaftPaneGridExpand
 import build.raft.designsystem.focus.RaftFocusRegion
@@ -71,12 +76,10 @@ internal fun ArtifactsHomeSplitLayout(
         }
         return
     }
-    // Rule 5: Back restores an expanded row before the Artifact column's own Back closes the viewer.
-    RaftBackHandler(enabled = active && expand.region != null, label = "artifacts_home_row_expand", blocksBackSwipe = false) {
-        expand.restore()
-    }
+    val currentActive by rememberUpdatedState(active)
     val currentArtifact by rememberUpdatedState(artifact)
     val currentOnArtifactChange by rememberUpdatedState(onArtifactChange)
+    val artifactShownCells = remember { RaftShownCells() }
     val changeArtifact: (RaftArtifactColumnPane) -> Unit =
         remember(expand) {
             { next: RaftArtifactColumnPane ->
@@ -93,12 +96,35 @@ internal fun ArtifactsHomeSplitLayout(
         }
     val shellHost = LocalRaftHost.current
     val fullscreen = LocalRaftArtifactFullscreen.current
+    val currentFullscreen by rememberUpdatedState(fullscreen)
     val artifactFullscreenOwner = remember { Any() }
     val artifactOpen = artifact().isOpen
     val artifactFilling = artifactOpen && fullscreen?.isOwner(artifactFullscreenOwner) == true
+    // Single Back arbiter (#proj-mobile:#774 PR 5): Artifact fullscreen -> row expand -> visible Artifact column.
+    RaftBackArbiter(
+        state = {
+            val now = currentArtifact()
+            val fullscreenActive = now.isOpen && currentFullscreen?.isOwner(artifactFullscreenOwner) == true
+            RaftBackArbiterState(
+                active = currentActive,
+                artifactFullscreenActive = fullscreenActive,
+                rowExpanded = expand.region != null,
+                artifact = now,
+                artifactShown = artifactShownCells.isShown,
+            )
+        },
+        onExitArtifactFullscreen = { currentFullscreen?.exitIf(artifactFullscreenOwner) },
+        onRestoreRowExpand = { expand.restore() },
+        onPopArtifactColumn = {
+            currentFullscreen?.exitIf(artifactFullscreenOwner)
+            changeArtifact(currentArtifact().cleared())
+        },
+        labelPrefix = "artifacts_home_split",
+    )
     val artifactColumn =
         if (artifactOpen) {
             raftArtifactColumn {
+                RaftColumnCellShownReport(host = false, key = RAFT_ARTIFACT_COLUMN_CELL, cells = artifactShownCells, report = {})
                 CompositionLocalProvider(LocalRaftHost provides shellHost) {
                     RaftFocusRegionHost(
                         region = RaftFocusRegion.SupportingPane,
@@ -107,12 +133,13 @@ internal fun ArtifactsHomeSplitLayout(
                         RaftArtifactColumnCell(
                             pane = artifact,
                             active = active,
-                            backOn = { expand.region == null },
+                            backOn = { false },
                             onChange = changeArtifact,
                             openArtifact = openArtifact,
                             openSupporting = { name, data -> shellHost.navigator.openPage(name, data) },
                             fullscreenOwner = artifactFullscreenOwner,
                             onEnterFullscreen = { expand.restore() },
+                            handlesBack = false,
                             page = page,
                         )
                     }
@@ -124,8 +151,8 @@ internal fun ArtifactsHomeSplitLayout(
     val mainTabLabel = stringResource(Res.string.artifacts_dashboard_title)
     RaftPaneHost(
         wide = true,
-        openInPane = { role, pageName, pageData ->
-            if (role == RaftPaneRole.Artifact && pageName == RAFT_ARTIFACT_VIEWER_PAGE) {
+        openInPane = { supporting, pageName, pageData ->
+            if (supporting.slot == RaftSupportingPaneSlot.Artifact && pageName == RAFT_ARTIFACT_VIEWER_PAGE) {
                 openArtifact(pageName, pageData)
             } else {
                 shellHost.navigator.openPage(pageName, pageData)

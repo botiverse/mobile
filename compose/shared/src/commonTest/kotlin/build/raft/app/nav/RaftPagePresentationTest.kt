@@ -18,8 +18,6 @@ import build.raft.app.SETTINGS_COMPUTERS_PAGE
 import build.raft.app.TASK_PENDING_CONVERSATION_PAGE
 import build.raft.app.authenticatedProductRoutePageNames
 import build.raft.app.compat.pager.RaftPageRegistry
-import build.raft.app.compat.pager.RaftPaneRole
-import build.raft.app.compat.pager.raftPagePaneRoles
 import build.raft.app.compat.pager.raftProductPageFactories
 import build.raft.app.members.MEMBER_DETAIL_PAGE
 import build.raft.app.settings.APP_UPDATE_PAGE
@@ -51,10 +49,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * Exhaustiveness and contract tests for [RaftPagePresentation] (#proj-mobile:#774 PR 2):
+ * Exhaustiveness and contract tests for [RaftPagePresentation] (#proj-mobile:#774):
  * every registered `@Page` in `compose/shared/src/commonMain` must have an explicit presentation
  * (or be explicitly listed as a smoke/probe fixture), every authenticated production route must be
- * mapped, and legacy [RaftPaneRole] compatibility must remain intact.
+ * mapped, and Navigation 3 entry metadata carries [RaftPagePresentation] as the sole source of truth.
  */
 class RaftPagePresentationTest {
     @Test
@@ -215,78 +213,60 @@ class RaftPagePresentationTest {
     }
 
     @Test
-    fun legacyPaneRolesStayConsistentAndBackwardsCompatible() {
-        assertEquals(
-            mapOf(
-                CHANNEL_SETTINGS_PAGE to RaftPaneRole.Supporting,
-                THREAD_MEMBERS_PAGE to RaftPaneRole.Supporting,
-                MEMBER_DETAIL_PAGE to RaftPaneRole.Supporting,
-                RAFT_ARTIFACT_VIEWER_PAGE to RaftPaneRole.Artifact,
-                RAFT_IN_APP_BROWSER_PAGE to RaftPaneRole.Artifact,
-            ),
-            raftPagePaneRoles,
-        )
-        raftPagePaneRoles.forEach { (pageName, legacyRole) ->
-            val presentation = RaftPageRegistry.presentation(pageName)
-            assertTrue(
-                presentation is RaftPagePresentation.Supporting,
-                "legacy pane-roled page $pageName must have Supporting presentation",
-            )
-            when (legacyRole) {
-                RaftPaneRole.Artifact ->
-                    assertEquals(RaftSupportingPaneSlot.Artifact, presentation.slot)
-                RaftPaneRole.Supporting ->
-                    assertTrue(
-                        presentation.slot == RaftSupportingPaneSlot.Profile ||
-                            presentation.slot == RaftSupportingPaneSlot.Details,
-                    )
-                else -> Unit
-            }
-        }
-        // Unmapped pages in legacy paneRole continue returning Window until PR 4-5 adopt RaftPaneNavDisplay.
-        assertEquals(RaftPaneRole.Window, RaftPageRegistry.paneRole(SETTINGS_FEEDBACK_TICKETS_PAGE))
-        assertEquals(RaftPaneRole.Window, RaftPageRegistry.paneRole(RAFT_FILE_PREVIEW_PAGE))
-    }
-
-    @Test
-    fun navEntryMetadataCarriesBothLegacyPaneRoleAndTypedPresentation() {
+    fun navEntryMetadataCarriesTypedPresentationForEveryRouteKind() {
         val feedbackEntry =
             NavEntry(
                 key = SETTINGS_FEEDBACK_TICKETS_PAGE,
-                metadata = raftPaneRoleMetadata(SETTINGS_FEEDBACK_TICKETS_PAGE),
+                metadata = raftPagePresentationMetadata(SETTINGS_FEEDBACK_TICKETS_PAGE),
             ) {}
-        assertEquals(RaftPaneRole.Window, feedbackEntry.raftPaneRole())
         assertEquals(RaftPagePresentation.DetailSubStack, feedbackEntry.raftPagePresentation())
 
         val detailsEntry =
             NavEntry(
                 key = CHANNEL_SETTINGS_PAGE,
-                metadata = raftPaneRoleMetadata(CHANNEL_SETTINGS_PAGE),
+                metadata = raftPagePresentationMetadata(CHANNEL_SETTINGS_PAGE),
             ) {}
-        assertEquals(RaftPaneRole.Supporting, detailsEntry.raftPaneRole())
         assertEquals(
             RaftPagePresentation.Supporting(RaftSupportingPaneSlot.Details),
             detailsEntry.raftPagePresentation(),
+        )
+
+        val forwardBundleEntry =
+            NavEntry(
+                key = THREAD_FORWARD_BUNDLE_PAGE,
+                metadata = raftPagePresentationMetadata(THREAD_FORWARD_BUNDLE_PAGE),
+            ) {}
+        assertEquals(
+            RaftPagePresentation.Supporting(RaftSupportingPaneSlot.Details),
+            forwardBundleEntry.raftPagePresentation(),
+        )
+
+        val inAppBrowserEntry =
+            NavEntry(
+                key = RAFT_IN_APP_BROWSER_PAGE,
+                metadata = raftPagePresentationMetadata(RAFT_IN_APP_BROWSER_PAGE),
+            ) {}
+        assertEquals(
+            RaftPagePresentation.Supporting(RaftSupportingPaneSlot.Artifact),
+            inAppBrowserEntry.raftPagePresentation(),
         )
 
         val outboundBrowserEntry =
             NavEntry(
                 key = RAFT_IN_APP_BROWSER_PAGE,
                 metadata =
-                    raftPaneRoleMetadata(
+                    raftPagePresentationMetadata(
                         RAFT_IN_APP_BROWSER_PAGE,
                         JsonObject(mapOf(RAFT_IN_APP_BROWSER_OUTBOUND_KEY to JsonPrimitive(true))),
                     ),
             ) {}
-        assertEquals(RaftPaneRole.Artifact, outboundBrowserEntry.raftPaneRole())
         assertEquals(RaftPagePresentation.FullWindow, outboundBrowserEntry.raftPagePresentation())
 
-        val presentationOnlyEntry =
+        val lightboxEntry =
             NavEntry(
                 key = RAFT_FILE_PREVIEW_PAGE,
                 metadata = raftPagePresentationMetadata(RAFT_FILE_PREVIEW_PAGE),
             ) {}
-        assertEquals(RaftPagePresentation.DialogLightbox, presentationOnlyEntry.raftPagePresentation())
-        assertEquals(RaftPaneRole.Window, presentationOnlyEntry.raftPaneRole())
+        assertEquals(RaftPagePresentation.DialogLightbox, lightboxEntry.raftPagePresentation())
     }
 }

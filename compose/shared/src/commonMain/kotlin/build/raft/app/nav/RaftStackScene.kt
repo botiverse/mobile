@@ -16,7 +16,6 @@ import androidx.navigation3.scene.Scene
 import androidx.navigation3.scene.SceneStrategy
 import androidx.navigation3.scene.SceneStrategyScope
 import build.raft.app.compat.pager.RaftPageRegistry
-import build.raft.app.compat.pager.RaftPaneRole
 import build.raft.designsystem.components.LocalRaftToastAvoidanceActive
 import kotlinx.serialization.json.JsonObject
 
@@ -68,12 +67,6 @@ class RaftStackSceneStrategy<T : Any> : SceneStrategy<T> {
 }
 
 /**
- * The page's [RaftPaneRole] (#3953) as Navigation 3 entry metadata. Preserved for compatibility
- * with existing callers while [RaftPagePresentationKey] carries the full typed presentation contract.
- */
-data object RaftPaneRoleKey : NavMetadataKey<RaftPaneRole>
-
-/**
  * The page's [RaftPagePresentation] (#proj-mobile:#774) as Navigation 3 entry metadata.
  */
 data object RaftPagePresentationKey : NavMetadataKey<RaftPagePresentation>
@@ -83,17 +76,6 @@ fun raftPagePresentationMetadata(
     pageData: JsonObject = JsonObject(emptyMap()),
 ): Map<String, Any> =
     metadata { put(RaftPagePresentationKey, RaftPageRegistry.presentation(pageName, pageData)) }
-
-fun raftPaneRoleMetadata(
-    pageName: String,
-    pageData: JsonObject = JsonObject(emptyMap()),
-): Map<String, Any> =
-    metadata {
-        put(RaftPaneRoleKey, RaftPageRegistry.paneRole(pageName))
-        put(RaftPagePresentationKey, RaftPageRegistry.presentation(pageName, pageData))
-    }
-
-fun NavEntry<*>.raftPaneRole(): RaftPaneRole = metadata[RaftPaneRoleKey] ?: RaftPaneRole.Window
 
 fun NavEntry<*>.raftPagePresentation(): RaftPagePresentation =
     metadata[RaftPagePresentationKey] ?: RaftPagePresentation.FullWindow

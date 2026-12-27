@@ -499,9 +499,9 @@ internal fun RaftStackPageActivity(
     }
 }
 
-/** A page's entry metadata: its pane role plus the mobile scene's keys ([raftMobileStackMetadata]). */
+/** A page's entry metadata: its presentation plus the mobile scene's keys ([raftMobileStackMetadata]). */
 internal fun raftMobileStackEntryMetadata(page: RaftStackPage): Map<String, Any> =
-    raftPaneRoleMetadata(page.args.pageName, page.key.pageData) +
+    raftPagePresentationMetadata(page.args.pageName, page.key.pageData) +
         raftMobileStackMetadata(
             coveredKeepsSize = page.args.pageName in RaftStackCoveredKeepsSizePages,
             opensWithoutMotion = (page.key.pageData[RAFT_OPEN_WITHOUT_ANIMATION] as? JsonPrimitive)?.booleanOrNull == true,

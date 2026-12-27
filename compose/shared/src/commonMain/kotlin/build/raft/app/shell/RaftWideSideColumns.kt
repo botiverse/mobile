@@ -12,6 +12,9 @@ import build.raft.app.RaftAdaptiveDetailIdentity
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.cmp.host.LocalRaftHost
 import build.raft.app.cmp.host.RaftCmpNavigator
+import build.raft.app.nav.RaftBackArbiterAction
+import build.raft.app.nav.RaftBackArbiterState
+import build.raft.app.nav.raftArbitrateWideBack
 import build.raft.designsystem.components.RaftPaneGridExpand
 import kotlinx.serialization.json.JsonObject
 
@@ -94,31 +97,48 @@ internal class RaftWideSideColumns {
     }
 
     /**
-     * The shell's history Back (Cmd+[, the top bar) on the wide layout: restores an expanded row first (rule 5, as Esc
-     * and system Back do), else closes the column opened last ([raftWideBackStep]), and returns true; else false (the
-     * history steps). [overlayOpen]: the Tasks page's task column.
+     * The shell's history Back (Cmd+[, the top bar) on the wide layout, governed by
+     * [raftArbitrateWideBack]: exits Artifact fullscreen first, then restores an expanded row, else
+     * closes the visible supporting column opened last, and returns true; else false (the history
+     * steps). [overlayOpen]: the Tasks page's task column.
      */
     fun back(overlayOpen: Boolean, source: String, log: (String) -> Unit): Boolean {
-        if (!overlayOpen && artifactFullscreen.exit()) {
-            log("wide_history_back source=$source pops=artifact_fullscreen")
-            return true
-        }
-        if (!overlayOpen && expand.restore()) {
-            log("wide_history_back source=$source pops=row_expand")
-            return true
-        }
-        return when (raftWideBackStep(profile, profileShown, overlayOpen = overlayOpen, artifact = artifact, artifactShown = artifactShown)) {
-            RaftWideBackStep.PopArtifactColumn -> {
-                log("wide_history_back source=$source pops=artifact_column")
+        val action =
+            raftArbitrateWideBack(
+                RaftBackArbiterState(
+                    active = true,
+                    overlayOpen = overlayOpen,
+                    artifactFullscreenActive = artifactFullscreen.isActive,
+                    rowExpanded = expand.region != null,
+                    profile = profile,
+                    profileShown = profileShown,
+                    artifact = artifact,
+                    artifactShown = artifactShown,
+                ),
+            )
+        return when (action) {
+            RaftBackArbiterAction.ExitArtifactFullscreen -> {
+                artifactFullscreen.exit()
+                log("wide_history_back source=$source pops=${action.diagnosticsName}")
+                true
+            }
+            RaftBackArbiterAction.RestoreRowExpand -> {
+                expand.restore()
+                log("wide_history_back source=$source pops=${action.diagnosticsName}")
+                true
+            }
+            RaftBackArbiterAction.PopArtifactColumn -> {
+                log("wide_history_back source=$source pops=${action.diagnosticsName}")
                 artifact = artifact.cleared()
                 true
             }
-            RaftWideBackStep.PopProfileColumn -> {
-                log("wide_history_back source=$source pops=profile_column cell=${profile.backCell?.id}")
+            RaftBackArbiterAction.PopProfileColumn -> {
+                log("wide_history_back source=$source pops=${action.diagnosticsName} cell=${profile.backCell?.id}")
                 profile = profile.back()
                 true
             }
-            RaftWideBackStep.Existing -> false
+            RaftBackArbiterAction.PopDetailSubStack,
+            RaftBackArbiterAction.Existing -> false
         }
     }
 }
