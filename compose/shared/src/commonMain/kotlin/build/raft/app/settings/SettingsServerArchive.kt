@@ -76,6 +76,7 @@ import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftIconTile
 import build.raft.designsystem.components.RaftIconTileSize
 import build.raft.designsystem.components.RaftListRow
+import build.raft.designsystem.components.RaftListRowGroupItem
 import build.raft.designsystem.components.RaftListRowGroup
 import build.raft.designsystem.components.RaftListRowVariant
 import build.raft.designsystem.components.raftAvatarInitials
@@ -322,7 +323,7 @@ internal fun LazyListScope.settingsArchivedChannelsItems(
         contentType = { _, _ -> "settings-archived-channel-row" },
     ) { index, channel ->
         RaftDesignSystemTheme {
-            SettingsLazyListRowGroupItem(index = index, count = state.channels.size) {
+            RaftListRowGroupItem(index = index, count = state.channels.size) {
                 SettingsArchivedChannelRow(
                     channel = channel,
                     divider = index > 0,
@@ -473,7 +474,7 @@ internal fun LazyListScope.settingsArchivedAgentsItems(
         contentType = { _, _ -> "settings-archived-agent-row" },
     ) { index, agent ->
         RaftDesignSystemTheme {
-            SettingsLazyListRowGroupItem(index = index, count = agents.size) {
+            RaftListRowGroupItem(index = index, count = agents.size) {
                 SettingsArchivedAgentRow(
                     agent = agent,
                     divider = index > 0,

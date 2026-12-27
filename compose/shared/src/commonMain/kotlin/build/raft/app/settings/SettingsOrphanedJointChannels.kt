@@ -43,6 +43,7 @@ import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftIconTile
 import build.raft.designsystem.components.RaftIconTileSize
 import build.raft.designsystem.components.RaftListRow
+import build.raft.designsystem.components.RaftListRowGroupItem
 import build.raft.designsystem.components.RaftListRowGroup
 import build.raft.designsystem.components.RaftListRowVariant
 import build.raft.designsystem.text.RaftText
@@ -253,7 +254,7 @@ internal fun LazyListScope.settingsOrphanedJointChannelsItems(
         contentType = { _, _ -> "settings-orphaned-joint-channel-row" },
     ) { index, connection ->
         RaftDesignSystemTheme {
-            SettingsLazyListRowGroupItem(index = index, count = state.orphaned.size) {
+            RaftListRowGroupItem(index = index, count = state.orphaned.size) {
                 SettingsOrphanedJointChannelRow(
                     connection = connection,
                     currentServerId = state.serverId,

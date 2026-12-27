@@ -81,6 +81,10 @@ import build.raft.designsystem.components.RaftInboxItemLeadingDefaults
 import build.raft.designsystem.components.RaftListRow
 import build.raft.designsystem.components.RaftListRowChevron
 import build.raft.designsystem.components.RaftListRowGroup
+import build.raft.designsystem.components.RaftListRowMeta
+import build.raft.designsystem.components.RaftListRowGroupItem
+import build.raft.designsystem.components.RaftListRowGroupHeading
+import build.raft.designsystem.components.RaftListRowAccordionItem
 import build.raft.designsystem.components.RaftListRowText
 import build.raft.designsystem.components.RaftListRowValue
 import build.raft.designsystem.components.RaftListRowVariant
@@ -899,6 +903,15 @@ fun StepsGallery() {
                     listOf(RaftStep("Your team"), RaftStep("Computer", description = "Install Raft Computer, then sign in."), RaftStep("First agent")),
                     current = 2,
                 )
+                Caption("After the title: a count, then under a title that wraps")
+                RaftSteps(
+                    listOf(
+                        RaftStep("Pack workspace", titleTrailing = { RaftListRowMeta("42%") }),
+                        RaftStep("Transfer files to the new computer", titleTrailing = { RaftListRowMeta("1.2 GB of 3.4 GB") }),
+                        RaftStep("Migration complete"),
+                    ),
+                    current = 2,
+                )
             }
             Column(Modifier.width(200.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Caption("Error, step 2")
@@ -1373,6 +1386,69 @@ fun ListRowRiskGallery() {
                 onClick = {},
                 leading = { RaftGlyphIcon(RaftGlyph.OctagonAlert, size = LocalRaftListRowIconSize.current) },
             )
+        }
+    }
+}
+
+/**
+ * raft-ui 0.120.0 `ListRowGroupHeading` and 0.120.1 `ListRowAccordion`: an agent's "Runs on" card
+ * closed, with the first row open (chevron up, the panel on the row's title), and a row with no
+ * icon open; then [RaftListRowGroupItem]s stacked as a `LazyColumn` stacks them, which must read as
+ * the [RaftListRowGroup] beside it.
+ */
+@VCase("ds.list-row-accordion.gallery")
+@Composable
+fun ListRowAccordionGallery() {
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.width(320.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            listOf(false, true).forEach { open ->
+                Column {
+                    RaftListRowGroupHeading("Runs on")
+                    RaftListRowGroup {
+                        RaftListRowAccordionItem(
+                            "Computer",
+                            expanded = open,
+                            onExpandedChange = {},
+                            leading = { RaftGlyphIcon(RaftGlyph.Info, size = LocalRaftListRowIconSize.current) },
+                        ) {
+                            RaftText("The panel starts on the title.")
+                        }
+                        RaftListRowAccordionItem(
+                            "Runtime & model",
+                            expanded = false,
+                            onExpandedChange = {},
+                            divider = true,
+                            leading = { RaftGlyphIcon(RaftGlyph.Clock, size = LocalRaftListRowIconSize.current) },
+                            trailing = { RaftListRowValue("Claude Code", color = RaftTheme.colors.warningStrong) },
+                        ) {}
+                        RaftListRow("Role", variant = RaftListRowVariant.Plain, divider = true, onClick = {}, trailing = { RaftListRowValue("Member"); RaftListRowChevron() })
+                    }
+                }
+            }
+            RaftListRowGroup {
+                RaftListRowAccordionItem("No icon", expanded = true, onExpandedChange = {}) {
+                    RaftText("The panel starts on the row's edge.")
+                }
+            }
+        }
+        Column(Modifier.width(320.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            val rows = listOf("First", "Middle", "Last")
+            Caption("RaftListRowGroup")
+            RaftListRowGroup {
+                rows.forEachIndexed { i, title -> RaftListRow(title, variant = RaftListRowVariant.Plain, divider = i > 0, onClick = {}, selected = i != 1) }
+            }
+            Caption("RaftListRowGroupItem, stacked")
+            Column {
+                rows.forEachIndexed { i, title ->
+                    RaftListRowGroupItem(index = i, count = rows.size) {
+                        RaftListRow(title, variant = RaftListRowVariant.Plain, divider = i > 0, onClick = {}, selected = i != 1)
+                    }
+                }
+            }
+            Caption("RaftListRowGroupItem, one row")
+            RaftListRowGroupItem(index = 0, count = 1) {
+                RaftListRow("Single", variant = RaftListRowVariant.Plain, onClick = {}, selected = true)
+            }
         }
     }
 }

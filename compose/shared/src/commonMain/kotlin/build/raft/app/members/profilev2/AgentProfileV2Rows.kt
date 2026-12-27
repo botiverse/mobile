@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -72,11 +71,11 @@ import build.raft.designsystem.components.RaftDropdownMenu
 import build.raft.designsystem.components.RaftListRow
 import build.raft.designsystem.components.RaftListRowChevron
 import build.raft.designsystem.components.RaftListRowGroup
+import build.raft.designsystem.components.RaftListRowGroupHeading
 import build.raft.designsystem.components.RaftListRowValue
 import build.raft.designsystem.components.RaftListRowVariant
 import build.raft.designsystem.components.RaftMenuItem
 import build.raft.designsystem.components.RaftRiskTone
-import build.raft.designsystem.components.RaftSectionEyebrow
 import build.raft.designsystem.components.RaftSelectTrigger
 import build.raft.designsystem.components.rememberRaftSaveStatus
 import build.raft.designsystem.text.RaftText
@@ -187,14 +186,8 @@ private fun AgentProfileV2Group(
     testTag: String,
     content: @Composable () -> Unit,
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth().testTag(testTag),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        RaftSectionEyebrow(
-            text = title,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
+    Column(modifier = Modifier.fillMaxWidth().testTag(testTag)) {
+        RaftListRowGroupHeading(title)
         content()
     }
 }

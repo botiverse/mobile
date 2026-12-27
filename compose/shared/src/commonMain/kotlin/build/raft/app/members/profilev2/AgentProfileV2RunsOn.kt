@@ -9,16 +9,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.collapse
-import androidx.compose.ui.semantics.expand
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.BindClaudeLimitResetFlag
 import build.raft.app.ComputerRuntimeUsageController
@@ -70,10 +66,10 @@ import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftDescriptionList
 import build.raft.designsystem.components.RaftDescriptionListDirection
-import build.raft.designsystem.components.RaftGlyph
-import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftListRow
+import build.raft.designsystem.components.RaftListRowAccordionItem
 import build.raft.designsystem.components.RaftListRowGroup
+import build.raft.designsystem.components.RaftListRowValue
 import build.raft.designsystem.components.RaftListRowVariant
 import build.raft.designsystem.components.RaftPresence
 import build.raft.designsystem.components.RaftSectionEyebrow
@@ -82,9 +78,6 @@ import build.raft.designsystem.components.RaftStatusSize
 import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
-
-private val AgentProfileV2PanelInsetStart = 48.dp
-private val AgentProfileV2PanelInsetEnd = 16.dp
 
 /**
  * Reads account usage for the agent's runtime on its Computer (web `useAgentAccountUsage.ts`,
@@ -292,167 +285,145 @@ private fun AgentProfileV2ComputerAccordionItem(
     val hasFacts = isExternalAgent || hasMachine
     val expandable = hasFacts || hasMigration
 
-    RaftListRow(
-        title = stringResource(Res.string.member_label_computer),
-        variant = RaftListRowVariant.Plain,
-        onClick = if (expandable) onToggle else null,
-        divider = false,
-        leading = { RaftComputersIcon(RaftLucideIconName.Laptop, size = LocalRaftListRowIconSize.current) },
-        subtitleContent = {
-            val inks = LocalRaftListRowInks.current
-            val inkColor = inks?.ink3 ?: colors.foregroundHint
-            when {
-                isExternalAgent ->
+    val title = stringResource(Res.string.member_label_computer)
+    val leading: @Composable () -> Unit = { RaftComputersIcon(RaftLucideIconName.Laptop, size = LocalRaftListRowIconSize.current) }
+    val subtitle: @Composable () -> Unit = {
+        val inks = LocalRaftListRowInks.current
+        val inkColor = inks?.ink3 ?: colors.foregroundHint
+        when {
+            isExternalAgent ->
+                RaftText(
+                    text = stringResource(Res.string.profile_preview_external_runtime),
+                    style = typography.caption,
+                    color = inkColor,
+                )
+            hasMachine && machineName.isNotBlank() ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RaftStatusDot(
+                        presence = if (online) RaftPresence.Online else RaftPresence.Offline,
+                        size = RaftStatusSize.Sm,
+                        contentDescription = stateLabel,
+                    )
                     RaftText(
-                        text = stringResource(Res.string.profile_preview_external_runtime),
+                        text = machineName,
                         style = typography.caption,
                         color = inkColor,
+                        softWrap = true,
                     )
-                hasMachine && machineName.isNotBlank() ->
+                }
+            machineStatusRow is MembersMachineStatusRow.Loading -> Unit
+            else ->
+                RaftText(
+                    text = stringResource(Res.string.member_machine_no_computer_assigned),
+                    style = typography.caption,
+                    color = inkColor,
+                )
+        }
+    }
+
+    if (!expandable) {
+        RaftListRow(
+            title = title,
+            variant = RaftListRowVariant.Plain,
+            leading = leading,
+            subtitleContent = subtitle,
+            modifier = Modifier.testTag("agent-profile-row-computer"),
+        )
+        return
+    }
+    RaftListRowAccordionItem(
+        title = title,
+        expanded = expanded,
+        onExpandedChange = { onToggle() },
+        leading = leading,
+        subtitleContent = subtitle,
+        modifier = Modifier.testTag("agent-profile-row-computer"),
+        panelModifier = Modifier.testTag("agent-profile-computer-panel"),
+    ) {
+        if (isExternalAgent) {
+            RaftDescriptionList(Modifier.fillMaxWidth(), RaftDescriptionListDirection.Horizontal) {
+                MembersAgentCardOriginRow(
+                    agentId = member.id,
+                    agentName = summary?.name ?: member.handle.removePrefix("@"),
+                    origin = summary?.cardOrigin,
+                    memberById = cardOrigin.memberById,
+                    cancelLogin = cardOrigin.cancelLogin,
+                    timeContext = timeContext,
+                )
+            }
+        } else if (hasMachine) {
+            RaftDescriptionList(Modifier.fillMaxWidth(), RaftDescriptionListDirection.Horizontal) {
+                MembersAgentInfoField(label = stringResource(Res.string.agent_profile_v2_computer_status)) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.testTag("agent-computer-connection"),
                     ) {
                         RaftStatusDot(
                             presence = if (online) RaftPresence.Online else RaftPresence.Offline,
                             size = RaftStatusSize.Sm,
-                            contentDescription = stateLabel,
                         )
                         RaftText(
-                            text = machineName,
-                            style = typography.caption,
-                            color = inkColor,
-                            softWrap = true,
-                        )
-                    }
-                machineStatusRow is MembersMachineStatusRow.Loading -> Unit
-                else ->
-                    RaftText(
-                        text = stringResource(Res.string.member_machine_no_computer_assigned),
-                        style = typography.caption,
-                        color = inkColor,
-                    )
-            }
-        },
-        trailing =
-            if (expandable) {
-                {
-                    RaftGlyphIcon(
-                        glyph = if (expanded) RaftGlyph.ChevronDown else RaftGlyph.ChevronRight,
-                        size = 16.dp,
-                        color = colors.foregroundHint,
-                    )
-                }
-            } else {
-                null
-            },
-        modifier =
-            Modifier
-                .testTag("agent-profile-row-computer")
-                .then(
-                    if (expandable) {
-                        Modifier.semantics {
-                            if (expanded) collapse { onToggle(); true } else expand { onToggle(); true }
-                        }
-                    } else {
-                        Modifier
-                    }
-                ),
-    )
-
-    if (expanded && hasFacts) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = AgentProfileV2PanelInsetStart,
-                        end = AgentProfileV2PanelInsetEnd,
-                        bottom = 14.dp,
-                    )
-                    .testTag("agent-profile-computer-panel"),
-        ) {
-            if (isExternalAgent) {
-                RaftDescriptionList(Modifier.fillMaxWidth(), RaftDescriptionListDirection.Horizontal) {
-                    MembersAgentCardOriginRow(
-                        agentId = member.id,
-                        agentName = summary?.name ?: member.handle.removePrefix("@"),
-                        origin = summary?.cardOrigin,
-                        memberById = cardOrigin.memberById,
-                        cancelLogin = cardOrigin.cancelLogin,
-                        timeContext = timeContext,
-                    )
-                }
-            } else if (hasMachine) {
-                RaftDescriptionList(Modifier.fillMaxWidth(), RaftDescriptionListDirection.Horizontal) {
-                    MembersAgentInfoField(label = stringResource(Res.string.agent_profile_v2_computer_status)) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.testTag("agent-computer-connection"),
-                        ) {
-                            RaftStatusDot(
-                                presence = if (online) RaftPresence.Online else RaftPresence.Offline,
-                                size = RaftStatusSize.Sm,
-                            )
-                            RaftText(
-                                text = stateLabel,
-                                style = membersInfoValueStyle(),
-                                color = colors.foreground,
-                            )
-                        }
-                    }
-                    if (platformName != null) {
-                        MembersAgentInfoField(label = stringResource(Res.string.agent_profile_v2_computer_system)) {
-                            RaftText(
-                                text = platformName,
-                                style = membersInfoValueStyle(mono = true),
-                                color = colors.foreground,
-                                modifier = Modifier.testTag("agent-computer-system"),
-                            )
-                        }
-                    }
-                    if (versionText != null) {
-                        MembersAgentInfoField(
-                            label = stringResource(Res.string.agent_profile_v2_computer_version),
-                            copyText = versionText,
-                        ) {
-                            RaftText(
-                                text = versionText,
-                                style = membersInfoValueStyle(mono = true),
-                                color = colors.foreground,
-                                modifier = Modifier.testTag("agent-computer-version"),
-                            )
-                        }
-                    }
-                    MembersAgentInfoField(label = stringResource(Res.string.agent_profile_v2_computer_agents)) {
-                        RaftText(
-                            text = agentsOnComputerCount.toString(),
+                            text = stateLabel,
                             style = membersInfoValueStyle(),
                             color = colors.foreground,
-                            modifier = Modifier.testTag("agent-computer-agents"),
                         )
                     }
                 }
-                if (onOpenComputer != null && machineName.isNotBlank()) {
-                    RaftTextLink(
-                        text = stringResource(Res.string.agent_profile_v2_computer_open, machineName),
-                        onClick = onOpenComputer,
-                        style = typography.callout,
-                        modifier =
-                            Modifier
-                                .padding(top = 12.dp)
-                                .testTag("agent-profile-computer-open"),
+                if (platformName != null) {
+                    MembersAgentInfoField(label = stringResource(Res.string.agent_profile_v2_computer_system)) {
+                        RaftText(
+                            text = platformName,
+                            style = membersInfoValueStyle(mono = true),
+                            color = colors.foreground,
+                            modifier = Modifier.testTag("agent-computer-system"),
+                        )
+                    }
+                }
+                if (versionText != null) {
+                    MembersAgentInfoField(
+                        label = stringResource(Res.string.agent_profile_v2_computer_version),
+                        copyText = versionText,
+                    ) {
+                        RaftText(
+                            text = versionText,
+                            style = membersInfoValueStyle(mono = true),
+                            color = colors.foreground,
+                            modifier = Modifier.testTag("agent-computer-version"),
+                        )
+                    }
+                }
+                MembersAgentInfoField(label = stringResource(Res.string.agent_profile_v2_computer_agents)) {
+                    RaftText(
+                        text = agentsOnComputerCount.toString(),
+                        style = membersInfoValueStyle(),
+                        color = colors.foreground,
+                        modifier = Modifier.testTag("agent-computer-agents"),
                     )
                 }
             }
-            if (hasMigration) {
-                migrationContent(true)
+            if (onOpenComputer != null && machineName.isNotBlank()) {
+                RaftTextLink(
+                    text = stringResource(Res.string.agent_profile_v2_computer_open, machineName),
+                    onClick = onOpenComputer,
+                    style = typography.callout,
+                    modifier =
+                        Modifier
+                            .padding(top = 12.dp)
+                            .testTag("agent-profile-computer-open"),
+                )
             }
         }
-    } else if (hasMigration) {
-        // Keep migration section mounted while collapsed so Actions -> Move can open its dialog directly.
-        migrationContent(expanded)
+        if (hasMigration) {
+            migrationContent(true)
+        }
+    }
+    if (hasMigration && !expanded) {
+        // Keep the migration section mounted while closed so Actions -> Move can open its dialog directly.
+        migrationContent(false)
     }
 }
 
@@ -508,102 +479,76 @@ private fun AgentProfileV2RuntimeAccordionItem(
         }
     val warn = accountUsage is AgentProfileV2AccountUsage.Windows && accountUsage.warn
 
-    RaftListRow(
+    RaftListRowAccordionItem(
         title = stringResource(Res.string.agent_profile_v2_row_runtime),
-        variant = RaftListRowVariant.Plain,
-        onClick = onToggle,
+        expanded = expanded,
+        onExpandedChange = { onToggle() },
         divider = true,
         leading = { RaftComputersIcon(RaftLucideIconName.Cpu, size = LocalRaftListRowIconSize.current) },
-        trailing = {
+        trailing =
             if (runtimeLabel != null) {
-                RaftText(
-                    text = runtimeLabel,
-                    style = typography.callout,
-                    color = if (warn) colors.warningStrong else colors.foregroundHint,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier =
-                        Modifier
-                            .padding(end = 6.dp)
-                            .testTag("agent-profile-runtime-value"),
-                )
-            }
-            RaftGlyphIcon(
-                glyph = if (expanded) RaftGlyph.ChevronDown else RaftGlyph.ChevronRight,
-                size = 16.dp,
-                color = colors.foregroundHint,
-            )
-        },
-        modifier =
-            Modifier
-                .testTag("agent-profile-row-runtime")
-                .semantics {
-                    if (expanded) collapse { onToggle(); true } else expand { onToggle(); true }
-                },
-    )
-
-    if (expanded) {
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = AgentProfileV2PanelInsetStart,
-                        end = AgentProfileV2PanelInsetEnd,
-                        bottom = 14.dp,
+                {
+                    RaftListRowValue(
+                        text = runtimeLabel,
+                        color = if (warn) colors.warningStrong else Color.Unspecified,
+                        modifier = Modifier.testTag("agent-profile-runtime-value"),
                     )
-                    .testTag("agent-profile-runtime-panel"),
-        ) {
-            RaftDescriptionList(Modifier.fillMaxWidth(), RaftDescriptionListDirection.Horizontal) {
-                if (runtimeLabel != null) {
-                    MembersAgentInfoField(label = stringResource(Res.string.member_label_runtime)) {
-                        RaftText(
-                            text = runtimeLabel,
-                            style = membersInfoValueStyle(),
-                            color = colors.foreground,
-                        )
-                    }
                 }
-                if (modelLabel != null) {
-                    MembersAgentInfoField(label = stringResource(Res.string.member_label_model), copyText = modelLabel) {
-                        RaftText(
-                            text = modelLabel,
-                            style = membersInfoValueStyle(mono = true),
-                            color = colors.foreground,
-                        )
-                    }
-                }
-                if (displayedReasoning != null) {
-                    MembersAgentInfoField(label = stringResource(Res.string.member_label_reasoning)) {
-                        RaftText(
-                            text = displayedReasoning,
-                            style = membersInfoValueStyle(),
-                            color = colors.foreground,
-                        )
-                    }
+            } else {
+                null
+            },
+        modifier = Modifier.testTag("agent-profile-row-runtime"),
+        panelModifier = Modifier.testTag("agent-profile-runtime-panel"),
+    ) {
+        RaftDescriptionList(Modifier.fillMaxWidth(), RaftDescriptionListDirection.Horizontal) {
+            if (runtimeLabel != null) {
+                MembersAgentInfoField(label = stringResource(Res.string.member_label_runtime)) {
+                    RaftText(
+                        text = runtimeLabel,
+                        style = membersInfoValueStyle(),
+                        color = colors.foreground,
+                    )
                 }
             }
+            if (modelLabel != null) {
+                MembersAgentInfoField(label = stringResource(Res.string.member_label_model), copyText = modelLabel) {
+                    RaftText(
+                        text = modelLabel,
+                        style = membersInfoValueStyle(mono = true),
+                        color = colors.foreground,
+                    )
+                }
+            }
+            if (displayedReasoning != null) {
+                MembersAgentInfoField(label = stringResource(Res.string.member_label_reasoning)) {
+                    RaftText(
+                        text = displayedReasoning,
+                        style = membersInfoValueStyle(),
+                        color = colors.foreground,
+                    )
+                }
+            }
+        }
 
-            if (accountUsage !is AgentProfileV2AccountUsage.None) {
-                AgentProfileV2AccountSection(
-                    accountUsage = accountUsage,
-                    timeContext = timeContext,
-                    modifier = Modifier.padding(top = 14.dp),
-                )
-            }
+        if (accountUsage !is AgentProfileV2AccountUsage.None) {
+            AgentProfileV2AccountSection(
+                accountUsage = accountUsage,
+                timeContext = timeContext,
+                modifier = Modifier.padding(top = 14.dp),
+            )
+        }
 
-            if (onEditRuntime != null) {
-                RaftButton(
-                    text = stringResource(Res.string.agent_profile_v2_runtime_change),
-                    onClick = onEditRuntime,
-                    variant = RaftButtonVariant.Default,
-                    size = RaftButtonSize.Md,
-                    modifier =
-                        Modifier
-                            .padding(top = 12.dp)
-                            .testTag("agent-profile-runtime-change"),
-                )
-            }
+        if (onEditRuntime != null) {
+            RaftButton(
+                text = stringResource(Res.string.agent_profile_v2_runtime_change),
+                onClick = onEditRuntime,
+                variant = RaftButtonVariant.Default,
+                size = RaftButtonSize.Md,
+                modifier =
+                    Modifier
+                        .padding(top = 12.dp)
+                        .testTag("agent-profile-runtime-change"),
+            )
         }
     }
 }

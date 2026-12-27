@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -598,14 +599,14 @@ fun RaftListRowMeta(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** A setting's current value on the right: 15/20 ink-3, one line. */
+/** A setting's current value on the right: 15/20 ink-3 (or [color], a value that warns), one line. */
 @Composable
-fun RaftListRowValue(text: String, modifier: Modifier = Modifier, maxWidth: Dp = 160.dp) {
+fun RaftListRowValue(text: String, modifier: Modifier = Modifier, maxWidth: Dp = 160.dp, color: Color = Color.Unspecified) {
     RaftText(
         text,
         modifier = modifier.widthIn(max = maxWidth),
         style = RaftTheme.typography.subhead,
-        color = LocalRaftListRowInks.current?.ink3 ?: RaftTheme.colors.foregroundHint,
+        color = color.takeOrElse { LocalRaftListRowInks.current?.ink3 ?: RaftTheme.colors.foregroundHint },
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
