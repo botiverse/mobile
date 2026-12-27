@@ -203,7 +203,7 @@ class SharedTasksDataSource(
         return ChannelTaskReplyCountsResult.Counts(merged)
     }
 
-    suspend fun loadChannelTaskByNumber(
+    override suspend fun loadChannelTaskByNumber(
         serverId: ServerId,
         channelId: ChannelId,
         taskNumber: Int,
@@ -299,6 +299,25 @@ class SharedTasksDataSource(
             throw cancellation
         } catch (_: Throwable) {
             TaskAmendResult.Failed(ScreenError(code = "tasks_amend_network", retryable = true))
+        } finally {
+            invalidateInFlightCounts()
+        }
+    }
+
+    override suspend fun updateTaskAfter(
+        serverId: ServerId,
+        taskId: TaskId,
+        add: List<Int>,
+        remove: List<Int>,
+        expectedRevision: Long?,
+    ): TaskAfterUpdateResult {
+        invalidateInFlightCounts()
+        return try {
+            typedApi.updateTaskAfter(serverId, taskId, add, remove, expectedRevision)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            TaskAfterUpdateResult.Failed(ScreenError(code = "tasks_after_network", retryable = true))
         } finally {
             invalidateInFlightCounts()
         }
@@ -840,6 +859,15 @@ private suspend fun RaftNetworkClient.updateTaskStatus(
             serverIdOverride = serverId
         )
 
+    override suspend fun updateTaskAfter(serverId: ServerId, taskId: TaskId, bodyText: String): HomeNetworkResponse =
+        networkClient.request(
+            DataRequestPriority.Foreground,
+            "tasks/${taskId.value}/after",
+            method = "POST",
+            bodyText = bodyText,
+            serverIdOverride = serverId
+        )
+
     override suspend fun updateTaskStatus(
         serverId: ServerId,
         taskId: TaskId,
@@ -1003,6 +1031,9 @@ interface RaftTasksApi {
         HomeNetworkResponse(code = 501, bodyText = null)
     /** `PATCH /api/tasks/:taskId` (title / description), body from [buildSharedTaskAmendBody] (TaskAmendApi.kt). */
     suspend fun amendTask(serverId: ServerId, taskId: TaskId, bodyText: String): HomeNetworkResponse =
+        HomeNetworkResponse(code = 501, bodyText = null)
+    /** `POST /api/tasks/:taskId/after` (task dependencies), body from [buildSharedTaskAfterBody] (TaskAfterApi.kt). */
+    suspend fun updateTaskAfter(serverId: ServerId, taskId: TaskId, bodyText: String): HomeNetworkResponse =
         HomeNetworkResponse(code = 501, bodyText = null)
     suspend fun deleteTask(taskId: TaskId): HomeNetworkResponse =
         HomeNetworkResponse(code = 501, bodyText = null)
@@ -1490,6 +1521,17 @@ fun buildSharedTaskAssignBody(
             .amendTask(serverId, taskId, buildSharedTaskAmendBody(patch, expectedRevision))
             .toTaskAmendResult(diagnostics = diagnosticsLogger)
 
+    suspend fun updateTaskAfter(
+        serverId: ServerId,
+        taskId: TaskId,
+        add: List<Int> = emptyList(),
+        remove: List<Int> = emptyList(),
+        expectedRevision: Long? = null,
+    ): TaskAfterUpdateResult =
+        transport
+            .updateTaskAfter(serverId, taskId, buildSharedTaskAfterBody(add, remove, expectedRevision))
+            .toTaskAfterUpdateResult(expectedTaskId = taskId, diagnostics = diagnosticsLogger)
+
     suspend fun deleteTask(taskId: TaskId): DataResult<Unit> =
         transport.deleteTask(taskId).toTaskDeleteResult()
 
@@ -1906,7 +1948,31 @@ private fun HomeNetworkResponse.tasksServerErrorTextOrNull(): String? =
     // messages after the read cursor, never lifecycle lines), 0 = read. Absent: not followed, no
     // conversation yet, or an older server.
     val conversationUnreadCount: Int? = null,
+    // Task dependencies (slock #19962 / #19969): `after` on list + detail + realtime, `before` on
+    // single-task reads & `task:updated`, `beforeCount` on list & detail rows.
+    val after: List<TaskAfterRefWireDto>? = null,
+    val before: List<TaskAfterRefWireDto>? = null,
+    val beforeCount: Int? = null,
 )
+
+@Serializable
+@RaftCoreInternalApi data class TaskAfterRefWireDto(
+    val taskNumber: Int,
+    val title: String = "",
+    val status: String? = null,
+    val claimedByName: String? = null,
+)
+
+@RaftCoreInternalApi fun TaskAfterRefWireDto.toDomain(): build.raft.app.model.TaskAfterRef? {
+    if (taskNumber <= 0) return null
+    val resolvedStatus = TaskStatus.fromWireValueOrUnknown(status) ?: TaskStatus.Unknown
+    return build.raft.app.model.TaskAfterRef(
+        taskNumber = taskNumber,
+        title = title.trim().ifBlank { "#$taskNumber" },
+        status = resolvedStatus,
+        claimedByName = claimedByName?.trim()?.takeIf { it.isNotEmpty() },
+    )
+}
 
 /**
  * Task v2, per task (web `isTaskV2Task`): the discussion is the task's own conversation rather
@@ -2004,6 +2070,11 @@ private fun HomeNetworkResponse.tasksServerErrorTextOrNull(): String? =
         completedAt = completedAt?.trim()?.takeIf { it.isNotBlank() },
         conversationUnreadCount = conversationUnreadCount?.coerceAtLeast(0),
         conversationUnreadReported = boardPage,
+        after = after?.mapNotNull { it.toDomain() }.orEmpty(),
+        before = before?.mapNotNull { it.toDomain() },
+        beforeCount = beforeCount?.coerceAtLeast(0),
+        afterReported = after != null,
+        beforeReported = before != null,
     )
 }
 

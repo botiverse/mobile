@@ -14,8 +14,10 @@ import build.raft.app.data.ReplyPreviewWireSenderTypes
 import build.raft.app.data.agentToolLogLabel
 import build.raft.app.data.isAppLinkObjectKeySha256
 import build.raft.app.data.agentToolStartHiddenInActivityLog
+import build.raft.app.data.TaskAfterRefWireDto
 import build.raft.app.data.TaskSourceMessageIdAbsent
 import build.raft.app.data.reportedSourceMessageId
+import build.raft.app.data.toDomain
 import build.raft.app.data.parseRaftChannelConversionRow
 import build.raft.app.data.parseRaftChannelRowAnnouncement
 import build.raft.app.data.SettingsServerSidebarPinnedItem
@@ -1204,6 +1206,9 @@ private data class TaskInfoWireDto(
     val conversationAnchored: Boolean? = null,
     val conversationReplyCount: Int? = null,
     val isLegacy: Boolean? = null,
+    val after: List<TaskAfterRefWireDto>? = null,
+    val before: List<TaskAfterRefWireDto>? = null,
+    val beforeCount: Int? = null,
 )
 
 @Serializable
@@ -2352,6 +2357,11 @@ private fun TaskInfoWireDto.toDomain(
         claimedAt = claimedAt?.trim()?.takeIf { it.isNotBlank() },
         activityAt = (activityAt ?: lastActivityAt ?: updatedAt)?.trim()?.takeIf { it.isNotBlank() },
         completedAt = completedAt?.trim()?.takeIf { it.isNotBlank() },
+        after = after?.mapNotNull { it.toDomain() }.orEmpty(),
+        before = before?.mapNotNull { it.toDomain() },
+        beforeCount = beforeCount?.coerceAtLeast(0),
+        afterReported = after != null,
+        beforeReported = before != null,
     )
 }
 

@@ -72,6 +72,8 @@ import build.raft.app.data.SharedFollowedTaskUnreadState
 import build.raft.app.data.SharedFollowedTaskUnreadStore
 import build.raft.app.data.SharedTasksRouteIntent
 import build.raft.app.data.taskStatusChoices
+import build.raft.app.data.openTaskAfterNumbers
+import build.raft.app.data.taskAfterHoldingStart
 import build.raft.app.data.taskStatusPickAsksBacklogReason
 import build.raft.app.data.currentTaskSummary
 import build.raft.app.data.ChannelTasksScope
@@ -1741,6 +1743,12 @@ private fun SharedTasksLoadedBodyContent(
                                         )
                                     }
                                 }
+                            val boardLiveTasks =
+                                if (shownBoardColumns.isNotEmpty()) {
+                                    shownBoardColumns.flatMap { it.tasks }
+                                } else {
+                                    sortedContent.tasks
+                                }
                             items(shownBoardColumns.size, key = { i -> "board-col-${shownBoardColumns[i].status}" }) { index ->
                                 val column = shownBoardColumns[index]
                                 SharedTasksBoardColumn(
@@ -1748,6 +1756,7 @@ private fun SharedTasksLoadedBodyContent(
                                     totalCount = column.totalCount,
                                     tasks = column.tasks,
                                     loading = column.loading,
+                                    allBoardTasks = boardLiveTasks,
                                     collapsed = column.status in collapsedStatuses,
                                     onToggleCollapsed = { toggleCollapsed(column.status) },
                                     onOpenTask = { task ->
@@ -1931,6 +1940,7 @@ private fun SharedTasksLoadedBodyContent(
                                                 onLongPress = { toggleTaskSelection(task) },
                                                 selecting = selecting,
                                                 selected = task.id.value in state.selectedTaskIds,
+                                                openAfterTaskNumbers = openTaskAfterNumbers(task, sortedContent.tasks),
                                             )
                                         }
                                     }
@@ -1985,7 +1995,8 @@ private fun SharedTasksLoadedBodyContent(
                                                 onLongPress = { anchor ->
                                                     statusMenuTask = task
                                                     statusMenuAnchor = anchor
-                                                }
+                                                },
+                                                openAfterTaskNumbers = openTaskAfterNumbers(task, sortedContent.tasks),
                                             )
                                         }
                                     }
@@ -2037,12 +2048,28 @@ private fun SharedTasksLoadedBodyContent(
             val resolvedStatusAnchor =
                 statusMenuAnchor?.takeIf { it.belongsTo(tasksStatusMenuOwnerIdentity(task.id.value)) }
                     ?: return@let
+            val statusMenuBoardTasks =
+                if (sortedContent.tasks.isNotEmpty()) {
+                    sortedContent.tasks
+                } else if (querySections.isNotEmpty()) {
+                    querySections.flatMap { it.rows }
+                } else {
+                    queryBoardColumns.flatMap { it.rows }
+                }
+            val openAfterForMenu = taskAfterHoldingStart(task, statusMenuBoardTasks)
+            val startHintForMenu = if (openAfterForMenu.isNotEmpty()) taskAfterStartHint(openAfterForMenu) else null
             // artin msg=2736fb22: task-tab status click keeps the OLD anchored
             // menu interaction (Todo / In progress / …) — no modal.
             RaftTaskStatusMenuOverlay(
                 anchor = resolvedStatusAnchor,
                 items = task.statusMenuChoices().map { status ->
-                    RaftBaseMenuItem(id = status.name, label = status.localizedLabel())
+                    val heldByAfter = status == TaskStatus.InProgress && startHintForMenu != null
+                    RaftBaseMenuItem(
+                        id = status.name,
+                        label = status.localizedLabel(),
+                        enabled = !heldByAfter,
+                        description = if (heldByAfter) startHintForMenu else null,
+                    )
                 },
                 selectedId = task.status.name,
                 onDismiss = { statusMenuTask = null },
@@ -2471,6 +2498,7 @@ private fun SharedTasksBoardColumn(
     dmPeerNameOf: (ChannelId?) -> String? = { null },
     serverId: String? = null,
     fallbackChannelId: ChannelId? = null,
+    allBoardTasks: List<TaskSummary> = emptyList(),
 ) {
     val columnListState = rememberLazyListState()
     val scrollToTopRequestFence = remember { AppShellScrollToTopRequestFence(scrollToTopRequest) }
@@ -2574,6 +2602,7 @@ private fun SharedTasksBoardColumn(
                                 dmPeerName = dmPeerNameOf(task.channelId),
                                 serverId = serverId,
                                 fallbackChannelId = fallbackChannelId,
+                                openAfterTaskNumbers = openTaskAfterNumbers(task, allBoardTasks),
                             )
                         }
                     }
@@ -2698,6 +2727,7 @@ private fun SharedTaskCard(
     dmPeerName: String? = null,
     serverId: String? = null,
     fallbackChannelId: ChannelId? = null,
+    openAfterTaskNumbers: List<Int> = emptyList(),
 ) {
     // Keep a live card coordinate so long-press conversion remains correct after scrolling.
     val rootAnchor =
@@ -2791,6 +2821,9 @@ private fun SharedTaskCard(
                         color = RaftColor.ForegroundHint,
                         maxLines = 1
                     )
+                }
+                if (openAfterTaskNumbers.isNotEmpty()) {
+                    TaskAfterBadge(openAfter = openAfterTaskNumbers)
                 }
                 if (hasDraft) {
                     RaftLucideIcon(
@@ -3477,6 +3510,7 @@ private fun SharedTasksQueryList(
             )
         else -> {
             val sectioned = state.query.scope == TasksPageScope.Mine
+            val allQueryTasks = remember(sections) { sections.flatMap { it.rows } }
             // Web `TasksListView` Mine: its sections `gap-9` apart, at every width.
             val sectionGap = 36.dp
             LazyColumn(
@@ -3541,6 +3575,7 @@ private fun SharedTasksQueryList(
                             selecting = selecting,
                             selected = task.id.value in selectedTaskIds,
                             dmPeerName = dmPeerNameOf(task.channelId),
+                            openAfterTaskNumbers = openTaskAfterNumbers(task, allQueryTasks),
                         )
                     }
                 }

@@ -1408,6 +1408,34 @@ data class TaskSummary(
      * sources (a socket frame, a channel list, a write's answer) never carry the field: false.
      */
     val conversationUnreadReported: Boolean = false,
+    /**
+     * Task dependencies (`botiverse/slock` #19962 / #19969): tasks of this board that this task
+     * starts after. Empty when none or omitted by an older server.
+     */
+    val after: List<TaskAfterRef> = emptyList(),
+    /**
+     * Tasks of this board that start after this task: present on single-task reads and live
+     * `task:updated` frames; `null` on list rows (which carry [beforeCount]) or older servers.
+     */
+    val before: List<TaskAfterRef>? = null,
+    /** Count of tasks starting after this task, as list rows and detail reads report it. */
+    val beforeCount: Int? = null,
+    /** True when the source explicitly reported `after` (even as empty), false when omitted. */
+    val afterReported: Boolean = false,
+    /** True when the source explicitly reported `before` (even as empty), false when omitted. */
+    val beforeReported: Boolean = false,
+)
+
+/**
+ * A task as a dependency names it (`botiverse/slock` `packages/shared/src/taskAfter.ts`
+ * `TaskAfterRef`): its number on the same board, title, status, and optional holder handle.
+ */
+@Serializable
+data class TaskAfterRef(
+    val taskNumber: Int,
+    val title: String,
+    val status: TaskStatus,
+    val claimedByName: String? = null,
 )
 
 /**

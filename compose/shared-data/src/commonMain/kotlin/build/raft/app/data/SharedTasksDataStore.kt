@@ -537,12 +537,20 @@ private fun SharedTasksDataStoreState.foldCanonicalTask(
             revisionOrder == 0 &&
             !currentFact.conversationDetailsLoaded &&
             incomingFact.conversationDetailsLoaded
+    // The same revision with dependency fields (`after` / `before`) over a list row or older frame
+    // that omitted them: take the fuller copy without triggering a conflict.
+    val gainsDependencyFields =
+        currentFact != null &&
+            revisionOrder == 0 &&
+            ((!currentFact.afterReported && incomingFact.afterReported) ||
+                (!currentFact.beforeReported && incomingFact.beforeReported))
     val acceptsIncoming =
         currentFact == null ||
             revisionOrder > 0 ||
             gainsConversation ||
             gainsDescription ||
             gainsConversationDetails ||
+            gainsDependencyFields ||
             (currentFact.revision == null && incomingFact.revision == null && currentServerHasRoute) ||
             (authoritativeRefresh && currentlyConflicted && revisionOrder == 0)
     if (currentlyConflicted && !acceptsIncoming) {
@@ -665,6 +673,30 @@ private fun TaskSummary.withViewerConversationFollow(
                 if (nextConversationAnchored) null else nextHostMessageId
             else -> parentMessageId
         }
+    val nextAfter =
+        when {
+            afterReported -> after
+            incoming.afterReported -> incoming.after
+            current?.afterReported == true -> current.after
+            else -> after
+        }
+    val nextAfterReported = afterReported || incoming.afterReported || current?.afterReported == true
+    val nextBefore =
+        when {
+            beforeReported -> before
+            incoming.beforeReported -> incoming.before
+            current?.beforeReported == true -> current.before
+            else -> before
+        }
+    val nextBeforeReported = beforeReported || incoming.beforeReported || current?.beforeReported == true
+    val nextBeforeCount =
+        when {
+            beforeCount != null -> beforeCount
+            beforeReported -> before?.size
+            incoming.beforeCount != null -> incoming.beforeCount
+            incoming.beforeReported -> incoming.before?.size
+            else -> current?.beforeCount
+        }
     return if (
         conversationFollowed == followed &&
         conversationReplyCount == nextReplyCount &&
@@ -681,7 +713,12 @@ private fun TaskSummary.withViewerConversationFollow(
         conversationDetailsLoaded == nextConversationDetailsLoaded &&
         hostMessageId == nextHostMessageId &&
         messageId == nextMessageId &&
-        parentMessageId == nextParentMessageId
+        parentMessageId == nextParentMessageId &&
+        after == nextAfter &&
+        afterReported == nextAfterReported &&
+        before == nextBefore &&
+        beforeReported == nextBeforeReported &&
+        beforeCount == nextBeforeCount
     ) {
         this
     } else {
@@ -702,6 +739,11 @@ private fun TaskSummary.withViewerConversationFollow(
             hostMessageId = nextHostMessageId,
             messageId = nextMessageId,
             parentMessageId = nextParentMessageId,
+            after = nextAfter,
+            afterReported = nextAfterReported,
+            before = nextBefore,
+            beforeReported = nextBeforeReported,
+            beforeCount = nextBeforeCount,
         )
     }
 }
@@ -1030,9 +1072,38 @@ private fun SharedTasksDataStoreState.removeTaskState(
     val nextProjectionRevision = projectionRevision + 1L
     val nextMutationRevision = mutationRevision + 1L
     val previousServerRevision = serverSnapshotRevisions[serverId] ?: 0L
+    val removedTask =
+        serverSnapshots[serverId]?.tasks?.firstOrNull { it.id == taskId }
+            ?: channelSnapshots.entries.firstOrNull { (key, snapshot) ->
+                key.serverId == serverId && snapshot.tasks.any { it.id == taskId }
+            }?.value?.tasks?.firstOrNull { it.id == taskId }
+            ?: canonicalTaskFacts[taskId]?.withTaskProjectionRoute(taskProjectionRoutes[SharedTasksTaskKey(serverId, taskId)])
+    val cleanedServerSnapshots =
+        serverSnapshots.removeTaskFromAll(taskId).let { map ->
+            if (removedTask == null) map else map.stripRemovedDependencyOnServer(serverId, removedTask)
+        }
+    val cleanedChannelSnapshots =
+        channelSnapshots.removeTaskFromAll(taskId).let { map ->
+            if (removedTask == null) map else map.stripRemovedDependencyOnServerChannels(serverId, removedTask)
+        }
+    val cleanedCanonicalFacts =
+        (canonicalTaskFacts - taskId).let { facts ->
+            if (removedTask == null) {
+                facts
+            } else {
+                facts.mapValues { (id, fact) ->
+                    val route = taskProjectionRoutes[SharedTasksTaskKey(serverId, id)]
+                    if (route?.channelId != null && route.channelId == removedTask.channelId) {
+                        fact.withTaskProjectionRoute(route).withoutRemovedTaskDependency(removedTask).withoutTaskProjectionRoute()
+                    } else {
+                        fact
+                    }
+                }
+            }
+        }
     return copy(
-        serverSnapshots = serverSnapshots.removeTaskFromAll(taskId),
-        channelSnapshots = channelSnapshots.removeTaskFromAll(taskId),
+        serverSnapshots = cleanedServerSnapshots,
+        channelSnapshots = cleanedChannelSnapshots,
         offlineChannelStandIns = offlineChannelStandIns.removeTaskFromAll(taskId),
         serverSnapshotRevisions =
             serverSnapshotRevisions.let { revisions ->
@@ -1057,10 +1128,38 @@ private fun SharedTasksDataStoreState.removeTaskState(
                 (SharedTasksTaskKey(serverId, taskId) to
                     SharedTasksTaskMutation(nextMutationRevision, null)),
         statusMutations = statusMutations - SharedTasksTaskKey(serverId, taskId),
-        canonicalTaskFacts = canonicalTaskFacts - taskId,
+        canonicalTaskFacts = cleanedCanonicalFacts,
         taskProjectionRoutes = taskProjectionRoutes.filterKeys { key -> key.taskId != taskId },
         canonicalConflicts = canonicalConflicts - taskId
     )
+}
+
+private fun Map<String, TaskSnapshot>.stripRemovedDependencyOnServer(
+    serverId: String,
+    removed: TaskSummary,
+): Map<String, TaskSnapshot> {
+    val snapshot = this[serverId] ?: return this
+    val cleaned = snapshot.stripRemovedDependency(removed)
+    return if (cleaned === snapshot) this else this + (serverId to cleaned)
+}
+
+private fun Map<SharedTasksChannelKey, TaskSnapshot>.stripRemovedDependencyOnServerChannels(
+    serverId: String,
+    removed: TaskSummary,
+): Map<SharedTasksChannelKey, TaskSnapshot> =
+    mapValues { (key, snapshot) ->
+        if (key.serverId != serverId) snapshot else snapshot.stripRemovedDependency(removed)
+    }
+
+private fun TaskSnapshot.stripRemovedDependency(removed: TaskSummary): TaskSnapshot {
+    var changed = false
+    val nextTasks =
+        tasks.map { task ->
+            val updated = task.withoutRemovedTaskDependency(removed)
+            if (updated !== task) changed = true
+            updated
+        }
+    return if (changed) copy(tasks = nextTasks) else this
 }
 
 /**

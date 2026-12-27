@@ -87,6 +87,8 @@ internal data class RaftBaseMenuItem(
     val checked: Boolean = false,
     /** Disabled rows render muted and ignore taps (web `MenuItem disabled`). */
     val enabled: Boolean = true,
+    /** Optional secondary explanation line under [label] (e.g. why a status option is held). */
+    val description: String? = null,
     /**
      * Non-interactive group heading drawn above this row, after its divider
      * (raft-ui `DropdownMenuLabel` / web `ContextMenuLabel`).
@@ -329,7 +331,8 @@ internal fun RaftLookBaseMenuPanel(
                     onClick = { if (item.enabled) onSelect(item.id) },
                     enabled = item.enabled,
                     checked = selected,
-                    leadingIcon = item.icon?.let { icon -> { RaftSlotIcon(icon) } }
+                    leadingIcon = item.icon?.let { icon -> { RaftSlotIcon(icon) } },
+                    description = item.description,
                 )
             }
         }

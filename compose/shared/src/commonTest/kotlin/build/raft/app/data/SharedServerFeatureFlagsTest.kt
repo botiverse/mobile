@@ -1607,7 +1607,11 @@ class SharedServerFeatureFlagsTest {
                 readStateController = ReadStateV1DiagnosticOverrideController { now },
             )
         assertEquals(
-            setOf(ACTIVITY_PINS_FEATURE_FLAG_KEY, MENTION_NICKNAMES_FEATURE_FLAG_KEY),
+            setOf(
+                ACTIVITY_PINS_FEATURE_FLAG_KEY,
+                MENTION_NICKNAMES_FEATURE_FLAG_KEY,
+                TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY,
+            ),
             SERVER_FEATURE_FLAG_CENTRAL_DIAGNOSTIC_OVERRIDE_KEYS,
         )
         assertFalse("mobile_unified_message_store_v0" in registry.supportedKeys)

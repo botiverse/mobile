@@ -218,6 +218,8 @@ internal fun SharedTasksCompactRow(
     dmPeerName: String? = null,
     memberAvatarResolver: RaftMemberAvatarResolver? = null,
     agentStatusResolver: RaftAgentStatusResolver? = null,
+    /** Open prerequisite task numbers (`openTaskAfterNumbers`): renders "After #N" / "After N tasks" when non-empty. */
+    openAfterTaskNumbers: List<Int> = emptyList(),
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -456,6 +458,12 @@ internal fun SharedTasksCompactRow(
                             count = waitingCount,
                             modifier = Modifier.align(Alignment.CenterVertically),
                             testTag = "message-task-chip-waiting-on-you",
+                        )
+                    }
+                    if (openAfterTaskNumbers.isNotEmpty()) {
+                        TaskAfterBadge(
+                            openAfter = openAfterTaskNumbers,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
                     }
                     if (hasDraft) {

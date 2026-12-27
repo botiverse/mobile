@@ -9,6 +9,7 @@ import build.raft.app.data.TaskHistoryEvent
 import build.raft.app.data.TaskStatusOption
 import build.raft.app.data.canEditAssignee
 import build.raft.app.data.canEditStatus
+import build.raft.app.data.taskAfterHoldingStart
 import build.raft.app.data.taskStatusOptions
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
@@ -45,6 +46,8 @@ internal data class TaskConversationHeaderBarModel(
     /** Null: not known yet (the follow button waits). */
     val followed: Boolean?,
     val followPending: Boolean,
+    /** Open prerequisite task numbers that hold moving to In Progress (empty when none or already In Progress). */
+    val openAfterTaskNumbers: List<Int> = emptyList(),
 ) {
     val statusEditable: Boolean
         get() = statusOptions.size > 1
@@ -55,6 +58,8 @@ internal fun TaskSummary.taskConversationHeaderBarModel(
     statusUpdating: Boolean,
     /** The reader may write the task's channel ([build.raft.app.data.canWriteTasksInChannel]). */
     canWriteChannel: Boolean = true,
+    /** Live tasks of this board so prerequisite statuses update immediately. */
+    boardTasks: List<TaskSummary> = emptyList(),
 ): TaskConversationHeaderBarModel =
     TaskConversationHeaderBarModel(
         status = status,
@@ -67,6 +72,7 @@ internal fun TaskSummary.taskConversationHeaderBarModel(
         assigneeEditable = canEditAssignee(canWriteChannel),
         followed = state.followed(conversationFollowed),
         followPending = state.followPending,
+        openAfterTaskNumbers = taskAfterHoldingStart(this, boardTasks),
     )
 
 /**

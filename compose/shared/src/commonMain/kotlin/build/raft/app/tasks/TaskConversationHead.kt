@@ -106,9 +106,14 @@ import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.SharedServerChannelMembersSlice
 import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.TaskConversationHeaderState
+import build.raft.app.data.TaskAfterUpdateResult
 import build.raft.app.data.TaskAmendPatch
 import build.raft.app.data.TaskAmendResult
+import build.raft.app.data.canEditTaskAfter
+import build.raft.app.data.tasksComingAfter
 import build.raft.app.data.taskStatusPickAsksBacklogReason
+import build.raft.app.data.ScreenError
+import kotlinx.coroutines.launch
 import build.raft.app.data.TaskDetailLoad
 import build.raft.app.data.TaskHistoryDetail
 import build.raft.app.data.TaskHistoryField
@@ -136,6 +141,7 @@ import build.raft.app.model.MillisPerDay
 import build.raft.app.model.MillisPerHour
 import build.raft.app.model.MillisPerMinute
 import build.raft.app.model.RaftTimeContext
+import build.raft.app.model.TaskAfterRef
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.model.avatarWireValueForRenderedAvatar
@@ -269,6 +275,18 @@ internal data class TaskConversationHeadModel(
     val history: TaskHeadHistory,
     /** Assigned person/agent for the inline Assignee fact (avatar + name / "You"); null when unassigned. */
     val assignee: TaskHeadAssignee? = null,
+    /** Task dependencies ("Starts after"): empty when none or legacy. */
+    val after: List<TaskAfterRef> = emptyList(),
+    /** Tasks starting after this task ("Comes before"): derived live from board when loaded, else from task.before. */
+    val before: List<TaskAfterRef> = emptyList(),
+    /** True when the reader may remove dependencies on this task (never gated by `task_dependencies_write`). */
+    val canEditAfter: Boolean = false,
+    /** True when the reader may add dependencies (`canEditAfter && taskDependenciesWriteEnabled`). */
+    val canAddAfter: Boolean = false,
+    /** Legacy orphan task: dependencies rows are omitted. */
+    val isLegacy: Boolean = false,
+    /** Task number for dependency failure headlines. */
+    val taskNumber: Int? = null,
 )
 
 @Immutable
@@ -288,6 +306,12 @@ internal fun TaskSummary.taskConversationHeadModel(
     canWriteChannel: Boolean = true,
     /** Signed-in user's id so self-assigned tasks display "You" (web `task.sidePanel.you`). */
     viewerUserId: String? = null,
+    /** Live tasks of this board (when loaded) for live prerequisite statuses & "Comes before". */
+    boardTasks: List<TaskSummary> = emptyList(),
+    /** True when [boardTasks] represents the loaded board snapshot for this task's channel. */
+    boardLoaded: Boolean = false,
+    /** Server feature flag `task_dependencies_write`: gates adding dependencies only. */
+    taskDependenciesWriteEnabled: Boolean = false,
 ): TaskConversationHeadModel {
     val membersByKey: Map<Pair<MemberKind, String>, MemberProfile> =
         if (members.isEmpty()) {
@@ -356,9 +380,10 @@ internal fun TaskSummary.taskConversationHeadModel(
         } else {
             null
         }
+    val canEditDependencies = editable && canEditTaskAfter(canWriteChannel)
     return TaskConversationHeadModel(
         bar =
-            taskConversationHeaderBarModel(state, statusUpdating, canWriteChannel).let { bar ->
+            taskConversationHeaderBarModel(state, statusUpdating, canWriteChannel, boardTasks).let { bar ->
                 val resolvedBar = if (assigneeHead != null) bar.copy(assigneeName = assigneeHead.displayName) else bar
                 if (editable) resolvedBar else resolvedBar.copy(statusOptions = emptyList(), assigneeEditable = false)
             },
@@ -409,6 +434,12 @@ internal fun TaskSummary.taskConversationHeadModel(
         earlierDiscussion = earlier,
         history = history,
         assignee = assigneeHead,
+        after = if (isLegacy) emptyList() else after,
+        before = if (isLegacy) emptyList() else tasksComingAfter(this, if (boardLoaded) boardTasks else null),
+        canEditAfter = canEditDependencies,
+        canAddAfter = canEditDependencies && taskDependenciesWriteEnabled,
+        isLegacy = isLegacy,
+        taskNumber = taskNumber,
     )
 }
 
@@ -461,6 +492,15 @@ internal class TaskHeadScrollState {
 
     /** Delete task's confirmation is open (the ⋯ menu's Delete task, slock #14115). */
     internal var deleteConfirming by mutableStateOf(false)
+
+    /** Add dependency picker is open (triggered from Starts after "+ Add" or the ⋯ menu's "Add dependency"). */
+    internal var afterPickerOpen by mutableStateOf(false)
+
+    /** Last refusal/failure from adding or removing a dependency, shown inline until dismissed or cleared. */
+    internal var afterError by mutableStateOf<ScreenError?>(null)
+
+    /** True while an add/remove dependency write is in flight. */
+    internal var afterBusy by mutableStateOf(false)
 
     /**
      * A picker hangs from the pulled-down head (a wide window's assignee popup, in place): the
@@ -679,6 +719,21 @@ internal fun TaskHeadContent(
      */
     onBackToTop: (() -> Unit)? = null,
     memberAvatarResolver: RaftMemberAvatarResolver? = null,
+    /** Board tasks for live dependency chip resolution. */
+    boardTasks: List<TaskSummary> = emptyList(),
+    /** Opens a dependency task when its chip is tapped. */
+    onOpenDependencyTask: ((TaskSummary) -> Unit)? = null,
+    /** Removes a task number from Starts after. */
+    onRemoveAfter: ((Int) -> Unit)? = null,
+    /** Opens the Add dependency picker from Starts after's "+ Add" button. */
+    onOpenAddAfter: (() -> Unit)? = null,
+    /** True while an add/remove dependency write is in flight. */
+    afterBusy: Boolean = false,
+    /** Inline refusal/failure banner from a dependency write. */
+    afterError: ScreenError? = null,
+    onDismissAfterError: (() -> Unit)? = null,
+    /** Composed inside the Starts after "+ Add" anchor box on wide windows. */
+    afterAddPicker: @Composable () -> Unit = {},
 ) {
     val editorOpen = editing?.state?.isOpen == true
     val editOffered =
@@ -710,7 +765,20 @@ internal fun TaskHeadContent(
                 agentStatusResolver = agentStatusResolver,
                 memberAvatarResolver = memberAvatarResolver,
                 assigneePicker = assigneePicker,
+                boardTasks = boardTasks,
+                onOpenDependencyTask = onOpenDependencyTask,
+                onRemoveAfter = onRemoveAfter,
+                onOpenAddAfter = onOpenAddAfter,
+                afterBusy = afterBusy,
+                afterAddPicker = afterAddPicker,
             )
+            if (afterError != null && onDismissAfterError != null) {
+                TaskAfterErrorBanner(
+                    taskNumber = model.taskNumber,
+                    error = afterError,
+                    onDismiss = onDismissAfterError,
+                )
+            }
             TaskHeadHistorySection(model.history, initiallyHistoryOpen, onRetryHistory)
         }
     }
@@ -918,6 +986,12 @@ private fun TaskHeadFacts(
     agentStatusResolver: RaftAgentStatusResolver?,
     memberAvatarResolver: RaftMemberAvatarResolver?,
     assigneePicker: @Composable () -> Unit,
+    boardTasks: List<TaskSummary> = emptyList(),
+    onOpenDependencyTask: ((TaskSummary) -> Unit)? = null,
+    onRemoveAfter: ((Int) -> Unit)? = null,
+    onOpenAddAfter: (() -> Unit)? = null,
+    afterBusy: Boolean = false,
+    afterAddPicker: @Composable () -> Unit = {},
 ) {
     val bar = model.bar
     val statusLabel = bar.status.localizedLabel()
@@ -965,6 +1039,34 @@ private fun TaskHeadFacts(
                 )
                 // In the assignee's box, as the status menu is in its own: a popup in place anchors to it.
                 if (bar.assigneeEditable) assigneePicker()
+            }
+        }
+        if (!model.isLegacy && model.after.isNotEmpty()) {
+            Item(stringResource(Res.string.task_properties_starts_after)) {
+                TaskAfterChipFlow(
+                    refs = model.after,
+                    boardTasks = boardTasks,
+                    rowTestTag = TaskAfterTags.StartsAfterRow,
+                    canRemove = model.canEditAfter && onRemoveAfter != null,
+                    canAdd = model.canAddAfter && onOpenAddAfter != null,
+                    busy = afterBusy,
+                    onOpenTask = onOpenDependencyTask,
+                    onRemove = onRemoveAfter,
+                    onOpenAddPicker = onOpenAddAfter,
+                    addPicker = afterAddPicker,
+                )
+            }
+        }
+        if (!model.isLegacy && model.before.isNotEmpty()) {
+            Item(stringResource(Res.string.task_properties_comes_before)) {
+                TaskAfterChipFlow(
+                    refs = model.before,
+                    boardTasks = boardTasks,
+                    rowTestTag = TaskAfterTags.ComesBeforeRow,
+                    canRemove = false,
+                    canAdd = false,
+                    onOpenTask = onOpenDependencyTask,
+                )
             }
         }
         model.source?.let { source ->
@@ -1265,7 +1367,14 @@ internal val LocalTaskHeadStatusMenuAnchor = staticCompositionLocalOf<((LayoutCo
  */
 @Composable
 internal fun TaskHeadStatusMenuRows(bar: TaskConversationHeaderBarModel, onPick: (TaskStatus) -> Unit) {
+    val startHint =
+        if (bar.status != TaskStatus.InProgress && bar.openAfterTaskNumbers.isNotEmpty()) {
+            taskAfterStartHint(bar.openAfterTaskNumbers)
+        } else {
+            null
+        }
     bar.statusOptions.forEach { option ->
+        val heldByAfter = option.status == TaskStatus.InProgress && startHint != null
         RaftMenuItem(
             text =
                 if (option.reopensToTodo) {
@@ -1273,9 +1382,11 @@ internal fun TaskHeadStatusMenuRows(bar: TaskConversationHeaderBarModel, onPick:
                 } else {
                     option.status.localizedLabel()
                 },
+            enabled = !heldByAfter,
             checked = option.status == bar.status,
             leadingIcon = { RaftTaskStatusPixel(option.status.raftTaskStatus()) },
-            onClick = { onPick(option.status) },
+            description = if (heldByAfter) startHint else null,
+            onClick = { if (!heldByAfter) onPick(option.status) },
         )
     }
 }
@@ -1555,6 +1666,8 @@ private fun TaskHistoryKind.localizedTitle(): String =
         TaskHistoryKind.AssigneeChanged -> stringResource(Res.string.task_history_assignee_changed)
         TaskHistoryKind.Reopened -> stringResource(Res.string.task_history_reopened)
         TaskHistoryKind.Closed -> stringResource(Res.string.task_history_closed)
+        TaskHistoryKind.AfterAdded -> stringResource(Res.string.task_history_after_added)
+        TaskHistoryKind.AfterRemoved -> stringResource(Res.string.task_history_after_removed)
         is TaskHistoryKind.Other -> eventType
     }
 
@@ -1583,6 +1696,12 @@ private fun TaskHeadHistoryRow.localizedDetailText(): String? =
         is TaskHistoryDetail.Assigned ->
             stringResource(Res.string.task_history_assigned_to, assigneeName ?: stringResource(Res.string.task_head_unknown))
         TaskHistoryDetail.Unassigned -> stringResource(Res.string.task_history_unassigned)
+        is TaskHistoryDetail.AfterTask ->
+            if (d.deleted) {
+                stringResource(Res.string.task_history_after_deleted, d.taskNumber)
+            } else {
+                stringResource(Res.string.task_history_after_task, d.taskNumber)
+            }
         is TaskHistoryDetail.Raw -> d.text.takeIf { it.isNotBlank() }
     }
 
@@ -1658,6 +1777,18 @@ internal fun TaskConversationHeadRoute(
      */
     onBackToTop: (() -> Unit)? = null,
     memberAvatarResolver: RaftMemberAvatarResolver? = null,
+    /** Live tasks of this board (for dependency chip resolution, Comes before, and Add picker). */
+    boardTasks: List<TaskSummary> = emptyList(),
+    /** True when [boardTasks] represents the loaded channel snapshot. */
+    boardLoaded: Boolean = false,
+    /** Server feature flag `task_dependencies_write`: gates adding dependencies only. */
+    taskDependenciesWriteEnabled: Boolean = false,
+    /** Updates dependencies via `POST /tasks/:taskId/after` (null: dependency edits disabled). */
+    onUpdateAfter: (suspend (add: List<Int>, remove: List<Int>) -> TaskAfterUpdateResult)? = null,
+    /** Opens a dependency task when tapped. */
+    onOpenDependencyTask: ((TaskSummary) -> Unit)? = null,
+    /** Loads channel tasks when the Add dependency picker opens if [boardLoaded] is false. */
+    onRequestBoardTasks: (() -> Unit)? = null,
 ) {
     val probe = LocalTaskHeadCompositionProbe.current
     probe?.onRouteEntered(placement)
@@ -1669,10 +1800,54 @@ internal fun TaskConversationHeadRoute(
             if (scrollState.edit.isOpen && scrollState.edit.taskId != task.id) scrollState.edit.cancel()
             if (previousTaskId != task.id) {
                 scrollState.deleteConfirming = false
+                scrollState.afterPickerOpen = false
+                scrollState.afterError = null
+                scrollState.afterBusy = false
                 previousTaskId = task.id
             }
         }
         TaskConversationHeadPageEffects(scrollState, keyboardUp)
+        val afterScope = rememberCoroutineScope()
+        var afterQuery by remember(task.id) { mutableStateOf("") }
+        LaunchedEffect(scrollState.afterPickerOpen, boardLoaded) {
+            if (scrollState.afterPickerOpen && !boardLoaded) {
+                onRequestBoardTasks?.invoke()
+            }
+        }
+        if (scrollState.afterPickerOpen && editable && taskDependenciesWriteEnabled && task.canEditTaskAfter(canWriteChannel) && onUpdateAfter != null) {
+            RaftDesignSystemTheme {
+                TaskAfterAddPicker(
+                    task = task,
+                    boardTasks = boardTasks,
+                    boardLoaded = boardLoaded,
+                    query = afterQuery,
+                    onQueryChange = { afterQuery = it },
+                    onPick = { pickedNumber ->
+                        scrollState.afterPickerOpen = false
+                        afterQuery = ""
+                        if (!scrollState.afterBusy) {
+                            afterScope.launch {
+                                scrollState.afterBusy = true
+                                scrollState.afterError = null
+                                try {
+                                    when (val result = onUpdateAfter(listOf(pickedNumber), emptyList())) {
+                                        is TaskAfterUpdateResult.Saved -> scrollState.afterError = null
+                                        is TaskAfterUpdateResult.Conflict -> scrollState.afterError = result.error
+                                        is TaskAfterUpdateResult.Failed -> scrollState.afterError = result.error
+                                    }
+                                } finally {
+                                    scrollState.afterBusy = false
+                                }
+                            }
+                        }
+                    },
+                    onDismiss = {
+                        scrollState.afterPickerOpen = false
+                        afterQuery = ""
+                    },
+                )
+            }
+        }
         // The page's own placement holds the confirmation (the ⋯ menu asks through [scrollState]).
         if (scrollState.deleteConfirming && onDelete != null) {
             RaftDesignSystemTheme {
@@ -1771,6 +1946,9 @@ internal fun TaskConversationHeadRoute(
                             serverId,
                             canWriteChannel,
                             viewerUserId,
+                            boardTasks,
+                            boardLoaded,
+                            taskDependenciesWriteEnabled,
                         ) {
                             probe?.onModelBuilt(TaskHeadPlacement.PullDown)
                             task.taskConversationHeadModel(
@@ -1783,6 +1961,9 @@ internal fun TaskConversationHeadRoute(
                                 serverId = serverId,
                                 canWriteChannel = canWriteChannel,
                                 viewerUserId = viewerUserId,
+                                boardTasks = boardTasks,
+                                boardLoaded = boardLoaded,
+                                taskDependenciesWriteEnabled = taskDependenciesWriteEnabled,
                             )
                         }
                     // A popup hanging from the pulled-down head keeps it down while the keyboard is up.
@@ -1792,6 +1973,38 @@ internal fun TaskConversationHeadRoute(
                         onDispose { if (hanging) scrollState.floatPickerOpen = false }
                     }
                     probe?.onContentComposed(TaskHeadPlacement.PullDown)
+                    val pullDownAfterScope = rememberCoroutineScope()
+                    val removeAfterAction: ((Int) -> Unit)? =
+                        if (model.canEditAfter && onUpdateAfter != null) {
+                            { taskNumber ->
+                                if (!scrollState.afterBusy) {
+                                    pullDownAfterScope.launch {
+                                        scrollState.afterBusy = true
+                                        scrollState.afterError = null
+                                        try {
+                                            when (val result = onUpdateAfter(emptyList(), listOf(taskNumber))) {
+                                                is TaskAfterUpdateResult.Saved -> scrollState.afterError = null
+                                                is TaskAfterUpdateResult.Conflict -> scrollState.afterError = result.error
+                                                is TaskAfterUpdateResult.Failed -> scrollState.afterError = result.error
+                                            }
+                                        } finally {
+                                            scrollState.afterBusy = false
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            null
+                        }
+                    val openAddAfterAction: (() -> Unit)? =
+                        if (model.canAddAfter && onUpdateAfter != null) {
+                            {
+                                scrollState.closeFloat()
+                                scrollState.afterPickerOpen = true
+                            }
+                        } else {
+                            null
+                        }
                     TaskHeadContent(
                         model = model,
                         onSelectStatus = onSelectStatus,
@@ -1822,6 +2035,13 @@ internal fun TaskConversationHeadRoute(
                         onOpenAssigneeProfile = onOpenAssigneeProfile,
                         onBackToTop = pullDownBackToTop,
                         memberAvatarResolver = memberAvatarResolver,
+                        boardTasks = boardTasks,
+                        onOpenDependencyTask = onOpenDependencyTask,
+                        onRemoveAfter = removeAfterAction,
+                        onOpenAddAfter = openAddAfterAction,
+                        afterBusy = scrollState.afterBusy,
+                        afterError = scrollState.afterError,
+                        onDismissAfterError = { scrollState.afterError = null },
                     )
                 }
             }
@@ -1912,6 +2132,9 @@ internal fun TaskConversationHeadRoute(
             serverId,
             canWriteChannel,
             viewerUserId,
+            boardTasks,
+            boardLoaded,
+            taskDependenciesWriteEnabled,
         ) {
             probe?.onModelBuilt(TaskHeadPlacement.FirstRow)
             task.taskConversationHeadModel(
@@ -1924,6 +2147,9 @@ internal fun TaskConversationHeadRoute(
                 serverId = serverId,
                 canWriteChannel = canWriteChannel,
                 viewerUserId = viewerUserId,
+                boardTasks = boardTasks,
+                boardLoaded = boardLoaded,
+                taskDependenciesWriteEnabled = taskDependenciesWriteEnabled,
             )
         }
     val editing =
@@ -1956,6 +2182,35 @@ internal fun TaskConversationHeadRoute(
         // The panel's frame without the panel: the head reads the same in the row as pulled down.
         TaskHeadFrame(taskHeadFirstRowInset(), top = 8.dp) {
             probe?.onContentComposed(TaskHeadPlacement.FirstRow)
+            val firstRowAfterScope = rememberCoroutineScope()
+            val removeAfterAction: ((Int) -> Unit)? =
+                if (model.canEditAfter && onUpdateAfter != null) {
+                    { taskNumber ->
+                        if (!scrollState.afterBusy) {
+                            firstRowAfterScope.launch {
+                                scrollState.afterBusy = true
+                                scrollState.afterError = null
+                                try {
+                                    when (val result = onUpdateAfter(emptyList(), listOf(taskNumber))) {
+                                        is TaskAfterUpdateResult.Saved -> scrollState.afterError = null
+                                        is TaskAfterUpdateResult.Conflict -> scrollState.afterError = result.error
+                                        is TaskAfterUpdateResult.Failed -> scrollState.afterError = result.error
+                                    }
+                                } finally {
+                                    scrollState.afterBusy = false
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    null
+                }
+            val openAddAfterAction: (() -> Unit)? =
+                if (model.canAddAfter && onUpdateAfter != null) {
+                    { scrollState.afterPickerOpen = true }
+                } else {
+                    null
+                }
             TaskHeadContent(
                 model = model,
                 onSelectStatus = onSelectStatus,
@@ -1986,6 +2241,13 @@ internal fun TaskConversationHeadRoute(
                 onOpenAssigneeProfile = onOpenAssigneeProfile,
                 onBackToTop = null,
                 memberAvatarResolver = memberAvatarResolver,
+                boardTasks = boardTasks,
+                onOpenDependencyTask = onOpenDependencyTask,
+                onRemoveAfter = removeAfterAction,
+                onOpenAddAfter = openAddAfterAction,
+                afterBusy = scrollState.afterBusy,
+                afterError = scrollState.afterError,
+                onDismissAfterError = { scrollState.afterError = null },
             )
         }
         // A phone's sheet (in place on a wide window: composed in the head above).
@@ -2207,6 +2469,8 @@ internal data class TaskConversationHeaderChrome(
     val onToggleFollow: () -> Unit,
     /** Local-only follow note (server auto-follow on Activity pin) with no Follow POST. */
     val onNoteFollowedLocally: (() -> Unit)? = null,
+    /** Add dependency (the ⋯ menu before Delete task); null when flag is off or reader may not edit. */
+    val onAddDependency: (() -> Unit)? = null,
     /** Delete task (the ⋯ menu's last row); null for a reader who may not delete it. */
     val onDeleteTask: (() -> Unit)? = null,
     /**
@@ -2225,6 +2489,7 @@ internal fun TaskSummary.taskConversationHeaderChrome(
     onToggleFollow: (currentlyFollowed: Boolean) -> Unit,
     onNoteFollowedLocally: (() -> Unit)? = null,
     serverId: String? = null,
+    onAddDependency: (() -> Unit)? = null,
     onDeleteTask: (() -> Unit)? = null,
     viewerUserId: String? = null,
     dmPeerName: String? = null,
@@ -2264,6 +2529,7 @@ internal fun TaskSummary.taskConversationHeaderChrome(
         onViewInChannel = onViewInChannel,
         onToggleFollow = { followed?.let(onToggleFollow) },
         onNoteFollowedLocally = onNoteFollowedLocally,
+        onAddDependency = onAddDependency,
         onDeleteTask = onDeleteTask,
         readOnlyReason = readOnlyReason,
     )

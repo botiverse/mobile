@@ -5117,6 +5117,7 @@ private fun SharedThreadRouteContentContent(
                 taskConversationTask = taskConversationTask,
                 taskConversationDetailsViewModel = taskConversationDetailsViewModel,
                 taskConversationDetailsState = taskConversationDetailsState,
+                onOpenTaskSummary = openCanonicalTask,
             )
         val taskHeadScrollState = threadTaskConversationHead.taskHeadScrollState
         val taskConversationChrome = threadTaskConversationHead.taskConversationChrome

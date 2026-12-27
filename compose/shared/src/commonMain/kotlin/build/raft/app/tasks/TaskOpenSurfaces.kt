@@ -707,6 +707,12 @@ internal fun TaskPendingSurfaceContent(
             summaryDetailHydrationSettled = true
         }
         val edits = channelTasks?.let { TaskHeadEdits(it::dispatch) }
+        val channelBoardTasks =
+            (channelTasksState?.loadState as? build.raft.app.data.ScreenLoadState.Content)?.data?.tasks.orEmpty()
+        val channelBoardLoaded =
+            channelTasksState?.loadState is build.raft.app.data.ScreenLoadState.Content ||
+                channelTasksState?.loadState is build.raft.app.data.ScreenLoadState.Empty
+        val taskDependenciesWriteEnabled = rememberTaskDependenciesWriteEnabled(serverId)
         val agentStatusResolver =
             remember(membersStore, serverId) {
                 membersStore?.let { store -> raftScopedAgentStatusResolver(store, serverId) }
@@ -743,6 +749,11 @@ internal fun TaskPendingSurfaceContent(
             agentStatusResolver = agentStatusResolver,
             discussionElsewhere = surface.discussionElsewhere,
             dmPeerName = dmPeerName,
+            boardTasks = channelBoardTasks,
+            boardLoaded = channelBoardLoaded,
+            taskDependenciesWriteEnabled = taskDependenciesWriteEnabled,
+            onUpdateAfter = channelTasks?.let { vm -> { add, remove -> vm.updateTaskAfter(task, add = add, remove = remove) } },
+            onRequestBoardTasks = channelTasks?.let { vm -> { vm.dispatch(SharedTasksRouteIntent.Refresh) } },
         )
     }
 }
@@ -957,6 +968,12 @@ internal fun TaskPendingConversationPage(
     discussionElsewhere: Boolean = false,
     /** Peer handle for a DM task (`dm:@peer:#N`) when known from the conversation directory. */
     dmPeerName: String? = null,
+    boardTasks: List<TaskSummary> = emptyList(),
+    boardLoaded: Boolean = false,
+    taskDependenciesWriteEnabled: Boolean = false,
+    onUpdateAfter: (suspend (add: List<Int>, remove: List<Int>) -> build.raft.app.data.TaskAfterUpdateResult)? = null,
+    onOpenDependencyTask: ((TaskSummary) -> Unit)? = null,
+    onRequestBoardTasks: (() -> Unit)? = null,
 ) {
     val colors = RaftTheme.colors
     val discussionAccess = taskDiscussionAccess(task.readOnlyReason, discussionElsewhere)
@@ -1039,6 +1056,12 @@ internal fun TaskPendingConversationPage(
                 serverId = serverId,
                 viewerUserId = viewerUserId,
                 agentStatusResolver = agentStatusResolver,
+                boardTasks = boardTasks,
+                boardLoaded = boardLoaded,
+                taskDependenciesWriteEnabled = taskDependenciesWriteEnabled,
+                onUpdateAfter = onUpdateAfter,
+                onOpenDependencyTask = onOpenDependencyTask,
+                onRequestBoardTasks = onRequestBoardTasks,
             )
         }
         val headRow = rememberTaskConversationHeadRow(headScrollState) { headRoute(TaskHeadPlacement.FirstRow) }

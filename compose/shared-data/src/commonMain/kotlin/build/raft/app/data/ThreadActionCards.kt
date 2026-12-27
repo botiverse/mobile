@@ -677,6 +677,7 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
      */
     val change: JsonElement? = null,
     val actor: JsonElement? = null,
+    val actorPresent: Boolean = actor != null,
     val artifactId: JsonElement? = null,
     val title: JsonElement? = null,
     /*
@@ -710,6 +711,15 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     val status: JsonElement? = null,
     val backlogReason: JsonElement? = null,
     val backlogReasonPresent: Boolean = backlogReason != null,
+    /*
+     * A task dependency line (`kind: "task-after"`, TaskAfterNotice.kt, botiverse/slock #19962 /
+     * #19969): reuses [version], [event], [taskNumber], [title], [actor] ([actorPresent]);
+     * [afterTaskNumber], [afterTitle], and [canStart] ([canStartPresent]) stay lenient JsonElements.
+     */
+    val afterTaskNumber: JsonElement? = null,
+    val afterTitle: JsonElement? = null,
+    val canStart: JsonElement? = null,
+    val canStartPresent: Boolean = canStart != null,
     /*
      * Channel membership & channel rename notices (`kind: "channel-membership"` / `"channel-rename"`,
      * ChannelMembershipNotice.kt / ChannelRenameNotice.kt, botiverse/slock #19388; both reuse
@@ -992,6 +1002,26 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     )
 }
 
+/** The task dependency notice this `actionMetadata` carries, read as the shared reader reads it; null for anything else. */
+@RaftCoreInternalApi fun WireActionCardMetadata.taskAfterNotice(): TaskAfterNotice? {
+    if (kind != TASK_AFTER_NOTICE_KIND) return null
+    return readTaskAfterNotice(
+        JsonObject(
+            buildMap {
+                put("kind", JsonPrimitive(TASK_AFTER_NOTICE_KIND))
+                version?.let { put("version", JsonPrimitive(it)) }
+                event?.let { put("event", it) }
+                taskNumber?.let { put("taskNumber", it) }
+                title?.let { put("title", it) }
+                afterTaskNumber?.let { put("afterTaskNumber", it) }
+                afterTitle?.let { put("afterTitle", it) }
+                if (actorPresent) put("actor", actor ?: JsonNull)
+                if (canStartPresent) put("canStart", canStart ?: JsonNull)
+            }
+        )
+    )
+}
+
 /** The delivery-hold owner notice this `actionMetadata` carries, read as the web reads it; null for anything else. */
 @RaftCoreInternalApi fun WireActionCardMetadata.deliveryHoldNotice(): DeliveryHoldNotice? {
     if (kind != DELIVERY_HOLD_NOTICE_KIND) return null
@@ -1047,6 +1077,7 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                         "card", "actions", "for", "answererCanClose", "closedBy", "handledBy", "seatOutcome",
                         "change", "actor", "artifactId", "title", "taskNumber", "assignee", "previousAssignee",
                         "reason", "answers", "changed", "foldKey", "status", "backlogReason",
+                        "afterTaskNumber", "afterTitle", "canStart",
                         "subject", "oldName", "newName", "channelName", "tasks",
                         "event", "worker", "parent", "stoppedBy", "waitingOn",
                         "durationMs", "note", "noteTruncated", "handedBack", "heldMs",
@@ -1103,8 +1134,10 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
 
     private val PresenceTrackedFields =
         listOf(
+            "actor" to "actorPresent",
             "previousAssignee" to "previousAssigneePresent",
             "backlogReason" to "backlogReasonPresent",
+            "canStart" to "canStartPresent",
             "channelName" to "channelNamePresent",
             "stoppedBy" to "stoppedByPresent",
             "waitingOn" to "waitingOnPresent",
