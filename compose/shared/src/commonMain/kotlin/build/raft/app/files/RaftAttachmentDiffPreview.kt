@@ -577,7 +577,7 @@ internal fun RaftFilePreviewDiffPanel(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .raftKeepsHorizontalDrags()
+                        // QA-CONTROL-C: raftKeepsHorizontalDrags removed (single-variable; DO NOT MERGE)
                         .horizontalScroll(horizontalScroll),
             ) {
                 LazyColumn(
