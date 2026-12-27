@@ -577,8 +577,8 @@ internal fun RaftFilePreviewDiffPanel(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .raftKeepsHorizontalDrags()
-                        .horizontalScroll(horizontalScroll),
+                        .raftKeepsHorizontalDrags(),
+                        // QA-CONTROL-A: horizontalScroll removed (single-variable experiment for iOS scroll freeze root cause; DO NOT MERGE)
             ) {
                 LazyColumn(
                     modifier =
