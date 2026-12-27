@@ -7011,7 +7011,7 @@ internal class RaftSharedStoreProvider private constructor(
                     onEvaluation = { serverId, key, enabled, _, variant, _, _ ->
                         // Minimum supported build: the gate follows every evaluation of its flag.
                         RaftMinBuildGate.recordServerEvaluation(serverId, key, enabled, variant)
-                        build.raft.app.nav.RaftNav3StackFlag.recordServerEvaluation(sharedPreferenceStore, key, enabled)
+                        build.raft.app.nav.RaftNav3StackFlag.recordServerEvaluation(sharedPreferenceStore, key, enabled, variant)
                         build.raft.app.nav.RaftIosNativeNavFlag.recordServerEvaluation(sharedPreferenceStore, key, enabled)
                         if (key == MOBILE_IOS_NATIVE_NAV_FEATURE_FLAG_KEY) RaftAppSettingsSnapshotReport.onIosNativeNavFlagRead()
                         if (key == MOBILE_FCM_PROBE_FEATURE_FLAG_KEY) RaftFcmProbeHost.onFeatureFlagChanged()

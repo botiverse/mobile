@@ -848,9 +848,10 @@ private fun PendingAndroidAttachmentSaveAs.ownerOperationIsCurrent(): Boolean =
  *   heights in pageData and as `slockWindowInsetsChanged` host events (Kuikly host contract).
  * - Back: Compose `BackHandler`s registered by the page run first; this host's fallback callback
  *   moves the app shell task to the back or finishes the page.
- * - Navigation 3 (`mobile_nav3_stack_v1`, off by default): the app shell draws the shared page
- *   stack and opens the allowlisted pages on it ([RaftAndroidNav3StackContent], rules in
- *   RaftAndroidNav3Stack.kt). Off, nothing here changes.
+ * - Navigation 3 (on by default on Android Alpha/Release, remote kill-switch via
+ *   `mobile_nav3_stack_v1` variant `"off"`/`"kill"`/`"disabled"`): the app shell draws the shared
+ *   page stack and opens authenticated in-app pages on it by default ([RaftAndroidNav3StackContent],
+ *   exclusions in RaftHostActivityOnlyPages / RaftAndroidNav3Stack.kt). Off, nothing here changes.
  * - Native capabilities: [RaftBridgeModule] behind [RaftCmpHost.bridgeTransport]
  *   (sync and async), host-bound ones through [RaftHostActivity].
  */
@@ -2232,8 +2233,9 @@ internal open class RaftCmpActivity :
 
     /**
      * An open from the shell (or this page, [from] null) or from a stack page ([from]): onto the
-     * stack for an allowlisted page with the stack on ([raftAndroidNav3OpenRoute]), else the Activity
-     * path, where `slockReplaceCurrentPage` from a stack page closes that page instead of the window.
+     * stack by default with the stack on ([raftAndroidNav3OpenRoute]), else the Activity path for
+     * explicit host-only exclusions, where `slockReplaceCurrentPage` from a stack page closes that
+     * page instead of the window.
      */
     private fun openPageFrom(from: RaftStackPage?, pageName: String, pageData: JsonObject) {
         val data = JSONObject(pageData.toRaftJsonString())

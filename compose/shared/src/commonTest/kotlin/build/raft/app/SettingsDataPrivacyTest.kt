@@ -9,7 +9,11 @@ import build.raft.app.data.SharedWindowNavigationCoordinator
 import build.raft.app.data.StoredAuthServer
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.StoredAuthUser
-import build.raft.app.nav.RaftStackSettingsWebSurfaces
+import build.raft.app.nav.RaftHostActivityOnlyPages
+import build.raft.app.nav.RaftStackOpenRoute
+import build.raft.app.nav.raftStackOpenRoute
+import build.raft.app.settings.SETTINGS_WEB_VIEW_PAGE
+import build.raft.app.settings.SETTINGS_WEB_VIEW_SURFACE
 import build.raft.app.settings.RaftDataExportLink
 import build.raft.app.settings.RaftDataExportLinkAction
 import build.raft.app.settings.RaftDataExportLinkInbox
@@ -81,7 +85,22 @@ class SettingsDataPrivacyTest {
         assertEquals(SettingsWebViewSurface.DataPrivacy, settingsDataPrivacyWebViewSpec.surface)
         assertTrue(settingsDataPrivacyWebViewSpec.allowNavigation)
         assertTrue(settingsDataPrivacyWebViewSpec.lockToWebOrigin)
-        assertTrue(SettingsWebViewSurface.DataPrivacy in RaftStackSettingsWebSurfaces)
+        assertEquals(
+            RaftStackOpenRoute.Stack,
+            raftStackOpenRoute(
+                stackEnabled = true,
+                pageName = SETTINGS_WEB_VIEW_PAGE,
+                pageData =
+                    kotlinx.serialization.json.JsonObject(
+                        mapOf(
+                            SETTINGS_WEB_VIEW_SURFACE to
+                                kotlinx.serialization.json.JsonPrimitive(SettingsWebViewSurface.DataPrivacy.diagnosticsName),
+                        ),
+                    ),
+                fromRoot = true,
+                hostOnlyPages = RaftHostActivityOnlyPages,
+            ),
+        )
         assertEquals(
             RaftProductPageView(RaftPageRoute.Settings, RaftSettingsTab.Account),
             SettingsWebViewSurface.DataPrivacy.productPageView(),

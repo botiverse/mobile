@@ -17,8 +17,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Navigation 3 step 1 in the Android shell: the switch off (no stack) keeps every open on the
- * Activity path; on, only the allowlist goes onto the stack; restore takes only allowlisted keys.
+ * Navigation 3 in the Android shell: the switch off (no stack) keeps every open on the Activity
+ * path; on, every authenticated in-app page goes onto the stack by default except the minimal
+ * explicit host-only exclusions; restore accepts stackable keys and rejects host-only / content keys.
  */
 class RaftAndroidNav3StackTest {
     private val about =
@@ -31,14 +32,18 @@ class RaftAndroidNav3StackTest {
 
     @Test
     fun switchOffKeepsEveryPageOnTheActivityPath() {
-        listOf(SETTINGS_DETAIL to about, RaftPages.THREAD to chat("c1"), RaftPages.APP_SHELL to JsonObject(emptyMap()))
-            .forEach { (name, data) ->
-                assertEquals(name, RaftStackOpenRoute.Host, raftAndroidNav3OpenRoute(stack = null, name, data, from = null))
-            }
+        listOf(
+            SETTINGS_DETAIL to about,
+            RaftPages.THREAD to chat("c1"),
+            RaftPages.APP_SHELL to JsonObject(emptyMap()),
+            APP_UPDATE to JsonObject(emptyMap()),
+        ).forEach { (name, data) ->
+            assertEquals(name, RaftStackOpenRoute.Host, raftAndroidNav3OpenRoute(stack = null, name, data, from = null))
+        }
     }
 
     @Test
-    fun switchOnRoutesTheAllowlistToTheStackAndTheRestToActivities() {
+    fun switchOnRoutesAuthenticatedPagesToStackAndHostOnlyExclusionsToActivities() {
         val stack = RaftPageStack()
         assertEquals(RaftStackOpenRoute.Stack, raftAndroidNav3OpenRoute(stack, SETTINGS_DETAIL, about, from = null))
         stack.open(SETTINGS_DETAIL, about, from = stack.pages.first())
@@ -47,8 +52,52 @@ class RaftAndroidNav3StackTest {
         // In-app Raft App browser and its cross-origin outbound child page push onto the stack.
         assertEquals(RaftStackOpenRoute.Stack, raftAndroidNav3OpenRoute(stack, RaftPages.IN_APP_BROWSER, appBrowser, from = aboutPage))
         assertEquals(RaftStackOpenRoute.Stack, raftAndroidNav3OpenRoute(stack, RaftPages.IN_APP_BROWSER, outboundChild, from = aboutPage))
-        // Mixing: a page not on the allowlist opened from a stack page still gets an Activity.
+        // Newly stacked authenticated pages open on the stack by default.
+        assertEquals(RaftStackOpenRoute.Stack, raftAndroidNav3OpenRoute(stack, APP_UPDATE, scope, from = null))
+        assertEquals(
+            RaftStackOpenRoute.Stack,
+            raftAndroidNav3OpenRoute(stack, SETTINGS_WEB, JsonObject(mapOf("settingsWebViewSurface" to JsonPrimitive("account-deletion"))), from = aboutPage),
+        )
+        assertEquals(
+            RaftStackOpenRoute.Stack,
+            raftAndroidNav3OpenRoute(stack, SETTINGS_WEB, JsonObject(mapOf("settingsWebViewSurface" to JsonPrimitive("release-notes"))), from = aboutPage),
+        )
+        assertEquals(
+            RaftStackOpenRoute.Stack,
+            raftAndroidNav3OpenRoute(stack, SETTINGS_WEB, JsonObject(mapOf("settingsWebViewSurface" to JsonPrimitive("computers"))), from = aboutPage),
+        )
+        assertEquals(
+            RaftStackOpenRoute.Stack,
+            raftAndroidNav3OpenRoute(stack, EXTERNAL_INVITE, JsonObject(mapOf("externalInviteToken" to JsonPrimitive("tok-1"))), from = null),
+        )
+        assertEquals(
+            RaftStackOpenRoute.Stack,
+            raftAndroidNav3OpenRoute(stack, SERVER_JOIN, JsonObject(mapOf("serverJoinToken" to JsonPrimitive("tok-2"))), from = null),
+        )
+        assertEquals(RaftStackOpenRoute.Stack, raftAndroidNav3OpenRoute(stack, MESSAGE_LINK_NOT_FOUND, scope, from = null))
+        assertEquals(
+            RaftStackOpenRoute.Stack,
+            raftAndroidNav3OpenRoute(stack, MESSAGE_LINK_PUBLIC_PREVIEW, JsonObject(mapOf("serverSlug" to JsonPrimitive("acme"), "channelId" to JsonPrimitive("c1"))), from = null),
+        )
+        assertEquals(
+            RaftStackOpenRoute.Stack,
+            raftAndroidNav3OpenRoute(
+                stack,
+                RaftPages.AUTH_CHOOSE_SERVER,
+                JsonObject(mapOf("slockChooseServerFromShell" to JsonPrimitive(true))),
+                from = null,
+            ),
+        )
+        // Explicit host-Activity-only exclusions still open an Activity.
         assertEquals(RaftStackOpenRoute.Host, raftAndroidNav3OpenRoute(stack, RaftPages.LOGIN, JsonObject(emptyMap()), from = aboutPage))
+        assertEquals(RaftStackOpenRoute.Host, raftAndroidNav3OpenRoute(stack, AUTH_PROFILE_SETUP, JsonObject(emptyMap()), from = aboutPage))
+        assertEquals(RaftStackOpenRoute.Host, raftAndroidNav3OpenRoute(stack, AUTH_ABOUT, JsonObject(emptyMap()), from = aboutPage))
+        assertEquals(RaftStackOpenRoute.Host, raftAndroidNav3OpenRoute(stack, RaftPages.HOME_ACTIVITY, scope, from = aboutPage))
+        assertEquals(RaftStackOpenRoute.Host, raftAndroidNav3OpenRoute(stack, RaftPages.AUTH_CHOOSE_SERVER, JsonObject(emptyMap()), from = aboutPage))
+        assertEquals(
+            RaftStackOpenRoute.Host,
+            raftAndroidNav3OpenRoute(stack, SETTINGS_WEB, JsonObject(mapOf("settingsWebViewSurface" to JsonPrimitive("onboarding"))), from = aboutPage),
+        )
         assertEquals(RaftStackOpenRoute.Host, raftAndroidNav3OpenRoute(stack, RaftPages.APP_SHELL, about, from = aboutPage))
     }
 
@@ -248,6 +297,94 @@ class RaftAndroidNav3StackTest {
         assertEquals("Back from the notification's chat lands on the shell", 1, stack.pages.size)
     }
 
+    @Test
+    fun processDeathRestoresNewlyStackedPagesAndRejectsHostOnlyPages() {
+        val before = RaftPageStack()
+        assertTrue(before.openLikeTheShell(APP_UPDATE, scope, from = null))
+        assertTrue(
+            before.openLikeTheShell(
+                SETTINGS_WEB,
+                JsonObject(mapOf("settingsWebViewSurface" to JsonPrimitive("account-deletion"), "slockShellInstanceId" to JsonPrimitive("shell-1"))),
+                from = before.pages.last(),
+            ),
+        )
+        assertTrue(
+            before.openLikeTheShell(
+                EXTERNAL_INVITE,
+                JsonObject(mapOf("externalInviteToken" to JsonPrimitive("tok-1"), "slockShellInstanceId" to JsonPrimitive("shell-1"))),
+                from = before.pages.last(),
+            ),
+        )
+        assertTrue(
+            before.openLikeTheShell(
+                SERVER_JOIN,
+                JsonObject(mapOf("serverJoinToken" to JsonPrimitive("tok-2"), "slockShellInstanceId" to JsonPrimitive("shell-1"))),
+                from = before.pages.last(),
+            ),
+        )
+        assertTrue(before.openLikeTheShell(MESSAGE_LINK_NOT_FOUND, scope, from = before.pages.last()))
+        assertTrue(
+            before.openLikeTheShell(
+                MESSAGE_LINK_PUBLIC_PREVIEW,
+                JsonObject(mapOf("serverSlug" to JsonPrimitive("acme"), "channelId" to JsonPrimitive("c1"), "slockShellInstanceId" to JsonPrimitive("shell-1"))),
+                from = before.pages.last(),
+            ),
+        )
+        assertTrue(
+            before.openLikeTheShell(
+                RaftPages.AUTH_CHOOSE_SERVER,
+                JsonObject(mapOf("slockChooseServerFromShell" to JsonPrimitive(true), "slockShellInstanceId" to JsonPrimitive("shell-1"))),
+                from = before.pages.last(),
+            ),
+        )
+
+        val savedText = RaftPageStackSavedState.encode(before.savedKeys())
+        val restored = raftAndroidNav3RestoredKeys(savedText)
+        assertEquals(before.savedKeys(), restored)
+
+        // Host-only pages must be rejected on restore (falling back to shell alone).
+        val hostOnlyCases =
+            listOf(
+                """[{"pageName":"compose_login","pageData":{},"id":1}]""",
+                """[{"pageName":"compose_auth_profile_setup","pageData":{},"id":1}]""",
+                """[{"pageName":"compose_auth_developer","pageData":{},"id":1}]""",
+                """[{"pageName":"compose_home_activity","pageData":{},"id":1}]""",
+                """[{"pageName":"compose_auth_choose_server","pageData":{},"id":1}]""",
+                """[{"pageName":"compose_settings_webview","pageData":{"settingsWebViewSurface":"onboarding"},"id":1}]""",
+                """[{"pageName":"compose_slock_app_shell","pageData":{},"id":1}]""",
+                """[{"pageName":"","pageData":{},"id":1}]""",
+            )
+        hostOnlyCases.forEach { raw ->
+            assertNull("expected host-only saved state to be rejected: $raw", raftAndroidNav3RestoredKeys(raw))
+        }
+    }
+
+    @Test
+    fun accountDeletionSignOutAndFromShellServerSwitchRouteThroughHostPath() {
+        val stack = RaftPageStack()
+        assertTrue(
+            stack.openLikeTheShell(
+                SETTINGS_WEB,
+                JsonObject(mapOf("settingsWebViewSurface" to JsonPrimitive("account-deletion"), "slockShellInstanceId" to JsonPrimitive("shell-1"))),
+                from = null,
+            ),
+        )
+        val deletionPage = stack.pages.last()
+        val replaceLogout = JsonObject(mapOf("slockReplaceCurrentPage" to JsonPrimitive(true)))
+        assertEquals(RaftStackOpenRoute.Host, raftAndroidNav3OpenRoute(stack, RaftPages.LOGIN, replaceLogout, from = deletionPage))
+
+        assertTrue(
+            stack.openLikeTheShell(
+                RaftPages.AUTH_CHOOSE_SERVER,
+                JsonObject(mapOf("slockChooseServerFromShell" to JsonPrimitive(true), "slockShellInstanceId" to JsonPrimitive("shell-1"))),
+                from = deletionPage,
+            ),
+        )
+        val chooseServerPage = stack.pages.last()
+        val replaceShell = JsonObject(mapOf("slockReplaceCurrentPage" to JsonPrimitive(true)))
+        assertEquals(RaftStackOpenRoute.Host, raftAndroidNav3OpenRoute(stack, RaftPages.APP_SHELL, replaceShell, from = chooseServerPage))
+    }
+
     private companion object {
         const val FILE_PREVIEW = "compose_file_preview"
         const val HOME_SEARCH = "compose_home_search"
@@ -256,5 +393,12 @@ class RaftAndroidNav3StackTest {
         const val HOME_DRAFTS = "compose_home_drafts"
         const val MEMBER_DETAIL = "compose_member_detail"
         const val SETTINGS_WEB = "compose_settings_webview"
+        const val APP_UPDATE = "compose_app_update"
+        const val EXTERNAL_INVITE = "compose_external_invite"
+        const val SERVER_JOIN = "compose_server_join"
+        const val MESSAGE_LINK_NOT_FOUND = "compose_message_link_not_found"
+        const val MESSAGE_LINK_PUBLIC_PREVIEW = "compose_message_link_public_preview"
+        const val AUTH_PROFILE_SETUP = "compose_auth_profile_setup"
+        const val AUTH_ABOUT = "compose_auth_developer"
     }
 }

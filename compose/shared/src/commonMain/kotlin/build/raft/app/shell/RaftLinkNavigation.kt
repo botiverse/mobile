@@ -296,7 +296,7 @@ internal fun Pager.openUnscopedRaftInAppBrowserPage(
     return true
 }
 
-/** Pushes a managed installed Raft App tab right-to-left onto [RaftMobileStackPages]. */
+/** Pushes a managed installed Raft App tab right-to-left onto the window's [RaftPageStack]. */
 internal fun Pager.openRaftInAppBrowserTab(
     tab: RaftAppBrowserTab,
     storeScopeOverride: RaftShellStoreScope? = null,
