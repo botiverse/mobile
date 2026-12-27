@@ -96,6 +96,7 @@ private fun agent(
     computerName: String,
     runtime: String,
     reasoningEffort: String?,
+    agentReasoning: AgentReasoningSetting? = AgentReasoningSetting(runtime, reasoningEffort),
 ) =
     MemberProfile(
         id = MemberId(id),
@@ -104,7 +105,7 @@ private fun agent(
         kind = MemberKind.Agent,
         description = description,
         roleDescription = runtime,
-        agentReasoning = AgentReasoningSetting(runtime, reasoningEffort),
+        agentReasoning = agentReasoning,
         permissionBadges = listOf("computer:$computerName", "computer-id:$computerId"),
     )
 
@@ -146,10 +147,10 @@ internal fun MembersListVisualContent(
                 showGuests = showGuests,
                 members =
                     listOf(
-                        // On the Agents tab: a set level, Default, and a runtime that takes none.
+                        // On the Agents tab: a set level, Default, and a row with no reasoning setting.
                         agent("agent-tenny", "Tenny", "Ships the mobile app", "machine-mbp", "MacBook Pro", "codex", "high"),
                         agent("agent-lagoon", "Lagoon", "Reviews pull requests", "machine-mbp", "MacBook Pro", "claude", null),
-                        agent("agent-volta", "Volta", null, "machine-daybed", "daybed-earth", "opencode", null),
+                        agent("agent-volta", "Volta", null, "machine-daybed", "daybed-earth", "opencode", null, agentReasoning = null),
                         human("human-artin", "artin", description = "Product lead", serverRole = "owner"),
                         human("human-artea", "Artea", serverRole = "admin"),
                         human("human-quill", "Quill", description = "Design partner", serverRole = "guest"),

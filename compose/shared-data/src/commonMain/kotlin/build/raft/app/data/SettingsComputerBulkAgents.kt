@@ -4,7 +4,9 @@ import build.raft.app.RaftCoreInternalApi
 import build.raft.app.raftCompareComputerVersions
 import build.raft.app.raftNormalizeComputerReleaseVersion
 
+import build.raft.app.model.PASSTHROUGH_REASONING_EFFORT_RUNTIMES
 import build.raft.app.model.REASONING_EFFORT_RUNTIMES
+import build.raft.app.model.declaredOrderReasoningEfforts
 import build.raft.app.model.isReasoningEffortOfferedOnRuntime
 import build.raft.app.model.runtimeOffersUndeclaredReasoningEfforts
 import build.raft.app.model.RUNTIME_CONFIG_VERSION
@@ -272,13 +274,18 @@ private val RAFT_REASONING_EFFORT_ORDER = listOf("off", "minimal", "low", "mediu
 private val RAFT_BASE_REASONING_EFFORTS = setOf("low", "medium", "high", "xhigh")
 
 /**
- * Web `reasoningEffortOptionsForModel` for the bulk runtimes: the model's declared efforts (an
- * empty list declares none, slock #15162); a model that reports none gets the base set, or none
- * where the runtime applies only listed levels (Antigravity, slock #14619); none on a runtime
- * without reasoning effort.
+ * Web `reasoningEffortOptionsForModel` for the bulk runtimes: on pass-through runtimes (Codex,
+ * OpenCode; slock #20201), a live model's declared levels keep their declared order and pass through
+ * custom provider/user variants (e.g. `none`); elsewhere the model's declared efforts follow catalog
+ * order (an empty list declares none, slock #15162). A model that reports none gets the base set,
+ * or none where the runtime applies only listed levels (Antigravity, DeepSeek Harness, Bottega,
+ * OpenCode; slock #14619, #15549, #17417, #20201); none on a runtime without reasoning effort.
  */
 fun raftBulkReasoningEffortOptions(runtime: String, supported: List<String>?): List<String> {
     if (runtime !in REASONING_EFFORT_RUNTIMES) return emptyList()
+    if (supported != null && runtime in PASSTHROUGH_REASONING_EFFORT_RUNTIMES) {
+        return declaredOrderReasoningEfforts(runtime, supported)
+    }
     val allowed =
         supported?.toSet()
             ?: if (runtimeOffersUndeclaredReasoningEfforts(runtime)) RAFT_BASE_REASONING_EFFORTS else emptySet()
@@ -299,7 +306,7 @@ fun raftBulkReconcileReasoningEffort(
     // A model that reports no levels: the base set, or Default on a runtime that offers none for it.
     if (supported == null) return current?.takeIf { runtimeOffersUndeclaredReasoningEfforts(runtime) && it in RAFT_BASE_REASONING_EFFORTS }
     // A model that declares it takes no effort: Default, even over a stale choice (slock #15162).
-    val offered = supported.filter { isReasoningEffortOfferedOnRuntime(runtime, it) }
+    val offered = raftBulkReasoningEffortOptions(runtime, supported)
     if (offered.isEmpty()) return null
     if (current != null && current in offered) return current
     return defaultEffort?.takeIf { it in offered }

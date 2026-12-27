@@ -497,6 +497,20 @@ fun parseSharedSettingsComputerAgents(
 
 private fun WireSettingsAgent.toSettingsComputerAgentSnapshot(): SettingsComputerAgentSnapshot {
     val label = displayName?.takeIf { it.isNotBlank() } ?: name
+    val runtimeConfigObj = runtimeConfig as? JsonObject
+    val hydratedReasoningEffort =
+        hydrateAgentReasoningSetting(
+            config =
+                runtimeConfigObj?.let { obj ->
+                    AgentRuntimeConfigReasoningFields(
+                        version = obj.settingsInt("version"),
+                        runtime = obj.settingsString("runtime"),
+                        reasoningEffort = obj.settingsString("reasoningEffort")?.takeIf { it.isNotBlank() },
+                    )
+                },
+            runtime = runtime,
+            reasoningEffort = reasoningEffort?.takeIf { it.isNotBlank() },
+        ).reasoningEffort
     return SettingsComputerAgentSnapshot(
         id = id,
         name = label,
@@ -506,10 +520,10 @@ private fun WireSettingsAgent.toSettingsComputerAgentSnapshot(): SettingsCompute
         model = model?.takeIf { it.isNotBlank() },
         avatarUrl = avatarUrl,
         description = description,
-        reasoningEffort = reasoningEffort?.takeIf { it.isNotBlank() },
+        reasoningEffort = hydratedReasoningEffort,
         external = external || runtime == "external",
         envVars = envVars.toSettingsStringMap(),
-        runtimeConfig = (runtimeConfig as? JsonObject)?.toSettingsComputerAgentRuntimeConfig(),
+        runtimeConfig = runtimeConfigObj?.toSettingsComputerAgentRuntimeConfig(),
         creatorUserId = creatorId?.trim()?.takeIf { it.isNotEmpty() && creatorType == "user" },
         assistantOwnerUserId = assistantOwnerUserId?.trim()?.takeIf { it.isNotEmpty() },
     )
@@ -522,6 +536,9 @@ private fun JsonElement?.toSettingsStringMap(): Map<String, String>? =
 
 private fun JsonElement?.settingsString(key: String): String? =
     ((this as? JsonObject)?.get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+private fun JsonElement?.settingsInt(key: String): Int? =
+    ((this as? JsonObject)?.get(key) as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
 
 private fun JsonElement?.settingsBoolean(key: String): Boolean? =
     ((this as? JsonObject)?.get(key) as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
