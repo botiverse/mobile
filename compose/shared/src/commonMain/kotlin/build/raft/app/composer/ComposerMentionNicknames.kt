@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import build.raft.app.data.ThreadSendMessageMention
 import build.raft.app.data.normalizeRaftUnicodeNfc
+import kotlin.concurrent.Volatile
 
 /**
  * Mentions by nickname (`#proj-mobile:#755`, botiverse/slock `#19931`, `mention_nicknames_v0`):
@@ -822,6 +823,131 @@ internal data class ComposerMentionUnitStyle(
     val handleColor: Color get() = textColor.copy(alpha = MentionNamesakeHandleAlpha)
 }
 
+internal data class ComposerCopyReplacement(
+    val rawFrom: Int,
+    val rawTo: Int,
+    val visualText: String,
+)
+
+internal data class ComposerRawCopyMapping(
+    val expectedVisualText: String,
+    val rawText: String,
+)
+
+/**
+ * Computes the `(expectedVisualText, rawText)` pair for [rawSelection] under [replacements] so
+ * clipboard Copy/Cut writes the raw `@handle` backing text instead of `OutputTransformation`'s
+ * rendered nickname text (`#proj-mobile:#770`).
+ *
+ * Mirrors Compose's `TransformedTextFieldState.mapToTransformed` endpoint behavior: a selection
+ * boundary falling strictly inside a replacement `(rawFrom, rawTo)` expands to the full enclosing
+ * replacement span so the visual span and copied raw mention unit stay aligned without tearing
+ * handles or going out of bounds. Returns `null` when the selection is collapsed, no replacement
+ * affects the selected text, or the visual text already equals the raw text.
+ */
+internal fun computeComposerRawCopyMapping(
+    rawSource: String,
+    rawSelection: TextRange,
+    replacements: List<ComposerCopyReplacement>,
+): ComposerRawCopyMapping? {
+    if (rawSource.isEmpty() || rawSelection.collapsed || replacements.isEmpty()) return null
+    val selMin = rawSelection.min.coerceIn(0, rawSource.length)
+    val selMax = rawSelection.max.coerceIn(selMin, rawSource.length)
+    if (selMin >= selMax) return null
+
+    val ordered =
+        if (replacements.size <= 1) {
+            replacements
+        } else {
+            replacements.sortedWith(compareBy<ComposerCopyReplacement> { it.rawFrom }.thenBy { it.rawTo })
+        }
+    val valid = ArrayList<ComposerCopyReplacement>(ordered.size)
+    var prevEnd = -1
+    for (r in ordered) {
+        if (r.rawFrom < 0 || r.rawTo > rawSource.length || r.rawFrom >= r.rawTo) continue
+        if (r.rawFrom < prevEnd) continue
+        valid += r
+        prevEnd = r.rawTo
+    }
+    if (valid.isEmpty()) return null
+
+    var effectiveRawStart = selMin
+    var effectiveRawEnd = selMax
+    for (r in valid) {
+        if (r.rawFrom < effectiveRawStart && effectiveRawStart < r.rawTo) {
+            effectiveRawStart = r.rawFrom
+        }
+        if (r.rawFrom < effectiveRawEnd && effectiveRawEnd < r.rawTo) {
+            effectiveRawEnd = r.rawTo
+        }
+    }
+
+    val rawSelected = rawSource.substring(effectiveRawStart, effectiveRawEnd)
+    val visualBuilder = StringBuilder(rawSelected.length)
+    var cursor = effectiveRawStart
+    var anyReplacementApplied = false
+    for (r in valid) {
+        if (r.rawTo <= effectiveRawStart) continue
+        if (r.rawFrom >= effectiveRawEnd) break
+        if (r.rawFrom > cursor) {
+            visualBuilder.append(rawSource, cursor, r.rawFrom)
+        }
+        visualBuilder.append(r.visualText)
+        cursor = r.rawTo
+        anyReplacementApplied = true
+    }
+    if (!anyReplacementApplied) return null
+    if (cursor < effectiveRawEnd) {
+        visualBuilder.append(rawSource, cursor, effectiveRawEnd)
+    }
+    val expectedVisual = visualBuilder.toString()
+    if (expectedVisual.isEmpty() || expectedVisual == rawSelected) return null
+    return ComposerRawCopyMapping(
+        expectedVisualText = expectedVisual,
+        rawText = rawSelected,
+    )
+}
+
+/**
+ * Tracks the latest non-collapsed visual-to-raw selection mapping produced by the composer's
+ * [OutputTransformation] so outgoing clipboard writes from `BasicTextField` Copy/Cut carry raw
+ * `@handle` text instead of rendered nickname labels (`#proj-mobile:#770`).
+ *
+ * Compose's `TextFieldSelectionState.copy(cancelSelection = true)` collapses selection and `cut()`
+ * deletes the selected text from `TextFieldState` *before* calling `Clipboard.setClipEntry(...)`.
+ * We therefore record the mapping whenever `originalSelection` is non-collapsed, preserve it across
+ * any subsequent collapsed pass until consumed, and only rewrite outgoing clipboard text when it
+ * matches [ComposerRawCopyMapping.expectedVisualText] exactly.
+ */
+internal class ComposerRawCopySelectionTracker {
+    @Volatile
+    private var lastMapping: ComposerRawCopyMapping? = null
+
+    fun clear() {
+        lastMapping = null
+    }
+
+    fun onOutputTransform(
+        rawSource: String,
+        rawSelection: TextRange,
+        replacements: List<ComposerCopyReplacement>,
+    ) {
+        if (rawSelection.collapsed) return
+        lastMapping = computeComposerRawCopyMapping(rawSource, rawSelection, replacements)
+    }
+
+    fun resolveCopiedPlainText(
+        copiedText: String,
+        selectionCollapsed: Boolean,
+    ): String {
+        val mapping = lastMapping ?: return copiedText
+        if (selectionCollapsed) {
+            lastMapping = null
+        }
+        return if (copiedText == mapping.expectedVisualText) mapping.rawText else copiedText
+    }
+}
+
 /**
  * Standalone [OutputTransformation] controller for phone / tablet / collapsed desktop composers
  * when `mention_nicknames_v0` is ON (and expanded live Markdown is not active). Owns one stable
@@ -837,17 +963,35 @@ internal class ThreadComposerMentionNicknamesController(
     var allHandles: Set<String> by mutableStateOf(emptySet())
     var activeTypedHandleStart: Int? by mutableStateOf(null)
     var style: ComposerMentionUnitStyle by mutableStateOf(initialStyle)
+    var rawCopyTracker: ComposerRawCopySelectionTracker? = null
 
     val outputTransformation: OutputTransformation = OutputTransformation {
         applyToBuffer(this)
     }
 
     internal fun applyToBuffer(buffer: TextFieldBuffer) {
-        if (!enabled) return
+        if (!enabled) {
+            rawCopyTracker?.clear()
+            return
+        }
         val units = mentionUnits
-        if (units.isEmpty()) return
+        if (units.isEmpty()) {
+            rawCopyTracker?.onOutputTransform(
+                rawSource = buffer.asCharSequence().toString(),
+                rawSelection = buffer.originalSelection,
+                replacements = emptyList(),
+            )
+            return
+        }
         val source = buffer.asCharSequence().toString()
-        if (source.isEmpty() || !source.contains('@')) return
+        if (source.isEmpty() || !source.contains('@')) {
+            rawCopyTracker?.onOutputTransform(
+                rawSource = source,
+                rawSelection = buffer.originalSelection,
+                replacements = emptyList(),
+            )
+            return
+        }
         val activeComposing = composingRange
         val occurrences =
             composerDrawableMentionOccurrences(
@@ -858,7 +1002,22 @@ internal class ThreadComposerMentionNicknamesController(
                 composingRange = activeComposing,
                 activeTypedHandleStart = activeTypedHandleStart,
             )
-        if (occurrences.isEmpty()) return
+        if (occurrences.isEmpty()) {
+            rawCopyTracker?.onOutputTransform(
+                rawSource = source,
+                rawSelection = buffer.originalSelection,
+                replacements = emptyList(),
+            )
+            return
+        }
+        rawCopyTracker?.onOutputTransform(
+            rawSource = source,
+            rawSelection = buffer.originalSelection,
+            replacements =
+                occurrences.map { (place, unit) ->
+                    ComposerCopyReplacement(place.from, place.to, unit.renderedText)
+                },
+        )
 
         val currentStyle = style
         val chipBaseStyle =

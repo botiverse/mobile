@@ -445,6 +445,7 @@ internal class ThreadComposerLiveMarkdownController(
     var allMentionHandles: Set<String> by mutableStateOf(emptySet())
     var activeTypedMentionStart: Int? by mutableStateOf(null)
     var theme: LiveMarkdownEditorTheme by mutableStateOf(initialTheme)
+    var rawCopyTracker: ComposerRawCopySelectionTracker? = null
 
     private var cachedSource: String? = null
     private var cachedSpans: List<LiveMarkdownSpan> = emptyList()
@@ -479,7 +480,18 @@ internal class ThreadComposerLiveMarkdownController(
         val currentTheme = theme
 
         val source = buffer.asCharSequence().toString()
-        if (source.isEmpty()) return
+        if (source.isEmpty()) {
+            if (currentUnits != null) {
+                rawCopyTracker?.onOutputTransform(
+                    rawSource = source,
+                    rawSelection = buffer.originalSelection,
+                    replacements = emptyList(),
+                )
+            } else {
+                rawCopyTracker?.clear()
+            }
+            return
+        }
 
         val spans = spansForTransformation(source, activeComposing)
         val mentionRanges =
@@ -502,6 +514,19 @@ internal class ThreadComposerLiveMarkdownController(
                 allMentionHandles = currentAllHandles,
                 activeTypedMentionStart = currentTypedStart,
             )
+
+        if (currentUnits != null) {
+            rawCopyTracker?.onOutputTransform(
+                rawSource = source,
+                rawSelection = buffer.originalSelection,
+                replacements =
+                    plan.replacements.map { r ->
+                        ComposerCopyReplacement(r.from, r.to, r.replacement)
+                    },
+            )
+        } else {
+            rawCopyTracker?.clear()
+        }
 
         // Apply text replacements right-to-left so earlier indices stay valid.
         for (i in plan.replacements.lastIndex downTo 0) {

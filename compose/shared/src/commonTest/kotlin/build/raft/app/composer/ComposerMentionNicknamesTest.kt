@@ -4,11 +4,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import build.raft.app.ComposerCopyReplacement
 import build.raft.app.ComposerMentionAtomicBackspaceExpansion
 import build.raft.app.ComposerMentionAtomicBackspaceState
 import build.raft.app.ComposerMentionCandidate
 import build.raft.app.ComposerMentionEditTracker
 import build.raft.app.ComposerMentionUnit
+import build.raft.app.ComposerRawCopyMapping
+import build.raft.app.ComposerRawCopySelectionTracker
 import build.raft.app.ComposerStructuredMentionAgentType
 import build.raft.app.ComposerStructuredMentionExternalType
 import build.raft.app.ComposerStructuredMentionUserType
@@ -26,6 +29,7 @@ import build.raft.app.composerMentionAtomicBackspaceRange
 import build.raft.app.composerMentionPlaces
 import build.raft.app.composerMentionsWritten
 import build.raft.app.composerWrittenMentionHandles
+import build.raft.app.computeComposerRawCopyMapping
 import build.raft.app.data.MENTION_NICKNAMES_FEATURE_FLAG_KEY
 import build.raft.app.data.REGISTERED_SERVER_FEATURE_FLAG_KEYS
 import build.raft.app.data.SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS
@@ -443,5 +447,164 @@ class ComposerMentionNicknamesTest {
                 allMentionHandles = units.keys,
             )
         assertEquals("hi @Kakyoin and @lin-design!", planComposing.applyToString(source))
+    }
+
+    @Test
+    fun rawCopyMappingRestoresRawHandleForFullMentionAndMultiMentionProseSelections() {
+        val bystander = ThreadSendMessageMention(ComposerStructuredMentionUserType, "u-r173", "innout-r173")
+        val linDesign = ThreadSendMessageMention(ComposerStructuredMentionUserType, "u-lin-d", "lin-design")
+        val linOps = ThreadSendMessageMention(ComposerStructuredMentionAgentType, "a-lin-o", "lin-ops")
+        val units =
+            buildComposerMentionUnits(
+                selectedMentions = listOf(bystander, linDesign),
+                candidates = listOf(candidate(bystander, "QA Bystander r173"), candidate(linDesign, "小林")),
+                namesakeCandidates =
+                    listOf(
+                        MentionNamesakeCandidate(ComposerStructuredMentionUserType, bystander.id, bystander.name, "QA Bystander r173"),
+                        MentionNamesakeCandidate(ComposerStructuredMentionUserType, linDesign.id, linDesign.name, "小林"),
+                        MentionNamesakeCandidate(ComposerStructuredMentionAgentType, linOps.id, linOps.name, "小林"),
+                    ),
+            )
+        val raw = "hi @innout-r173 and @lin-design ok"
+        val places = composerMentionPlaces(raw, units.keys, units.keys)
+        val replacements = places.map { p -> ComposerCopyReplacement(p.from, p.to, units.getValue(p.name).renderedText) }
+
+        // 1. Full single mention selection where nickname != handle (with spaces).
+        val singleMention = computeComposerRawCopyMapping(raw, TextRange(3, 15), replacements)
+        assertEquals(
+            ComposerRawCopyMapping(expectedVisualText = "@QA Bystander r173", rawText = "@innout-r173"),
+            singleMention,
+        )
+
+        // 2. Multi-mention + surrounding prose + namesake disambiguation (`@小林 lin-design`).
+        val fullMessage = computeComposerRawCopyMapping(raw, TextRange(0, raw.length), replacements)
+        assertEquals(
+            ComposerRawCopyMapping(
+                expectedVisualText = "hi @QA Bystander r173 and @小林 lin-design ok",
+                rawText = raw,
+            ),
+            fullMessage,
+        )
+        val partialProse = computeComposerRawCopyMapping(raw, TextRange(1, 32), replacements)
+        assertEquals(
+            ComposerRawCopyMapping(
+                expectedVisualText = "i @QA Bystander r173 and @小林 lin-design ",
+                rawText = "i @innout-r173 and @lin-design ",
+            ),
+            partialProse,
+        )
+
+        // 3. Reversed selection (start > end) behaves identically.
+        val reversed = computeComposerRawCopyMapping(raw, TextRange(31, 3), replacements)
+        assertEquals(
+            ComposerRawCopyMapping(
+                expectedVisualText = "@QA Bystander r173 and @小林 lin-design",
+                rawText = "@innout-r173 and @lin-design",
+            ),
+            reversed,
+        )
+
+        // 4. Emoji (surrogate-pair) nickname + adjacent mentions.
+        val emojiRaw = "@alice-star@bob"
+        val emojiReplacements =
+            listOf(
+                ComposerCopyReplacement(0, 11, "@🌟 Alice 🎉"),
+                ComposerCopyReplacement(11, 15, "@Bob Builder"),
+            )
+        assertEquals(
+            ComposerRawCopyMapping(expectedVisualText = "@🌟 Alice 🎉@Bob Builder", rawText = "@alice-star@bob"),
+            computeComposerRawCopyMapping(emojiRaw, TextRange(0, emojiRaw.length), emojiReplacements),
+        )
+        assertEquals(
+            ComposerRawCopyMapping(expectedVisualText = "@🌟 Alice 🎉", rawText = "@alice-star"),
+            computeComposerRawCopyMapping(emojiRaw, TextRange(0, 11), emojiReplacements),
+        )
+        assertEquals(
+            ComposerRawCopyMapping(expectedVisualText = "@Bob Builder", rawText = "@bob"),
+            computeComposerRawCopyMapping(emojiRaw, TextRange(11, 15), emojiReplacements),
+        )
+    }
+
+    @Test
+    fun rawCopyMappingHandlesPartialMentionPlainTextEqualNicknameAndBoundsSafely() {
+        val raw = "hi @innout-r173 ok"
+        val replacements = listOf(ComposerCopyReplacement(3, 15, "@QA Bystander r173"))
+
+        // Plain text strictly outside mentions -> null (unchanged).
+        assertNull(computeComposerRawCopyMapping(raw, TextRange(0, 3), replacements))
+        assertNull(computeComposerRawCopyMapping(raw, TextRange(15, 18), replacements))
+
+        // Collapsed selection -> null.
+        assertNull(computeComposerRawCopyMapping(raw, TextRange(3, 3), replacements))
+
+        // Partial selection strictly inside a mention expands safely to enclosing mention unit
+        // matching Compose's TransformedTextFieldState.mapToTransformed endpoint expansion.
+        assertEquals(
+            ComposerRawCopyMapping(expectedVisualText = "@QA Bystander r173", rawText = "@innout-r173"),
+            computeComposerRawCopyMapping(raw, TextRange(5, 10), replacements),
+        )
+        // Selection straddling left or right mention boundary expands cleanly without tearing `@handle`.
+        assertEquals(
+            ComposerRawCopyMapping(expectedVisualText = "hi @QA Bystander r173", rawText = "hi @innout-r173"),
+            computeComposerRawCopyMapping(raw, TextRange(0, 8), replacements),
+        )
+        assertEquals(
+            ComposerRawCopyMapping(expectedVisualText = "@QA Bystander r173 ok", rawText = "@innout-r173 ok"),
+            computeComposerRawCopyMapping(raw, TextRange(8, 18), replacements),
+        )
+
+        // Out-of-bounds selection or replacement never throws.
+        assertEquals(
+            ComposerRawCopyMapping(expectedVisualText = "hi @QA Bystander r173 ok", rawText = raw),
+            computeComposerRawCopyMapping(raw, TextRange(-5, 999), replacements),
+        )
+        assertNull(computeComposerRawCopyMapping(raw, TextRange(0, 5), listOf(ComposerCopyReplacement(20, 30, "@x"))))
+
+        // When nickname == handle (visual == raw), no rewrite is needed.
+        val sameReplacements = listOf(ComposerCopyReplacement(0, 6, "@artin"))
+        assertNull(computeComposerRawCopyMapping("@artin ok", TextRange(0, 6), sameReplacements))
+
+        // No replacements (e.g. mention_nicknames_v0 OFF) -> null.
+        assertNull(computeComposerRawCopyMapping(raw, TextRange(0, raw.length), emptyList()))
+    }
+
+    @Test
+    fun rawCopySelectionTrackerPreservesMappingAcrossCutAndToolbarCopyAndClearsStaleState() {
+        val tracker = ComposerRawCopySelectionTracker()
+        val raw = "hi @innout-r173 ok @QA Bystander r173"
+        val replacements = listOf(ComposerCopyReplacement(3, 15, "@QA Bystander r173"))
+
+        // 1. Keyboard Copy (selection stays non-collapsed): repeated copies both resolve to raw `@handle`.
+        tracker.onOutputTransform(raw, TextRange(3, 15), replacements)
+        assertEquals("@innout-r173", tracker.resolveCopiedPlainText("@QA Bystander r173", selectionCollapsed = false))
+        assertEquals("@innout-r173", tracker.resolveCopiedPlainText("@QA Bystander r173", selectionCollapsed = false))
+
+        // 2. Non-matching clipboard text (e.g. partial substring) passes through untouched.
+        assertEquals("Bystander", tracker.resolveCopiedPlainText("Bystander", selectionCollapsed = false))
+
+        // 3. Cut / toolbar Copy: selection collapses and text may delete before setClipEntry runs.
+        // An intervening collapsed OutputTransformation pass on the post-cut text must NOT erase the mapping.
+        tracker.onOutputTransform("hi  ok @QA Bystander r173", TextRange(3, 3), emptyList())
+        assertEquals("@innout-r173", tracker.resolveCopiedPlainText("@QA Bystander r173", selectionCollapsed = true))
+        // Once consumed on a collapsed selection, mapping is cleared.
+        assertEquals("@QA Bystander r173", tracker.resolveCopiedPlainText("@QA Bystander r173", selectionCollapsed = true))
+
+        // 4. Selecting literal plain text `@QA Bystander r173` elsewhere in the draft after selecting the pill
+        // clears the stale mention mapping so the plain text is copied verbatim.
+        tracker.onOutputTransform(raw, TextRange(3, 15), replacements)
+        tracker.onOutputTransform(raw, TextRange(19, 37), replacements)
+        assertEquals("@QA Bystander r173", tracker.resolveCopiedPlainText("@QA Bystander r173", selectionCollapsed = true))
+
+        // 5. Cut + paste round-trip with ComposerMentionEditTracker restores the exact picked mention.
+        val editTracker = ComposerMentionEditTracker()
+        val bystander = ThreadSendMessageMention(ComposerStructuredMentionUserType, "u-r173", "innout-r173")
+        val allHandles = setOf("innout-r173")
+        tracker.onOutputTransform("hi @innout-r173 ok", TextRange(3, 15), replacements)
+        editTracker.onUserEdit("hi @innout-r173 ok", "hi  ok", TextRange(3), null, listOf(bystander), allHandles)
+        val copied = tracker.resolveCopiedPlainText("@QA Bystander r173", selectionCollapsed = true)
+        assertEquals("@innout-r173", copied)
+        val restored = editTracker.onUserEdit("hi  ok", "hi $copied ok", TextRange(3 + copied.length), null, emptyList(), allHandles)
+        assertNotNull(restored)
+        assertEquals(listOf(bystander), restored.mentions)
     }
 }

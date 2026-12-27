@@ -3021,6 +3021,7 @@ private fun ThreadComposerContentLeafBody(
     val mentionNicknamesConfig = state.mentionNicknamesConfig
     val mentionNicknamesActive = mentionNicknamesConfig != null && !isSegmentedQuoteComposer
     val mentionEditTracker = remember(state.instanceId) { ComposerMentionEditTracker() }
+    val mentionRawCopyTracker = remember(state.instanceId) { ComposerRawCopySelectionTracker() }
     val pendingWrittenMentions = remember(state.instanceId) { mutableListOf<ComposerWrittenMentions>() }
     var initialDraftScannedForNicknames by remember(state.instanceId) { mutableStateOf<String?>(null) }
     val currentMentionNicknamesConfig by rememberUpdatedState(mentionNicknamesConfig)
@@ -3028,6 +3029,7 @@ private fun ThreadComposerContentLeafBody(
     LaunchedEffect(state.instanceId, state.editorCommand?.id) {
         if (state.editorCommand?.kind == ThreadComposerEditorCommandKind.Clear) {
             mentionEditTracker.forgetDraftState()
+            mentionRawCopyTracker.clear()
             pendingWrittenMentions.clear()
             initialDraftScannedForNicknames = null
         }
@@ -3051,7 +3053,11 @@ private fun ThreadComposerContentLeafBody(
         }
     val mentionNicknamesController =
         if (mentionNicknamesActive && !liveMarkdownActive && mentionUnitStyle != null) {
-            remember(state.instanceId) { ThreadComposerMentionNicknamesController(mentionUnitStyle) }
+            remember(state.instanceId, mentionRawCopyTracker) {
+                ThreadComposerMentionNicknamesController(mentionUnitStyle).also {
+                    it.rawCopyTracker = mentionRawCopyTracker
+                }
+            }
         } else {
             null
         }
@@ -3063,13 +3069,18 @@ private fun ThreadComposerContentLeafBody(
             mentionNicknamesController.mentionUnits = mentionNicknamesConfig.units
             mentionNicknamesController.allHandles = mentionNicknamesConfig.allHandles
             mentionNicknamesController.activeTypedHandleStart = mentionEditTracker.activeTypedHandleStart
+            mentionNicknamesController.rawCopyTracker = mentionRawCopyTracker
         }
     }
     // Lazy initialization (Tenny condition 7): zero work while the composer is collapsed.
     val liveMarkdownTheme = if (liveMarkdownActive) rememberLiveMarkdownEditorTheme() else null
     val liveMarkdownController =
         if (liveMarkdownActive && liveMarkdownTheme != null) {
-            remember(state.instanceId) { ThreadComposerLiveMarkdownController(liveMarkdownTheme) }
+            remember(state.instanceId, mentionRawCopyTracker) {
+                ThreadComposerLiveMarkdownController(liveMarkdownTheme).also {
+                    it.rawCopyTracker = if (mentionNicknamesActive) mentionRawCopyTracker else null
+                }
+            }
         } else {
             null
         }
@@ -3082,6 +3093,7 @@ private fun ThreadComposerContentLeafBody(
             liveMarkdownController.mentionUnits = mentionNicknamesConfig?.units
             liveMarkdownController.allMentionHandles = mentionNicknamesConfig?.allHandles.orEmpty()
             liveMarkdownController.activeTypedMentionStart = mentionEditTracker.activeTypedHandleStart
+            liveMarkdownController.rawCopyTracker = if (mentionNicknamesActive) mentionRawCopyTracker else null
         }
     }
     fun dispatchWrittenMentions(
@@ -3118,6 +3130,7 @@ private fun ThreadComposerContentLeafBody(
     ) {
         val cfg = currentMentionNicknamesConfig
         if (!mentionNicknamesActive || cfg == null) {
+            mentionRawCopyTracker.clear()
             pendingWrittenMentions.clear()
             initialDraftScannedForNicknames = null
             return@LaunchedEffect
@@ -4882,7 +4895,21 @@ private fun ThreadComposerContentLeafBody(
                                     mentionBackspaceInputTransformation
                                 }
                             }
-                        CompositionLocalProvider(LocalLayoutDirection provides composerLayoutDirection) {
+                        val baseClipboard = LocalClipboard.current
+                        val mentionCopyClipboard =
+                            if (mentionNicknamesActive) {
+                                rememberComposerMentionCopyClipboard(
+                                    delegate = baseClipboard,
+                                    rawCopyTracker = mentionRawCopyTracker,
+                                    isSelectionCollapsed = { fieldState.selection.collapsed },
+                                )
+                            } else {
+                                baseClipboard
+                            }
+                        CompositionLocalProvider(
+                            LocalLayoutDirection provides composerLayoutDirection,
+                            LocalClipboard provides mentionCopyClipboard,
+                        ) {
                         TextField(
                             state = fieldState,
                             placeholder = localizedThreadComposerPlaceholder(state.placeholder),
