@@ -241,13 +241,19 @@ private fun mergeAnswer(row: ActivityRowState, served: ActivityRowAnswer): Activ
     // An answer older than the one the row came from changes nothing.
     if (answer.position != null && row.position != null && compareActivityRowSeq(answer.position, row.position) < 0) return keep(row)
     // The row's read seq and ceiling, raised by the answer's own read seq as a read would (max, under the ceiling).
-    val read = if (answer.readSeq == null) row else row.withReadSeq(answer.readSeq)
+    val read =
+        (if (answer.readSeq == null) row else row.withReadSeq(answer.readSeq)).let { nextRead ->
+            // #raft-architecture:#81: applied seqs at or below readSeq are already read and must not be
+            // re-counted when an older answer below them is merged (whether readSeq was raised by
+            // answer.readSeq, noteRead, or noteReadAck).
+            nextRead.readSeq?.let(nextRead::withAppliedRead) ?: nextRead
+        }
     val pa =
         answer.position
             ?: return keep(activityRowFromAnswer(answer).copy(readSeq = read.readSeq, readSeqCeiling = read.readSeqCeiling))
     val moved = row.liveMovedAfter(pa)
-    val above = row.applied.filter { compareActivityRowSeq(it.seq, pa) > 0 }
-    val trusted = row.applied.size - above.size
+    val above = read.applied.filter { compareActivityRowSeq(it.seq, pa) > 0 }
+    val trusted = read.applied.size - above.size
     // Everything the answer counted is at or below Pa: at or below the read, it is all read (the server
     // computed the answer before the read reached it). Not a mention-only answer: its @ does not follow
     // the read cursor on every server path (as applyRead).
