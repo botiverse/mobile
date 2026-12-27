@@ -298,11 +298,12 @@ fun retiredRuntimeNeedsComputerUpdate(runtimeId: String?, machineRuntimeIds: Lis
 
 /**
  * Shared `REASONING_EFFORT_RUNTIMES` without `kimi-sdk` (its effort follows the live model's
- * capability, see MembersPage). Antigravity's is agy's thought level, and DeepSeek Harness's and
- * Bottega's follow their model's reasoning effort, each offered only for a model whose levels the
- * Computer lists (slock #14619, #15549, #17417).
+ * capability, see MembersPage). Antigravity's is agy's thought level, DeepSeek Harness's its
+ * model's reasoning effort, Bottega's its thinking level, and OpenCode's its model's `variants`
+ * (`thought_level`), each offered only for a model whose levels the Computer lists (slock #14619,
+ * #15549, #17417, #20201).
  */
-val REASONING_EFFORT_RUNTIMES: Set<String> = setOf("builtin", "claude", "codex", "grok", "antigravity", "copilot", "pi", "pi-sdk", "dsh", "bottega", "muse", "devin")
+val REASONING_EFFORT_RUNTIMES: Set<String> = setOf("builtin", "claude", "codex", "grok", "antigravity", "copilot", "pi", "pi-sdk", "dsh", "bottega", "muse", "devin", "opencode")
 val RUNTIME_FAST_MODE_RUNTIMES: Set<String> = setOf("claude", "codex")
 
 // ── Runtime models ──
@@ -551,22 +552,86 @@ fun supportsRuntimeFastMode(runtime: String): Boolean = RUNTIME_FAST_MODE_RUNTIM
 
 fun supportsRuntimeReasoningEffort(runtime: String): Boolean = REASONING_EFFORT_RUNTIMES.contains(runtime)
 
-private val OFF_MINIMAL_REASONING_EFFORT_RUNTIMES: Set<String> = setOf("pi", "pi-sdk", "builtin", "bottega")
+/**
+ * Shared `OFF_MINIMAL_REASONING_EFFORT_RUNTIMES` (`packages/shared/src/runtimeConfigPrimitives.ts`,
+ * slock #17417, #20201): runtimes that take `off` and `minimal` reasoning efforts — Pi-family,
+ * Bottega, and OpenCode (whose OpenAI/Gemini models expose `minimal` as a variant).
+ */
+val OFF_MINIMAL_REASONING_EFFORT_RUNTIMES: Set<String> = setOf("pi", "pi-sdk", "builtin", "bottega", "opencode")
 
 /**
- * Shared `isReasoningEffortOfferedOnRuntime` (slock #17417 `runtimeConfigPrimitives.ts`):
- * `"off"` and `"minimal"` are only offered on Pi-family runtimes and Bottega.
+ * Shared `isReasoningEffortOfferedOnRuntime` (slock #17417, #20201 `runtimeConfigPrimitives.ts`):
+ * `"off"` and `"minimal"` are only offered on Pi-family runtimes, Bottega, and OpenCode.
  */
 fun isReasoningEffortOfferedOnRuntime(runtime: String, effort: String): Boolean =
     (effort != "off" && effort != "minimal") || runtime in OFF_MINIMAL_REASONING_EFFORT_RUNTIMES
 
 /**
- * Shared `runtimeOffersUndeclaredReasoningEfforts` (slock #14619, #15549, #17417): whether a model
- * that declares no efforts still offers the runtime's base set in the pickers. Antigravity,
- * DeepSeek Harness, and Bottega do not: OAR lists each model's own efforts and refuses undeclared ones.
+ * Shared `runtimeOffersUndeclaredReasoningEfforts` (slock #14619, #15549, #17417, #20201): whether
+ * a model that declares no efforts still offers the runtime's base set in the pickers. Antigravity,
+ * DeepSeek Harness, Bottega, and OpenCode do not: OAR lists each model's own efforts / `variants`
+ * and refuses undeclared ones.
  */
 fun runtimeOffersUndeclaredReasoningEfforts(runtime: String): Boolean =
-    runtime != "antigravity" && runtime != "dsh" && runtime != "bottega"
+    runtime != "antigravity" && runtime != "dsh" && runtime != "bottega" && runtime != "opencode"
+
+private val KNOWN_REASONING_EFFORT_ID_SET: Set<String> =
+    setOf("off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
+
+private val PASSTHROUGH_REASONING_EFFORT_PATTERN: Regex = Regex("^[a-z0-9][a-z0-9._-]{0,31}$")
+
+/**
+ * Shared `PASSTHROUGH_REASONING_EFFORT_RUNTIMES` (`packages/shared/src/runtimeConfigPrimitives.ts`,
+ * slock #20201): runtimes whose reasoning levels pass through as the Computer's live model list
+ * declares them — a level Raft has no copy for (e.g. Codex's native levels, or OpenCode's
+ * provider/user variants such as `none` or custom `opencode.json` variants) is offered under its
+ * own id in declared order.
+ */
+val PASSTHROUGH_REASONING_EFFORT_RUNTIMES: Set<String> = setOf("codex", "opencode")
+
+/**
+ * Shared `isPassthroughReasoningEffort` (`packages/shared/src/runtimeConfigPrimitives.ts`):
+ * a level outside the shared vocabulary that [runtime] may still take as the runtime names it
+ * (lowercase id, at most 32 characters).
+ */
+fun isPassthroughReasoningEffort(runtime: String, value: String): Boolean =
+    runtime in PASSTHROUGH_REASONING_EFFORT_RUNTIMES &&
+        value !in KNOWN_REASONING_EFFORT_ID_SET &&
+        PASSTHROUGH_REASONING_EFFORT_PATTERN.matches(value)
+
+/**
+ * Shared `passthroughReasoningEfforts` (`packages/shared/src/runtimeConfigPrimitives.ts`):
+ * the declared levels Raft has no copy for, in declared order, deduplicated; empty on other runtimes.
+ */
+fun passthroughReasoningEfforts(runtime: String, declared: List<String>): List<String> {
+    if (runtime !in PASSTHROUGH_REASONING_EFFORT_RUNTIMES) return emptyList()
+    val out = mutableListOf<String>()
+    val seen = hashSetOf<String>()
+    for (value in declared) {
+        if (isPassthroughReasoningEffort(runtime, value) && seen.add(value)) {
+            out += value
+        }
+    }
+    return out
+}
+
+/**
+ * Shared `declaredOrderReasoningEfforts` (`packages/shared/src/runtimeConfigPrimitives.ts`,
+ * slock #20201): a live model's levels on a pass-through runtime in the order its list declares
+ * them — known levels offered on [runtime] and valid pass-through ids alike, deduplicated in order.
+ */
+fun declaredOrderReasoningEfforts(runtime: String, declared: List<String>): List<String> {
+    val out = mutableListOf<String>()
+    val seen = hashSetOf<String>()
+    for (value in declared) {
+        if (!seen.add(value)) continue
+        val known = value in KNOWN_REASONING_EFFORT_ID_SET && isReasoningEffortOfferedOnRuntime(runtime, value)
+        if (known || isPassthroughReasoningEffort(runtime, value)) {
+            out += value
+        }
+    }
+    return out
+}
 
 /**
  * Shared `runtimeChoiceModel` (slock #14619): the model entry meaning "the runtime chooses" (no

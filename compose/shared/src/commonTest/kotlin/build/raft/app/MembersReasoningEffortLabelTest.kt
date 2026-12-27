@@ -113,4 +113,45 @@ class MembersReasoningEffortLabelTest {
         val defaultClaude = highClaude.copy(agentReasoning = AgentReasoningSetting("claude", null))
         assertEquals(Res.string.agent_create_reasoning_medium.desc(), defaultClaude.membersAgentReasoningEffortLabel())
     }
+
+    @Test
+    fun openCodeReasoningEffortDisplaysKnownLevelsDefaultAndPassthroughVariants() {
+        fun openCodeMember(
+            configured: String?,
+            status: AgentStatus? = AgentStatus.Offline,
+            applied: String? = null,
+        ) =
+            MemberProfile(
+                id = MemberId("agent-opencode"),
+                displayName = "Volta",
+                handle = "volta",
+                kind = MemberKind.Agent,
+                agentStatus = status,
+                agentReasoning = AgentReasoningSetting("opencode", configured),
+                agentAppliedReasoningEffort = applied,
+            )
+
+        assertEquals(Res.string.member_label_default.desc(), openCodeMember(null).membersAgentReasoningEffortLabel())
+        assertEquals(
+            Res.string.members_agent_reasoning_effort.format(Res.string.member_label_default.desc()),
+            openCodeMember(null).membersAgentReasoningEffortLine(),
+        )
+        assertEquals(Res.string.agent_create_reasoning_minimal.desc(), openCodeMember("minimal").membersAgentReasoningEffortLabel())
+        assertEquals(Res.string.agent_create_reasoning_high.desc(), openCodeMember("high").membersAgentReasoningEffortLabel())
+        assertEquals("none".desc(), openCodeMember("none").membersAgentReasoningEffortLabel())
+        assertEquals(
+            Res.string.members_agent_reasoning_effort.format("none".desc()),
+            openCodeMember("none").membersAgentReasoningEffortLine(),
+        )
+        assertEquals("custom-1".desc(), openCodeMember("custom-1").membersAgentReasoningEffortLabel())
+        // Live applied passthrough variant overrides configured when online.
+        assertEquals(
+            "none".desc(),
+            openCodeMember(configured = "high", status = AgentStatus.Online, applied = "none").membersAgentReasoningEffortLabel(),
+        )
+        assertEquals(
+            Res.string.agent_create_reasoning_medium.desc(),
+            openCodeMember(configured = "high", status = AgentStatus.Working, applied = "medium").membersAgentReasoningEffortLabel(),
+        )
+    }
 }

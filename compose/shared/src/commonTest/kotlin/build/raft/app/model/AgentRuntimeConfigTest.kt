@@ -275,4 +275,53 @@ class AgentRuntimeConfigTest {
         assertTrue(json.contains(""""model":{"kind":"preset","id":"sonnet"}"""), "json should carry model preset, was: $json")
         assertTrue(json.contains("\"reasoningEffort\":\"high\""), "json should carry reasoningEffort=high")
     }
+
+    @Test
+    fun openCodeReasoningEffortPrimitivesAndPassthroughMatchSlock20201() {
+        assertTrue("opencode" in REASONING_EFFORT_RUNTIMES)
+        assertTrue(supportsRuntimeReasoningEffort("opencode"))
+        assertTrue("opencode" in OFF_MINIMAL_REASONING_EFFORT_RUNTIMES)
+        assertTrue(isReasoningEffortOfferedOnRuntime("opencode", "off"))
+        assertTrue(isReasoningEffortOfferedOnRuntime("opencode", "minimal"))
+        assertTrue(isReasoningEffortOfferedOnRuntime("opencode", "high"))
+        assertFalse(runtimeOffersUndeclaredReasoningEfforts("opencode"))
+        assertTrue("opencode" in PASSTHROUGH_REASONING_EFFORT_RUNTIMES)
+        assertTrue("codex" in PASSTHROUGH_REASONING_EFFORT_RUNTIMES)
+
+        // Passthrough accepts lowercase runtime-native variant ids outside the shared catalog.
+        assertTrue(isPassthroughReasoningEffort("opencode", "none"))
+        assertTrue(isPassthroughReasoningEffort("opencode", "custom-1"))
+        assertTrue(isPassthroughReasoningEffort("opencode", "a" + "1".repeat(31)))
+        assertFalse(isPassthroughReasoningEffort("opencode", "a" + "1".repeat(32)))
+        assertFalse(isPassthroughReasoningEffort("opencode", "high"))
+        assertFalse(isPassthroughReasoningEffort("opencode", "minimal"))
+        assertFalse(isPassthroughReasoningEffort("opencode", "Bad Id"))
+        assertFalse(isPassthroughReasoningEffort("opencode", ""))
+        assertFalse(isPassthroughReasoningEffort("claude", "none"))
+        assertFalse(isPassthroughReasoningEffort("bottega", "none"))
+
+        assertEquals(
+            listOf("none", "custom-1"),
+            passthroughReasoningEfforts("opencode", listOf("none", "minimal", "high", "custom-1", "none", "Bad Id")),
+        )
+        assertEquals(
+            emptyList(),
+            passthroughReasoningEfforts("claude", listOf("none", "custom-1")),
+        )
+
+        // Mirrors slock packages/shared/src/runtimeModels.test.ts (#20201): declared-order known +
+        // off/minimal + passthrough variants, deduplicated, dropping invalid ids.
+        assertEquals(
+            listOf("none", "minimal", "low", "medium", "high", "xhigh", "max", "custom-1"),
+            declaredOrderReasoningEfforts(
+                "opencode",
+                listOf("none", "minimal", "low", "medium", "high", "xhigh", "max", "custom-1", "Bad Id", "none"),
+            ),
+        )
+        // Codex is also passthrough, but rejects Pi/OpenCode's off & minimal while keeping known & custom ids.
+        assertEquals(
+            listOf("low", "high", "persistent", "custom-tier"),
+            declaredOrderReasoningEfforts("codex", listOf("off", "minimal", "low", "high", "persistent", "custom-tier", "Bad Id")),
+        )
+    }
 }

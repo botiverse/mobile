@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
@@ -509,5 +510,121 @@ class SettingsComputerBulkAgentsTest {
         assertFalse(raftBulkModelChangeStartsNewSession(online = true, computerVersion = null, daemonVersion = null))
         assertFalse(raftBulkModelChangeStartsNewSession(online = true, computerVersion = "dev", daemonVersion = "1.77.0"))
         assertFalse(raftBulkModelChangeStartsNewSession(online = false, computerVersion = "1.77.2", daemonVersion = null))
+    }
+
+    @Test
+    fun openCodeBulkReasoningEffortUsesDeclaredOrderAndPassthroughWithoutUndeclaredFallback() {
+        // Undeclared (default model, older daemon, fallback list) or variant-free model: nothing offered, reconciles to Default.
+        assertEquals(emptyList(), raftBulkReasoningEffortOptions("opencode", null))
+        assertEquals(emptyList(), raftBulkReasoningEffortOptions("opencode", emptyList()))
+        assertNull(raftBulkReconcileReasoningEffort("opencode", null, null, current = "high"))
+        assertNull(raftBulkReconcileReasoningEffort("opencode", emptyList(), null, current = "high"))
+
+        // Live OAR-declared variants preserve declared order, keep minimal/off + passthrough ids, and drop invalid ids.
+        val declared = listOf("none", "minimal", "low", "high", "xhigh", "max", "custom-1", "Bad Id", "none")
+        assertEquals(
+            listOf("none", "minimal", "low", "high", "xhigh", "max", "custom-1"),
+            raftBulkReasoningEffortOptions("opencode", declared),
+        )
+        assertEquals("none", raftBulkReconcileReasoningEffort("opencode", declared, defaultEffort = "high", current = "none"))
+        assertEquals("minimal", raftBulkReconcileReasoningEffort("opencode", declared, defaultEffort = "high", current = "minimal"))
+        assertEquals("custom-1", raftBulkReconcileReasoningEffort("opencode", declared, defaultEffort = "high", current = "custom-1"))
+        assertEquals("none", raftBulkReconcileReasoningEffort("opencode", declared, defaultEffort = "none", current = null))
+        assertEquals("high", raftBulkReconcileReasoningEffort("opencode", declared, defaultEffort = "high", current = "Bad Id"))
+        assertNull(raftBulkReconcileReasoningEffort("opencode", declared, defaultEffort = null, current = "unsupported"))
+
+        // Non-passthrough runtimes never leak custom ids like "none".
+        assertEquals(listOf("low", "high"), raftBulkReasoningEffortOptions("claude", listOf("none", "low", "high", "custom-1")))
+        assertNull(raftBulkReconcileReasoningEffort("claude", listOf("none", "low", "high"), defaultEffort = null, current = "none"))
+    }
+
+    @Test
+    fun openCodeBulkHydratesRuntimeConfigReasoningEffortAndPreservesPassthroughOnUpdate() {
+        // Legacy agents.reasoning_effort column is null for non-legacy values (none, minimal, custom-1);
+        // runtimeConfig.reasoningEffort holds the saved variant.
+        val body =
+            """
+            [
+              {
+                "id": "oc-none",
+                "name": "OpenCodeNone",
+                "machineId": "m-1",
+                "runtime": "opencode",
+                "model": "openai/gpt-5.4",
+                "reasoningEffort": null,
+                "runtimeConfig": {
+                  "version": 1,
+                  "runtime": "opencode",
+                  "model": { "kind": "preset", "id": "openai/gpt-5.4" },
+                  "mode": { "kind": "default" },
+                  "reasoningEffort": "none",
+                  "loadLocalPlugins": true
+                }
+              },
+              {
+                "id": "oc-minimal",
+                "name": "OpenCodeMinimal",
+                "machineId": "m-1",
+                "runtime": "opencode",
+                "model": "openai/gpt-5.4",
+                "runtimeConfig": {
+                  "version": 1,
+                  "runtime": "opencode",
+                  "model": { "kind": "preset", "id": "openai/gpt-5.4" },
+                  "mode": { "kind": "default" },
+                  "reasoningEffort": "minimal"
+                }
+              }
+            ]
+            """.trimIndent()
+
+        val parsed = requireNotNull(parseSharedSettingsComputerAgents(body, machineId = "m-1")).associateBy { it.id }
+        val ocNone = parsed.getValue("oc-none")
+        val ocMinimal = parsed.getValue("oc-minimal")
+        assertEquals("none", ocNone.reasoningEffort)
+        assertEquals("minimal", ocMinimal.reasoningEffort)
+
+        // Bulk planner sees exact match as NoChange and clearing back to Default as Change.
+        val samePlan =
+            planRaftBulkModelChange(
+                agents = listOf(RaftBulkPlanAgent(ocNone, running = false)),
+                target = RaftBulkModelTarget(runtime = "opencode", model = "openai/gpt-5.4", reasoningEffort = "none"),
+            )
+        assertEquals(listOf(RaftBulkPlanRow.Skip("oc-none", RaftBulkSkipReason.NoChange)), samePlan.rows)
+
+        val resetToDefaultPlan =
+            planRaftBulkModelChange(
+                agents = listOf(RaftBulkPlanAgent(ocNone, running = false)),
+                target = RaftBulkModelTarget(runtime = "opencode", model = "openai/gpt-5.4", reasoningEffort = null),
+            )
+        assertEquals(
+            listOf(RaftBulkPlanRow.Change("oc-none", runtimeChanges = false, restarts = false)),
+            resetToDefaultPlan.rows,
+        )
+
+        // PATCH payload preserves passthrough reasoningEffort and loadLocalPlugins on OpenCode -> OpenCode.
+        val updateJson =
+            Json.parseToJsonElement(
+                buildRaftBulkAgentModelUpdateBody(
+                    agent = ocNone,
+                    target = RaftBulkModelTarget(runtime = "opencode", model = "openai/gpt-5.4", reasoningEffort = "custom-1"),
+                    restart = false,
+                )
+            ).jsonObject
+        assertEquals("custom-1", updateJson["reasoningEffort"]?.jsonPrimitive?.content)
+        val runtimeConfig = updateJson.getValue("runtimeConfig").jsonObject
+        assertEquals("custom-1", runtimeConfig["reasoningEffort"]?.jsonPrimitive?.content)
+        assertEquals("true", runtimeConfig["loadLocalPlugins"]?.jsonPrimitive?.content)
+
+        val clearJson =
+            Json.parseToJsonElement(
+                buildRaftBulkAgentModelUpdateBody(
+                    agent = ocNone,
+                    target = RaftBulkModelTarget(runtime = "opencode", model = "default", reasoningEffort = null),
+                    restart = false,
+                )
+            ).jsonObject
+        assertEquals(JsonNull, clearJson["reasoningEffort"])
+        assertEquals(JsonNull, clearJson.getValue("runtimeConfig").jsonObject["reasoningEffort"])
     }
 }
