@@ -5,8 +5,10 @@ package build.raft.app
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -359,81 +361,82 @@ class ComputerAllowedUsersUiTest {
                 entriesByServerId = mapOf("srv-1" to SharedServerMembersEntry(serverId = "srv-1", members = sampleMembers))
             )
 
-        fun renderProfile(profileV2: Boolean, flagOn: Boolean) {
-            setContent {
-                val pager =
-                    remember {
-                        object : Pager() {}.apply {
-                            pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) })
-                        }
-                    }
-                CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
-                    RaftDesignSystemTheme {
-                        MembersDetailContent(
-                            member = agentMember,
-                            currentUserId = "u-pat",
-                            currentServerId = "srv-1",
-                            serverMembersState = serverMembers,
-                            agentDetailState = MembersAgentDetailLoadState.Content(detail),
-                            agentProfileEditAuthority =
-                                MembersAgentProfileEditAuthority(
-                                    memberId = agentMember.id,
-                                    environmentId = "https://raft.example",
-                                    accountId = "u-pat",
-                                    serverId = ServerId("srv-1"),
-                                    profileGeneration = 1L,
-                                ),
-                            canViewPrivateAgentSurfaces = { _, _ -> true },
-                            canManageAgent = { _, _ -> true },
-                            machineStatusRow = { MembersMachineStatusRow.NoComputer },
-                            offlineComputerInputs = MembersAgentOfflineComputerInputs(machines = emptyList()),
-                            remoteControls = MembersAgentRemoteControls(serverRole = "member", turnStopStore = null),
-                            actions =
-                                MembersDetailActions(
-                                    onBack = {},
-                                    onOpenDirectMessage = {},
-                                    onOpenComputerById = {},
-                                    onCopyMemberId = {},
-                                    onOpenUrl = {},
-                                    onUnavailableAction = {},
-                                ),
-                            agentCallbacks =
-                                MembersAgentDetailCallbacks(
-                                    onUpdateAgentProfile = null,
-                                    onUploadAgentAvatar = null,
-                                    onAgentLifecycleAction = null,
-                                    agentWorkspaceTreeLoader = null,
-                                    agentWorkspaceChildrenLoader = null,
-                                    onCopyAgentDiagnostics = {},
-                                    onReportAgentIssue = null,
-                                ),
-                            timeContext = fixedTimeContext,
-                            presentation =
-                                MembersAgentDetailPresentation(
-                                    agentProfileV2Enabled = profileV2,
-                                    computerAllowedUsersEnabled = flagOn,
-                                    stableVisualCapture = true,
-                                ),
-                        )
+        var profileV2 by mutableStateOf(true)
+        var flagOn by mutableStateOf(false)
+        setContent {
+            val pager =
+                remember {
+                    object : Pager() {}.apply {
+                        pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) })
                     }
                 }
+            CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                RaftDesignSystemTheme {
+                    MembersDetailContent(
+                        member = agentMember,
+                        currentUserId = "u-pat",
+                        currentServerId = "srv-1",
+                        serverMembersState = serverMembers,
+                        agentDetailState = MembersAgentDetailLoadState.Content(detail),
+                        agentProfileEditAuthority =
+                            MembersAgentProfileEditAuthority(
+                                memberId = agentMember.id,
+                                environmentId = "https://raft.example",
+                                accountId = "u-pat",
+                                serverId = ServerId("srv-1"),
+                                profileGeneration = 1L,
+                            ),
+                        canViewPrivateAgentSurfaces = { _, _ -> true },
+                        canManageAgent = { _, _ -> true },
+                        machineStatusRow = { MembersMachineStatusRow.NoComputer },
+                        offlineComputerInputs = MembersAgentOfflineComputerInputs(machines = emptyList()),
+                        remoteControls = MembersAgentRemoteControls(serverRole = "member", turnStopStore = null),
+                        actions =
+                            MembersDetailActions(
+                                onBack = {},
+                                onOpenDirectMessage = {},
+                                onOpenComputerById = {},
+                                onCopyMemberId = {},
+                                onOpenUrl = {},
+                                onUnavailableAction = {},
+                            ),
+                        agentCallbacks =
+                            MembersAgentDetailCallbacks(
+                                onUpdateAgentProfile = null,
+                                onUploadAgentAvatar = null,
+                                onAgentLifecycleAction = null,
+                                agentWorkspaceTreeLoader = null,
+                                agentWorkspaceChildrenLoader = null,
+                                onCopyAgentDiagnostics = {},
+                                onReportAgentIssue = null,
+                            ),
+                        timeContext = fixedTimeContext,
+                        presentation =
+                            MembersAgentDetailPresentation(
+                                agentProfileV2Enabled = profileV2,
+                                computerAllowedUsersEnabled = flagOn,
+                                stableVisualCapture = true,
+                            ),
+                    )
+                }
             }
-            waitForIdle()
         }
+        waitForIdle()
 
         // Flag OFF on Profile v2 -> hidden.
-        renderProfile(profileV2 = true, flagOn = false)
         assertEquals(0, countTag(MEMBERS_AGENT_NOT_TAKEN_TAG))
 
         // Flag ON on Profile v2 -> shown with reason and whom to ask.
-        renderProfile(profileV2 = true, flagOn = true)
+        flagOn = true
+        waitForIdle()
         onNodeWithTag(MEMBERS_AGENT_NOT_TAKEN_TAG, useUnmergedTree = true).assertExists()
         onNodeWithText("This agent isn't on a Computer", useUnmergedTree = true).assertExists()
         onNodeWithTag(membersAgentNotTakenRowTag("m-1"), useUnmergedTree = true)
             .assertTextContains("lin-mac doesn't take it: you created it and aren't on that Computer's list. Ask Lin to add you.")
 
         // Flag ON on Legacy profile -> also shown.
-        renderProfile(profileV2 = false, flagOn = true)
+        profileV2 = false
+        waitForIdle()
         onNodeWithTag(MEMBERS_AGENT_NOT_TAKEN_TAG, useUnmergedTree = true).assertExists()
         onNodeWithTag(membersAgentNotTakenRowTag("m-1"), useUnmergedTree = true)
             .assertTextContains("Ask Lin to add you.", substring = true)
@@ -476,7 +479,7 @@ class ComputerAllowedUsersUiTest {
         onNodeWithTag("create-agent-computer-refused", useUnmergedTree = true)
             .assertIsDisplayed()
             .assertTextContains("You aren't on the list of any Computer in this server. An owner or admin can add you.")
-        onNodeWithText("Create", useUnmergedTree = true).assertIsNotEnabled()
+        onNodeWithText("Create").assertIsNotEnabled()
     }
 
     @Test

@@ -165,7 +165,11 @@ class ComputerAllowedUsersTest {
                                   ]
                                 }
                                 """.trimIndent(),
-                        )
+                        ),
+                        HomeNetworkResponse(
+                            code = 200,
+                            bodyText = """{"machines":[]}""",
+                        ),
                     )
                 )
             )
@@ -178,6 +182,7 @@ class ComputerAllowedUsersTest {
 
         // Sync row updates canPlaceAgents both directions without keeping stale value from previous.
         val store = SharedComputersStore(computersApiClient = client, scope = backgroundScope)
+        assertIs<DataResult.Content<SettingsComputersSnapshot>>(store.loadSettingsComputersForServer("srv-1", force = true))
         val initialRow =
             parseSyncedComputerRow(
                 Json.parseToJsonElement(
@@ -391,7 +396,7 @@ class ComputerAllowedUsersTest {
                         HomeNetworkResponse(
                             code = 403,
                             bodyText = """{"code":"computer_placement_forbidden","error":"Only Lin or a server owner or admin can change this."}""",
-                            responseHeaders = mapOf("X-Trace-Id" to listOf("trace-placement-1")),
+                            responseHeaders = mapOf("X-Trace-Id" to listOf("0123456789abcdef0123456789abcdef")),
                         ),
                     )
                 )
@@ -405,7 +410,7 @@ class ComputerAllowedUsersTest {
         assertEquals(403, forbidden.httpStatus)
         assertEquals("computer_placement_forbidden", forbidden.serverCode)
         assertEquals("Only Lin or a server owner or admin can change this.", forbidden.serverMessage)
-        assertEquals("trace-placement-1", forbidden.traceId)
+        assertEquals("0123456789abcdef0123456789abcdef", forbidden.traceId)
         assertFalse(forbidden.retryable)
 
         assertEquals(
@@ -496,23 +501,31 @@ class ComputerAllowedUsersTest {
                   "targets": [
                     {
                       "machineId": "m-self",
-                      "ok": false,
-                      "reasons": [{ "code": "TARGET_COMPUTER_NOT_ALLOWED", "owner": { "kind": "self" } }]
+                      "eligibility": {
+                        "ok": false,
+                        "reasons": [{ "code": "TARGET_COMPUTER_NOT_ALLOWED", "blocking": true, "owner": { "kind": "self" } }]
+                      }
                     },
                     {
                       "machineId": "m-owner",
-                      "ok": false,
-                      "reasons": [{ "code": "TARGET_COMPUTER_NOT_ALLOWED", "owner": { "kind": "machineOwner", "id": "u-lin", "name": "Lin" } }]
+                      "eligibility": {
+                        "ok": false,
+                        "reasons": [{ "code": "TARGET_COMPUTER_NOT_ALLOWED", "blocking": true, "owner": { "kind": "machineOwner", "userId": "u-lin", "name": "Lin" } }]
+                      }
                     },
                     {
                       "machineId": "m-admin",
-                      "ok": false,
-                      "reasons": [{ "code": "TARGET_COMPUTER_NOT_ALLOWED", "owner": { "kind": "admin", "id": "u-adm", "name": "Ada" } }]
+                      "eligibility": {
+                        "ok": false,
+                        "reasons": [{ "code": "TARGET_COMPUTER_NOT_ALLOWED", "blocking": true, "owner": { "kind": "admin", "userId": "u-adm", "name": "Ada" } }]
+                      }
                     },
                     {
                       "machineId": "m-unnamed",
-                      "ok": false,
-                      "reasons": [{ "code": "TARGET_COMPUTER_NOT_ALLOWED", "owner": { "kind": "admin", "id": "u-adm", "name": "" } }]
+                      "eligibility": {
+                        "ok": false,
+                        "reasons": [{ "code": "TARGET_COMPUTER_NOT_ALLOWED", "blocking": true, "owner": { "kind": "admin", "userId": "u-adm", "name": "" } }]
+                      }
                     }
                   ]
                 }
