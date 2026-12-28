@@ -2980,6 +2980,7 @@
     <string name="search_empty_filters_detail">다른 필터 조합을 사용해 보세요.</string>
     <string name="search_too_broad_hint">더 구체적인 단어를 쓰거나 채널이나 보낸 사람으로 범위를 좁혀 보세요.</string>
     <string name="search_relevance_fallback_note">일치하는 메시지가 너무 많아 관련도순으로 정렬하지 못하고 최신순으로 보여 드려요. 더 구체적인 단어를 쓰거나 채널이나 보낸 사람으로 범위를 좁혀 보세요.</string>
+    <string name="search_may_lack_note">일부 메시지가 결과에서 빠져 있을 수 있어요. 몇 분 후에 다시 검색해 보세요.</string>
     <string name="search_section_channels_dms">채널 및 DM</string>
     <string name="search_overlay_search_for">‘%1$s’ 검색</string>
     <string name="search_overlay_recent_conversations">최근 대화</string>
@@ -4181,6 +4182,10 @@
     <string name="search_error_sort_recent">최신순으로 정렬</string>
     <string name="search_error_too_broad">검색 범위가 너무 넓어요</string>
     <string name="search_error_too_broad_detail">채널, 보낸 사람, 기간 필터를 추가하거나 최신순으로 정렬하세요.</string>
+    <string name="search_failed">검색하지 못했어요</string>
+    <string name="search_failed_body">검색을 완료하지 못했어요. 다시 시도해 주세요.</string>
+    <string name="search_word_too_long">너무 길어서 검색할 수 없는 단어가 있어요</string>
+    <string name="search_word_too_long_body">그 단어를 빼고 다른 단어로 검색해 보세요.</string>
     <string name="members_select_detail">멤버를 선택해 세부 정보를 확인하세요</string>
     <string name="thread_members_heading">멤버</string>
     <string name="thread_members_channel_admin">채널 관리자</string>

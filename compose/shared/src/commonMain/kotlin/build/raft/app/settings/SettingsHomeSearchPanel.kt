@@ -16,7 +16,6 @@ import build.raft.app.thread.label
 import build.raft.app.toHomeNotificationItem
 import build.raft.app.toHomeSearchEntityResult
 import build.raft.app.toVisibleCopy
-import build.raft.app.userFacingErrorCodeMessage
 import build.raft.app.withComposerDraftProjection
 import build.raft.designsystem.components.LocalRaftToastHostState
 import build.raft.designsystem.components.RaftToastIntent
@@ -44,6 +43,7 @@ import build.raft.app.data.APP_UPDATE_HOME_NOTIFICATION_ID
 import build.raft.app.data.SearchErrorCodeQueryTooBroad
 import build.raft.app.data.SearchErrorCodeRangeTimeout
 import build.raft.app.data.SearchErrorCodeTimeout
+import build.raft.app.data.SearchErrorCodeWordTooLong
 import build.raft.app.data.SearchSort
 import build.raft.app.data.SearchTimeRange
 import build.raft.app.data.SettingsServerSidebarPinnedItem
@@ -134,6 +134,8 @@ import build.raft.app.HomeSearchEntityShowAllToggle
 import build.raft.app.HomeSearchHistoryWindowBanner
 import build.raft.app.HomeSearchIncompleteEmptyState
 import build.raft.app.HomeSearchLoadMoreFailedBanner
+import build.raft.app.HomeSearchMayLackNote
+import build.raft.app.HomeSearchMessagesFailedBanner
 import build.raft.app.HomeSearchOverlayChrome
 import build.raft.app.HomeSearchOverlayPanel
 import build.raft.app.HomeSearchReturnHighlight
@@ -188,7 +190,6 @@ import build.raft.app.iconName
 import build.raft.app.label
 import build.raft.app.loadMoreIntent
 import build.raft.app.localized
-import build.raft.app.localizedErrorPresentationStrings
 import build.raft.app.components.RaftSlotIcon
 import build.raft.designsystem.components.raftClickable
 
@@ -214,23 +215,25 @@ internal fun localizedSharedHomeSearchErrorDisplay(
         title =
             when {
                 code == SearchErrorCodeQueryTooBroad -> stringResource(Res.string.search_error_too_broad)
+                code == SearchErrorCodeWordTooLong -> stringResource(Res.string.search_word_too_long)
                 code == SearchErrorCodeRangeTimeout || code == SearchErrorCodeTimeout -> stringResource(Res.string.search_error_timeout)
                 code.contains("permission", ignoreCase = true) -> stringResource(Res.string.search_error_unavailable)
                 code.contains("timeout", ignoreCase = true) -> stringResource(Res.string.search_error_timeout)
                 code.contains("offline", ignoreCase = true) -> stringResource(Res.string.home_error_offline)
                 code.contains("network", ignoreCase = true) -> stringResource(Res.string.search_error_refresh)
-                else -> stringResource(Res.string.search_error_load)
+                else -> stringResource(Res.string.search_failed)
             },
         detail =
             when {
                 code == SearchErrorCodeQueryTooBroad -> stringResource(Res.string.search_error_too_broad_detail)
+                code == SearchErrorCodeWordTooLong -> stringResource(Res.string.search_word_too_long_body)
                 code == SearchErrorCodeRangeTimeout -> stringResource(Res.string.search_error_narrow_time_range)
                 code == SearchErrorCodeTimeout -> stringResource(Res.string.search_error_server_timeout_detail)
                 code.contains("permission", ignoreCase = true) -> stringResource(Res.string.search_error_permission_detail)
                 code.contains("timeout", ignoreCase = true) -> stringResource(Res.string.search_error_timeout_detail)
                 code.contains("offline", ignoreCase = true) -> stringResource(Res.string.search_error_offline_detail)
                 code.contains("network", ignoreCase = true) -> stringResource(Res.string.search_error_network_detail)
-                else -> code.userFacingErrorCodeMessage(localizedErrorPresentationStrings())
+                else -> stringResource(Res.string.search_failed_body)
             },
         code = code.ifBlank { "unknown_error" },
         actionLabel = when (action) {
@@ -641,6 +644,16 @@ internal fun SharedHomeSearchPanel(
     LaunchedEffect(Unit) {
         onIntent(SharedHomeSearchSavedIntent.OpenSearch)
     }
+    // Returning to a kept-alive Search tab while `mayLackMessages` is set asks the server again
+    // once so newly caught-up results clear the partial-results note (slock#20250).
+    var wasInputActive by remember { mutableStateOf(inputActive) }
+    LaunchedEffect(inputActive) {
+        val becameActive = inputActive && !wasInputActive
+        wasInputActive = inputActive
+        if (becameActive && state.mayLackMessages && state.hasMessageSearchIntent() && !state.loading && !state.refreshing) {
+            onIntent(SharedHomeSearchSavedIntent.RefreshSearch)
+        }
+    }
     LaunchedEffect(
         initialOpenFilterId,
         senderAnchorResolver,
@@ -877,11 +890,20 @@ internal fun SharedHomeSearchPanel(
     }
     // web `totalResults`: destinations, app hits and messages.
     val hasSearchRows = projectedItems.isNotEmpty() || !entityGroups.isEmpty || artifactHits.isNotEmpty()
+    val initialMessageSearchError = state.errorCode?.takeIf { !state.errorOnLoadMore }
+    val messageSearchFailed =
+        !showSearchHome &&
+            state.noPermissionCode == null &&
+            initialMessageSearchError != null &&
+            projectedItems.isEmpty() &&
+            !state.loading
     SearchRangeTimeoutToastEffect(
         state = state,
         active = inputActive || overlay != null,
-        hasSearchRows = hasSearchRows,
-        inlineBannerSupported = overlay == null,
+        // Inline message failure banner now shows even beside matched entities/artifacts; toast only
+        // when retained message rows stay on screen or load-more fails.
+        hasSearchRows = projectedItems.isNotEmpty(),
+        inlineBannerSupported = true,
     )
     if (overlay != null) {
         CompositionLocalProvider(LocalRaftMemberAppBotResolver provides memberAppBotResolver) {
@@ -969,17 +991,13 @@ internal fun SharedHomeSearchPanel(
                     item(key = "search-status-notice", contentType = "search_notice") {
                         // One column: the history notice stacks above what the item shows.
                         Column(Modifier.fillMaxWidth()) {
-                        // web `useMessageSearchQuery`: load-more failures keep existing hits / incomplete
-                        // state intact (with a warning toast on 422 range timeout) instead of replacing
-                        // the body with the initial-search error banner.
-                        val initialMessageSearchError = state.errorCode?.takeIf { !state.errorOnLoadMore }
                         // web `historyNotice`: on every search, before anything is typed too; not beside
                         // a failed search's own error.
                         val searchFailed =
                             !showSearchHome &&
                                 (
                                     state.noPermissionCode != null ||
-                                        (initialMessageSearchError != null && !hasSearchRows) ||
+                                        messageSearchFailed ||
                                         (computerSearchEligible && computerDirectory.initialLoadError != null && !hasSearchRows)
                                     )
                         val textCutNote: @Composable () -> Unit = {
@@ -1000,7 +1018,7 @@ internal fun SharedHomeSearchPanel(
                             )
                         } else if (showSearchHome) {
                             historyNotice()
-                        } else if ((state.loading || entityGroups.pending || (computerSearchEligible && computerDirectory.initialLoadInFlight)) && !hasSearchRows) {
+                        } else if ((state.loading || entityGroups.pending || (computerSearchEligible && computerDirectory.initialLoadInFlight)) && !hasSearchRows && !messageSearchFailed) {
                             Column(Modifier.fillParentMaxSize()) {
                                 textCutNote()
                                 historyNotice()
@@ -1008,10 +1026,9 @@ internal fun SharedHomeSearchPanel(
                             }
                         } else if (
                             state.noPermissionCode != null ||
-                                (initialMessageSearchError != null && !hasSearchRows) ||
-                                (computerSearchEligible && computerDirectory.initialLoadError != null && !hasSearchRows)
+                                (computerSearchEligible && computerDirectory.initialLoadError != null && !hasSearchRows && !messageSearchFailed)
                         ) {
-                            val errorCode = state.noPermissionCode ?: initialMessageSearchError ?: computerDirectory.initialLoadError?.code.orEmpty()
+                            val errorCode = state.noPermissionCode ?: computerDirectory.initialLoadError?.code.orEmpty()
                             val recoveryAction = sharedHomeSearchErrorAction(errorCode, state.sort)
                             SharedHomeSearchErrorState(
                                 error = localizedSharedHomeSearchErrorDisplay(errorCode, recoveryAction),
@@ -1023,6 +1040,13 @@ internal fun SharedHomeSearchPanel(
                                     }
                                 }
                             )
+                        } else if (messageSearchFailed) {
+                            // web MessageSearchPage (`slock#20250`): no total count beside a failed
+                            // message search ("0 results" would imply no message matches).
+                            if (entityGroups.pending) {
+                                SharedHomeSearchResultsCount(totalResults = 0, searching = true)
+                            }
+                            coreGroupsNote?.let { HomeSearchCoreGroupsNoteLine(it, entityGroups.error, retryCoreGroups) }
                         } else if (!state.searched && projectedItems.isEmpty() && entityGroups.isEmpty && !artifactsShown) {
                             textCutNote()
                             historyNotice()
@@ -1266,14 +1290,33 @@ internal fun SharedHomeSearchPanel(
                             rowModifier = { key -> Modifier.homeSearchReturnHighlight(returnHighlight, key) },
                         )
                     }
-                    if (groupedResults.isNotEmpty()) {
+                    if (groupedResults.isNotEmpty() || messageSearchFailed) {
                         item(key = "search-messages-heading", contentType = "section_label") {
-                            // web SearchMessageResultsSection: the message count once loaded.
+                            // web SearchMessageResultsSection (`slock#20250`): omit the count when
+                            // message search failed; show the heading over the failure banner too.
                             SharedHomeSearchSectionLabel(
                                 stringResource(Res.string.search_section_messages),
-                                count = state.totalCount.takeIf { it > 0 && !state.loading },
+                                count = state.totalCount.takeIf { it > 0 && !state.loading && !messageSearchFailed },
                             )
                         }
+                    }
+                    if (messageSearchFailed) {
+                        item(key = "search-messages-failed", contentType = "messages_failed") {
+                            val errorCode = initialMessageSearchError.orEmpty()
+                            val recoveryAction = sharedHomeSearchErrorAction(errorCode, state.sort)
+                            HomeSearchMessagesFailedBanner(
+                                error = localizedSharedHomeSearchErrorDisplay(errorCode, recoveryAction),
+                                showAction = recoveryAction != null,
+                                onAction = {
+                                    recoveryAction?.let(onIntent)
+                                    if (recoveryAction == SharedHomeSearchSavedIntent.RefreshSearch) {
+                                        onRefreshComputers()
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    if (groupedResults.isNotEmpty()) {
                         if (state.relevanceFallback && state.sort != SearchSort.Recent && !state.loading) {
                             item(key = "search-relevance-fallback", contentType = "relevance_fallback") {
                                 // web SearchMessageResultsSection `search-relevance-fallback`: too many
@@ -1287,6 +1330,11 @@ internal fun SharedHomeSearchPanel(
                                             .fillMaxWidth()
                                             .padding(start = SearchMessagesHorizontalPadding, end = SearchMessagesHorizontalPadding, bottom = 4.dp),
                                 )
+                            }
+                        }
+                        if (state.mayLackMessages) {
+                            item(key = "search-may-lack", contentType = "may_lack") {
+                                HomeSearchMayLackNote()
                             }
                         }
                     }

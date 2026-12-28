@@ -2980,6 +2980,7 @@
     <string name="search_empty_filters_detail">Попробуйте другое сочетание фильтров.</string>
     <string name="search_too_broad_hint">Попробуйте более точные слова или ограничьте поиск каналом или отправителем.</string>
     <string name="search_relevance_fallback_note">Совпадений слишком много, чтобы упорядочить их по релевантности, поэтому они показаны от новых к старым. Попробуйте более точные слова или ограничьте поиск каналом или отправителем.</string>
+    <string name="search_may_lack_note">В этих результатах может не быть некоторых сообщений. Повторите поиск через несколько минут.</string>
     <string name="search_section_channels_dms">Каналы и личные сообщения</string>
     <string name="search_overlay_search_for">Искать «%1$s»</string>
     <string name="search_overlay_recent_conversations">Недавние чаты</string>
@@ -4181,6 +4182,10 @@
     <string name="search_error_sort_recent">Сортировать: сначала новые</string>
     <string name="search_error_too_broad">Слишком широкий запрос</string>
     <string name="search_error_too_broad_detail">Добавьте фильтр по каналу, отправителю или времени либо выберите сортировку «сначала новые».</string>
+    <string name="search_failed">Не удалось выполнить поиск</string>
+    <string name="search_failed_body">Поиск не завершился. Попробуйте ещё раз.</string>
+    <string name="search_word_too_long">Одно из слов слишком длинное для поиска</string>
+    <string name="search_word_too_long_body">Уберите его и ищите по другим словам.</string>
     <string name="members_select_detail">Выберите участника, чтобы посмотреть подробности</string>
     <string name="thread_members_heading">Участники</string>
     <string name="thread_members_channel_admin">Администратор канала</string>

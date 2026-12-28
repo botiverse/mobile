@@ -2984,6 +2984,7 @@
     <string name="search_empty_filters_detail">Try a different filter set.</string>
     <string name="search_too_broad_hint">Try more specific words, or narrow the search to a channel or sender.</string>
     <string name="search_relevance_fallback_note">Too many matches to rank by relevance, so these are sorted newest first. Try more specific words, or narrow the search to a channel or sender.</string>
+    <string name="search_may_lack_note">Some messages may be missing from these results. Search again in a few minutes.</string>
     <string name="search_section_channels_dms">Channels &amp; DMs</string>
     <string name="search_overlay_search_for">Search for “%1$s”</string>
     <string name="search_overlay_recent_conversations">Recent conversations</string>
@@ -4398,6 +4399,10 @@
     <string name="search_error_sort_recent">Sort by newest</string>
     <string name="search_error_too_broad">Search is too broad</string>
     <string name="search_error_too_broad_detail">Add a channel, sender, or time filter, or sort by newest.</string>
+    <string name="search_failed">Search failed</string>
+    <string name="search_failed_body">Search didn't finish. Try again.</string>
+    <string name="search_word_too_long">One of the words is too long to search for</string>
+    <string name="search_word_too_long_body">Leave it out, and search for other words.</string>
     <string name="members_select_detail">Select a member to view details</string>
     <string name="thread_members_heading">Members</string>
     <string name="thread_members_channel_admin">Channel admin</string>

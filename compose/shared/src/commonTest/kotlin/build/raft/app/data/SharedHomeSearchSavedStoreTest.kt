@@ -25,6 +25,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SharedHomeSearchSavedStoreTest {
@@ -1134,6 +1135,340 @@ class SharedHomeSearchSavedStoreTest {
         assertTrue("durationMs=" in perfLines[0] && "duration_ms=" in perfLines[0] && "network_ms=" in perfLines[0])
         assertFalse("secret-query" in perfLines[0], "must never log raw search query text")
         store.clear()
+    }
+
+    @Test
+    fun failedNewSearchClearsStaleMessageItemsAndReSearchFindsThemAgain() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var failPlanRelease = true
+        val search =
+            object : SearchRepository {
+                val queries = mutableListOf<String>()
+
+                override suspend fun search(
+                    serverId: ServerId,
+                    query: String,
+                    offset: Int,
+                    limit: Int,
+                    options: SearchQueryOptions,
+                    cursor: String?,
+                ): DataResult<SearchSnapshot> {
+                    queries += query
+                    return if (query == "plan release" && failPlanRelease) {
+                        DataResult.Error(ScreenError(code = SearchErrorCodeUnavailable, retryable = true))
+                    } else {
+                        DataResult.Content(
+                            SearchSnapshot(
+                                server = testServer(serverId),
+                                query = query,
+                                items = listOf(inboxItem("hit-1")),
+                                totalCount = 1,
+                                hasMore = true,
+                                nextCursor = "cursor-1",
+                                mayLackMessages = true,
+                            )
+                        )
+                    }
+                }
+            }
+        val store =
+            SharedHomeSearchSavedStore(
+                authStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                savedRepository = FakeSavedRepository(),
+                searchRepository = search,
+                scope = scope,
+                searchDebounceMillis = 0L,
+            )
+
+        store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("plan"))
+        assertEquals(listOf("hit-1"), store.state.value.search.items.map { it.key })
+        assertEquals(1, store.state.value.search.totalCount)
+        assertTrue(store.state.value.search.mayLackMessages)
+
+        store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("plan release"))
+        val failed = store.state.value.search
+        assertEquals(emptyList(), failed.items)
+        assertEquals(0, failed.totalCount)
+        assertFalse(failed.hasMore)
+        assertNull(failed.nextCursor)
+        assertNull(failed.nextOffset)
+        assertFalse(failed.mayLackMessages)
+        assertNull(failed.resultQuery)
+        assertEquals(SearchErrorCodeUnavailable, failed.errorCode)
+        assertFalse(failed.errorOnLoadMore)
+
+        // Returning to the previous words searches again and restores the results.
+        store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("plan"))
+        val restored = store.state.value.search
+        assertEquals(listOf("hit-1"), restored.items.map { it.key })
+        assertNull(restored.errorCode)
+        assertEquals(listOf("plan", "plan release", "plan"), search.queries)
+        store.clear()
+        scope.cancel()
+    }
+
+    @Test
+    fun wordTooLongErrorClearsStaleResultsAndSurfacesTypedCode() = runBlocking {
+        val auth = InMemoryRaftAuthSessionStore(sampleSession())
+        val network =
+            object : RaftNetworkClient {
+                override suspend fun request(
+                    priority: DataRequestPriority,
+                    path: String,
+                    method: String,
+                    query: List<Pair<String, String>>,
+                    serverIdOverride: ServerId?,
+                    bodyText: String?,
+                ): HomeNetworkResponse {
+                    val q = query.firstOrNull { it.first == "q" }?.second.orEmpty()
+                    return if (q == "plan") {
+                        HomeNetworkResponse(
+                            200,
+                            """{"results":[{"id":"m1","seq":1,"channelId":"c1","channelName":"general","channelType":"channel","parentChannelId":"c1","parentChannelName":"general","parentChannelType":"channel","senderId":"u1","senderType":"user","senderName":"Alice","content":"plan","snippet":"plan","createdAt":"2026-10-01T00:00:00Z"}],"hasMore":false}""",
+                        )
+                    } else {
+                        HomeNetworkResponse(400, null, """{"error":"too long","code":"search_word_too_long"}""")
+                    }
+                }
+            }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val store =
+            SharedHomeSearchSavedStore(
+                authStore = auth,
+                savedRepository = FakeSavedRepository(),
+                searchRepository = RealSearchRepository(auth, network),
+                scope = scope,
+                searchDebounceMillis = 0L,
+            )
+
+        store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("plan"))
+        withContext(Dispatchers.Default) {
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (store.state.value.search.items.isEmpty()) yield()
+            }
+        }
+        assertEquals(1, store.state.value.search.items.size)
+
+        store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("plan longword"))
+        withContext(Dispatchers.Default) {
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (store.state.value.search.errorCode == null) yield()
+            }
+        }
+        val failed = store.state.value.search
+        assertEquals(SearchErrorCodeWordTooLong, failed.errorCode)
+        assertFalse(failed.errorOnLoadMore)
+        assertEquals(emptyList(), failed.items)
+        assertEquals(0, failed.totalCount)
+        store.clear()
+        scope.cancel()
+    }
+
+    @Test
+    fun mayLackMessagesPersistsAcrossPaginationResetsOnNewQueryAndDefaultsFalse() = runBlocking {
+        val auth = InMemoryRaftAuthSessionStore(sampleSession())
+        var page1MayLack = true
+        var page2MayLack = false
+        val network =
+            object : RaftNetworkClient {
+                override suspend fun request(
+                    priority: DataRequestPriority,
+                    path: String,
+                    method: String,
+                    query: List<Pair<String, String>>,
+                    serverIdOverride: ServerId?,
+                    bodyText: String?,
+                ): HomeNetworkResponse {
+                    val q = query.firstOrNull { it.first == "q" }?.second.orEmpty()
+                    val isPage2 = query.any { it.first == "cursor" }
+                    if (q == "complete") {
+                        return HomeNetworkResponse(
+                            200,
+                            """{"results":[{"id":"m3","seq":3,"channelId":"c1","channelName":"general","channelType":"channel","parentChannelId":"c1","parentChannelName":"general","parentChannelType":"channel","senderId":"u1","senderType":"user","senderName":"Alice","content":"complete","snippet":"complete","createdAt":"2026-10-01T00:00:00Z"}],"hasMore":false}""",
+                        )
+                    }
+                    val id = if (isPage2) "m2" else "m1"
+                    val cursorJson = if (isPage2) "" else ""","hasMore":true,"nextCursor":"c-next""""
+                    val mayLack = if (isPage2) page2MayLack else page1MayLack
+                    val mayLackJson = if (mayLack) ""","mayLackMessages":true""" else ""
+                    return HomeNetworkResponse(
+                        200,
+                        """{"results":[{"id":"$id","seq":1,"channelId":"c1","channelName":"general","channelType":"channel","parentChannelId":"c1","parentChannelName":"general","parentChannelType":"channel","senderId":"u1","senderType":"user","senderName":"Alice","content":"plan","snippet":"plan","createdAt":"2026-10-01T00:00:00Z"}]${if (isPage2) ""","hasMore":false""" else cursorJson}$mayLackJson}""",
+                    )
+                }
+            }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val store =
+            SharedHomeSearchSavedStore(
+                authStore = auth,
+                savedRepository = FakeSavedRepository(),
+                searchRepository = RealSearchRepository(auth, network),
+                scope = scope,
+                searchDebounceMillis = 0L,
+            )
+
+        // Page 1 has mayLackMessages:true, page 2 omits it -> stays true across pagination.
+        store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("plan"))
+        withContext(Dispatchers.Default) {
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (store.state.value.search.items.isEmpty()) yield()
+            }
+        }
+        assertTrue(store.state.value.search.mayLackMessages)
+
+        store.dispatch(SharedHomeSearchSavedIntent.LoadMoreSearch)
+        withContext(Dispatchers.Default) {
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (store.state.value.search.items.size < 2) yield()
+            }
+        }
+        assertTrue(store.state.value.search.mayLackMessages, "page 1 gap persists after page 2 omits mayLackMessages")
+
+        // New query omitting mayLackMessages resets it to false (older-server default).
+        store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("complete"))
+        withContext(Dispatchers.Default) {
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (store.state.value.search.resultQuery != "complete") yield()
+            }
+        }
+        assertFalse(store.state.value.search.mayLackMessages)
+
+        // Page 1 omits mayLackMessages, page 2 sets mayLackMessages:true -> flips to true.
+        page1MayLack = false
+        page2MayLack = true
+        store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("plan"))
+        withContext(Dispatchers.Default) {
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (store.state.value.search.resultQuery != "plan") yield()
+            }
+        }
+        assertFalse(store.state.value.search.mayLackMessages)
+
+        store.dispatch(SharedHomeSearchSavedIntent.LoadMoreSearch)
+        withContext(Dispatchers.Default) {
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (store.state.value.search.items.size < 2) yield()
+            }
+        }
+        assertTrue(store.state.value.search.mayLackMessages)
+        store.clear()
+        scope.cancel()
+    }
+
+    @Test
+    fun mayLackMessagesRequeriesOnReentryAndKeepsResultsWhenRequeryFails() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var mode = "partial"
+        val queries = mutableListOf<String>()
+        val search =
+            object : SearchRepository {
+                override suspend fun search(
+                    serverId: ServerId,
+                    query: String,
+                    offset: Int,
+                    limit: Int,
+                    options: SearchQueryOptions,
+                    cursor: String?,
+                ): DataResult<SearchSnapshot> {
+                    queries += query
+                    return when (mode) {
+                        "down" -> DataResult.Error(ScreenError(code = SearchErrorCodeUnavailable, retryable = true))
+                        "partial" ->
+                            DataResult.Content(
+                                SearchSnapshot(
+                                    server = testServer(serverId),
+                                    query = query,
+                                    items = listOf(inboxItem("hit-1")),
+                                    totalCount = 1,
+                                    mayLackMessages = true,
+                                )
+                            )
+                        else ->
+                            DataResult.Content(
+                                SearchSnapshot(
+                                    server = testServer(serverId),
+                                    query = query,
+                                    items = listOf(inboxItem("hit-1"), inboxItem("hit-2")),
+                                    totalCount = 2,
+                                    mayLackMessages = false,
+                                )
+                            )
+                    }
+                }
+            }
+        val store =
+            SharedHomeSearchSavedStore(
+                authStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                savedRepository = FakeSavedRepository(),
+                searchRepository = search,
+                scope = scope,
+                searchDebounceMillis = 0L,
+            )
+
+        store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("plan"))
+        assertEquals(listOf("hit-1"), store.state.value.search.items.map { it.key })
+        assertTrue(store.state.value.search.mayLackMessages)
+
+        // Re-asking on re-entry when the server fails keeps existing results and note without an error banner.
+        mode = "down"
+        store.dispatch(SharedHomeSearchSavedIntent.OpenSearch)
+        assertEquals(listOf("plan", "plan"), queries)
+        assertEquals(listOf("hit-1"), store.state.value.search.items.map { it.key })
+        assertTrue(store.state.value.search.mayLackMessages)
+        assertNull(store.state.value.search.errorCode)
+        assertFalse(store.state.value.search.loading)
+        assertFalse(store.state.value.search.refreshing)
+
+        // Once the server catches up, re-entry clears the partial-results note.
+        mode = "caught_up"
+        store.dispatch(SharedHomeSearchSavedIntent.OpenSearch)
+        assertEquals(listOf("plan", "plan", "plan"), queries)
+        assertEquals(listOf("hit-1", "hit-2"), store.state.value.search.items.map { it.key })
+        assertFalse(store.state.value.search.mayLackMessages)
+        assertNull(store.state.value.search.errorCode)
+        store.clear()
+        scope.cancel()
+    }
+
+    @Test
+    fun revertingQueryToShownSearchCancelsInFlightAndClearsSearchingState() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val search = DeferredSearchRepository()
+        val store =
+            SharedHomeSearchSavedStore(
+                authStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                savedRepository = FakeSavedRepository(),
+                searchRepository = search,
+                scope = scope,
+                searchDebounceMillis = 0L,
+            )
+
+        store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("plan"))
+        search.complete("plan", "hit-1")
+        assertEquals(listOf("hit-1"), store.state.value.search.items.map { it.key })
+        assertFalse(store.state.value.search.loading)
+        assertFalse(store.state.value.search.refreshing)
+        assertFalse(store.state.value.search.querySearchPending)
+
+        // Start a second query that stays in flight.
+        store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("plans"))
+        assertEquals(listOf("plan", "plans"), search.calls.map { it.query })
+        assertTrue(store.state.value.search.refreshing)
+
+        // Backspace back to "plan" before "plans" finishes: "Searching…" clears and no new request is sent.
+        store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("plan"))
+        val reverted = store.state.value.search
+        assertFalse(reverted.loading)
+        assertFalse(reverted.refreshing)
+        assertFalse(reverted.querySearchPending)
+        assertEquals(listOf("hit-1"), reverted.items.map { it.key })
+        assertEquals(listOf("plan", "plans"), search.calls.map { it.query })
+
+        // Even if the abandoned "plans" request completes late, it cannot overwrite the reverted results.
+        search.complete("plans", "hit-2")
+        assertEquals(listOf("hit-1"), store.state.value.search.items.map { it.key })
+        store.clear()
+        scope.cancel()
     }
 }
 

@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -90,6 +91,8 @@ internal fun HomeSearchHistoryWindowBanner(
 }
 
 internal const val HomeSearchTextCutNoteTag = "search-text-cut"
+internal const val HomeSearchMayLackNoteTag = "search-may-lack"
+internal const val HomeSearchMessagesFailedTag = "search-messages-failed"
 
 /**
  * The summary's next line when the field's text is too long for one message search (web
@@ -115,6 +118,67 @@ internal fun HomeSearchTextCutNote(
             color = RaftColor.ForegroundHint,
         )
     }
+}
+
+/**
+ * Right above message results when the server flagged `mayLackMessages: true` (`slock#20250`/
+ * `#20255`): the search index is catching up, so more messages may match.
+ */
+@Composable
+internal fun HomeSearchMayLackNote(
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .raftSafeAreaHorizontalPadding()
+            .padding(start = RaftSearchMetrics.Inset, top = 2.dp, end = RaftSearchMetrics.Inset, bottom = 4.dp)
+            .testTag(HomeSearchMayLackNoteTag),
+    ) {
+        RaftText(
+            text = stringResource(Res.string.search_may_lack_note),
+            style = RaftTheme.typography.footnote,
+            color = RaftColor.ForegroundHint,
+        )
+    }
+}
+
+/**
+ * Under the Messages heading when a message search failed (web `SearchMessageResultsSection`,
+ * `slock#20250`): warning banner with title, body, and optional recovery action (omitted for
+ * `search_word_too_long` and already-recent `QUERY_TOO_BROAD`).
+ */
+@Composable
+internal fun HomeSearchMessagesFailedBanner(
+    error: RaftHomeInlineError,
+    showAction: Boolean,
+    onAction: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val copy = error.toVisibleCopy()
+    RaftBanner(
+        description = AnnotatedString(copy.detail),
+        status = RaftBannerStatus.Warning,
+        title = copy.title,
+        live = false,
+        modifier =
+            modifier
+                .raftSafeAreaHorizontalPadding()
+                .padding(horizontal = RaftSearchMetrics.Inset, vertical = 4.dp)
+                .testTag(HomeSearchMessagesFailedTag),
+        action =
+            if (showAction && copy.actionLabel.isNotBlank()) {
+                {
+                    RaftButton(
+                        text = copy.actionLabel,
+                        onClick = onAction,
+                        variant = RaftButtonVariant.Default,
+                    )
+                }
+            } else {
+                null
+            },
+    )
 }
 
 /**

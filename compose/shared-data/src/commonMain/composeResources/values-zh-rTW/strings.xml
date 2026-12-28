@@ -2980,6 +2980,7 @@
     <string name="search_empty_filters_detail">試試其他篩選條件組合。</string>
     <string name="search_too_broad_hint">試試更具體的詞，或限定頻道、傳送者。</string>
     <string name="search_relevance_fallback_note">符合的訊息太多，無法依相關度排序，已依時間由新到舊排列。試試更具體的詞，或限定頻道、傳送者。</string>
+    <string name="search_may_lack_note">結果可能不完整，過幾分鐘再搜尋一次。</string>
     <string name="search_section_channels_dms">頻道和私訊</string>
     <string name="search_overlay_search_for">搜尋「%1$s」</string>
     <string name="search_overlay_recent_conversations">最近的對話</string>
@@ -4181,6 +4182,10 @@
     <string name="search_error_sort_recent">依最新排序</string>
     <string name="search_error_too_broad">搜尋範圍太廣</string>
     <string name="search_error_too_broad_detail">請加入頻道、傳送者或時間篩選，或改為依最新排序。</string>
+    <string name="search_failed">搜尋失敗</string>
+    <string name="search_failed_body">沒能完成搜尋，請重試。</string>
+    <string name="search_word_too_long">有一個詞太長，無法搜尋</string>
+    <string name="search_word_too_long_body">請去掉它，用其他詞搜尋。</string>
     <string name="members_select_detail">選擇成員以查看詳細資料</string>
     <string name="thread_members_heading">成員</string>
     <string name="thread_members_channel_admin">頻道管理員</string>

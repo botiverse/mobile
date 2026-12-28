@@ -3,13 +3,18 @@ package build.raft.app
 import build.raft.app.data.SearchErrorCodeQueryTooBroad
 import build.raft.app.data.SearchErrorCodeRangeTimeout
 import build.raft.app.data.SearchErrorCodeTimeout
+import build.raft.app.data.SearchErrorCodeWordTooLong
 import build.raft.app.data.SearchSort
 import build.raft.app.data.SharedHomeSearchPanelState
 import build.raft.app.data.SharedHomeSearchSavedIntent
 
-/** A broad relevance query cannot recover by retrying the same request. */
+/**
+ * A broad relevance query cannot recover by retrying the same request; a word too long for search
+ * (`search_word_too_long`, `slock#20250`) has no retry action at all.
+ */
 internal fun sharedHomeSearchErrorAction(code: String, sort: SearchSort): SharedHomeSearchSavedIntent? =
     when {
+        code == SearchErrorCodeWordTooLong -> null
         code != SearchErrorCodeQueryTooBroad -> SharedHomeSearchSavedIntent.RefreshSearch
         sort != SearchSort.Recent -> SharedHomeSearchSavedIntent.SetSearchSort(SearchSort.Recent)
         else -> null

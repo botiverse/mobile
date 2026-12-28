@@ -10,6 +10,7 @@ import build.raft.app.settings.SharedHomeSearchEntityRow
 import build.raft.app.settings.SharedHomeSearchMessageResultRow
 import build.raft.app.settings.SharedHomeThreadResultGroup
 import build.raft.app.settings.homeSearchEntityCandidates
+import build.raft.app.settings.localizedSharedHomeSearchErrorDisplay
 import build.raft.app.thread.icon
 import build.raft.app.thread.label
 import androidx.compose.foundation.layout.Box
@@ -121,6 +122,11 @@ internal class HomeSearchOverlayContent(
     val incompleteNote: String? = null,
     /** The Artifacts group (web app group, previewed like the messages), or null: off. */
     val artifacts: SearchArtifactsState? = null,
+    /** Message search failed: shown under Messages heading regardless of other matched groups (`slock#20250`). */
+    val messageError: RaftHomeInlineError? = null,
+    val messageErrorShowAction: Boolean = false,
+    /** Server flagged `mayLackMessages: true` on at least one page of these message results. */
+    val mayLackMessages: Boolean = false,
 ) {
     val shownEntities: List<SearchEntityResult> = entityGroups.flatMap { it.shown(it.id in expandedGroups) }
 
@@ -177,6 +183,8 @@ internal sealed class HomeSearchOverlayEntry(val itemKey: String, val rowKey: St
     class ArtifactsFailed(val state: SearchArtifactsState) : HomeSearchOverlayEntry("artifacts-failed")
     class Artifact(val hit: SearchArtifactHit) : HomeSearchOverlayEntry("artifact:${hit.id}", homeSearchArtifactKey(hit))
     class MessagesHeading(val count: Int?) : HomeSearchOverlayEntry("messages-heading")
+    object MayLackMessages : HomeSearchOverlayEntry("may-lack-messages")
+    class MessagesFailed(val error: RaftHomeInlineError, val showAction: Boolean) : HomeSearchOverlayEntry("messages-failed")
     class Message(val group: HomeSearchResultGroup, val index: Int) : HomeSearchOverlayEntry("message:${group.overlayKey}", group.overlayKey)
     object Loading : HomeSearchOverlayEntry("loading")
     object NoResults : HomeSearchOverlayEntry("no-results")
@@ -217,8 +225,13 @@ internal fun HomeSearchOverlayContent.entries(): List<HomeSearchOverlayEntry> =
             }
         }
         when {
+            messageError != null -> {
+                add(HomeSearchOverlayEntry.MessagesHeading(count = null))
+                add(HomeSearchOverlayEntry.MessagesFailed(messageError, messageErrorShowAction))
+            }
             messages.isNotEmpty() -> {
                 add(HomeSearchOverlayEntry.MessagesHeading(messageCount))
+                if (mayLackMessages) add(HomeSearchOverlayEntry.MayLackMessages)
                 messages.forEachIndexed { index, group -> add(HomeSearchOverlayEntry.Message(group, index)) }
             }
             loading && !hasEntities && exact == null && shownArtifacts.isEmpty() -> add(HomeSearchOverlayEntry.Loading)
@@ -261,6 +274,7 @@ internal fun HomeSearchOverlayBody(
     onCoreGroupsIntent: (SearchCoreGroupsIntent) -> Unit = {},
     coreGroupsError: ScreenError? = null,
     serverPublicPageLive: Boolean = false,
+    onMessageErrorAction: () -> Unit = {},
 ) {
     val entries = remember(content) { content.entries() }
     val messageHighlightQuery = remember(query) { toMessageSearchQuery(query) }
@@ -319,6 +333,14 @@ internal fun HomeSearchOverlayBody(
                     HomeSearchArtifactHitRow(entry.hit, artifactsContext, selected = selected, onOpen = { onOpenArtifact(entry.hit) })
                 is HomeSearchOverlayEntry.MessagesHeading ->
                     RaftSearchSectionHeader(stringResource(Res.string.search_section_messages), count = entry.count)
+                HomeSearchOverlayEntry.MayLackMessages ->
+                    HomeSearchMayLackNote()
+                is HomeSearchOverlayEntry.MessagesFailed ->
+                    HomeSearchMessagesFailedBanner(
+                        error = entry.error,
+                        showAction = entry.showAction,
+                        onAction = onMessageErrorAction,
+                    )
                 is HomeSearchOverlayEntry.Message ->
                     Box(Modifier.raftSearchRowSelected(selected)) {
                         when (val group = entry.group) {
@@ -475,6 +497,11 @@ internal fun HomeSearchOverlayPanel(
     var expandedGroups by remember(state.serverId, state.query.trim()) { mutableStateOf(emptySet<HomeSearchEntityGroupId>()) }
     val exactKey = homeSearchOverlayExactKey(state.query, entityResults)
     val exact = exactKey?.let { key -> entityResults.firstOrNull { it.key == key } }
+    val initialMessageSearchError = state.errorCode?.takeIf { !state.errorOnLoadMore }
+    val messageErrorCode =
+        initialMessageSearchError?.takeIf { typed && groupedResults.isEmpty() && !state.loading && state.noPermissionCode == null }
+    val messageErrorAction = messageErrorCode?.let { sharedHomeSearchErrorAction(it, state.sort) }
+    val messageError = messageErrorCode?.let { localizedSharedHomeSearchErrorDisplay(it, messageErrorAction) }
     val content =
         HomeSearchOverlayContent(
             typed = typed,
@@ -497,12 +524,15 @@ internal fun HomeSearchOverlayPanel(
                             is HomeSearchResultGroup.Thread -> group.items.map(HomeSearchResultGroup::Message)
                         }
                     }.take(HomeSearchOverlayMessagePreviewCount),
-            messageCount = state.totalCount.takeIf { it > 0 && !state.loading },
+            messageCount = state.totalCount.takeIf { it > 0 && !state.loading && messageError == null },
             searched = state.searched,
             loading = state.loading || state.querySearchPending || entityGroups.pending,
             historyWindowDays = historyWindowDays,
             incompleteNote = incompleteNote,
             artifacts = artifacts,
+            messageError = messageError,
+            messageErrorShowAction = messageErrorAction != null,
+            mayLackMessages = state.mayLackMessages && groupedResults.isNotEmpty(),
         )
     val rows = content.rows
     var cursor by remember { mutableStateOf(HomeSearchOverlayCursor()) }
@@ -617,6 +647,7 @@ internal fun HomeSearchOverlayPanel(
                 onOpenArtifact = openArtifact,
                 onCoreGroupsIntent = onCoreGroupsIntent,
                 coreGroupsError = entityGroups.error,
+                onMessageErrorAction = { messageErrorAction?.let(onIntent) },
             )
         }
         popups()
