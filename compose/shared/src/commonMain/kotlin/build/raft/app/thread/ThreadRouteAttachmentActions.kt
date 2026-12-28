@@ -1112,7 +1112,6 @@ internal class ThreadRouteAttachmentActions(
                         owner = startOwner,
                         attachmentId = cleanId,
                         disposition = "inline",
-                        variant = build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK,
                     )
                 )
             }
@@ -1126,7 +1125,6 @@ internal class ThreadRouteAttachmentActions(
         if (!force && !inlineVideoPreviewStates.canRequestInlineVideoPreview(attachmentId)) return
         if (!force) {
             RaftAttachmentLocalPlaybackUriCache.get(leaseOwner, cleanId)?.let { localUri ->
-                logInlineVideoVariant(cleanId, served = "local")
                 inlineVideoPreviewStates =
                     inlineVideoPreviewStates +
                         (attachmentId to ThreadInlineVideoPreviewUiState(
@@ -1149,7 +1147,6 @@ internal class ThreadRouteAttachmentActions(
                             mimeType = attachmentMeta?.mimeType,
                         )
                     if (localUri != null && (startOwner == null || routeOwnerProvider()?.normalizedOrNull() == startOwner)) {
-                        logInlineVideoVariant(cleanId, served = "local")
                         inlineVideoPreviewStates =
                             inlineVideoPreviewStates +
                                 (attachmentId to ThreadInlineVideoPreviewUiState(
@@ -1165,17 +1162,14 @@ internal class ThreadRouteAttachmentActions(
                             owner = startOwner,
                             attachmentId = cleanId,
                             disposition = "inline",
-                            variant = build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK,
                         )
                     )?.let { cachedTarget ->
-                        logInlineVideoVariant(cleanId, served = "cached:${cachedTarget.servedVariantToken}")
                         inlineVideoPreviewStates =
                             inlineVideoPreviewStates +
                                 (attachmentId to ThreadInlineVideoPreviewUiState(
                                     status = ThreadInlineVideoPreviewStatus.Ready,
                                     url = cachedTarget.url,
                                     expiresAt = cachedTarget.expiresAt,
-                                    variant = cachedTarget.variant,
                                 ))
                         return@launch
                     }
@@ -1189,17 +1183,9 @@ internal class ThreadRouteAttachmentActions(
                                     priority = DataRequestPriority.Visible,
                                     attachmentId = attachmentId,
                                     disposition = "inline",
-                                    variant = build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK,
                                 )
                             }.fold(
                                 onSuccess = { result ->
-                                    if (result is ThreadApiResult.Success && result.data.url.isNotBlank()) {
-                                        logInlineVideoVariant(
-                                            cleanId,
-                                            served = result.data.servedVariantToken,
-                                            retriedWithoutVariant = result.data.retriedWithoutVariant,
-                                        )
-                                    }
                                     result.toInlineVideoFetchOutcome()
                                 },
                                 onFailure = {
@@ -1226,12 +1212,10 @@ internal class ThreadRouteAttachmentActions(
                             owner = startOwner,
                             attachmentId = cleanId,
                             disposition = "inline",
-                            variant = build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK,
                         ),
                         target = build.raft.app.data.ThreadAttachmentOpenTarget(
                             url = outcome.url,
                             expiresAt = outcome.expiresAt,
-                            variant = outcome.variant,
                         ),
                         expiresAtEpochMillis = parseRaftTimestampEpochMillisOrNull(outcome.expiresAt),
                     )
@@ -1240,16 +1224,6 @@ internal class ThreadRouteAttachmentActions(
                     routeAuthRequired("auth_required")
                 }
             }
-    }
-
-    /** The `attachment_url_variant` line for one inline video resolve (#raft-architecture:#85). */
-    private fun logInlineVideoVariant(attachmentId: String, served: String, retriedWithoutVariant: Boolean = false) {
-        build.raft.app.data.raftLogAttachmentUrlVariant(
-            attachmentId = attachmentId,
-            requested = build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK,
-            served = served,
-            retriedWithoutVariant = retriedWithoutVariant,
-        )
     }
 
     /** True when a page (the preview, the image editor) opened over the conversation. */
