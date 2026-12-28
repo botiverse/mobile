@@ -3,6 +3,7 @@ package build.raft.app.thread
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +32,7 @@ import build.raft.app.model.ServerId
 import build.raft.app.members.rememberRaftMemberAppBotResolver
 import build.raft.app.members.rememberRaftMemberAvatarResolver
 import build.raft.app.rememberAgentLounge
+import build.raft.app.rememberChannelEntityComposeSourceOrAmbient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
@@ -253,6 +255,36 @@ internal fun rememberThreadRouteHeaderProjection(
                 }
         }
     val billingDirectoryProjections by billingDirectoryProjectionsState
+    // Narrow single-channel subscription to SharedChannelEntityStore (#proj-mobile:#778):
+    // rememberThreadRouteHeaderProjection runs before ThreadFeatureHosts provides
+    // LocalChannelEntityStore, so resolve via rememberChannelEntityComposeSourceOrAmbient and
+    // read exclusively inside derivedStateOf so unrelated channel updates never recompose here.
+    val channelEntitySource = rememberChannelEntityComposeSourceOrAmbient(sharedStores.channelEntityStore)
+    val canonicalChannelEntityId =
+        remember(headerProjectionRoutePayload) {
+            headerProjectionRoutePayload.canonicalChannelEntityIdOrNull()
+        }
+    val canonicalChannelState =
+        remember(channelEntitySource, headerProjectionServerId, canonicalChannelEntityId) {
+            derivedStateOf {
+                val sid = headerProjectionServerId?.value
+                if (sid == null || canonicalChannelEntityId == null) {
+                    null
+                } else {
+                    val entity = channelEntitySource.readEntity(sid, canonicalChannelEntityId)
+                    val pending =
+                        if (entity == null) {
+                            channelEntitySource.readPendingPatch(sid, canonicalChannelEntityId)
+                        } else {
+                            null
+                        }
+                    if (entity == null && pending == null) null else (entity to pending)
+                }
+            }
+        }
+    val canonicalChannelPair by canonicalChannelState
+    val canonicalChannelEntity = canonicalChannelPair?.first
+    val canonicalChannelPendingPatch = canonicalChannelPair?.second
     // Joint channel (or a reply thread in one): message rows may resolve senders from the other
     // server, who are in neither of this server's rosters, through `POST /api/actors/resolve`.
     val jointMessageSurface =
@@ -262,13 +294,18 @@ internal fun rememberThreadRouteHeaderProjection(
             payload.channelKind,
             payload.parentSurfaceKind,
             payload.parentChannelKind,
-            payload.parentChannelId
+            payload.parentChannelId,
+            headerProjectionRoutePayload,
+            canonicalChannelEntity,
         ) {
-            threadMessageSurfaceIsJoint(
-                payload = payload,
-                lookupIds = conversationDirectoryLookupIds,
-                projections = billingDirectoryProjections
-            )
+            (canonicalChannelEntity != null &&
+                canonicalChannelEntity.isJoint &&
+                headerProjectionRoutePayload.acceptsCanonicalChannelType(canonicalChannelEntity.channelType)) ||
+                threadMessageSurfaceIsJoint(
+                    payload = payload,
+                    lookupIds = conversationDirectoryLookupIds,
+                    projections = billingDirectoryProjections
+                )
         }
     val messageAvatarResolver =
         remember(memberAvatarResolver, jointMessageSurface) {
@@ -348,12 +385,26 @@ internal fun rememberThreadRouteHeaderProjection(
     val headerServerPublicPageLive =
         currentSession?.servers?.firstOrNull { it.id == headerProjectionServerId?.value }?.publicPageLive == true
     val headerDisplayModel =
-        remember(headerProjectionInput, stableHeaderProjection, payload, headerServerPublicPageLive, knownHeaderCandidate) {
+        remember(
+            headerProjectionInput,
+            stableHeaderProjection,
+            payload,
+            headerServerPublicPageLive,
+            knownHeaderCandidate,
+            headerProjectionRoutePayload,
+            canonicalChannelEntity,
+            canonicalChannelPendingPatch,
+        ) {
             headerProjectionInput
                 .displayModelWithKnownCandidate(
                     projection = stableHeaderProjection,
                     contentPayload = payload,
                     knownCandidate = knownHeaderCandidate
+                )
+                .withCanonicalChannelEntity(
+                    routePayload = headerProjectionRoutePayload,
+                    entity = canonicalChannelEntity,
+                    pendingPatch = canonicalChannelPendingPatch,
                 )
                 .copy(serverPublicPageLive = headerServerPublicPageLive)
         }

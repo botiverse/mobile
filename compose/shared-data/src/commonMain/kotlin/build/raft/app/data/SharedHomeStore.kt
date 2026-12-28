@@ -337,6 +337,14 @@ private data class HomeNotificationAuthority(
      * no retired store resurrects or leaks coroutines.
      */
     private val recoverScope: ((SharedHomeStore) -> CoroutineScope?)? = null,
+    /**
+     * Optional process-wide [SharedChannelEntityStore] (`#proj-mobile:#778`). When provided,
+     * Home ingests fetched channels into it, routes live profile/announcement patches to it,
+     * overlays canonical entities onto Home projections, and observes external updates pushed by
+     * other surfaces. When `null` (standalone unit tests), an internal store still provides
+     * two-layer freshness without launching a background collector on the test scope.
+     */
+    private val channelEntityStore: SharedChannelEntityStore? = null,
 ) : SharedConversationIdentityProvider {
     @Volatile
     private var scope: CoroutineScope = scope
@@ -344,6 +352,9 @@ private data class HomeNotificationAuthority(
     private var lastLoggedInactiveScope: CoroutineScope? = null
     private var lifecycleAppForeground: Flow<Boolean>? = null
     private var lifecycleJob: Job? = null
+    private val effectiveChannelEntityStore: SharedChannelEntityStore =
+        channelEntityStore ?: SharedChannelEntityStore()
+    private var channelEntityObserveJob: Job? = null
     private val _state = raftStoreState(SharedHomeState(), "SharedHomeStore")
     val state: StateFlow<SharedHomeState> = _state.asStateFlow()
     private val _readToggleNotices = MutableSharedFlow<RaftReadToggleNotice>(extraBufferCapacity = 4)
@@ -405,14 +416,30 @@ private data class HomeNotificationAuthority(
      * or [HOME_REPLICA_LAG_GUARD] passes.
      */
     private val joinedChannelGuards = mutableListOf<HomeJoinedChannelGuard>()
-    /**
-     * Channels whose name, description, visibility (`channelType`), or `guestVisible` just changed
-     * locally or via live `channel:updated`: an immediate Refresh reads a lagging Home read replica
-     * (`p99 > 20 s`) that can still return the old visibility/name. Kept until a fetch agrees or
-     * [HOME_REPLICA_LAG_GUARD] passes.
-     */
-    private val channelMetadataGuards = mutableListOf<HomeChannelMetadataGuard>()
     private val realtimeRowGuardLock = SynchronizedObject()
+
+    init {
+        ensureChannelEntityObserver(scope)
+    }
+
+    private fun ensureChannelEntityObserver(targetScope: CoroutineScope) {
+        val sharedStore = channelEntityStore ?: return
+        if (!targetScope.isActive) return
+        synchronized(scopeRecoveryLock) {
+            if (channelEntityObserveJob?.isActive == true) return
+            channelEntityObserveJob = launchChannelEntityObserver(targetScope, sharedStore)
+        }
+    }
+
+    private fun launchChannelEntityObserver(
+        targetScope: CoroutineScope,
+        sharedStore: SharedChannelEntityStore,
+    ): Job =
+        targetScope.launch {
+            sharedStore.state.collect { entityState ->
+                applyCanonicalChannelEntities(entityState)
+            }
+        }
     private var nextHomeLoadToken = 0L
     /** Monotonic fence for non-cooperative loads that outlive an auth/session reset. */
     private val homeSessionGeneration = atomic(0L)
@@ -942,6 +969,10 @@ private data class HomeNotificationAuthority(
                         lifecycleJob?.cancel()
                         lifecycleJob = launchAppLifecycleCollector(recovered, flow)
                     }
+                    channelEntityStore?.let { sharedStore ->
+                        channelEntityObserveJob?.cancel()
+                        channelEntityObserveJob = launchChannelEntityObserver(recovered, sharedStore)
+                    }
                     recoveredFlag = true
                     shouldLog = true
                 } else if (intent.loadsHome || lastLoggedInactiveScope !== latest) {
@@ -993,6 +1024,7 @@ private data class HomeNotificationAuthority(
                 loadJobLaunchIntent = null
                 return
             }
+            ensureChannelEntityObserver(dispatchScope)
             loadJobLaunchIntent = intent
             loadJobLaunchedAtMillis = nowMillis()
             loadJobLaunchedDirtySeq = hiddenHomeSnapshotDirtySeq
@@ -1012,6 +1044,7 @@ private data class HomeNotificationAuthority(
         } else {
             val dispatchScope = resolveDispatchScope(intent)
             if (!dispatchScope.isActive) return
+            ensureChannelEntityObserver(dispatchScope)
             dispatchScope.launch {
                 accept(intent)
             }
@@ -1079,6 +1112,10 @@ private data class HomeNotificationAuthority(
     }
 
     fun clear() {
+        synchronized(scopeRecoveryLock) {
+            channelEntityObserveJob?.cancel()
+            channelEntityObserveJob = null
+        }
         loadJob?.cancel()
         loadJob = null
         loadOutcome?.complete(false)
@@ -1155,7 +1192,9 @@ private data class HomeNotificationAuthority(
             realtimeRowGuards.clear()
             createdChannelGuards.clear()
             joinedChannelGuards.clear()
-            channelMetadataGuards.clear()
+        }
+        if (channelEntityStore == null) {
+            effectiveChannelEntityStore.clear()
         }
         clear()
         dismissedLocalNotificationIds.clear()
@@ -1389,6 +1428,7 @@ private data class HomeNotificationAuthority(
     }
 
     private suspend fun acceptOnStore(intent: SharedHomeIntent) {
+        ensureChannelEntityObserver(scope)
         withStateDiagnosticsContext(intent) {
             when (intent) {
             SharedHomeIntent.Start -> {
@@ -1709,51 +1749,6 @@ private data class HomeNotificationAuthority(
         synchronized(realtimeRowGuardLock) {
             joinedChannelGuards.removeAll { it.channelId == channelId }
             createdChannelGuards.removeAll { it.channel.channelId == channelId }
-            channelMetadataGuards.removeAll { it.channelId == channelId }
-        }
-    }
-
-    private fun recordChannelMetadataGuard(
-        serverId: ServerId,
-        channelId: ChannelId,
-        name: String?,
-        description: String?,
-        updateDescription: Boolean,
-        channelType: String?,
-        guestVisible: Boolean?,
-    ) {
-        val cleanName = name?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanType = channelType.normalizedNonDmChannelTypeOrNull()
-        if (cleanName == null && !updateDescription && cleanType == null && guestVisible == null) return
-        val now = kotlin.time.TimeSource.Monotonic.markNow()
-        synchronized(realtimeRowGuardLock) {
-            val existingIndex =
-                channelMetadataGuards.indexOfFirst { it.serverId == serverId && it.channelId == channelId }
-            val nextGuard =
-                if (existingIndex >= 0) {
-                    channelMetadataGuards
-                        .removeAt(existingIndex)
-                        .mergedWith(
-                            name = cleanName,
-                            description = description,
-                            updateDescription = updateDescription,
-                            channelType = cleanType,
-                            guestVisible = guestVisible,
-                            at = now,
-                        )
-                } else {
-                    HomeChannelMetadataGuard(
-                        serverId = serverId,
-                        channelId = channelId,
-                        name = cleanName,
-                        description = description,
-                        updateDescription = updateDescription,
-                        channelType = cleanType,
-                        guestVisible = guestVisible,
-                        at = now,
-                    )
-                }
-            channelMetadataGuards += nextGuard
         }
     }
 
@@ -1779,14 +1774,17 @@ private data class HomeNotificationAuthority(
         val current = _state.value.content as? SharedHomeContentState.Content
         val targetServerId = intent.serverId ?: current?.snapshot?.server?.id
         if (targetServerId != null) {
-            recordChannelMetadataGuard(
+            effectiveChannelEntityStore.applyPatch(
                 serverId = targetServerId,
                 channelId = intent.channelId,
-                name = intent.name,
-                description = intent.description,
-                updateDescription = intent.updateDescription,
-                channelType = intent.channelType,
-                guestVisible = intent.guestVisible,
+                patch =
+                    ChannelEntityPatch(
+                        name = intent.name,
+                        description = intent.description,
+                        updateDescription = intent.updateDescription,
+                        channelType = intent.channelType,
+                        visitorVisible = intent.guestVisible,
+                    ),
             )
         }
         if (current != null && (targetServerId == null || current.snapshot.server.id == targetServerId)) {
@@ -1927,6 +1925,18 @@ private data class HomeNotificationAuthority(
             val targetServerId = event.serverId ?: serverId
             val targetChannelId = event.channelId
             val hasAnnouncement = event.channelAnnouncement.artifactId != null
+            val isNonChannel =
+                event.channelType.equals("dm", ignoreCase = true) ||
+                    event.channelType.equals("thread", ignoreCase = true) ||
+                    event.channelType.equals("task", ignoreCase = true) ||
+                    currentContent?.snapshot?.directMessages?.any { it.channelId == targetChannelId } == true
+            if (!isNonChannel) {
+                effectiveChannelEntityStore.applyPatch(
+                    serverId = targetServerId,
+                    channelId = targetChannelId,
+                    patch = ChannelEntityPatch(hasAnnouncement = hasAnnouncement),
+                )
+            }
             applyHomeSnapshotLocally { snapshot ->
                 if (snapshot.server.id != targetServerId) {
                     snapshot
@@ -1948,15 +1958,25 @@ private data class HomeNotificationAuthority(
         ) {
             val targetServerId = event.serverId ?: serverId
             val targetChannelId = event.channelId
-            recordChannelMetadataGuard(
-                serverId = targetServerId,
-                channelId = targetChannelId,
-                name = event.channelName,
-                description = event.channelDescription,
-                updateDescription = event.channelDescriptionPresent,
-                channelType = event.channelType,
-                guestVisible = event.channelGuestVisible,
-            )
+            val isNonChannel =
+                event.channelType.equals("dm", ignoreCase = true) ||
+                    event.channelType.equals("thread", ignoreCase = true) ||
+                    event.channelType.equals("task", ignoreCase = true) ||
+                    currentContent?.snapshot?.directMessages?.any { it.channelId == targetChannelId } == true
+            if (!isNonChannel) {
+                effectiveChannelEntityStore.applyPatch(
+                    serverId = targetServerId,
+                    channelId = targetChannelId,
+                    patch =
+                        ChannelEntityPatch(
+                            name = event.channelName,
+                            description = event.channelDescription,
+                            updateDescription = event.channelDescriptionPresent,
+                            channelType = event.channelType,
+                            visitorVisible = event.channelGuestVisible,
+                        ),
+                )
+            }
             val persistIntent =
                 SharedHomeIntent.ChannelProfileUpdated(
                     channelId = targetChannelId,
@@ -4022,6 +4042,7 @@ private data class HomeNotificationAuthority(
             return
         }
         val drawerSidebarFence = captureSidebarOrderFetchFence(serverId)
+        val preLoadEntityToken = effectiveChannelEntityStore.beginRequest(serverId.value)
         val homeResult =
             try {
                 dataSource.loadHome(
@@ -4045,6 +4066,10 @@ private data class HomeNotificationAuthority(
                     completeServerDrawerSectionError(serverId, generation, "server_mismatch")
                     return
                 }
+                effectiveChannelEntityStore.ingestServerChannels(
+                    token = preLoadEntityToken,
+                    entities = homeResult.data.channels.mapNotNull { it.toCanonicalChannelEntity(serverId) },
+                )
                 val fetchedSidebarOrder = loadServerDrawerSidebarOrder(serverId)
                 if (!isCurrentServerDrawerRequest(serverId, generation)) return
                 val sidebarOrder =
@@ -4550,6 +4575,7 @@ private data class HomeNotificationAuthority(
             pendingReadOwner?.let { owner -> readReceiptCoordinator?.pendingReadSeqs(owner) }.orEmpty()
         val syncReadServer = activeServer?.value ?: activeSession.currentServerId
         val syncReadTicket = syncReadServer?.let { syncReloads?.beginListRead(it, RaftSyncListRead.Home) }
+        val preLoadEntityToken = syncReadServer?.let { effectiveChannelEntityStore.beginRequest(it) }
         val dmListRequestSeq = RaftAgentLounges.nextFollowSequence()
         val dataResult =
             try {
@@ -4582,6 +4608,12 @@ private data class HomeNotificationAuthority(
                     "expectedServer=${expectedServerId ?: "_"} actualServer=${latestSession?.currentServerId ?: "_"}"
             )
             return false
+        }
+        if (dataResult is DataResult.Content && preLoadEntityToken != null && dataResult.data.server.id.value == preLoadEntityToken.serverId) {
+            effectiveChannelEntityStore.ingestServerChannels(
+                token = preLoadEntityToken,
+                entities = dataResult.data.channels.mapNotNull { it.toCanonicalChannelEntity(dataResult.data.server.id) },
+            )
         }
         val activeServerId = expectedServerId?.let(::ServerId)
         val candidatePrevious = _state.value.content as? SharedHomeContentState.Content
@@ -5157,15 +5189,13 @@ private data class HomeNotificationAuthority(
                 synchronized(realtimeRowGuardLock) {
                     createdChannelGuards.removeAll { it.settledBy(snapshot) }
                     joinedChannelGuards.removeAll { it.settledBy(snapshot) }
-                    channelMetadataGuards.removeAll { it.settledBy(snapshot) }
                     snapshot
                         .withCreatedChannelsFrom(createdChannelGuards)
                         .withJoinedChannelsFrom(joinedChannelGuards)
-                        .withChannelMetadataFrom(channelMetadataGuards)
                 }
             } else {
                 snapshot
-            }
+            }.withCanonicalChannelEntities(effectiveChannelEntityStore.state.value)
         val strippedSnapshot = guardedSnapshot.withoutReadStateV1Hydrates()
         val sidebarOrder = strippedSnapshot.sidebarOrder ?: sidebarOrderByServer[strippedSnapshot.server.id]
             ?: compatiblePreviousContent?.baseSnapshot?.sidebarOrder
@@ -8105,6 +8135,71 @@ private data class HomeNotificationAuthority(
             .shouldApply
     }
 
+    private fun applyCanonicalChannelEntities(entityState: ChannelEntityStoreState) {
+        if (entityState.byChannel.isEmpty() && entityState.pendingPatches.isEmpty()) return
+        val currentState = _state.value
+        val activeContent = currentState.content as? SharedHomeContentState.Content
+        val activeServerId = activeContent?.snapshot?.server?.id
+        var nextActiveContent: SharedHomeContentState.Content? = null
+        var nextDrawer = currentState.serverDrawer
+        val updatedDrawerServers = mutableSetOf<ServerId>()
+
+        if (activeContent != null && activeServerId != null) {
+            val nextSnapshot = activeContent.snapshot.withCanonicalChannelEntities(entityState)
+            val nextBase = activeContent.baseSnapshot.withCanonicalChannelEntities(entityState)
+            if (nextSnapshot !== activeContent.snapshot || nextBase !== activeContent.baseSnapshot) {
+                updateConversationIdentity(nextBase)
+                val updated = activeContent.copy(snapshot = nextSnapshot, baseSnapshot = nextBase)
+                contentByServer[activeServerId] = updated
+                nextActiveContent = updated
+                if (activeServerId in nextDrawer.sections) {
+                    val status = nextDrawer.sections[activeServerId]?.status ?: HomeServerDrawerLoadStatus.Loaded
+                    nextDrawer = nextDrawer.withServerContent(updated, status)
+                    updatedDrawerServers += activeServerId
+                }
+            }
+        }
+
+        val cachedServerIds = contentByServer.keys.toList()
+        for (serverId in cachedServerIds) {
+            if (serverId == activeServerId) continue
+            val cached = contentByServer[serverId] ?: continue
+            val nextSnapshot = cached.snapshot.withCanonicalChannelEntities(entityState)
+            val nextBase = cached.baseSnapshot.withCanonicalChannelEntities(entityState)
+            if (nextSnapshot !== cached.snapshot || nextBase !== cached.baseSnapshot) {
+                updateConversationIdentity(nextBase)
+                val updated = cached.copy(snapshot = nextSnapshot, baseSnapshot = nextBase)
+                contentByServer[serverId] = updated
+                if (serverId in nextDrawer.sections) {
+                    val status = nextDrawer.sections[serverId]?.status ?: HomeServerDrawerLoadStatus.Loaded
+                    nextDrawer = nextDrawer.withServerContent(updated, status)
+                    updatedDrawerServers += serverId
+                }
+            }
+        }
+
+        for ((serverId, section) in nextDrawer.sections) {
+            if (serverId in updatedDrawerServers) continue
+            val sectionContent = section.content ?: continue
+            val nextSnapshot = sectionContent.snapshot.withCanonicalChannelEntities(entityState)
+            val nextBase = sectionContent.baseSnapshot.withCanonicalChannelEntities(entityState)
+            if (nextSnapshot !== sectionContent.snapshot || nextBase !== sectionContent.baseSnapshot) {
+                val updated = sectionContent.copy(snapshot = nextSnapshot, baseSnapshot = nextBase)
+                nextDrawer = nextDrawer.withServerContent(updated, section.status)
+            }
+        }
+
+        if (nextActiveContent != null || nextDrawer != currentState.serverDrawer) {
+            reduceState(
+                currentState.copy(
+                    content = nextActiveContent ?: currentState.content,
+                    serverDrawer = nextDrawer,
+                ),
+                reconcileLounges = false,
+            )
+        }
+    }
+
     private fun applyHomeSnapshotLocally(
         intentOverride: SharedHomeIntent? = null,
         reconcileLounges: Boolean = true,
@@ -10658,82 +10753,174 @@ private fun HomeChannelRow.withJoinedMembership(): HomeChannelRow =
 }
 
 /**
- * A channel whose name, description, visibility (`channelType`), or `guestVisible` changed locally
- * or via realtime, preserved across lagging read-replica Home fetches until a fetch agrees or
- * [HOME_REPLICA_LAG_GUARD] passes.
+ * Overlays canonical channel metadata from [entityState] (or pending pre-fetch patches) onto this
+ * Home snapshot's channel rows while preserving per-screen/transient fields (unread/mention counts,
+ * last message, read state, drafts, activity mute, viewer permissions/capabilities, and `joined`
+ * membership state owned by join/leave guards and optimistic rollbacks).
  */
-@RaftCoreInternalApi data class HomeChannelMetadataGuard(
-    val serverId: ServerId,
-    val channelId: ChannelId,
-    val name: String? = null,
-    val description: String? = null,
-    val updateDescription: Boolean = false,
-    val channelType: String? = null,
-    val guestVisible: Boolean? = null,
-    val at: kotlin.time.TimeSource.Monotonic.ValueTimeMark,
-) {
-    fun settledBy(snapshot: HomeSnapshot): Boolean {
-        if (at.elapsedNow() >= HOME_REPLICA_LAG_GUARD) return true
-        if (snapshot.server.id != serverId) return false
-        val row = snapshot.channels.firstOrNull { it.channelId == channelId } ?: return false
-        val cleanName = name?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanType = channelType.normalizedNonDmChannelTypeOrNull()
-        val effectiveName = cleanName ?: row.name
-        val expectedGuestVisible =
-            when {
-                guestVisible != null -> guestVisible
-                cleanType == "private" && !effectiveName.removePrefix("#").equals("all", ignoreCase = true) -> false
-                else -> null
-            }
-        return (cleanName == null || row.name == cleanName) &&
-            (!updateDescription || row.subtitle == cleanDescription) &&
-            (cleanType == null || row.channelType == cleanType) &&
-            (expectedGuestVisible == null || row.guestVisible == expectedGuestVisible)
+@RaftCoreInternalApi fun HomeSnapshot.withCanonicalChannelEntities(
+    entityState: ChannelEntityStoreState,
+): HomeSnapshot {
+    if (channels.isEmpty() || (entityState.byChannel.isEmpty() && entityState.pendingPatches.isEmpty())) {
+        return this
     }
-
-    fun mergedWith(
-        name: String?,
-        description: String?,
-        updateDescription: Boolean,
-        channelType: String?,
-        guestVisible: Boolean?,
-        at: kotlin.time.TimeSource.Monotonic.ValueTimeMark,
-    ): HomeChannelMetadataGuard {
-        val nextType = channelType ?: this.channelType
-        val nextGuestVisible =
-            when {
-                guestVisible != null -> guestVisible
-                channelType == "private" -> null
-                else -> this.guestVisible
+    var changed = false
+    val serverIdValue = server.id.value
+    val nextChannels =
+        channels.map { row ->
+            val entity = entityState.entityOf(serverIdValue, row.channelId.value)
+            val updated =
+                if (entity != null) {
+                    row.withCanonicalChannelEntity(entity)
+                } else {
+                    val pending = entityState.pendingPatchOf(serverIdValue, row.channelId.value)
+                    if (pending != null) row.withPendingChannelPatch(pending) else row
+                }
+            if (updated !== row) {
+                changed = true
             }
-        return HomeChannelMetadataGuard(
-            serverId = serverId,
-            channelId = channelId,
-            name = name ?: this.name,
-            description = if (updateDescription) description else this.description,
-            updateDescription = updateDescription || this.updateDescription,
-            channelType = nextType,
-            guestVisible = nextGuestVisible,
-            at = at,
-        )
-    }
+            updated
+        }
+    return if (!changed) this else copy(channels = nextChannels)
 }
 
-/** This snapshot with the metadata [guards] of its server applied. */
-@RaftCoreInternalApi fun HomeSnapshot.withChannelMetadataFrom(guards: List<HomeChannelMetadataGuard>): HomeSnapshot =
-    guards
-        .filter { it.serverId == server.id }
-        .fold(this) { snapshot, guard ->
-            snapshot.withChannelProfile(
-                channelId = guard.channelId,
-                name = guard.name,
-                description = guard.description,
-                updateDescription = guard.updateDescription,
-                channelType = guard.channelType,
-                guestVisible = guard.guestVisible,
-            )
+private fun HomeChannelRow.withCanonicalChannelEntity(entity: CanonicalChannelEntity): HomeChannelRow {
+    val nextName =
+        if (name.trim().removePrefix("#").trim() == entity.name) name else entity.name
+    val nextSubtitle =
+        if (subtitle?.trim()?.takeIf { it.isNotEmpty() } == entity.description) subtitle else entity.description
+    val normalizedRowType =
+        channelType.normalizedNonDmChannelTypeOrNull()
+            ?: if (kind == ConversationKind.Joint) "joint" else "channel"
+    val nextType = if (normalizedRowType == entity.channelType) channelType else entity.channelType
+    val nextKind = entity.conversationKind
+    val nextGuestVisible = entity.visitorVisible
+    val nextArchived = entity.archived
+    val nextHasExternalRelation = entity.hasExternalRelation
+    val nextBridgeProvider =
+        if (bridgeProvider?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } == entity.bridgeProvider) {
+            bridgeProvider
+        } else {
+            entity.bridgeProvider
         }
+    val nextBridgeSyncProblem = entity.bridgeSyncProblem
+    val nextBridgeSyncReason = entity.bridgeSyncReason
+    val nextHasAnnouncement = if (loungeAgentId.isNullOrBlank()) entity.hasAnnouncement else hasAnnouncement
+    val nextJointChannelId = entity.jointChannelId
+    val nextJointRole = entity.jointRole
+    val nextJointPeerServerId = entity.jointPeerServerId
+    val nextJointPeerServerName = entity.jointPeerServerName
+    val nextJointPeerServerSlug = entity.jointPeerServerSlug
+    val nextJointPeerStatus = entity.jointPeerStatus
+    val nextJointServers = entity.jointServers
+    val nextActiveJointServerIds = entity.activeJointServerIds
+    val nextJointBillingLocked = entity.jointBillingLocked
+    val nextJointOverLimitGraceEndsAt = entity.jointOverLimitGraceEndsAt
+    val nextExternalFreezeAt = entity.externalFreezeAt
+    val nextLoungeAgentId = entity.loungeAgentId ?: loungeAgentId
+    val nextMemberCount = entity.memberCount ?: memberCount
+    if (
+        nextName == name &&
+        nextSubtitle == subtitle &&
+        nextType == channelType &&
+        nextKind == kind &&
+        nextGuestVisible == guestVisible &&
+        nextArchived == archived &&
+        nextHasExternalRelation == hasExternalRelation &&
+        nextBridgeProvider == bridgeProvider &&
+        nextBridgeSyncProblem == bridgeSyncProblem &&
+        nextBridgeSyncReason == bridgeSyncReason &&
+        nextHasAnnouncement == hasAnnouncement &&
+        nextJointChannelId == jointChannelId &&
+        nextJointRole == jointRole &&
+        nextJointPeerServerId == jointPeerServerId &&
+        nextJointPeerServerName == jointPeerServerName &&
+        nextJointPeerServerSlug == jointPeerServerSlug &&
+        nextJointPeerStatus == jointPeerStatus &&
+        nextJointServers == jointServers &&
+        nextActiveJointServerIds == activeJointServerIds &&
+        nextJointBillingLocked == jointBillingLocked &&
+        nextJointOverLimitGraceEndsAt == jointOverLimitGraceEndsAt &&
+        nextExternalFreezeAt == externalFreezeAt &&
+        nextLoungeAgentId == loungeAgentId &&
+        nextMemberCount == memberCount
+    ) {
+        return this
+    }
+    return copy(
+        name = nextName,
+        subtitle = nextSubtitle,
+        channelType = nextType,
+        kind = nextKind,
+        guestVisible = nextGuestVisible,
+        archived = nextArchived,
+        hasExternalRelation = nextHasExternalRelation,
+        bridgeProvider = nextBridgeProvider,
+        bridgeSyncProblem = nextBridgeSyncProblem,
+        bridgeSyncReason = nextBridgeSyncReason,
+        hasAnnouncement = nextHasAnnouncement,
+        jointChannelId = nextJointChannelId,
+        jointRole = nextJointRole,
+        jointPeerServerId = nextJointPeerServerId,
+        jointPeerServerName = nextJointPeerServerName,
+        jointPeerServerSlug = nextJointPeerServerSlug,
+        jointPeerStatus = nextJointPeerStatus,
+        jointServers = nextJointServers,
+        activeJointServerIds = nextActiveJointServerIds,
+        jointBillingLocked = nextJointBillingLocked,
+        jointOverLimitGraceEndsAt = nextJointOverLimitGraceEndsAt,
+        externalFreezeAt = nextExternalFreezeAt,
+        loungeAgentId = nextLoungeAgentId,
+        memberCount = nextMemberCount,
+    )
+}
+
+private fun HomeChannelRow.withPendingChannelPatch(pending: ChannelPendingPatchOverlay): HomeChannelRow {
+    val nextName =
+        when {
+            pending.name == null -> name
+            name.trim().removePrefix("#").trim() == pending.name -> name
+            else -> pending.name
+        }
+    val nextSubtitle =
+        if (pending.updateDescription) {
+            if (subtitle?.trim()?.takeIf { it.isNotEmpty() } == pending.description) subtitle else pending.description
+        } else {
+            subtitle
+        }
+    val nextType = pending.channelType ?: channelType
+    val nextKind =
+        when (pending.channelType) {
+            "joint" -> ConversationKind.Joint
+            "channel",
+            "private" -> ConversationKind.Channel
+            else -> kind
+        }
+    val nextGuestVisible = pending.expectedVisitorVisibleFor(nextName) ?: guestVisible
+    val nextArchived = pending.archived ?: archived
+    val nextHasAnnouncement =
+        if (loungeAgentId.isNullOrBlank()) (pending.hasAnnouncement ?: hasAnnouncement) else hasAnnouncement
+    if (
+        nextName == name &&
+        nextSubtitle == subtitle &&
+        nextType == channelType &&
+        nextKind == kind &&
+        nextGuestVisible == guestVisible &&
+        nextArchived == archived &&
+        nextHasAnnouncement == hasAnnouncement
+    ) {
+        return this
+    }
+    return copy(
+        name = nextName,
+        subtitle = nextSubtitle,
+        channelType = nextType,
+        kind = nextKind,
+        guestVisible = nextGuestVisible,
+        archived = nextArchived,
+        hasAnnouncement = nextHasAnnouncement,
+    )
+}
 
 /**
  * Updates `name`, optional `subtitle`, `channelType` (visibility), and `guestVisible` on the

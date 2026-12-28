@@ -727,7 +727,8 @@ internal sealed interface RaftHomeServerDrawerRow {
     data class Conversation(
         val serverId: String,
         val section: RaftHomeConversationSection,
-        val item: RaftHomeConversationItem
+        val item: RaftHomeConversationItem,
+        val serverPublicPageLive: Boolean = false,
     ) : RaftHomeServerDrawerRow {
         override val key: String = "conversation:$serverId:${section.name.lowercase()}:${item.id}"
     }
@@ -3513,20 +3514,10 @@ private fun RaftStructuralHomeShellContent(
                                                         selectionRowKey = pinned?.id ?: pinnedRow.key,
                                                     )
                                                 } else if (pinned != null) {
-                                                    HomeSidebarChannelRow(
-                                                        name = pinned.name,
-                                                        symbol = pinned.homeChannelSymbol(currentHomeHeaderServer.publicPageLive),
-                                                        joined = pinned.joined,
-                                                        hasDraft = pinned.hasDraft,
-                                                        muted = pinned.activityMuted,
-                                                        bridgeProvider = pinned.bridgeProvider,
-                                                        bridgeSyncProblem = pinned.bridgeSyncProblem,
-                                                        bridgeSyncReason = pinned.bridgeSyncReason,
-                                                        unreadCount = pinned.unreadCount,
-                                                        markedUnread = pinned.markedUnread,
-                                                        hasNew = pinned.hasNew,
-                                                        mentioned = pinned.mentioned,
-                                                        followedThreadUnreadCount = pinned.followedThreadUnreadCount,
+                                                    LiveHomeSidebarChannelRow(
+                                                        serverId = currentServerId,
+                                                        item = pinned,
+                                                        serverPublicPageLive = currentHomeHeaderServer.publicPageLive,
                                                         interactionIdentity = homeSidebarInteractionIdentity("pinned", pinnedRow.key),
                                                         selected = !selectionMode && pinnedSelected,
                                                         menuOpen = pinnedMenuOpen,
@@ -3628,20 +3619,10 @@ private fun RaftStructuralHomeShellContent(
                                             items(displayedJointChannels.size, key = { index -> jointChannelLazyKeys[index] }) { index ->
                                                 val channel = displayedJointChannels[index]
                                                 val jointSelected = sidebarSelection.conversationId == channel.id
-                                                HomeSidebarChannelRow(
-                                                    name = channel.name,
-                                                    symbol = channel.homeChannelSymbol(currentHomeHeaderServer.publicPageLive),
-                                                    joined = channel.joined,
-                                                    hasDraft = channel.hasDraft,
-                                                    muted = channel.activityMuted,
-                                                    bridgeProvider = channel.bridgeProvider,
-                                                    bridgeSyncProblem = channel.bridgeSyncProblem,
-                                                    bridgeSyncReason = channel.bridgeSyncReason,
-                                                    unreadCount = channel.unreadCount,
-                                                    markedUnread = channel.markedUnread,
-                                                    hasNew = channel.hasNew,
-                                                    mentioned = channel.mentioned,
-                                                    followedThreadUnreadCount = channel.followedThreadUnreadCount,
+                                                LiveHomeSidebarChannelRow(
+                                                    serverId = currentServerId,
+                                                    item = channel,
+                                                    serverPublicPageLive = currentHomeHeaderServer.publicPageLive,
                                                     interactionIdentity = homeSidebarInteractionIdentity("joint", channel.id),
                                                     selected = !selectionMode && jointSelected,
                                                     menuOpen = activePinMenuConversationId == channel.id && activeMenuSection == RaftHomeSortSection.JointChannels,
@@ -3761,20 +3742,10 @@ private fun RaftStructuralHomeShellContent(
                                             items(displayedChannels.size, key = { index -> channelLazyKeys[index] }) { index ->
                                                 val channel = displayedChannels[index]
                                                 val channelSelected = sidebarSelection.conversationId == channel.id
-                                                HomeSidebarChannelRow(
-                                                    name = channel.name,
-                                                    symbol = channel.homeChannelSymbol(currentHomeHeaderServer.publicPageLive),
-                                                    joined = channel.joined,
-                                                    hasDraft = channel.hasDraft,
-                                                    muted = channel.activityMuted,
-                                                    bridgeProvider = channel.bridgeProvider,
-                                                    bridgeSyncProblem = channel.bridgeSyncProblem,
-                                                    bridgeSyncReason = channel.bridgeSyncReason,
-                                                    unreadCount = channel.unreadCount,
-                                                    markedUnread = channel.markedUnread,
-                                                    hasNew = channel.hasNew,
-                                                    mentioned = channel.mentioned,
-                                                    followedThreadUnreadCount = channel.followedThreadUnreadCount,
+                                                LiveHomeSidebarChannelRow(
+                                                    serverId = currentServerId,
+                                                    item = channel,
+                                                    serverPublicPageLive = currentHomeHeaderServer.publicPageLive,
                                                     interactionIdentity = homeSidebarInteractionIdentity("channel", channel.id),
                                                     selected = !selectionMode && channelSelected,
                                                     menuOpen = activePinMenuConversationId == channel.id && activeMenuSection == RaftHomeSortSection.Channels,
@@ -4136,20 +4107,10 @@ private fun RaftStructuralHomeShellContent(
                                                         selectionRowKey = item.id,
                                                     )
                                                 } else {
-                                                    HomeSidebarChannelRow(
-                                                        name = item.name,
-                                                        symbol = item.homeChannelSymbol(currentHomeHeaderServer.publicPageLive),
-                                                        joined = item.joined,
-                                                        hasDraft = item.hasDraft,
-                                                        muted = item.activityMuted,
-                                                        bridgeProvider = item.bridgeProvider,
-                                                        bridgeSyncProblem = item.bridgeSyncProblem,
-                                                        bridgeSyncReason = item.bridgeSyncReason,
-                                                        unreadCount = item.unreadCount,
-                                                        markedUnread = item.markedUnread,
-                                                        hasNew = item.hasNew,
-                                                        mentioned = item.mentioned,
-                                                        followedThreadUnreadCount = item.followedThreadUnreadCount,
+                                                    LiveHomeSidebarChannelRow(
+                                                        serverId = currentServerId,
+                                                        item = item,
+                                                        serverPublicPageLive = currentHomeHeaderServer.publicPageLive,
                                                         interactionIdentity = homeSidebarInteractionIdentity("custom", customRowKey),
                                                         selected = !selectionMode && customSelected,
                                                         menuOpen = customMenuOpen,
@@ -6344,7 +6305,16 @@ internal fun homeServerDrawerRows(
             ) {
                 if (items.isEmpty()) return
                 add(RaftHomeServerDrawerRow.SectionHeader(serverId, section, items.size))
-                items.forEach { item -> add(RaftHomeServerDrawerRow.Conversation(serverId, section, item)) }
+                items.forEach { item ->
+                    add(
+                        RaftHomeServerDrawerRow.Conversation(
+                            serverId = serverId,
+                            section = section,
+                            item = item,
+                            serverPublicPageLive = drawerSection.server.publicPageLive,
+                        )
+                    )
+                }
             }
 
             appendConversationSection(RaftHomeConversationSection.Pinned, pinned)
@@ -8081,7 +8051,8 @@ internal fun HomeServerDrawerHostedPanel(
                                                         section =
                                                             row.section
                                                                 .toRaftHomeConversationSection(),
-                                                        item = item
+                                                        item = item,
+                                                        serverPublicPageLive = section.server.publicPageLive,
                                                     ),
                                                 memberAvatarResolver = memberAvatarResolver,
                                                 enabled =
@@ -8344,26 +8315,91 @@ private fun HomeServerDrawerConversationRow(
                 onClick = onClick.takeIf { enabled }
             )
         } else {
-            HomeSidebarChannelRow(
-                name = item.name,
-                symbol = item.homeChannelSymbol(),
-                joined = item.joined,
-                hasDraft = item.hasDraft,
-                muted = item.activityMuted,
-                bridgeProvider = item.bridgeProvider,
-                bridgeSyncProblem = item.bridgeSyncProblem,
-                bridgeSyncReason = item.bridgeSyncReason,
-                unreadCount = item.unreadCount,
-                markedUnread = item.markedUnread,
-                hasNew = item.hasNew,
-                mentioned = item.mentioned,
-                followedThreadUnreadCount = item.followedThreadUnreadCount,
+            LiveHomeSidebarChannelRow(
+                serverId = row.serverId,
+                item = item,
+                serverPublicPageLive = row.serverPublicPageLive,
                 interactionIdentity = identity,
                 onClick = onClick.takeIf { enabled },
                 modifier = Modifier.padding(horizontal = HomeServerDrawerConversationHorizontalPadding)
             )
         }
     }
+}
+
+/**
+ * Leaf Home sidebar channel row subscribing narrowly to [LocalChannelEntityStore] via
+ * [rememberChannelDisplay] while keeping [HomeSidebarChannelRow] itself pure and stateless for
+ * visual fixtures and standalone unit tests.
+ */
+@Composable
+private fun LiveHomeSidebarChannelRow(
+    serverId: String,
+    item: RaftHomeConversationItem,
+    serverPublicPageLive: Boolean,
+    interactionIdentity: String,
+    selected: Boolean = false,
+    menuOpen: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    onLongPress: ((RaftPopoverAnchor) -> Unit)? = null,
+    selectionChecked: Boolean? = null,
+    selectionRowKey: String = interactionIdentity,
+    modifier: Modifier = Modifier,
+) {
+    val display =
+        rememberChannelDisplay(
+            serverId = serverId,
+            channelId = item.id,
+            fallbackName = item.name,
+            fallbackType = item.homeChannelKind(),
+            fallbackDescription = item.description,
+            fallbackVisitorVisible = item.guestVisible,
+            fallbackArchived = item.archived,
+            fallbackHasExternalRelation = item.hasExternalRelation,
+            fallbackBridgeProvider = item.bridgeProvider,
+        )
+    // Home rows already represent loaded channel records, so even when LocalChannelEntityStore
+    // is absent (standalone UI tests/fixtures), joint channels keep the External record glyph.
+    val symbol =
+        if (display.isCanonicalLoaded) {
+            display.kindGlyph(serverPublicPageLive).symbol
+        } else {
+            raftChannelRecordKindGlyph(
+                channelType = display.channelType,
+                onPublicPage =
+                    channelOnPublicPage(
+                        serverPublicPageLive = serverPublicPageLive,
+                        channelKind = display.channelType,
+                        guestVisible = display.visitorVisible,
+                        archived = display.archived,
+                    ),
+                hasExternalRelation = display.hasExternalRelation,
+                bridgeProvider = display.bridgeProvider,
+            ).symbol
+        }
+    HomeSidebarChannelRow(
+        name = display.name,
+        symbol = symbol,
+        joined = item.joined,
+        hasDraft = item.hasDraft,
+        muted = item.activityMuted,
+        bridgeProvider = display.bridgeProvider,
+        bridgeSyncProblem = if (display.isCanonicalLoaded) display.bridgeSyncProblem else item.bridgeSyncProblem,
+        bridgeSyncReason = if (display.isCanonicalLoaded) display.bridgeSyncReason else item.bridgeSyncReason,
+        unreadCount = item.unreadCount,
+        markedUnread = item.markedUnread,
+        hasNew = item.hasNew,
+        mentioned = item.mentioned,
+        followedThreadUnreadCount = item.followedThreadUnreadCount,
+        interactionIdentity = interactionIdentity,
+        selected = selected,
+        menuOpen = menuOpen,
+        onClick = onClick,
+        onLongPress = onLongPress,
+        selectionChecked = selectionChecked,
+        selectionRowKey = selectionRowKey,
+        modifier = modifier,
+    )
 }
 
 @Composable

@@ -698,7 +698,16 @@ internal class RaftSharedStoreProvider private constructor(
     val foregroundReconciler: SharedForegroundReconciler,
     private val homeStoreScope: CoroutineScope,
     private val homeActivityStoreScope: CoroutineScope,
-    val threadSendScope: CoroutineScope
+    val threadSendScope: CoroutineScope,
+    /**
+     * Process-wide canonical channel entity store (`#proj-mobile:#778`), sibling to
+     * [channelAuthorityStore]: single source of truth for non-DM channel metadata across Home,
+     * Thread headers, Channel Settings, Activity, Tasks, Search/Saved, and Artifacts.
+     */
+    override val channelEntityStore: SharedChannelEntityStore =
+        SharedChannelEntityStore(
+            logger = sharedInfoLogger("SlockChannelEntity", "channel_entity"),
+        ),
 ) : RaftDataStoreProvider {
     /** Session-scoped SyncCore thread replies store (`#raft-architecture:#87`), backed by [threadDurableLastKnownReader]. */
     internal val syncCoreThreadRepliesStore: build.raft.app.network.sync.SyncCoreThreadRepliesStore?
@@ -789,15 +798,6 @@ internal class RaftSharedStoreProvider private constructor(
                 applyChannelAuthorityRefreshedToHomeStores(serverId, channelId, authority)
             },
             logger = sharedInfoLogger("SlockChannelAuthority", "channel_authority"),
-        )
-    /**
-     * Process-wide canonical channel entity store (`#proj-mobile:#778`), sibling to
-     * [channelAuthorityStore]: single source of truth for non-DM channel metadata across Home,
-     * Thread headers, Channel Settings, Activity, Tasks, Search/Saved, and Artifacts.
-     */
-    override val channelEntityStore: SharedChannelEntityStore =
-        SharedChannelEntityStore(
-            logger = sharedInfoLogger("SlockChannelEntity", "channel_entity"),
         )
     /**
      * Activity's "To answer" store (`botiverse/slock#17252/#17261`, behind `to_answer_list`):
@@ -5907,6 +5907,7 @@ internal class RaftSharedStoreProvider private constructor(
                 persistSlices = listOf(homeIdentityPersistSlice, homeRowHintPersistSlice),
                 realtimeMachineNotificationDelayMillis = ::defaultRealtimeMachineNotificationDelayMillis,
                 refreshServerRoleIfGuest = ::refreshServerRoleIfGuest,
+                channelEntityStore = channelEntityStore,
                 shouldSuppressCachedPersistRestore = { accountId, serverId ->
                     val environmentId = apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
                     environmentId.isNotBlank() &&
@@ -7674,6 +7675,10 @@ internal class RaftSharedStoreProvider private constructor(
                     }
             }
             val sharedActivityPersistStorage = SharedActivityPersistStorage(sharedPreferenceStore)
+            val channelEntityStore =
+                SharedChannelEntityStore(
+                    logger = sharedInfoLogger("SlockChannelEntity", "channel_entity"),
+                )
             provider = RaftSharedStoreProvider(
                 host = host,
                 sqlDatabase = database,
@@ -7858,7 +7863,7 @@ internal class RaftSharedStoreProvider private constructor(
                     ),
                 messageBodyFontSizeStore = messageBodyFontSizeStore,
                 threadMessageStore = SharedThreadMessageStore(),
-                threadPayloadStore = SharedThreadPayloadStore(CoroutineScope(SupervisorJob())),
+                threadPayloadStore = SharedThreadPayloadStore(CoroutineScope(SupervisorJob()), channelEntityStore = channelEntityStore),
                 threadDurableLastKnownReader = threadDurableLastKnownReader,
                 threadEnteredScopeSnapshotLoader = threadEnteredScopeSnapshotLoader,
                 threadDurablePageExtender = threadDurablePageExtender,
@@ -7883,7 +7888,8 @@ internal class RaftSharedStoreProvider private constructor(
                 foregroundReconciler = foregroundReconciler,
                 homeStoreScope = RaftStoreThreading.newScope(),
                 homeActivityStoreScope = RaftStoreThreading.newScope(),
-                threadSendScope = threadSendScope
+                threadSendScope = threadSendScope,
+                channelEntityStore = channelEntityStore,
             )
             return provider.also {
                 onActivityUnreadSettled = { serverId, reason, syncOk ->

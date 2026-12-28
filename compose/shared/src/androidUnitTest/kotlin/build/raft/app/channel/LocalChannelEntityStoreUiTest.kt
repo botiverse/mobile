@@ -1,12 +1,22 @@
 package build.raft.app
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.StateObject
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextReplacement
+import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.CanonicalChannelEntity
 import build.raft.app.data.ChannelEntityPatch
+import build.raft.app.data.HomeChannelRow
+import build.raft.app.data.HomeSnapshot
 import build.raft.app.data.KeyValueAuthSessionStore
 import build.raft.app.data.RaftAvatarCacheRuntime
 import build.raft.app.data.RaftAvatarNativeCache
@@ -19,9 +29,32 @@ import build.raft.app.data.SharedApiEnvironmentStore
 import build.raft.app.data.SharedAuthDataSource
 import build.raft.app.data.SharedChannelAuthorityStore
 import build.raft.app.data.SharedChannelEntityStore
+import build.raft.app.data.SharedConversationDirectoryProjection
+import build.raft.app.data.SharedHomeContentState
+import build.raft.app.data.SharedHomeState
 import build.raft.app.data.SharedServerFeatureFlags
+import build.raft.app.data.StoredAuthSession
+import build.raft.app.data.StoredAuthUser
 import build.raft.app.model.ChannelId
+import build.raft.app.model.ConversationKind
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
+import build.raft.app.model.ServerSummary
+import build.raft.app.model.ThreadId
+import build.raft.app.shell.RaftNativeNavBarBridge
+import build.raft.app.shell.RaftNativeNavBarHead
+import build.raft.app.shell.RaftNativeNavBarListener
+import build.raft.app.shell.RaftNativeNavBarTitleExtras
+import build.raft.app.shell.RaftNativeNavBarTitleLeading
+import build.raft.app.shell.RaftNativeTabBarAvatar
+import build.raft.app.thread.ChannelProfileUpdateStatus
+import build.raft.app.thread.RaftThreadScreenPayload
+import build.raft.app.thread.threadHeaderProjectionInput
+import build.raft.app.thread.threadHeaderProjectionRoutePayload
+import build.raft.app.thread.withCanonicalChannelEntity
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -298,6 +331,246 @@ class LocalChannelEntityStoreUiTest {
             waitForIdle()
             assertSame(assertNotNull(outerSource), assertNotNull(reusedSource))
         }
+
+    @Test
+    fun rememberRaftChannelKindsStateOverlaysCanonicalEntityStoreWithoutRootRecomposition() =
+        runRobolectricComposeUiTest {
+            val entityStore = SharedChannelEntityStore()
+            val homeSnapshot =
+                HomeSnapshot(
+                    server = ServerSummary(id = ServerId("server-1"), name = "Raft", slug = "raft", publicPageLive = true),
+                    currentMember = MemberProfile(id = MemberId("u1"), displayName = "User", handle = "user", kind = MemberKind.Human),
+                    channels =
+                        listOf(
+                            HomeChannelRow(
+                                threadId = ThreadId("ch-1"),
+                                channelId = ChannelId("ch-1"),
+                                channelType = "private",
+                                name = "secret",
+                            ),
+                        ),
+                    directMessages = emptyList(),
+                    unreadTotal = 0,
+                )
+            val homeSession =
+                StoredAuthSession(
+                    user = StoredAuthUser(id = "u1", email = "u1@raft.build", displayName = "User"),
+                    accessToken = "tok",
+                    refreshToken = "ref",
+                    selectedServerId = "server-1",
+                )
+            val homeState =
+                SharedHomeState(
+                    content = SharedHomeContentState.Content(snapshot = homeSnapshot, session = homeSession),
+                )
+            val homeStateFlow = MutableStateFlow(homeState)
+
+            var rootRecompositions = 0
+            var directKinds: RaftChannelKinds? = null
+            var flowKinds: RaftChannelKinds? = null
+
+            setContent {
+                ProvideChannelEntityStore(entityStore) {
+                    val directKindsState = rememberRaftChannelKindsState(homeState)
+                    val flowKindsState = rememberRaftChannelKindsState(homeStateFlow)
+                    SideEffect { rootRecompositions += 1 }
+                    CompositionLocalProvider(LocalRaftChannelKinds provides directKindsState) {
+                        ChannelKindsLeaf(onKinds = { directKinds = it })
+                    }
+                    ChannelKindsStateLeaf(state = flowKindsState, onKinds = { flowKinds = it })
+                }
+            }
+            waitForIdle()
+
+            assertEquals(1, rootRecompositions)
+            assertEquals(RaftChannelKindGlyph.Lock, directKinds?.glyph("ch-1", "channel"))
+            assertEquals(RaftChannelKindGlyph.Lock, flowKinds?.glyph("ch-1", "channel"))
+
+            // Toggling visibility + public-page in SharedChannelEntityStore updates both overloads
+            // without recomposing the provider root.
+            entityStore.applyPatch(
+                serverId = ServerId("server-1"),
+                channelId = ChannelId("ch-1"),
+                patch = ChannelEntityPatch(channelType = "channel", visitorVisible = true),
+            )
+            val token = entityStore.beginRequest("server-1")
+            entityStore.ingestChannelDetail(
+                token,
+                CanonicalChannelEntity(
+                    serverId = ServerId("server-1"),
+                    channelId = ChannelId("ch-extra"),
+                    name = "slack-sync",
+                    channelType = "channel",
+                    bridgeProvider = "slack",
+                ),
+            )
+            waitForIdle()
+
+            assertEquals(1, rootRecompositions, "Provider root must NOT recompose on SharedChannelEntityStore updates")
+            assertEquals(RaftChannelKindGlyph.PublicPage, directKinds?.glyph("ch-1", "private"))
+            assertEquals(RaftChannelKindGlyph.PublicPage, flowKinds?.glyph("ch-1", "private"))
+            assertEquals(RaftChannelKindGlyph.Slack, directKinds?.glyph("ch-extra", "channel"))
+            assertEquals(RaftChannelKindGlyph.Slack, flowKinds?.glyph("ch-extra", "channel"))
+        }
+
+    @Test
+    fun channelInfoFormPreservesDirtyEditsWhileUntouchedFieldsFollowCanonicalUpdates() =
+        runRobolectricComposeUiTest {
+            val channelFlow =
+                MutableStateFlow(
+                    HomeChannelRow(
+                        threadId = ThreadId("ch-1"),
+                        channelId = ChannelId("ch-1"),
+                        channelType = "private",
+                        name = "secret-room",
+                        subtitle = "Initial description",
+                    ),
+                )
+            var dirtyFlag = false
+
+            setContent {
+                RaftDesignSystemTheme {
+                    val channel by channelFlow.collectAsState()
+                    ChannelInfoForm(
+                        channel = channel,
+                        nameEditable = true,
+                        enabled = true,
+                        status = ChannelProfileUpdateStatus.Idle,
+                        errorCode = null,
+                        slackBridge = null,
+                        onSave = { _, _, _ -> },
+                        onClearStatus = {},
+                        onDirtyChange = { dirtyFlag = it },
+                    )
+                }
+            }
+            waitForIdle()
+            assertFalse(dirtyFlag)
+
+            // User edits ONLY the name field (leaves description untouched).
+            onNodeWithText("secret-room").performTextReplacement("unsaved-local-name")
+            waitForIdle()
+            assertTrue(dirtyFlag)
+
+            // Remote canonical update arrives changing both name and description.
+            channelFlow.value =
+                channelFlow.value.copy(
+                    name = "remote-renamed",
+                    subtitle = "Remote updated description",
+                    channelType = "channel",
+                )
+            waitForIdle()
+
+            // Dirty name buffer is preserved; untouched description follows the remote canonical update.
+            onNodeWithText("unsaved-local-name").assertExists()
+            onNodeWithText("Remote updated description").assertExists()
+        }
+
+    @Test
+    fun threadHeaderCanonicalEntityReactivityUpdatesNativeNavBarBridgeTitleAndGlyph() =
+        runRobolectricComposeUiTest {
+            val entityStore = SharedChannelEntityStore()
+            val bridge = RaftNativeNavBarBridge()
+            val titles = mutableListOf<String>()
+            val extras = mutableListOf<String>()
+            bridge.attachListener(
+                object : RaftNativeNavBarListener {
+                    override fun onNativeNavBarChanged(
+                        title: String,
+                        subtitle: String?,
+                        actionsJson: String,
+                        extrasJson: String,
+                        titleMenuJson: String,
+                        hasBack: Boolean,
+                        nested: Boolean,
+                        titleImage: RaftNativeTabBarAvatar?,
+                    ) {
+                        titles += title
+                        extras += extrasJson
+                    }
+
+                    override fun onNativeNavBarCleared() = Unit
+
+                    override fun onNativeNavBarScroll(offset: Double, contentHeight: Double, dragging: Boolean) = Unit
+                },
+            )
+            val entry = RaftNativeNavBarBridge.Entry()
+            bridge.activate(entry)
+
+            val routePayload =
+                RaftThreadScreenPayload(
+                    instanceId = "ch-1",
+                    title = "secret-room",
+                    status = "content",
+                    surfaceKind = RaftThreadSurfaceKind.Channel,
+                    channelKind = "private",
+                    sourceThreadId = "ch-1",
+                    streamChannelId = "ch-1",
+                    showModeTabs = true,
+                )
+            val staleDirectory =
+                SharedConversationDirectoryProjection(
+                    serverId = "server-1",
+                    canonicalChannelId = "ch-1",
+                    aliases = setOf("ch-1"),
+                    conversationKind = ConversationKind.Channel,
+                    surfaceKind = RaftThreadSurfaceKind.Channel,
+                    channelKind = "private",
+                    title = "secret-room",
+                )
+
+            setContent {
+                ProvideChannelEntityStore(entityStore) {
+                    val source = LocalChannelEntityStore.current
+                    val headerDisplay =
+                        remember(source) {
+                            derivedStateOf {
+                                val entity = source.readEntity("server-1", "ch-1")
+                                val pending = if (entity == null) source.readPendingPatch("server-1", "ch-1") else null
+                                routePayload
+                                    .threadHeaderProjectionRoutePayload()
+                                    .threadHeaderProjectionInput()
+                                    .displayModel(staleDirectory, routePayload)
+                                    .withCanonicalChannelEntity(routePayload, entity, pending)
+                                    .copy(serverPublicPageLive = true)
+                            }
+                        }.value
+                    SideEffect {
+                        bridge.publish(
+                            entry,
+                            RaftNativeNavBarHead(
+                                title = headerDisplay.title,
+                                subtitle = headerDisplay.subtitle,
+                                actions = emptyList(),
+                                extras =
+                                    RaftNativeNavBarTitleExtras(
+                                        leading = RaftNativeNavBarTitleLeading.Channel(headerDisplay.channelKindGlyph),
+                                    ),
+                            ),
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+
+            assertEquals("secret-room", titles.last())
+            assertTrue(extras.last().contains("lucide-private"), "Expected Lock icon initially, got ${extras.last()}")
+
+            // Mutate SharedChannelEntityStore directly (without patching staleDirectory):
+            // iOS native nav bar head immediately updates both title and leading glyph.
+            entityStore.applyPatch(
+                serverId = ServerId("server-1"),
+                channelId = ChannelId("ch-1"),
+                patch = ChannelEntityPatch(name = "public-launch", channelType = "channel", visitorVisible = true),
+            )
+            waitForIdle()
+
+            assertEquals("public-launch", titles.last())
+            assertTrue(
+                extras.last().contains("lucide-public-page-channel"),
+                "Expected PublicPage globe icon after canonical update, got ${extras.last()}",
+            )
+        }
 }
 
 private fun fakeDataStoreProvider(store: SharedChannelEntityStore): RaftDataStoreProvider =
@@ -355,4 +628,21 @@ private fun ChannelEntityLeafCh2(
 ) {
     val display = rememberChannelDisplay(serverId = "server-1", channelId = "ch-2")
     SideEffect { onUpdate(display) }
+}
+
+@Composable
+private fun ChannelKindsLeaf(
+    onKinds: (RaftChannelKinds) -> Unit,
+) {
+    val kinds = currentRaftChannelKinds()
+    SideEffect { onKinds(kinds) }
+}
+
+@Composable
+private fun ChannelKindsStateLeaf(
+    state: androidx.compose.runtime.State<RaftChannelKinds>,
+    onKinds: (RaftChannelKinds) -> Unit,
+) {
+    val kinds = state.value
+    SideEffect { onKinds(kinds) }
 }

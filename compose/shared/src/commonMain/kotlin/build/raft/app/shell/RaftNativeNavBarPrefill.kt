@@ -19,6 +19,8 @@ import build.raft.app.members.detailHandle
 import build.raft.app.members.toRaftMemberDetailPayload
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.data.AGENT_LOUNGE_FEATURE_FLAG_KEY
+import build.raft.app.data.CanonicalChannelEntity
+import build.raft.app.data.ChannelPendingPatchOverlay
 import build.raft.app.data.RaftAgentLounge
 import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.RaftSharedStoreRegistry
@@ -96,7 +98,9 @@ import build.raft.app.thread.THREAD_MEMBERS_PAGE
 import build.raft.app.thread.THREAD_PAGE
 import build.raft.app.thread.ThreadHeaderSideColumnLabels
 import build.raft.app.thread.conversationSideCardsEnabled
+import build.raft.app.thread.canonicalChannelEntityIdOrNull
 import build.raft.app.thread.displayModelWithKnownCandidate
+import build.raft.app.thread.withCanonicalChannelEntity
 import build.raft.app.thread.isGenericThreadHeaderFallbackLabel
 import build.raft.app.thread.isTaskConversationSurface
 import build.raft.app.thread.localizedThreadHeaderTitle
@@ -472,6 +476,19 @@ private fun buildThreadNativeNavBarPrefillFromPageData(
     val phoneHeaderPrimaryConfig =
         sharedStores?.serverFeatureFlags?.snapshotFor(serverId)?.phoneConversationHeaderPrimaryConfig()
             ?: PhoneConversationHeaderPrimaryConfig.Default
+    val canonicalChannelId = payload.canonicalChannelEntityIdOrNull()
+    val canonicalChannelEntity =
+        if (serverId != null && canonicalChannelId != null) {
+            sharedStores?.channelEntityStore?.entityOf(serverId.value, canonicalChannelId)
+        } else {
+            null
+        }
+    val canonicalChannelPendingPatch =
+        if (canonicalChannelEntity == null && serverId != null && canonicalChannelId != null) {
+            sharedStores?.channelEntityStore?.pendingPatchOf(serverId.value, canonicalChannelId)
+        } else {
+            null
+        }
     return buildThreadNativeNavBarPrefillHead(
         payload = payload,
         directoryProjection = directoryProjection,
@@ -483,6 +500,8 @@ private fun buildThreadNativeNavBarPrefillFromPageData(
         resolvedDmPeerAvatarWireValue = dmPeerAvatarWireValue,
         phoneHeaderPrimaryConfig = phoneHeaderPrimaryConfig,
         strings = strings,
+        canonicalChannelEntity = canonicalChannelEntity,
+        canonicalChannelPendingPatch = canonicalChannelPendingPatch,
     )
 }
 
@@ -497,6 +516,8 @@ internal fun buildThreadNativeNavBarPrefillHead(
     resolvedDmPeerAvatarWireValue: String? = null,
     phoneHeaderPrimaryConfig: PhoneConversationHeaderPrimaryConfig = PhoneConversationHeaderPrimaryConfig.Default,
     strings: RaftNativeNavBarPrefillStrings? = null,
+    canonicalChannelEntity: CanonicalChannelEntity? = null,
+    canonicalChannelPendingPatch: ChannelPendingPatchOverlay? = null,
 ): RaftNativeNavBarHead {
     val resolvedStrings = strings ?: defaultNativeNavBarPrefillStrings()
     val headerProjectionInput = payload.threadHeaderProjectionRoutePayload().threadHeaderProjectionInput()
@@ -506,6 +527,11 @@ internal fun buildThreadNativeNavBarPrefillHead(
                 projection = directoryProjection,
                 contentPayload = payload,
                 knownCandidate = knownCandidate,
+            )
+            .withCanonicalChannelEntity(
+                routePayload = payload,
+                entity = canonicalChannelEntity,
+                pendingPatch = canonicalChannelPendingPatch,
             )
             .copy(serverPublicPageLive = serverPublicPageLive)
     val loungeHeader = pageLounge?.takeIf { headerDisplay.surfaceKind == RaftThreadSurfaceKind.Channel }

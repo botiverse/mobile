@@ -4886,5 +4886,47 @@ class SharedHomeStoreTest {
             RaftStoreThreading.installViolationHandler(previousHandler)
         }
     }
+
+    @Test
+    fun channelEntityStorePushUpdatesHomeSnapshotDirectoryAndSurvivesLaggingRefresh() = runTest {
+        val entityStore = SharedChannelEntityStore()
+        val store = SharedHomeStore(
+            authStore = InMemoryRaftAuthSessionStore(sampleSession()),
+            dataSource = source(api = RecordingHomeApi()),
+            scope = backgroundScope,
+            channelEntityStore = entityStore,
+        )
+        store.accept(SharedHomeIntent.Start)
+        runCurrent()
+        val initialRow = store.snapshotFor(ServerId("server-1"))!!.channels.single { it.channelId == ChannelId("channel-1") }
+        assertEquals("channel", entityStore.entityOf("server-1", "channel-1")?.channelType)
+
+        // Mutate directly via SharedChannelEntityStore (without dispatching SharedHomeIntent.ChannelProfileUpdated).
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("channel-1"),
+            patch = ChannelEntityPatch(name = "secret-ops", description = "Private ops", updateDescription = true, channelType = "private", visitorVisible = false),
+        )
+        runCurrent()
+
+        val pushedRow = store.snapshotFor(ServerId("server-1"))!!.channels.single { it.channelId == ChannelId("channel-1") }
+        assertEquals("secret-ops", pushedRow.name)
+        assertEquals("Private ops", pushedRow.subtitle)
+        assertEquals("private", pushedRow.channelType)
+        assertFalse(pushedRow.guestVisible)
+        assertEquals(initialRow.unreadCount, pushedRow.unreadCount)
+        assertEquals("secret-ops", store.resolveProjection(ServerId("server-1"), "channel-1")?.title)
+        assertEquals("private", store.resolveProjection(ServerId("server-1"), "channel-1")?.channelKind)
+
+        // Immediate Refresh against lagging read replica (RecordingHomeApi still returns type="channel")
+        // keeps the confirmed private metadata via SharedChannelEntityStore's lag guard.
+        store.accept(SharedHomeIntent.Refresh)
+        runCurrent()
+        val afterRefresh = store.snapshotFor(ServerId("server-1"))!!.channels.single { it.channelId == ChannelId("channel-1") }
+        assertEquals("secret-ops", afterRefresh.name)
+        assertEquals("private", afterRefresh.channelType)
+        assertFalse(afterRefresh.guestVisible)
+        store.clear()
+    }
 }
 

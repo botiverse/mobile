@@ -7,8 +7,11 @@ import build.raft.app.data.archivedNameCollisionOrNull
 import build.raft.app.data.AuthenticatedRouteAuthorityGateway
 import build.raft.app.data.AuthenticatedRouteOwner
 import build.raft.app.data.AuthenticatedRouteOperationRunner
+import build.raft.app.data.CanonicalChannelEntity
 import build.raft.app.data.ChannelActivityMuteSettings
-import build.raft.app.data.ChannelMetadataUpdatedEvent
+import build.raft.app.data.ChannelEntityPatch
+import build.raft.app.data.ChannelEntityStoreState
+import build.raft.app.data.ChannelPendingPatchOverlay
 import build.raft.app.data.ChannelProfileUpdateRequest
 import build.raft.app.data.ChannelProfileUpdateResult
 import build.raft.app.data.ChannelUpdateResult
@@ -32,6 +35,7 @@ import build.raft.app.data.SettingsServerSidebarOrderSnapshot
 import build.raft.app.data.SettingsServerSidebarOrderUpdateRequest
 import build.raft.app.data.SettingsServerSidebarPinnedItem
 import build.raft.app.data.SharedChannelAuthorityStore
+import build.raft.app.data.SharedChannelEntityStore
 import build.raft.app.data.SharedServerChannelMembersSlice
 import build.raft.app.data.SharedServerChannelMembersHandoff
 import build.raft.app.data.SharedServerMembersLoadStatus
@@ -76,9 +80,10 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -561,6 +566,7 @@ internal class RealChannelSettingsDataSource(
     private val authStore: RaftAuthSessionStore,
     owner: build.raft.app.data.AuthenticatedRouteOwner,
     gateway: AuthenticatedRouteAuthorityGateway,
+    private val channelEntityStore: SharedChannelEntityStore? = null,
     private val logger: (String) -> Unit = {},
 ) : ChannelSettingsDataSource {
     private val runner = AuthenticatedRouteOperationRunner(owner, gateway)
@@ -573,6 +579,8 @@ internal class RealChannelSettingsDataSource(
                     networkClient = networkClient,
                     routeServerIdProvider = { route.serverId.value },
                     warningLogger = { logger("conversation $it") },
+                    channelAuthorityStore = null,
+                    channelEntityStore = channelEntityStore,
                 ).getConversationDetail(route.channelId, DataRequestPriority.Visible)
             val channel = (detail as? DataResult.Content)?.data?.toHomeChannelRow()
                 ?: return@run detail.withoutContent()
@@ -760,6 +768,7 @@ internal class RealChannelSettingsDataSource(
             networkClient = networkClient,
             warningLogger = { logger("channel $it") },
             channelAuthorityStore = null,
+            channelEntityStore = channelEntityStore,
             routeServerIdProvider = { route.serverId.value },
         )
 
@@ -791,15 +800,17 @@ internal class ChannelSettingsStore(
     private val channelAuthorityStore: SharedChannelAuthorityStore? = null,
     private val onProfileUpdated: ((serverId: ServerId, channelId: ChannelId, name: String, description: String?) -> Unit)? = null,
     private val onChannelMetadataUpdated: ((serverId: ServerId, channelId: ChannelId, channelType: String?, guestVisible: Boolean?) -> Unit)? = null,
-    private val channelMetadataUpdatedEvents: SharedFlow<ChannelMetadataUpdatedEvent>? = null,
+    private val channelEntityStore: SharedChannelEntityStore? = null,
 ) {
     private val initialSnapshot =
         if (initialAuthorityAccepted) {
             when (initialSharedHandoff) {
                 is ChannelSettingsSharedHandoff.Accepted ->
                     initialSharedHandoff.snapshot
+                        .overlayCanonicalChannelEntity()
                         .takeIf { snapshot -> snapshotCache.put(owner, route, snapshot) }
-                ChannelSettingsSharedHandoff.Unavailable -> snapshotCache.get(owner, route)
+                ChannelSettingsSharedHandoff.Unavailable ->
+                    snapshotCache.get(owner, route)?.overlayCanonicalChannelEntity()
                 ChannelSettingsSharedHandoff.Rejected -> null
             }
         } else {
@@ -925,35 +936,47 @@ internal class ChannelSettingsStore(
                         }
                 }
         }
-        if (initialAuthorityAccepted && channelMetadataUpdatedEvents != null) {
+        if (initialAuthorityAccepted && channelEntityStore != null) {
             channelMetadataObserveJob =
                 scope.launch {
-                    channelMetadataUpdatedEvents.collect { event ->
-                        if (event.serverId == route.serverId && event.channelId == route.channelId) {
-                            applyObservedChannelMetadata(event)
+                    channelEntityStore.state
+                        .map { entityState ->
+                            entityState.entityOf(route.serverId.value, route.channelId.value) to
+                                entityState.pendingPatchOf(route.serverId.value, route.channelId.value)
                         }
-                    }
+                        .distinctUntilChanged()
+                        .collect { (entity, pending) ->
+                            applyObservedChannelEntity(entity, pending)
+                        }
                 }
         }
     }
 
-    private fun applyObservedChannelMetadata(event: ChannelMetadataUpdatedEvent) {
+    private fun applyObservedChannelEntity(
+        entity: CanonicalChannelEntity?,
+        pending: ChannelPendingPatchOverlay?,
+    ) {
+        if (entity == null && pending == null) return
         val current = mutableState.value
         if (current.status == ChannelSettingsLoadStatus.AuthorityRejected || current.actionInFlight != null) return
         val channel = current.channel ?: return
         val nextChannel =
-            channel.withChannelMetadataPatch(
-                name = event.name,
-                description = event.description,
-                updateDescription = event.updateDescription,
-                channelType = event.channelType,
-                guestVisible = event.guestVisible,
-            )
+            when {
+                entity != null -> channel.withCanonicalChannelEntityOverlay(entity)
+                pending != null -> channel.withPendingChannelPatchOverlay(pending)
+                else -> channel
+            }
         if (nextChannel === channel) return
         val next = current.copy(channel = nextChannel)
         mutableState.value = next
         syncImBridgeAsk()
         next.toSnapshotOrNull()?.let { snapshot -> snapshotCache.put(owner, route, snapshot) }
+    }
+
+    private fun ChannelSettingsSnapshot.overlayCanonicalChannelEntity(): ChannelSettingsSnapshot {
+        val entityState = channelEntityStore?.state?.value ?: return this
+        val overlaid = channel.withCanonicalEntityStateOverlay(route.serverId, entityState)
+        return if (overlaid === channel) this else copy(channel = overlaid)
     }
 
     private fun applyObservedChannelAuthority(authority: ChannelViewerAuthority) {
@@ -1262,13 +1285,15 @@ internal class ChannelSettingsStore(
                                     ?.authorityOf(route.serverId.value, route.channelId.value)
                                     ?.capabilities
                             val resolvedSnapshot =
-                                if (storedCapabilities != null && result.data.channel.channelCapabilities != storedCapabilities) {
-                                    result.data.copy(
-                                        channel = result.data.channel.copy(channelCapabilities = storedCapabilities),
-                                    )
-                                } else {
-                                    result.data
-                                }
+                                (
+                                    if (storedCapabilities != null && result.data.channel.channelCapabilities != storedCapabilities) {
+                                        result.data.copy(
+                                            channel = result.data.channel.copy(channelCapabilities = storedCapabilities),
+                                        )
+                                    } else {
+                                        result.data
+                                    }
+                                ).overlayCanonicalChannelEntity()
                             if (snapshotCache.put(owner, route, resolvedSnapshot)) {
                                 resolvedSnapshot.toResolvedState()
                             } else {
@@ -1320,16 +1345,21 @@ internal class ChannelSettingsStore(
             slackBridge = mutableState.value.slackBridge,
         )
 
-    private fun ChannelSettingsRecord.toStandInState(): ChannelSettingsState =
-        mutableState.value.copy(
+    private fun ChannelSettingsRecord.toStandInState(): ChannelSettingsState {
+        val overlaidChannel =
+            channelEntityStore?.state?.value?.let { entityState ->
+                channel.withCanonicalEntityStateOverlay(route.serverId, entityState)
+            } ?: channel
+        return mutableState.value.copy(
             status = ChannelSettingsLoadStatus.Content,
-            channel = channel,
+            channel = overlaidChannel,
             sidebarOrder = sidebarOrder,
             canManage = canManage,
             refreshing = true,
             writeActionsEnabled = false,
             errorCode = null,
         )
+    }
 
     private fun ChannelSettingsSnapshot.toCachedState(): ChannelSettingsState =
         ChannelSettingsState(
@@ -1646,12 +1676,51 @@ internal class ChannelSettingsStore(
         writeThroughStored(action, next)
         if (action == ChannelSettingsAction.Profile) {
             next.channel?.let { updated ->
+                channelEntityStore?.applyPatch(
+                    serverId = route.serverId,
+                    channelId = route.channelId,
+                    patch =
+                        ChannelEntityPatch(
+                            name = updated.name.removePrefix("#"),
+                            description = updated.subtitle,
+                            updateDescription = true,
+                        ),
+                )
                 onProfileUpdated?.invoke(route.serverId, route.channelId, updated.name.removePrefix("#"), updated.subtitle)
             }
         } else if (action == ChannelSettingsAction.Visibility || action == ChannelSettingsAction.VisitorVisible) {
             next.channel?.let { updated ->
+                channelEntityStore?.applyPatch(
+                    serverId = route.serverId,
+                    channelId = route.channelId,
+                    patch =
+                        ChannelEntityPatch(
+                            channelType = updated.channelType,
+                            visitorVisible = updated.guestVisible,
+                        ),
+                )
                 onChannelMetadataUpdated?.invoke(route.serverId, route.channelId, updated.channelType, updated.guestVisible)
             }
+        } else if (action == ChannelSettingsAction.Archive) {
+            channelEntityStore?.applyPatch(
+                serverId = route.serverId,
+                channelId = route.channelId,
+                patch = ChannelEntityPatch(archived = true),
+            )
+        } else if (action == ChannelSettingsAction.Unarchive) {
+            channelEntityStore?.applyPatch(
+                serverId = route.serverId,
+                channelId = route.channelId,
+                patch = ChannelEntityPatch(archived = false),
+            )
+        } else if (action == ChannelSettingsAction.Leave) {
+            channelEntityStore?.applyPatch(
+                serverId = route.serverId,
+                channelId = route.channelId,
+                patch = ChannelEntityPatch(joined = false),
+            )
+        } else if (action == ChannelSettingsAction.Delete || action == ChannelSettingsAction.Disconnect) {
+            channelEntityStore?.removeChannel(route.serverId, route.channelId)
         }
     }
 
@@ -1875,6 +1944,162 @@ private fun <T, R> DataResult<T>.withoutContent(): DataResult<R> =
         is DataResult.Error -> this
         is DataResult.NoPermission -> this
     }
+
+private fun HomeChannelRow.withCanonicalEntityStateOverlay(
+    serverId: ServerId,
+    entityState: ChannelEntityStoreState,
+): HomeChannelRow {
+    val entity = entityState.entityOf(serverId.value, channelId.value)
+    if (entity != null) {
+        return withCanonicalChannelEntityOverlay(entity)
+    }
+    val pending = entityState.pendingPatchOf(serverId.value, channelId.value)
+    return if (pending != null) withPendingChannelPatchOverlay(pending) else this
+}
+
+private fun HomeChannelRow.withCanonicalChannelEntityOverlay(entity: CanonicalChannelEntity): HomeChannelRow {
+    val nextName =
+        if (name.trim().removePrefix("#").trim() == entity.name) name else entity.name
+    val nextSubtitle =
+        if (subtitle?.trim()?.takeIf { it.isNotEmpty() } == entity.description) subtitle else entity.description
+    val normalizedRowType =
+        channelType.normalizedNonDmChannelTypeOrNull()
+            ?: if (kind == ConversationKind.Joint) "joint" else "channel"
+    val nextType = if (normalizedRowType == entity.channelType) channelType else entity.channelType
+    val nextKind = entity.conversationKind
+    val nextGuestVisible = entity.visitorVisible
+    val nextArchived = entity.archived
+    val nextHasExternalRelation = entity.hasExternalRelation
+    val nextBridgeProvider =
+        if (bridgeProvider?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } == entity.bridgeProvider) {
+            bridgeProvider
+        } else {
+            entity.bridgeProvider
+        }
+    val nextBridgeSyncProblem = entity.bridgeSyncProblem
+    val nextBridgeSyncReason = entity.bridgeSyncReason
+    val nextHasAnnouncement = entity.hasAnnouncement
+    val nextJointChannelId = entity.jointChannelId
+    val nextJointRole = entity.jointRole
+    val nextJointPeerServerId = entity.jointPeerServerId
+    val nextJointPeerServerName = entity.jointPeerServerName
+    val nextJointPeerServerSlug = entity.jointPeerServerSlug
+    val nextJointPeerStatus = entity.jointPeerStatus
+    val nextJointServers = entity.jointServers
+    val nextActiveJointServerIds = entity.activeJointServerIds
+    val nextJointBillingLocked = entity.jointBillingLocked
+    val nextJointOverLimitGraceEndsAt = entity.jointOverLimitGraceEndsAt
+    val nextExternalFreezeAt = entity.externalFreezeAt
+    val nextLoungeAgentId = entity.loungeAgentId ?: loungeAgentId
+    val nextMemberCount = entity.memberCount ?: memberCount
+    val nextJoined = entity.joined ?: joined
+    if (
+        nextName == name &&
+        nextSubtitle == subtitle &&
+        nextType == channelType &&
+        nextKind == kind &&
+        nextGuestVisible == guestVisible &&
+        nextArchived == archived &&
+        nextHasExternalRelation == hasExternalRelation &&
+        nextBridgeProvider == bridgeProvider &&
+        nextBridgeSyncProblem == bridgeSyncProblem &&
+        nextBridgeSyncReason == bridgeSyncReason &&
+        nextHasAnnouncement == hasAnnouncement &&
+        nextJointChannelId == jointChannelId &&
+        nextJointRole == jointRole &&
+        nextJointPeerServerId == jointPeerServerId &&
+        nextJointPeerServerName == jointPeerServerName &&
+        nextJointPeerServerSlug == jointPeerServerSlug &&
+        nextJointPeerStatus == jointPeerStatus &&
+        nextJointServers == jointServers &&
+        nextActiveJointServerIds == activeJointServerIds &&
+        nextJointBillingLocked == jointBillingLocked &&
+        nextJointOverLimitGraceEndsAt == jointOverLimitGraceEndsAt &&
+        nextExternalFreezeAt == externalFreezeAt &&
+        nextLoungeAgentId == loungeAgentId &&
+        nextMemberCount == memberCount &&
+        nextJoined == joined
+    ) {
+        return this
+    }
+    return copy(
+        name = nextName,
+        subtitle = nextSubtitle,
+        channelType = nextType,
+        kind = nextKind,
+        guestVisible = nextGuestVisible,
+        archived = nextArchived,
+        hasExternalRelation = nextHasExternalRelation,
+        bridgeProvider = nextBridgeProvider,
+        bridgeSyncProblem = nextBridgeSyncProblem,
+        bridgeSyncReason = nextBridgeSyncReason,
+        hasAnnouncement = nextHasAnnouncement,
+        jointChannelId = nextJointChannelId,
+        jointRole = nextJointRole,
+        jointPeerServerId = nextJointPeerServerId,
+        jointPeerServerName = nextJointPeerServerName,
+        jointPeerServerSlug = nextJointPeerServerSlug,
+        jointPeerStatus = nextJointPeerStatus,
+        jointServers = nextJointServers,
+        activeJointServerIds = nextActiveJointServerIds,
+        jointBillingLocked = nextJointBillingLocked,
+        jointOverLimitGraceEndsAt = nextJointOverLimitGraceEndsAt,
+        externalFreezeAt = nextExternalFreezeAt,
+        loungeAgentId = nextLoungeAgentId,
+        memberCount = nextMemberCount,
+        joined = nextJoined,
+    )
+}
+
+private fun HomeChannelRow.withPendingChannelPatchOverlay(pending: ChannelPendingPatchOverlay): HomeChannelRow {
+    val pendingName = pending.name
+    val nextName =
+        when {
+            pendingName == null -> name
+            name.trim().removePrefix("#").trim() == pendingName -> name
+            else -> pendingName
+        }
+    val nextSubtitle =
+        if (pending.updateDescription) {
+            if (subtitle?.trim()?.takeIf { it.isNotEmpty() } == pending.description) subtitle else pending.description
+        } else {
+            subtitle
+        }
+    val nextType = pending.channelType ?: channelType
+    val nextKind =
+        when (pending.channelType) {
+            "joint" -> ConversationKind.Joint
+            "channel",
+            "private" -> ConversationKind.Channel
+            else -> kind
+        }
+    val nextGuestVisible = pending.expectedVisitorVisibleFor(nextName) ?: guestVisible
+    val nextArchived = pending.archived ?: archived
+    val nextHasAnnouncement = pending.hasAnnouncement ?: hasAnnouncement
+    val nextJoined = pending.joined ?: joined
+    if (
+        nextName == name &&
+        nextSubtitle == subtitle &&
+        nextType == channelType &&
+        nextKind == kind &&
+        nextGuestVisible == guestVisible &&
+        nextArchived == archived &&
+        nextHasAnnouncement == hasAnnouncement &&
+        nextJoined == joined
+    ) {
+        return this
+    }
+    return copy(
+        name = nextName,
+        subtitle = nextSubtitle,
+        channelType = nextType,
+        kind = nextKind,
+        guestVisible = nextGuestVisible,
+        archived = nextArchived,
+        hasAnnouncement = nextHasAnnouncement,
+        joined = nextJoined,
+    )
+}
 
 private fun HomeChannelRow.withChannelMetadataPatch(
     name: String? = null,

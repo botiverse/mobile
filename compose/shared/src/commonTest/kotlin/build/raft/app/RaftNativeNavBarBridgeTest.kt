@@ -1,5 +1,11 @@
 package build.raft.app
 
+import build.raft.app.data.CanonicalChannelEntity
+import build.raft.app.data.ChannelPendingPatchOverlay
+import build.raft.app.data.SharedConversationDirectoryProjection
+import build.raft.app.model.ChannelId
+import build.raft.app.model.ConversationKind
+import build.raft.app.model.ServerId
 import build.raft.app.shell.AppShellServerTabKey
 import build.raft.app.shell.RAFT_APP_SHELL_SERVER_PAGE
 import build.raft.app.shell.RaftNativeNavBarAction
@@ -913,5 +919,134 @@ class RaftNativeNavBarBridgeTest {
         assertEquals(listOf(true, false), recorder.nested)
         assertTrue(bridge.actionTapped(RaftNativeNavBarBackId))
         assertEquals(1, poppedPage)
+    }
+
+    @Test
+    fun threadNativeNavBarPrefillOverridesStaleDirectoryWithCanonicalChannelEntity() {
+        val strings =
+            RaftNativeNavBarPrefillStrings(
+                replyThreadTitle = "Thread",
+                channelTitle = "Channel",
+                directMessageTitle = "Direct Message",
+                searchLabel = "Search",
+                searchInThreadLabel = "Search in thread",
+                searchInTaskLabel = "Search in task",
+                viewInChannelLabel = "View in Channel",
+                settingsLabel = "Settings",
+                openTasksLabel = "Open Tasks",
+                openFilesLabel = "Open files",
+                loungeLabel = "Lounge",
+                loungeTitleForAgent = { "$it's Lounge" },
+                channelDetailsTitle = "Details",
+                membersTitle = "Members",
+                searchChannelLabel = "Search this channel",
+                searchConversationLabel = "Search this conversation",
+                channelDetailsOpenLabel = "Channel settings",
+                conversationDetailsOpenLabel = "Details and settings",
+            )
+        val stalePrivateProjection =
+            SharedConversationDirectoryProjection(
+                serverId = "server-1",
+                canonicalChannelId = "channel-1",
+                aliases = setOf("channel-1"),
+                conversationKind = ConversationKind.Channel,
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                channelKind = "private",
+                title = "secret-room",
+                subtitle = "Old private desc",
+            )
+        val channelPayload =
+            RaftThreadScreenPayload(
+                instanceId = "channel-1",
+                title = "secret-room",
+                status = "content",
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                channelKind = "private",
+                sourceThreadId = "channel-1",
+                streamChannelId = "channel-1",
+                showModeTabs = true,
+            )
+        val canonicalPublic =
+            CanonicalChannelEntity(
+                serverId = ServerId("server-1"),
+                channelId = ChannelId("channel-1"),
+                name = "open-room",
+                description = "Now public",
+                channelType = "channel",
+                visitorVisible = true,
+            )
+
+        val prefillHead =
+            buildThreadNativeNavBarPrefillHead(
+                payload = channelPayload,
+                directoryProjection = stalePrivateProjection,
+                serverPublicPageLive = true,
+                strings = strings,
+                canonicalChannelEntity = canonicalPublic,
+            )
+        assertEquals("open-room", prefillHead.title)
+        assertEquals("Now public", prefillHead.subtitle)
+        assertEquals(
+            RaftNativeNavBarTitleLeading.Channel(RaftChannelKindGlyph.PublicPage),
+            prefillHead.extras.leading,
+        )
+
+        val pendingHead =
+            buildThreadNativeNavBarPrefillHead(
+                payload = channelPayload,
+                directoryProjection = stalePrivateProjection,
+                serverPublicPageLive = false,
+                strings = strings,
+                canonicalChannelPendingPatch =
+                    ChannelPendingPatchOverlay(
+                        name = "pending-public",
+                        channelType = "channel",
+                    ),
+            )
+        assertEquals("pending-public", pendingHead.title)
+        assertEquals(
+            RaftNativeNavBarTitleLeading.Channel(RaftChannelKindGlyph.Hash),
+            pendingHead.extras.leading,
+        )
+
+        // DirectMessage & Task conversations ignore CanonicalChannelEntity overlay.
+        val dmPayload =
+            RaftThreadScreenPayload(
+                instanceId = "channel-1",
+                title = "Alice",
+                status = "content",
+                surfaceKind = RaftThreadSurfaceKind.DirectMessage,
+                channelKind = "dm",
+                sourceThreadId = "channel-1",
+                streamChannelId = "channel-1",
+            )
+        val dmHead =
+            buildThreadNativeNavBarPrefillHead(
+                payload = dmPayload,
+                strings = strings,
+                canonicalChannelEntity = canonicalPublic,
+            )
+        assertEquals("Alice", dmHead.title)
+
+        val taskPayload =
+            RaftThreadScreenPayload(
+                instanceId = "task-conv-1",
+                title = "Task #778",
+                subtitle = "Keep task",
+                status = "content",
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                channelKind = RaftTaskConversationChannelKind,
+                sourceThreadId = "task-conv-1",
+                streamChannelId = "task-conv-1",
+                parentChannelId = "channel-1",
+            )
+        val taskHead =
+            buildThreadNativeNavBarPrefillHead(
+                payload = taskPayload,
+                strings = strings,
+                canonicalChannelEntity = canonicalPublic,
+            )
+        assertEquals("Task #778", taskHead.title)
+        assertEquals("Keep task", taskHead.subtitle)
     }
 }

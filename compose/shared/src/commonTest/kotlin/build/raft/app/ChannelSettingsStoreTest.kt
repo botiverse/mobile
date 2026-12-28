@@ -5,8 +5,9 @@ import build.raft.app.data.AUTHENTICATED_ROUTE_AUTHORITY_CHANGED
 import build.raft.app.data.AuthenticatedRouteAuthorityGateway
 import build.raft.app.data.AuthenticatedRouteAuthorityReceipt
 import build.raft.app.data.AuthenticatedRouteOwner
+import build.raft.app.data.CanonicalChannelEntity
 import build.raft.app.data.ChannelActivityMuteSettings
-import build.raft.app.data.ChannelMetadataUpdatedEvent
+import build.raft.app.data.ChannelEntityPatch
 import build.raft.app.data.ChannelSlackBridgeOption
 import build.raft.app.data.ChannelSlackBridgeState
 import build.raft.app.data.ChannelProfileUpdateResult
@@ -36,6 +37,7 @@ import build.raft.app.data.ScreenError
 import build.raft.app.data.SettingsServerSidebarOrderSnapshot
 import build.raft.app.data.SettingsServerSidebarPinnedItem
 import build.raft.app.data.SharedChannelAuthorityStore
+import build.raft.app.data.SharedChannelEntityStore
 import build.raft.app.data.SharedServerChannelMembersSlice
 import build.raft.app.data.SharedServerChannelMembersHandoff
 import build.raft.app.data.SharedServerMembersLoadStatus
@@ -60,7 +62,6 @@ import build.raft.app.thread.ChannelProfileUpdateStatus
 import build.raft.app.thread.dispatch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -331,7 +332,7 @@ class ChannelSettingsStoreTest {
         val dataSource = FakeChannelSettingsDataSource(loadResult = DataResult.Content(privateSnapshot))
         val cache = ChannelSettingsSnapshotCache()
         val published = mutableListOf<Triple<ChannelId, String?, Boolean?>>()
-        val remoteEvents = MutableSharedFlow<ChannelMetadataUpdatedEvent>(extraBufferCapacity = 4)
+        val entityStore = SharedChannelEntityStore()
         val store =
             ChannelSettingsStore(
                 route = route(),
@@ -343,7 +344,7 @@ class ChannelSettingsStoreTest {
                 onChannelMetadataUpdated = { _, channelId, channelType, guestVisible ->
                     published += Triple(channelId, channelType, guestVisible)
                 },
-                channelMetadataUpdatedEvents = remoteEvents,
+                channelEntityStore = entityStore,
             )
         store.dispatch(ChannelSettingsIntent.Load)
         runCurrent()
@@ -352,11 +353,13 @@ class ChannelSettingsStoreTest {
         runCurrent()
         assertEquals("channel", store.state.value.channel?.channelType)
         assertEquals(listOf(Triple<ChannelId, String?, Boolean?>(ChannelId("channel-1"), "channel", false)), published)
+        assertEquals("channel", entityStore.pendingPatchOf("server-1", "channel-1")?.channelType)
 
         store.dispatch(ChannelSettingsIntent.SetVisitorVisible(true))
         runCurrent()
         assertEquals(true, store.state.value.channel?.guestVisible)
         assertEquals(Triple<ChannelId, String?, Boolean?>(ChannelId("channel-1"), "channel", true), published.last())
+        assertEquals(true, entityStore.pendingPatchOf("server-1", "channel-1")?.visitorVisible)
 
         store.dispatch(ChannelSettingsIntent.MakePrivate)
         runCurrent()
@@ -364,22 +367,36 @@ class ChannelSettingsStoreTest {
         assertEquals(false, store.state.value.channel?.guestVisible)
         assertEquals(Triple<ChannelId, String?, Boolean?>(ChannelId("channel-1"), "private", false), published.last())
 
-        // Remote visibility update (e.g. Web/Desktop) updates open settings store and cache in place.
-        remoteEvents.tryEmit(
-            ChannelMetadataUpdatedEvent(
-                serverId = ServerId("server-1"),
-                channelId = ChannelId("channel-1"),
-                channelType = "channel",
-                guestVisible = true,
-            )
+        // Remote visibility update pushed through SharedChannelEntityStore updates open settings store and cache in place.
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("channel-1"),
+            patch = ChannelEntityPatch(name = "public-room", channelType = "channel", visitorVisible = true),
         )
         runCurrent()
+        assertEquals("public-room", store.state.value.channel?.name)
         assertEquals("channel", store.state.value.channel?.channelType)
         assertEquals(true, store.state.value.channel?.guestVisible)
         assertEquals("channel", cache.get(routeOwner(), route())?.channel?.channelType)
         assertEquals(true, cache.get(routeOwner(), route())?.channel?.guestVisible)
 
-        // Direct cache patch works when ChannelSettingsStore is closed.
+        // Canonical full entity in SharedChannelEntityStore also overlays initial/subsequent loads.
+        val token = entityStore.beginRequest("server-1")
+        entityStore.ingestChannelDetail(
+            token,
+            CanonicalChannelEntity(
+                serverId = ServerId("server-1"),
+                channelId = ChannelId("channel-1"),
+                name = "public-room",
+                channelType = "channel",
+                visitorVisible = true,
+                hasExternalRelation = true,
+            ),
+        )
+        runCurrent()
+        assertEquals(true, store.state.value.channel?.hasExternalRelation)
+
+        // Direct cache patch still works during migration when ChannelSettingsStore is closed.
         cache.applyChannelMetadataUpdated(ServerId("server-1"), ChannelId("channel-1"), channelType = "private")
         assertEquals("private", cache.get(routeOwner(), route())?.channel?.channelType)
         assertEquals(false, cache.get(routeOwner(), route())?.channel?.guestVisible)

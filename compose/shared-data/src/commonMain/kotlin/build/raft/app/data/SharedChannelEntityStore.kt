@@ -254,6 +254,18 @@ internal fun canonicalChannelVisitorVisible(
         }
     }
 
+    fun pendingPatchesForServer(serverId: String?): Map<String, ChannelPendingPatchOverlay> {
+        val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyMap()
+        if (pendingPatches.isEmpty()) return emptyMap()
+        return buildMap {
+            pendingPatches.forEach { (key, overlay) ->
+                if (key.serverId == cleanServerId) {
+                    put(key.channelId, overlay)
+                }
+            }
+        }
+    }
+
     companion object {
         val Empty: ChannelEntityStoreState = ChannelEntityStoreState()
     }

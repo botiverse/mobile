@@ -2,6 +2,7 @@ package build.raft.app.thread
 
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.ThreadRouteIdentity
+import build.raft.app.data.ChannelProfileUpdateResult
 import build.raft.app.data.DataResult
 import build.raft.app.data.MviStaleToken
 import build.raft.app.model.ChannelId
@@ -27,6 +28,7 @@ internal class ThreadChannelProfileUpdater(
         cachePayload: Boolean,
         patch: (RaftThreadScreenPayload) -> RaftThreadScreenPayload
     ) -> Boolean,
+    private val onProfileCommitted: ((ChannelProfileUpdateResult) -> Unit)? = null,
 ) {
     fun applyChannelProfile(intent: SharedThreadIntent.ApplyChannelProfile) {
         val routeIdentity = currentState().payload.resolveThreadRouteIdentity()
@@ -88,6 +90,7 @@ internal class ThreadChannelProfileUpdater(
                     failChannelProfileUpdate("channel_update_identity_mismatch")
                     return
                 }
+                onProfileCommitted?.invoke(canonical)
                 reducePayloadPatch(true) { payload ->
                     payload.copy(title = canonical.name, subtitle = canonical.description)
                 }
