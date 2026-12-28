@@ -256,7 +256,8 @@ internal fun TaskAfterRefChip(
             val removeLabel = stringResource(Res.string.task_after_remove, ref.taskNumber)
             RaftIconButton(
                 onClick = onRemove,
-                tooltip = removeLabel,
+                tooltip = null,
+                contentDescription = removeLabel,
                 modifier = Modifier.testTag("${TaskAfterTags.RemoveButton}-${ref.taskNumber}"),
                 variant = RaftButtonVariant.Ghost,
                 size = RaftIconButtonSize.Sm,
