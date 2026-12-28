@@ -552,14 +552,14 @@ private const val HOME_UNREAD_ENRICHMENT_BUDGET_MS = 3_000L
 private fun SharedSettingsUpdateCheckSnapshot.appUpdateNotificationActionLabel(): String =
     when {
         transactionState == SharedSettingsUpdateTransactionState.ReadyToRestart -> "Restart to update"
+        transactionState == SharedSettingsUpdateTransactionState.Checking ||
+            transactionState == SharedSettingsUpdateTransactionState.Patching ||
+            transactionState == SharedSettingsUpdateTransactionState.Downloading -> "Downloading"
+        transactionState == SharedSettingsUpdateTransactionState.Installed -> "Installed"
         storeChannel.isNotBlank() -> "Update"
         else -> when (transactionState) {
-            SharedSettingsUpdateTransactionState.Checking,
-            SharedSettingsUpdateTransactionState.Patching,
-            SharedSettingsUpdateTransactionState.Downloading -> "Downloading"
             SharedSettingsUpdateTransactionState.ReadyToInstall,
             SharedSettingsUpdateTransactionState.InstallerOpened -> "Install"
-            SharedSettingsUpdateTransactionState.Installed -> "Installed"
             SharedSettingsUpdateTransactionState.Idle,
             SharedSettingsUpdateTransactionState.Failed,
             SharedSettingsUpdateTransactionState.Stale -> "Download"
@@ -570,6 +570,7 @@ private fun SharedSettingsUpdateCheckSnapshot.appUpdateNotificationActionLabel()
                         "install" -> "Install"
                         else -> "Download"
                     }
+            else -> "Download"
         }
     }
 

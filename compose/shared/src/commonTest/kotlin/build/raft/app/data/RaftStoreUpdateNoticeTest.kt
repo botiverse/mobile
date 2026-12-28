@@ -53,6 +53,20 @@ class RaftStoreUpdateNoticeTest {
         assertEquals("Update", notice.actionLabel)
         // A store lists a version name: no build number next to a different name.
         assertEquals("Current version 1.26.0. Latest version 1.27.0.", notice.body)
+
+        val downloadingNotice =
+            assertNotNull(
+                update.copy(transactionState = SharedSettingsUpdateTransactionState.Downloading)
+                    .toSharedHomeAppUpdateNotification()
+            )
+        assertEquals("Downloading", downloadingNotice.actionLabel)
+
+        val readyNotice =
+            assertNotNull(
+                update.copy(transactionState = SharedSettingsUpdateTransactionState.ReadyToRestart)
+                    .toSharedHomeAppUpdateNotification()
+            )
+        assertEquals("Restart to update", readyNotice.actionLabel)
     }
 
     @Test

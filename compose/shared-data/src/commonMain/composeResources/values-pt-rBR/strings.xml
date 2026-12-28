@@ -4205,6 +4205,10 @@
     <string name="app_update_detail_install_permission_required">Atualização baixada. Permita que o Raft instale apps desconhecidos e volte para continuar a instalação.</string>
     <string name="app_update_detail_installer_failed">Atualização baixada, mas não foi possível abrir o instalador do Android.</string>
     <string name="app_update_detail_install_failed">Não foi possível baixar nem instalar a atualização. Tente novamente.</string>
+    <string name="app_update_detail_play_available">Atualização disponível no Google Play.</string>
+    <string name="app_update_detail_play_downloading">Baixando atualização pelo Google Play. Reinicie o Raft quando ela estiver pronta.</string>
+    <string name="app_update_detail_play_downloaded">Atualização baixada pelo Google Play. Toque em Reiniciar para atualizar.</string>
+    <string name="app_update_detail_play_installing">Instalando atualização pelo Google Play.</string>
     <string name="thread_focus_mode_menu_more">Menu do painel da thread</string>
     <string name="member_runtime_usage_attention">O uso precisa de atenção</string>
     <string name="runtime_quota_window_five_hour">5 h</string>

@@ -5,7 +5,10 @@ import androidx.compose.ui.test.hasText
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.SharedSettingsUpdateCheckSnapshot
 import build.raft.app.data.SharedSettingsUpdateTransactionState
+import build.raft.app.data.SharedUpdateDownloadProgress
 import build.raft.app.settings.AppUpdateSummary
+import build.raft.app.settings.observe
+import build.raft.app.transfer.RaftTransferMeter
 import kotlin.test.Test
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -56,5 +59,86 @@ class AppUpdateSummaryTargetUiTest {
 
             onNode(hasText("1.37.1 → 1.38.0")).assertExists()
             onNode(hasText("1.37.1 → -")).assertDoesNotExist()
+        }
+
+    @Test
+    fun googlePlayUpdateShowsUpdateButtonInsteadOfDownload() =
+        runRobolectricComposeUiTest {
+            setContent {
+                RaftDesignSystemTheme {
+                    AppUpdateSummary(
+                        snapshot =
+                            SharedSettingsUpdateCheckSnapshot(
+                                supported = true,
+                                storeChannel = "play",
+                                updateAvailable = true,
+                                transactionState = SharedSettingsUpdateTransactionState.Idle,
+                                currentVersionLabel = "1.46.0",
+                                currentVersionCode = 14_600_006L,
+                                latestVersionLabel = "1.47.0",
+                                latestVersionCode = 14_700_003L,
+                                detail = "Update available on Google Play.",
+                                statusLabel = "Update available",
+                                actionLabel = "Update",
+                            ),
+                        loading = false,
+                        actionRunning = false,
+                        errorMessage = null,
+                        onRetry = {},
+                        onSkipVersion = {},
+                        onAction = {},
+                    )
+                }
+            }
+
+            onNode(hasText("Update")).assertExists()
+            onNode(hasText("Download")).assertDoesNotExist()
+            onNode(hasText("Update available on Google Play.")).assertExists()
+        }
+
+    @Test
+    fun googlePlayDownloadingUpdateFormatsProgressInDecimalBytes() =
+        runRobolectricComposeUiTest {
+            val downloadingProgress =
+                SharedUpdateDownloadProgress(
+                    token = "play_in_app:14700003",
+                    downloadedBytes = 12_000_000L,
+                    totalBytes = 36_000_000L,
+                    phase = "downloading",
+                )
+            val transfer = RaftTransferMeter().observe(downloadingProgress)
+
+            setContent {
+                RaftDesignSystemTheme {
+                    AppUpdateSummary(
+                        snapshot =
+                            SharedSettingsUpdateCheckSnapshot(
+                                supported = true,
+                                storeChannel = "play",
+                                updateAvailable = true,
+                                transactionState = SharedSettingsUpdateTransactionState.Downloading,
+                                currentVersionLabel = "1.46.0",
+                                currentVersionCode = 14_600_006L,
+                                latestVersionLabel = "1.47.0",
+                                latestVersionCode = 14_700_003L,
+                                downloadProgressToken = downloadingProgress.token,
+                                detail = "Downloading update from Google Play. Restart Raft once it’s ready.",
+                                statusLabel = "Downloading",
+                                actionLabel = "Downloading",
+                            ),
+                        loading = false,
+                        actionRunning = false,
+                        errorMessage = null,
+                        onRetry = {},
+                        onSkipVersion = {},
+                        onAction = {},
+                        progress = downloadingProgress,
+                        transfer = transfer,
+                    )
+                }
+            }
+
+            onNode(hasText("12.0 MB / 36.0 MB")).assertExists()
+            onNode(hasText("Downloading update from Google Play. Restart Raft once it’s ready.")).assertExists()
         }
 }

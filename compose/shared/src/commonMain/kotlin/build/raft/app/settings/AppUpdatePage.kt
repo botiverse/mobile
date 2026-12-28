@@ -277,6 +277,7 @@ internal fun SharedSettingsUpdateCheckSnapshot.withAppUpdateDisplayFallback(
     previous: SharedSettingsUpdateCheckSnapshot?
 ): SharedSettingsUpdateCheckSnapshot {
     if (previous == null) return this
+    val resolvedStoreChannel = storeChannel.ifBlank { previous.storeChannel }
     val responseTargetVersionCode =
         latestVersionCode.takeIf { it > 0L }
             ?: transactionTargetVersionCode.takeIf { it > 0L }
@@ -289,18 +290,23 @@ internal fun SharedSettingsUpdateCheckSnapshot.withAppUpdateDisplayFallback(
         previousTargetVersionCode != null &&
         responseTargetVersionCode != previousTargetVersionCode
     ) {
-        return this
+        return if (storeChannel.isBlank() && resolvedStoreChannel.isNotBlank()) {
+            copy(storeChannel = resolvedStoreChannel)
+        } else {
+            this
+        }
     }
     return copy(
+        storeChannel = resolvedStoreChannel,
         latestVersionCode = resolvedVersionCode,
         latestVersionLabel = latestVersionLabel.ifBlank { previous.latestVersionLabel },
         latestChangelog = latestChangelog.ifBlank { previous.latestChangelog },
         downloadUrl = downloadUrl.ifBlank { previous.downloadUrl },
         detail =
-            if (downloadSizesResolved || errorCode.isNotBlank()) {
-                detail
-            } else {
-                previous.detail.ifBlank { detail }
+            when {
+                downloadSizesResolved || errorCode.isNotBlank() -> detail
+                resolvedStoreChannel.isNotBlank() -> detail.ifBlank { previous.detail }
+                else -> previous.detail.ifBlank { detail }
             },
         downloadSizesResolved = downloadSizesResolved || previous.downloadSizesResolved,
         fullDownloadSizeBytes =
@@ -430,7 +436,7 @@ internal fun AppUpdateSummary(
         ) {
             RaftIconTile(size = RaftIconTileSize.Md) {
                 RaftLucideIcon(
-                    RaftLucideIconName.Download,
+                    appUpdateHeaderIcon(snapshot),
                     modifier = Modifier.size(RaftIconTileSize.Md.icon),
                     color = raftArgbHex(RaftColor.TextMuted)
                 )
@@ -472,8 +478,9 @@ internal fun AppUpdateSummary(
             )
         }
         if (progress?.active == true) {
-            val bytes = RaftFormat.bytes(transfer?.bytesDone ?: progress.downloadedBytes)
-            val total = (transfer?.bytesTotal ?: progress.totalBytes)?.let { RaftFormat.bytes(it) }
+            val storeChannel = snapshot?.storeChannel.orEmpty()
+            val bytes = appUpdateFormatTransferBytes(transfer?.bytesDone ?: progress.downloadedBytes, storeChannel)
+            val total = (transfer?.bytesTotal ?: progress.totalBytes)?.let { appUpdateFormatTransferBytes(it, storeChannel) }
             val percent = transfer?.percent
             val label = if (total != null) "$bytes / $total" else bytes
             val progressTotalBytes = progress.totalBytes
@@ -648,9 +655,6 @@ internal fun appUpdatePrimaryActionLabel(
         // Ready-to-restart updates (e.g. Google Play Flexible download completed) always ask for restart.
         snapshot?.transactionState == SharedSettingsUpdateTransactionState.ReadyToRestart ->
             if (actionRunning) workingLabel else restartToUpdateLabel
-        // A store install's update opens the store page: nothing downloads here.
-        snapshot != null && snapshot.storeChannel.isNotBlank() && snapshot.updateAvailable ->
-            if (actionRunning) workingLabel else updateLabel
         snapshot?.transactionState == SharedSettingsUpdateTransactionState.Downloading -> downloadingLabel
         snapshot?.transactionState == SharedSettingsUpdateTransactionState.Patching -> {
             val totalBytes = progress?.totalBytes
@@ -660,17 +664,27 @@ internal fun appUpdatePrimaryActionLabel(
                 preparingLabel
             }
         }
+        snapshot?.transactionState == SharedSettingsUpdateTransactionState.Checking -> checkingLabel
+        snapshot?.transactionState == SharedSettingsUpdateTransactionState.Installed -> installedLabel
+        snapshot?.errorCode == "settings_hands_update_download_failed" ->
+            when {
+                actionRunning && snapshot.storeChannel.isNotBlank() -> workingLabel
+                actionRunning && snapshot.isDownloadAction() -> downloadingLabel
+                actionRunning -> workingLabel
+                else -> retryLabel
+            }
+        // Store installs (Google Play, App Store, TestFlight) use "Update" rather than "Download"
+        // so Play In-App Updates never read like a direct Hands APK download.
+        snapshot != null && snapshot.storeChannel.isNotBlank() ->
+            if (actionRunning) workingLabel else updateLabel
         actionRunning && snapshot.isDownloadAction() -> downloadingLabel
         actionRunning -> workingLabel
         snapshot == null -> retryLabel
-        snapshot.errorCode == "settings_hands_update_download_failed" -> retryLabel
         snapshot.transactionState == SharedSettingsUpdateTransactionState.Idle -> downloadLabel
-        snapshot.transactionState == SharedSettingsUpdateTransactionState.Checking -> checkingLabel
         snapshot.transactionState == SharedSettingsUpdateTransactionState.ReadyToInstall -> installLabel
         snapshot.transactionState == SharedSettingsUpdateTransactionState.InstallerOpened -> installLabel
         snapshot.transactionState == SharedSettingsUpdateTransactionState.Failed -> downloadLabel
         snapshot.transactionState == SharedSettingsUpdateTransactionState.Stale -> downloadLabel
-        snapshot.transactionState == SharedSettingsUpdateTransactionState.Installed -> installedLabel
         snapshot.actionLabel.equals("download", ignoreCase = true) -> downloadLabel
         snapshot.actionLabel.equals("downloading", ignoreCase = true) -> downloadingLabel
         snapshot.actionLabel.equals("installing", ignoreCase = true) -> installingLabel
@@ -721,6 +735,30 @@ internal fun appUpdatePrimaryActionEnabled(
     }
 }
 
+internal fun appUpdateHeaderIcon(
+    snapshot: SharedSettingsUpdateCheckSnapshot?,
+): RaftLucideIconName =
+    if (snapshot?.storeChannel?.isNotBlank() == true) {
+        RaftLucideIconName.CircleArrowUp
+    } else {
+        RaftLucideIconName.Download
+    }
+
+/**
+ * Formats update download byte counts. Google Play reports sizes in decimal units (1 MB = 10^6 B,
+ * matching Android's `Formatter.formatFileSize` and Play Store), while direct Hands APK downloads
+ * keep binary units ([RaftFormat.bytes]).
+ */
+internal fun appUpdateFormatTransferBytes(
+    bytes: Long,
+    storeChannel: String,
+): String =
+    if (storeChannel.equals("play", ignoreCase = true) || storeChannel.equals("google_play", ignoreCase = true)) {
+        RaftFormat.diskBytes(bytes)
+    } else {
+        RaftFormat.bytes(bytes)
+    }
+
 internal fun appUpdatePrimaryActionIcon(
     snapshot: SharedSettingsUpdateCheckSnapshot?,
     errorMessage: String?
@@ -737,6 +775,8 @@ internal fun appUpdatePrimaryActionIcon(
             (snapshot.transactionState == SharedSettingsUpdateTransactionState.Failed ||
                 snapshot.transactionState == SharedSettingsUpdateTransactionState.Stale) ->
             RaftLucideIconName.RefreshCw
+        snapshot?.storeChannel?.isNotBlank() == true ->
+            RaftLucideIconName.CircleArrowUp
         else -> RaftLucideIconName.Download
     }
 
@@ -797,16 +837,38 @@ internal fun SharedSettingsUpdateCheckSnapshot.withLocalDownloadTerminal(
     ) {
         return this
     }
+    val isPlayToken = progress.token.startsWith("play_in_app:")
+    val isStoreUpdate = storeChannel.isNotBlank() || isPlayToken
+    val resolvedStoreChannel = storeChannel.ifBlank { if (isPlayToken) "play" else "" }
     return when (progress.phase) {
-        "ready" -> copy(
-            transactionState = SharedSettingsUpdateTransactionState.ReadyToInstall,
-            statusLabel = "Install", actionLabel = "Install", errorCode = "", detail = ""
-        )
+        "ready" ->
+            if (isStoreUpdate) {
+                copy(
+                    storeChannel = resolvedStoreChannel,
+                    transactionState = SharedSettingsUpdateTransactionState.ReadyToRestart,
+                    transactionRetryable = true,
+                    statusLabel = "Restart",
+                    actionLabel = "Restart to update",
+                    errorCode = "",
+                    detail = "",
+                )
+            } else {
+                copy(
+                    transactionState = SharedSettingsUpdateTransactionState.ReadyToInstall,
+                    statusLabel = "Install",
+                    actionLabel = "Install",
+                    errorCode = "",
+                    detail = "",
+                )
+            }
         "failed" -> copy(
+            storeChannel = resolvedStoreChannel,
             transactionState = SharedSettingsUpdateTransactionState.Failed,
             transactionRetryable = true,
-            statusLabel = "Failed", actionLabel = "Download",
-            errorCode = "settings_hands_update_download_failed", detail = ""
+            statusLabel = "Failed",
+            actionLabel = if (isStoreUpdate) "Retry" else "Download",
+            errorCode = "settings_hands_update_download_failed",
+            detail = "",
         )
         else -> this
     }

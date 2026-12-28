@@ -292,9 +292,9 @@ data class SharedSettingsUpdateCheckSnapshot(
     val errorCode: String = "",
     val screenError: ScreenError? = null,
     /**
-     * The store this answer came from (`play`, `app_store`) when the host has no in-app update
-     * and the install channel answered instead ([raftStoreUpdateCheckSnapshot]); blank for Hands.
-     * A store update opens the store page ([downloadUrl]) instead of downloading.
+     * The store this update belongs to (`play`, `app_store`, `testflight`), either from a store
+     * install's native in-app update bridge (Google Play) or from the store install-channel
+     * lookup ([raftStoreUpdateCheckSnapshot]); blank for Hands APK builds.
      */
     val storeChannel: String = "",
     val forceUpdate: Boolean = false,
@@ -360,6 +360,7 @@ fun SharedSettingsUpdateCheckSnapshot.preservingChannelMetadataFrom(
     fallback: SharedSettingsUpdateCheckSnapshot
 ): SharedSettingsUpdateCheckSnapshot =
     copy(
+        storeChannel = storeChannel.ifBlank { fallback.storeChannel },
         updateChannel = updateChannel.ifBlank { fallback.updateChannel },
         updateChannelSwitchSupported = updateChannelSwitchSupported || fallback.updateChannelSwitchSupported,
         earlyAccessGuideKind = earlyAccessGuideKind.ifBlank { fallback.earlyAccessGuideKind },

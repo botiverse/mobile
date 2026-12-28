@@ -105,6 +105,16 @@ object RaftHostStrings {
 
     fun appUpdateInstallFailed(): String = resolve(Res.string.app_update_detail_install_failed)
 
+    fun appUpdateUnavailable(): String = resolve(Res.string.app_update_unavailable)
+
+    fun playUpdateAvailable(): String = resolve(Res.string.app_update_detail_play_available)
+
+    fun playUpdateDownloading(): String = resolve(Res.string.app_update_detail_play_downloading)
+
+    fun playUpdateDownloaded(): String = resolve(Res.string.app_update_detail_play_downloaded)
+
+    fun playUpdateInstalling(): String = resolve(Res.string.app_update_detail_play_installing)
+
     /** [desc] in the app language, for shared code that hands text to a native host. */
     @RaftCoreInternalApi fun text(desc: StringDesc): String = resolve(desc)
 

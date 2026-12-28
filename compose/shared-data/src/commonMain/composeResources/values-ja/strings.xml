@@ -4421,6 +4421,10 @@
     <string name="app_update_detail_install_permission_required">アップデートをダウンロードしました。Raft に不明なアプリのインストールを許可してから、戻ってインストールを続けてください。</string>
     <string name="app_update_detail_installer_failed">アップデートをダウンロードしましたが、Android のインストーラーを開けませんでした。</string>
     <string name="app_update_detail_install_failed">アップデートをダウンロードまたはインストールできませんでした。もう一度お試しください。</string>
+    <string name="app_update_detail_play_available">Google Play でアップデートが利用できます。</string>
+    <string name="app_update_detail_play_downloading">Google Play からアップデートをダウンロードしています。完了後に Raft を再起動してアップデートできます。</string>
+    <string name="app_update_detail_play_downloaded">Google Play からアップデートをダウンロードしました。「再起動してアップデート」をタップしてください。</string>
+    <string name="app_update_detail_play_installing">Google Play からアップデートをインストールしています。</string>
     <string name="thread_focus_mode_menu_more">スレッドパネルのメニュー</string>
     <string name="member_runtime_usage_attention">使用量に要注意</string>
     <string name="runtime_quota_window_five_hour">5 時間</string>

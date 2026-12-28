@@ -66,6 +66,7 @@ class RaftAndroidPlayInAppUpdatesTest {
         val payload = playInAppUpdateStatusBridgePayload(snapshot, mapping, checkedAtMillis = 1_700_000_000L)
         assertEquals("ok", payload["status"])
         assertEquals(true, payload["updateCheckSupported"])
+        assertEquals("play", payload["updateStoreChannel"])
         assertEquals("idle", payload["updateTransactionState"])
         assertEquals(true, payload["updateAvailable"])
         assertEquals("1.29.0", payload["currentVersionLabel"])
@@ -373,6 +374,18 @@ class RaftAndroidPlayInAppUpdatesTest {
         assertEquals("1.29.2", playVersionLabelOfCode(12_902_000L))
         assertEquals("", playVersionLabelOfCode(0L))
         assertEquals("", playVersionLabelOfCode(9_999_999L))
+    }
+
+    @Test
+    fun defaultPlayCopyIdentifiesGooglePlayInsteadOfAndroidApkInstaller() {
+        val copy = PlayInAppUpdateCopy()
+        assertTrue(copy.available.contains("Google Play"))
+        assertTrue(copy.downloading.contains("Google Play"))
+        assertTrue(copy.readyToRestart.contains("Google Play"))
+        assertTrue(copy.installing.contains("Google Play"))
+        assertFalse(copy.downloading.contains("Install", ignoreCase = false))
+        assertFalse(copy.readyToRestart.contains("Android installer", ignoreCase = true))
+        assertFalse(copy.installing.contains("Android installer", ignoreCase = true))
     }
 
     private fun playSnapshot(
