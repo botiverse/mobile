@@ -1,5 +1,6 @@
 package build.raft.app
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
@@ -10,13 +11,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.StateObject
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextReplacement
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.ActivityObjectRow
+import build.raft.app.data.ArtifactHome
 import build.raft.app.data.CanonicalChannelEntity
 import build.raft.app.data.ChannelEntityPatch
 import build.raft.app.data.HomeChannelRow
 import build.raft.app.data.HomeSnapshot
+import build.raft.app.data.InboxFilter
+import build.raft.app.data.InboxItem
+import build.raft.app.data.InboxTaskConversation
 import build.raft.app.data.KeyValueAuthSessionStore
 import build.raft.app.data.RaftAvatarCacheRuntime
 import build.raft.app.data.RaftAvatarNativeCache
@@ -37,12 +45,19 @@ import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.StoredAuthUser
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
+import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
+import build.raft.app.model.TaskId
+import build.raft.app.model.TaskStatus
+import build.raft.app.model.TaskSummary
 import build.raft.app.model.ThreadId
+import build.raft.app.settings.SearchEntityResult
+import build.raft.app.settings.SearchEntityType
+import build.raft.app.settings.SharedHomeSearchEntityRow
 import build.raft.app.shell.RaftNativeNavBarBridge
 import build.raft.app.shell.RaftNativeNavBarHead
 import build.raft.app.shell.RaftNativeNavBarListener
@@ -50,6 +65,9 @@ import build.raft.app.shell.RaftNativeNavBarTitleExtras
 import build.raft.app.shell.RaftNativeNavBarTitleLeading
 import build.raft.app.shell.RaftNativeTabBarAvatar
 import build.raft.app.thread.ChannelProfileUpdateStatus
+import build.raft.app.thread.RaftForwardPickerTargetRow
+import build.raft.app.thread.RaftForwardTargetPickerItem
+import build.raft.app.thread.RaftForwardTargetVisualKind
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.threadHeaderProjectionInput
 import build.raft.app.thread.threadHeaderProjectionRoutePayload
@@ -571,6 +589,263 @@ class LocalChannelEntityStoreUiTest {
                 "Expected PublicPage globe icon after canonical update, got ${extras.last()}",
             )
         }
+
+    @Test
+    fun activityRowChannelOverlayRecomposesNarrowlyOnCanonicalMutation() =
+        runRobolectricComposeUiTest {
+            val entityStore = SharedChannelEntityStore()
+            val token = entityStore.beginRequest("server-1")
+            entityStore.ingestServerChannels(
+                token,
+                listOf(
+                    CanonicalChannelEntity(
+                        serverId = ServerId("server-1"),
+                        channelId = ChannelId("ch-1"),
+                        name = "secret-room",
+                        channelType = "private",
+                    ),
+                    CanonicalChannelEntity(
+                        serverId = ServerId("server-1"),
+                        channelId = ChannelId("ch-2"),
+                        name = "design",
+                        channelType = "channel",
+                    ),
+                ),
+            )
+            val channelItem =
+                InboxItem(
+                    key = "channel:ch-1",
+                    kind = InboxItemKind.Channel,
+                    channelId = ChannelId("ch-1"),
+                    channelName = "secret-room",
+                    channelKind = ConversationKind.Channel,
+                    channelType = "private",
+                )
+            val taskItem =
+                InboxItem(
+                    key = "thread:task-conv-1",
+                    kind = InboxItemKind.Thread,
+                    channelId = ChannelId("task-conv-1"),
+                    channelName = "Ship it",
+                    channelKind = ConversationKind.Task,
+                    channelType = "task",
+                    threadChannelId = ChannelId("task-conv-1"),
+                    parentChannelId = ChannelId("ch-1"),
+                    parentChannelName = "secret-room",
+                    parentChannelKind = ConversationKind.Channel,
+                    parentChannelType = "private",
+                    taskNumber = 42,
+                    taskStatus = TaskStatus.InProgress,
+                    taskConversation = InboxTaskConversation(taskId = TaskId("t-42"), taskTitle = "Ship it"),
+                )
+            val objectItem =
+                InboxItem(
+                    key = "object:artifact:art-1",
+                    kind = InboxItemKind.Object,
+                    channelId = ChannelId("ch-1"),
+                    channelName = "Spec",
+                    channelKind = ConversationKind.Channel,
+                    activityObject =
+                        ActivityObjectRow(
+                            objectKind = "artifact",
+                            objectId = "art-1",
+                            title = "Spec",
+                            homeKind = "channel",
+                            homeLabel = "secret-room",
+                            homeChannelId = "ch-1",
+                        ),
+                )
+            val siblingItem =
+                InboxItem(
+                    key = "channel:ch-2",
+                    kind = InboxItemKind.Channel,
+                    channelId = ChannelId("ch-2"),
+                    channelName = "design",
+                    channelKind = ConversationKind.Channel,
+                    channelType = "channel",
+                )
+            val context =
+                ActivityConversationListContext(
+                    serverId = "server-1",
+                    serverPublicPageLive = true,
+                )
+            val baseChannelModel = channelItem.activityConversationRowModel(context, InboxFilter.All)
+            val baseTaskModel = taskItem.activityConversationRowModel(context, InboxFilter.All)
+            val baseObjectModel = objectItem.activityConversationRowModel(context, InboxFilter.All)
+            val baseSiblingModel = siblingItem.activityConversationRowModel(context, InboxFilter.All)
+
+            var latestChannelModel: ActivityConversationRowModel? = null
+            var latestTaskModel: ActivityConversationRowModel? = null
+            var latestObjectModel: ActivityConversationRowModel? = null
+            var siblingRecompositions = 0
+
+            setContent {
+                ProvideChannelEntityStore(entityStore) {
+                    ActivityOverlayLeaf(channelItem, baseChannelModel, "server-1", true) { latestChannelModel = it }
+                    ActivityOverlayLeaf(taskItem, baseTaskModel, "server-1", true) { latestTaskModel = it }
+                    ActivityOverlayLeaf(objectItem, baseObjectModel, "server-1", true) { latestObjectModel = it }
+                    ActivityOverlayLeaf(siblingItem, baseSiblingModel, "server-1", true) { siblingRecompositions++ }
+                }
+            }
+            waitForIdle()
+
+            assertEquals("secret-room", latestChannelModel?.title?.text)
+            assertEquals(RaftChannelKindGlyph.Lock.symbol, latestChannelModel?.channelSymbol)
+            assertEquals("#secret-room:#42", latestTaskModel?.threadChannelLabel)
+            assertEquals("Ship it", latestTaskModel?.title?.text)
+            assertEquals("#secret-room", latestObjectModel?.objectLine?.home)
+            val siblingCountBefore = siblingRecompositions
+
+            entityStore.applyPatch(
+                serverId = ServerId("server-1"),
+                channelId = ChannelId("ch-1"),
+                patch = ChannelEntityPatch(name = "public-launch", channelType = "channel", visitorVisible = true),
+            )
+            waitForIdle()
+
+            assertEquals("public-launch", latestChannelModel?.title?.text)
+            assertEquals(RaftChannelKindGlyph.PublicPage.symbol, latestChannelModel?.channelSymbol)
+            assertEquals("#public-launch:#42", latestTaskModel?.threadChannelLabel)
+            assertEquals("Ship it", latestTaskModel?.title?.text)
+            assertEquals("#public-launch", latestObjectModel?.objectLine?.home)
+            assertEquals(siblingCountBefore, siblingRecompositions, "Mutating ch-1 must not recompose sibling ch-2 row")
+        }
+
+    @Test
+    fun tasksCompactRowUpdatesChannelRefLiveWithoutTouchingTaskTitle() =
+        runRobolectricComposeUiTest {
+            val entityStore = SharedChannelEntityStore()
+            val task =
+                TaskSummary(
+                    id = TaskId("t-1"),
+                    title = "Ship visibility SSOT",
+                    status = TaskStatus.InProgress,
+                    taskNumber = 42,
+                    channelId = ChannelId("ch-1"),
+                    channelName = "secret-room",
+                    channelType = "private",
+                    updatedAtLabel = "",
+                )
+            setContent {
+                RaftDesignSystemTheme {
+                    ProvideChannelEntityStore(entityStore) {
+                        SharedTasksCompactRow(
+                            task = task,
+                            variant = SharedTasksCompactRowVariant.Page,
+                            narrow = false,
+                            firstInGroup = true,
+                            lastInGroup = true,
+                            onClick = {},
+                            serverId = "server-1",
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+            onNodeWithText("#secret-room:#42").assertExists()
+            onNodeWithText("Ship visibility SSOT").assertExists()
+
+            entityStore.applyPatch(
+                serverId = ServerId("server-1"),
+                channelId = ChannelId("ch-1"),
+                patch = ChannelEntityPatch(name = "public-launch", channelType = "channel"),
+            )
+            waitForIdle()
+            onNodeWithText("#public-launch:#42").assertExists()
+            onNodeWithText("Ship visibility SSOT").assertExists()
+        }
+
+    @Test
+    fun searchEntityForwardPickerAndArtifactHomeInlineReactToCanonicalEntityStore() =
+        runRobolectricComposeUiTest {
+            val entityStore = SharedChannelEntityStore()
+            val searchResult =
+                SearchEntityResult(
+                    key = "channel:ch-1",
+                    type = SearchEntityType.Channel,
+                    title = "secret-room",
+                    subtitle = "Channel",
+                    threadId = "ch-1",
+                    memberIdentity = null,
+                    conversationIdentity =
+                        ThreadLaunchConversationIdentity(
+                            threadId = ThreadId("ch-1"),
+                            channelId = ChannelId("ch-1"),
+                            channelType = "private",
+                            kind = ConversationKind.Channel,
+                        ),
+                )
+            val forwardTarget =
+                RaftForwardTargetPickerItem(
+                    stableKey = "ch-1",
+                    title = "secret-room",
+                    subtitle = "",
+                    visualKind = RaftForwardTargetVisualKind.PrivateChannel,
+                    payload = "ch-1",
+                    cacheServerId = "server-1",
+                    channelId = "ch-1",
+                )
+            val artifactHome =
+                ArtifactHome.Conversation(
+                    name = "secret-room",
+                    dm = false,
+                    private = true,
+                    channelId = "ch-1",
+                )
+            setContent {
+                RaftDesignSystemTheme {
+                    ProvideChannelEntityStore(entityStore) {
+                        CompositionLocalProvider(LocalArtifactsHomeServerId provides "server-1") {
+                            Column {
+                                SharedHomeSearchEntityRow(
+                                    result = searchResult,
+                                    query = "",
+                                    agentStatusResolver = EmptyRaftAgentStatusResolver,
+                                    cacheServerId = "server-1",
+                                    onOpen = {},
+                                )
+                                RaftForwardPickerTargetRow(
+                                    target = forwardTarget,
+                                    selected = false,
+                                    showCheckbox = false,
+                                    interactive = true,
+                                    onClick = {},
+                                )
+                                ArtifactHomeInline(
+                                    home = artifactHome,
+                                    fromAnotherServer = false,
+                                    serverName = "Raft",
+                                    serverId = "server-1",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            waitForIdle()
+            onAllNodesWithText("secret-room").assertCountEquals(3)
+
+            entityStore.applyPatch(
+                serverId = ServerId("server-1"),
+                channelId = ChannelId("ch-1"),
+                patch = ChannelEntityPatch(name = "public-launch", channelType = "channel"),
+            )
+            waitForIdle()
+            onAllNodesWithText("public-launch").assertCountEquals(3)
+            onAllNodesWithText("secret-room").assertCountEquals(0)
+        }
+}
+
+@Composable
+private fun ActivityOverlayLeaf(
+    item: InboxItem,
+    baseModel: ActivityConversationRowModel,
+    serverId: String,
+    serverPublicPageLive: Boolean,
+    onModel: (ActivityConversationRowModel) -> Unit,
+) {
+    val overlaid = rememberActivityRowChannelOverlay(item, baseModel, serverId, serverPublicPageLive)
+    SideEffect { onModel(overlaid) }
 }
 
 private fun fakeDataStoreProvider(store: SharedChannelEntityStore): RaftDataStoreProvider =

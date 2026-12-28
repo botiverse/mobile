@@ -232,6 +232,16 @@ internal fun canonicalChannelVisitorVisible(
     val byChannel: Map<ChannelEntityKey, CanonicalChannelEntity> = emptyMap(),
     val pendingPatches: Map<ChannelEntityKey, ChannelPendingPatchOverlay> = emptyMap(),
 ) {
+    fun isEmpty(): Boolean = byChannel.isEmpty() && pendingPatches.isEmpty()
+
+    fun touchedServerIds(): Set<String> {
+        if (byChannel.isEmpty() && pendingPatches.isEmpty()) return emptySet()
+        return buildSet {
+            byChannel.keys.forEach { add(it.serverId) }
+            pendingPatches.keys.forEach { add(it.serverId) }
+        }
+    }
+
     fun entityOf(serverId: String?, channelId: String?): CanonicalChannelEntity? {
         val key = channelEntityKeyOrNull(serverId, channelId) ?: return null
         return byChannel[key]

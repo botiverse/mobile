@@ -460,6 +460,153 @@ val InboxItem.isTaskConversation: Boolean
     newName: String,
 ): InboxSnapshot = withChannelMetadata(targetChannelId = targetChannelId, newName = newName)
 
+/**
+ * Overlays canonical non-DM channel metadata from [entityState] onto this [InboxItem] (Activity,
+ * Saved, Search, or pinned row). Updates channel rows, non-DM mention actions, non-DM thread/task
+ * parent channel fields, and channel-homed object rows while leaving DMs, DM threads, Agent
+ * Lounges, and task titles strictly untouched.
+ */
+@RaftCoreInternalApi fun InboxItem.withCanonicalChannelEntities(
+    serverId: String,
+    entityState: ChannelEntityStoreState,
+): InboxItem {
+    if (
+        kind == InboxItemKind.DirectMessage ||
+        (entityState.byChannel.isEmpty() && entityState.pendingPatches.isEmpty())
+    ) {
+        return this
+    }
+    if (kind == InboxItemKind.Object) {
+        val obj = activityObject ?: return this
+        if (
+            obj.homeKind != "channel" ||
+            obj.homeLoungeAgent != null ||
+            isAgentLoungeSlug(obj.homeLabel)
+        ) {
+            return this
+        }
+        val homeChannelId = obj.homeChannelId?.trim()?.takeIf { it.isNotEmpty() } ?: return this
+        val entity = entityState.entityOf(serverId, homeChannelId)
+        val pending = if (entity == null) entityState.pendingPatchOf(serverId, homeChannelId) else null
+        if (entity?.loungeAgentId != null) return this
+        val resolvedName = entity?.name ?: pending?.name ?: return this
+        return if (obj.homeLabel?.trim()?.removePrefix("#")?.trim() == resolvedName) {
+            this
+        } else {
+            copy(activityObject = obj.copy(homeLabel = resolvedName))
+        }
+    }
+    val isDmChannel = channelKind == ConversationKind.DirectMessage || channelType.equals("dm", ignoreCase = true)
+    val isTaskRow = isTaskConversation || channelKind == ConversationKind.Task || channelType.equals("task", ignoreCase = true)
+    val isChannelLounge = loungeAgent != null || isAgentLoungeSlug(channelName)
+    val eligibleForChannelOverlay =
+        !isDmChannel &&
+            !isTaskRow &&
+            !isChannelLounge &&
+            (kind == InboxItemKind.Channel || kind == InboxItemKind.MentionAction || kind == InboxItemKind.Thread)
+    val channelEntity =
+        if (eligibleForChannelOverlay) {
+            entityState.entityOf(serverId, channelId.value)?.takeIf { it.loungeAgentId == null && !isAgentLoungeSlug(it.name) }
+        } else {
+            null
+        }
+    val channelPending =
+        if (channelEntity == null && eligibleForChannelOverlay) {
+            entityState.pendingPatchOf(serverId, channelId.value)?.takeUnless { isAgentLoungeSlug(it.name) }
+        } else {
+            null
+        }
+    val resolvedChannelName = channelEntity?.name ?: channelPending?.name
+    val resolvedChannelType = channelEntity?.channelType ?: channelPending?.channelType
+
+    val isDmParent = parentChannelKind == ConversationKind.DirectMessage || parentChannelType.equals("dm", ignoreCase = true)
+    val isParentLounge = (kind == InboxItemKind.Thread && loungeAgent != null) || isAgentLoungeSlug(parentChannelName)
+    val parentId = parentChannelId?.value?.trim()?.takeIf { it.isNotEmpty() }
+    val parentEntity =
+        if (!isDmParent && !isParentLounge && parentId != null) {
+            entityState.entityOf(serverId, parentId)?.takeIf { it.loungeAgentId == null && !isAgentLoungeSlug(it.name) }
+        } else {
+            null
+        }
+    val parentPending =
+        if (parentEntity == null && !isDmParent && !isParentLounge && parentId != null) {
+            entityState.pendingPatchOf(serverId, parentId)?.takeUnless { isAgentLoungeSlug(it.name) }
+        } else {
+            null
+        }
+    val resolvedParentName = parentEntity?.name ?: parentPending?.name
+    val resolvedParentType = parentEntity?.channelType ?: parentPending?.channelType
+
+    val nextChannelName =
+        if (resolvedChannelName != null && channelName.trim().removePrefix("#").trim() != resolvedChannelName) {
+            resolvedChannelName
+        } else {
+            channelName
+        }
+    val nextChannelType =
+        if (resolvedChannelType != null && kind != InboxItemKind.Thread) {
+            resolvedChannelType
+        } else {
+            channelType
+        }
+    val nextChannelKind =
+        if (resolvedChannelType != null && kind != InboxItemKind.Thread) {
+            if (resolvedChannelType == "joint") ConversationKind.Joint else ConversationKind.Channel
+        } else {
+            channelKind
+        }
+    val nextParentChannelName =
+        if (resolvedParentName != null && parentChannelName?.trim()?.removePrefix("#")?.trim() != resolvedParentName) {
+            resolvedParentName
+        } else {
+            parentChannelName
+        }
+    val nextParentChannelType = resolvedParentType ?: parentChannelType
+    val nextParentChannelKind =
+        if (resolvedParentType != null) {
+            if (resolvedParentType == "joint") ConversationKind.Joint else ConversationKind.Channel
+        } else {
+            parentChannelKind
+        }
+    return if (
+        nextChannelName != channelName ||
+        nextChannelType != channelType ||
+        nextChannelKind != channelKind ||
+        nextParentChannelName != parentChannelName ||
+        nextParentChannelType != parentChannelType ||
+        nextParentChannelKind != parentChannelKind
+    ) {
+        copy(
+            channelName = nextChannelName,
+            channelType = nextChannelType,
+            channelKind = nextChannelKind,
+            parentChannelName = nextParentChannelName,
+            parentChannelType = nextParentChannelType,
+            parentChannelKind = nextParentChannelKind,
+        )
+    } else {
+        this
+    }
+}
+
+/** Overlays canonical non-DM channel metadata from [entityState] onto every item in this [InboxSnapshot]. */
+@RaftCoreInternalApi fun InboxSnapshot.withCanonicalChannelEntities(
+    entityState: ChannelEntityStoreState,
+): InboxSnapshot {
+    if (items.isEmpty() || (entityState.byChannel.isEmpty() && entityState.pendingPatches.isEmpty())) {
+        return this
+    }
+    val serverIdValue = server.id.value
+    var changed = false
+    val nextItems =
+        items.map { item ->
+            val patched = item.withCanonicalChannelEntities(serverIdValue, entityState)
+            if (patched !== item) changed = true
+            patched
+        }
+    return if (changed) copy(items = nextItems) else this
+}
+
 /** Process-level channel rename event broadcast to mounted stores (Artifacts Home, Tasks filter). */
 @RaftCoreInternalApi data class ChannelRenamedEvent(
     val serverId: ServerId,

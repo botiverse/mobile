@@ -97,6 +97,7 @@ import kotlinx.coroutines.launch
     private val currentInboxItems: (serverId: String) -> List<InboxItem> = { emptyList() },
     private val onThreadAutoFollowed: ((serverId: String, threadChannelId: String) -> Unit)? = null,
     private val logger: (String) -> Unit = {},
+    private val channelEntityStore: SharedChannelEntityStore? = null,
 ) {
     private class ServerWrites {
         var inFlight: Int = 0
@@ -114,12 +115,44 @@ import kotlinx.coroutines.launch
     private var writesByServer = mutableMapOf<String, ServerWrites>()
     private var loadJob: Job? = null
     private var refetchJob: Job? = null
+    private var channelEntityObserveJob: Job? = null
+
+    init {
+        ensureChannelEntityObserver()
+    }
+
+    private fun ensureChannelEntityObserver() {
+        val sharedStore = channelEntityStore ?: return
+        synchronized(lock) {
+            if (channelEntityObserveJob?.isActive == true) return
+            channelEntityObserveJob =
+                scope.launch {
+                    sharedStore.state.collect { entityState ->
+                        applyCanonicalChannelEntities(entityState)
+                    }
+                }
+        }
+    }
+
+    private fun applyCanonicalChannelEntities(entityState: ChannelEntityStoreState) {
+        if (entityState.byChannel.isEmpty() && entityState.pendingPatches.isEmpty()) return
+        synchronized(lock) {
+            val now = _state.value
+            val cleanServerId = now.serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return@synchronized
+            if (now.pins.isEmpty()) return@synchronized
+            val nextPins = now.pins.overlayCanonicalChannelEntities(cleanServerId, entityState)
+            if (nextPins !== now.pins) {
+                _state.value = now.copy(pins = nextPins)
+            }
+        }
+    }
 
     private fun writesOfLocked(serverId: String): ServerWrites =
         writesByServer.getOrPut(serverId) { ServerWrites() }
 
     /** Ensures [serverId] is loaded (or already loading) while `activity_pins_v0` is enabled. */
     fun ensureLoaded(serverId: String): Job? {
+        ensureChannelEntityObserver()
         val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return null
         if (!isFlagEnabled(ServerId(cleanServerId))) {
             resetServer(cleanServerId)
@@ -145,6 +178,7 @@ import kotlinx.coroutines.launch
             resetServer(cleanServerId)
             return null
         }
+        ensureChannelEntityObserver()
         return synchronized(lock) {
             refetchJob?.cancel()
             refetchJob = null
@@ -165,6 +199,7 @@ import kotlinx.coroutines.launch
             resetServer(cleanServerId)
             return
         }
+        ensureChannelEntityObserver()
         val (requestGen, writesRef, writesBefore) =
             synchronized(lock) {
                 val nextGen = ++readGeneration
@@ -207,7 +242,16 @@ import kotlinx.coroutines.launch
             }
             when (result) {
                 is DataResult.Content -> {
-                    val overlaid = overlayWithInboxItems(result.data, currentInboxItems(cleanServerId))
+                    val overlaid =
+                        overlayWithInboxItems(result.data, currentInboxItems(cleanServerId))
+                            .let { pins ->
+                                val entityState = channelEntityStore?.state?.value
+                                if (entityState != null) {
+                                    pins.overlayCanonicalChannelEntities(cleanServerId, entityState)
+                                } else {
+                                    pins
+                                }
+                            }
                     _state.value =
                         SharedActivityPinsState(
                             serverId = cleanServerId,
@@ -730,6 +774,8 @@ import kotlinx.coroutines.launch
         loadJob = null
         refetchJob?.cancel()
         refetchJob = null
+        channelEntityObserveJob?.cancel()
+        channelEntityObserveJob = null
         writesByServer = mutableMapOf()
         if (_state.value != SharedActivityPinsState()) {
             _state.value = SharedActivityPinsState()
@@ -865,6 +911,69 @@ private fun readItemIfUnread(item: InboxItem): InboxItem =
         )
     } else {
         item
+    }
+
+private fun List<ActivityPinRow>.overlayCanonicalChannelEntities(
+    serverId: String,
+    entityState: ChannelEntityStoreState,
+): List<ActivityPinRow> {
+    if (isEmpty() || (entityState.byChannel.isEmpty() && entityState.pendingPatches.isEmpty())) {
+        return this
+    }
+    var changed = false
+    val next =
+        map { pin ->
+            val nextItem = pin.item.withCanonicalChannelEntities(serverId, entityState)
+            val nextPlace = pin.place?.withCanonicalChannelEntities(serverId, entityState)
+            if (nextItem === pin.item && nextPlace === pin.place) {
+                pin
+            } else {
+                changed = true
+                pin.copy(item = nextItem, place = nextPlace)
+            }
+        }
+    return if (changed) next else this
+}
+
+private fun ActivityPinPlace.withCanonicalChannelEntities(
+    serverId: String,
+    entityState: ChannelEntityStoreState,
+): ActivityPinPlace =
+    when (kind) {
+        "channel" -> {
+            val cleanId = channelId?.trim()?.takeIf { it.isNotEmpty() } ?: return this
+            if (channelType == "dm" || loungeAgent != null || isAgentLoungeSlug(channelName)) return this
+            val entity = entityState.entityOf(serverId, cleanId)?.takeIf { it.loungeAgentId == null && !isAgentLoungeSlug(it.name) }
+            val pending = if (entity == null) entityState.pendingPatchOf(serverId, cleanId)?.takeUnless { isAgentLoungeSlug(it.name) } else null
+            val nextName =
+                (entity?.name ?: pending?.name)?.let { resolved ->
+                    if (channelName?.trim()?.removePrefix("#")?.trim() == resolved) channelName else resolved
+                } ?: channelName
+            val nextType = entity?.channelType ?: pending?.channelType ?: channelType
+            if (nextName != channelName || nextType != channelType) {
+                copy(channelName = nextName, channelType = nextType)
+            } else {
+                this
+            }
+        }
+        "thread",
+        "task" -> {
+            val cleanParentId = parentChannelId?.trim()?.takeIf { it.isNotEmpty() } ?: return this
+            if (parentChannelType == "dm" || loungeAgent != null || isAgentLoungeSlug(parentChannelName)) return this
+            val entity = entityState.entityOf(serverId, cleanParentId)?.takeIf { it.loungeAgentId == null && !isAgentLoungeSlug(it.name) }
+            val pending = if (entity == null) entityState.pendingPatchOf(serverId, cleanParentId)?.takeUnless { isAgentLoungeSlug(it.name) } else null
+            val nextName =
+                (entity?.name ?: pending?.name)?.let { resolved ->
+                    if (parentChannelName?.trim()?.removePrefix("#")?.trim() == resolved) parentChannelName else resolved
+                } ?: parentChannelName
+            val nextType = entity?.channelType ?: pending?.channelType ?: parentChannelType
+            if (nextName != parentChannelName || nextType != parentChannelType) {
+                copy(parentChannelName = nextName, parentChannelType = nextType)
+            } else {
+                this
+            }
+        }
+        else -> this
     }
 
 private fun ActivityPinPlace.withChannelMetadata(

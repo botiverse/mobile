@@ -1535,6 +1535,15 @@ private fun SharedTasksLoadedBodyContent(
                     }
                 }
                 if (query != null && queryState != null) {
+                    val toolbarServerPublicPageLive =
+                        remember(serverId) {
+                            RaftSharedStoreRegistry.currentOrNull()
+                                ?.authStore
+                                ?.readCommittedSessionSnapshot()
+                                ?.servers
+                                ?.firstOrNull { it.id == serverId }
+                                ?.publicPageLive == true
+                        }
                     SharedTasksQueryToolbar(
                         state = queryState,
                         scopeCounts = queryState.scopeCounts(),
@@ -1564,6 +1573,7 @@ private fun SharedTasksLoadedBodyContent(
                         membersByIdentityId = membersByIdentityId,
                         viewerIdentityId = resolvedViewerIdentityId,
                         serverId = serverId,
+                        serverPublicPageLive = toolbarServerPublicPageLive,
                         onDismissFilter = closeFilter,
                     )
                 } else if (channelMode) {
@@ -2805,7 +2815,30 @@ private fun SharedTaskCard(
                         modifier = Modifier.testTag(SharedTasksBulkTags.RowCheckbox),
                     )
                 }
-                task.tasksSourceLabel(dmPeerName = dmPeerName)?.takeIf { it.isNotBlank() }?.let { source ->
+                val effectiveServerId = serverId ?: LocalSharedFollowedTaskUnread.current.serverId
+                val resolvedTaskChannelId = (task.channelId ?: fallbackChannelId)?.value
+                val isNonDmChannelTask =
+                    parseConversationKindOrNull(task.channelType) != ConversationKind.DirectMessage &&
+                        !isAgentLoungeSlug(task.channelName)
+                val canonicalDisplay =
+                    if (isNonDmChannelTask && resolvedTaskChannelId != null) {
+                        rememberChannelDisplay(
+                            serverId = effectiveServerId,
+                            channelId = resolvedTaskChannelId,
+                            fallbackName = task.channelName.orEmpty(),
+                            fallbackType = task.channelType,
+                        )
+                    } else {
+                        null
+                    }
+                val sourceTask =
+                    if (canonicalDisplay != null && !isAgentLoungeSlug(canonicalDisplay.name)) {
+                        val nextName = canonicalDisplay.name.takeIf { it.isNotBlank() } ?: task.channelName
+                        if (nextName != task.channelName) task.copy(channelName = nextName) else task
+                    } else {
+                        task
+                    }
+                sourceTask.tasksSourceLabel(dmPeerName = dmPeerName)?.takeIf { it.isNotBlank() }?.let { source ->
                     Text(
                         text = source,
                         style = SharedTaskMonoMetaStyle,

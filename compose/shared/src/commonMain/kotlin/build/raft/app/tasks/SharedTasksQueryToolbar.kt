@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -91,6 +92,7 @@ internal fun SharedTasksQueryToolbar(
     membersByIdentityId: Map<String, MemberProfile> = emptyMap(),
     viewerIdentityId: String? = null,
     serverId: String? = null,
+    serverPublicPageLive: Boolean = false,
     onDismissFilter: ((String) -> Unit)? = null,
 ) {
     val query = state.query
@@ -141,7 +143,36 @@ internal fun SharedTasksQueryToolbar(
                         avatarSize = 18.dp,
                     )
                 } else {
-                    channelIcons[option.value]?.let { RaftSlotIcon(it, size = 16.dp) }
+                    val baseIcon = channelIcons[option.value]
+                    if (baseIcon == RaftLucideIconName.Hash && !serverId.isNullOrBlank()) {
+                        val source = LocalChannelEntityStore.current
+                        val canonicalIcon =
+                            remember(source, serverId, option.value, serverPublicPageLive) {
+                                derivedStateOf {
+                                    val entity = source.readEntity(serverId, option.value)
+                                    if (entity != null && entity.loungeAgentId == null) {
+                                        entity.raftChannelKindGlyph(serverPublicPageLive).iconName
+                                    } else {
+                                        val pending = source.readPendingPatch(serverId, option.value)
+                                        pending?.channelType?.let { type ->
+                                            raftChannelKindGlyph(
+                                                channelType = type,
+                                                onPublicPage =
+                                                    build.raft.app.components.channelOnPublicPage(
+                                                        serverPublicPageLive = serverPublicPageLive,
+                                                        channelKind = type,
+                                                        guestVisible = pending.expectedVisitorVisibleFor(pending.name.orEmpty()) ?: false,
+                                                        archived = pending.archived ?: false,
+                                                    ),
+                                            ).iconName
+                                        }
+                                    }
+                                }
+                            }.value
+                        RaftSlotIcon(canonicalIcon ?: baseIcon, size = 16.dp)
+                    } else {
+                        baseIcon?.let { RaftSlotIcon(it, size = 16.dp) }
+                    }
                 }
             }
         } else {

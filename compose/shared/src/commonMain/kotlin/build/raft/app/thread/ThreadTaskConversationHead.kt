@@ -44,6 +44,7 @@ import build.raft.app.data.TaskConversationHeaderViewModel
 import build.raft.app.data.TasksUiState
 import build.raft.app.data.canEditTaskAfter
 import build.raft.app.data.canWriteTasksInChannel
+import build.raft.app.data.isAgentLoungeSlug
 import build.raft.app.data.taskHeadSourceMessageId
 import build.raft.app.data.toSharedConversationDirectoryState
 import build.raft.app.data.valueOrNull
@@ -58,6 +59,7 @@ import build.raft.app.model.TaskId
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.parseConversationKindOrNull
+import build.raft.app.rememberChannelDisplay
 import build.raft.app.rememberTaskConversationHeadRow
 import build.raft.app.rememberTaskDependenciesWriteEnabled
 import build.raft.app.settings.buildAppShellThreadPayload
@@ -510,20 +512,46 @@ internal fun rememberThreadTaskConversationHead(
             taskConversationTasksState?.loadState is ScreenLoadState.Empty
     val taskConversationChrome: TaskConversationHeaderChrome? =
         if (hasTaskHead) {
-            taskConversationTask!!.taskConversationHeaderChrome(
+            val headTask = taskConversationTask!!
+            val headParentChannelId = (taskConversationParentChannelId ?: headTask.channelId)?.value
+            val isNonDmHeadChannel =
+                parseConversationKindOrNull(headTask.channelType) != ConversationKind.DirectMessage &&
+                    !isAgentLoungeSlug(taskConversationDirectorySnapshot.channelName ?: headTask.channelName)
+            val canonicalHeadChannel =
+                if (isNonDmHeadChannel && headParentChannelId != null) {
+                    rememberChannelDisplay(
+                        serverId = currentServerId,
+                        channelId = headParentChannelId,
+                        fallbackName = taskConversationDirectorySnapshot.channelName ?: headTask.channelName.orEmpty(),
+                        fallbackType = headTask.channelType,
+                    )
+                } else {
+                    null
+                }
+            val effectiveChannelNameOverride =
+                canonicalHeadChannel?.name?.takeIf { it.isNotBlank() && !isAgentLoungeSlug(it) }
+                    ?: taskConversationDirectorySnapshot.channelName
+            val effectiveIsJointChannel =
+                if (canonicalHeadChannel != null && (canonicalHeadChannel.isCanonicalLoaded || canonicalHeadChannel.isJoint)) {
+                    canonicalHeadChannel.isJoint
+                } else {
+                    null
+                }
+            headTask.taskConversationHeaderChrome(
                 state = taskConversationHeaderState!!,
                 summarized = taskHeadScrollState.collapsed,
                 headFloatOpen = taskHeadScrollState.floatOpen,
                 onToggleHeadFloat = { taskHeadScrollState.toggleFloat() },
                 onViewInChannel = {
-                    openTaskInChannel(taskConversationTask, taskConversationTask.taskViewInChannelAnchor(), "view_in_channel")
+                    openTaskInChannel(headTask, headTask.taskViewInChannelAnchor(), "view_in_channel")
                 },
                 onToggleFollow = { followed -> taskConversationHeaderViewModel?.toggleFollow(followed) },
                 onNoteFollowedLocally = { taskConversationHeaderViewModel?.noteFollowedLocally() },
                 serverId = currentServerId,
                 viewerUserId = currentSession?.user?.id,
                 dmPeerName = taskDmPeerName,
-                channelNameOverride = taskConversationDirectorySnapshot.channelName,
+                channelNameOverride = effectiveChannelNameOverride,
+                isJointChannelOverride = effectiveIsJointChannel,
                 onAddDependency =
                     { taskHeadScrollState.afterPickerOpen = true }.takeIf {
                         taskDependenciesWriteEnabled &&

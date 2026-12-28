@@ -418,8 +418,18 @@ internal fun ThreadRouteDialogs(
             remember(knownLoungesByServer, formServerId) {
                 formServerId?.let { knownLoungesByServer[it]?.values?.toList() }.orEmpty()
             }
+        val formServerPublicPageLive =
+            homeSnapshot?.server?.takeIf { formServerId == null || it.id.value == formServerId }?.publicPageLive == true
         val candidates =
-            remember(formState.messageId, threadServerMembersEntry, homeChannels, formLoungesEnabled, formKnownLounges, formServerId) {
+            remember(
+                formState.messageId,
+                threadServerMembersEntry,
+                homeChannels,
+                formLoungesEnabled,
+                formKnownLounges,
+                formServerId,
+                formServerPublicPageLive,
+            ) {
                 threadActionCardFormCandidates(
                     serverMembers =
                         threadMembersServerId?.let { serverMembersStore?.currentServerMembers(it) }.orEmpty(),
@@ -431,6 +441,7 @@ internal fun ThreadRouteDialogs(
                     loungesEnabled = formLoungesEnabled,
                     knownLounges = formKnownLounges,
                     serverId = formServerId,
+                    serverPublicPageLive = formServerPublicPageLive,
                 )
             }
         val isQuestion = formState.card.type.equals(QuestionAskActionCardType, ignoreCase = true)

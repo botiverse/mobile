@@ -30,6 +30,7 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -181,6 +182,7 @@ import kotlinx.coroutines.flow.map
     private val diagnosticsLogger: (String) -> Unit = {},
     private val maxServers: Int = DefaultMaxServers,
     private val maxCanonicalPerServer: Int = DefaultMaxCanonicalPerServer,
+    private val channelEntityStore: SharedChannelEntityStore? = null,
 ) : SharedConversationIdentityProvider {
     private data class Binding(
         val environmentId: String,
@@ -462,10 +464,19 @@ import kotlinx.coroutines.flow.map
         state.value = emptyMap()
     }
 
-    override fun observeServer(serverId: ServerId): Flow<SharedConversationDirectoryState> =
-        state
-            .map { byServer -> byServer[serverId.value] ?: SharedConversationDirectoryState() }
-            .distinctUntilChanged()
+    override fun observeServer(serverId: ServerId): Flow<SharedConversationDirectoryState> {
+        val baseFlow =
+            state
+                .map { byServer -> byServer[serverId.value] ?: SharedConversationDirectoryState() }
+        val entityStore = channelEntityStore
+        return if (entityStore == null) {
+            baseFlow.distinctUntilChanged()
+        } else {
+            combine(baseFlow, entityStore.state) { directory, entityState ->
+                directory.withCanonicalChannelEntities(entityState)
+            }.distinctUntilChanged()
+        }
+    }
 
     override fun projectionFlow(
         serverId: ServerId,
@@ -481,8 +492,11 @@ import kotlinx.coroutines.flow.map
             }
             .distinctUntilChanged()
 
-    override fun resolveProjection(serverId: ServerId, id: String): SharedConversationDirectoryProjection? =
-        state.value[serverId.value]?.resolve(id)
+    override fun resolveProjection(serverId: ServerId, id: String): SharedConversationDirectoryProjection? {
+        val resolved = state.value[serverId.value]?.resolve(id) ?: return null
+        val entityStore = channelEntityStore ?: return resolved
+        return resolved.withCanonicalChannelEntity(entityStore.state.value)
+    }
 
     /** [resolveProjection], but only while the hub is bound to [accountId]. */
     fun resolveProjectionFor(
@@ -591,6 +605,170 @@ import kotlinx.coroutines.flow.map
         const val DefaultMaxServers = 16
         const val DefaultMaxCanonicalPerServer = 256
     }
+}
+
+/**
+ * Overlays canonical non-DM channel metadata from [entityState] onto a directory projection so
+ * stale canonical entries in [SharedConversationIdentityHub] never shadow fresher
+ * [SharedChannelEntityStore] state.
+ */
+@RaftCoreInternalApi fun SharedConversationDirectoryProjection.withCanonicalChannelEntity(
+    entityState: ChannelEntityStoreState,
+): SharedConversationDirectoryProjection {
+    if (
+        (conversationKind != ConversationKind.Channel && conversationKind != ConversationKind.Joint) ||
+        surfaceKind != RaftThreadSurfaceKind.Channel ||
+        channelKind.equals("dm", ignoreCase = true) ||
+        channelKind.equals("thread", ignoreCase = true) ||
+        channelKind.equals(build.raft.app.RaftTaskConversationChannelKind, ignoreCase = true) ||
+        !loungeAgentId.isNullOrBlank() ||
+        isAgentLoungeSlug(title)
+    ) {
+        return this
+    }
+    val entity = entityState.entityOf(serverId, canonicalChannelId)
+    if (entity != null) {
+        if (!entity.loungeAgentId.isNullOrBlank() || isAgentLoungeSlug(entity.name)) return this
+        val nextTitle =
+            if (title.trim().removePrefix("#").trim() == entity.name) title else entity.name
+        val nextSubtitle =
+            if (subtitle?.trim()?.takeIf { it.isNotEmpty() } == entity.description) subtitle else entity.description
+        val nextAvatarLabel = if (nextTitle != title) nextTitle.take(2).uppercase() else avatarLabel
+        val nextChannelKind = entity.channelType
+        val nextConversationKind = entity.conversationKind
+        val nextGuestVisible = entity.visitorVisible
+        val nextArchived = entity.archived
+        val nextHasExternalRelation = entity.hasExternalRelation
+        val nextBridgeProvider =
+            if (bridgeProvider?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } == entity.bridgeProvider) {
+                bridgeProvider
+            } else {
+                entity.bridgeProvider
+            }
+        val nextBridgeSyncProblem = entity.bridgeSyncProblem
+        val nextBridgeSyncReason = entity.bridgeSyncReason
+        val nextHasAnnouncement = if (loungeAgentId.isNullOrBlank()) entity.hasAnnouncement else hasAnnouncement
+        val nextJointChannelId = entity.jointChannelId
+        val nextJointRole = entity.jointRole
+        val nextJointServers = entity.jointServers
+        val nextJointBillingLocked = entity.jointBillingLocked
+        val nextJointOverLimitGraceEndsAt = entity.jointOverLimitGraceEndsAt
+        val nextExternalFreezeAt = entity.externalFreezeAt
+        val nextLoungeAgentId = entity.loungeAgentId ?: loungeAgentId
+        if (
+            nextTitle == title &&
+            nextSubtitle == subtitle &&
+            nextAvatarLabel == avatarLabel &&
+            nextChannelKind == channelKind &&
+            nextConversationKind == conversationKind &&
+            nextGuestVisible == guestVisible &&
+            nextArchived == archived &&
+            nextHasExternalRelation == hasExternalRelation &&
+            nextBridgeProvider == bridgeProvider &&
+            nextBridgeSyncProblem == bridgeSyncProblem &&
+            nextBridgeSyncReason == bridgeSyncReason &&
+            nextHasAnnouncement == hasAnnouncement &&
+            nextJointChannelId == jointChannelId &&
+            nextJointRole == jointRole &&
+            nextJointServers == jointServers &&
+            nextJointBillingLocked == jointBillingLocked &&
+            nextJointOverLimitGraceEndsAt == jointOverLimitGraceEndsAt &&
+            nextExternalFreezeAt == externalFreezeAt &&
+            nextLoungeAgentId == loungeAgentId
+        ) {
+            return this
+        }
+        return copy(
+            title = nextTitle,
+            subtitle = nextSubtitle,
+            avatarLabel = nextAvatarLabel,
+            channelKind = nextChannelKind,
+            conversationKind = nextConversationKind,
+            guestVisible = nextGuestVisible,
+            archived = nextArchived,
+            hasExternalRelation = nextHasExternalRelation,
+            bridgeProvider = nextBridgeProvider,
+            bridgeSyncProblem = nextBridgeSyncProblem,
+            bridgeSyncReason = nextBridgeSyncReason,
+            hasAnnouncement = nextHasAnnouncement,
+            jointChannelId = nextJointChannelId,
+            jointRole = nextJointRole,
+            jointServers = nextJointServers,
+            jointBillingLocked = nextJointBillingLocked,
+            jointOverLimitGraceEndsAt = nextJointOverLimitGraceEndsAt,
+            externalFreezeAt = nextExternalFreezeAt,
+            loungeAgentId = nextLoungeAgentId,
+        )
+    }
+    val pending = entityState.pendingPatchOf(serverId, canonicalChannelId) ?: return this
+    if (isAgentLoungeSlug(pending.name)) return this
+    val pendingName = pending.name
+    val nextTitle =
+        when {
+            pendingName == null -> title
+            title.trim().removePrefix("#").trim() == pendingName -> title
+            else -> pendingName
+        }
+    val nextSubtitle =
+        if (pending.updateDescription) {
+            if (subtitle?.trim()?.takeIf { it.isNotEmpty() } == pending.description) subtitle else pending.description
+        } else {
+            subtitle
+        }
+    val nextAvatarLabel = if (nextTitle != title) nextTitle.take(2).uppercase() else avatarLabel
+    val nextChannelKind = pending.channelType ?: channelKind
+    val nextConversationKind =
+        when (pending.channelType) {
+            "joint" -> ConversationKind.Joint
+            "channel",
+            "private" -> ConversationKind.Channel
+            else -> conversationKind
+        }
+    val nextGuestVisible = pending.expectedVisitorVisibleFor(nextTitle) ?: guestVisible
+    val nextArchived = pending.archived ?: archived
+    val nextHasAnnouncement =
+        if (loungeAgentId.isNullOrBlank()) (pending.hasAnnouncement ?: hasAnnouncement) else hasAnnouncement
+    if (
+        nextTitle == title &&
+        nextSubtitle == subtitle &&
+        nextAvatarLabel == avatarLabel &&
+        nextChannelKind == channelKind &&
+        nextConversationKind == conversationKind &&
+        nextGuestVisible == guestVisible &&
+        nextArchived == archived &&
+        nextHasAnnouncement == hasAnnouncement
+    ) {
+        return this
+    }
+    return copy(
+        title = nextTitle,
+        subtitle = nextSubtitle,
+        avatarLabel = nextAvatarLabel,
+        channelKind = nextChannelKind,
+        conversationKind = nextConversationKind,
+        guestVisible = nextGuestVisible,
+        archived = nextArchived,
+        hasAnnouncement = nextHasAnnouncement,
+    )
+}
+
+@RaftCoreInternalApi fun SharedConversationDirectoryState.withCanonicalChannelEntities(
+    entityState: ChannelEntityStoreState,
+): SharedConversationDirectoryState {
+    if (
+        projectionsByCanonicalId.isEmpty() ||
+        (entityState.byChannel.isEmpty() && entityState.pendingPatches.isEmpty())
+    ) {
+        return this
+    }
+    var changed = false
+    val nextMap = LinkedHashMap<String, SharedConversationDirectoryProjection>(projectionsByCanonicalId.size)
+    projectionsByCanonicalId.forEach { (id, projection) ->
+        val updated = projection.withCanonicalChannelEntity(entityState)
+        if (updated !== projection) changed = true
+        nextMap[id] = updated
+    }
+    return if (!changed) this else copy(projectionsByCanonicalId = nextMap)
 }
 
 @RaftCoreInternalApi fun ConversationSummary.toCanonicalConversationDirectoryProjection(

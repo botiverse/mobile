@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -67,6 +68,7 @@ import build.raft.app.data.SharedTasksScope
 import build.raft.app.data.ThreadPendingSendFailedListing
 import build.raft.app.data.extractQuoteReplyPreviewText
 import build.raft.app.data.formatTaskConversationRef
+import build.raft.app.data.isAgentLoungeSlug
 import build.raft.app.data.parseRaftDraftChannelPlace
 import build.raft.app.data.raftSharedPreferenceStore
 import build.raft.app.model.ChannelId
@@ -177,6 +179,7 @@ internal data class RaftDraftDirectory(
     /** The Home sidebar's glyph per channel id ([activityChannelSymbolsByChannelId]). */
     val channelSymbols: Map<String, String> = emptyMap(),
     val tasks: List<TaskSummary> = emptyList(),
+    val serverPublicPageLive: Boolean = false,
 ) {
     private val channelsByJointChannelId: Map<String, HomeChannelRow> =
         channels.values
@@ -210,6 +213,7 @@ internal data class RaftDraftDirectory(
                 directMessages = home?.directMessages.orEmpty().associateBy { it.channelId.value },
                 channelSymbols = home?.activityChannelSymbolsByChannelId().orEmpty(),
                 tasks = tasks,
+                serverPublicPageLive = home?.server?.publicPageLive == true,
             )
         }
     }
@@ -971,6 +975,22 @@ private fun resolveRaftDraftOpenRequest(
 // Rows
 // ---------------------------------------------------------------------------------------------
 
+internal enum class RaftDraftCanonicalOverlayKind {
+    Channel,
+    Thread,
+    Task,
+}
+
+@Immutable
+internal data class RaftDraftCanonicalChannelOverlay(
+    val serverId: String,
+    val channelId: String,
+    val serverPublicPageLive: Boolean,
+    val kind: RaftDraftCanonicalOverlayKind,
+    val taskNumber: Int? = null,
+    val fallbackParentKind: ConversationKind? = null,
+)
+
 /** What a draft row shows. Strings are resolved by the caller ([RaftDraftRowLabels]). */
 @Immutable
 internal data class RaftDraftRowModel(
@@ -988,6 +1008,8 @@ internal data class RaftDraftRowModel(
     val isFailedSend: Boolean = false,
     /** True when this row can be removed directly from the Drafts list (failed sends and local composer drafts). */
     val canDelete: Boolean = false,
+    /** Optional non-DM channel overlay target subscribed narrowly in [RaftDraftRow]. */
+    val canonicalOverlay: RaftDraftCanonicalChannelOverlay? = null,
 )
 
 /** The localized words a draft row needs. */
@@ -1082,6 +1104,17 @@ internal fun RaftDraftEntry.toRaftDraftRowModel(directory: RaftDraftDirectory, l
                 editedAt = editedAt,
                 isFailedSend = isFailedSend,
                 canDelete = canDelete,
+                canonicalOverlay =
+                    if (!place.directMessage && lounge == null && !isAgentLoungeSlug(row?.name)) {
+                        RaftDraftCanonicalChannelOverlay(
+                            serverId = directory.serverId,
+                            channelId = place.channelId,
+                            serverPublicPageLive = directory.serverPublicPageLive,
+                            kind = RaftDraftCanonicalOverlayKind.Channel,
+                        )
+                    } else {
+                        null
+                    },
             )
         }
         is RaftDraftPlace.Thread -> {
@@ -1109,13 +1142,24 @@ internal fun RaftDraftEntry.toRaftDraftRowModel(directory: RaftDraftDirectory, l
                 editedAt = editedAt,
                 isFailedSend = isFailedSend,
                 canDelete = canDelete,
+                canonicalOverlay =
+                    if (!inDm && parentLounge == null && !isAgentLoungeSlug(parent?.name)) {
+                        RaftDraftCanonicalChannelOverlay(
+                            serverId = directory.serverId,
+                            channelId = place.parentChannelId,
+                            serverPublicPageLive = directory.serverPublicPageLive,
+                            kind = RaftDraftCanonicalOverlayKind.Thread,
+                        )
+                    } else {
+                        null
+                    },
             )
         }
         is RaftDraftPlace.Task -> {
             val task = directory.task(place.taskId, place.conversationChannelId)
             val parentId = place.parentChannelId ?: task?.channelId?.value
             val parent = directory.conversationRow(parentId)
-            val inDm = parent?.kind == ConversationKind.DirectMessage
+            val inDm = parent?.kind == ConversationKind.DirectMessage || task?.channelType.equals("dm", ignoreCase = true)
             val taskNumber = task?.taskNumber
             val ref =
                 if (taskNumber != null) {
@@ -1140,6 +1184,19 @@ internal fun RaftDraftEntry.toRaftDraftRowModel(directory: RaftDraftDirectory, l
                 editedAt = editedAt,
                 isFailedSend = isFailedSend,
                 canDelete = canDelete,
+                canonicalOverlay =
+                    if (!inDm && !parentId.isNullOrBlank() && !isAgentLoungeSlug(parent?.name ?: task?.channelName)) {
+                        RaftDraftCanonicalChannelOverlay(
+                            serverId = directory.serverId,
+                            channelId = parentId,
+                            serverPublicPageLive = directory.serverPublicPageLive,
+                            kind = RaftDraftCanonicalOverlayKind.Task,
+                            taskNumber = taskNumber,
+                            fallbackParentKind = parent?.kind,
+                        )
+                    } else {
+                        null
+                    },
             )
         }
         is RaftDraftPlace.Artifact -> {
@@ -1224,6 +1281,94 @@ private val RaftDraftDividerStart = 64.dp
  * read or unfollow, so the row has no swipe or menu.
  */
 @Composable
+private fun rememberDraftRowChannelOverlay(
+    model: RaftDraftRowModel,
+): RaftDraftRowModel {
+    val overlay = model.canonicalOverlay ?: return model
+    val source = LocalChannelEntityStore.current
+    val resolvedPair =
+        remember(source, overlay.serverId, overlay.channelId) {
+            derivedStateOf {
+                val entity = source.readEntity(overlay.serverId, overlay.channelId)
+                val pending = if (entity == null) source.readPendingPatch(overlay.serverId, overlay.channelId) else null
+                if (entity == null && pending == null) null else (entity to pending)
+            }
+        }.value ?: return model
+    val entity = resolvedPair.first
+    val pending = resolvedPair.second
+    if (entity?.loungeAgentId != null) return model
+    val resolvedName = (entity?.name ?: pending?.name)?.takeIf { it.isNotBlank() && !isAgentLoungeSlug(it) }
+    val resolvedKind =
+        entity?.conversationKind
+            ?: when (pending?.channelType) {
+                "joint" -> ConversationKind.Joint
+                "channel", "private" -> ConversationKind.Channel
+                else -> overlay.fallbackParentKind
+            }
+    val resolvedSymbol =
+        when {
+            entity != null -> entity.raftChannelKindGlyph(overlay.serverPublicPageLive).symbol
+            pending?.channelType != null ->
+                raftChannelKindGlyph(
+                    channelType = pending.channelType,
+                    onPublicPage =
+                        build.raft.app.components.channelOnPublicPage(
+                            serverPublicPageLive = overlay.serverPublicPageLive,
+                            channelKind = pending.channelType,
+                            guestVisible = pending.expectedVisitorVisibleFor(resolvedName.orEmpty()) ?: false,
+                            archived = pending.archived ?: false,
+                        ),
+                ).symbol
+            else -> model.leading.channelSymbol
+        }
+    val nextLeading =
+        if (resolvedSymbol != model.leading.channelSymbol) {
+            model.leading.copy(channelSymbol = resolvedSymbol)
+        } else {
+            model.leading
+        }
+    val nextLeadingLabel = resolvedName ?: model.leadingLabel
+    return when (overlay.kind) {
+        RaftDraftCanonicalOverlayKind.Channel ->
+            model.copy(
+                leading = nextLeading,
+                leadingLabel = nextLeadingLabel,
+                title = resolvedName ?: model.title,
+            )
+        RaftDraftCanonicalOverlayKind.Thread -> {
+            val nextTitle =
+                if (resolvedName != null) {
+                    stringResource(Res.string.drafts_row_thread_in, "#$resolvedName")
+                } else {
+                    model.title
+                }
+            model.copy(
+                leading = nextLeading,
+                leadingLabel = nextLeadingLabel,
+                title = nextTitle,
+            )
+        }
+        RaftDraftCanonicalOverlayKind.Task -> {
+            val nextPrefix =
+                if (resolvedName != null) {
+                    val ref =
+                        overlay.taskNumber?.let { number ->
+                            formatTaskConversationRef(number, resolvedName, resolvedKind)
+                        } ?: "#$resolvedName"
+                    stringResource(Res.string.activity_list_thread_channel, ref)
+                } else {
+                    model.prefix
+                }
+            model.copy(
+                leading = nextLeading,
+                leadingLabel = nextLeadingLabel,
+                prefix = nextPrefix,
+            )
+        }
+    }
+}
+
+@Composable
 internal fun RaftDraftRow(
     model: RaftDraftRowModel,
     divider: Boolean,
@@ -1234,6 +1379,7 @@ internal fun RaftDraftRow(
     modifier: Modifier = Modifier,
     onDelete: (() -> Unit)? = null,
 ) {
+    val model = rememberDraftRowChannelOverlay(model)
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val hairline = colors.lineHairline

@@ -72,6 +72,7 @@ import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.compositionLocalOf
@@ -248,6 +249,9 @@ internal data class ActivityConversationListContext(
      * live replies, seen watermarks, and locally deleted-for-me reply ids; empty when flag is OFF.
      */
     val latestRepliesState: ActivityLatestRepliesState = ActivityLatestRepliesState(),
+    /** Canonical server id & public-page flag for narrow leaf `LocalChannelEntityStore` subscriptions. */
+    val serverId: String? = null,
+    val serverPublicPageLive: Boolean = false,
 ) {
     /**
      * O(1) index of [dmPeersByChannelId] keyed by [ActivityConversationDmPeer.peerId] (first peer
@@ -331,6 +335,8 @@ internal fun HomeSnapshot?.toActivityConversationListContext(activityServerId: S
         loungesByChannelId = snapshot.activityLoungesByChannelId(),
         liveAgentNamesById = liveAgentNamesById,
         jointChannelIds = snapshot.activityJointChannelIds(),
+        serverId = snapshot.server.id.value,
+        serverPublicPageLive = snapshot.server.publicPageLive,
     )
 }
 
@@ -1003,6 +1009,146 @@ internal fun InboxItem.activityConversationRowModel(
                 dmPeersByPeerId = dmPeersByPeerId,
             ),
     )
+}
+
+/**
+ * Narrow leaf overlay for an Activity row subscribing to [LocalChannelEntityStore] for the row's
+ * non-DM channel (or thread/task/object parent channel). Strictly returns [model] unchanged when
+ * the row is a DM, DM reply thread, Agent Lounge, System row, has no target channel id, or has no
+ * canonical entity/pending patch in [LocalChannelEntityStore] (preserving standalone fixtures).
+ */
+@Composable
+internal fun rememberActivityRowChannelOverlay(
+    item: InboxItem,
+    model: ActivityConversationRowModel,
+    serverId: String?,
+    serverPublicPageLive: Boolean,
+): ActivityConversationRowModel {
+    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return model
+    if (
+        item.isActivityDirectMessageConversation() ||
+        model.threadInDirectMessage ||
+        (item.kind == InboxItemKind.Thread && item.parentChannelType.equals("dm", ignoreCase = true)) ||
+        model.lounge != null ||
+        item.loungeAgent != null ||
+        item.kind == InboxItemKind.System
+    ) {
+        return model
+    }
+    val targetChannelId =
+        when (item.kind) {
+            InboxItemKind.Thread ->
+                item.parentChannelId
+                    ?.value
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && !isAgentLoungeSlug(item.parentChannelName) }
+            InboxItemKind.Object ->
+                item.activityObject
+                    ?.takeIf {
+                        it.homeKind == "channel" &&
+                            it.homeLoungeAgent == null &&
+                            !isAgentLoungeSlug(it.homeLabel)
+                    }
+                    ?.homeChannelId
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            InboxItemKind.Channel,
+            InboxItemKind.MentionAction ->
+                item.channelId.value.trim().takeIf { it.isNotEmpty() && !isAgentLoungeSlug(item.channelName) }
+            else -> null
+        } ?: return model
+    val source = LocalChannelEntityStore.current
+    val resolvedPair =
+        remember(source, cleanServerId, targetChannelId) {
+            derivedStateOf {
+                val entity = source.readEntity(cleanServerId, targetChannelId)
+                val pending = if (entity == null) source.readPendingPatch(cleanServerId, targetChannelId) else null
+                if (entity == null && pending == null) null else (entity to pending)
+            }
+        }.value ?: return model
+    val entity = resolvedPair.first
+    val pending = resolvedPair.second
+    if (entity?.loungeAgentId != null) return model
+    val resolvedName = entity?.name ?: pending?.name
+    val resolvedType = entity?.channelType ?: pending?.channelType
+    val resolvedKind =
+        entity?.conversationKind
+            ?: when (resolvedType) {
+                "joint" -> ConversationKind.Joint
+                "channel",
+                "private" -> ConversationKind.Channel
+                else -> if (item.kind == InboxItemKind.Thread) item.parentChannelKind else item.channelKind
+            }
+    val resolvedSymbol =
+        when {
+            entity != null -> entity.raftChannelKindGlyph(serverPublicPageLive).symbol
+            pending != null -> {
+                val effectiveType = resolvedType ?: if (item.kind == InboxItemKind.Thread) item.parentChannelType else item.channelType
+                val effectiveName = resolvedName ?: if (item.kind == InboxItemKind.Thread) item.parentChannelName.orEmpty() else item.channelName
+                val effectiveGuestVisible = pending.expectedVisitorVisibleFor(effectiveName) ?: false
+                val effectiveArchived = pending.archived ?: false
+                raftChannelKindGlyph(
+                    channelType = effectiveType,
+                    onPublicPage =
+                        build.raft.app.components.channelOnPublicPage(
+                            serverPublicPageLive = serverPublicPageLive,
+                            channelKind = effectiveType,
+                            guestVisible = effectiveGuestVisible,
+                            archived = effectiveArchived,
+                        ),
+                ).symbol
+            }
+            else -> model.channelSymbol
+        }
+    return when (item.kind) {
+        InboxItemKind.Object -> {
+            val line = model.objectLine ?: return model
+            val nextHome = resolvedName?.let { "#$it" } ?: line.home
+            val nextAvatar =
+                line.avatar?.let { avatar ->
+                    val joint = resolvedKind == ConversationKind.Joint
+                    if (avatar.jointSurface == joint) avatar else avatar.copy(jointSurface = joint)
+                }
+            if (nextHome == line.home && nextAvatar == line.avatar) {
+                model
+            } else {
+                model.copy(objectLine = line.copy(home = nextHome, avatar = nextAvatar))
+            }
+        }
+        InboxItemKind.Thread -> {
+            val nextLabel =
+                if (resolvedName != null) {
+                    if (model.taskConversation && !item.taskConversation?.taskTitle.isNullOrBlank()) {
+                        item.taskNumber?.let { number ->
+                            formatTaskConversationRef(
+                                taskNumber = number,
+                                channelName = resolvedName,
+                                parentKind = resolvedKind,
+                            )
+                        } ?: model.threadChannelLabel
+                    } else {
+                        "#$resolvedName"
+                    }
+                } else {
+                    model.threadChannelLabel
+                }
+            if (nextLabel == model.threadChannelLabel && resolvedSymbol == model.channelSymbol) {
+                model
+            } else {
+                model.copy(threadChannelLabel = nextLabel, channelSymbol = resolvedSymbol)
+            }
+        }
+        InboxItemKind.Channel,
+        InboxItemKind.MentionAction -> {
+            val nextTitle = resolvedName?.let(::RaftMarkdownPreview) ?: model.title
+            if (nextTitle == model.title && resolvedSymbol == model.channelSymbol) {
+                model
+            } else {
+                model.copy(title = nextTitle, channelSymbol = resolvedSymbol)
+            }
+        }
+        else -> model
+    }
 }
 
 /**

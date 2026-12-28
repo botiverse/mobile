@@ -105,6 +105,7 @@ class SharedArtifactSummaryStore @RaftCoreInternalApi constructor(
     private val currentAccountId: () -> String? = { null },
     /** Fixtures only: answers already kept. */
     initialState: SharedArtifactSummaryState = SharedArtifactSummaryState(),
+    private val channelEntityStore: SharedChannelEntityStore? = null,
 ) {
     private val mutableState = MutableStateFlow(initialState)
     val state: StateFlow<SharedArtifactSummaryState> = mutableState.asStateFlow()
@@ -119,6 +120,60 @@ class SharedArtifactSummaryStore @RaftCoreInternalApi constructor(
     /** Not sent yet, per Server, in order. */
     private val pending = LinkedHashMap<String, LinkedHashMap<String, ArtifactLinkTarget>>()
     private var flushScheduled = false
+    private var channelEntityObserveJob: kotlinx.coroutines.Job? = null
+
+    init {
+        if (channelEntityStore != null) {
+            channelEntityObserveJob =
+                scope.launch {
+                    channelEntityStore.state.collect { entityState ->
+                        applyCanonicalChannelEntities(entityState)
+                    }
+                }
+        }
+    }
+
+    /** Stops observing [channelEntityStore] (used by scoped fixtures/tests). */
+    fun clearChannelEntityObserver() {
+        channelEntityObserveJob?.cancel()
+        channelEntityObserveJob = null
+    }
+
+    private fun ArtifactSummaryAnswer.overlayCanonicalChannels(
+        serverId: String,
+        entityState: ChannelEntityStoreState? = channelEntityStore?.state?.value,
+    ): ArtifactSummaryAnswer {
+        if (this !is ArtifactSummaryAnswer.Ok || entityState == null) return this
+        val patched = summary.withCanonicalChannelEntities(serverId, entityState)
+        return if (patched === summary) this else ArtifactSummaryAnswer.Ok(patched)
+    }
+
+    private fun applyCanonicalChannelEntities(entityState: ChannelEntityStoreState) {
+        if (entityState.isEmpty()) return
+        val touchedServers = entityState.touchedServerIds()
+        synchronized(lock) {
+            mutableState.update { state ->
+                if (state.entries.isEmpty()) return@update state
+                var changed = false
+                val nextEntries =
+                    state.entries.mapValues { (key, entry) ->
+                        val sep = key.indexOf('\u0000')
+                        if (sep <= 0) return@mapValues entry
+                        val serverId = key.substring(0, sep)
+                        if (serverId !in touchedServers) return@mapValues entry
+                        val ok = entry.answer as? ArtifactSummaryAnswer.Ok ?: return@mapValues entry
+                        val patched = ok.summary.withCanonicalChannelEntities(serverId, entityState)
+                        if (patched === ok.summary) return@mapValues entry
+                        changed = true
+                        entry.copy(
+                            answer = ArtifactSummaryAnswer.Ok(patched),
+                            expiresAtMillis = Long.MIN_VALUE,
+                        )
+                    }
+                if (changed) state.copy(entries = nextEntries) else state
+            }
+        }
+    }
 
     /** One message's answers, emitted only when they change: the selector a row collects. */
     fun answersFlow(serverId: String, targets: List<ArtifactLinkTarget>): Flow<Map<String, ArtifactSummaryAnswer>> =
@@ -213,7 +268,7 @@ class SharedArtifactSummaryStore @RaftCoreInternalApi constructor(
             attempted += key
             if (record == null) continue
             val parsed = parsePersistedArtifactSummaryEntry(record.rawEntryJson) ?: continue
-            hydrated[key] = parsed
+            hydrated[key] = parsed.overlayCanonicalChannels(serverId)
         }
         synchronized(lock) {
             if (currentAccountId()?.trim() != accountId) return
@@ -251,7 +306,7 @@ class SharedArtifactSummaryStore @RaftCoreInternalApi constructor(
             val diskKey = resource.key(accountId, serverId, target.key) ?: continue
             val record = runCatchingPreservingCancellation { resource.read(diskKey) }.getOrNull() ?: continue
             val parsed = parsePersistedArtifactSummaryEntry(record.rawEntryJson) ?: continue
-            hydrated[artifactSummaryKey(serverId, target)] = parsed
+            hydrated[artifactSummaryKey(serverId, target)] = parsed.overlayCanonicalChannels(serverId)
         }
         if (hydrated.isEmpty()) return
         synchronized(lock) {
@@ -469,7 +524,8 @@ class SharedArtifactSummaryStore @RaftCoreInternalApi constructor(
                 val entries = LinkedHashMap(state.entries)
                 for (target in targets) {
                     // A reference the answer leaves out: unavailable (web loader).
-                    val answer = answersWithRaw[target.key]?.first ?: ArtifactSummaryAnswer.Unavailable
+                    val rawAnswer = answersWithRaw[target.key]?.first ?: ArtifactSummaryAnswer.Unavailable
+                    val answer = rawAnswer.overlayCanonicalChannels(serverId)
                     val ttl = if (answer is ArtifactSummaryAnswer.Ok) okTtlMillis else unavailableTtlMillis
                     val key = artifactSummaryKey(serverId, target)
                     entries.remove(key)

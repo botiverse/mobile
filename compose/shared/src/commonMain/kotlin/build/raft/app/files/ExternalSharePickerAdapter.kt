@@ -96,9 +96,12 @@ internal fun ExternalShareState.SelectingTargets.toExternalShareServerSwitcherIt
 internal fun ExternalShareState.SelectingTargets.toExternalSharePickerSurface(
     queryOverride: String = query
 ): ExternalSharePickerSurface {
-    val items = targets.map { it.toRaftForwardTargetPickerItem() }
-    val conversationItems = conversationTargets.map { it.toRaftForwardTargetPickerItem() }
-    val selected = selectedTargets.map { it.toRaftForwardTargetPickerItem() }
+    val publicPageLiveByServerId = serverOptions.associate { it.id to it.publicPageLive }
+    val items = targets.map { it.toRaftForwardTargetPickerItem(serverPublicPageLive = publicPageLiveByServerId[it.serverId.value] == true) }
+    val conversationItems =
+        conversationTargets.map { it.toRaftForwardTargetPickerItem(serverPublicPageLive = publicPageLiveByServerId[it.serverId.value] == true) }
+    val selected =
+        selectedTargets.map { it.toRaftForwardTargetPickerItem(serverPublicPageLive = publicPageLiveByServerId[it.serverId.value] == true) }
     val queryPending = queryOverride != query
     return ExternalSharePickerSurface(
         picker =

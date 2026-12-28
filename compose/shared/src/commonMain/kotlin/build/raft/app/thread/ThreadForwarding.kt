@@ -697,7 +697,9 @@ private fun String?.threadForwardSelectionModeLabel(): String =
         else -> ThreadForwardSelectionMode.Merged.label
     }
 
-internal fun ForwardMessageTarget.toRaftForwardTargetPickerItem(): RaftForwardTargetPickerItem<ForwardMessageTarget> =
+internal fun ForwardMessageTarget.toRaftForwardTargetPickerItem(
+    serverPublicPageLive: Boolean = false,
+): RaftForwardTargetPickerItem<ForwardMessageTarget> =
     RaftForwardTargetPickerItem(
         stableKey = threadForwardSelectionKey(),
         // A Lounge row reads "{Name}'s Lounge" (its title is the agent's name, never the slug).
@@ -718,6 +720,7 @@ internal fun ForwardMessageTarget.toRaftForwardTargetPickerItem(): RaftForwardTa
         current = current && isForwardConversationTarget(),
         payload = this,
         channelId = channelId?.value?.takeIf { forwardTargetVisualKind().channelType() != null },
+        serverPublicPageLive = serverPublicPageLive,
         agentSide = agentSide,
     )
 

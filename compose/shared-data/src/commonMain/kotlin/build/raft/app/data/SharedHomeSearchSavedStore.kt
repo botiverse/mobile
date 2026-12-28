@@ -58,6 +58,7 @@ private const val SearchDebounceMillis = 250L
     private val freshness: Flow<RaftFreshnessEvent> = RaftFreshnessSignal.events,
     private val freshnessNowMillis: () -> Long = ::raftForegroundGateNowMillis,
     private val freshnessLiveConnectionToken: (serverId: String) -> Long? = RaftRealtimeConnectionCauses::liveConnectionToken,
+    private val channelEntityStore: SharedChannelEntityStore? = null,
 ) {
     private data class SavedFreshnessObserver(
         val serverId: String?,
@@ -100,6 +101,7 @@ private const val SearchDebounceMillis = 250L
     private var savedServerScopeJob: Job? = null
     private var authEventsJob: Job? = null
     private var initialServerOwnerJob: Job? = null
+    private var channelEntityObserveJob: Job? = null
     private val savedFreshnessObservers = mutableMapOf<Any, SavedFreshnessObserver>()
     private var savedFreshnessObserveJob: Job? = null
     private var savedFreshnessObservedServerId: String? = null
@@ -207,6 +209,64 @@ private const val SearchDebounceMillis = 250L
                     .distinctUntilChanged()
                     .collect { followed -> followed?.first?.let(::followMemberDirectory) }
             }
+        }
+        channelEntityStore?.let { entityStore ->
+            channelEntityObserveJob =
+                scope.launch {
+                    entityStore.state.collect { entityState ->
+                        applyCanonicalChannelEntities(entityState)
+                    }
+                }
+        }
+    }
+
+    private fun List<InboxItem>.overlayCanonicalChannels(serverId: String?): List<InboxItem> {
+        val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return this
+        val entityState = channelEntityStore?.state?.value ?: return this
+        if (isEmpty() || entityState.isEmpty()) return this
+        var changed = false
+        val mapped =
+            map { item ->
+                val patched = item.withCanonicalChannelEntities(cleanServerId, entityState)
+                if (patched !== item) changed = true
+                patched
+            }
+        return if (changed) mapped else this
+    }
+
+    private fun applyCanonicalChannelEntities(entityState: ChannelEntityStoreState) {
+        if (entityState.isEmpty()) return
+        val current = _state.value
+        val savedServerId = savedOwner?.serverId?.value ?: savedSyncOwner?.serverId?.value
+        var savedChanged = false
+        val nextSaved =
+            if (!savedServerId.isNullOrBlank() && current.saved.items.isNotEmpty()) {
+                val mapped =
+                    current.saved.items.map { item ->
+                        val patched = item.withCanonicalChannelEntities(savedServerId, entityState)
+                        if (patched !== item) savedChanged = true
+                        patched
+                    }
+                if (savedChanged) current.saved.copy(items = mapped) else current.saved
+            } else {
+                current.saved
+            }
+        val searchServerId = searchServerOwner?.serverId?.value ?: current.search.serverId
+        var searchChanged = false
+        val nextSearch =
+            if (!searchServerId.isNullOrBlank() && current.search.items.isNotEmpty()) {
+                val mapped =
+                    current.search.items.map { item ->
+                        val patched = item.withCanonicalChannelEntities(searchServerId, entityState)
+                        if (patched !== item) searchChanged = true
+                        patched
+                    }
+                if (searchChanged) current.search.copy(items = mapped) else current.search
+            } else {
+                current.search
+            }
+        if (savedChanged || searchChanged) {
+            _state.value = current.copy(saved = nextSaved, search = nextSearch)
         }
     }
 
@@ -573,6 +633,8 @@ private const val SearchDebounceMillis = 250L
         authEventsJob = null
         savedServerScopeJob?.cancel()
         savedServerScopeJob = null
+        channelEntityObserveJob?.cancel()
+        channelEntityObserveJob = null
         savedFreshnessObserveJob?.cancel()
         savedFreshnessObserveJob = null
         savedFreshnessObservers.clear()
@@ -923,7 +985,11 @@ private const val SearchDebounceMillis = 250L
                                         }
                                     mergedById[id] = hydratedItem
                                 }
-                                val mergedItems = mergedById.values.toList().sortedCanonicalSaved(savedSyncState.entries)
+                                val mergedItems =
+                                    mergedById.values
+                                        .toList()
+                                        .sortedCanonicalSaved(savedSyncState.entries)
+                                        .overlayCanonicalChannels(owner.serverId.value)
                                 val nextTotalCount =
                                     if (savedSyncCompleteSnapshot && !current.hasMore) {
                                         savedSyncState.entries.keys.count { MessageId(it) !in pendingSavedUnsaves }
@@ -1267,15 +1333,16 @@ private const val SearchDebounceMillis = 250L
                     fun seedStandIn(cached: SharedHomeSavedPanelState) {
                         if (seeded || !isActiveSavedRequest(requestToken)) return
                         seeded = true
-                        synchronizeSavedOrderRanks(cached.items, replace = true)
+                        val overlaidCachedItems = cached.items.overlayCanonicalChannels(serverId.value)
+                        synchronizeSavedOrderRanks(overlaidCachedItems, replace = true)
                         _state.value =
                             _state.value.copy(
                                 saved =
                                     cached.copy(
-                                        items = cached.items.withoutSavedMessages(excludedMessageIds),
-                                        totalCount = cached.totalCount.withExcludedSavedCount(cached.items, excludedMessageIds),
+                                        items = overlaidCachedItems.withoutSavedMessages(excludedMessageIds),
+                                        totalCount = cached.totalCount.withExcludedSavedCount(overlaidCachedItems, excludedMessageIds),
                                         loaded = true,
-                                        empty = cached.items.isEmpty(),
+                                        empty = overlaidCachedItems.isEmpty(),
                                         loading = false,
                                         refreshing = !silent,
                                         pullRefreshing = false,
@@ -1918,7 +1985,8 @@ private const val SearchDebounceMillis = 250L
                 saved =
                     when (result) {
                         is DataResult.Content -> {
-                            val pageItems: List<InboxItem> = result.data.items
+                            val pageItems: List<InboxItem> =
+                                result.data.items.overlayCanonicalChannels(owner.serverId.value)
                             synchronizeSavedOrderRanks(pageItems, replace = !append)
                             val visiblePageItems = pageItems.withoutSavedMessages(excludedMessageIds)
                             val items =
@@ -2005,7 +2073,9 @@ private const val SearchDebounceMillis = 250L
         val updated =
             when (result) {
                 is DataResult.Content -> {
-                    val pageItems: List<InboxItem> = result.data.items
+                    val searchServerId = searchServerOwner?.serverId?.value ?: current.serverId
+                    val pageItems: List<InboxItem> =
+                        result.data.items.overlayCanonicalChannels(searchServerId)
                     val items =
                         if (append) {
                             (current.items + pageItems).distinctBy { item: InboxItem -> item.key }
@@ -2262,6 +2332,7 @@ private const val SearchDebounceMillis = 250L
         val items =
             if (restored) {
                 (current.items + mutation.item).sortedBySavedOrderRank()
+                    .overlayCanonicalChannels(mutation.owner.serverId.value)
             } else {
                 current.items
             }
@@ -2404,8 +2475,9 @@ private fun DataResult<SavedListRecord>.asSavedSnapshotFailure(): DataResult<Sav
  */
 class SharedHomeSavedStateCache @RaftCoreInternalApi constructor(
     @RaftCoreInternalApi val savedList: RaftOfflineResource<Unit, SavedListRecord>?,
+    private val channelEntityStore: SharedChannelEntityStore? = null,
 ) {
-    constructor() : this(null)
+    constructor() : this(null, null)
 
     private var ownerKey: String? = null
     private var state: SharedHomeSavedPanelState? = null
@@ -2421,8 +2493,21 @@ class SharedHomeSavedStateCache @RaftCoreInternalApi constructor(
         _writeRevision.value += 1
     }
 
-    fun read(serverId: String, userId: String): SharedHomeSavedPanelState? =
-        state.takeIf { ownerKey == savedStateCacheKey(serverId, userId) }
+    fun read(serverId: String, userId: String): SharedHomeSavedPanelState? {
+        val cached = state.takeIf { ownerKey == savedStateCacheKey(serverId, userId) } ?: return null
+        val entityState = channelEntityStore?.state?.value ?: return cached
+        if (cached.items.isEmpty() || entityState.isEmpty()) {
+            return cached
+        }
+        var changed = false
+        val mapped =
+            cached.items.map { item ->
+                val patched = item.withCanonicalChannelEntities(serverId, entityState)
+                if (patched !== item) changed = true
+                patched
+            }
+        return if (changed) cached.copy(items = mapped) else cached
+    }
 
     fun write(serverId: String, userId: String?, state: SharedHomeSavedPanelState) {
         if (!state.loaded) return
@@ -2647,6 +2732,7 @@ class SharedHomeSearchSavedViewModel(
     readReceiptOwnerFactory: ((String, String) -> ReadReceiptOwner)? = null,
     diagnosticsLogger: (String) -> Unit = {},
     private val onStoreReady: ((SharedHomeSearchSavedStore) -> () -> Unit)? = null,
+    channelEntityStore: SharedChannelEntityStore? = null,
 ) : ViewModel() {
     private var unregisterStore: (() -> Unit)? = null
     private val storeDelegate =
@@ -2665,6 +2751,7 @@ class SharedHomeSearchSavedViewModel(
                 diagnosticsLogger = diagnosticsLogger,
                 personalizationRepository =
                     PersistentSearchPersonalizationRepository(raftSharedPreferenceStore()),
+                channelEntityStore = channelEntityStore,
             ).also { created ->
                 unregisterStore = onStoreReady?.invoke(created)
             }

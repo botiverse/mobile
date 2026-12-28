@@ -255,11 +255,12 @@ internal fun HomeSearchOverlayBody(
     loadingMore: Boolean = false,
     onContinueSearching: () -> Unit = {},
     onHistoryUpgrade: (() -> Unit)? = null,
-    artifactsContext: HomeSearchArtifactsContext = HomeSearchArtifactsContext(query, null, timeContext),
+    artifactsContext: HomeSearchArtifactsContext = HomeSearchArtifactsContext(query, null, timeContext, serverId = cacheServerId),
     onArtifactsIntent: (SearchArtifactsIntent) -> Unit = {},
     onOpenArtifact: (SearchArtifactHit) -> Unit = {},
     onCoreGroupsIntent: (SearchCoreGroupsIntent) -> Unit = {},
     coreGroupsError: ScreenError? = null,
+    serverPublicPageLive: Boolean = false,
 ) {
     val entries = remember(content) { content.entries() }
     val messageHighlightQuery = remember(query) { toMessageSearchQuery(query) }
@@ -278,9 +279,9 @@ internal fun HomeSearchOverlayBody(
                 HomeSearchOverlayEntry.RecentHeading ->
                     RaftSearchSectionHeader(stringResource(Res.string.search_overlay_recent_conversations), icon = RaftGlyph.Clock)
                 is HomeSearchOverlayEntry.Recent ->
-                    OverlayEntityRow(entry.result, "", selected, agentStatusResolver, memberAvatarResolver) { onOpenEntity(entry.result) }
+                    OverlayEntityRow(entry.result, "", selected, agentStatusResolver, memberAvatarResolver, cacheServerId, serverPublicPageLive) { onOpenEntity(entry.result) }
                 is HomeSearchOverlayEntry.Exact ->
-                    OverlayEntityRow(entry.result, query, selected, agentStatusResolver, memberAvatarResolver) { onOpenEntity(entry.result) }
+                    OverlayEntityRow(entry.result, query, selected, agentStatusResolver, memberAvatarResolver, cacheServerId, serverPublicPageLive) { onOpenEntity(entry.result) }
                 HomeSearchOverlayEntry.SearchFor ->
                     RaftSearchResultRow(
                         onClick = onOpenFullResults,
@@ -307,7 +308,7 @@ internal fun HomeSearchOverlayBody(
                             },
                     )
                 is HomeSearchOverlayEntry.Entity ->
-                    OverlayEntityRow(entry.result, query, selected, agentStatusResolver, memberAvatarResolver) { onOpenEntity(entry.result) }
+                    OverlayEntityRow(entry.result, query, selected, agentStatusResolver, memberAvatarResolver, cacheServerId, serverPublicPageLive) { onOpenEntity(entry.result) }
                 is HomeSearchOverlayEntry.EntitiesMore ->
                     HomeSearchEntityGroupMore(entry.group) { entry.group.id.loadMoreIntent()?.let(onCoreGroupsIntent) }
                 is HomeSearchOverlayEntry.ArtifactsHeading -> HomeSearchArtifactsHeading(entry.state, overlay = true)
@@ -383,6 +384,8 @@ private fun OverlayEntityRow(
     selected: Boolean,
     agentStatusResolver: RaftAgentStatusResolver,
     memberAvatarResolver: RaftMemberAvatarResolver,
+    cacheServerId: String? = null,
+    serverPublicPageLive: Boolean = false,
     onOpen: () -> Unit,
 ) {
     Box(Modifier.raftSearchRowSelected(selected)) {
@@ -392,6 +395,8 @@ private fun OverlayEntityRow(
             selected = selected,
             agentStatusResolver = agentStatusResolver,
             memberAvatarResolver = memberAvatarResolver,
+            cacheServerId = cacheServerId,
+            serverPublicPageLive = serverPublicPageLive,
             onOpen = onOpen,
         )
     }
@@ -432,7 +437,7 @@ internal fun HomeSearchOverlayPanel(
     incompleteNote: String? = null,
     onHistoryUpgrade: (() -> Unit)? = null,
     artifacts: SearchArtifactsState? = null,
-    artifactsContext: HomeSearchArtifactsContext = HomeSearchArtifactsContext(state.query, null, timeContext),
+    artifactsContext: HomeSearchArtifactsContext = HomeSearchArtifactsContext(state.query, null, timeContext, serverId = cacheServerId),
     onArtifactsIntent: (SearchArtifactsIntent) -> Unit = {},
     onOpenArtifact: (SearchArtifactHit) -> Unit = {},
     coreGroupsNote: HomeSearchCoreGroupsNote? = null,
@@ -440,6 +445,8 @@ internal fun HomeSearchOverlayPanel(
     onCoreGroupsIntent: (SearchCoreGroupsIntent) -> Unit = {},
 ) {
     val typed = state.query.isNotBlank()
+    val serverPublicPageLive =
+        (homeState.content as? build.raft.app.data.SharedHomeContentState.Content)?.snapshot?.server?.publicPageLive == true
     val entityResults = entityGroups.results
     val channelLabel = stringResource(Res.string.search_entity_channel)
     val dmLabel = stringResource(Res.string.search_entity_dm)
@@ -597,6 +604,7 @@ internal fun HomeSearchOverlayPanel(
                 modifier = Modifier.weight(1f),
                 loadingMore = state.loadingMore,
                 onContinueSearching = onContinueSearching,
+                serverPublicPageLive = serverPublicPageLive,
                 onHistoryUpgrade =
                     onHistoryUpgrade?.let { upgrade ->
                         {

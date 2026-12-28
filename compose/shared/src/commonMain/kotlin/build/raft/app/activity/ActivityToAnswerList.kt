@@ -769,13 +769,18 @@ private fun toAnswerWhereLabel(conversation: ToAnswerConversation): String {
 }
 
 @Composable
-private fun ToAnswerWhereIcon(conversationType: String) {
+private fun ToAnswerWhereIcon(
+    conversationType: String,
+    channelGlyph: RaftChannelKindGlyph? = null,
+) {
     when (conversationType.lowercase()) {
         "dm" -> RaftConversationKindIcon(RaftConversationKindGlyph.DirectMessage, size = 12.dp)
         "thread" -> RaftConversationKindIcon(RaftConversationKindGlyph.Thread, size = 12.dp)
         "task" -> RaftContentLucideIcon(RaftLucideIconName.ListTodo, size = 12.dp)
-        "private" -> RaftContentLucideIcon(RaftLucideIconName.Private, size = 12.dp)
-        else -> RaftContentLucideIcon(RaftLucideIconName.Hash, size = 12.dp)
+        else -> {
+            val glyph = channelGlyph ?: raftChannelKindGlyph(conversationType)
+            RaftContentLucideIcon(glyph.iconName, size = 12.dp)
+        }
     }
 }
 
@@ -816,6 +821,7 @@ internal fun ActivityToAnswerList(
     onCloseCard: ((ToAnswerItem) -> Unit)? = null,
     closingMessageIds: Set<String> = emptySet(),
     active: Boolean = true,
+    serverPublicPageLive: Boolean = false,
 ) {
     RaftScrollFrameSignalEffect(list = "activity") { active && listState.isScrollInProgress }
     val layout = activityRowLayout
@@ -1000,6 +1006,8 @@ internal fun ActivityToAnswerList(
                             timeContext = timeContext,
                             nowEpochMillis = nowEpochMillis,
                             displayLocale = displayLocale,
+                            serverId = state.serverId,
+                            serverPublicPageLive = serverPublicPageLive,
                             layout = layout,
                             onOpen = onOpenItem,
                             selected = item.messageId == selectedMessageId,
@@ -1054,6 +1062,8 @@ internal fun ActivityToAnswerRow(
     timeContext: RaftTimeContext?,
     nowEpochMillis: Long,
     displayLocale: String,
+    serverId: String? = null,
+    serverPublicPageLive: Boolean = false,
     layout: ActivityRowLayout = activityRowLayout,
     onOpen: (ToAnswerItem) -> Unit,
     modifier: Modifier = Modifier,
@@ -1095,7 +1105,89 @@ internal fun ActivityToAnswerRow(
             emptyList()
         }
     val requesterName = item.requester?.name?.takeIf { it.isNotBlank() } ?: stringResource(Res.string.activity_to_answer_requester_gone)
-    val whereText = toAnswerWhereLabel(item.conversation)
+    val convTypeLower = item.conversation.type.lowercase()
+    val canonicalTargetId =
+        when (convTypeLower) {
+            "dm" -> null
+            "thread",
+            "task" ->
+                item.conversation.parent
+                    ?.takeIf { !it.type.equals("dm", ignoreCase = true) }
+                    ?.id
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            else -> item.conversation.id.trim().takeIf { it.isNotEmpty() }
+        }
+    val fallbackName =
+        if (convTypeLower == "thread" || convTypeLower == "task") {
+            item.conversation.parent?.name.orEmpty()
+        } else {
+            item.conversation.name
+        }
+    val fallbackType =
+        if (convTypeLower == "thread" || convTypeLower == "task") {
+            item.conversation.parent?.type
+        } else {
+            item.conversation.type
+        }
+    val isLoungeConversation = build.raft.app.data.isAgentLoungeSlug(fallbackName)
+    val canonicalEntity =
+        if (serverId != null && canonicalTargetId != null && !isLoungeConversation) {
+            rememberChannelEntity(serverId = serverId, channelId = canonicalTargetId)
+        } else {
+            null
+        }
+    val canonicalChannelDisplay =
+        if (
+            serverId != null &&
+            canonicalTargetId != null &&
+            !isLoungeConversation &&
+            canonicalEntity?.loungeAgentId == null &&
+            !build.raft.app.data.isAgentLoungeSlug(canonicalEntity?.name)
+        ) {
+            rememberChannelDisplay(
+                serverId = serverId,
+                channelId = canonicalTargetId,
+                fallbackName = fallbackName,
+                fallbackType = fallbackType,
+            ).takeUnless { build.raft.app.data.isAgentLoungeSlug(it.name) }
+        } else {
+            null
+        }
+    val resolvedConversation =
+        if (canonicalChannelDisplay != null && (canonicalChannelDisplay.isCanonicalLoaded || canonicalChannelDisplay.name.isNotBlank())) {
+            when (convTypeLower) {
+                "thread",
+                "task" -> {
+                    val parent = item.conversation.parent
+                    if (parent != null) {
+                        item.conversation.copy(
+                            parent =
+                                parent.copy(
+                                    name = canonicalChannelDisplay.name.ifBlank { parent.name },
+                                    type = canonicalChannelDisplay.channelType,
+                                ),
+                        )
+                    } else {
+                        item.conversation
+                    }
+                }
+                else ->
+                    item.conversation.copy(
+                        name = canonicalChannelDisplay.name.ifBlank { item.conversation.name },
+                        type = canonicalChannelDisplay.channelType,
+                    )
+            }
+        } else {
+            item.conversation
+        }
+    val resolvedChannelGlyph =
+        if (canonicalChannelDisplay != null && convTypeLower != "dm" && convTypeLower != "thread" && convTypeLower != "task") {
+            canonicalChannelDisplay.kindGlyph(serverPublicPageLive)
+        } else {
+            null
+        }
+    val whereText = toAnswerWhereLabel(resolvedConversation)
     val kindLabel = item.kind.localizedLabel()
     val addresseeLabel =
         when (item.addressee) {
@@ -1246,7 +1338,7 @@ internal fun ActivityToAnswerRow(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CompositionLocalProvider(LocalRaftContentColor provides colors.foregroundHint) {
-                        ToAnswerWhereIcon(item.conversation.type)
+                        ToAnswerWhereIcon(resolvedConversation.type, channelGlyph = resolvedChannelGlyph)
                     }
                     RaftText(
                         text = whereText,

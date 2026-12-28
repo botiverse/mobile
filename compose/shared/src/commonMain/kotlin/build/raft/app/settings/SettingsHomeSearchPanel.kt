@@ -391,6 +391,7 @@ internal fun SharedHomeSearchPanel(
             serverName = (homeState.content as? SharedHomeContentState.Content)?.snapshot?.server?.name,
             timeContext = timeContext,
             liveAgentNames = searchLiveAgentNames,
+            serverId = cacheServerId,
         )
     val artifactHits = artifacts?.hits.orEmpty()
     val artifactsShown = artifacts?.shown == true
@@ -678,11 +679,32 @@ internal fun SharedHomeSearchPanel(
     }
     // Nav spec §7.2 / web MessageSearchPage `scopeConversation`: a conversation's own search
     // ("In #general" in the filter strip, "Search everywhere" atop the results).
-    val scope: SearchScopePlace? =
+    val serverPublicPageLive =
+        (homeState.content as? SharedHomeContentState.Content)?.snapshot?.server?.publicPageLive == true
+    val rawScope: SearchScopePlace? =
         if (onExpandToSearchTab != null) {
             remember(homeState, state.selectedChannelId) { homeSearchScopePlace(homeState, state.selectedChannelId) }
         } else {
             null
+        }
+    val scope: SearchScopePlace? =
+        if (rawScope != null && rawScope.kind == SearchScopeKind.Channel) {
+            val scopeDisplay =
+                build.raft.app.rememberChannelDisplay(
+                    serverId = cacheServerId,
+                    channelId = rawScope.id,
+                    fallbackName = rawScope.name,
+                )
+            if (scopeDisplay.isCanonicalLoaded) {
+                rawScope.copy(
+                    name = scopeDisplay.name.ifBlank { rawScope.name },
+                    icon = scopeDisplay.kindGlyph(serverPublicPageLive).iconName,
+                )
+            } else {
+                rawScope
+            }
+        } else {
+            rawScope
         }
     // Leaving the scope is "Search everywhere": the scope chip and the row atop the results.
     val searchEverywhere: () -> Unit = {
@@ -1138,6 +1160,8 @@ internal fun SharedHomeSearchPanel(
                                     memberAvatarResolver = memberAvatarResolver,
                                     isPinned = frequentEntityResults[index].isPinnedBy(pinnedItems),
                                     visualTextScale = searchHomeVisualTextScale,
+                                    cacheServerId = cacheServerId,
+                                    serverPublicPageLive = serverPublicPageLive,
                                     onOpen = {
                                         searchInputFocus.release()
                                         returnHighlight.markOpened(frequentKey)
@@ -1194,6 +1218,8 @@ internal fun SharedHomeSearchPanel(
                                 agentStatusResolver = agentStatusResolver,
                                 memberAvatarResolver = memberAvatarResolver,
                                 isPinned = shownEntityResults[index].isPinnedBy(pinnedItems),
+                                cacheServerId = cacheServerId,
+                                serverPublicPageLive = serverPublicPageLive,
                                 onOpen = {
                                     searchInputFocus.release()
                                     returnHighlight.markOpened(shownEntityResults[index].key)

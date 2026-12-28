@@ -1285,10 +1285,12 @@ private data class ExactChannelSnapshotFreshness(
     private val offlineWritePeriodMillis: Long = 1_000L,
     private val offlineLogger: (String) -> Unit = {},
     private val timeSource: TimeSource = TimeSource.Monotonic,
+    private val channelEntityStore: SharedChannelEntityStore? = null,
 ) {
     private val state = MutableStateFlow(SharedTasksDataStoreState())
     private val freshnessLock = SynchronizedObject()
     private val exactChannelSnapshotMarks = mutableMapOf<SharedTasksChannelKey, ExactChannelSnapshotFreshness>()
+    private var channelEntityObserveJob: Job? = null
 
     // The mirror's bookkeeping, guarded by [offlineLock]:
     // - the hash of each list as last stored (not the list: memory stays small);
@@ -1317,6 +1319,15 @@ private data class ExactChannelSnapshotFreshness(
 
     init {
         if (offlineLists != null) scope.launch { persistLoadedLists(offlineLists) }
+        val entityStore = channelEntityStore
+        if (entityStore != null) {
+            channelEntityObserveJob =
+                scope.launch {
+                    entityStore.state.collect { entityState ->
+                        applyCanonicalChannelEntities(entityState)
+                    }
+                }
+        }
     }
 
     /**
@@ -1543,6 +1554,10 @@ private data class ExactChannelSnapshotFreshness(
         requestServerSnapshotRevision: Long? = null
     ): TaskSnapshot? {
         val normalizedServerId = serverId.normalizedTasksStoreId() ?: return null
+        val effectiveSnapshot =
+            channelEntityStore?.state?.value?.let { entityState ->
+                snapshot.withCanonicalChannelEntities(normalizedServerId, entityState)
+            } ?: snapshot
         reopenOfflineList(normalizedServerId, scope)
         var committedSnapshot: TaskSnapshot? = null
         state.update { current ->
@@ -1550,10 +1565,10 @@ private data class ExactChannelSnapshotFreshness(
                 current.reconcileProjectionRoutes(
                     serverId = normalizedServerId,
                     scope = scope,
-                    taskIds = snapshot.tasks.mapTo(mutableSetOf()) { task -> task.id }
+                    taskIds = effectiveSnapshot.tasks.mapTo(mutableSetOf()) { task -> task.id }
                 )
             val canonicalTasks =
-                snapshot.tasks.mapNotNull { task ->
+                effectiveSnapshot.tasks.mapNotNull { task ->
                     val fold = base.foldCanonicalTask(normalizedServerId, task, authoritativeRefresh = true)
                     val mutationKey = SharedTasksTaskKey(normalizedServerId, task.id)
                     val activeMutation = fold.state.statusMutations[mutationKey]
@@ -1570,7 +1585,7 @@ private data class ExactChannelSnapshotFreshness(
                     fold.projectedTask
                 }
             val canonicalSnapshot =
-                snapshot.copy(
+                effectiveSnapshot.copy(
                     tasks = canonicalTasks,
                     summaryCounts = canonicalTasks.summaryCounts()
                 )
@@ -1812,9 +1827,13 @@ private data class ExactChannelSnapshotFreshness(
     fun upsertTask(serverId: String, task: TaskSummary): SharedTaskFactFoldOutcome {
         if (ownerIdentityProvider != null) return SharedTaskFactFoldOutcome.Conflict
         val normalizedServerId = serverId.normalizedTasksStoreId() ?: return SharedTaskFactFoldOutcome.Conflict
+        val overlaidTask =
+            channelEntityStore?.state?.value?.let { entityState ->
+                task.withCanonicalChannelEntity(normalizedServerId, entityState)
+            } ?: task
         var outcome = SharedTaskFactFoldOutcome.Accepted
         state.update { current ->
-            val upsert = current.upsertTaskState(normalizedServerId, task, supersedeStatusMutation = true)
+            val upsert = current.upsertTaskState(normalizedServerId, overlaidTask, supersedeStatusMutation = true)
             outcome = upsert.outcome
             upsert.state
         }
@@ -1838,10 +1857,14 @@ private data class ExactChannelSnapshotFreshness(
     ): Pair<SharedTaskFactFoldOutcome, TaskSummary?>? {
         bindCurrentOwnerIdentity()
         val normalizedServerId = serverId.normalizedTasksStoreId() ?: return null
+        val overlaidTask =
+            channelEntityStore?.state?.value?.let { entityState ->
+                task.withCanonicalChannelEntity(normalizedServerId, entityState)
+            } ?: task
         return loadMutex.withLock {
             val current = state.value
-            val previous = if (task.id in current.canonicalConflicts) null else current.canonicalTaskFacts[task.id]
-            val upsert = current.upsertTaskState(normalizedServerId, task, supersedeStatusMutation = true)
+            val previous = if (overlaidTask.id in current.canonicalConflicts) null else current.canonicalTaskFacts[overlaidTask.id]
+            val upsert = current.upsertTaskState(normalizedServerId, overlaidTask, supersedeStatusMutation = true)
             state.value = upsert.state
             upsert.outcome to previous
         }
@@ -1858,11 +1881,13 @@ private data class ExactChannelSnapshotFreshness(
         if (tasks.isEmpty()) return emptyList()
         bindCurrentOwnerIdentity()
         val normalizedServerId = serverId.normalizedTasksStoreId() ?: return null
+        val entityState = channelEntityStore?.state?.value
         return loadMutex.withLock {
             if (!isCurrentServerLocked(normalizedServerId)) return@withLock null
             var next = state.value
             val outcomes =
-                tasks.map { task ->
+                tasks.map { rawTask ->
+                    val task = entityState?.let { rawTask.withCanonicalChannelEntity(normalizedServerId, it) } ?: rawTask
                     val upsert = next.upsertTaskState(normalizedServerId, task, supersedeStatusMutation = true)
                     next = upsert.state
                     upsert.outcome
@@ -1879,9 +1904,13 @@ private data class ExactChannelSnapshotFreshness(
     ): SharedTaskFactFoldOutcome? {
         bindCurrentOwnerIdentity()
         val normalizedServerId = serverId.normalizedTasksStoreId() ?: return null
+        val overlaidTask =
+            channelEntityStore?.state?.value?.let { entityState ->
+                task.withCanonicalChannelEntity(normalizedServerId, entityState)
+            } ?: task
         return loadMutex.withLock {
             if (!isCurrentServerLocked(normalizedServerId)) return@withLock null
-            val upsert = state.value.upsertTaskState(normalizedServerId, task, supersedeStatusMutation = true)
+            val upsert = state.value.upsertTaskState(normalizedServerId, overlaidTask, supersedeStatusMutation = true)
             state.value = upsert.state
             upsert.outcome
         }
@@ -2432,6 +2461,172 @@ private data class ExactChannelSnapshotFreshness(
         }
     }
 
+    private fun applyCanonicalChannelEntities(entityState: ChannelEntityStoreState) {
+        if (entityState.isEmpty()) return
+        val touchedServers = entityState.touchedServerIds()
+        state.update { current ->
+            var changed = false
+            val nextServerSnapshots =
+                if (current.serverSnapshots.isEmpty()) {
+                    current.serverSnapshots
+                } else {
+                    current.serverSnapshots.mapValues { (serverId, snapshot) ->
+                        if (serverId !in touchedServers) {
+                            snapshot
+                        } else {
+                            val patched = snapshot.withCanonicalChannelEntities(serverId, entityState)
+                            if (patched !== snapshot) changed = true
+                            patched
+                        }
+                    }
+                }
+            val nextChannelSnapshots =
+                if (current.channelSnapshots.isEmpty()) {
+                    current.channelSnapshots
+                } else {
+                    current.channelSnapshots.mapValues { (key, snapshot) ->
+                        if (key.serverId !in touchedServers) {
+                            snapshot
+                        } else {
+                            val patched = snapshot.withCanonicalChannelEntities(key.serverId, entityState)
+                            if (patched !== snapshot) changed = true
+                            patched
+                        }
+                    }
+                }
+            val nextOfflineStandIns =
+                if (current.offlineChannelStandIns.isEmpty()) {
+                    current.offlineChannelStandIns
+                } else {
+                    current.offlineChannelStandIns.mapValues { (key, snapshot) ->
+                        if (key.serverId !in touchedServers) {
+                            snapshot
+                        } else {
+                            val patched = snapshot.withCanonicalChannelEntities(key.serverId, entityState)
+                            if (patched !== snapshot) changed = true
+                            patched
+                        }
+                    }
+                }
+            val nextTaskMutations =
+                if (current.taskMutations.isEmpty()) {
+                    current.taskMutations
+                } else {
+                    current.taskMutations.mapValues { (key, mutation) ->
+                        val task = mutation.task
+                        if (key.serverId !in touchedServers || task == null) {
+                            mutation
+                        } else {
+                            val patched = task.withCanonicalChannelEntity(key.serverId, entityState)
+                            if (patched !== task) {
+                                changed = true
+                                mutation.copy(task = patched)
+                            } else {
+                                mutation
+                            }
+                        }
+                    }
+                }
+            val nextStatusMutations =
+                if (current.statusMutations.isEmpty()) {
+                    current.statusMutations
+                } else {
+                    current.statusMutations.mapValues { (key, permit) ->
+                        if (key.serverId !in touchedServers) {
+                            permit
+                        } else {
+                            val prev = permit.previousTask.withCanonicalChannelEntity(key.serverId, entityState)
+                            val opt = permit.optimisticTask.withCanonicalChannelEntity(key.serverId, entityState)
+                            if (prev !== permit.previousTask || opt !== permit.optimisticTask) {
+                                changed = true
+                                permit.copy(previousTask = prev, optimisticTask = opt)
+                            } else {
+                                permit
+                            }
+                        }
+                    }
+                }
+            val nextRoutes =
+                if (current.taskProjectionRoutes.isEmpty()) {
+                    current.taskProjectionRoutes
+                } else {
+                    current.taskProjectionRoutes.mapValues { (key, route) ->
+                        val cid = route.channelId?.value.normalizedTasksStoreId()
+                        if (key.serverId !in touchedServers || cid == null || isAgentLoungeSlug(route.channelName)) {
+                            route
+                        } else if (current.canonicalTaskFacts[key.taskId]?.channelType.equals("dm", ignoreCase = true)) {
+                            route
+                        } else {
+                            val entity = entityState.entityOf(key.serverId, cid)
+                            val pending = if (entity == null) entityState.pendingPatchOf(key.serverId, cid) else null
+                            if (entity?.loungeAgentId != null) {
+                                route
+                            } else {
+                                val nextName = entity?.name ?: pending?.name
+                                if (nextName != null && nextName != route.channelName) {
+                                    changed = true
+                                    route.copy(channelName = nextName)
+                                } else {
+                                    route
+                                }
+                            }
+                        }
+                    }
+                }
+            val nextCanonicalFacts =
+                if (current.canonicalTaskFacts.isEmpty()) {
+                    current.canonicalTaskFacts
+                } else {
+                    val serverByTaskId = HashMap<TaskId, String>()
+                    current.taskProjectionRoutes.keys.forEach { key ->
+                        if (key.serverId in touchedServers && key.taskId !in serverByTaskId) {
+                            serverByTaskId[key.taskId] = key.serverId
+                        }
+                    }
+                    touchedServers.forEach { serverId ->
+                        current.serverSnapshots[serverId]?.tasks?.forEach { task ->
+                            if (task.id !in serverByTaskId) {
+                                serverByTaskId[task.id] = serverId
+                            }
+                        }
+                    }
+                    current.channelSnapshots.forEach { (key, snapshot) ->
+                        if (key.serverId in touchedServers) {
+                            snapshot.tasks.forEach { task ->
+                                if (task.id !in serverByTaskId) {
+                                    serverByTaskId[task.id] = key.serverId
+                                }
+                            }
+                        }
+                    }
+                    if (serverByTaskId.isEmpty()) {
+                        current.canonicalTaskFacts
+                    } else {
+                        current.canonicalTaskFacts.mapValues { (taskId, task) ->
+                            val serverId = serverByTaskId[taskId] ?: return@mapValues task
+                            val patched = task.withCanonicalChannelEntity(serverId, entityState)
+                            if (patched !== task) changed = true
+                            patched
+                        }
+                    }
+                }
+            if (!changed) {
+                current
+            } else {
+                current.copy(
+                    serverSnapshots = nextServerSnapshots,
+                    channelSnapshots = nextChannelSnapshots,
+                    offlineChannelStandIns = nextOfflineStandIns,
+                    taskMutations = nextTaskMutations,
+                    statusMutations = nextStatusMutations,
+                    taskProjectionRoutes = nextRoutes,
+                    canonicalTaskFacts = nextCanonicalFacts,
+                    projectionRevision = current.projectionRevision + 1L,
+                )
+            }
+        }
+    }
+
     /**
      * Patches `channelName` and/or `channelType` on every held [TaskSummary] and projection route
      * for ([serverId], [channelId]) across server snapshots, channel snapshots, offline stand-ins,
@@ -2888,7 +3083,11 @@ private data class ExactChannelSnapshotFreshness(
                 }
             }.getOrNull().orEmpty()
         if (tasks.isEmpty()) return false
-        val standIn = TaskSnapshot(tasks = tasks, summaryCounts = tasks.summaryCounts())
+        val overlaidTasks =
+            channelEntityStore?.state?.value?.let { entityState ->
+                tasks.map { task -> task.withCanonicalChannelEntity(normalizedServerId, entityState) }
+            } ?: tasks
+        val standIn = TaskSnapshot(tasks = overlaidTasks, summaryCounts = overlaidTasks.summaryCounts())
         // Pre-warm indexes off the UI thread before exposing the stand-in to Compose collectors.
         standIn.projectionIndex
         var committed = false
@@ -3317,3 +3516,36 @@ private fun DataResult<TaskSnapshot>.taskSyncSnapshotRead(): RaftSyncSnapshotRea
             }
         else -> syncSnapshotRead()
     }
+
+private fun TaskSummary.withCanonicalChannelEntity(
+    serverId: String,
+    entityState: ChannelEntityStoreState,
+): TaskSummary {
+    if (channelType.equals("dm", ignoreCase = true) || isAgentLoungeSlug(channelName)) return this
+    val cid = channelId?.value.normalizedTasksStoreId() ?: return this
+    val entity = entityState.entityOf(serverId, cid)
+    val pending = if (entity == null) entityState.pendingPatchOf(serverId, cid) else null
+    if (entity == null && pending == null) return this
+    if (entity?.loungeAgentId != null) return this
+    val nextName = entity?.name ?: pending?.name ?: channelName
+    val nextType = entity?.channelType ?: pending?.channelType ?: channelType
+    return if (nextName != channelName || nextType != channelType) {
+        copy(channelName = nextName, channelType = nextType)
+    } else {
+        this
+    }
+}
+
+private fun TaskSnapshot.withCanonicalChannelEntities(
+    serverId: String,
+    entityState: ChannelEntityStoreState,
+): TaskSnapshot {
+    var changed = false
+    val nextTasks =
+        tasks.map { task ->
+            val patched = task.withCanonicalChannelEntity(serverId, entityState)
+            if (patched !== task) changed = true
+            patched
+        }
+    return if (changed) copy(tasks = nextTasks) else this
+}

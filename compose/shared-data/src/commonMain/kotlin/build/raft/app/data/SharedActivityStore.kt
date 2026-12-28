@@ -697,6 +697,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private val readAllLeftoverCheckMillis: Long = ActivityReadAllLeftoverCheckMillis,
     /** Extra grace after the read-all total hold expires before judging (`#triage:#1019`); injectable for virtual time. */
     private val readAllLeftoverAfterHoldMillis: Long = ActivityReadAllLeftoverAfterHoldMillis,
+    /** Optional process-wide canonical channel entity store (`#proj-mobile:#778`). */
+    private val channelEntityStore: SharedChannelEntityStore? = null,
 ) {
     private val _state = raftStoreState(SharedActivityState(), "SharedActivityStore")
     val state: StateFlow<SharedActivityState> = _state.asStateFlow()
@@ -708,6 +710,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
 
     private var loadJob: Job? = null
     private var loadOutcome: CompletableDeferred<Boolean>? = null
+    private var channelEntityObserveJob: Job? = null
     private var loadGeneration: Long = 0L
     /** [PerReceiverStateVersionStore.readStateAcceptMark] when the current list load started (only its answer is applied). */
     private var listReadMark: Long = 0L
@@ -1232,6 +1235,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
 
     init {
+        ensureChannelEntityObserver()
         // #proj-mobile:#723: judged on the store scope, after the page's own call returns: a page's visible read
         // takes its stream out and shows it again in one go (ThreadVisibleRead.markVisibleRead), and that is
         // no leave.
@@ -1380,6 +1384,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     fun dispatch(intent: SharedActivityIntent) {
+        ensureChannelEntityObserver()
         if (intent is SharedActivityIntent.SurfaceActive) {
             panelActive = intent.active
             panelActiveWake.value = intent.active
@@ -1618,6 +1623,48 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             if (current.retainedReadRowKeys.isEmpty()) return@synchronized
             val next = current.withRetainedRowsDropped(matching)
             if (next !== current) reduceState(intent, next)
+        }
+    }
+
+    private fun ensureChannelEntityObserver() {
+        val sharedStore = channelEntityStore ?: return
+        synchronized(realtimeOwnerLock) {
+            if (channelEntityObserveJob?.isActive == true) return
+            channelEntityObserveJob =
+                scope.launch {
+                    sharedStore.state.collect { entityState ->
+                        applyCanonicalChannelEntities(entityState)
+                    }
+                }
+        }
+    }
+
+    private fun applyCanonicalChannelEntities(entityState: ChannelEntityStoreState) {
+        if (entityState.byChannel.isEmpty() && entityState.pendingPatches.isEmpty()) return
+        synchronized(realtimeOwnerLock) {
+            val current = _state.value
+            val currentServerId =
+                current.ownerServerId?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: current.snapshot?.server?.id?.value?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return@synchronized
+            val nextSnapshot = current.snapshot?.withCanonicalChannelEntities(entityState)
+            var filtersChanged = false
+            val nextFilterSnapshots =
+                if (current.filterSnapshots.isEmpty()) {
+                    current.filterSnapshots
+                } else {
+                    current.filterSnapshots.mapValues { (_, snap) ->
+                        val patched = snap.withCanonicalChannelEntities(entityState)
+                        if (patched !== snap) filtersChanged = true
+                        patched
+                    }
+                }
+            if (nextSnapshot !== current.snapshot || filtersChanged) {
+                reduceState(
+                    intent = SharedActivityIntent.ChannelRenamed(ServerId(currentServerId), ChannelId(""), null, null),
+                    nextState = current.copy(snapshot = nextSnapshot, filterSnapshots = nextFilterSnapshots),
+                )
+            }
         }
     }
 
@@ -1965,6 +2012,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             loadGeneration += 1L
             loadJob?.cancel()
             loadJob = null
+            channelEntityObserveJob?.cancel()
+            channelEntityObserveJob = null
             silentPullGateOwnerToken += 1L
             silentPullJob?.cancel()
             silentPullJob = null
@@ -13424,10 +13473,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         unreadFlipSource: ActivityUnreadFlipSource = intent.defaultUnreadFlipSource(),
     ): Boolean {
         val previousState = _state.value
+        val overlaidNextState =
+            channelEntityStore?.state?.value?.let { entityState ->
+                val nextSnap = nextState.snapshot?.withCanonicalChannelEntities(entityState)
+                if (nextSnap !== nextState.snapshot) nextState.copy(snapshot = nextSnap) else nextState
+            } ?: nextState
         val stateWithFilterCache =
-            if (nextState.snapshot != null) {
-                val updatedMap = nextState.filterSnapshots.toMutableMap()
-                updatedMap[nextState.selectedFilter] = nextState.snapshot
+            if (overlaidNextState.snapshot != null) {
+                val updatedMap = overlaidNextState.filterSnapshots.toMutableMap()
+                updatedMap[overlaidNextState.selectedFilter] = overlaidNextState.snapshot
                 if (invalidateOtherFilters ||
                     intent is SharedActivityIntent.MarkRead ||
                     // The swipe's / menu's Unread (#793): an Unread page cached before it lacks the row.
@@ -13440,12 +13494,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     intent is SharedActivityIntent.ApplyReadReceiptPrediction
                 ) {
                     // Invalidate other filter caches when mutations occur so switching to them re-fetches fresh data
-                    val keysToRemove = updatedMap.keys.filter { it != nextState.selectedFilter }
+                    val keysToRemove = updatedMap.keys.filter { it != overlaidNextState.selectedFilter }
                     keysToRemove.forEach { updatedMap.remove(it) }
                 }
-                nextState.copy(filterSnapshots = updatedMap)
+                overlaidNextState.copy(filterSnapshots = updatedMap)
             } else {
-                nextState
+                overlaidNextState
             }
         val finalState =
             persistSlices.fold(stateWithFilterCache) { state, slice ->

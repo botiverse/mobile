@@ -1247,12 +1247,15 @@ private fun mergeOrderedRows(a: List<TaskSummary>, b: List<TaskSummary>, compare
     }
 
 /**
- * True when [this] differs from [prior] in anything beyond reply-count / unread / viewer follow
- * metadata (none of which affect lane filters, sort order, or `/api/tasks/server/counts`).
+ * True when [this] differs from [prior] in anything beyond reply-count / unread / viewer follow /
+ * channel display metadata (none of which affect lane filters by `channelId`, sort order, or
+ * `/api/tasks/server/counts`).
  */
 private fun TaskSummary.hasNonReplyMetaChangeFrom(prior: TaskSummary?): Boolean =
     prior == null ||
         prior.copy(
+            channelName = channelName,
+            channelType = channelType,
             conversationReplyCount = conversationReplyCount,
             conversationUnreadCount = conversationUnreadCount,
             conversationUnreadReported = conversationUnreadReported,

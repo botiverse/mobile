@@ -845,6 +845,7 @@ internal class RaftSharedStoreProvider private constructor(
                 }
             },
             logger = sharedInfoLogger("SlockActivityPins", "activity_pins"),
+            channelEntityStore = channelEntityStore,
         )
     // task #166: display-only last-known unread counts and previews for the cached cold-start
     // Home. Declared first so every later initializer that builds the Home store sees it.
@@ -1083,6 +1084,7 @@ internal class RaftSharedStoreProvider private constructor(
             diagnosticsLogger = sharedInfoLogger("SlockArtifacts", "artifact_summaries"),
             offlineResource = offlineResourceCache.resource(ArtifactSummaryResourceSpec),
             currentAccountId = { currentAccountBindingOrNull()?.second ?: authStore.readCommittedSessionSnapshot()?.user?.id },
+            channelEntityStore = channelEntityStore,
         )
     }
     val artifactSummaryStore: SharedArtifactSummaryStore by artifactSummaryStoreLazy
@@ -1451,7 +1453,8 @@ internal class RaftSharedStoreProvider private constructor(
     internal val feedbackTicketsListCache = SettingsFeedbackTicketsListCache()
 
     /** Owner/server/query-scoped LRU snapshot cache for Artifacts Home Frame-1 warm renders (#proj-mobile:#386). */
-    internal val artifactsHomeSnapshotCache = ArtifactsHomeSnapshotCache()
+    internal val artifactsHomeSnapshotCache =
+        ArtifactsHomeSnapshotCache(channelEntityStore = channelEntityStore)
 
     /** Process-wide channel rename stream for mounted stores (e.g. Artifacts Home). */
     private val _channelRenamedEvents =
@@ -4560,7 +4563,8 @@ internal class RaftSharedStoreProvider private constructor(
         shellConversationIdentityHubs.getOrPut(scope) {
             SharedConversationIdentityHub(
                 diagnosticsLogger =
-                    sharedInfoLogger("SlockConversationDirectory", "conversation_directory_hub")
+                    sharedInfoLogger("SlockConversationDirectory", "conversation_directory_hub"),
+                channelEntityStore = channelEntityStore,
             )
         }
 
@@ -6127,7 +6131,8 @@ internal class RaftSharedStoreProvider private constructor(
                     homeActivityStoreScopes.getOrReplaceIf(scope, shouldReplace = { !it.isActive }) {
                         if (scope == RaftShellStoreScope.Legacy) homeActivityStoreScope else RaftStoreThreading.newScope()
                     },
-                diagnosticsLogger = diagnosticsLogger ?: {}
+                diagnosticsLogger = diagnosticsLogger ?: {},
+                channelEntityStore = channelEntityStore,
             )
         }
     }
@@ -6847,6 +6852,10 @@ internal class RaftSharedStoreProvider private constructor(
                     environmentId = { apiEnvironmentStore.current().apiBaseUrl },
                     logger = sharedInfoLogger("SlockOfflineResources", "offline_resources"),
                 )
+            val channelEntityStore =
+                SharedChannelEntityStore(
+                    logger = sharedInfoLogger("SlockChannelEntity", "channel_entity"),
+                )
             val tasksDataStore =
                 SharedTasksDataStore(
                     ownerIdentityProvider = {
@@ -6858,6 +6867,7 @@ internal class RaftSharedStoreProvider private constructor(
                         authStore.readSession()?.currentServerId
                     },
                     offlineLists = SharedTasksOfflineLists(offlineResourceCache.resource(TaskListResourceSpec)),
+                    channelEntityStore = channelEntityStore,
                 )
             val localMessageDeleteOverlay = RaftLocalMessageDeleteOverlay()
             val agentActivityPushSignals = RaftAgentActivityPushSignals()
@@ -7675,10 +7685,6 @@ internal class RaftSharedStoreProvider private constructor(
                     }
             }
             val sharedActivityPersistStorage = SharedActivityPersistStorage(sharedPreferenceStore)
-            val channelEntityStore =
-                SharedChannelEntityStore(
-                    logger = sharedInfoLogger("SlockChannelEntity", "channel_entity"),
-                )
             provider = RaftSharedStoreProvider(
                 host = host,
                 sqlDatabase = database,
@@ -7739,7 +7745,11 @@ internal class RaftSharedStoreProvider private constructor(
                         failureLogger = sharedErrorLogger("SlockActivityPersist", "shared_activity_persist"),
                         scrollDeferScope = threadSendScope,
                     ),
-                homeSavedStateCache = SharedHomeSavedStateCache(offlineResourceCache.resource(SavedListResourceSpec)),
+                homeSavedStateCache =
+                    SharedHomeSavedStateCache(
+                        savedList = offlineResourceCache.resource(SavedListResourceSpec),
+                        channelEntityStore = channelEntityStore,
+                    ),
                 offlineResourceCache = offlineResourceCache,
                 channelMembersOffline = channelMembersOffline,
                 homeIdentityPersistSlice =

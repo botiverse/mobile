@@ -871,11 +871,12 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                 .joinToString(separator = "\n")
         }
     val forwardSourceChannelId = remember(payload) { payload.threadForwardSourceChannelId() }
+    val forwardServerPublicPageLive = headerDisplay.serverPublicPageLive
     val forwardTargetItems =
-        remember(shareState.forwardTargets, shareState.forwardSourceServerId, forwardSourceChannelId) {
+        remember(shareState.forwardTargets, shareState.forwardSourceServerId, forwardSourceChannelId, forwardServerPublicPageLive) {
             shareState.forwardTargets
                 .threadForwardPickerTargets(shareState.forwardSourceServerId, forwardSourceChannelId)
-                .map { it.toRaftForwardTargetPickerItem() }
+                .map { it.toRaftForwardTargetPickerItem(serverPublicPageLive = forwardServerPublicPageLive) }
         }
     // slock #12621 "Threads & tasks": one GET per picker open (Visible lane), never per keystroke,
     // never retried; a failure or an empty answer is no group.
@@ -884,10 +885,10 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
             forwardTargetRepository?.let(::ThreadForwardConversationTargetsLoader)
         }
     val forwardConversationItems =
-        remember(shareState.forwardConversationTargets, shareState.forwardSourceServerId, forwardSourceChannelId) {
+        remember(shareState.forwardConversationTargets, shareState.forwardSourceServerId, forwardSourceChannelId, forwardServerPublicPageLive) {
             shareState.forwardConversationTargets
                 .threadForwardConversationPickerTargets(shareState.forwardSourceServerId, forwardSourceChannelId)
-                .map { it.toRaftForwardTargetPickerItem() }
+                .map { it.toRaftForwardTargetPickerItem(serverPublicPageLive = forwardServerPublicPageLive) }
         }
     ThreadForwardPickerEffects(
         shareState = shareState,
@@ -2154,6 +2155,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
             forwardMessageSelection = forwardMessageSelection,
             forwardTargetItems = forwardTargetItems,
             forwardConversationItems = forwardConversationItems,
+            forwardServerPublicPageLive = forwardServerPublicPageLive,
             shareExportScope = shareExportScope,
             clearShareSelection = clearShareSelection,
             onThreadEvent = onThreadEvent,

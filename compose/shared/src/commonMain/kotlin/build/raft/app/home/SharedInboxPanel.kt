@@ -837,6 +837,7 @@ internal fun SharedHomeActivityScreen(
             ActivityConversationListPresentation(
                 context =
                     baseConversationListContext.copy(
+                        serverId = baseConversationListContext.serverId ?: activitySummaryServerId.value.takeIf { it.isNotBlank() },
                         currentMemberId = baseConversationListContext.currentMemberId ?: state.ownerUserId?.takeIf { it.isNotBlank() },
                         liveTasksById = liveTasksById,
                         taskWaitingEnabled = taskWaitingOnYouEnabled,
@@ -1994,6 +1995,7 @@ internal fun SharedActivityPanelContent(
                     onCloseCard = toAnswerUiState.onCloseCard,
                     closingMessageIds = toAnswerUiState.closingMessageIds,
                     active = active,
+                    serverPublicPageLive = conversationList.context.serverPublicPageLive,
                 )
             } else {
                 key(state.selectedFilter) {
@@ -3901,7 +3903,7 @@ internal fun SharedActivityList(
                             rowGap = rowLayout.rowGap,
                         ) { pin, pinModifier, isDragging ->
                             val item = pin.item
-                            val model =
+                            val baseModel =
                                 remember(item, conversationList, selectedFilter, senderProfiles, dmPeerNames) {
                                     item.activityConversationRowModel(
                                         context = conversationList.context,
@@ -3911,6 +3913,13 @@ internal fun SharedActivityList(
                                         dmPeersByPeerId = conversationList.dmPeersByPeerId,
                                     )
                                 }
+                            val model =
+                                rememberActivityRowChannelOverlay(
+                                    item = item,
+                                    model = baseModel,
+                                    serverId = conversationList.context.serverId ?: presentationServerId,
+                                    serverPublicPageLive = conversationList.context.serverPublicPageLive,
+                                )
                             ActivityConversationListRow(
                                 item = item,
                                 model = model,
@@ -3999,7 +4008,7 @@ internal fun SharedActivityList(
                                         latestCompletePendingRowExit(item.key)
                                     }
                                 }
-                                val model =
+                                val baseModel =
                                     remember(item, conversationList, selectedFilter, senderProfiles, dmPeerNames) {
                                         item.activityConversationRowModel(
                                             context = conversationList.context,
@@ -4009,6 +4018,13 @@ internal fun SharedActivityList(
                                             dmPeersByPeerId = conversationList.dmPeersByPeerId,
                                         )
                                     }
+                                val model =
+                                    rememberActivityRowChannelOverlay(
+                                        item = item,
+                                        model = baseModel,
+                                        serverId = conversationList.context.serverId ?: presentationServerId,
+                                        serverPublicPageLive = conversationList.context.serverPublicPageLive,
+                                    )
                                 ActivityConversationListRow(
                                     item = item,
                                     model = model,

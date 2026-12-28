@@ -6,9 +6,13 @@ import build.raft.designsystem.components.raftScrollEdgeFade
 import build.raft.designsystem.components.raftScrollIntoViewGroup
 import build.raft.designsystem.components.raftScrollIntoViewWhen
 import build.raft.designsystem.components.rememberRaftScrollIntoViewGroup
+import build.raft.app.ChannelDisplayModel
+import build.raft.app.RaftChannelKindGlyph
 import build.raft.app.RaftLoungeAvatar
 import build.raft.app.components.RaftSlotIcon
-import build.raft.app.currentRaftChannelKinds
+import build.raft.app.data.isAgentLoungeSlug
+import build.raft.app.raftChannelKindGlyph
+import build.raft.app.rememberChannelDisplay
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
 import build.raft.app.thread.delegatedPreviewSender
@@ -29,6 +33,7 @@ import build.raft.app.data.typedPinnedOrLegacy
 import build.raft.app.fill
 import build.raft.app.firstItem
 import build.raft.app.homeSearchEntityBadge
+import build.raft.app.homeSearchExternalChannel
 import build.raft.app.homeSearchNotJoined
 import build.raft.app.iconName
 import build.raft.app.localized
@@ -141,16 +146,33 @@ import build.raft.app.data.map
 private fun SharedHomeSearchEntityLeadingAvatar(
     result: SearchEntityResult,
     agentStatusResolver: RaftAgentStatusResolver,
-    memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver
+    memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
+    channelDisplay: ChannelDisplayModel? = null,
+    serverPublicPageLive: Boolean = false,
 ) {
     when (result.type) {
         SearchEntityType.Channel ->
             RaftIconTile(size = RaftIconTileSize.Sm) {
+                val baseGlyph =
+                    channelDisplay?.kindGlyph(serverPublicPageLive)
+                        ?: raftChannelKindGlyph(result.homeSearchChannelWireType())
+                val glyph =
+                    if (result.homeSearchExternalChannel && channelDisplay?.hasExternalRelation != true) {
+                        raftChannelKindGlyph(
+                            channelDisplay?.channelType ?: result.homeSearchChannelWireType(),
+                            onPublicPage = baseGlyph == RaftChannelKindGlyph.PublicPage,
+                            external = true,
+                            slack = baseGlyph.isSlack,
+                            feishu = baseGlyph.isFeishu,
+                        )
+                    } else {
+                        baseGlyph
+                    }
                 RaftChannelKindIcon(
                     // A row of core's search carries its status: people from outside (`external ||
                     // guest`) draw two people even for a channel the app hasn't loaded; the globe and
-                    // the Slack mark come from the Home row (web `SearchChannelIcon`).
-                    result.homeSearchChannelIconGlyph(currentRaftChannelKinds()),
+                    // the Slack/Feishu mark come from canonical channel entities (web `SearchChannelIcon`).
+                    glyph,
                     size = RaftIconTileSize.Sm.icon,
                     color = raftArgbHex(RaftColor.TextMuted),
                 )
@@ -541,10 +563,56 @@ internal fun SharedHomeSearchEntityRow(
     showSeparator: Boolean = false,
     selected: Boolean = false,
     visualTextScale: Float = 1f,
+    cacheServerId: String? = null,
+    serverPublicPageLive: Boolean = false,
     onOpen: () -> Unit,
     onContextMenu: ((RaftPopoverAnchor) -> Unit)? = null
 ) {
-    val gestureKey = remember(result.key, isPinned, onContextMenu != null) { "search-entity:${result.key}:$isPinned" }
+    val entityChannelId = result.conversationIdentity?.channelId?.value
+    val channelDisplay =
+        if (result.type == SearchEntityType.Channel && entityChannelId != null) {
+            rememberChannelDisplay(
+                serverId = cacheServerId,
+                channelId = entityChannelId,
+                fallbackName = result.title,
+                fallbackType = result.homeSearchChannelWireType(),
+                fallbackDescription = result.description,
+                fallbackArchived = result.archivedNow,
+                fallbackHasExternalRelation = result.homeSearchExternalChannel,
+            )
+        } else {
+            null
+        }
+    val effectiveResult =
+        if (channelDisplay != null && result.type == SearchEntityType.Channel) {
+            val nextTitle = channelDisplay.name.takeIf { it.isNotBlank() } ?: result.title
+            val nextArchived = if (channelDisplay.isCanonicalLoaded) channelDisplay.archived else result.archived
+            val nextStatus =
+                if (channelDisplay.isCanonicalLoaded && result.status != null && result.status.archived != channelDisplay.archived) {
+                    result.status.copy(archived = channelDisplay.archived)
+                } else {
+                    result.status
+                }
+            val nextDescription = if (channelDisplay.isCanonicalLoaded) channelDisplay.description else result.description
+            if (
+                nextTitle != result.title ||
+                nextArchived != result.archived ||
+                nextStatus != result.status ||
+                nextDescription != result.description
+            ) {
+                result.copy(
+                    title = nextTitle,
+                    archived = nextArchived,
+                    status = nextStatus,
+                    description = nextDescription,
+                )
+            } else {
+                result
+            }
+        } else {
+            result
+        }
+    val gestureKey = remember(effectiveResult.key, isPinned, onContextMenu != null) { "search-entity:${effectiveResult.key}:$isPinned" }
     val contentAnchor = remember(gestureKey) { RaftLiveRootAnchorRef(identity = gestureKey) }
     val gestureOwner =
         rememberRaftGestureOwner(
@@ -556,7 +624,7 @@ internal fun SharedHomeSearchEntityRow(
     // the tap timeout never flashes the pressed fill.
     val interactionSource = rememberRaftInteractionSource()
     val pressed by interactionSource.collectIsPressedAsStateDirect()
-    val mutedArchived = result.archivedNow && result.type == SearchEntityType.Channel
+    val mutedArchived = effectiveResult.archivedNow && effectiveResult.type == SearchEntityType.Channel
     val typography = RaftTheme.typography
     val pointer = RaftTheme.pointerInput
     Row(
@@ -598,19 +666,25 @@ internal fun SharedHomeSearchEntityRow(
         horizontalArrangement = Arrangement.spacedBy(RaftSearchMetrics.EntityGap),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        SharedHomeSearchEntityLeadingAvatar(result, agentStatusResolver, memberAvatarResolver)
+        SharedHomeSearchEntityLeadingAvatar(
+            result = effectiveResult,
+            agentStatusResolver = agentStatusResolver,
+            memberAvatarResolver = memberAvatarResolver,
+            channelDisplay = channelDisplay,
+            serverPublicPageLive = serverPublicPageLive,
+        )
         // An App Bot is a Bot, not an Agent: the Bot badge takes the kind tag's place and its
         // subtitle drops the "Agent" kind word (web `searchEntities`: an agent's subtitle is its
         // `@handle`).
-        val appBot = rememberRaftMemberAppBot(result.appBotLookupMemberId())
+        val appBot = rememberRaftMemberAppBot(effectiveResult.appBotLookupMemberId())
         val agentKindLabel = stringResource(Res.string.search_entity_agent)
-        val shown = remember(result, appBot != null, agentKindLabel) {
-            if (appBot != null) result.withoutAgentKindLabel(agentKindLabel) else result
+        val shown = remember(effectiveResult, appBot != null, agentKindLabel) {
+            if (appBot != null) effectiveResult.withoutAgentKindLabel(agentKindLabel) else effectiveResult
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 RaftSearchHitText(
-                    text = result.title,
+                    text = effectiveResult.title,
                     query = query,
                     style =
                         typography.body
@@ -624,9 +698,9 @@ internal fun SharedHomeSearchEntityRow(
                 // One mark at most (web EntityResultRow): an App Bot's is its Bot badge in the
                 // outline look (web `AppBotBadge appearance="outline"`).
                 if (appBot != null) {
-                    RaftAppBotBadge(identity = appBot, botName = result.title, appearance = RaftBadgeAppearance.Outline)
+                    RaftAppBotBadge(identity = appBot, botName = effectiveResult.title, appearance = RaftBadgeAppearance.Outline)
                 } else {
-                    result.homeSearchEntityBadge()?.let { SharedHomeSearchEntityBadge(it) }
+                    effectiveResult.homeSearchEntityBadge()?.let { SharedHomeSearchEntityBadge(it) }
                 }
             }
             // A channel says "Channel" (web `searchEntities` subtitle `{ kind: "channel" }`); one
@@ -789,8 +863,8 @@ internal fun SharedHomeThreadResultGroup(
     timeContext: AppShellThreadTimeContext? = null,
     onOpenItem: (InboxItem) -> Unit
 ) {
-    val firstItem = group.items.firstOrNull()
-    val sourceLabel = searchResultSourceLabel(firstItem ?: return)
+    val firstItem = group.items.firstOrNull() ?: return
+    val sourceLabel = rememberSearchResultSourceLabel(firstItem, cacheServerId)
     val latestTime = firstItem.latestActivityAt ?: firstItem.lastMessageAt
     val metaStyle = sharedHomeSearchTimestampTextStyle()
     Column(
@@ -960,7 +1034,7 @@ internal fun SharedHomeSearchMessageResultRow(
                     // web MessageHitRow: a hit nested in its thread still names its channel and
                     // says "thread", like a top-level one.
                     Text(
-                        text = searchResultSourceLabel(item),
+                        text = rememberSearchResultSourceLabel(item, cacheServerId),
                         style = metaStyle,
                         color = RaftColor.ForegroundHint,
                         maxLines = 1,
@@ -1041,6 +1115,44 @@ internal fun SharedHomeDraftPencilIcon(
         modifier = modifier.size(if (compact) 10.dp else 12.dp),
         color = RaftColor.TextMutedGrayArgb
     )
+}
+
+@Composable
+private fun rememberSearchResultSourceLabel(
+    item: InboxItem,
+    cacheServerId: String?,
+): String {
+    val fallback = searchResultSourceLabel(item)
+    if (item.kind == InboxItemKind.DirectMessage || item.channelType.equals("dm", ignoreCase = true)) return fallback
+    if (
+        item.kind == InboxItemKind.Thread &&
+        (item.parentChannelKind == build.raft.app.model.ConversationKind.DirectMessage ||
+            item.parentChannelType.equals("dm", ignoreCase = true))
+    ) {
+        return fallback
+    }
+    val placeId =
+        if (item.kind == InboxItemKind.Thread) {
+            item.parentChannelId?.value?.takeIf { it.isNotBlank() } ?: return fallback
+        } else {
+            item.channelId.value.takeIf { it.isNotBlank() } ?: return fallback
+        }
+    if (item.loungeAgent != null || agentLoungeLabelOrNull(placeId) != null) return fallback
+    val rawName = if (item.kind == InboxItemKind.Thread) item.parentChannelName ?: item.channelName else item.channelName
+    if (isAgentLoungeSlug(rawName)) return fallback
+    val rawType = if (item.kind == InboxItemKind.Thread) item.parentChannelType else item.channelType
+    val display =
+        rememberChannelDisplay(
+            serverId = cacheServerId,
+            channelId = placeId,
+            fallbackName = rawName,
+            fallbackType = rawType,
+        )
+    return if (display.name.isNotBlank() && !isAgentLoungeSlug(display.name)) {
+        "#${display.name}"
+    } else {
+        fallback
+    }
 }
 
 private fun searchResultSourceLabel(item: InboxItem): String {

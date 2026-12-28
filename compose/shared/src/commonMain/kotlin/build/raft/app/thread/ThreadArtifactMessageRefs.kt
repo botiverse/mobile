@@ -840,6 +840,7 @@ internal data class ArtifactMetaPlace(
     val home: ArtifactHome,
     val fromAnotherServer: Boolean = false,
     val serverName: String? = null,
+    val serverId: String? = null,
 ) {
     /** web: a deleted conversation's home has no name: no place rather than an icon alone. */
     val shown: Boolean get() = !(home is ArtifactHome.Conversation && home.loungeAgent == null && home.name.isBlank())
@@ -917,6 +918,7 @@ internal fun ArtifactMetaLine(
                 modifier = placeModifier.testTag(ArtifactMetaPlaceTestTag),
                 style = typography.caption,
                 color = ink,
+                serverId = shownPlace.serverId,
             )
         }
         when {

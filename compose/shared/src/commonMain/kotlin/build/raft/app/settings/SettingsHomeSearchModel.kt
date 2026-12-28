@@ -128,7 +128,7 @@ internal fun homeSearchScopePlace(state: SharedHomeState, channelId: String?): S
     if (snapshot != null) {
         snapshot.channels.firstOrNull { it.channelId?.value == id }?.let { channel ->
             // web `ChannelIcon`: the glyph the sidebar draws for it (a private channel's lock).
-            val glyph = RaftChannelKinds.from(snapshot).glyph(id, channel.channelType)
+            val glyph = channel.raftChannelKindGlyph(snapshot.server.publicPageLive)
             return SearchScopePlace(id, SearchScopeKind.Channel, channel.name.removePrefix("#"), glyph.iconName)
         }
         snapshot.directMessages

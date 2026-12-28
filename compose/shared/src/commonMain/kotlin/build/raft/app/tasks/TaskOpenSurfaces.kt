@@ -77,6 +77,7 @@ import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.SharedTasksDataSource
 import build.raft.app.data.TaskConversationDetailsRepository
 import build.raft.app.data.ThreadApiResult
+import build.raft.app.data.isAgentLoungeSlug
 import build.raft.app.data.toThreadAttachmentCommentsFailureProjection
 import build.raft.app.localizedLabel
 import build.raft.app.members.LocalRaftJointActorSurface
@@ -1194,7 +1195,7 @@ internal fun TaskLegacyPanelSheet(
 ) {
     RaftDialogSheet(
         onDismissRequest = onDismiss,
-        title = taskLegacyPanelTitle(task, dmPeerName = dmPeerName),
+        title = taskLegacyPanelTitle(task, dmPeerName = dmPeerName, serverId = serverId),
         commitLabel = null,
         onCommit = {},
     ) {
@@ -1204,7 +1205,11 @@ internal fun TaskLegacyPanelSheet(
 
 /** web LegacyTaskPanel's head: `#channel` or `@peer` (or "unknown"); the task line sits under it. */
 @Composable
-internal fun taskLegacyPanelTitle(task: TaskSummary, dmPeerName: String? = null): String {
+internal fun taskLegacyPanelTitle(
+    task: TaskSummary,
+    dmPeerName: String? = null,
+    serverId: String? = null,
+): String {
     val unknown = stringResource(Res.string.task_legacy_unknown_channel)
     if (parseConversationKindOrNull(task.channelType) == ConversationKind.DirectMessage) {
         val peer =
@@ -1213,7 +1218,22 @@ internal fun taskLegacyPanelTitle(task: TaskSummary, dmPeerName: String? = null)
                 ?: unknown
         return "@$peer"
     }
-    return "#" + (task.channelName?.trim()?.removePrefix("#")?.takeIf { it.isNotEmpty() } ?: unknown)
+    val effectiveServerId = serverId ?: LocalSharedFollowedTaskUnread.current.serverId
+    val taskChannelId = task.channelId?.value
+    val resolvedName =
+        if (!isAgentLoungeSlug(task.channelName) && taskChannelId != null) {
+            val display =
+                rememberChannelDisplay(
+                    serverId = effectiveServerId,
+                    channelId = taskChannelId,
+                    fallbackName = task.channelName.orEmpty(),
+                    fallbackType = task.channelType,
+                )
+            display.name.takeIf { it.isNotBlank() && !isAgentLoungeSlug(it) } ?: task.channelName
+        } else {
+            task.channelName
+        }
+    return "#" + (resolvedName?.trim()?.removePrefix("#")?.takeIf { it.isNotEmpty() } ?: unknown)
 }
 
 /** The legacy panel's body (the sheet's content; screenshot tests frame it themselves). */
