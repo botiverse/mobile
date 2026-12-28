@@ -4422,6 +4422,10 @@
     <string name="app_update_detail_install_permission_required">Update downloaded. Allow Raft to install unknown apps, then come back to continue.</string>
     <string name="app_update_detail_installer_failed">Update downloaded, but the Android installer couldn’t be opened.</string>
     <string name="app_update_detail_install_failed">Couldn’t download or install the update. Try again.</string>
+    <string name="app_update_detail_play_available">Update available on Google Play.</string>
+    <string name="app_update_detail_play_downloading">Downloading update from Google Play. Restart Raft once it’s ready.</string>
+    <string name="app_update_detail_play_downloaded">Update downloaded from Google Play. Tap Restart to update.</string>
+    <string name="app_update_detail_play_installing">Installing update from Google Play.</string>
     <string name="thread_focus_mode_menu_more">Thread panel menu</string>
     <string name="member_runtime_usage_attention">Usage needs attention</string>
     <string name="runtime_quota_window_five_hour">5h</string>

@@ -13,7 +13,10 @@ import build.raft.app.data.SharedSettingsUpdateTransactionState
 import build.raft.app.data.updateTarget
 import build.raft.app.settings.appUpdateCanSkipVersion
 import build.raft.app.settings.appUpdateErrorMessage
+import build.raft.app.settings.appUpdateFormatTransferBytes
+import build.raft.app.settings.appUpdateHeaderIcon
 import build.raft.app.settings.appUpdatePageShouldRefreshOnResume
+import build.raft.app.settings.appUpdatePrimaryActionIcon
 import build.raft.app.settings.appUpdatePrimaryActionLabel
 import build.raft.app.settings.appUpdateShouldShowReleaseNotesLoadingCover
 import build.raft.app.settings.appUpdateVersionLabels
@@ -341,5 +344,124 @@ class AppUpdatePageTest {
         assertFalse(appUpdateShouldShowReleaseNotesLoadingCover(versionCode = "", loading = true, errorMessage = "Network error"))
         assertFalse(appUpdateShouldShowReleaseNotesLoadingCover(versionCode = "", loading = false, errorMessage = "Network error"))
         assertFalse(appUpdateShouldShowReleaseNotesLoadingCover(versionCode = "13500001", loading = true, errorMessage = null))
+    }
+
+    @Test
+    fun googlePlayInAppUpdatesUseUpdateLabelIconsDecimalBytesAndPreserveStoreChannel() {
+        fun playSnapshot(
+            state: SharedSettingsUpdateTransactionState,
+            updateAvailable: Boolean = true,
+            retryable: Boolean = true,
+        ) = SharedSettingsUpdateCheckSnapshot(
+            supported = true,
+            storeChannel = "play",
+            updateAvailable = updateAvailable,
+            transactionState = state,
+            transactionRetryable = retryable,
+            currentVersionLabel = "1.46.0",
+            currentVersionCode = 14_600_006L,
+            latestVersionLabel = "1.47.0",
+            latestVersionCode = 14_700_003L,
+        )
+
+        assertEquals("Update", appUpdatePrimaryActionLabel(playSnapshot(SharedSettingsUpdateTransactionState.Idle), actionRunning = false))
+        assertEquals("Working...", appUpdatePrimaryActionLabel(playSnapshot(SharedSettingsUpdateTransactionState.Idle), actionRunning = true))
+        assertEquals(
+            "Update",
+            appUpdatePrimaryActionLabel(
+                playSnapshot(SharedSettingsUpdateTransactionState.Idle, updateAvailable = false),
+                actionRunning = false,
+            ),
+        )
+        assertEquals("Downloading", appUpdatePrimaryActionLabel(playSnapshot(SharedSettingsUpdateTransactionState.Downloading), actionRunning = false))
+        assertEquals("Restart to update", appUpdatePrimaryActionLabel(playSnapshot(SharedSettingsUpdateTransactionState.ReadyToRestart), actionRunning = false))
+        assertEquals("Update", appUpdatePrimaryActionLabel(playSnapshot(SharedSettingsUpdateTransactionState.Failed), actionRunning = false))
+        assertEquals(
+            "Installed",
+            appUpdatePrimaryActionLabel(
+                playSnapshot(SharedSettingsUpdateTransactionState.Installed, updateAvailable = false, retryable = false),
+                actionRunning = false,
+            ),
+        )
+
+        assertEquals(RaftLucideIconName.CircleArrowUp, appUpdateHeaderIcon(playSnapshot(SharedSettingsUpdateTransactionState.Idle)))
+        assertEquals(RaftLucideIconName.Download, appUpdateHeaderIcon(SharedSettingsUpdateCheckSnapshot(supported = true, updateAvailable = true)))
+        assertEquals(RaftLucideIconName.CircleArrowUp, appUpdatePrimaryActionIcon(playSnapshot(SharedSettingsUpdateTransactionState.Idle), errorMessage = null))
+        assertEquals(RaftLucideIconName.PackageCheck, appUpdatePrimaryActionIcon(playSnapshot(SharedSettingsUpdateTransactionState.ReadyToRestart), errorMessage = null))
+        assertEquals(RaftLucideIconName.RefreshCw, appUpdatePrimaryActionIcon(playSnapshot(SharedSettingsUpdateTransactionState.Failed, retryable = true), errorMessage = null))
+        assertEquals(RaftLucideIconName.Download, appUpdatePrimaryActionIcon(SharedSettingsUpdateCheckSnapshot(supported = true, updateAvailable = true), errorMessage = null))
+
+        // Play uses decimal MB (10^6 bytes, matching Android/Google Play); Hands keeps binary MiB (1024^2).
+        assertEquals("36.0 MB", appUpdateFormatTransferBytes(36_000_000L, storeChannel = "play"))
+        assertEquals("34.3 MB", appUpdateFormatTransferBytes(36_000_000L, storeChannel = ""))
+
+        val fallback =
+            SharedSettingsUpdateCheckSnapshot(
+                supported = true,
+                updateAvailable = true,
+                latestVersionCode = 14_700_003L,
+            ).withAppUpdateDisplayFallback(playSnapshot(SharedSettingsUpdateTransactionState.Idle))
+        assertEquals("play", fallback.storeChannel)
+
+        val bumpedTarget =
+            SharedSettingsUpdateCheckSnapshot(
+                supported = true,
+                updateAvailable = true,
+                latestVersionLabel = "1.48.0",
+                latestVersionCode = 14_800_003L,
+            ).withAppUpdateDisplayFallback(playSnapshot(SharedSettingsUpdateTransactionState.Idle))
+        assertEquals("play", bumpedTarget.storeChannel)
+        assertEquals(14_800_003L, bumpedTarget.latestVersionCode)
+    }
+
+    @Test
+    fun googlePlayStateTransitionsKeepFreshDetailCopyAcrossDisplayFallback() {
+        val idle =
+            SharedSettingsUpdateCheckSnapshot(
+                supported = true,
+                storeChannel = "play",
+                updateAvailable = true,
+                transactionState = SharedSettingsUpdateTransactionState.Idle,
+                latestVersionLabel = "1.47.0",
+                latestVersionCode = 14_700_003L,
+                detail = "Update available on Google Play.",
+            )
+        val downloading =
+            idle.copy(
+                transactionState = SharedSettingsUpdateTransactionState.Downloading,
+                detail = "Downloading update from Google Play. Restart Raft once it’s ready.",
+            ).withAppUpdateDisplayFallback(idle)
+        assertEquals("Downloading update from Google Play. Restart Raft once it’s ready.", downloading.detail)
+
+        val ready =
+            downloading.copy(
+                transactionState = SharedSettingsUpdateTransactionState.ReadyToRestart,
+                detail = "Update downloaded from Google Play. Tap Restart to update.",
+            ).withAppUpdateDisplayFallback(downloading)
+        assertEquals("Update downloaded from Google Play. Tap Restart to update.", ready.detail)
+
+        val installing =
+            ready.copy(
+                statusLabel = "Installing",
+                actionLabel = "Installing",
+                detail = "Installing update from Google Play.",
+            ).withAppUpdateDisplayFallback(ready)
+        assertEquals("Installing update from Google Play.", installing.detail)
+
+        val failed =
+            downloading.copy(
+                transactionState = SharedSettingsUpdateTransactionState.Failed,
+                errorCode = "play_in_app_update_failed_-6",
+                detail = "Couldn’t download or install the update. Try again.",
+            ).withAppUpdateDisplayFallback(downloading)
+        assertEquals("Couldn’t download or install the update. Try again.", failed.detail)
+
+        val retriedDownloading =
+            failed.copy(
+                transactionState = SharedSettingsUpdateTransactionState.Downloading,
+                errorCode = "",
+                detail = "Downloading update from Google Play. Restart Raft once it’s ready.",
+            ).withAppUpdateDisplayFallback(failed)
+        assertEquals("Downloading update from Google Play. Restart Raft once it’s ready.", retriedDownloading.detail)
     }
 }

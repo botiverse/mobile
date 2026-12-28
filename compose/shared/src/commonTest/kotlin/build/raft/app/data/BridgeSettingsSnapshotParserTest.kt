@@ -214,6 +214,31 @@ class BridgeSettingsSnapshotParserTest {
         assertEquals(false, update.forceUpdate)
         assertEquals(0, update.updatePriority)
         assertEquals(null, update.stalenessDays)
+        assertEquals("", update.storeChannel)
+    }
+
+    @Test
+    fun developerParsesAndPreservesUpdateStoreChannelForPlayInAppUpdates() {
+        val parsed =
+            buildJsonObject {
+                put("status", "ok")
+                put("updateCheckSupported", true)
+                put("updateStoreChannel", "play")
+                put("updateChannel", "play")
+                put("updateAvailable", true)
+                put("latestVersionCode", 14_700_003L)
+            }
+                .toDeveloperSnapshot()
+                .updateCheck
+
+        assertEquals("play", parsed.storeChannel)
+        assertEquals("play", parsed.updateChannel)
+
+        val fallbackPreserved =
+            SharedSettingsUpdateCheckSnapshot(supported = true, updateAvailable = false)
+                .preservingChannelMetadataFrom(parsed)
+        assertEquals("play", fallbackPreserved.storeChannel)
+        assertEquals("play", fallbackPreserved.updateChannel)
     }
 
     private fun storageRowsJson(target: String): JsonArray =

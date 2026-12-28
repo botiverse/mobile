@@ -77,11 +77,11 @@ internal interface RaftAndroidPlayUpdateController {
 }
 
 internal data class PlayInAppUpdateCopy(
-    val available: String = "Raft has an update.",
+    val available: String = "Update available on Google Play.",
     val upToDate: String = "Raft is up to date.",
-    val downloading: String = "Downloading update...",
-    val readyToRestart: String = "Update downloaded. Tap to install.",
-    val installing: String = "Installing update...",
+    val downloading: String = "Downloading update from Google Play. Restart Raft once it’s ready.",
+    val readyToRestart: String = "Update downloaded from Google Play. Tap Restart to update.",
+    val installing: String = "Installing update from Google Play.",
     val failed: String = "Update failed.",
     val unavailable: String = "Update information is temporarily unavailable.",
 )
@@ -335,6 +335,7 @@ internal fun playInAppUpdateStatusBridgePayload(
     return mapOf(
         "status" to "ok",
         "updateCheckSupported" to true,
+        "updateStoreChannel" to "play",
         "updateTransactionState" to mapping.transactionState.wireValue,
         "updateTransactionTargetVersionCode" to latestVersionCode,
         "updateTransactionRetryable" to mapping.retryable,

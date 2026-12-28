@@ -77,4 +77,39 @@ class UpdateDownloadProgressTest {
         assertEquals("Preparing", appUpdatePrimaryActionLabel(patching, actionRunning = true, progress = applying))
         assertEquals("Preparing", appUpdatePrimaryActionLabel(patching, actionRunning = true, progress = null))
     }
+
+    @Test fun googlePlayLocalTerminalMapsReadyToRestartAndFailedToRetry() {
+        val downloading =
+            SharedSettingsUpdateCheckSnapshot(
+                supported = true,
+                storeChannel = "play",
+                updateAvailable = true,
+                transactionState = SharedSettingsUpdateTransactionState.Downloading,
+                latestVersionCode = 14_700_003L,
+                downloadProgressToken = "play_in_app:14700003",
+                statusLabel = "Downloading",
+                actionLabel = "Downloading",
+            )
+        val readyProgress = SharedUpdateDownloadProgress("play_in_app:14700003", 36_000_000L, 36_000_000L, "ready")
+        val readyLocal = downloading.withLocalDownloadTerminal(readyProgress)
+        assertEquals(SharedSettingsUpdateTransactionState.ReadyToRestart, readyLocal.transactionState)
+        assertEquals("play", readyLocal.storeChannel)
+        assertEquals("Restart to update", appUpdatePrimaryActionLabel(readyLocal, actionRunning = false))
+
+        val failedProgress = SharedUpdateDownloadProgress("play_in_app:14700003", 12_000_000L, 36_000_000L, "failed")
+        val failedLocal = downloading.withLocalDownloadTerminal(failedProgress)
+        assertEquals(SharedSettingsUpdateTransactionState.Failed, failedLocal.transactionState)
+        assertEquals("play", failedLocal.storeChannel)
+        assertEquals("Retry", appUpdatePrimaryActionLabel(failedLocal, actionRunning = false))
+        assertEquals("Working...", appUpdatePrimaryActionLabel(failedLocal, actionRunning = true))
+        assertTrue(appUpdatePrimaryActionEnabled(failedLocal, loading = false, actionRunning = false, errorMessage = "failed"))
+
+        val remoteFailure: DataResult<SharedSettingsUpdateCheckSnapshot> = DataResult.Error(ScreenError("network_error"))
+        val retainedReady =
+            assertNotNull(
+                remoteFailure.toAppUpdateResultProjection(readyLocal, "unavailable", englishErrorPresentationStringsForTest()).snapshot
+            ).withLocalDownloadTerminal(readyProgress)
+        assertEquals(SharedSettingsUpdateTransactionState.ReadyToRestart, retainedReady.transactionState)
+        assertEquals("Restart to update", appUpdatePrimaryActionLabel(retainedReady, actionRunning = false))
+    }
 }

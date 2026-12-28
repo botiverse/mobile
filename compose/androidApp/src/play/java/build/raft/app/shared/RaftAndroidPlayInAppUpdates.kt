@@ -478,13 +478,13 @@ internal object RaftAndroidPlayInAppUpdates {
         private fun localizedCopy(): PlayInAppUpdateCopy {
             val defaults = PlayInAppUpdateCopy()
             return PlayInAppUpdateCopy(
-                available = runCatching { RaftHostStrings.appUpdateDetail(updateAvailable = true, sizeLabel = null) }.getOrDefault(defaults.available),
+                available = runCatching { RaftHostStrings.playUpdateAvailable() }.getOrDefault(defaults.available),
                 upToDate = runCatching { RaftHostStrings.appUpdateDetail(updateAvailable = false, sizeLabel = null) }.getOrDefault(defaults.upToDate),
-                downloading = runCatching { RaftHostStrings.appUpdateDownloading() }.getOrDefault(defaults.downloading),
-                readyToRestart = runCatching { RaftHostStrings.appUpdateDownloaded() }.getOrDefault(defaults.readyToRestart),
-                installing = runCatching { RaftHostStrings.appUpdateInstallerOpened() }.getOrDefault(defaults.installing),
+                downloading = runCatching { RaftHostStrings.playUpdateDownloading() }.getOrDefault(defaults.downloading),
+                readyToRestart = runCatching { RaftHostStrings.playUpdateDownloaded() }.getOrDefault(defaults.readyToRestart),
+                installing = runCatching { RaftHostStrings.playUpdateInstalling() }.getOrDefault(defaults.installing),
                 failed = runCatching { RaftHostStrings.appUpdateInstallFailed() }.getOrDefault(defaults.failed),
-                unavailable = defaults.unavailable,
+                unavailable = runCatching { RaftHostStrings.appUpdateUnavailable() }.getOrDefault(defaults.unavailable),
             )
         }
     }

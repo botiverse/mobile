@@ -1052,6 +1052,7 @@ class SettingsHandsFeedbackSubmission(
                 patchDownloadSizeBytes = optLong("updatePatchDownloadSizeBytes", 0L).coerceAtLeast(0L),
                 checkedAtLabel = optString("updateCheckedAtLabel"),
                 errorCode = optString("updateCheckErrorCode"),
+                storeChannel = optString("updateStoreChannel").trim(),
                 forceUpdate = optBoolean("updateForceUpdate", false),
                 updatePriority = optInt("updatePriority", 0),
                 stalenessDays = optLong("updateStalenessDays", -1L).takeIf { it >= 0L }?.toInt(),
