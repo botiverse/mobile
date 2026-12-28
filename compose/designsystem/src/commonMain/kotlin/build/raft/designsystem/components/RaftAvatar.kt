@@ -112,7 +112,9 @@ enum class RaftAvatarSize(
 /**
  * raft-ui 0.8.0 Avatar: the square sticker that stands for one agent or one person. A
  * `sticker-radius` square with a 1.5dp `sticker-ink` edge and a 1.5dp `sticker-edge` ring
- * outside (the die-cut edge in dark); [RaftAvatarSize.Xl] adds the 4dp hard sticker shadow.
+ * outside (the die-cut edge in dark). [hardShadow] adds the 4dp hard sticker shadow (web
+ * `shadow-sticker`): on at [RaftAvatarSize.Xl], and for a page that passes it at a smaller size,
+ * as the web does for the `lg` avatar that heads the Agent profile. It takes no layout space.
  *
  * The face is, in order: [image] (the agent's pixel avatar or the person's photo, filling
  * the inside of the edge, 2dp corners) when given; else [initials] (Space Grotesk bold,
@@ -142,6 +144,7 @@ fun RaftAvatar(
     contentDescription: String? = null,
     fillOverride: Color? = null,
     showFallbackBehindImage: Boolean = false,
+    hardShadow: Boolean = size == RaftAvatarSize.Xl,
     image: (@Composable () -> Unit)? = null,
 ) {
     val fill =
@@ -155,6 +158,7 @@ fun RaftAvatar(
         size = size,
         fill = fill,
         edge = RaftUiPalette.stickerInk,
+        hardShadow = hardShadow,
         modifier =
             modifier.raftSlot("avatar").semantics {
                 if (contentDescription != null) {
@@ -222,6 +226,7 @@ private fun RaftAvatarFrame(
     fill: Color,
     edge: Color,
     modifier: Modifier,
+    hardShadow: Boolean = size == RaftAvatarSize.Xl,
     badge: (@Composable () -> Unit)? = null,
     face: @Composable () -> Unit,
 ) {
@@ -231,7 +236,7 @@ private fun RaftAvatarFrame(
         modifier
             .size(size.edge)
             // Paint order is bottom-up: the hard shadow, then the die-cut ring.
-            .then(if (size == RaftAvatarSize.Xl) Modifier.raftHardShadow(RaftElevation.sticker(dark), RaftRadius.Sticker) else Modifier)
+            .then(if (hardShadow) Modifier.raftHardShadow(RaftElevation.sticker(dark), RaftRadius.Sticker) else Modifier)
             .raftDieCutEdge(RaftTheme.colors.stickerEdge, RaftRadius.Sticker),
     ) {
         Box(

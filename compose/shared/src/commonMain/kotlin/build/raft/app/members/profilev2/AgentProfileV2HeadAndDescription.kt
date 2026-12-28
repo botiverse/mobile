@@ -16,7 +16,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -76,12 +78,30 @@ import build.raft.designsystem.theme.RaftTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+private const val DELETED_AVATAR_ALPHA: Float = 0.55f
+
+/**
+ * `Modifier.alpha` cuts its content off at the layout bounds, and the hard shadow (4dp) and the
+ * die-cut edge (1.5dp) are drawn outside them: fade a layer that is large enough to hold both.
+ */
+private fun Modifier.dimmedWithShadow(alpha: Float): Modifier =
+    drawWithContent {
+        val room = 8.dp.toPx()
+        drawContext.canvas.saveLayer(
+            Rect(-room, -room, size.width + room, size.height + room),
+            Paint().apply { this.alpha = alpha },
+        )
+        drawContent()
+        drawContext.canvas.restore()
+    }
+
 /** Description folds past this many lines (web `AgentProfileDescription.tsx`, slock #19358). */
 internal const val AGENT_PROFILE_V2_DESCRIPTION_FOLD_LINES: Int = 4
 
 /**
  * Grouped profile head block (web `AgentProfileHead.tsx`, slock #19341/#19358):
- * - Avatar at `Lg` (preserving manager tap-to-view lightbox + Change from #6991).
+ * - Avatar at `Lg` with the hard sticker shadow (web `HEAD_AVATAR_CLASS`;
+ *   preserving manager tap-to-view lightbox + Change from #6991).
  * - Beside it, two lines: display name (+ Edit profile pencil for managers), then `@handle`,
  *   Agent / App badge, and runtime chip.
  */
@@ -123,14 +143,13 @@ internal fun AgentProfileV2Head(
             }
         }
     val canEditAvatar = canManage && !deleted && !appManaged
-    val avatarAlpha = if (deleted) 0.55f else 1f
 
     Row(
         modifier = modifier.fillMaxWidth().testTag("agent-profile-head"),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(modifier = Modifier.alpha(avatarAlpha)) {
+        Box(modifier = if (deleted) Modifier.dimmedWithShadow(DELETED_AVATAR_ALPHA) else Modifier) {
             if (viewableAvatarUrls.isNotEmpty() && !appManaged) {
                 ProfileAvatarViewTrigger(
                     memberId = member.id.value,
@@ -141,6 +160,7 @@ internal fun AgentProfileV2Head(
                     MembersRaftAvatar(
                         member = member,
                         size = RaftAvatarSize.Lg,
+                        hardShadow = true,
                         memberAvatarResolver = memberAvatarResolver,
                     )
                 }
@@ -152,6 +172,7 @@ internal fun AgentProfileV2Head(
                     MembersRaftAvatar(
                         member = member,
                         size = RaftAvatarSize.Lg,
+                        hardShadow = true,
                         memberAvatarResolver = memberAvatarResolver,
                     )
                 }
@@ -159,6 +180,7 @@ internal fun AgentProfileV2Head(
                 MembersRaftAvatar(
                     member = member,
                     size = RaftAvatarSize.Lg,
+                    hardShadow = true,
                     memberAvatarResolver = memberAvatarResolver,
                 )
             }

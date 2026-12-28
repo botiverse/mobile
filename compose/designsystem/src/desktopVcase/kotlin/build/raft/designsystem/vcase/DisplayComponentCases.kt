@@ -606,6 +606,8 @@ fun AvatarGallery() {
                 RaftAvatar(RaftAvatarType.Human, RaftAvatarSize.Sm, initials = "B")
                 RaftAvatarGroupCount("+3", RaftAvatarSize.Sm)
             }
+            Caption("Hard shadow")
+            RaftAvatar(RaftAvatarType.Agent, RaftAvatarSize.Lg, hardShadow = true)
         }
     }
 }
