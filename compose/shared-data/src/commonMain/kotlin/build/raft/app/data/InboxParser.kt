@@ -946,6 +946,8 @@ private data class WireSearchResponse(
     val relaxedSkipped: String? = null,
     /** `"too_broad"`: too many matches to rank, so the page is sorted newest first (slock #14480). */
     val relevanceFallback: String? = null,
+    /** Server's search index is catching up: more messages may match than the pages show (`slock#20250`/`#20255`). */
+    val mayLackMessages: Boolean = false,
 )
 
 data class SharedSearchItems(
@@ -972,6 +974,8 @@ data class SharedSearchItems(
     val incomplete: Boolean = false,
     /** With [incomplete]: the oldest message time the walk read (ISO; web `searchedThrough`). */
     val searchedThrough: String? = null,
+    /** Server `mayLackMessages: true`: results are real, but the search index is catching up (`slock#20250`/`#20255`). */
+    val mayLackMessages: Boolean = false,
 )
 
 fun parseSharedSearchItems(
@@ -990,6 +994,7 @@ fun parseSharedSearchItems(
         relevanceFallback = decoded.relevanceFallback == SearchTooBroadWireValue,
         incomplete = decoded.incomplete && nextCursor != null,
         searchedThrough = decoded.searchedThrough?.trim()?.takeIf { it.isNotEmpty() && decoded.incomplete },
+        mayLackMessages = decoded.mayLackMessages,
     )
 }.getOrNull()
 

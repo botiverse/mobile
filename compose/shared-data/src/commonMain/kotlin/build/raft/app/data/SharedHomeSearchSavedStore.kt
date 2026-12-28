@@ -95,6 +95,8 @@ private const val SearchDebounceMillis = 250L
     // Server-scoped Search state (message rows, sender filters, channel/sender selections) belongs
     // to this owner. The Search tab outlives a server switch, so a change of owner drops all of it.
     private var searchServerOwner: SearchServerOwner? = null
+    // Key of the last completed message search currently represented by `state.search.items`.
+    private var completedSearchKey: CompletedSearchKey? = null
     private var searchOpened = false
     // Saved has been asked for (opened, refreshed); a server switch then reloads it for the new server.
     private var savedFollowed = false
@@ -335,6 +337,7 @@ private const val SearchDebounceMillis = 250L
         senderFiltersJob = null
         searchRequestToken++
         senderFiltersRequestToken++
+        completedSearchKey = null
         senderFiltersOwner = null
         readPredictionRevisions = emptyMap()
         _state.value =
@@ -368,6 +371,7 @@ private const val SearchDebounceMillis = 250L
                         relevanceFallback = false,
                         searchIncomplete = false,
                         searchedThrough = null,
+                        mayLackMessages = false,
                         errorCode = null,
                         errorOnLoadMore = false,
                         nextPageRestartsSearch = false,
@@ -386,6 +390,10 @@ private const val SearchDebounceMillis = 250L
                 searchOpened = true
                 loadSenderFilters()
                 refreshSearchPersonalization()
+                val current = _state.value.search
+                if (current.mayLackMessages && current.hasMessageSearchIntent() && !current.loading && !current.refreshing) {
+                    runSearch(refresh = true, keepLoadedDepth = true)
+                }
             }
             SharedHomeSearchSavedIntent.OpenSaved -> {
                 savedFollowed = true
@@ -582,6 +590,7 @@ private const val SearchDebounceMillis = 250L
         searchRequestToken++
         senderFiltersRequestToken++
         personalizationRequestToken++
+        completedSearchKey = null
         senderFiltersOwner = null
         personalizationOwner = null
         personalizationPrewarmedOwner = null
@@ -1398,6 +1407,34 @@ private const val SearchDebounceMillis = 250L
             clearMessageSearchResults()
             return
         }
+        val currentKey = current.currentSearchKey(searchServerOwner?.serverId?.value ?: current.serverId)
+        // Back at the search that is already shown (and not missing messages): cancel any in-flight
+        // search for the abandoned words and clear "Searching…" without another round-trip (slock#20250).
+        if (
+            completedSearchKey != null &&
+            completedSearchKey == currentKey &&
+            !current.mayLackMessages &&
+            current.errorCode == null &&
+            current.noPermissionCode == null
+        ) {
+            searchDebounceJob = null
+            searchJob?.cancel()
+            searchJob = null
+            searchRequestToken++
+            if (current.loading || current.refreshing || current.querySearchPending || current.errorOnLoadMore) {
+                _state.value =
+                    _state.value.copy(
+                        search =
+                            current.copy(
+                                loading = false,
+                                refreshing = false,
+                                querySearchPending = false,
+                                errorOnLoadMore = false,
+                            )
+                    )
+            }
+            return
+        }
         searchDebounceJob =
             scope.launch {
                 if (searchDebounceMillis > 0) delay(searchDebounceMillis)
@@ -1474,11 +1511,24 @@ private const val SearchDebounceMillis = 250L
                                 )
                             }
                     )
+                var requestKey: CompletedSearchKey? = null
                 try {
                     val session = authStore.readSession()
-                        ?: return@launch setSearchErrorIfActive(requestToken, "unauthenticated", onLoadMore = !refresh)
+                        ?: return@launch setSearchErrorIfActive(
+                            requestToken = requestToken,
+                            code = "unauthenticated",
+                            onLoadMore = !refresh,
+                            requestKey = previous.currentSearchKey(searchServerOwner?.serverId?.value ?: previous.serverId),
+                            keepLoadedDepth = keepLoadedDepth,
+                        )
                     val owner = SearchServerOwner.from(session)
-                        ?: return@launch setSearchErrorIfActive(requestToken, "server_missing", onLoadMore = !refresh)
+                        ?: return@launch setSearchErrorIfActive(
+                            requestToken = requestToken,
+                            code = "server_missing",
+                            onLoadMore = !refresh,
+                            requestKey = previous.currentSearchKey(searchServerOwner?.serverId?.value ?: previous.serverId),
+                            keepLoadedDepth = keepLoadedDepth,
+                        )
                     if (owner != searchServerOwner) {
                         // The server changed before its auth event reached this store: drop the
                         // previous server's state (query included); this search is abandoned.
@@ -1487,6 +1537,7 @@ private const val SearchDebounceMillis = 250L
                         if (switched) return@launch
                     }
                     val serverId = owner.serverId
+                    requestKey = previous.currentSearchKey(serverId.value)
                     val bounds = timeRangeBoundsProvider(previous.timeRange)
                     val senderId =
                         when {
@@ -1557,6 +1608,8 @@ private const val SearchDebounceMillis = 250L
                             append = !refresh,
                             byCursor = nextPage?.cursor != null && searchWalkCursorApplies(committedQuery),
                             resultQuery = committedQuery,
+                            requestKey = requestKey,
+                            keepLoadedDepth = keepLoadedDepth,
                             perfMeasurement = perfMeasurement,
                         )
                         diagnosticsLogger(
@@ -1582,7 +1635,13 @@ private const val SearchDebounceMillis = 250L
                     throw cancellation
                 } catch (_: Throwable) {
                     val durationMs = startedAt.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
-                    setSearchErrorIfActive(requestToken, "search_network", onLoadMore = !refresh)
+                    setSearchErrorIfActive(
+                        requestToken = requestToken,
+                        code = "search_network",
+                        onLoadMore = !refresh,
+                        requestKey = requestKey ?: previous.currentSearchKey(searchServerOwner?.serverId?.value ?: previous.serverId),
+                        keepLoadedDepth = keepLoadedDepth,
+                    )
                     diagnosticsLogger(
                         "store_load domain=search refresh=$refresh append=${!refresh} result=exception code=search_network " +
                             "durationMs=$durationMs"
@@ -1604,6 +1663,7 @@ private const val SearchDebounceMillis = 250L
         searchJob?.cancel()
         searchJob = null
         searchRequestToken++
+        completedSearchKey = null
         val previous = _state.value.search
         _state.value =
             _state.value.copy(
@@ -1624,6 +1684,7 @@ private const val SearchDebounceMillis = 250L
                         relevanceFallback = false,
                         searchIncomplete = false,
                         searchedThrough = null,
+                        mayLackMessages = false,
                         errorCode = null,
                         errorOnLoadMore = false,
                         nextPageRestartsSearch = false,
@@ -1993,12 +2054,15 @@ private const val SearchDebounceMillis = 250L
         /** The page was asked for by the server's cursor, not by offset. */
         byCursor: Boolean,
         resultQuery: String,
+        requestKey: CompletedSearchKey? = null,
+        keepLoadedDepth: Boolean = false,
         perfMeasurement: GlobalSearchPerfMeasurement? = null,
     ) {
         val current = _state.value.search
         val updated =
             when (result) {
                 is DataResult.Content -> {
+                    completedSearchKey = requestKey
                     val searchServerId = searchServerOwner?.serverId?.value ?: current.serverId
                     val pageItems: List<InboxItem> =
                         result.data.items.overlayCanonicalChannels(searchServerId)
@@ -2019,6 +2083,13 @@ private const val SearchDebounceMillis = 250L
                         relevanceFallback = result.data.relevanceFallback,
                         searchIncomplete = result.data.incomplete,
                         searchedThrough = result.data.searchedThrough,
+                        // What an earlier page may lack no later page brings (slock#20250).
+                        mayLackMessages =
+                            if (append) {
+                                current.mayLackMessages || result.data.mayLackMessages
+                            } else {
+                                result.data.mayLackMessages
+                            },
                         searched = true,
                         empty = items.isEmpty(),
                         loading = false,
@@ -2032,9 +2103,11 @@ private const val SearchDebounceMillis = 250L
                         noPermissionCode = null
                     )
                 }
-                is DataResult.Empty ->
+                is DataResult.Empty -> {
+                    completedSearchKey = requestKey
                     current.copy(
                         items = if (append) current.items else emptyList(),
+                        totalCount = if (append) current.totalCount else 0,
                         searched = true,
                         empty = !append,
                         hasMore = false,
@@ -2044,6 +2117,7 @@ private const val SearchDebounceMillis = 250L
                         relevanceFallback = false,
                         searchIncomplete = false,
                         searchedThrough = null,
+                        mayLackMessages = if (append) current.mayLackMessages else false,
                         loading = false,
                         refreshing = false,
                         loadingMore = false,
@@ -2054,36 +2128,99 @@ private const val SearchDebounceMillis = 250L
                         nextPageRestartsSearch = false,
                         noPermissionCode = null
                     )
-                is DataResult.Error ->
+                }
+                is DataResult.Error -> {
+                    val isSameCompletedSearch = requestKey != null && requestKey == completedSearchKey
+                    val preserveMayLackResults =
+                        !append && !current.keepsEndedList() && isSameCompletedSearch && current.mayLackMessages && current.items.isNotEmpty()
+                    val preserveInPlaceRefreshResults =
+                        !append && !current.keepsEndedList() && keepLoadedDepth && isSameCompletedSearch && current.items.isNotEmpty()
+                    when {
+                        // Asked for again only because they may lack messages: keep the shown results
+                        // and their note without surfacing a failure banner (slock#20250).
+                        preserveMayLackResults ->
+                            current.copy(
+                                loading = false,
+                                refreshing = false,
+                                loadingMore = false,
+                                querySearchPending = false,
+                            )
+                        append || current.keepsEndedList() || preserveInPlaceRefreshResults ->
+                            current.copy(
+                                searched = true,
+                                loading = false,
+                                refreshing = false,
+                                loadingMore = false,
+                                querySearchPending = false,
+                                errorCode = result.error.code,
+                                errorSequence = current.errorSequence + 1L,
+                                errorOnLoadMore = append || current.keepsEndedList(),
+                                // A failed first page leaves the ended list on screen: it is still ended.
+                                nextPageRestartsSearch =
+                                    if (append) {
+                                        byCursor && isSearchListEndedByCursorPage(result.error.code)
+                                    } else {
+                                        current.nextPageRestartsSearch
+                                    },
+                                noPermissionCode = null
+                            )
+                        else -> {
+                            // What is still shown was found by the search before this one; clear it so
+                            // stale messages never stay visible beside other matched groups (slock#20250).
+                            completedSearchKey = null
+                            current.copy(
+                                items = emptyList(),
+                                totalCount = 0,
+                                searched = true,
+                                empty = false,
+                                hasMore = false,
+                                nextOffset = null,
+                                nextCursor = null,
+                                tooBroad = false,
+                                relevanceFallback = false,
+                                searchIncomplete = false,
+                                searchedThrough = null,
+                                mayLackMessages = false,
+                                loading = false,
+                                refreshing = false,
+                                loadingMore = false,
+                                querySearchPending = false,
+                                errorCode = result.error.code,
+                                errorSequence = current.errorSequence + 1L,
+                                errorOnLoadMore = false,
+                                nextPageRestartsSearch = false,
+                                noPermissionCode = null,
+                                resultQuery = null,
+                            )
+                        }
+                    }
+                }
+                is DataResult.NoPermission -> {
+                    if (!append) completedSearchKey = null
                     current.copy(
+                        items = if (append) current.items else emptyList(),
+                        totalCount = if (append) current.totalCount else 0,
                         searched = true,
-                        loading = false,
-                        refreshing = false,
-                        loadingMore = false,
-                        querySearchPending = false,
-                        errorCode = result.error.code,
-                        errorSequence = current.errorSequence + 1L,
-                        errorOnLoadMore = append || current.keepsEndedList(),
-                        // A failed first page leaves the ended list on screen: it is still ended.
-                        nextPageRestartsSearch =
-                            if (append) {
-                                byCursor && isSearchListEndedByCursorPage(result.error.code)
-                            } else {
-                                current.nextPageRestartsSearch
-                            },
-                        noPermissionCode = null
-                    )
-                is DataResult.NoPermission ->
-                    current.copy(
-                        searched = true,
+                        empty = false,
+                        hasMore = if (append) current.hasMore else false,
+                        nextOffset = if (append) current.nextOffset else null,
+                        nextCursor = if (append) current.nextCursor else null,
+                        tooBroad = if (append) current.tooBroad else false,
+                        relevanceFallback = if (append) current.relevanceFallback else false,
+                        searchIncomplete = if (append) current.searchIncomplete else false,
+                        searchedThrough = if (append) current.searchedThrough else null,
+                        mayLackMessages = if (append) current.mayLackMessages else false,
                         loading = false,
                         refreshing = false,
                         loadingMore = false,
                         querySearchPending = false,
                         errorCode = null,
                         errorOnLoadMore = false,
-                        noPermissionCode = result.blocker.code
+                        nextPageRestartsSearch = if (append) current.nextPageRestartsSearch else false,
+                        noPermissionCode = result.blocker.code,
+                        resultQuery = if (append) current.resultQuery else null,
                     )
+                }
             }
         _state.value =
             _state.value.copy(
@@ -2114,12 +2251,26 @@ private const val SearchDebounceMillis = 250L
 
     private fun setSearchError(
         code: String,
-        onLoadMore: Boolean = false
+        onLoadMore: Boolean = false,
+        requestKey: CompletedSearchKey? = null,
+        keepLoadedDepth: Boolean = false,
     ) {
         val current = _state.value.search
-        _state.value =
-            _state.value.copy(
-                search =
+        val isSameCompletedSearch = requestKey != null && requestKey == completedSearchKey
+        val preserveMayLackResults =
+            !onLoadMore && !current.keepsEndedList() && isSameCompletedSearch && current.mayLackMessages && current.items.isNotEmpty()
+        val preserveInPlaceRefreshResults =
+            !onLoadMore && !current.keepsEndedList() && keepLoadedDepth && isSameCompletedSearch && current.items.isNotEmpty()
+        val nextSearch =
+            when {
+                preserveMayLackResults ->
+                    current.copy(
+                        loading = false,
+                        refreshing = false,
+                        loadingMore = false,
+                        querySearchPending = false,
+                    )
+                onLoadMore || current.keepsEndedList() || preserveInPlaceRefreshResults ->
                     current.copy(
                         loading = false,
                         refreshing = false,
@@ -2128,18 +2279,48 @@ private const val SearchDebounceMillis = 250L
                         searched = true,
                         errorCode = code,
                         errorSequence = current.errorSequence + 1L,
-                        errorOnLoadMore = onLoadMore || current.keepsEndedList()
+                        errorOnLoadMore = onLoadMore || current.keepsEndedList(),
                     )
-            )
+                else -> {
+                    completedSearchKey = null
+                    current.copy(
+                        items = emptyList(),
+                        totalCount = 0,
+                        loading = false,
+                        refreshing = false,
+                        loadingMore = false,
+                        querySearchPending = false,
+                        searched = true,
+                        empty = false,
+                        hasMore = false,
+                        nextOffset = null,
+                        nextCursor = null,
+                        tooBroad = false,
+                        relevanceFallback = false,
+                        searchIncomplete = false,
+                        searchedThrough = null,
+                        mayLackMessages = false,
+                        errorCode = code,
+                        errorSequence = current.errorSequence + 1L,
+                        errorOnLoadMore = false,
+                        nextPageRestartsSearch = false,
+                        noPermissionCode = null,
+                        resultQuery = null,
+                    )
+                }
+            }
+        _state.value = _state.value.copy(search = nextSearch)
     }
 
     private fun setSearchErrorIfActive(
         requestToken: Long,
         code: String,
-        onLoadMore: Boolean = false
+        onLoadMore: Boolean = false,
+        requestKey: CompletedSearchKey? = null,
+        keepLoadedDepth: Boolean = false,
     ) {
         if (isActiveSearchRequest(requestToken)) {
-            setSearchError(code, onLoadMore = onLoadMore)
+            setSearchError(code, onLoadMore = onLoadMore, requestKey = requestKey, keepLoadedDepth = keepLoadedDepth)
         }
     }
 
@@ -2692,6 +2873,12 @@ data class SharedHomeSearchPanelState(
     val searchIncomplete: Boolean = false,
     /** With [searchIncomplete]: the oldest message time the walk read (ISO; web `searchedThrough`). */
     val searchedThrough: String? = null,
+    /**
+     * At least one page of these results came with `mayLackMessages: true` (`slock#20250`/`#20255`):
+     * the search index is catching up, so more messages may match. Stays true across later pages
+     * of the same search and resets on a new search.
+     */
+    val mayLackMessages: Boolean = false,
     val errorCode: String? = null,
     val errorSequence: Long = 0L,
     val errorOnLoadMore: Boolean = false,
@@ -2707,6 +2894,29 @@ data class SharedHomeSearchPanelState(
     val frequentEntityRanks: Map<SearchPersonalizationEntityKey, SearchFrequentEntityRank> = emptyMap(),
     val lastSearchPerf: GlobalSearchPerfMeasurement? = null,
 )
+
+private data class CompletedSearchKey(
+    val serverId: String?,
+    val committedQuery: String,
+    val sort: SearchSort,
+    val timeRange: SearchTimeRange,
+    val myMessagesOnly: Boolean,
+    val selectedSenderId: String?,
+    val selectedScopes: List<SearchScope>,
+    val selectedChannelId: String?,
+)
+
+private fun SharedHomeSearchPanelState.currentSearchKey(serverId: String? = this.serverId): CompletedSearchKey =
+    CompletedSearchKey(
+        serverId = serverId,
+        committedQuery = toMessageSearchQuery(query),
+        sort = sort,
+        timeRange = timeRange,
+        myMessagesOnly = myMessagesOnly,
+        selectedSenderId = selectedSenderId,
+        selectedScopes = selectedScopes,
+        selectedChannelId = selectedChannelId,
+    )
 
 /**
  * Rows of a list the server cannot go on with are still shown, so a first page that fails is said
@@ -2888,6 +3098,7 @@ data class SearchSenderFilterItem(
                         relevanceFallback = page.data.relevanceFallback,
                         incomplete = page.data.incomplete,
                         searchedThrough = page.data.searchedThrough,
+                        mayLackMessages = combined.mayLackMessages || page.data.mayLackMessages,
                     )
                 // A page of rows already shown cannot make progress; stop instead of looping.
                 if (!grew) break

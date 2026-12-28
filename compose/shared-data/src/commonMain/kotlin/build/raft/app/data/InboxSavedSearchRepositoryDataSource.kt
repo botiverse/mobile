@@ -659,9 +659,9 @@ class RealSearchRepository(
                     serverId
                 )
             },
-            // A too-broad or not fully scanned empty page stays Content so its explanation (and the
-            // cursor to continue from) reaches the empty state.
-            emptyWhen = { it.items.isEmpty() && !it.tooBroad && !it.incomplete },
+            // A too-broad, not fully scanned, or partial-index empty page stays Content so its
+            // explanation (and cursor/note) reaches the store.
+            emptyWhen = { it.items.isEmpty() && !it.tooBroad && !it.incomplete && !it.mayLackMessages },
             errorTextDecoder = HomeNetworkResponse::searchRouteErrorTextOrNull,
             errorCodeDecoder = HomeNetworkResponse::searchRouteErrorCodeOrNull,
             source = "search_messages",
@@ -690,6 +690,7 @@ class RealSearchRepository(
                     // or relevance answered newest first (web readSearchContinuation, any sort).
                     incomplete = parsed.incomplete && searchWalkCursorApplies(searchQuery),
                     searchedThrough = parsed.searchedThrough.takeIf { parsed.incomplete },
+                    mayLackMessages = parsed.mayLackMessages,
                 )
             }
         )
@@ -893,6 +894,7 @@ private fun HomeNetworkResponse.savedRouteErrorTextOrNull(): String? =
 @RaftCoreInternalApi const val SearchErrorCodeTimeout: String = "SEARCH_TIMEOUT"
 @RaftCoreInternalApi const val SearchErrorCodeUnavailable: String = "SEARCH_UNAVAILABLE"
 @RaftCoreInternalApi const val SearchErrorCodeCursorInvalid: String = "search_cursor_invalid"
+@RaftCoreInternalApi const val SearchErrorCodeWordTooLong: String = "search_word_too_long"
 
 /**
  * Web `classifyNextPageFailure` "list_ended" (slock#19844): the server cannot go on with this list,
@@ -908,6 +910,7 @@ internal fun isSearchListEndedByCursorPage(errorCode: String): Boolean =
 // - HTTP 503 with code SEARCH_TIMEOUT -> SEARCH_TIMEOUT (unscoped or older-server timeout)
 // - HTTP 503 with code SEARCH_UNAVAILABLE and HTTP 400 with code search_cursor_invalid keep their
 //   code (slock#19844, see isSearchListEndedByCursorPage)
+// - HTTP 400 with code search_word_too_long -> search_word_too_long (slock#20250/#20255: no Retry)
 private fun HomeNetworkResponse.searchRouteErrorCodeOrNull(): String? {
     if (code != 400 && code != 422 && code != 503) return null
     val serverCode = inboxLikeRouteErrorTextOrNull(SearchRouteErrorDto.serializer()) { it.code }
@@ -918,6 +921,7 @@ private fun HomeNetworkResponse.searchRouteErrorCodeOrNull(): String? {
         code == 503 && serverCode == SearchErrorCodeTimeout -> SearchErrorCodeTimeout
         code == 503 && serverCode == SearchErrorCodeUnavailable -> SearchErrorCodeUnavailable
         code == 400 && serverCode == SearchErrorCodeCursorInvalid -> SearchErrorCodeCursorInvalid
+        code == 400 && serverCode == SearchErrorCodeWordTooLong -> SearchErrorCodeWordTooLong
         else -> null
     }
 }

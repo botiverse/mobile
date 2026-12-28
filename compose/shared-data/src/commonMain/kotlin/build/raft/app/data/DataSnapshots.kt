@@ -2455,6 +2455,8 @@ data class SearchSnapshot(
     val incomplete: Boolean = false,
     /** With [incomplete]: the oldest message time the walk read (ISO). */
     val searchedThrough: String? = null,
+    /** Server `mayLackMessages: true`: the search index is catching up, so more messages may match. */
+    val mayLackMessages: Boolean = false,
 )
 
 data class SettingsConnectedAppsSnapshot(

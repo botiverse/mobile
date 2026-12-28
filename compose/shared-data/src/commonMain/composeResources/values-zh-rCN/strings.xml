@@ -2983,6 +2983,7 @@
     <string name="search_empty_filters_detail">请尝试其他筛选组合。</string>
     <string name="search_too_broad_hint">试试更具体的词，或限定频道、发送者。</string>
     <string name="search_relevance_fallback_note">匹配的消息太多，无法按相关度排序，已按时间从新到旧排列。试试更具体的词，或限定频道、发送者。</string>
+    <string name="search_may_lack_note">结果可能不全，过几分钟再搜一次。</string>
     <string name="search_section_channels_dms">频道和私信</string>
     <string name="search_overlay_search_for">搜索「%1$s」</string>
     <string name="search_overlay_recent_conversations">最近的频道和私信</string>
@@ -4397,6 +4398,10 @@
     <string name="search_error_sort_recent">按最新排序</string>
     <string name="search_error_too_broad">搜索范围过大</string>
     <string name="search_error_too_broad_detail">请添加频道、发送者或时间筛选，或按最新排序。</string>
+    <string name="search_failed">搜索失败</string>
+    <string name="search_failed_body">没能完成搜索，请重试。</string>
+    <string name="search_word_too_long">有一个词太长，无法搜索</string>
+    <string name="search_word_too_long_body">请去掉它，用其他词搜索。</string>
     <string name="members_select_detail">选择成员以查看详情</string>
     <string name="thread_members_heading">成员</string>
     <string name="thread_members_channel_admin">频道管理员</string>

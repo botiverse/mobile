@@ -2980,6 +2980,7 @@
     <string name="search_empty_filters_detail">Prueba con otra combinación de filtros.</string>
     <string name="search_too_broad_hint">Prueba con palabras más específicas o limita la búsqueda a un canal o remitente.</string>
     <string name="search_relevance_fallback_note">Hay demasiadas coincidencias para ordenarlas por relevancia, así que se muestran de la más reciente a la más antigua. Prueba con palabras más específicas o limita la búsqueda a un canal o remitente.</string>
+    <string name="search_may_lack_note">Es posible que falten algunos mensajes en estos resultados. Vuelve a buscar en unos minutos.</string>
     <string name="search_section_channels_dms">Canales y MD</string>
     <string name="search_overlay_search_for">Buscar “%1$s”</string>
     <string name="search_overlay_recent_conversations">Conversaciones recientes</string>
@@ -4181,6 +4182,10 @@
     <string name="search_error_sort_recent">Ordenar por más recientes</string>
     <string name="search_error_too_broad">La búsqueda es demasiado amplia</string>
     <string name="search_error_too_broad_detail">Agrega un filtro de canal, remitente o fecha, u ordena por más recientes.</string>
+    <string name="search_failed">No se pudo completar la búsqueda</string>
+    <string name="search_failed_body">La búsqueda no terminó. Inténtalo de nuevo.</string>
+    <string name="search_word_too_long">Una de las palabras es demasiado larga para buscarla</string>
+    <string name="search_word_too_long_body">Quítala y busca con otras palabras.</string>
     <string name="members_select_detail">Selecciona un miembro para ver los detalles</string>
     <string name="thread_members_heading">Miembros</string>
     <string name="thread_members_channel_admin">Administrador del canal</string>

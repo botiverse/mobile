@@ -104,6 +104,7 @@ class SearchTooBroadRecoveryTest {
         val auth = InMemoryRaftAuthSessionStore(canonicalV2TestSession())
         val vectors = listOf(
             Triple(422, """{"error":"too broad","code":"QUERY_TOO_BROAD"}""", SearchErrorCodeQueryTooBroad),
+            Triple(400, """{"error":"too long","code":"search_word_too_long"}""", SearchErrorCodeWordTooLong),
             Triple(422, """{"error":"timed out","code":"SEARCH_TIMEOUT"}""", SearchErrorCodeRangeTimeout),
             Triple(503, """{"error":"timed out","code":"SEARCH_TIMEOUT"}""", SearchErrorCodeTimeout),
             Triple(500, """{"code":"SEARCH_TIMEOUT"}""", "server_unavailable"),
@@ -143,6 +144,8 @@ class SearchTooBroadRecoveryTest {
             SharedHomeSearchSavedIntent.RefreshSearch,
             sharedHomeSearchErrorAction(SearchErrorCodeTimeout, SearchSort.Recent),
         )
+        assertNull(sharedHomeSearchErrorAction(SearchErrorCodeWordTooLong, SearchSort.Relevance))
+        assertNull(sharedHomeSearchErrorAction(SearchErrorCodeWordTooLong, SearchSort.Recent))
         assertFalse(
             shouldShowSearchRangeTimeoutToast(
                 errorCode = SearchErrorCodeRangeTimeout,
