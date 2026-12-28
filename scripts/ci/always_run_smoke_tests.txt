@@ -20,6 +20,7 @@
 :shared:build.raft.app.ActionCardQuestionInlineTest
 :shared:build.raft.app.SharedThreadActionCardMarkExecutedTest
 :shared:build.raft.app.contract.ActivityRowContractCaseReducerTest
+:shared:build.raft.app.contract.ActivityRowContractCasesTest
 :shared:build.raft.app.ActivityConversationListTest
 :shared:build.raft.app.ComposeResourcesCatalogParityTest
 :shared:build.raft.app.RaftPluralsTest

@@ -71,6 +71,10 @@ DIRECT_HUB_FANOUT = 120
 HOP1_MAX_DECLS = 20
 HOP2_MAX_DECLS = 10
 HOP2_HUB_CAP = 15
+# Maximum test-file fan-out when propagating 1 hop from a production-matched pure
+# test-helper file (0 @Test classes, e.g. ActivityRowContractCaseDrivers.kt) to
+# the test classes that call it. Avoids blowing up selection via broad shared fixtures.
+PROD_HELPER_MAX_REFS = 30
 
 KNOWN_MODULES = (
     "core",
@@ -932,6 +936,22 @@ def select_tests(
                 record_test_hit(entry.file_id, 2)
             if hop2_aggregator_stems and any(stem in fname for stem in hop2_aggregator_stems):
                 record_test_hit(entry.file_id, 3)
+
+    # 5. Propagate 1 hop from production-matched pure test-helper files (0 @Test classes,
+    #    e.g. *Drivers.kt / *Fixture.kt) to the test classes that call them, bounded by
+    #    PROD_HELPER_MAX_REFS so broad shared fixtures don't fan out to the whole suite.
+    prod_matched_helper_ids = [
+        tid
+        for tid, tier in list(test_best_tier.items())
+        if tier in (1, 2) and tid not in seed_test_ids and not files[tid].test_classes
+    ]
+    for hid in prod_matched_helper_ids:
+        refs = find_referencing_files(hid, want_test=True)
+        if len(refs) <= PROD_HELPER_MAX_REFS:
+            next_tier = min(test_best_tier[hid] + 1, 3)
+            for cid in refs:
+                helper_hop1_hits[cid] += 1
+                record_test_hit(cid, next_tier)
 
     selected_test_ids = set(test_best_tier.keys())
 
@@ -1917,6 +1937,43 @@ def run_self_test(repo_root: pathlib.Path) -> None:
         assert gh_none_kv["include_classes_file"] == "", gh_none_kv
         assert gh_none_kv["allowed_robolectric_classes_file"] == "", gh_none_kv
         assert gh_none_kv["run_selected_robolectric"] == "false", gh_none_kv
+
+        # Case R: Production change referencing a 0-@Test-class driver helper propagates 1 hop to
+        # the @Test class calling that driver, while a broad fixture helper (> PROD_HELPER_MAX_REFS)
+        # does not fan out to unrelated tests.
+        write(
+            "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ContractStoreStub.kt",
+            "package build.raft.app.data\nclass ContractStoreStub { fun tick() {} }\n",
+        )
+        write(
+            "compose/shared/src/commonTest/kotlin/build/raft/app/contract/ContractStoreDrivers.kt",
+            "package build.raft.app.contract\n"
+            "import build.raft.app.data.ContractStoreStub\n"
+            "internal fun driveContractStore(s: ContractStoreStub) { s.tick() }\n",
+        )
+        write(
+            "compose/shared/src/androidUnitTest/kotlin/build/raft/app/contract/ContractStoreCasesTest.kt",
+            "package build.raft.app.contract\n"
+            "class ContractStoreCasesTest { fun runCase() { driveContractStore(TODO()) } }\n",
+        )
+        write(
+            "compose/shared/src/commonTest/kotlin/build/raft/app/data/BroadContractFixture.kt",
+            "package build.raft.app.data\n"
+            "internal fun broadContractSupport(s: ContractStoreStub) { s.tick() }\n",
+        )
+        for idx in range(PROD_HELPER_MAX_REFS + 2):
+            write(
+                f"compose/shared/src/commonTest/kotlin/build/raft/app/data/BroadFixtureConsumer{idx:02d}Test.kt",
+                "package build.raft.app.data\n"
+                f"class BroadFixtureConsumer{idx:02d}Test {{ fun t() {{ broadContractSupport(TODO()) }} }}\n",
+            )
+        res_helper_prop = select_tests(
+            root,
+            [("M", "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/ContractStoreStub.kt")],
+        )
+        assert res_helper_prop["mode"] == "selected", res_helper_prop
+        assert "build.raft.app.contract.ContractStoreCasesTest" in res_helper_prop["selected_classes"]["shared"], res_helper_prop
+        assert "build.raft.app.data.BroadFixtureConsumer00Test" not in res_helper_prop["selected_classes"]["shared"], res_helper_prop
 
     # Case Q: Workflow & Gradle wiring contract check (against the actual repository files).
     gradle_build = (repo_root / "compose/build.gradle.kts").read_text(encoding="utf-8")

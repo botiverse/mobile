@@ -67,6 +67,7 @@ import build.raft.app.thread.raftThreadComposerLiveKeyboardPadding
 import build.raft.app.thread.threadComposerBottomPadding
 import build.raft.app.thread.toThreadTimelineRenderConfig
 import build.raft.app.thread.toThreadTimelineSlice
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -215,7 +216,7 @@ class ThreadImeAnimationRecompositionUiTest {
     fun reversedThreadMessagesListSkipsHostRecompositionAndDecisionSpamAcrossImeFrames() =
         runRobolectricComposeUiTest {
             val keyboardInsetDpState = mutableStateOf(0f)
-            val logs = mutableListOf<String>()
+            val logs = CopyOnWriteArrayList<String>()
             val probe = ThreadImeFrameRecompositionProbe()
             var pixelProbeCalls = 0
             var hostCompositions = 0
