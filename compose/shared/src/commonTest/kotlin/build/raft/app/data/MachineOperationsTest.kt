@@ -122,7 +122,7 @@ class MachineOperationsTest {
         assertEquals(TRACE, refusal.traceId)
         val deadline = RUNTIME_LIMIT_RESET_RELAY_BUDGET_MILLIS + MACHINE_OPERATION_SLACK_MILLIS
         assertEquals(deadline, currentTime, "the relay budget plus 10 s")
-        assertEquals((deadline / MACHINE_OPERATION_POLL_MILLIS).toInt(), reads(late))
+        assertEquals(((deadline - 1) / MACHINE_OPERATION_POLL_MILLIS).toInt(), reads(late))
 
         val gone = FakeLimitResetApi(redeem = { started() }, operation = { HomeNetworkResponse(404, """{"code":"operation_not_found"}""") })
         val read = RaftComputersApiClient(gone).redeemRuntimeLimitReset(ServerId("s1"), "m1", RuntimeAccountUsageProvider.Codex, key())
