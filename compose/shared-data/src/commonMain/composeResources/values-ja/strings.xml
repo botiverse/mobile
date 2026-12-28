@@ -1327,8 +1327,8 @@
     <string name="apps_detail_privacy_group_agent">エージェントの一覧</string>
     <string name="apps_detail_privacy_group_channel">チャンネルの一覧</string>
     <string name="apps_detail_privacy_group_computer">コンピューターの一覧</string>
-    <string name="apps_detail_privacy_group_agent_reminder_write">エージェントのリマインダー（設定できます）</string>
     <string name="apps_detail_privacy_group_server_admins">サーバーのオーナーと管理者が誰か</string>
+    <string name="apps_detail_privacy_group_bot_tasks">タスク（参加しているチャンネルで作成でき、自分が作成したものを割り当て・更新できる）</string>
     <string name="apps_add_dialog_card_usage_all">使用できるエージェント：すべてのエージェント（%1$s の推奨）</string>
     <string name="apps_add_dialog_card_usage_selected">使用できるエージェント：選択したエージェント（最初はすべてオフ）</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s：追加後にアプリの詳細で決めます</string>
@@ -1384,8 +1384,6 @@
     <string name="thread_action_card_group_channel_summary">公開チャンネルの情報</string>
     <string name="thread_action_card_group_computer">コンピューター</string>
     <string name="thread_action_card_group_computer_summary">ステータスとバージョン</string>
-    <string name="thread_action_card_group_agent_reminder_write">エージェントのリマインダー</string>
-    <string name="thread_action_card_group_agent_reminder_write_summary">期日付きリマインダーの書き込み（公式アプリのみ）</string>
     <string name="thread_action_card_error_load_computers">コンピューターを読み込めませんでした。もう一度お試しください。</string>
     <string name="thread_image_preview_save_to_photos">写真に保存</string>
     <string name="thread_image_preview_saving_to_photos">写真に保存中…</string>
@@ -5388,8 +5386,8 @@
     <string name="thread_action_card_scope_group_agent">エージェント · 読み取り</string>
     <string name="thread_action_card_scope_group_channel">チャンネル · 読み取り</string>
     <string name="thread_action_card_scope_group_computer">コンピューター · 読み取り</string>
-    <string name="thread_action_card_scope_group_agent_reminder_write">エージェントのリマインダー</string>
     <string name="thread_action_card_scope_group_server_admins">オーナーと管理者 · 読み取り</string>
+    <string name="thread_action_card_scope_group_bot_tasks">タスク</string>
     <string name="action_card_form_options_search">検索</string>
     <string name="action_card_form_options_no_matches">「%1$s」に一致する項目はありません</string>
     <string name="action_card_form_channels_search">チャンネルを検索</string>

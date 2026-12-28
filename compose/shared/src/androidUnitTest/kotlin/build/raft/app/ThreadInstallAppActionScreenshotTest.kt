@@ -64,7 +64,7 @@ class ThreadInstallAppActionScreenshotTest {
             agentName = "lumen",
             scopes = listOf("openid", "agent:read"),
             installScopes = listOf("openid", "profile", "agent:read", "agent:event:write", "linear:issues"),
-            installGroups = listOf("server", "agent", "agent_reminder_write", "server_admins"),
+            installGroups = listOf("server", "agent", "server_admins", "bot_tasks"),
         )
     private val record =
         MarketplaceInstallRecord(
@@ -74,7 +74,7 @@ class ThreadInstallAppActionScreenshotTest {
             displayName = "Linear",
             rawNameSha256 = linearHash,
             scopes = listOf("openid", "profile", "agent:read", "agent:event:write", "linear:issues"),
-            groups = listOf("server", "agent", "agent_reminder_write", "server_admins"),
+            groups = listOf("server", "agent", "server_admins", "bot_tasks"),
         )
     private val waiting =
         ThreadInstallAppActionDialogState(

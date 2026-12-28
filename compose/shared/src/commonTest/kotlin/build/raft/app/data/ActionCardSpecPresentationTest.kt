@@ -1,5 +1,7 @@
 package build.raft.app.data
 
+import build.raft.app.resources.Res
+import build.raft.app.resources.thread_action_card_scope_group_bot_tasks
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -188,7 +190,12 @@ class ActionCardSpecPresentationTest {
 
     @Test
     fun scopeGroupsHaveTheAppsOwnNames() {
-        for (group in listOf("server", "agent", "channel", "computer", "agent_reminder_write", "server_admins")) assertNotNull(actionCardScopeGroupLabel(group), group)
+        val knownGroups = listOf("server", "agent", "channel", "computer", "server_admins", "bot_tasks")
+        val resolved = knownGroups.map { group -> assertNotNull(actionCardScopeGroupLabel(group), group) }
+        assertEquals(knownGroups.size, resolved.distinct().size)
+        assertEquals(Res.string.thread_action_card_scope_group_bot_tasks, actionCardScopeGroupLabel("bot_tasks"))
+        assertNull(actionCardScopeGroupLabel("agent_reminder_write"))
+        assertNull(actionCardScopeGroupLabel("agent_runtime_control"))
         assertNull(actionCardScopeGroupLabel("billing"))
     }
 }

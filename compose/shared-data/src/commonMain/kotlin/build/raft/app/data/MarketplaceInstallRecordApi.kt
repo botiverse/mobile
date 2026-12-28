@@ -75,8 +75,8 @@ private val INERT_WHITESPACE = Regex("\\s+")
     Agent,
     Channel,
     Computer,
-    AgentReminderWrite,
     ServerAdmins,
+    BotTasks,
 }
 
 /** One line of "What it can see in Raft" (slock `AppPrivacyLine`). */
@@ -119,7 +119,7 @@ private val AppPrivacyScopeKinds: Map<String, AppPrivacyScopeLineKind?> =
     )
 
 private val AppPrivacyGroupOrder: List<String> =
-    listOf("server", "agent", "channel", "computer", "agent_reminder_write", "server_admins")
+    listOf("server", "agent", "channel", "computer", "server_admins", "bot_tasks")
 
 private val AppPrivacyGroupKinds: Map<String, AppPrivacyGroupLineKind> =
     mapOf(
@@ -127,8 +127,8 @@ private val AppPrivacyGroupKinds: Map<String, AppPrivacyGroupLineKind> =
         "agent" to AppPrivacyGroupLineKind.Agent,
         "channel" to AppPrivacyGroupLineKind.Channel,
         "computer" to AppPrivacyGroupLineKind.Computer,
-        "agent_reminder_write" to AppPrivacyGroupLineKind.AgentReminderWrite,
         "server_admins" to AppPrivacyGroupLineKind.ServerAdmins,
+        "bot_tasks" to AppPrivacyGroupLineKind.BotTasks,
     )
 
 /**

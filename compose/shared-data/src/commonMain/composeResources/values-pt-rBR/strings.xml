@@ -1327,8 +1327,8 @@
     <string name="apps_detail_privacy_group_agent">A lista de agentes</string>
     <string name="apps_detail_privacy_group_channel">A lista de canais</string>
     <string name="apps_detail_privacy_group_computer">A lista de computadores</string>
-    <string name="apps_detail_privacy_group_agent_reminder_write">Lembretes de agentes (ele pode criá-los)</string>
     <string name="apps_detail_privacy_group_server_admins">Quais pessoas são proprietárias e administradoras do servidor</string>
+    <string name="apps_detail_privacy_group_bot_tasks">Tarefas (pode criá-las nos canais em que entrou, e atribuir e atualizar as que criou)</string>
     <string name="apps_add_dialog_card_usage_all">Quem pode usar: Todos os agentes (%1$s sugere isso)</string>
     <string name="apps_add_dialog_card_usage_selected">Quem pode usar: Agentes selecionados (nenhum no início)</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s: decida nos detalhes depois de adicionar</string>
@@ -1384,8 +1384,6 @@
     <string name="thread_action_card_group_channel_summary">Informações de canais públicos</string>
     <string name="thread_action_card_group_computer">Computador</string>
     <string name="thread_action_card_group_computer_summary">Status e versão</string>
-    <string name="thread_action_card_group_agent_reminder_write">Lembretes de agentes</string>
-    <string name="thread_action_card_group_agent_reminder_write_summary">Gravar lembretes agendados (somente apps oficiais)</string>
     <string name="thread_action_card_error_load_computers">Não foi possível carregar os computadores. Tente de novo.</string>
     <string name="thread_image_preview_save_to_photos">Salvar em Fotos</string>
     <string name="thread_image_preview_saving_to_photos">Salvando em Fotos…</string>
@@ -5148,8 +5146,8 @@
     <string name="thread_action_card_scope_group_agent">Agente · leitura</string>
     <string name="thread_action_card_scope_group_channel">Canal · leitura</string>
     <string name="thread_action_card_scope_group_computer">Computador · leitura</string>
-    <string name="thread_action_card_scope_group_agent_reminder_write">Lembretes de agentes</string>
     <string name="thread_action_card_scope_group_server_admins">Proprietários e administradores · leitura</string>
+    <string name="thread_action_card_scope_group_bot_tasks">Tarefas</string>
     <string name="action_card_form_options_search">Pesquisar</string>
     <string name="action_card_form_options_no_matches">Nada corresponde a “%1$s”</string>
     <string name="action_card_form_channels_search">Buscar canais</string>

@@ -1327,8 +1327,8 @@
     <string name="apps_detail_privacy_group_agent">Agent 列表</string>
     <string name="apps_detail_privacy_group_channel">頻道列表</string>
     <string name="apps_detail_privacy_group_computer">電腦列表</string>
-    <string name="apps_detail_privacy_group_agent_reminder_write">Agent 提醒（它可以設定）</string>
     <string name="apps_detail_privacy_group_server_admins">伺服器的擁有者和管理員是誰</string>
+    <string name="apps_detail_privacy_group_bot_tasks">任務（可在它已加入的頻道中建立，並指派和更新它自己建立的任務）</string>
     <string name="apps_add_dialog_card_usage_all">使用範圍：所有 Agent（%1$s 建議的）</string>
     <string name="apps_add_dialog_card_usage_selected">使用範圍：選定的 Agent（一開始都不開啟）</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s 新增後在詳細資料中決定</string>
@@ -1384,8 +1384,6 @@
     <string name="thread_action_card_group_channel_summary">公開頻道資訊</string>
     <string name="thread_action_card_group_computer">電腦</string>
     <string name="thread_action_card_group_computer_summary">狀態與版本</string>
-    <string name="thread_action_card_group_agent_reminder_write">Agent 提醒</string>
-    <string name="thread_action_card_group_agent_reminder_write_summary">寫入到期提醒（僅限官方應用程式）</string>
     <string name="thread_action_card_error_load_computers">無法載入電腦，請再試一次。</string>
     <string name="thread_image_preview_save_to_photos">儲存到照片</string>
     <string name="thread_image_preview_saving_to_photos">正在儲存到照片…</string>
@@ -5148,8 +5146,8 @@
     <string name="thread_action_card_scope_group_agent">Agent · 唯讀</string>
     <string name="thread_action_card_scope_group_channel">頻道 · 唯讀</string>
     <string name="thread_action_card_scope_group_computer">電腦 · 唯讀</string>
-    <string name="thread_action_card_scope_group_agent_reminder_write">Agent 提醒</string>
     <string name="thread_action_card_scope_group_server_admins">擁有者和管理員 · 唯讀</string>
+    <string name="thread_action_card_scope_group_bot_tasks">任務</string>
     <string name="action_card_form_options_search">搜尋</string>
     <string name="action_card_form_options_no_matches">沒有符合「%1$s」的結果</string>
     <string name="action_card_form_channels_search">搜尋頻道</string>
