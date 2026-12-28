@@ -361,7 +361,6 @@ internal fun <T> RaftForwardPickerTargetRow(
         val appBot = rememberRaftMemberAppBot(target.forwardAppBotLookupMemberId())
         val rowLabel =
             canonicalChannelDisplay
-                ?.takeIf { it.isCanonicalLoaded }
                 ?.name
                 ?.takeIf { it.isNotBlank() && !isAgentLoungeSlug(it) }
                 ?.let { canonicalName -> if (baseLabel.startsWith("#")) "#$canonicalName" else canonicalName }
