@@ -1220,6 +1220,8 @@ class DictationEngine(
         var abortedPreStart: Session? = null
         var abortedPreStartSummary: DictationSessionSummary? = null
         var abortedPreStartTiming = DictationSessionTiming()
+        var abortedPreStartUsedFallback = false
+        var abortedPreStartCaptureProfile: DictationCaptureProfile? = null
         var abortedPreStartHelperJobs: List<Job> = emptyList()
         var abortedPreStartRunJob: Job? = null
         var abortedPreStartHasSocket = false
@@ -1237,6 +1239,8 @@ class DictationEngine(
         var previousBg: Session? = null
         var previousBgSummary: DictationSessionSummary? = null
         var previousBgTiming = DictationSessionTiming()
+        var previousBgUsedFallback = false
+        var previousBgCaptureProfile: DictationCaptureProfile? = null
         var previousBgHelperJobs: List<Job> = emptyList()
         var previousBgRunJob: Job? = null
         var previousBgHasSocket = false
@@ -1278,6 +1282,8 @@ class DictationEngine(
                         nowMs = stopAt,
                     )
                 abortedPreStartTiming = session.timingSnapshotLocked()
+                abortedPreStartUsedFallback = session.usedFallback
+                abortedPreStartCaptureProfile = session.captureProfile
                 modeToSettle = session.startModeDeferred to session.metrics.mode
                 activeSession = null
                 abortedPreStart = session
@@ -1341,6 +1347,8 @@ class DictationEngine(
                             nowMs = stopAt,
                         )
                     previousBgTiming = existingBg.timingSnapshotLocked()
+                    previousBgUsedFallback = existingBg.usedFallback
+                    previousBgCaptureProfile = existingBg.captureProfile
                     previousBg = existingBg
                     previousBgRunJob = existingBg.runJob
                     previousBgHasSocket = existingBg.socket != null
@@ -1435,7 +1443,14 @@ class DictationEngine(
         }
 
         previousBg?.let { stale ->
-            emitEvent(DictationEvent.SessionAborted(key = stale.key, closeReason = DICTATION_CLOSE_REASON_SUPERSEDED))
+            emitEvent(
+                DictationEvent.SessionAborted(
+                    key = stale.key,
+                    closeReason = DICTATION_CLOSE_REASON_SUPERSEDED,
+                    usedFallback = previousBgUsedFallback,
+                    captureProfile = previousBgCaptureProfile,
+                ),
+            )
             emitSessionTelemetrySafely(stale.key, stale.scopeKey, previousBgSummary, previousBgTiming)
             previousBgSubmitFlush?.complete(false)
             stale.liveAudioChannel.close()
@@ -1452,7 +1467,14 @@ class DictationEngine(
         }
 
         abortedPreStart?.let { aborted ->
-            emitEvent(DictationEvent.SessionAborted(key = aborted.key, closeReason = DICTATION_CLOSE_REASON_USER_CANCEL))
+            emitEvent(
+                DictationEvent.SessionAborted(
+                    key = aborted.key,
+                    closeReason = DICTATION_CLOSE_REASON_USER_CANCEL,
+                    usedFallback = abortedPreStartUsedFallback,
+                    captureProfile = abortedPreStartCaptureProfile,
+                ),
+            )
             emitSessionTelemetrySafely(aborted.key, aborted.scopeKey, abortedPreStartSummary, abortedPreStartTiming)
             aborted.liveAudioChannel.close()
             abortedPreStartHelperJobs.forEach { it.cancel() }
@@ -1612,6 +1634,8 @@ class DictationEngine(
         var previousBg: Session? = null
         var previousBgSummary: DictationSessionSummary? = null
         var previousBgTiming = DictationSessionTiming()
+        var previousBgUsedFallback = false
+        var previousBgCaptureProfile: DictationCaptureProfile? = null
         var previousBgHelperJobs: List<Job> = emptyList()
         var previousBgRunJob: Job? = null
         var previousBgHasSocket = false
@@ -1653,6 +1677,8 @@ class DictationEngine(
                         nowMs = stopAt,
                     )
                 previousBgTiming = existingBg.timingSnapshotLocked()
+                previousBgUsedFallback = existingBg.usedFallback
+                previousBgCaptureProfile = existingBg.captureProfile
                 previousBg = existingBg
                 previousBgRunJob = existingBg.runJob
                 previousBgHasSocket = existingBg.socket != null
@@ -1689,7 +1715,14 @@ class DictationEngine(
         modeToSettle?.let { (modeDeferred, mode) -> modeDeferred.complete(mode) }
 
         previousBg?.let { stale ->
-            emitEvent(DictationEvent.SessionAborted(key = stale.key, closeReason = DICTATION_CLOSE_REASON_SUPERSEDED))
+            emitEvent(
+                DictationEvent.SessionAborted(
+                    key = stale.key,
+                    closeReason = DICTATION_CLOSE_REASON_SUPERSEDED,
+                    usedFallback = previousBgUsedFallback,
+                    captureProfile = previousBgCaptureProfile,
+                ),
+            )
             emitSessionTelemetrySafely(stale.key, stale.scopeKey, previousBgSummary, previousBgTiming)
             previousBgSubmitFlush?.complete(false)
             stale.liveAudioChannel.close()
@@ -1804,6 +1837,8 @@ class DictationEngine(
         var target: Session? = null
         var summary: DictationSessionSummary? = null
         var timing = DictationSessionTiming()
+        var usedFallback = false
+        var captureProfile: DictationCaptureProfile? = null
         var submitFlushDeferred: CompletableDeferred<Boolean>? = null
         var helperJobs: List<Job> = emptyList()
         var runJob: Job? = null
@@ -1812,6 +1847,8 @@ class DictationEngine(
         synchronized(stateLock) {
             val bg = backgroundSession ?: return false
             if (bg.aborted || !bg.submitFlush) return false
+            usedFallback = bg.usedFallback
+            captureProfile = bg.captureProfile
             bg.recordCloseReasonLocked(DICTATION_CLOSE_REASON_USER_CANCEL)
             bg.aborted = true
             backgroundSession = null
@@ -1838,7 +1875,14 @@ class DictationEngine(
                 )
         }
         val session = target ?: return false
-        emitEvent(DictationEvent.SessionAborted(key = session.key, closeReason = DICTATION_CLOSE_REASON_USER_CANCEL))
+        emitEvent(
+            DictationEvent.SessionAborted(
+                key = session.key,
+                closeReason = DICTATION_CLOSE_REASON_USER_CANCEL,
+                usedFallback = usedFallback,
+                captureProfile = captureProfile,
+            ),
+        )
         emitSessionTelemetrySafely(session.key, session.scopeKey, summary, timing)
         submitFlushDeferred?.complete(false)
         session.liveAudioChannel.close()
@@ -1858,11 +1902,15 @@ class DictationEngine(
     private fun onSubmitFlushTimeout(session: Session) {
         var summary: DictationSessionSummary? = null
         var timing = DictationSessionTiming()
+        var usedFallback = false
+        var captureProfile: DictationCaptureProfile? = null
         var submitFlushDeferred: CompletableDeferred<Boolean>? = null
         val timedOutAt = nowMillis()
         val termination =
             synchronized(stateLock) {
                 if (session.aborted || backgroundSession !== session || !session.submitFlush) return
+                usedFallback = session.usedFallback
+                captureProfile = session.captureProfile
                 session.recordCloseReasonLocked(DICTATION_CLOSE_REASON_SUBMIT)
                 session.aborted = true
                 backgroundSession = null
@@ -1888,7 +1936,14 @@ class DictationEngine(
                 Triple(collectHelperJobsLocked(session), session.runJob, session.socket != null)
             }
         clearFallbackEntries(DictationFallbackResult.DiscardedUserEdited)
-        emitEvent(DictationEvent.SessionAborted(key = session.key, closeReason = DICTATION_CLOSE_REASON_SUBMIT))
+        emitEvent(
+            DictationEvent.SessionAborted(
+                key = session.key,
+                closeReason = DICTATION_CLOSE_REASON_SUBMIT,
+                usedFallback = usedFallback,
+                captureProfile = captureProfile,
+            ),
+        )
         emitSessionTelemetrySafely(session.key, session.scopeKey, summary, timing)
         submitFlushDeferred?.complete(true)
         val (helperJobs, runJob, hasSocket) = termination
@@ -2354,10 +2409,10 @@ class DictationEngine(
             }
         session.localRecordingEnded.complete(Unit)
         if (ctx == null) {
-            val initialFailureWasNetwork =
+            val (initialFailureWasNetwork, usedFallback, captureProfile) =
                 synchronized(stateLock) {
                     session.metrics.fallbackResult = DictationFallbackResult.Failed
-                    session.initialFailureWasNetwork
+                    Triple(session.initialFailureWasNetwork, session.usedFallback, session.captureProfile)
                 }
             completeSession(session, closeReason = DICTATION_CLOSE_REASON_FALLBACK)
             val err =
@@ -2376,7 +2431,16 @@ class DictationEngine(
                     }
                 }
             if (surface) {
-                emitEvent(DictationEvent.Failed(key = session.key, error = err, surface = true, fromFallback = true))
+                emitEvent(
+                    DictationEvent.Failed(
+                        key = session.key,
+                        error = err,
+                        surface = true,
+                        fromFallback = true,
+                        usedFallback = usedFallback,
+                        captureProfile = captureProfile,
+                    ),
+                )
             }
             return
         }
@@ -2794,7 +2858,16 @@ class DictationEngine(
         fallbackEvent?.let(::emitEvent)
         emitEvent(DictationEvent.FallbackEntryResolved(key = entry.ctx.key, result = result))
         if (surfaceError && error != null) {
-            emitEvent(DictationEvent.Failed(key = entry.ctx.key, error = error, surface = true, fromFallback = true))
+            emitEvent(
+                DictationEvent.Failed(
+                    key = entry.ctx.key,
+                    error = error,
+                    surface = true,
+                    fromFallback = true,
+                    usedFallback = entry.baseSummary?.usedFallback == true,
+                    captureProfile = entry.baseSummary?.captureProfile ?: entry.baseTiming.captureProfile,
+                ),
+            )
         }
         emitFallbackTelemetry(entry, result, uploadedBytes, releaseToTextMs)
     }
@@ -4441,11 +4514,15 @@ class DictationEngine(
         var fromBackground = false
         var wasSubmitFlush = false
         var hasBackgroundDrain = false
+        var usedFallback = false
+        var captureProfile: DictationCaptureProfile? = null
         var submitFlushDeferred: CompletableDeferred<Boolean>? = null
         val failedAt = nowMillis()
         val termination =
             synchronized(stateLock) {
                 if (session.aborted) return
+                usedFallback = session.usedFallback
+                captureProfile = session.captureProfile
                 session.recordCloseReasonLocked(closeReason)
                 session.aborted = true
                 session.stopFallbackPending = false
@@ -4524,6 +4601,8 @@ class DictationEngine(
                 fromBackground = fromBackground,
                 fromFallback = false,
                 hasBackgroundDrain = hasBackgroundDrain,
+                usedFallback = usedFallback,
+                captureProfile = captureProfile,
             ),
         )
         emitSessionTelemetrySafely(session.key, session.scopeKey, summary, timing)
@@ -4552,7 +4631,7 @@ class DictationEngine(
         val helperJobsToCancel = mutableListOf<Job>()
         val immediateRunJobsToCancel = mutableListOf<Job>()
         val telemetryToEmit = mutableListOf<Triple<Session, DictationSessionSummary, DictationSessionTiming>>()
-        val abortedKeys = mutableListOf<DictationSessionKey>()
+        val abortedSessions = mutableListOf<Triple<DictationSessionKey, Boolean, DictationCaptureProfile?>>()
         var existingRecorderCleanup: Job? = null
         var fallbackEvent: DictationEvent.FallbackChanged? = null
         var bgSubmitFlushDeferred: CompletableDeferred<Boolean>? = null
@@ -4576,7 +4655,7 @@ class DictationEngine(
                     )?.let { summary ->
                         telemetryToEmit += Triple(active, summary, active.timingSnapshotLocked())
                     }
-                    abortedKeys += active.key
+                    abortedSessions += Triple(active.key, active.usedFallback, active.captureProfile)
                 }
                 active.recordCloseReasonLocked(closeReason)
                 active.aborted = true
@@ -4605,7 +4684,7 @@ class DictationEngine(
                     )?.let { summary ->
                         telemetryToEmit += Triple(bg, summary, bg.timingSnapshotLocked())
                     }
-                    abortedKeys += bg.key
+                    abortedSessions += Triple(bg.key, bg.usedFallback, bg.captureProfile)
                 }
                 bg.recordCloseReasonLocked(closeReason)
                 bg.aborted = true
@@ -4641,13 +4720,20 @@ class DictationEngine(
                         awaitingSubmitFlush = false,
                     )
             }
-            fallbackEvent = publishFallbackUiLocked(abortedKeys.firstOrNull() ?: DictationSessionKey.None)
+            fallbackEvent = publishFallbackUiLocked(abortedSessions.firstOrNull()?.first ?: DictationSessionKey.None)
             existingRecorderCleanup = pendingRecorderCleanupJob
         }
 
         fallbackEvent?.let(::emitEvent)
-        abortedKeys.forEach { key ->
-            emitEvent(DictationEvent.SessionAborted(key = key, closeReason = closeReason))
+        abortedSessions.forEach { (key, usedFallback, captureProfile) ->
+            emitEvent(
+                DictationEvent.SessionAborted(
+                    key = key,
+                    closeReason = closeReason,
+                    usedFallback = usedFallback,
+                    captureProfile = captureProfile,
+                ),
+            )
         }
         telemetryToEmit.forEach { (session, summary, timing) ->
             emitSessionTelemetrySafely(session.key, session.scopeKey, summary, timing)

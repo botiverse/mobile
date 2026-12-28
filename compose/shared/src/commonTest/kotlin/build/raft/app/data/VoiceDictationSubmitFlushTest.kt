@@ -2,6 +2,9 @@
 
 package build.raft.app.data
 
+import build.raft.dictation.core.DictationAudioSource
+import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.DictationCaptureProfile
 import build.raft.realtime.socket.RaftWebSocketFrame
 import build.raft.realtime.socket.RaftWebSocketSession
 import kotlin.test.Test
@@ -105,12 +108,16 @@ class VoiceDictationSubmitFlushTest {
         return bytes
     }
 
-    private fun samplePermitOutcome(sessionId: String = "jti_flush_1"): VoiceDictationV2PermitOutcome =
+    private fun samplePermitOutcome(
+        sessionId: String = "jti_flush_1",
+        fallbackUrl: String? = null,
+    ): VoiceDictationV2PermitOutcome =
         VoiceDictationV2PermitOutcome.Issued(
             permit =
                 VoiceDictationV2Permit(
                     permit = "hv2.k1.payload.sig",
                     url = "wss://live.holt.botiverse.build/v1/stream",
+                    fallbackUrl = fallbackUrl,
                     expiresAtIso = "2026-11-26T20:01:00.000Z",
                     expiresAtEpochMs = 1_795_723_260_000L,
                     maxDurationSeconds = 600,
@@ -123,7 +130,7 @@ class VoiceDictationSubmitFlushTest {
                             resetsAtEpochMs = 1_795_737_600_000L,
                         ),
                     sessionId = sessionId,
-                    clientPolicy = resolveVoiceDictationClientPolicy(dto = null, hasFallbackUrl = false),
+                    clientPolicy = resolveVoiceDictationClientPolicy(dto = null, hasFallbackUrl = fallbackUrl != null),
                 ),
         )
 
@@ -348,5 +355,279 @@ class VoiceDictationSubmitFlushTest {
         val (cDetached, _) = createPendingController()
         cDetached.onUserEditedComposer("Draft words!")
         assertFalse(cDetached.shouldWaitForSubmitFlush())
+    }
+
+    @Test
+    fun submitFlushTimeoutErrorAndFinishForSubmitPreserveCaptureProfileAndUsedFallbackInFeedback() = runTest {
+        class ProfileAudioSource(
+            private val startResult: DictationAudioStartResult = DictationAudioStartResult.Started,
+            private val actualProfile: DictationCaptureProfile? = DictationCaptureProfile.VoiceProcessing,
+        ) : DictationAudioSource {
+            private var active: DictationCaptureProfile? = null
+
+            override fun activeCaptureProfile(): DictationCaptureProfile? = active
+
+            override suspend fun start(onChunk: (pcm16: ByteArray, level: Float?) -> Unit): DictationAudioStartResult =
+                start(DictationCaptureProfile.Raw, onChunk)
+
+            override suspend fun start(
+                captureProfile: DictationCaptureProfile,
+                onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
+            ): DictationAudioStartResult {
+                if (startResult is DictationAudioStartResult.Started) {
+                    active = actualProfile
+                }
+                return startResult
+            }
+
+            override suspend fun stop() = Unit
+        }
+
+        val fallbackUrl = "wss://fallback.holt.botiverse.build/v1/stream"
+
+        // 1. submitFlush 700 ms timeout with VoiceProcessing + primary->fallback URL switchover.
+        run {
+            val ws = FakeSocket()
+            var dials = 0
+            val outcomes = mutableListOf<VoiceDictationOutcomeReport>()
+            val telemetry = mutableListOf<VoiceDictationSessionSummary>()
+            val c =
+                VoiceDictationV2Controller(
+                    permitApi = FakePermitApi(samplePermitOutcome("jti_flush_vp_timeout", fallbackUrl = fallbackUrl)),
+                    streamConnector =
+                        VoiceDictationV2StreamClient { _, _ ->
+                            dials += 1
+                            if (dials == 1) throw RuntimeException("primary connect failed")
+                            ws
+                        },
+                    scope = backgroundScope,
+                    audioSourceProvider = { ProfileAudioSource(actualProfile = DictationCaptureProfile.VoiceProcessing) },
+                    nowMillis = { testScheduler.currentTime },
+                    onOutcomeReport = { outcomes += it },
+                    privacyModeProvider = { RaftPrivacyMode.Off },
+                    clientPlatformProvider = { VoiceFeedbackClientPlatform.Mobile },
+                    onSessionTelemetry = { _, summary -> telemetry += summary },
+                )
+            c.start(
+                serverId = "srv-1",
+                baseText = "",
+                captureProfile = DictationCaptureProfile.VoiceProcessing,
+                onComposerUpdate = {},
+            )
+            runCurrent()
+            ws.pushText("""{"deck":"ready"}""")
+            ws.pushText("""{"deck":"text","text":"Pending tail","stable_len":0}""")
+            runCurrent()
+
+            val flush = async { c.awaitSubmitFlush() }
+            runCurrent()
+            advanceTimeBy(VOICE_DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS)
+            runCurrent()
+
+            assertTrue(flush.await())
+            c.reportComposerSubmitted("Pending tail")
+            val report = outcomes.single()
+            assertEquals(true, report.clientMetrics.sentBeforeRefineDone)
+            assertEquals(true, report.clientMetrics.usedFallback)
+            assertEquals(DictationCaptureProfile.VoiceProcessing, report.clientMetrics.captureProfile)
+            assertEquals(DictationCaptureProfile.VoiceProcessing, telemetry.single().captureProfile)
+            assertTrue(telemetry.single().usedFallback)
+        }
+
+        // 2. submitFlush 700 ms timeout when VoiceProcessing was requested but device fell back to Raw.
+        run {
+            val ws = FakeSocket()
+            val outcomes = mutableListOf<VoiceDictationOutcomeReport>()
+            val c =
+                VoiceDictationV2Controller(
+                    permitApi = FakePermitApi(samplePermitOutcome("jti_flush_raw_fallback_timeout")),
+                    streamConnector = VoiceDictationV2StreamClient { _, _ -> ws },
+                    scope = backgroundScope,
+                    audioSourceProvider = { ProfileAudioSource(actualProfile = DictationCaptureProfile.Raw) },
+                    nowMillis = { testScheduler.currentTime },
+                    onOutcomeReport = { outcomes += it },
+                    privacyModeProvider = { RaftPrivacyMode.Off },
+                    clientPlatformProvider = { VoiceFeedbackClientPlatform.Mobile },
+                )
+            c.start(
+                serverId = "srv-1",
+                baseText = "",
+                captureProfile = DictationCaptureProfile.VoiceProcessing,
+                onComposerUpdate = {},
+            )
+            runCurrent()
+            ws.pushText("""{"deck":"ready"}""")
+            ws.pushText("""{"deck":"text","text":"Raw fallback","stable_len":0}""")
+            runCurrent()
+
+            val flush = async { c.awaitSubmitFlush() }
+            runCurrent()
+            advanceTimeBy(VOICE_DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS)
+            runCurrent()
+
+            assertTrue(flush.await())
+            c.reportComposerSubmitted("Raw fallback")
+            val report = outcomes.single()
+            assertEquals(true, report.clientMetrics.sentBeforeRefineDone)
+            assertEquals(false, report.clientMetrics.usedFallback)
+            assertEquals(DictationCaptureProfile.Raw, report.clientMetrics.captureProfile)
+        }
+
+        // 3. submitFlush WS error (DictationEvent.Failed) preserves VoiceProcessing + usedFallback=true.
+        run {
+            val ws = FakeSocket()
+            var dials = 0
+            val outcomes = mutableListOf<VoiceDictationOutcomeReport>()
+            val c =
+                VoiceDictationV2Controller(
+                    permitApi = FakePermitApi(samplePermitOutcome("jti_flush_vp_error", fallbackUrl = fallbackUrl)),
+                    streamConnector =
+                        VoiceDictationV2StreamClient { _, _ ->
+                            dials += 1
+                            if (dials == 1) throw RuntimeException("primary connect failed")
+                            ws
+                        },
+                    scope = backgroundScope,
+                    audioSourceProvider = { ProfileAudioSource(actualProfile = DictationCaptureProfile.VoiceProcessing) },
+                    nowMillis = { testScheduler.currentTime },
+                    onOutcomeReport = { outcomes += it },
+                    privacyModeProvider = { RaftPrivacyMode.Off },
+                    clientPlatformProvider = { VoiceFeedbackClientPlatform.Mobile },
+                )
+            c.start(
+                serverId = "srv-1",
+                baseText = "",
+                captureProfile = DictationCaptureProfile.VoiceProcessing,
+                onComposerUpdate = {},
+            )
+            runCurrent()
+            ws.pushText("""{"deck":"ready"}""")
+            ws.pushText("""{"deck":"text","text":"Keep visible","stable_len":0}""")
+            runCurrent()
+
+            val flush = async { c.awaitSubmitFlush() }
+            runCurrent()
+            ws.pushText("""{"deck":"error","code":"unavailable","message":"boom"}""")
+            runCurrent()
+
+            assertTrue(flush.await())
+            c.reportComposerSubmitted("Keep visible")
+            val report = outcomes.single()
+            assertEquals(true, report.clientMetrics.sentBeforeRefineDone)
+            assertEquals(true, report.clientMetrics.usedFallback)
+            assertEquals(DictationCaptureProfile.VoiceProcessing, report.clientMetrics.captureProfile)
+        }
+
+        // 4. Settled 0 ms finishForSubmit path preserves VoiceProcessing + usedFallback=true.
+        run {
+            val ws = FakeSocket()
+            var dials = 0
+            val outcomes = mutableListOf<VoiceDictationOutcomeReport>()
+            val c =
+                VoiceDictationV2Controller(
+                    permitApi = FakePermitApi(samplePermitOutcome("jti_finish_submit_vp", fallbackUrl = fallbackUrl)),
+                    streamConnector =
+                        VoiceDictationV2StreamClient { _, _ ->
+                            dials += 1
+                            if (dials == 1) throw RuntimeException("primary connect failed")
+                            ws
+                        },
+                    scope = backgroundScope,
+                    audioSourceProvider = { ProfileAudioSource(actualProfile = DictationCaptureProfile.VoiceProcessing) },
+                    nowMillis = { testScheduler.currentTime },
+                    onOutcomeReport = { outcomes += it },
+                    privacyModeProvider = { RaftPrivacyMode.Off },
+                    clientPlatformProvider = { VoiceFeedbackClientPlatform.Mobile },
+                )
+            c.start(
+                serverId = "srv-1",
+                baseText = "",
+                captureProfile = DictationCaptureProfile.VoiceProcessing,
+                onComposerUpdate = {},
+            )
+            runCurrent()
+            ws.pushText("""{"deck":"ready"}""")
+            ws.pushText("""{"deck":"text","text":"Settled text","stable_len":12}""")
+            runCurrent()
+            advanceTimeBy(700L)
+            assertFalse(c.shouldWaitForSubmitFlush())
+
+            assertTrue(c.awaitSubmitFlush())
+            c.reportComposerSubmitted("Settled text")
+            val report = outcomes.single()
+            assertEquals(true, report.clientMetrics.sentBeforeRefineDone)
+            assertEquals(true, report.clientMetrics.usedFallback)
+            assertEquals(DictationCaptureProfile.VoiceProcessing, report.clientMetrics.captureProfile)
+        }
+
+        // 5. Flag OFF (requested Raw) during submitFlush timeout still omits captureProfile from feedback.
+        run {
+            val ws = FakeSocket()
+            val outcomes = mutableListOf<VoiceDictationOutcomeReport>()
+            val c =
+                VoiceDictationV2Controller(
+                    permitApi = FakePermitApi(samplePermitOutcome("jti_flush_flag_off")),
+                    streamConnector = VoiceDictationV2StreamClient { _, _ -> ws },
+                    scope = backgroundScope,
+                    audioSourceProvider = { ProfileAudioSource(actualProfile = DictationCaptureProfile.Raw) },
+                    nowMillis = { testScheduler.currentTime },
+                    onOutcomeReport = { outcomes += it },
+                    privacyModeProvider = { RaftPrivacyMode.Off },
+                    clientPlatformProvider = { VoiceFeedbackClientPlatform.Mobile },
+                )
+            c.start(
+                serverId = "srv-1",
+                baseText = "",
+                captureProfile = DictationCaptureProfile.Raw,
+                onComposerUpdate = {},
+            )
+            runCurrent()
+            ws.pushText("""{"deck":"ready"}""")
+            ws.pushText("""{"deck":"text","text":"Flag off","stable_len":0}""")
+            runCurrent()
+
+            val flush = async { c.awaitSubmitFlush() }
+            runCurrent()
+            advanceTimeBy(VOICE_DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS)
+            runCurrent()
+
+            assertTrue(flush.await())
+            c.reportComposerSubmitted("Flag off")
+            assertNull(outcomes.single().clientMetrics.captureProfile)
+        }
+
+        // 6. Pre-capture mic_permission failure keeps captureProfile == null on session telemetry.
+        run {
+            val outcomes = mutableListOf<VoiceDictationOutcomeReport>()
+            val telemetry = mutableListOf<VoiceDictationSessionSummary>()
+            val c =
+                VoiceDictationV2Controller(
+                    permitApi = FakePermitApi(samplePermitOutcome("jti_pre_capture_denied")),
+                    streamConnector = VoiceDictationV2StreamClient { _, _ -> FakeSocket() },
+                    scope = backgroundScope,
+                    audioSourceProvider = {
+                        ProfileAudioSource(
+                            startResult = DictationAudioStartResult.PermissionDenied,
+                            actualProfile = DictationCaptureProfile.VoiceProcessing,
+                        )
+                    },
+                    nowMillis = { testScheduler.currentTime },
+                    onOutcomeReport = { outcomes += it },
+                    privacyModeProvider = { RaftPrivacyMode.Off },
+                    clientPlatformProvider = { VoiceFeedbackClientPlatform.Mobile },
+                    onSessionTelemetry = { _, summary -> telemetry += summary },
+                )
+            c.start(
+                serverId = "srv-1",
+                baseText = "",
+                captureProfile = DictationCaptureProfile.VoiceProcessing,
+                onComposerUpdate = {},
+            )
+            runCurrent()
+
+            assertEquals(VoiceDictationV2Error.PermissionDenied, c.state.value.error)
+            assertTrue(outcomes.isEmpty())
+            assertNull(telemetry.single().captureProfile)
+        }
     }
 }
