@@ -332,13 +332,6 @@ fun normalizeMobileEarlyAccessChannelVariant(raw: String?): String? {
 @RaftCoreInternalApi const val AGENT_RUNTIME_OAR_MUSE_FEATURE_FLAG_KEY: String = "agent_runtime_oar_muse"
 
 /**
- * Devin CLI OAR runtime (`#oar-raft:#105`, botiverse/slock #18803
- * `AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or missing
- * evaluates false, fail-closed). Admits the `devin` runtime for new agents and switches.
- */
-@RaftCoreInternalApi const val AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY: String = "agent_runtime_oar_devin"
-
-/**
  * MiniMax Code OAR runtime (`#oar-raft:#116`, botiverse/slock #18945
  * `AGENT_RUNTIME_OAR_MINIMAX_CODE_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or
  * missing evaluates false, fail-closed). Admits the `minimax-code` runtime for new agents and
@@ -765,8 +758,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY,
     // Meta Muse Code OAR runtime (botiverse/slock #18622, default OFF).
     AGENT_RUNTIME_OAR_MUSE_FEATURE_FLAG_KEY,
-    // Devin CLI OAR runtime (botiverse/slock #18803, default OFF).
-    AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY,
     // MiniMax Code OAR runtime (botiverse/slock #18945, default OFF).
     AGENT_RUNTIME_OAR_MINIMAX_CODE_FEATURE_FLAG_KEY,
     // Thread open gap hold (#proj-mobile:#601, default OFF; FFA rule for internal servers).
@@ -1505,13 +1496,6 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isMuseRuntimeEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, AGENT_RUNTIME_OAR_MUSE_FEATURE_FLAG_KEY)
-
-    /**
-     * Devin CLI OAR runtime gate (`#oar-raft:#105`, botiverse/slock #18803
-     * `AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY`): per server, default OFF.
-     */
-    @RaftCoreInternalApi fun isDevinRuntimeEnabled(serverId: ServerId?): Boolean =
-        isEnabled(serverId, AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY)
 
     /**
      * MiniMax Code OAR runtime gate (`#oar-raft:#116`, botiverse/slock #18945
