@@ -401,6 +401,7 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
         var configObserver: (any NSObjectProtocol)?
         var restartsWithoutAudio: Int = 0
         var startCompleted: Bool = false
+        var interruptionInProgress: Bool = false
         var pendingInterruptionReason: String?
         var pendingBytes = Data()
         var audioLevelMeter = RaftIosVoiceDictationAudioLevelMeter()
@@ -432,6 +433,7 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
     private let sessionActivator: @Sendable (String) throws -> String
     private let sessionDeactivator: @Sendable () -> Void
     private let engineFactory: @Sendable () -> any RaftIosVoiceDictationCaptureEngine
+    private let onBeforeReportStartedForTesting: (@Sendable () -> Void)?
 
     private var generationCounter: UInt64 = 0
     private var activeCapture: ActiveCapture?
@@ -460,7 +462,8 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
         permissionRequester: @escaping @Sendable () async -> Bool,
         sessionActivator: @escaping @Sendable (String) throws -> String,
         sessionDeactivator: @escaping @Sendable () -> Void,
-        engineFactory: @escaping @Sendable () -> any RaftIosVoiceDictationCaptureEngine
+        engineFactory: @escaping @Sendable () -> any RaftIosVoiceDictationCaptureEngine,
+        onBeforeReportStartedForTesting: (@Sendable () -> Void)? = nil
     ) {
         self.notificationCenter = notificationCenter
         self.audioSessionNotificationObject = audioSessionNotificationObject
@@ -468,6 +471,7 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
         self.sessionActivator = sessionActivator
         self.sessionDeactivator = sessionDeactivator
         self.engineFactory = engineFactory
+        self.onBeforeReportStartedForTesting = onBeforeReportStartedForTesting
         super.init()
     }
 
@@ -615,13 +619,18 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
             break
         }
 
-        // Even if an OS interruption queued behind `startSessionAndEngine` already ran on
-        // `audioSessionQueue` before this Task resumed, `pendingInterruptionReason` keeps us from
-        // dropping `onStarted(STARTED)` and wedging Kotlin's `startedDeferred.await()`.
+        onBeforeReportStartedForTesting?()
+
+        // Even if an OS interruption queued behind `startSessionAndEngine` has already detached
+        // `activeCapture` and is running teardown (or finished teardown and recorded
+        // `pendingInterruptionReason`) before this Task resumed, keep delivering
+        // `onStarted(STARTED)` so Kotlin's `startedDeferred.await()` never wedges.
         let shouldReportStarted: Bool = {
             lock.lock()
             defer { lock.unlock() }
-            return activeCapture === capture || capture.pendingInterruptionReason != nil
+            return activeCapture === capture
+                || capture.interruptionInProgress
+                || capture.pendingInterruptionReason != nil
         }()
         guard shouldReportStarted else { return }
 
@@ -900,11 +909,24 @@ final class RaftIosVoiceDictationAudioRecorder: NSObject, RaftIosVoiceDictationN
         reason: String,
         deactivateSession: Bool
     ) {
-        guard let detached = clearIfCurrent(capture) else { return }
+        // Atomically detach `activeCapture` and mark `interruptionInProgress` under `lock` so
+        // `runStart` resuming during `teardown(...)` cannot observe `activeCapture == nil` with
+        // `pendingInterruptionReason == nil` and drop both `onStarted` and `onCaptureInterrupted`.
+        var detached: ActiveCapture?
+        lock.lock()
+        if activeCapture === capture {
+            activeCapture = nil
+            capture.interruptionInProgress = true
+            detached = capture
+        }
+        lock.unlock()
+        guard let detached else { return }
+
         teardown(detached, flushTail: true, deactivateSession: deactivateSession)
 
         var shouldNotifyNow = false
         lock.lock()
+        detached.interruptionInProgress = false
         if detached.startCompleted {
             shouldNotifyNow = true
         } else {

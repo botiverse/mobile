@@ -292,6 +292,19 @@ final class RaftIosVoiceDictationAudioRecorderTests: XCTestCase {
 
     private final class SendableNotificationObject: NSObject, @unchecked Sendable {}
 
+    private final class SignalGate: @unchecked Sendable {
+        private let semaphore = DispatchSemaphore(value: 0)
+
+        func signal() {
+            semaphore.signal()
+        }
+
+        @discardableResult
+        func wait(timeout: DispatchTime) -> DispatchTimeoutResult {
+            semaphore.wait(timeout: timeout)
+        }
+    }
+
     private final class FakeCaptureEngine: RaftIosVoiceDictationCaptureEngine, @unchecked Sendable {
         enum StartBehavior {
             case succeed
@@ -304,6 +317,7 @@ final class RaftIosVoiceDictationAudioRecorderTests: XCTestCase {
         var startBehavior: StartBehavior
         var eosTailOnFlush: Data
         var onBeforeStartReturn: (@Sendable () -> Void)?
+        var onStop: (@Sendable () -> Void)?
         private var onPcm16: (@Sendable (Data) -> Void)?
         private(set) var startCalls: Int = 0
         private(set) var stopCalls: Int = 0
@@ -314,11 +328,13 @@ final class RaftIosVoiceDictationAudioRecorderTests: XCTestCase {
         init(
             startBehavior: StartBehavior = .succeed,
             eosTailOnFlush: Data = Data(),
-            onBeforeStartReturn: (@Sendable () -> Void)? = nil
+            onBeforeStartReturn: (@Sendable () -> Void)? = nil,
+            onStop: (@Sendable () -> Void)? = nil
         ) {
             self.startBehavior = startBehavior
             self.eosTailOnFlush = eosTailOnFlush
             self.onBeforeStartReturn = onBeforeStartReturn
+            self.onStop = onStop
         }
 
         func start(onPcm16: @escaping @Sendable (Data) -> Void) throws -> Bool {
@@ -349,7 +365,9 @@ final class RaftIosVoiceDictationAudioRecorderTests: XCTestCase {
             lastFlushTail = flushTail
             onPcm16 = nil
             let tail = flushTail ? eosTailOnFlush : Data()
+            let hook = onStop
             lock.unlock()
+            hook?()
             return tail
         }
 
@@ -583,6 +601,83 @@ final class RaftIosVoiceDictationAudioRecorderTests: XCTestCase {
                 "interrupted:\(RaftIosVoiceDictationInterruptionReason.shared.INTERRUPTION)",
             ]
         )
+        XCTAssertEqual(engine.stopCalls, 1)
+    }
+
+    func testInterruptionTeardownInProgressDuringStartResumeStillDeliversOnStartedAndFlushesBeforeInterrupted() {
+        let center = NotificationCenter()
+        let sessionObject = SendableNotificationObject()
+        let stopEntered = SignalGate()
+        let allowStopFinish = SignalGate()
+        defer { allowStopFinish.signal() }
+
+        let eosTail = makePcm16LeChunk(sample: 850, sampleCount: 160)
+        let engine = FakeCaptureEngine(
+            startBehavior: .succeed,
+            eosTailOnFlush: eosTail,
+            onBeforeStartReturn: {
+                center.post(
+                    name: AVAudioSession.interruptionNotification,
+                    object: sessionObject,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
+                )
+            },
+            onStop: {
+                stopEntered.signal()
+                _ = allowStopFinish.wait(timeout: .now() + 2.0)
+            }
+        )
+        let queue = EngineQueue([engine])
+
+        let recorder = RaftIosVoiceDictationAudioRecorder(
+            notificationCenter: center,
+            audioSessionNotificationObject: sessionObject,
+            permissionRequester: { true },
+            sessionActivator: { $0 },
+            sessionDeactivator: {},
+            engineFactory: { queue.next() },
+            onBeforeReportStartedForTesting: {
+                _ = stopEntered.wait(timeout: .now() + 2.0)
+            }
+        )
+
+        let eventsLock = NSLock()
+        var orderedEvents: [String] = []
+        let started = expectation(description: "onStarted delivered while interruption teardown is in progress")
+        let interrupted = expectation(description: "onCaptureInterrupted delivered after teardown flushes tail")
+        let listener = RecordingRecorderListener()
+        listener.onStartedCallback = { status in
+            eventsLock.lock()
+            orderedEvents.append("started:\(status)")
+            eventsLock.unlock()
+            allowStopFinish.signal()
+            started.fulfill()
+        }
+        listener.onChunkCallback = { _ in
+            eventsLock.lock()
+            orderedEvents.append("chunk")
+            eventsLock.unlock()
+        }
+        listener.onInterruptedCallback = { reason in
+            eventsLock.lock()
+            orderedEvents.append("interrupted:\(reason)")
+            eventsLock.unlock()
+            interrupted.fulfill()
+        }
+
+        recorder.startCapture(listener: listener)
+        wait(for: [started, interrupted], timeout: 2.0)
+        recorder.flushAudioSessionQueueForTesting()
+
+        XCTAssertEqual(
+            orderedEvents,
+            [
+                "started:\(RaftIosVoiceDictationStartStatus.shared.STARTED)",
+                "chunk",
+                "interrupted:\(RaftIosVoiceDictationInterruptionReason.shared.INTERRUPTION)",
+            ]
+        )
+        XCTAssertEqual(listener.chunks, [eosTail])
         XCTAssertEqual(engine.stopCalls, 1)
     }
 
