@@ -47,6 +47,36 @@
    class, so it costs WebKit no ancestor dependency on unrelated elements. */
 @custom-variant keyboard (&:not(:where(:root[data-input-modality="pointer"] *)));
 
+/* A compact InboxItem row with InboxItemLine whose excerpt takes up to two
+   lines (inbox-item.md#variants). On a phone, below md (the breakpoint the
+   row's padding uses, lib/list-cell.ts), it always does, whatever the width
+   (artin, 2025-11-25, the phone Activity row, option A, #proj-mobile:#372);
+   only in that line, so a compact row with a trailing column keeps one.
+   From md up only in a list narrower than the list's default width, 380px
+   (artin, Jasper, 2026-12-16, #proj-raft-ui:#371): the row runs the list's
+   full width and names itself `inbox-item-row`; a container query sees its
+   content box, the list less the cell's 8px inset and its padding inside the
+   shape on each side: 380 - 2 * (8 + 12) = 340px, and with a mouse on a
+   desktop, where the padding is 8px, 380 - 2 * (8 + 8) = 348px. */
+@custom-variant inbox-item-line-narrow {
+  @media (width < 48rem) {
+    &:where(
+      [data-density="compact"] [data-slot="inbox-item-line"],
+      [data-density="compact"] [data-slot="inbox-item-line"] *
+    ) {
+      @slot;
+    }
+  }
+  @container inbox-item-row (width < 340px) {
+    @slot;
+  }
+  @media (width >= 48rem) and (pointer: fine) {
+    @container inbox-item-row (width < 348px) {
+      @slot;
+    }
+  }
+}
+
 /* A trigger while the popup it opened floats over the page: a popover, a
    menu, a dialog or a sheet (design/foundations/states.md#open). Read from
    the trigger's own ARIA, which Base UI's Popover, Menu, Dialog and Drawer
@@ -55,15 +85,16 @@
 @custom-variant open-popup (&:is([aria-haspopup="dialog"], [aria-haspopup="menu"], [aria-haspopup="true"])[aria-expanded="true"]);
 
 /* A short head (design/foundations/spacing.md#heights): every header takes
-   `header-height-short` in a window shorter than 600px, and in the phone layout
-   (below 768px) on a screen shorter than 700px, such as an iPhone SE (667) or a
-   Surface Duo's outer screen (678); a phone of about 844 keeps the full head.
-   The phone's condition reads the screen, not the window, as the apps do: a
-   browser's own bars would otherwise shrink the head on every phone in Safari.
-   The desktop layout keeps the window's 600px only. Stack it on a head's
-   height: `short-head:h-(--header-height-short)`. */
+   `header-height-short` when the window is held sideways: the phone layout
+   (below 768px) in landscape, and a landscape window shorter than 600px. A
+   window held upright keeps the full head however short it is, so an iPhone SE
+   (667) or a foldable's outer screen (678) has the same 56px head as any other
+   phone, and a browser's own bars, which shorten the window, never shrink it
+   (artin, 2026-12-18, #proj-mobile:158c7b17). Stack it on a head's height:
+   `short-head:h-(--header-height-short)`. */
 @custom-variant short-head {
-  @media (max-height: 600px), (width < 48rem) and (max-device-height: 699.98px) {
+  @media (orientation: landscape) and (max-height: 600px),
+    (orientation: landscape) and (width < 48rem) {
     @slot;
   }
 }
@@ -80,6 +111,29 @@
   ::selection {
     background-color: var(--selection);
     color: var(--selection-foreground);
+  }
+}
+
+/* An icon's strokes in a gray text tier (design/foundations/iconography.md#color).
+   In light mode the tiers are translucent ink, and an icon draws each stroke as
+   its own shape, so the ink doubled wherever two strokes cross: dark spots on
+   the spine of a book, the corner of a page, every crossing of a #. A dark
+   translucent stroke is drawn opaque instead, in the gray that ink makes on
+   white. Text keeps the token. clamp() is 1 for dark ink and 0 for the rest,
+   which comes out unchanged: light ink (on the HUD, over an image, all of dark
+   mode) and transparent, which hides an icon, such as an open task's check. It
+   sets stroke, not color, so an icon with a color class of its own gets it too,
+   and a stroke utility still wins: a part on a colored frame, where a gray made
+   on white is wrong, puts the icon back with stroke-current. A browser without
+   relative colors from currentColor keeps the translucent stroke. */
+@layer base {
+  :where(svg[stroke="currentColor"]) {
+    stroke: rgb(
+      from currentColor calc(r + (255 - r) * (1 - alpha) * clamp(0, (128 - g) * alpha * 1000, 1))
+        calc(g + (255 - g) * (1 - alpha) * clamp(0, (128 - g) * alpha * 1000, 1))
+        calc(b + (255 - b) * (1 - alpha) * clamp(0, (128 - g) * alpha * 1000, 1)) /
+        calc(alpha + (1 - alpha) * clamp(0, (128 - g) * alpha * 1000, 1))
+    );
   }
 }
 

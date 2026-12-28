@@ -820,7 +820,8 @@ internal fun MembersRaftAvatar(
     size: RaftAvatarSize,
     memberAvatarResolver: RaftMemberAvatarResolver = EmptyRaftMemberAvatarResolver,
     presence: RaftPresence? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    hardShadow: Boolean = size == RaftAvatarSize.Xl,
 ) {
     val resolvedAvatarWireValue = rememberRaftMemberAvatarWireValue(memberAvatarResolver, member.id.value)
     val fallbackAvatarWireValue = remember(member.avatar, member.gravatarHash, member.kind, member.id) {
@@ -835,6 +836,7 @@ internal fun MembersRaftAvatar(
         presence = presence,
         cacheSubject = member.raftAvatarCacheSubject(),
         cacheServerId = member.serverId?.value,
+        hardShadow = hardShadow,
     )
 }
 

@@ -10960,12 +10960,14 @@ internal fun RaftAppAvatarSticker(
     presence: RaftPresence? = null,
     cacheSubject: RaftAvatarCacheSubject? = null,
     cacheServerId: String? = null,
+    hardShadow: Boolean = size == RaftAvatarSize.Xl,
 ) {
     RaftAvatar(
         type = kind.stickerType,
         size = size,
         modifier = modifier,
         presence = presence,
+        hardShadow = hardShadow,
         image = {
             RaftAppAvatar(
                 kind = kind,
