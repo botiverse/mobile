@@ -962,7 +962,7 @@
     <string name="thread_composer_mention_add_hint">Agrega a esta persona a %1$s para que reciba notificaciones de futuras menciones.</string>
     <string name="thread_composer_mention_notify_hint">Envía una notificación única sin agregar a esta persona.</string>
     <string name="thread_composer_mention_dismiss_hint">Descarta este recordatorio si no hace falta hacer nada.</string>
-    <string name="thread_composer_mention_not_in_channel">%1$s no está en %2$s. %3$s</string>
+    <string name="thread_composer_mention_not_in_channel">%1$s no recibió la notificación porque no está en %2$s</string>
     <string name="thread_composer_mention_added_chip">Agregado</string>
     <string name="thread_composer_mention_adding_chip">Agregando…</string>
     <string name="thread_composer_mention_add_chip">Agregar</string>
@@ -2350,7 +2350,8 @@
     <string name="tasks_empty_in_review">No hay tareas en revisión</string>
     <string name="tasks_empty_done">No hay tareas hechas</string>
     <string name="tasks_empty_closed">No hay tareas cerradas</string>
-    <string name="tasks_error_load">No se pudieron cargar las tareas</string>
+    <string name="tasks_error_load">No se cargaron las tareas</string>
+    <string name="tasks_error_retry">Reintentar</string>
     <string name="tasks_error_action_unavailable">Acción no disponible</string>
     <string name="tasks_error_update_status">No se pudo actualizar el estado</string>
     <string name="tasks_label_status">Estado de la tarea</string>

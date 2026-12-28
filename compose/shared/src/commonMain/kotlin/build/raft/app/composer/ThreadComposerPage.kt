@@ -6258,16 +6258,7 @@ internal fun RaftPendingMentionActionItem.pendingMentionActionDescription(
     if (supportsMentionAction("invite") && !supportsMentionAction("notify")) {
         return "$target is not in $channelLabel and cannot see this message until added"
     }
-    val actionHint =
-        when {
-            supportsMentionAction("invite") && supportsMentionAction("notify") ->
-                "Add them to $channelLabel or send a one-time notify."
-            supportsMentionAction("notify") ->
-                "Send a one-time notify without adding them."
-            else ->
-                "Dismiss this reminder when no action is needed."
-        }
-    return "$target isn't in $channelLabel. $actionHint"
+    return "$target was not notified because they are not in $channelLabel"
 }
 
 @Composable
@@ -6290,16 +6281,7 @@ private fun RaftPendingMentionActionItem.localizedPendingMentionActionDescriptio
     if (supportsMentionAction("invite") && !supportsMentionAction("notify")) {
         return stringResource(Res.string.thread_composer_mention_not_in_private_channel, target, channelLabel)
     }
-    val actionHint =
-        when {
-            supportsMentionAction("invite") && supportsMentionAction("notify") ->
-                stringResource(Res.string.thread_composer_mention_add_or_notify, channelLabel)
-            supportsMentionAction("notify") ->
-                stringResource(Res.string.thread_composer_mention_notify_hint)
-            else ->
-                stringResource(Res.string.thread_composer_mention_dismiss_hint)
-        }
-    return stringResource(Res.string.thread_composer_mention_not_in_channel, target, channelLabel, actionHint)
+    return stringResource(Res.string.thread_composer_mention_not_in_channel, target, channelLabel)
 }
 
 @Composable
@@ -7469,7 +7451,7 @@ private fun PendingMentionActionRow(
                     modifier = Modifier.testTag(PendingMentionActionRowStatusTestTag),
                     style = RaftType.Caption.copy(color = mutedColor),
                     color = mutedColor,
-                    maxLines = 3,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
