@@ -100,42 +100,19 @@ private val threadApiJson = Json {
         disposition: String? = null
     ): ThreadApiResult<ThreadAttachmentOpenTarget>
     /**
-     * Single attachment URL with an optional `variant` (`"playback"` for video playback renditions,
-     * #raft-architecture:#85 §4.5). Fakes overriding only the 3-arg overload inherit it cleanly.
-     */
-    suspend fun attachmentUrl(
-        priority: DataRequestPriority,
-        attachmentId: String,
-        disposition: String?,
-        variant: String?,
-    ): ThreadApiResult<ThreadAttachmentOpenTarget> =
-        attachmentUrl(priority, attachmentId, disposition)
-    /**
      * Batch inline URL resolution (`POST /api/attachments/urls`, #proj-mobile:#293). Fakes that
      * only override [attachmentUrl] fall back to per-id calls automatically.
      */
     suspend fun attachmentUrls(
         priority: DataRequestPriority,
         attachmentIds: List<String>,
-    ): ThreadApiResult<Map<String, ThreadAttachmentOpenTarget>> =
-        attachmentUrls(priority, attachmentIds, variant = null)
-    suspend fun attachmentUrls(
-        priority: DataRequestPriority,
-        attachmentIds: List<String>,
-        variant: String?,
     ): ThreadApiResult<Map<String, ThreadAttachmentOpenTarget>> {
         val resolved = LinkedHashMap<String, ThreadAttachmentOpenTarget>()
         var lastFailure: ThreadApiResult.Failure? = null
         for (rawId in attachmentIds) {
             val id = rawId.trim()
             if (id.isEmpty() || resolved.containsKey(id)) continue
-            val single =
-                if (variant != null) {
-                    attachmentUrl(priority, id, disposition = "inline", variant = variant)
-                } else {
-                    attachmentUrl(priority, id, disposition = "inline")
-                }
-            when (single) {
+            when (val single = attachmentUrl(priority, id, disposition = "inline")) {
                 is ThreadApiResult.Success -> resolved[id] = single.data
                 is ThreadApiResult.Failure -> lastFailure = single
             }
@@ -353,78 +330,32 @@ private val threadApiJson = Json {
         attachmentId: String,
         disposition: String?
     ): ThreadApiResult<ThreadAttachmentOpenTarget> =
-        attachmentUrl(priority, attachmentId, disposition, variant = null)
-
-    override suspend fun attachmentUrl(
-        priority: DataRequestPriority,
-        attachmentId: String,
-        disposition: String?,
-        variant: String?,
-    ): ThreadApiResult<ThreadAttachmentOpenTarget> {
-        val normalizedVariant = variant?.trim()?.takeIf { it.isNotEmpty() }
-        var retriedWithoutVariant = false
-        val response =
-            if (normalizedVariant != null) {
-                val first = transport.attachmentUrl(priority, attachmentId, disposition, normalizedVariant)
-                // Belt-and-suspenders fallback: if an older strict proxy/server refuses the
-                // `variant` query parameter with 400, retry once without it so playback never breaks.
-                if (first.code == 400) {
-                    retriedWithoutVariant = true
-                    transport.attachmentUrl(priority, attachmentId, disposition)
-                } else {
-                    first
-                }
-            } else {
-                transport.attachmentUrl(priority, attachmentId, disposition)
+        transport.attachmentUrl(priority, attachmentId, disposition)
+            .mapThreadBody(
+                contractCode = "thread_attachment_url_contract_mismatch",
+                serializer = ThreadAttachmentUrlResponseDto.serializer(),
+                diagnosticsLogger = diagnosticsLogger,
+                parseDispatcher = parseDispatcher
+            ) { wire ->
+                val url = wire.url.takeIf { it.isNotBlank() } ?: return@mapThreadBody null
+                ThreadAttachmentOpenTarget(
+                    url = url,
+                    expiresAt = wire.expiresAt,
+                    thumbnailUrl = wire.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
+                    rasterPreviewUrl = wire.rasterPreviewUrl?.trim()?.takeIf { it.isNotEmpty() },
+                )
             }
-        return response.mapThreadBody(
-            contractCode = "thread_attachment_url_contract_mismatch",
-            serializer = ThreadAttachmentUrlResponseDto.serializer(),
-            diagnosticsLogger = diagnosticsLogger,
-            parseDispatcher = parseDispatcher
-        ) { wire ->
-            val url = wire.url.takeIf { it.isNotBlank() } ?: return@mapThreadBody null
-            ThreadAttachmentOpenTarget(
-                url = url,
-                expiresAt = wire.expiresAt,
-                thumbnailUrl = wire.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
-                rasterPreviewUrl = wire.rasterPreviewUrl?.trim()?.takeIf { it.isNotEmpty() },
-                variant = wire.variant?.trim()?.takeIf { it.isNotEmpty() },
-                retriedWithoutVariant = retriedWithoutVariant,
-            )
-        }
-    }
 
     override suspend fun attachmentUrls(
         priority: DataRequestPriority,
         attachmentIds: List<String>,
-    ): ThreadApiResult<Map<String, ThreadAttachmentOpenTarget>> =
-        attachmentUrls(priority, attachmentIds, variant = null)
-
-    override suspend fun attachmentUrls(
-        priority: DataRequestPriority,
-        attachmentIds: List<String>,
-        variant: String?,
     ): ThreadApiResult<Map<String, ThreadAttachmentOpenTarget>> {
         val cleanIds = attachmentIds.map(String::trim).filter(String::isNotEmpty).distinct()
         if (cleanIds.isEmpty()) return ThreadApiResult.Success(emptyMap())
-        val normalizedVariant = variant?.trim()?.takeIf { it.isNotEmpty() }
-        var retriedWithoutVariant = false
-        val response =
-            if (normalizedVariant != null) {
-                val first = transport.attachmentUrls(priority, cleanIds, normalizedVariant)
-                if (first.code == 400) {
-                    retriedWithoutVariant = true
-                    transport.attachmentUrls(priority, cleanIds)
-                } else {
-                    first
-                }
-            } else {
-                transport.attachmentUrls(priority, cleanIds)
-            }
+        val response = transport.attachmentUrls(priority, cleanIds)
         // Older servers without POST /api/attachments/urls: fall back to per-attachment URL calls.
         if (response.code == 404 || response.code == 405 || response.code == 501) {
-            return super.attachmentUrls(priority, cleanIds, normalizedVariant)
+            return super.attachmentUrls(priority, cleanIds)
         }
         return response.mapThreadBody(
             contractCode = "thread_attachment_urls_contract_mismatch",
@@ -444,8 +375,6 @@ private val threadApiJson = Json {
                                 expiresAt = entry.expiresAt,
                                 thumbnailUrl = entry.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() },
                                 rasterPreviewUrl = entry.rasterPreviewUrl?.trim()?.takeIf { it.isNotEmpty() },
-                                variant = entry.variant?.trim()?.takeIf { it.isNotEmpty() },
-                                retriedWithoutVariant = retriedWithoutVariant,
                             )
                         )
                     }
@@ -709,20 +638,11 @@ private val threadApiJson = Json {
         attachmentId: String,
         disposition: String?
     ): HomeNetworkResponse =
-        attachmentUrl(priority, attachmentId, disposition, variant = null)
-
-    override suspend fun attachmentUrl(
-        priority: DataRequestPriority,
-        attachmentId: String,
-        disposition: String?,
-        variant: String?,
-    ): HomeNetworkResponse =
         networkClient.request(
             priority = priority,
             path = "attachments/${attachmentId.trim()}/url",
             query = listOfNotNull(
                 disposition?.trim()?.takeIf { it.isNotBlank() }?.let { "disposition" to it },
-                variant?.trim()?.takeIf { it.isNotBlank() }?.let { "variant" to it },
             )
         )
 
@@ -730,27 +650,12 @@ private val threadApiJson = Json {
         priority: DataRequestPriority,
         attachmentIds: List<String>,
     ): HomeNetworkResponse =
-        attachmentUrls(priority, attachmentIds, variant = null)
-
-    override suspend fun attachmentUrls(
-        priority: DataRequestPriority,
-        attachmentIds: List<String>,
-        variant: String?,
-    ): HomeNetworkResponse {
-        val normalizedVariant = variant?.trim()?.takeIf { it.isNotBlank() }
-        val body =
-            if (normalizedVariant != null) {
-                threadApiJson.encodeToString(ThreadAttachmentUrlsVariantRequestBody(attachmentIds, normalizedVariant))
-            } else {
-                threadApiJson.encodeToString(ThreadAttachmentUrlsRequestBody(attachmentIds))
-            }
-        return networkClient.request(
+        networkClient.request(
             priority = priority,
             path = "attachments/urls",
             method = "POST",
-            bodyText = body,
+            bodyText = threadApiJson.encodeToString(ThreadAttachmentUrlsRequestBody(attachmentIds)),
         )
-    }
 
     override suspend fun attachmentHtmlPreviewUrl(attachmentId: String): HomeNetworkResponse =
         networkClient.request(
@@ -965,60 +870,12 @@ private data class ThreadReadToSeqRequest(val seq: Long)
         .filter { it.isNotBlank() }
         .toSet()
 
-/** Video playback rendition variant (`GET /api/attachments/:id/url?variant=playback`, #raft-architecture:#85 §4.5). */
-@RaftCoreInternalApi const val ATTACHMENT_URL_VARIANT_PLAYBACK = "playback"
-@RaftCoreInternalApi const val ATTACHMENT_URL_VARIANT_ORIGINAL = "original"
-
 @RaftCoreInternalApi data class ThreadAttachmentOpenTarget(
     val url: String,
     val expiresAt: String?,
     val thumbnailUrl: String? = null,
     val rasterPreviewUrl: String? = null,
-    /** `"playback"` when serving the ready 720p playback copy, `"original"` or null for the uploaded file. */
-    val variant: String? = null,
-    /**
-     * True when the server refused the `variant` parameter with 400 and this URL came from the
-     * retry without it (an older strict proxy/server). Diagnostics only
-     * ([raftLogAttachmentUrlVariant]).
-     */
-    val retriedWithoutVariant: Boolean = false,
-) {
-    val isPlaybackVariant: Boolean
-        get() = variant.equals(ATTACHMENT_URL_VARIANT_PLAYBACK, ignoreCase = true)
-
-    /** The `served=` value of [raftLogAttachmentUrlVariant] for this answer: its variant, `none` when the server sent none. */
-    val servedVariantToken: String
-        get() = variant?.trim()?.takeIf { it.isNotEmpty() } ?: "none"
-}
-
-/** Tag of the [raftLogAttachmentUrlVariant] line. */
-@RaftCoreInternalApi const val AttachmentUrlVariantLogTag = "SlockAttachmentVariant"
-
-/**
- * One line per video playback URL resolve that asked for a variant (#raft-architecture:#85), so QA
- * can tell from the app log / feedback diagnostics which copy the app played (the server cannot
- * record it):
- * `attachment_url_variant id=<8> requested=playback served=<s> retried_without_variant=<bool>`.
- * [served] is the server's answer (`playback`, `original`, `none` from a server that predates
- * variants), `cached:<variant>` for a still-valid signed URL from the in-process cache, or `local`
- * for a downloaded copy on the device. Keys and enum values only; the id is cut to 8 characters.
- *
- * Goes straight to [raftLogInfo] (the app log and the feedback diagnostics ring on both platforms),
- * not through a thread API client's diagnostics logger, which usually keeps only projection lines.
- * The caller logs once per resolve, never per frame.
- */
-@RaftCoreInternalApi fun raftLogAttachmentUrlVariant(
-    attachmentId: String,
-    requested: String,
-    served: String,
-    retriedWithoutVariant: Boolean = false,
-) {
-    raftLogInfo(
-        AttachmentUrlVariantLogTag,
-        "attachment_url_variant id=${attachmentId.trim().take(8)} requested=$requested " +
-            "served=$served retried_without_variant=$retriedWithoutVariant",
-    )
-}
+)
 
 @RaftCoreInternalApi data class ThreadAttachmentCommentsPage(
     val comments: List<ThreadAttachmentCommentItem>,
@@ -1311,18 +1168,11 @@ private data class ThreadAttachmentUrlResponseDto(
     val expiresAt: String? = null,
     val thumbnailUrl: String? = null,
     val rasterPreviewUrl: String? = null,
-    val variant: String? = null,
 )
 
 @Serializable
 private data class ThreadAttachmentUrlsRequestBody(
     val attachmentIds: List<String>,
-)
-
-@Serializable
-private data class ThreadAttachmentUrlsVariantRequestBody(
-    val attachmentIds: List<String>,
-    val variant: String,
 )
 
 @Serializable
@@ -1332,7 +1182,6 @@ private data class ThreadAttachmentBatchUrlItemDto(
     val expiresAt: String? = null,
     val thumbnailUrl: String? = null,
     val rasterPreviewUrl: String? = null,
-    val variant: String? = null,
 )
 
 @Serializable

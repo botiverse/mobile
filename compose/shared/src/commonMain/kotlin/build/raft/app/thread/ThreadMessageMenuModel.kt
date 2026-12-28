@@ -4,7 +4,6 @@ import androidx.compose.runtime.Immutable
 
 import build.raft.app.resources.*
 import build.raft.app.components.RaftMetrics
-import build.raft.app.data.AgentContextViewMenuEntryState
 import build.raft.app.model.TaskStatus
 import build.raft.app.normalizedThreadChannelKind
 import build.raft.app.origin
@@ -257,25 +256,6 @@ internal fun ThreadMessageMenuCapabilities.toThreadNewMessageMenuActionAvailabil
         convertToTask = convertToTask,
         createTaskFromMessage = createTaskFromMessage
     )
-
-internal const val THREAD_MESSAGE_MENU_VIEW_CONTEXT_TAG: String = "message-context-view-context"
-internal const val THREAD_MESSAGE_MENU_VIEW_CONTEXT_RETRY_TAG: String = "message-context-view-retry"
-
-/**
- * Whether opening a message's menu checks View Context status (web `ViewContextMenuGroup` /
- * `MessageItem.tsx`): sent non-system local agent messages on non-joint surfaces only (never
- * humans, system events, external bridges, local sends, or joint channels/threads/tasks).
- */
-internal fun threadMessageSupportsContextView(
-    message: RaftThreadMessageItem,
-    onJointSurface: Boolean = false,
-): Boolean =
-    !onJointSurface &&
-        message.isThreadAgentAuthor() &&
-        !message.hasLocalSendState() &&
-        !message.isSystemMessage() &&
-        message.externalAuthor == null &&
-        message.authorId.isNotBlank()
 
 internal const val THREAD_MESSAGE_MENU_EDIT_TAG = "thread-message-menu-edit"
 internal const val THREAD_MESSAGE_MENU_DELETE_MESSAGE_TAG = "thread-message-menu-delete-message"
@@ -726,10 +706,6 @@ internal fun threadMessageMenuActions(
     /** Downloads the message's video ([threadMessageMenuDownloadVideoAttachmentId]); null hides it. */
     onDownloadVideo: (() -> Unit)? = null,
     onQuote: () -> Unit = {},
-    /** Trailing View Context group for agent messages (botiverse/slock #12980, #14072, #14560). */
-    viewContextState: AgentContextViewMenuEntryState = AgentContextViewMenuEntryState.Hidden,
-    onViewContext: () -> Unit = {},
-    onRetryViewContext: () -> Unit = {},
     followTarget: ThreadMessageMenuFollowTarget? = null,
     /** Edit a sent message (`message_edit_delete_v0`, design a); null hides it (flag off, not allowed). */
     onEditMessage: (() -> Unit)? = null,
@@ -900,35 +876,6 @@ internal fun threadMessageMenuActions(
                     onClick = onTranslate
                 )
             )
-        }
-        when (viewContextState) {
-            AgentContextViewMenuEntryState.Hidden -> Unit
-            AgentContextViewMenuEntryState.ShowOpen -> {
-                add(
-                    ThreadMessageMenuAction(
-                        label = Res.string.thread_action_view_context.desc(),
-                        icon = RaftLucideIconName.FileScan,
-                        group = "context",
-                        testTag = THREAD_MESSAGE_MENU_VIEW_CONTEXT_TAG,
-                        onClick = onViewContext,
-                    )
-                )
-            }
-            is AgentContextViewMenuEntryState.ShowRetry -> {
-                add(
-                    ThreadMessageMenuAction(
-                        label = Res.string.thread_action_view_context_retry.desc(),
-                        description = Res.string.thread_action_view_context_check_failed.desc(),
-                        icon = RaftLucideIconName.RefreshCw,
-                        group = "context",
-                        enabled = !viewContextState.retrying,
-                        trailingLoading = viewContextState.retrying,
-                        dismissOnSelect = false,
-                        testTag = THREAD_MESSAGE_MENU_VIEW_CONTEXT_RETRY_TAG,
-                        onClick = onRetryViewContext,
-                    )
-                )
-            }
         }
         // 7. A sent message's Edit / Delete (flag `message_edit_delete_v0`): their own group at the end.
         if (onEditMessage != null) {

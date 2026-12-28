@@ -1224,7 +1224,6 @@ internal fun MemberDetailPageContent(
                     log = { message -> bridge.log(message) },
                     viewer = runtimeAccountUsageViewer,
                     auth = runtimeAuthHost,
-                    serverFeatureFlags = provider.serverFeatureFlags,
                     computersStateFlow = provider.computersStore.state,
                     computerUpgrade = computerUpgradeHost,
                 )

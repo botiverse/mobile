@@ -11,7 +11,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -20,15 +19,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.rememberRaftDesignSystemEditor
-import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.TASK_ASSIGN_ANSWERS_MAX
 import build.raft.app.data.TASK_ASSIGN_ANSWER_MAX_LENGTH
 import build.raft.app.data.TaskAssignReasonMaxLength
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
-import build.raft.app.model.ServerId
 import build.raft.app.resources.*
-import build.raft.app.thread.rememberServerFeatureFlagRevision
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
@@ -48,23 +44,6 @@ internal const val TaskHandoffAnswersContainerTestTag = "task-handoff-answers"
 internal const val TaskHandoffAnswerInputTestTag = "task-handoff-answer-input"
 internal const val TaskHandoffAnswerRemoveTestTag = "task-handoff-answer-remove"
 internal const val TaskHandoffAddAnswerTestTag = "task-handoff-add-answer"
-
-/**
- * Whether `task_handback_answers_v0` is enabled on the current server (web `slock#19242`),
- * defaulted to `false` (fail-closed) when not provided.
- */
-internal val LocalTaskHandbackAnswersEnabled = staticCompositionLocalOf { false }
-
-@Composable
-internal fun rememberTaskHandbackAnswersEnabled(
-    flags: SharedServerFeatureFlags?,
-    serverId: ServerId?,
-): Boolean {
-    val revision = flags?.let { rememberServerFeatureFlagRevision(it) }
-    return remember(flags, serverId?.value, revision) {
-        flags?.isTaskHandbackAnswersEnabled(serverId) == true
-    }
-}
 
 /**
  * Normalizes suggested hand-back answers entered in [TaskHandoffReasonDialog]: trims whitespace,
@@ -105,9 +84,9 @@ internal fun taskAssigneePickAsksHandoffReason(next: MemberProfile?, viewerUserI
  * `TaskHandoffReasonPanel`): what you are waiting on them for. The reason is optional and single-
  * line (capped at [TaskAssignReasonMaxLength]). Cancel, Back, or close leave the current assignee
  * untouched; only "Hand to {name}" writes through [onConfirm] / [onConfirmWithAnswers] (`null` when
- * blank). When [answersEnabled] and [onConfirmWithAnswers] are both active, the giver may also
- * attach up to [TASK_ASSIGN_ANSWERS_MAX] suggested one-tap answers; suggested answers require a
- * non-blank reason so they have a question.
+ * blank). When [onConfirmWithAnswers] is active, the giver may also attach up to
+ * [TASK_ASSIGN_ANSWERS_MAX] suggested one-tap answers; suggested answers require a non-blank
+ * reason so they have a question.
  */
 @Composable
 internal fun TaskHandoffReasonDialog(
@@ -117,13 +96,12 @@ internal fun TaskHandoffReasonDialog(
     targetKey: Any = assigneeName,
     busy: Boolean = false,
     failed: Boolean = false,
-    answersEnabled: Boolean = LocalTaskHandbackAnswersEnabled.current,
     onConfirmWithAnswers: ((reason: String?, answers: List<String>) -> Unit)? = null,
 ) {
     var reason by remember(targetKey) { mutableStateOf("") }
     var answers by remember(targetKey) { mutableStateOf<List<String>>(emptyList()) }
     var answersNeedReason by remember(targetKey) { mutableStateOf(false) }
-    val showAnswers = answersEnabled && onConfirmWithAnswers != null
+    val showAnswers = onConfirmWithAnswers != null
     val confirmLabel = stringResource(Res.string.task_handoff_reason_confirm, assigneeName)
     val reasonFocusRequester = remember(targetKey) { FocusRequester() }
     val submit: () -> Unit = submit@{

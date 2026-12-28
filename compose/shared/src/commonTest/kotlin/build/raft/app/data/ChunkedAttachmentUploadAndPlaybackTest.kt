@@ -1013,13 +1013,12 @@ class ChunkedAttachmentUploadAndPlaybackTest {
     }
 
     @Test
-    fun attachmentUrlAndBatchUrlsSendVariantPlaybackAndFallbackGracefully() = runBlocking {
+    fun attachmentUrlAndBatchUrlsResolveDirectlyWithoutPlaybackVariant() = runBlocking {
         val recordedCalls = mutableListOf<Triple<String, List<Pair<String, String>>, String?>>()
-        var singleResponseCode = 200
-        var singleResponseBody =
-            """{"url":"https://media.test/video-720p.mp4","expiresAt":"2026-12-31T00:00:00Z","variant":"playback"}"""
-        var batchResponseBody =
-            """{"urls":[{"id":"att-1","url":"https://media.test/video-720p.mp4","expiresAt":"2026-12-31T00:00:00Z","variant":"playback"},{"id":"att-2","url":"https://media.test/orig.mov","expiresAt":"2026-12-31T00:00:00Z"}]}"""
+        val singleResponseBody =
+            """{"url":"https://media.test/original.mov","expiresAt":"2026-12-31T00:00:00Z"}"""
+        val batchResponseBody =
+            """{"urls":[{"id":"att-1","url":"https://media.test/video.mp4","expiresAt":"2026-12-31T00:00:00Z"},{"id":"att-2","url":"https://media.test/orig.mov","expiresAt":"2026-12-31T00:00:00Z"}]}"""
 
         val client =
             object : RaftNetworkClient {
@@ -1033,14 +1032,7 @@ class ChunkedAttachmentUploadAndPlaybackTest {
                 ): HomeNetworkResponse {
                     recordedCalls += Triple("$method $path", query, bodyText)
                     return when {
-                        path.endsWith("/url") -> {
-                            val hasVariant = query.any { it.first == "variant" }
-                            if (hasVariant && singleResponseCode == 400) {
-                                HomeNetworkResponse(code = 400, bodyText = """{"error":"bad_query"}""")
-                            } else {
-                                HomeNetworkResponse(code = 200, bodyText = singleResponseBody)
-                            }
-                        }
+                        path.endsWith("/url") -> HomeNetworkResponse(code = 200, bodyText = singleResponseBody)
                         path == "attachments/urls" -> HomeNetworkResponse(code = 200, bodyText = batchResponseBody)
                         else -> HomeNetworkResponse(code = 404, bodyText = null)
                     }
@@ -1048,49 +1040,21 @@ class ChunkedAttachmentUploadAndPlaybackTest {
             }
         val api = RaftThreadApiClient(NetworkRaftThreadApi(client))
 
-        // 1. Single video playback request sends disposition=inline & variant=playback and reads variant="playback".
-        val playbackResult =
+        // 1. Single inline request sends only disposition=inline (no variant query param).
+        val singleResult =
             assertIs<ThreadApiResult.Success<ThreadAttachmentOpenTarget>>(
-                api.attachmentUrl(DataRequestPriority.Visible, "att-1", disposition = "inline", variant = ATTACHMENT_URL_VARIANT_PLAYBACK)
+                api.attachmentUrl(DataRequestPriority.Visible, "att-1", disposition = "inline")
             ).data
-        assertEquals("https://media.test/video-720p.mp4", playbackResult.url)
-        assertEquals(ATTACHMENT_URL_VARIANT_PLAYBACK, playbackResult.variant)
-        assertTrue(playbackResult.isPlaybackVariant)
-        assertEquals(
-            listOf("disposition" to "inline", "variant" to "playback"),
-            recordedCalls.last().second,
-        )
-
-        // 2. Older server omitting variant field reads as null / !isPlaybackVariant (zero regression).
-        singleResponseBody = """{"url":"https://media.test/original.mov","expiresAt":"2026-12-31T00:00:00Z"}"""
-        val olderServerResult =
-            assertIs<ThreadApiResult.Success<ThreadAttachmentOpenTarget>>(
-                api.attachmentUrl(DataRequestPriority.Visible, "att-2", disposition = "inline", variant = ATTACHMENT_URL_VARIANT_PLAYBACK)
-            ).data
-        assertEquals("https://media.test/original.mov", olderServerResult.url)
-        assertNull(olderServerResult.variant)
-        assertFalse(olderServerResult.isPlaybackVariant)
-
-        // 3. Strict server returning 400 on variant query param falls back automatically to original without variant.
-        singleResponseCode = 400
-        val fallbackResult =
-            assertIs<ThreadApiResult.Success<ThreadAttachmentOpenTarget>>(
-                api.attachmentUrl(DataRequestPriority.Visible, "att-3", disposition = "inline", variant = ATTACHMENT_URL_VARIANT_PLAYBACK)
-            ).data
-        assertEquals("https://media.test/original.mov", fallbackResult.url)
+        assertEquals("https://media.test/original.mov", singleResult.url)
         assertEquals(listOf("disposition" to "inline"), recordedCalls.last().second)
 
-        // 4. Batch /urls sends variant only when requested and parses per-entry variant.
-        val batchWithVariant =
+        // 2. Batch /urls resolves directly and omits any variant field.
+        val batchResult =
             assertIs<ThreadApiResult.Success<Map<String, ThreadAttachmentOpenTarget>>>(
-                api.attachmentUrls(DataRequestPriority.Visible, listOf("att-1", "att-2"), variant = ATTACHMENT_URL_VARIANT_PLAYBACK)
+                api.attachmentUrls(DataRequestPriority.Visible, listOf("att-1", "att-2"))
             ).data
-        assertTrue(recordedCalls.last().third.orEmpty().contains("\"variant\":\"playback\""))
-        assertTrue(batchWithVariant.getValue("att-1").isPlaybackVariant)
-        assertFalse(batchWithVariant.getValue("att-2").isPlaybackVariant)
-
-        // Without variant, body must omit `"variant"` completely.
-        api.attachmentUrls(DataRequestPriority.Visible, listOf("att-1"))
+        assertEquals("https://media.test/video.mp4", batchResult.getValue("att-1").url)
+        assertEquals("https://media.test/orig.mov", batchResult.getValue("att-2").url)
         assertFalse(recordedCalls.last().third.orEmpty().contains("variant"))
     }
 

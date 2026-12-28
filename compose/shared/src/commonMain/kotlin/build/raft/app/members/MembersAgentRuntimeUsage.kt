@@ -23,7 +23,6 @@ import androidx.compose.runtime.compositionLocalOf
 import build.raft.app.data.AuthSessionEvent
 import build.raft.app.data.ComputerSummary
 import build.raft.app.data.SharedComputersState
-import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.RuntimeAccountUsageAccount
 import build.raft.app.data.RuntimeAccountUsageKey
 import build.raft.app.data.RuntimeAccountUsageLoad
@@ -51,7 +50,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import build.raft.app.BindClaudeLimitResetFlag
 import build.raft.app.ComputerRuntimeAuthHost
 import build.raft.app.ComputerRuntimeUsageAccountBlock
 import build.raft.app.ComputerRuntimeUsageController
@@ -79,8 +77,6 @@ internal class MembersRuntimeAccountUsageAccess(
     val viewer: RuntimeAccountUsageViewer? = null,
     /** Signing the Computer's runtimes in and out from their cards; null offers no sign-in (the agent page). */
     val auth: ComputerRuntimeAuthHost? = null,
-    /** The server's feature flags (`claude_limit_reset_v2` for the cards' Claude limit resets); null reads every flag as off. */
-    val serverFeatureFlags: SharedServerFeatureFlags? = null,
     /**
      * Live computers state for fail-closed `canViewMachineRuntimeAccountUsage` and computer display
      * name resolution. Collected only by leaves that actually need sign-in status, so Computer
@@ -336,7 +332,6 @@ internal fun MembersAgentRuntimeUsageChip(
             }
         }
     DisposableEffect(controller) { onDispose { controller?.cancel() } }
-    BindClaudeLimitResetFlag(controller, access?.serverFeatureFlags)
     LaunchedEffect(controller) { controller?.start() }
     val load = controller?.load
     val offered = controller != null && load.offersRuntimeAccountUsage()

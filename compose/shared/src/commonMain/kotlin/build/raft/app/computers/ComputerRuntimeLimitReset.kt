@@ -90,14 +90,13 @@ internal fun claudeResetsLinkOffered(snapshot: RuntimeAccountUsageSnapshot?): Bo
 /**
  * Web `useRuntimeUsageCard` `claudeResetsLink` (slock #20103): offered to viewers who may act on
  * the Computer (`authView?.canAct == true`, regardless of whether the Computer is currently online)
- * when [claudeResetsLinkOffered] holds and the legacy in-card Claude limit-reset action is absent.
+ * when [claudeResetsLinkOffered] holds.
  */
 internal fun computerRuntimeClaudeResetsLinkOffered(
     load: RuntimeAccountUsageLoad?,
     authView: RuntimeAuthView?,
-    claudeLimitResetOffer: ComputerRuntimeClaudeLimitResetOffer? = null,
 ): Boolean {
-    if (claudeLimitResetOffer != null || authView?.canAct != true) return false
+    if (authView?.canAct != true) return false
     val snapshot = ((load as? RuntimeAccountUsageLoad.Loaded)?.read as? RuntimeAccountUsageRead.Available)?.snapshot
     return claudeResetsLinkOffered(snapshot)
 }
@@ -170,7 +169,7 @@ internal fun RuntimeLimitResetResult.limitResetError(): ComputerRuntimeLimitRese
         is RuntimeLimitResetResult.ReauthRequired -> ComputerRuntimeLimitResetError.Reauth
         is RuntimeLimitResetResult.Unsupported ->
             if (reason == "not_installed") ComputerRuntimeLimitResetError.NotInstalled else ComputerRuntimeLimitResetError.Unsupported
-        RuntimeLimitResetResult.Unknown, RuntimeLimitResetResult.UnknownFiveHourSpent -> ComputerRuntimeLimitResetError.Unknown
+        RuntimeLimitResetResult.Unknown -> ComputerRuntimeLimitResetError.Unknown
         else -> null
     }
 
@@ -182,6 +181,13 @@ internal fun RuntimeLimitResetRefusal.limitResetError(): ComputerRuntimeLimitRes
         code == "computer_upgrade_required" -> ComputerRuntimeLimitResetError.UpgradeRequired
         code == "computer_not_attached" -> ComputerRuntimeLimitResetError.NotAttached
         else -> ComputerRuntimeLimitResetError.Unknown
+    }
+
+/** Web `limitResetRequestOutcomeUnknown`: a timeout, a server error, no answer (or one that could not be read). */
+internal val RuntimeLimitResetRefusal.outcomeUnknown: Boolean
+    get() {
+        val codeStatus = status
+        return codeStatus == null || codeStatus == 408 || codeStatus >= 500 || code == "malformed_response"
     }
 
 /**
@@ -196,8 +202,7 @@ internal fun RuntimeLimitResetRefusal.limitResetServerMessageOrNull(): String? {
         httpStatus == 429 ||
         code == "computer_offline" ||
         code == "computer_upgrade_required" ||
-        code == "computer_not_attached" ||
-        code == "claude_limit_reset_disabled"
+        code == "computer_not_attached"
     ) {
         return null
     }

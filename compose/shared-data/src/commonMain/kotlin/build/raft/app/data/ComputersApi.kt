@@ -187,16 +187,6 @@ interface RaftComputersApi {
         body: String
     ): HomeNetworkResponse = error("redeemRuntimeLimitReset is not implemented")
     /**
-     * `POST …/runtime-account-usage/claude/limit-resets/read` with body `{consent?: true}` (slock
-     * #14336, packages/server/src/routes/runtimeAuthRoutes.ts): which Claude limit resets the
-     * account holds, read in Claude Code on the Computer.
-     */
-    suspend fun readClaudeLimitResets(
-        serverId: ServerId,
-        machineId: String,
-        body: String
-    ): HomeNetworkResponse = error("readClaudeLimitResets is not implemented")
-    /**
      * `GET servers/:id/machine-operations/:operationId` (slock #14842, runtimeAuthRoutes.ts): a
      * Computer wait started with `respondAsync`, pending or done (MachineOperations.kt).
      */
@@ -561,20 +551,6 @@ interface RaftComputersApi {
             path = "servers/${serverId.value}/machines/${machineId.trim()}/runtime-account-usage/${provider.trim()}/limit-reset",
             // The answer carries the usage read right after it: its windows' scope and credits too.
             headers = RUNTIME_USAGE_CLIENT_CAPABILITY_HEADERS,
-            method = "POST",
-            serverIdOverride = serverId,
-            bodyText = body
-        )
-
-    override suspend fun readClaudeLimitResets(
-        serverId: ServerId,
-        machineId: String,
-        body: String
-    ): HomeNetworkResponse =
-        networkClient.request(
-            // The person asked for the list and waits for it.
-            priority = DataRequestPriority.Foreground,
-            path = "servers/${serverId.value}/machines/${machineId.trim()}/runtime-account-usage/claude/limit-resets/read",
             method = "POST",
             serverIdOverride = serverId,
             bodyText = body
@@ -970,18 +946,15 @@ interface RaftComputersApi {
         machineId: String,
         provider: RuntimeAccountUsageProvider,
         idempotencyKey: RuntimeLimitResetIdempotencyKey,
-        /** Claude: the one kind the person chose (required by the server for Claude, refused for others). */
-        kind: RuntimeLimitResetKind? = null
     ): RuntimeLimitResetLoad {
         val started =
             transport.redeemRuntimeLimitReset(
                 serverId = serverId,
                 machineId = machineId,
                 provider = provider.wire,
-                body = if (kind == null) buildRuntimeLimitResetBody(idempotencyKey) else buildClaudeLimitResetBody(idempotencyKey, kind)
+                body = buildRuntimeLimitResetBody(idempotencyKey),
             )
-        val budget = if (kind == null) RUNTIME_LIMIT_RESET_RELAY_BUDGET_MILLIS else RUNTIME_LIMIT_RESET_CLAUDE_RELAY_BUDGET_MILLIS
-        val response = answerOf(serverId, started, budget)
+        val response = answerOf(serverId, started, RUNTIME_LIMIT_RESET_RELAY_BUDGET_MILLIS)
         if (!response.isSuccessful) return RuntimeLimitResetLoad.Failed(response.limitResetRefusal())
         val reply =
             response.bodyText?.takeIf { it.isNotBlank() }?.let { body ->
@@ -989,23 +962,6 @@ interface RaftComputersApi {
             }
         return reply?.let(RuntimeLimitResetLoad::Done)
             ?: RuntimeLimitResetLoad.Failed(RuntimeLimitResetRefusal(status = response.code, code = "malformed_response", traceId = response.traceId))
-    }
-
-    /**
-     * Reads which Claude limit resets the account holds (web `RuntimeAuthClient.readLimitResets`).
-     * [consent]: the person accepted that, at the 5-hour limit, opening the command can use the
-     * older program's 5-hour reset. No readable result is [RuntimeLimitResetsReadLoad.Failed].
-     */
-    suspend fun readClaudeLimitResets(serverId: ServerId, machineId: String, consent: Boolean): RuntimeLimitResetsReadLoad {
-        val started = transport.readClaudeLimitResets(serverId, machineId, buildClaudeLimitResetsReadBody(consent))
-        val response = answerOf(serverId, started, RUNTIME_LIMIT_RESET_CLAUDE_RELAY_BUDGET_MILLIS)
-        if (!response.isSuccessful) return RuntimeLimitResetsReadLoad.Failed(response.limitResetRefusal())
-        val result =
-            response.bodyText?.takeIf { it.isNotBlank() }?.let { body ->
-                runCatching { computersApiJson.parseToJsonElement(body) }.getOrNull()?.toRuntimeLimitResetsReadReply()
-            }
-        return result?.let(RuntimeLimitResetsReadLoad::Done)
-            ?: RuntimeLimitResetsReadLoad.Failed(RuntimeLimitResetRefusal(status = response.code, code = "malformed_response", traceId = response.traceId))
     }
 
     /**
@@ -2534,38 +2490,6 @@ private data class RuntimeLimitResetBody(val idempotencyKey: String, val respond
 /** `{idempotencyKey, respondAsync: true}`, the key passed through unchanged (slock runtimeAuthRoutes.ts). */
 @RaftCoreInternalApi fun buildRuntimeLimitResetBody(idempotencyKey: RuntimeLimitResetIdempotencyKey): String =
     computersApiJson.encodeToString(RuntimeLimitResetBody(idempotencyKey = idempotencyKey.value, respondAsync = true))
-
-/** [onboardingRequiredReason]: this client reads `unsupported: onboarding_required` (slock runtimeAuthRoutes.ts). */
-@Serializable
-private data class ClaudeLimitResetBody(
-    val idempotencyKey: String,
-    val kind: String,
-    val onboardingRequiredReason: Boolean,
-    val respondAsync: Boolean,
-)
-
-/**
- * `{idempotencyKey, kind, onboardingRequiredReason: true, respondAsync: true}`: a Claude redeem names
- * the kind the person chose (slock #14336) and says it reads `onboarding_required` (web `redeemLimitReset`).
- */
-@RaftCoreInternalApi fun buildClaudeLimitResetBody(idempotencyKey: RuntimeLimitResetIdempotencyKey, kind: RuntimeLimitResetKind): String =
-    computersApiJson.encodeToString(
-        ClaudeLimitResetBody(idempotencyKey = idempotencyKey.value, kind = kind.wire, onboardingRequiredReason = true, respondAsync = true)
-    )
-
-/** [consent] is left out unless true (the route takes only `true`). */
-@Serializable
-private data class ClaudeLimitResetsReadBody(val consent: Boolean? = null, val onboardingRequiredReason: Boolean, val respondAsync: Boolean)
-
-/**
- * `{consent: true, onboardingRequiredReason: true, respondAsync: true}` for a read with consent, else
- * `{onboardingRequiredReason: true, respondAsync: true}` (web `readLimitResets`).
- */
-@RaftCoreInternalApi fun buildClaudeLimitResetsReadBody(consent: Boolean): String =
-    runtimeAuthBodyJson.encodeToString(
-        ClaudeLimitResetsReadBody.serializer(),
-        ClaudeLimitResetsReadBody(consent = true.takeIf { consent }, onboardingRequiredReason = true, respondAsync = true),
-    )
 
 @Serializable
 private data class RuntimeAccountUsageRefreshBody(val reason: String)

@@ -16,7 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import build.raft.app.BindClaudeLimitResetFlag
 import build.raft.app.ComputerRuntimeUsageController
 import build.raft.app.RaftAgentStatusIndicatorState
 import build.raft.app.RaftComputersIcon
@@ -154,7 +153,6 @@ internal fun rememberAgentProfileV2AccountUsage(
             }
         }
     DisposableEffect(controller) { onDispose { controller?.cancel() } }
-    BindClaudeLimitResetFlag(controller, access?.serverFeatureFlags)
     LaunchedEffect(controller) { controller?.start() }
 
     if (!canRead || controller == null) return AgentProfileV2AccountUsage.None

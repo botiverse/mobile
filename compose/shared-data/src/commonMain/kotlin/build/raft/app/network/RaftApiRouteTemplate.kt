@@ -9,7 +9,7 @@ import build.raft.app.RaftCoreInternalApi
  */
 @RaftCoreInternalApi val MOBILE_API_ROUTE_WORDS: Set<String> = setOf(
     "accept", "accept-as-guest", "accept-invite", "access", "account", "account-agents", "account-deletion", "account-requests", "accounts", "ack",
-    "action-card", "actions", "active", "activity", "activity-log", "activity-summaries", "actors", "agent", "agent-access", "agent-context-view-grants", "agent-dm-policy", "agent-dms",
+    "action-card", "actions", "active", "activity", "activity-log", "activity-summaries", "actors", "agent", "agent-access", "agent-dm-policy", "agent-dms",
     "agent-migration-batches", "agent-migrations", "agent-runtime-providers", "agent-state-history", "agent-usage", "agents", "agreement", "all", "announcement",
     "announcements", "appearance-settings", "app-link-previews", "app-login", "app-logins",
     "app-notifications", "app-origins", "app-templates", "approve", "apps", "appsumo", "archive", "archived", "artifacts", "assertion",
@@ -18,8 +18,8 @@ import build.raft.app.RaftCoreInternalApi
     "bootstrap-tokens", "bot", "built-in", "calls", "cancel", "cancel-request", "changes", "channel", "channel-pairs", "channels", "check", "checkout",
     "claim", "client-config", "client-metadata", "clients", "close", "code", "codex-realtime", "comment-drafts", "comments", "complete", "complete-profile",
     "computer", "computer-pairings", "config", "confirm", "confirm-hosted", "connect", "connect-provider", "connection", "connection-authorization", "connections",
-    "connect-my-servers", "connect-new-server", "connect-servers", "consume", "context", "context-view",
-    "context-views", "conversation", "conversation-read-all", "conversations", "conversion-jobs",
+    "connect-my-servers", "connect-new-server", "connect-servers", "consume", "context",
+    "conversation", "conversation-read-all", "conversations", "conversion-jobs",
     "convert-message", "convert-to-joint", "counts", "create-external-agent", "credentials", "dashboard", "data-export-settings", "decline", "default", "delegated", "delivery-status", "deny",
     "describe", "desktop-download", "detail", "device", "dictation", "dictionary", "disable", "disconnect", "disconnect-preview", "discover", "dismiss", "dm", "dm-policy", "domains", "done",
     "draft", "edit", "enable", "enabled",

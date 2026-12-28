@@ -676,37 +676,6 @@ class ThreadTaskHandoffCardUiTest {
         )
 
     @Test
-    fun handbackFlagOffHidesAnswersWaitingAndCompletion() =
-        runRobolectricComposeUiTest {
-            val f = ThreadTaskHandoffFixtures
-            val handoff =
-                f.line(
-                    "h1",
-                    "2026-11-10T08:00:00.000Z",
-                    f.otter,
-                    f.xx,
-                    "When to ship?",
-                    answers = listOf("Ship Friday", "Wait for Monday"),
-                )
-            timeline(
-                handoff,
-                viewerUserId = f.xx.id,
-                handbackHost =
-                    ThreadTaskHandbackHost(
-                        enabled = false,
-                        task = liveTaskHeldBy(f.xx),
-                        canWriteChannel = true,
-                        onAssignBack = { _, _, _, _, _, _ -> null },
-                    ),
-            )
-            onNodeWithTag(TaskHandbackAnswersTag, useUnmergedTree = true).assertDoesNotExist()
-            onNodeWithTag(TaskHandbackActionsTag, useUnmergedTree = true).assertDoesNotExist()
-            onNodeWithTag(TaskHandbackAssignBackTag, useUnmergedTree = true).assertDoesNotExist()
-            onNodeWithTag(TaskHandbackWaitingTag, useUnmergedTree = true).assertDoesNotExist()
-            onNodeWithTag(TaskHandbackCompletionTag, useUnmergedTree = true).assertDoesNotExist()
-        }
-
-    @Test
     fun handbackHolderOneTapAnswerAndOptionalNoteSendExpectedRevision() =
         runRobolectricComposeUiTest {
             val f = ThreadTaskHandoffFixtures
@@ -731,7 +700,6 @@ class ThreadTaskHandoffCardUiTest {
                 viewerUserId = f.xx.id,
                 handbackHost =
                     ThreadTaskHandbackHost(
-                        enabled = true,
                         task = liveTaskHeldBy(f.xx, revision = 12L),
                         canWriteChannel = true,
                         onAssignBack = { _, giver, _, expectedRevision, reason, answerIndex ->
@@ -797,7 +765,6 @@ class ThreadTaskHandoffCardUiTest {
                 viewerUserId = f.xx.id,
                 handbackHost =
                     ThreadTaskHandbackHost(
-                        enabled = true,
                         task = liveTaskHeldBy(f.xx, revision = 12L),
                         canWriteChannel = true,
                         onAssignBack = { _, _, _, _, reason, answerIndex ->
@@ -822,7 +789,6 @@ class ThreadTaskHandoffCardUiTest {
                 viewerUserId = f.xx.id,
                 handbackHost =
                     ThreadTaskHandbackHost(
-                        enabled = true,
                         task = liveTaskHeldBy(f.xx, revision = null),
                         canWriteChannel = true,
                         onAssignBack = { _, _, _, _, _, _ -> null },
@@ -850,7 +816,6 @@ class ThreadTaskHandoffCardUiTest {
                 viewerUserId = f.bob.id,
                 handbackHost =
                     ThreadTaskHandbackHost(
-                        enabled = true,
                         task = liveTaskHeldBy(f.xx),
                         canWriteChannel = true,
                         onAssignBack = { _, _, _, _, _, _ -> null },
@@ -884,7 +849,7 @@ class ThreadTaskHandoffCardUiTest {
                 back,
                 show = listOf(handoff),
                 viewerUserId = f.xx.id,
-                handbackHost = ThreadTaskHandbackHost(enabled = true, task = liveTaskHeldBy(f.otter)),
+                handbackHost = ThreadTaskHandbackHost(task = liveTaskHeldBy(f.otter)),
             )
             onNodeWithTag(TaskHandbackCompletionTag, useUnmergedTree = true).assertExists()
             onNodeWithText("You answered “Ship Friday” and assigned it back", useUnmergedTree = true).assertExists()

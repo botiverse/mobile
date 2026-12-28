@@ -240,7 +240,7 @@ val RUNTIMES: List<RuntimeInfo> = listOf(
     // default-off server feature flag `agent_runtime_oar_muse`.
     RuntimeInfo(id = "muse", displayName = "Muse Code", abbreviation = "MS", binary = "muse", supported = true, experimental = true, flagGated = true),
     // Devin CLI (OAR `devin`, `devin acp`; slock #18803, #19203, #oar-raft:#105, #proj-mobile:#677):
-    // `agent_runtime_oar_devin` is now default-enabled globally. App sign-in/sign-out on macOS/Linux via OAR 0.155+.
+    // App sign-in/sign-out on macOS/Linux via OAR 0.155+.
     RuntimeInfo(id = "devin", displayName = "Devin CLI", abbreviation = "DV", binary = "devin", supported = true, experimental = true),
     // MiniMax Code (OAR community `minimax-code`, `mcode acp`; slock #18945, #oar-raft:#116):
     // admitted only behind default-off server feature flag `agent_runtime_oar_minimax_code`.
@@ -494,7 +494,7 @@ val RUNTIME_MODELS: Map<String, List<RuntimeModelInfo>> = mapOf(
     "muse" to listOf(
         RuntimeModelInfo("default", "Configured Default / Auto", verified = "suggestion_only")
     ),
-    // Devin CLI (OAR-only, flag-gated behind agent_runtime_oar_devin; slock #18803): live
+    // Devin CLI (OAR-only; slock #18803): live
     // models and optional effort levels come from the Computer's `devin acp`. "default" passes no
     // model so Devin starts on its own configured default.
     "devin" to listOf(

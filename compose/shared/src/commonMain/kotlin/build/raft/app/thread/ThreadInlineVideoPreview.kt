@@ -87,8 +87,6 @@ internal data class ThreadInlineVideoPreviewUiState(
     val expiresAt: String? = null,
     /** 1-based fetch attempt that produced this state. */
     val attempt: Int = 0,
-    /** `"playback"` when backed by the ready 720p playback copy, `"original"` or null for original. */
-    val variant: String? = null,
 )
 
 internal enum class ThreadInlineVideoRenderMode {

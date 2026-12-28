@@ -12,7 +12,6 @@ import build.raft.app.compat.pager.PageData
 import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
-import build.raft.app.data.AgentContextViewMenuEntryState
 import build.raft.app.data.AppLocale
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.resources.RaftBundledFiles
@@ -39,7 +38,7 @@ import org.robolectric.shadows.ShadowDialog
  * The message long-press action sheet ([ThreadMessageActionSheet], web MessageActionSheet) at
  * each of its heights: the actions at the compact, expanded and full detents, Select text and
  * Add reaction; light, and compact in dark. A typical menu: the quick reactions, then reply,
- * the task, copy, quote, select text, forward, select messages, save, translate and view context.
+ * the task, copy, quote, select text, forward, select messages, save and translate.
  * Reports land in `build/reports/home-screenshots/`; verify / record as [RaftRobolectricScreenshot].
  */
 @RunWith(RobolectricTestRunner::class)
@@ -138,7 +137,6 @@ class ThreadMessageActionSheetScreenshotTest {
                     onConvertToTask = {},
                     onCancel = {},
                     onDelete = {},
-                    viewContextState = AgentContextViewMenuEntryState.ShowOpen,
                     initialMode = mode,
                     initialDetent = detent,
                 )

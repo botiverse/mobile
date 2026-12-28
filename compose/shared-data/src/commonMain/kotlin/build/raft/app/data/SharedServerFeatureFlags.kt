@@ -211,17 +211,6 @@ const val SERVER_SSO_FEATURE_FLAG_KEY: String = "server_sso_v1"
 const val SERVER_LABS_UI_FEATURE_FLAG_KEY: String = "server_labs_ui_v0"
 
 /**
- * Claude limit resets on the Computer usage card (botiverse/slock `packages/shared/src/featureFlags.ts`
- * `CLAUDE_LIMIT_RESET_FEATURE_FLAG_KEY`, web `serverFeatureFlags.ts` `claudeLimitReset`; #15564): per server,
- * default off. On, and the server's `GET …/runtime-auth` saying the Computer runs them
- * (`claudeLimitResets: ok`, sent only while the server's evaluation of the same key is on), the card offers
- * "Use a limit reset" (ComputerRuntimeClaudeLimitReset.kt). Off, nothing about Claude resets is drawn and
- * the server refuses both routes (404 `claude_limit_reset_disabled`). The first key, `claude_limit_reset`,
- * was retired (artin, #proj-raft-computer:4e327d5c); the app never read it.
- */
-const val CLAUDE_LIMIT_RESET_FEATURE_FLAG_KEY: String = "claude_limit_reset_v2"
-
-/**
  * Standalone cross-platform Hybrid WebView Container (`compose/web-container`, `dm:@artin:#6`):
  * routes `RaftSandboxWebView` / `RaftWebView` surfaces through `WebContainerView` with the pure
  * Kotlin JSB runtime (`window.raftBridge`) and unified navigation/watchdog/isolation pipeline.
@@ -341,13 +330,6 @@ fun normalizeMobileEarlyAccessChannelVariant(raw: String?): String? {
  * evaluates false, fail-closed). Admits the `muse` runtime for new agents and switches.
  */
 @RaftCoreInternalApi const val AGENT_RUNTIME_OAR_MUSE_FEATURE_FLAG_KEY: String = "agent_runtime_oar_muse"
-
-/**
- * Devin CLI OAR runtime (`#oar-raft:#105`, botiverse/slock #18803
- * `AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or missing
- * evaluates false, fail-closed). Admits the `devin` runtime for new agents and switches.
- */
-@RaftCoreInternalApi const val AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY: String = "agent_runtime_oar_devin"
 
 /**
  * MiniMax Code OAR runtime (`#oar-raft:#116`, botiverse/slock #18945
@@ -587,14 +569,6 @@ object RaftEarlyAccessPolicyHost {
 
 /** Web-shared product flags plus mobile-only runtime safety flags evaluated in the primary prefetch batch. */
 /**
- * Task hand-off card one-tap answers & hand-back actions (`#proj-mobile:#689`, `#wg-task-v2:#43`,
- * botiverse/slock `#19241` / `#19242` `TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY`): per server,
- * default OFF (unresolved or missing evaluates false; non-last-known). When OFF, the assignee
- * picker's hand-off step omits "Add answer" and the hand-off card renders exactly as before.
- */
-@RaftCoreInternalApi const val TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY: String = "task_handback_answers_v0"
-
-/**
  * Refund of a deleted server's unused paid days to the card (botiverse/slock
  * `SERVER_DELETE_REFUND_FEATURE_FLAG_KEY`, #proj-commercial:#45): per server, default OFF (unresolved
  * or missing evaluates false). Only while ON does the delete confirmation promise the refund.
@@ -729,8 +703,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     // Settings search: who finds Public access and Single sign-on.
     PUBLIC_SERVER_FEATURE_FLAG_KEY,
     SERVER_SSO_FEATURE_FLAG_KEY,
-    // The Computer usage card's "Use a limit reset" for Claude Code.
-    CLAUDE_LIMIT_RESET_FEATURE_FLAG_KEY,
     // Standalone cross-platform Hybrid WebView Container (`compose/web-container`, default OFF).
     MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY,
     // Pull-to-refresh off on pages realtime keeps current (#proj-mobile:#501, default OFF).
@@ -778,8 +750,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY,
     // Meta Muse Code OAR runtime (botiverse/slock #18622, default OFF).
     AGENT_RUNTIME_OAR_MUSE_FEATURE_FLAG_KEY,
-    // Devin CLI OAR runtime (botiverse/slock #18803, default OFF).
-    AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY,
     // MiniMax Code OAR runtime (botiverse/slock #18945, default OFF).
     AGENT_RUNTIME_OAR_MINIMAX_CODE_FEATURE_FLAG_KEY,
     // Thread open gap hold (#proj-mobile:#601, default OFF; FFA rule for internal servers).
@@ -799,8 +769,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MESSAGE_GEN_UI_FEATURE_FLAG_KEY,
     // sync:resume held-message refresh arm (#wg-mobile-sync:#536, slock #19142/#19146, default OFF).
     MOBILE_SYNC_RESUME_REFRESH_FEATURE_FLAG_KEY,
-    // Task hand-off card one-tap answers & hand-back actions (#proj-mobile:#689, slock #19242, default OFF).
-    TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY,
     // Activity 1-line latest reply preview under channel/DM rows (#wg-mobile-sync:#556, slock #19378/#19397, default OFF).
     ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY,
     // Grouped Agent Profile v2 (#wg-mobile-sync:#557, slock #19341-#19395, default OFF).
@@ -1520,13 +1488,6 @@ class SharedServerFeatureFlags(
         isEnabled(serverId, AGENT_RUNTIME_OAR_MUSE_FEATURE_FLAG_KEY)
 
     /**
-     * Devin CLI OAR runtime gate (`#oar-raft:#105`, botiverse/slock #18803
-     * `AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY`): per server, default OFF.
-     */
-    @RaftCoreInternalApi fun isDevinRuntimeEnabled(serverId: ServerId?): Boolean =
-        isEnabled(serverId, AGENT_RUNTIME_OAR_DEVIN_FEATURE_FLAG_KEY)
-
-    /**
      * MiniMax Code OAR runtime gate (`#oar-raft:#116`, botiverse/slock #18945
      * `AGENT_RUNTIME_OAR_MINIMAX_CODE_FEATURE_FLAG_KEY`): per server, default OFF.
      */
@@ -1590,14 +1551,6 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isTaskWaitingOnYouEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, TASK_WAITING_ON_YOU_FEATURE_FLAG_KEY)
-
-    /**
-     * Task hand-off card one-tap answers & hand-back gate (botiverse/slock
-     * `TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY`, `#19242` / `#proj-mobile:#689`): per server,
-     * default OFF (unresolved or missing evaluates false).
-     */
-    @RaftCoreInternalApi fun isTaskHandbackAnswersEnabled(serverId: ServerId?): Boolean =
-        isEnabled(serverId, TASK_HANDBACK_ANSWERS_FEATURE_FLAG_KEY)
 
     /**
      * Delete-server card refund gate (botiverse/slock `SERVER_DELETE_REFUND_FEATURE_FLAG_KEY`,

@@ -3244,7 +3244,6 @@ private fun SharedThreadRouteContentContent(
             markdownRefOpenStore.state.map { it.busyActionId }.distinctUntilChanged()
         }.collectAsState(markdownRefOpenStore.state.value.busyActionId)
     val textSelectionMessageState = remember(threadInstanceKey) { mutableStateOf<RaftThreadMessageItem?>(null) }
-    val viewContextMessageState = remember(threadInstanceKey) { mutableStateOf<RaftThreadMessageItem?>(null) }
     val createAgentDialogStateHolder = remember(threadInstanceKey) { mutableStateOf<ThreadCreateAgentActionDialogState?>(null) }
     val migrateAgentDialogStateHolder = remember(threadInstanceKey) { mutableStateOf<ThreadMigrateAgentActionDialogState?>(null) }
     val createAgentComputerServerIdState =
@@ -3280,19 +3279,6 @@ private fun SharedThreadRouteContentContent(
             inlineVideoPreviewLastTimelineMessages[0] = messages
             if (inlineVideoPreviewStates.values.any { it.status == ThreadInlineVideoPreviewStatus.Processing }) {
                 inlineVideoPreviewRetryNudges.tryEmit(null)
-            }
-            // Contract §4.5 (#raft-architecture:#85): the server marks every message carrying a
-            // video changed when its playback copy is ready. Drop cached `variant=playback` entries
-            // that still point at the original so remounts / refreshes pick up the ready copy.
-            val pendingPlaybackIds =
-                inlineVideoPreviewStates
-                    .filterValues { state ->
-                        state.status == ThreadInlineVideoPreviewStatus.Ready &&
-                            !state.variant.equals(build.raft.app.data.ATTACHMENT_URL_VARIANT_PLAYBACK, ignoreCase = true)
-                    }
-                    .keys
-            if (pendingPlaybackIds.isNotEmpty()) {
-                raftFilePreviewAttachmentUrlCache().invalidatePendingPlaybackOriginals(pendingPlaybackIds)
             }
         }
     }
@@ -4651,12 +4637,6 @@ private fun SharedThreadRouteContentContent(
             } else {
                 SharedConversationDirectoryState()
             }
-        val taskOpenHandbackAnswersEnabled =
-            build.raft.app.rememberTaskHandbackAnswersEnabled(
-                flags = sharedStores.serverFeatureFlags,
-                serverId = server,
-            )
-        CompositionLocalProvider(build.raft.app.LocalTaskHandbackAnswersEnabled provides taskOpenHandbackAnswersEnabled) {
         TaskOpenSurfaceHost(
             flow = taskOpenSurfaceFlow,
             detailsRepository = taskConversation.detailsRepository,
@@ -4766,7 +4746,6 @@ private fun SharedThreadRouteContentContent(
                 }
             },
         )
-        }
     }
     ThreadTaskOpenSurfaceSection()
     // web TaskConversationDialog binds to a conversation created elsewhere (`task:updated`): the open
@@ -4835,7 +4814,6 @@ private fun SharedThreadRouteContentContent(
     val threadRouteDialogStates =
         ThreadRouteDialogStates(
             textSelectionMessage = textSelectionMessageState,
-            viewContextMessage = viewContextMessageState,
             attachmentCommentsDialogState = attachmentCommentsDialogStateHolder,
             installAppDialogState = installAppDialogStateHolder,
             createAgentDialogState = createAgentDialogStateHolder,
@@ -4900,7 +4878,6 @@ private fun SharedThreadRouteContentContent(
             pendingThreadFollowMessageIdsState = pendingThreadFollowMessageIdsState,
             markdownRefOpenStore = markdownRefOpenStore,
             textSelectionMessageState = textSelectionMessageState,
-            viewContextMessageState = viewContextMessageState,
             createAgentDialogStateHolder = createAgentDialogStateHolder,
             migrateAgentDialogStateHolder = migrateAgentDialogStateHolder,
             channelActionDialogStates = threadRouteActionCards.channelActionDialogStates,
@@ -4943,14 +4920,6 @@ private fun SharedThreadRouteContentContent(
             settingsPageLinkKey = settingsPageLinkKey,
             haptics = routeHaptics,
             threadLimitLocked = threadLimitLocked,
-            onJointSurface =
-                resolveThreadJointSurface(
-                    jointMessageSurface = jointMessageSurface,
-                    taskChannelType = taskConversation.task?.channelType,
-                    taskParentChannelId = taskConversation.parentChannelId,
-                    currentServerId = currentServerId,
-                    conversationIdentityProvider = data.conversationIdentityProvider,
-                ),
         )
     val threadRouteEventHandler = buildThreadRouteEventHandler()
     ThreadSyncCorePrefetchRefreshEffect(
@@ -5125,11 +5094,6 @@ private fun SharedThreadRouteContentContent(
         val taskConversationBar = threadTaskConversationHead.taskConversationBar
         val taskConversationFloat = threadTaskConversationHead.taskConversationFloat
         val taskConversationHeadRow = threadTaskConversationHead.taskConversationHeadRow
-        val taskHandbackAnswersEnabled =
-            build.raft.app.rememberTaskHandbackAnswersEnabled(
-                flags = sharedStores.serverFeatureFlags,
-                serverId = headerProjectionServerId ?: currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId),
-            )
         val taskHandbackCanWriteChannel =
             threadTaskConversationHead.canWriteChannel &&
                 taskConversationTasksState?.standIn != true &&
@@ -5137,7 +5101,6 @@ private fun SharedThreadRouteContentContent(
                 !threadLimitLocked
         val threadTaskHandbackHost =
             remember(
-                taskHandbackAnswersEnabled,
                 taskConversationTask,
                 taskHandbackCanWriteChannel,
                 taskConversationTasksViewModel,
@@ -5149,7 +5112,6 @@ private fun SharedThreadRouteContentContent(
                 bridge,
             ) {
                 ThreadTaskHandbackHost(
-                    enabled = taskHandbackAnswersEnabled,
                     task = taskConversationTask,
                     resolveTask = { taskNumber ->
                         linkedTasksProjection.lookup.values.firstOrNull { it.taskNumber == taskNumber }

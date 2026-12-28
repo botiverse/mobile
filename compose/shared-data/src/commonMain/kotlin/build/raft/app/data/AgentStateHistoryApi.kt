@@ -29,7 +29,7 @@ class RaftAgentStateHistoryNetworkApi(
     private val networkClient: RaftNetworkClient,
 ) : RaftAgentStateHistoryApi {
     private fun basePath(serverId: ServerId): String =
-        "servers/${encodeAgentContextPathSegment(serverId.value)}/agent-state-history"
+        "servers/${encodePathSegment(serverId.value)}/agent-state-history"
 
     override suspend fun listReads(
         serverId: ServerId,
@@ -125,6 +125,32 @@ fun parseAgentStateReadLogList(raw: String): AgentStateReadLogPage? {
         }
     return AgentStateReadLogPage(reads = out, nextBefore = nextBefore)
 }
+
+private fun encodePathSegment(value: String): String {
+    val bytes = value.encodeToByteArray()
+    val out = StringBuilder(bytes.size)
+    for (byte in bytes) {
+        val code = byte.toInt() and 0xFF
+        val unreserved =
+            (code in 'A'.code..'Z'.code) ||
+                (code in 'a'.code..'z'.code) ||
+                (code in '0'.code..'9'.code) ||
+                code == '-'.code ||
+                code == '_'.code ||
+                code == '.'.code ||
+                code == '~'.code
+        if (unreserved) {
+            out.append(code.toChar())
+        } else {
+            out.append('%')
+            out.append(PATH_SEGMENT_HEX_DIGITS[code ushr 4])
+            out.append(PATH_SEGMENT_HEX_DIGITS[code and 0x0F])
+        }
+    }
+    return out.toString()
+}
+
+private const val PATH_SEGMENT_HEX_DIGITS = "0123456789ABCDEF"
 
 private fun parseJsonObjectOrNull(raw: String): JsonObject? =
     try {

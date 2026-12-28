@@ -24,9 +24,7 @@ import build.raft.app.LocalToAnswerWaitingIndex
 import build.raft.app.SharedFollowedTaskUnreadContext
 import build.raft.app.rememberToAnswerWaitingIndex
 import build.raft.app.members.LocalRaftViewerServerLogos
-import build.raft.app.LocalTaskHandbackAnswersEnabled
 import build.raft.app.MemberDetailIdentity
-import build.raft.app.rememberTaskHandbackAnswersEnabled
 import build.raft.app.RaftAgentStatusResolver
 import build.raft.app.members.RaftMemberAppBotResolver
 import build.raft.app.members.RaftMemberAvatarResolver
@@ -671,11 +669,6 @@ internal fun rememberThreadProvidedValues(
                 ),
             LocalTaskWaitingOnYouEnabled provides
                 rememberTaskWaitingOnYouEnabled(
-                    flags = sharedStores.serverFeatureFlags,
-                    serverId = headerProjectionServerId ?: currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId),
-                ),
-            LocalTaskHandbackAnswersEnabled provides
-                rememberTaskHandbackAnswersEnabled(
                     flags = sharedStores.serverFeatureFlags,
                     serverId = headerProjectionServerId ?: currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId),
                 ),
