@@ -62,6 +62,7 @@ import build.raft.app.data.RealImBridgeChannelClient
 import build.raft.app.data.SlackBridgeChannelPairingRepository
 import build.raft.app.data.map
 import build.raft.app.data.normalizedOrNull
+import build.raft.app.data.toCanonicalChannelEntity
 import build.raft.app.data.toHomeChannelRow
 import build.raft.app.data.typedPinnedOrLegacy
 import build.raft.app.model.ChannelId
@@ -290,120 +291,6 @@ internal class ChannelSettingsSnapshotCache(
         val resource = cacheResource(cacheOwner, route) ?: return
         cache.remove(cacheOwner, resource)
     }
-
-    /**
-     * Patches the in-memory settings cache entries for ([serverId], [channelId]) after a remote
-     * or local channel metadata change (name, description, visibility, visitor visibility) so
-     * re-opening settings does not flash stale fields.
-     */
-    fun applyChannelMetadataUpdated(
-        serverId: ServerId,
-        channelId: ChannelId,
-        name: String? = null,
-        description: String? = null,
-        updateDescription: Boolean = false,
-        channelType: String? = null,
-        guestVisible: Boolean? = null,
-    ) {
-        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanName = name?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanType = channelType.normalizedNonDmChannelTypeOrNull()
-        if (cleanName == null && !updateDescription && cleanType == null && guestVisible == null) return
-        cache.updateWhere(
-            predicate = { owner, resource ->
-                owner.serverId == cleanServerId &&
-                    resource.serverId == cleanServerId &&
-                    resource.channelId == cleanChannelId
-            },
-            transform = { snapshot ->
-                val patched =
-                    snapshot.channel.withChannelMetadataPatch(
-                        name = cleanName,
-                        description = cleanDescription,
-                        updateDescription = updateDescription,
-                        channelType = cleanType,
-                        guestVisible = guestVisible,
-                    )
-                if (patched === snapshot.channel) snapshot else snapshot.copy(channel = patched)
-            },
-        )
-    }
-
-    /**
-     * Patches the in-memory settings cache entries for ([serverId], [channelId]) after a remote
-     * or local channel rename so re-opening settings does not flash the old name.
-     */
-    fun applyChannelRenamed(
-        serverId: ServerId,
-        channelId: ChannelId,
-        name: String,
-        description: String? = null,
-        updateDescription: Boolean = false,
-    ) = applyChannelMetadataUpdated(
-        serverId = serverId,
-        channelId = channelId,
-        name = name,
-        description = description,
-        updateDescription = updateDescription,
-    )
-
-    /**
-     * Patches the persisted [ChannelSettingsResourceSpec] offline record for
-     * ([accountId], [serverId], [channelId]) after a channel metadata update.
-     */
-    suspend fun applyChannelMetadataUpdatedOnDisk(
-        accountId: String,
-        serverId: ServerId,
-        channelId: ChannelId,
-        name: String? = null,
-        description: String? = null,
-        updateDescription: Boolean = false,
-        channelType: String? = null,
-        guestVisible: Boolean? = null,
-    ) {
-        val resource = stored ?: return
-        val cleanAccountId = accountId.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanName = name?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanType = channelType.normalizedNonDmChannelTypeOrNull()
-        if (cleanName == null && !updateDescription && cleanType == null && guestVisible == null) return
-        val key = resource.key(cleanAccountId, cleanServerId, cleanChannelId) ?: return
-        resource.update(key) { record ->
-            val patched =
-                record.channel.withChannelMetadataPatch(
-                    name = cleanName,
-                    description = cleanDescription,
-                    updateDescription = updateDescription,
-                    channelType = cleanType,
-                    guestVisible = guestVisible,
-                )
-            if (patched === record.channel) record else record.copy(channel = patched)
-        }
-    }
-
-    /**
-     * Patches the persisted [ChannelSettingsResourceSpec] offline record for
-     * ([accountId], [serverId], [channelId]) after a channel rename.
-     */
-    suspend fun applyChannelRenamedOnDisk(
-        accountId: String,
-        serverId: ServerId,
-        channelId: ChannelId,
-        name: String,
-        description: String? = null,
-        updateDescription: Boolean = false,
-    ) = applyChannelMetadataUpdatedOnDisk(
-        accountId = accountId,
-        serverId = serverId,
-        channelId = channelId,
-        name = name,
-        description = description,
-        updateDescription = updateDescription,
-    )
 
     private fun cacheResource(
         owner: RaftOwnerScopedCacheOwner,
@@ -798,8 +685,6 @@ internal class ChannelSettingsStore(
     initialAuthorityAccepted: Boolean,
     private val scope: CoroutineScope,
     private val channelAuthorityStore: SharedChannelAuthorityStore? = null,
-    private val onProfileUpdated: ((serverId: ServerId, channelId: ChannelId, name: String, description: String?) -> Unit)? = null,
-    private val onChannelMetadataUpdated: ((serverId: ServerId, channelId: ChannelId, channelType: String?, guestVisible: Boolean?) -> Unit)? = null,
     private val channelEntityStore: SharedChannelEntityStore? = null,
 ) {
     private val initialSnapshot =
@@ -1255,6 +1140,7 @@ internal class ChannelSettingsStore(
                         // Cold / offline open: the stored settings, read-only, while the network answers.
                         is RaftOfflineEmission.StandIn ->
                             if (mutableState.value.channel == null && emission.value.channel.channelId == route.channelId) {
+                                seedCanonicalEntityFromStoredDetailIfAbsent()
                                 mutableState.value = emission.value.toStandInState()
                             }
                         is RaftOfflineEmission.Fresh -> {
@@ -1344,6 +1230,23 @@ internal class ChannelSettingsStore(
             memberSlice = mutableState.value.memberSlice,
             slackBridge = mutableState.value.slackBridge,
         )
+
+    private suspend fun seedCanonicalEntityFromStoredDetailIfAbsent() {
+        val entityStore = channelEntityStore ?: return
+        val serverId = route.serverId
+        val channelId = route.channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        if (
+            entityStore.entityOf(serverId.value, channelId) != null ||
+            entityStore.pendingPatchOf(serverId.value, channelId) != null
+        ) {
+            return
+        }
+        val detailOwner = storedDetailOwner() ?: return
+        val detail = snapshotCache.storedDetails?.read(detailOwner, channelId) ?: return
+        detail.toCanonicalChannelEntity(serverId)?.let { entity ->
+            entityStore.seedOffline(serverId, listOf(entity), onlyIfAbsent = true)
+        }
+    }
 
     private fun ChannelSettingsRecord.toStandInState(): ChannelSettingsState {
         val overlaidChannel =
@@ -1686,7 +1589,6 @@ internal class ChannelSettingsStore(
                             updateDescription = true,
                         ),
                 )
-                onProfileUpdated?.invoke(route.serverId, route.channelId, updated.name.removePrefix("#"), updated.subtitle)
             }
         } else if (action == ChannelSettingsAction.Visibility || action == ChannelSettingsAction.VisitorVisible) {
             next.channel?.let { updated ->
@@ -1699,7 +1601,6 @@ internal class ChannelSettingsStore(
                             visitorVisible = updated.guestVisible,
                         ),
                 )
-                onChannelMetadataUpdated?.invoke(route.serverId, route.channelId, updated.channelType, updated.guestVisible)
             }
         } else if (action == ChannelSettingsAction.Archive) {
             channelEntityStore?.applyPatch(
@@ -1818,8 +1719,18 @@ internal class ChannelSettingsStore(
             )
         // The profile part was confirmed (only the Slack Bridge step failed): it writes through.
         if (saved != null) {
+            mutableState.value.toSnapshotOrNull()?.let { snapshotCache.put(owner, route, it) }
             writeThroughStored(ChannelSettingsAction.Profile, mutableState.value)
-            onProfileUpdated?.invoke(route.serverId, route.channelId, saved.name.removePrefix("#"), saved.description)
+            channelEntityStore?.applyPatch(
+                serverId = route.serverId,
+                channelId = route.channelId,
+                patch =
+                    ChannelEntityPatch(
+                        name = saved.name.removePrefix("#"),
+                        description = saved.description,
+                        updateDescription = true,
+                    ),
+            )
         }
     }
 
@@ -2099,51 +2010,6 @@ private fun HomeChannelRow.withPendingChannelPatchOverlay(pending: ChannelPendin
         hasAnnouncement = nextHasAnnouncement,
         joined = nextJoined,
     )
-}
-
-private fun HomeChannelRow.withChannelMetadataPatch(
-    name: String? = null,
-    description: String? = null,
-    updateDescription: Boolean = false,
-    channelType: String? = null,
-    guestVisible: Boolean? = null,
-): HomeChannelRow {
-    val cleanName = name?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
-    val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
-    val cleanType = channelType.normalizedNonDmChannelTypeOrNull()
-    val nextName = cleanName ?: this.name
-    val nextSubtitle = if (updateDescription) cleanDescription else subtitle
-    val nextType = cleanType ?: this.channelType
-    val nextKind =
-        when (cleanType) {
-            "joint" -> ConversationKind.Joint
-            "channel",
-            "private" -> ConversationKind.Channel
-            else -> kind
-        }
-    val nextGuestVisible =
-        when {
-            guestVisible != null -> guestVisible
-            cleanType == "private" && !channelSettingsIsAllChannel(this) -> false
-            else -> this.guestVisible
-        }
-    return if (
-        nextName == this.name &&
-        nextSubtitle == subtitle &&
-        nextType == this.channelType &&
-        nextKind == kind &&
-        nextGuestVisible == this.guestVisible
-    ) {
-        this
-    } else {
-        copy(
-            name = nextName,
-            subtitle = nextSubtitle,
-            channelType = nextType,
-            kind = nextKind,
-            guestVisible = nextGuestVisible,
-        )
-    }
 }
 
 /** The header's stored channel detail after a confirmed settings change (the fields that change shows). */

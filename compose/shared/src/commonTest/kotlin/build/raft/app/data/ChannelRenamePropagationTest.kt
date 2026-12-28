@@ -22,7 +22,6 @@ import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.model.ThreadId
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -102,8 +101,9 @@ class ChannelRenamePropagationTest {
     }
 
     @Test
-    fun identityHubPatchChannelProfileOverridesStaleCanonicalEntryAndSkipsDm() {
-        val hub = SharedConversationIdentityHub()
+    fun identityHubOverlaysCanonicalChannelEntityOverStaleCanonicalEntryAndSkipsDm() {
+        val entityStore = SharedChannelEntityStore()
+        val hub = SharedConversationIdentityHub(channelEntityStore = entityStore)
         val authority =
             SharedConversationIdentityAuthority(
                 environmentId = "https://api.raft.test",
@@ -141,26 +141,25 @@ class ChannelRenamePropagationTest {
         hub.publishCanonical(authority = authority, projection = candidateChannel)
         hub.publishCanonical(authority = authority, projection = canonicalDm)
 
-        assertTrue(
-            hub.patchChannelProfile(
-                serverId = ServerId("server-1"),
-                channelId = ChannelId("ch-1"),
-                name = "#new-name",
-                description = "new desc",
-                updateDescription = true,
-            )
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("ch-1"),
+            patch =
+                ChannelEntityPatch(
+                    name = "#new-name",
+                    description = "new desc",
+                    updateDescription = true,
+                ),
         )
         val resolved = assertNotNull(hub.resolveProjection(ServerId("server-1"), "ch-1"))
         assertEquals("new-name", resolved.title)
         assertEquals("new desc", resolved.subtitle)
         assertEquals("NE", resolved.avatarLabel)
 
-        assertFalse(
-            hub.patchChannelProfile(
-                serverId = ServerId("server-1"),
-                channelId = ChannelId("dm-1"),
-                name = "clobbered",
-            )
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("dm-1"),
+            patch = ChannelEntityPatch(name = "clobbered"),
         )
         assertEquals("Alice", hub.resolveProjection(ServerId("server-1"), "dm-1")?.title)
     }
@@ -303,7 +302,13 @@ class ChannelRenamePropagationTest {
                 override suspend fun unpin(serverId: ServerId, ref: ActivityPinRef): DataResult<Unit> = DataResult.Content(Unit)
                 override suspend fun reorder(serverId: ServerId, pins: List<ActivityPinRef>): DataResult<Unit> = DataResult.Content(Unit)
             }
-        val pinsStore = SharedActivityPinsStore(repository = pinsRepo, scope = backgroundScope)
+        val entityStore = SharedChannelEntityStore()
+        val pinsStore =
+            SharedActivityPinsStore(
+                repository = pinsRepo,
+                scope = backgroundScope,
+                channelEntityStore = entityStore,
+            )
         pinsStore.loadNow("server-1")
 
         val allItems = listOf(channelRow, threadRow, taskRow, dmRow)
@@ -313,6 +318,7 @@ class ChannelRenamePropagationTest {
                 scope = backgroundScope,
                 inboxRepository = repo,
                 activityPinsStore = pinsStore,
+                channelEntityStore = entityStore,
             )
         store.dispatch(SharedActivityIntent.LoadInitial)
         runCurrent()
@@ -320,7 +326,12 @@ class ChannelRenamePropagationTest {
         store.dispatch(SharedActivityIntent.SetFilter(InboxFilter.Unread))
         runCurrent()
 
-        store.applyChannelRenamed(ServerId("server-1"), ChannelId("ch-1"), "new-name")
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("ch-1"),
+            patch = ChannelEntityPatch(name = "new-name"),
+        )
+        runCurrent()
 
         val activeItems = store.state.value.snapshot!!.items.associateBy { it.key }
         assertEquals("new-name", activeItems["channel:ch-1"]?.channelName)
@@ -384,7 +395,8 @@ class ChannelRenamePropagationTest {
 
     @Test
     fun tasksDataStoreAndPresentationApplyChannelRenamed() = runTest {
-        val dataStore = SharedTasksDataStore()
+        val entityStore = SharedChannelEntityStore()
+        val dataStore = SharedTasksDataStore(scope = backgroundScope, channelEntityStore = entityStore)
         val ch1Task =
             TaskSummary(
                 id = TaskId("t-1"),
@@ -416,7 +428,12 @@ class ChannelRenamePropagationTest {
             snapshot = TaskSnapshot(tasks = listOf(ch1Task), summaryCounts = emptyMap()),
         )
 
-        dataStore.applyChannelRenamed(ServerId("server-1"), ChannelId("ch-1"), "new-name")
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("ch-1"),
+            patch = ChannelEntityPatch(name = "new-name"),
+        )
+        runCurrent()
 
         val serverTasks = dataStore.projection("server-1", SharedTasksScope.Server).tasks.associateBy { it.id.value }
         assertEquals("new-name", serverTasks["t-1"]?.channelName)
@@ -500,7 +517,8 @@ class ChannelRenamePropagationTest {
                         )
                     )
             }
-        val savedCache = SharedHomeSavedStateCache()
+        val entityStore = SharedChannelEntityStore()
+        val savedCache = SharedHomeSavedStateCache(savedList = null, channelEntityStore = entityStore)
         val store =
             SharedHomeSearchSavedStore(
                 authStore = InMemoryRaftAuthSessionStore(sampleSession()),
@@ -509,12 +527,17 @@ class ChannelRenamePropagationTest {
                 savedStateCache = savedCache,
                 scope = backgroundScope,
                 searchDebounceMillis = 0L,
+                channelEntityStore = entityStore,
             )
         store.dispatch(SharedHomeSearchSavedIntent.OpenSaved)
         store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("needle"))
         runCurrent()
 
-        store.applyChannelRenamed(ServerId("server-1"), ChannelId("ch-1"), "renamed-chan")
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("ch-1"),
+            patch = ChannelEntityPatch(name = "renamed-chan"),
+        )
         runCurrent()
 
         assertEquals("renamed-chan", store.state.value.saved.items[0].channelName)
@@ -563,8 +586,8 @@ class ChannelRenamePropagationTest {
                 news = ArtifactsHomeNews(),
             )
         val rowDm = rowChannel.copy(summary = dmSummary)
-        val renameFlow = MutableSharedFlow<ChannelRenamedEvent>(extraBufferCapacity = 4)
-        val snapshotCache = ArtifactsHomeSnapshotCache()
+        val entityStore = SharedChannelEntityStore()
+        val snapshotCache = ArtifactsHomeSnapshotCache(channelEntityStore = entityStore)
         val fakeApi =
             object : ArtifactsHomeSource {
                 override suspend fun page(
@@ -602,7 +625,7 @@ class ChannelRenamePropagationTest {
             SharedArtifactsHomeStore(
                 api = fakeApi,
                 scope = CoroutineScope(StandardTestDispatcher(testScheduler)),
-                channelRenamedEvents = renameFlow,
+                channelEntityStore = entityStore,
                 snapshotCache = snapshotCache,
                 environmentIdProvider = { "https://api.raft.test" },
             )
@@ -631,10 +654,14 @@ class ChannelRenamePropagationTest {
                                     ArtifactSummaryEntry(ArtifactSummaryAnswer.Ok(dmSummary), expiresAtMillis = 60_000L),
                             )
                     ),
+                channelEntityStore = entityStore,
             )
 
-        renameFlow.tryEmit(ChannelRenamedEvent(ServerId("s-1"), ChannelId("ch-1"), name = "#new-name"))
-        summaryStore.applyChannelRenamed(ServerId("s-1"), ChannelId("ch-1"), "#new-name")
+        entityStore.applyPatch(
+            serverId = ServerId("s-1"),
+            channelId = ChannelId("ch-1"),
+            patch = ChannelEntityPatch(name = "#new-name"),
+        )
         advanceUntilIdle()
 
         val updatedRowHome = assertIs<ArtifactHome.Conversation>(homeStore.state.value.rows!!.first().summary.home)
@@ -803,8 +830,9 @@ class ChannelRenamePropagationTest {
     }
 
     @Test
-    fun identityHubPatchChannelProfileUpdatesVisibilityInCanonicalAndCandidateAndClearsGuestVisibleOnPrivate() {
-        val hub = SharedConversationIdentityHub()
+    fun identityHubOverlaysCanonicalVisibilityOverCanonicalAndCandidateAndClearsGuestVisibleOnPrivate() {
+        val entityStore = SharedChannelEntityStore()
+        val hub = SharedConversationIdentityHub(channelEntityStore = entityStore)
         val authority =
             SharedConversationIdentityAuthority(
                 environmentId = "https://api.raft.test",
@@ -839,17 +867,14 @@ class ChannelRenamePropagationTest {
             revision = 1L,
             next = listOf(privateChannel, dm).toSharedConversationDirectoryState(),
         )
-        // Canonical entry shadows candidate; visibility patch must update canonical too.
+        // Canonical entry shadows candidate; canonical entity store overlay must take precedence.
         hub.publishCanonical(authority = authority, projection = privateChannel)
         hub.publishCanonical(authority = authority, projection = dm)
 
-        assertTrue(
-            hub.patchChannelProfile(
-                serverId = ServerId("server-1"),
-                channelId = ChannelId("ch-1"),
-                channelType = "channel",
-                guestVisible = true,
-            )
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("ch-1"),
+            patch = ChannelEntityPatch(channelType = "channel", visitorVisible = true),
         )
         val madePublic = assertNotNull(hub.resolveProjection(ServerId("server-1"), "ch-1"))
         assertEquals("channel", madePublic.channelKind)
@@ -858,23 +883,19 @@ class ChannelRenamePropagationTest {
         assertTrue(madePublic.guestVisible)
 
         // Making non-#all private clears guestVisible even when guestVisible is omitted.
-        assertTrue(
-            hub.patchChannelProfile(
-                serverId = ServerId("server-1"),
-                channelId = ChannelId("ch-1"),
-                channelType = "private",
-            )
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("ch-1"),
+            patch = ChannelEntityPatch(channelType = "private"),
         )
         val madePrivate = assertNotNull(hub.resolveProjection(ServerId("server-1"), "ch-1"))
         assertEquals("private", madePrivate.channelKind)
         assertFalse(madePrivate.guestVisible)
 
-        assertFalse(
-            hub.patchChannelProfile(
-                serverId = ServerId("server-1"),
-                channelId = ChannelId("dm-1"),
-                channelType = "channel",
-            )
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("dm-1"),
+            patch = ChannelEntityPatch(channelType = "channel"),
         )
         assertEquals("dm", hub.resolveProjection(ServerId("server-1"), "dm-1")?.channelKind)
     }
@@ -1008,27 +1029,25 @@ class ChannelRenamePropagationTest {
                 override suspend fun unpin(serverId: ServerId, ref: ActivityPinRef): DataResult<Unit> = DataResult.Content(Unit)
                 override suspend fun reorder(serverId: ServerId, pins: List<ActivityPinRef>): DataResult<Unit> = DataResult.Content(Unit)
             }
-        val pinsStore = SharedActivityPinsStore(repository = pinsRepo, scope = backgroundScope)
+        val entityStore = SharedChannelEntityStore()
+        val pinsStore =
+            SharedActivityPinsStore(
+                repository = pinsRepo,
+                scope = backgroundScope,
+                channelEntityStore = entityStore,
+            )
         pinsStore.loadNow("server-1")
         val activityRepo = FakeInboxRepository(initialSnapshots = listOf(snapshot(listOf(channelRow, threadRow, dmRow))))
-        val activityStore = activityStore(scope = backgroundScope, inboxRepository = activityRepo, activityPinsStore = pinsStore)
+        val activityStore =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = activityRepo,
+                activityPinsStore = pinsStore,
+                channelEntityStore = entityStore,
+            )
         activityStore.dispatch(SharedActivityIntent.LoadInitial)
-        runCurrent()
-
-        activityStore.applyChannelMetadataUpdated(ServerId("server-1"), ChannelId("ch-1"), channelType = "channel")
-
-        val activityItems = activityStore.state.value.snapshot!!.items.associateBy { it.key }
-        assertEquals("channel", activityItems["channel:ch-1"]?.channelType)
-        assertEquals("thread", activityItems[threadPinKey("th-1")]?.channelType)
-        assertEquals("channel", activityItems[threadPinKey("th-1")]?.parentChannelType)
-        assertEquals("dm", activityItems["dm:dm-1"]?.channelType)
-        val pinsByKey = pinsStore.state.value.pins.associateBy { it.key }
-        assertEquals("channel", pinsByKey["channel:ch-1"]?.item?.channelType)
-        assertEquals("channel", pinsByKey[threadPinKey("task-conv-unlisted")]?.item?.parentChannelType)
-        assertEquals("channel", pinsByKey[threadPinKey("task-conv-unlisted")]?.place?.parentChannelType)
-
-        // Tasks
-        val tasksStore = SharedTasksDataStore()
+        // Tasks (backed by the same SharedChannelEntityStore, loaded before the patch so live reactive propagation is verified)
+        val tasksStore = SharedTasksDataStore(scope = backgroundScope, channelEntityStore = entityStore)
         val task =
             TaskSummary(
                 id = TaskId("t-1"),
@@ -1041,7 +1060,25 @@ class ChannelRenamePropagationTest {
                 updatedAtLabel = "now",
             )
         tasksStore.publishSnapshot("server-1", SharedTasksScope.Server, TaskSnapshot(tasks = listOf(task), summaryCounts = emptyMap()))
-        tasksStore.applyChannelMetadataUpdated(ServerId("server-1"), ChannelId("ch-1"), channelType = "channel")
+        runCurrent()
+        assertEquals("private", tasksStore.projection("server-1", SharedTasksScope.Server).tasks.single().channelType)
+
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("ch-1"),
+            patch = ChannelEntityPatch(channelType = "channel"),
+        )
+        runCurrent()
+
+        val activityItems = activityStore.state.value.snapshot!!.items.associateBy { it.key }
+        assertEquals("channel", activityItems["channel:ch-1"]?.channelType)
+        assertEquals("thread", activityItems[threadPinKey("th-1")]?.channelType)
+        assertEquals("channel", activityItems[threadPinKey("th-1")]?.parentChannelType)
+        assertEquals("dm", activityItems["dm:dm-1"]?.channelType)
+        val pinsByKey = pinsStore.state.value.pins.associateBy { it.key }
+        assertEquals("channel", pinsByKey["channel:ch-1"]?.item?.channelType)
+        assertEquals("channel", pinsByKey[threadPinKey("task-conv-unlisted")]?.item?.parentChannelType)
+        assertEquals("channel", pinsByKey[threadPinKey("task-conv-unlisted")]?.place?.parentChannelType)
         assertEquals("channel", tasksStore.projection("server-1", SharedTasksScope.Server).tasks.single().channelType)
 
         // Artifacts Home & Summary cache
@@ -1056,8 +1093,8 @@ class ChannelRenamePropagationTest {
                 latestVersion = 1,
                 home = ArtifactHome.Conversation(name = "secret", dm = false, private = true, channelId = "ch-1"),
             )
-        val metadataFlow = MutableSharedFlow<ChannelMetadataUpdatedEvent>(extraBufferCapacity = 4)
-        val artifactsCache = ArtifactsHomeSnapshotCache()
+        val artifactsEntityStore = SharedChannelEntityStore()
+        val artifactsCache = ArtifactsHomeSnapshotCache(channelEntityStore = artifactsEntityStore)
         val row =
             ArtifactsHomeRow(
                 summary = privateArtifact,
@@ -1086,7 +1123,7 @@ class ChannelRenamePropagationTest {
                             ArtifactsHomeLoad.Ok(following)
                     },
                 scope = CoroutineScope(StandardTestDispatcher(testScheduler)),
-                channelMetadataUpdatedEvents = metadataFlow,
+                channelEntityStore = artifactsEntityStore,
                 snapshotCache = artifactsCache,
                 environmentIdProvider = { "https://api.raft.test" },
             )
@@ -1094,7 +1131,11 @@ class ChannelRenamePropagationTest {
         artifactsStore.dispatch(ArtifactsHomeIntent.OpenChoices(ArtifactsHomeChoiceKind.Conversation))
         advanceUntilIdle()
 
-        metadataFlow.tryEmit(ChannelMetadataUpdatedEvent(ServerId("s-1"), ChannelId("ch-1"), channelType = "channel"))
+        artifactsEntityStore.applyPatch(
+            serverId = ServerId("s-1"),
+            channelId = ChannelId("ch-1"),
+            patch = ChannelEntityPatch(channelType = "channel"),
+        )
         advanceUntilIdle()
         val updatedArtifactHome = assertIs<ArtifactHome.Conversation>(artifactsStore.state.value.rows!!.single().summary.home)
         assertFalse(updatedArtifactHome.private)

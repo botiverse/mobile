@@ -1518,8 +1518,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             is SharedActivityIntent.ChannelAccessLost -> dropRetainedRows(intent) { item ->
                 item.touchesChannel(intent.channelIds)
             }
-            is SharedActivityIntent.ChannelRenamed ->
-                applyChannelMetadataUpdated(intent.serverId, intent.channelId, newName = intent.name, channelType = intent.channelType)
+            is SharedActivityIntent.ChannelEntitiesOverlaid -> Unit
             is SharedActivityIntent.ApplyRealtimeEvent -> {
                 if (intent.event is PerReceiverReadStateChanged) {
                     scope.launch { applyPerReceiverReadStateChanged(intent.event) }
@@ -1661,67 +1660,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 }
             if (nextSnapshot !== current.snapshot || filtersChanged) {
                 reduceState(
-                    intent = SharedActivityIntent.ChannelRenamed(ServerId(currentServerId), ChannelId(""), null, null),
+                    intent = SharedActivityIntent.ChannelEntitiesOverlaid(ServerId(currentServerId)),
                     nextState = current.copy(snapshot = nextSnapshot, filterSnapshots = nextFilterSnapshots),
                 )
             }
         }
     }
-
-    /**
-     * Patches a channel's display name and/or visibility (`channelType`) across the active Activity
-     * snapshot, all cached filter views, and pinned rows (both listed and unlisted placeholders)
-     * for [serverId].
-     */
-    fun applyChannelMetadataUpdated(
-        serverId: ServerId,
-        channelId: ChannelId,
-        newName: String? = null,
-        channelType: String? = null,
-    ) {
-        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanName = newName?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanType = channelType?.trim()?.lowercase()?.takeIf { it == "channel" || it == "private" || it == "joint" }
-        if (cleanName == null && cleanType == null) return
-        val normalizedChannelId = ChannelId(cleanChannelId)
-        val normalizedServerId = ServerId(cleanServerId)
-        synchronized(realtimeOwnerLock) {
-            val current = _state.value
-            val currentServerId = current.ownerServerId?.trim() ?: current.snapshot?.server?.id?.value?.trim()
-            if (currentServerId == cleanServerId) {
-                val nextSnapshot = current.snapshot?.withChannelMetadata(normalizedChannelId, newName = cleanName, channelType = cleanType)
-                var filtersChanged = false
-                val nextFilterSnapshots =
-                    if (current.filterSnapshots.isEmpty()) {
-                        current.filterSnapshots
-                    } else {
-                        current.filterSnapshots.mapValues { (_, snap) ->
-                            val patched = snap.withChannelMetadata(normalizedChannelId, newName = cleanName, channelType = cleanType)
-                            if (patched !== snap) filtersChanged = true
-                            patched
-                        }
-                    }
-                if (nextSnapshot !== current.snapshot || filtersChanged) {
-                    reduceState(
-                        intent = SharedActivityIntent.ChannelRenamed(normalizedServerId, normalizedChannelId, cleanName, cleanType),
-                        nextState = current.copy(snapshot = nextSnapshot, filterSnapshots = nextFilterSnapshots),
-                    )
-                }
-            }
-        }
-        activityPinsStore?.applyChannelMetadataUpdated(normalizedServerId, normalizedChannelId, newName = cleanName, channelType = cleanType)
-    }
-
-    /**
-     * Patches a renamed channel's display name across the active Activity snapshot, all cached
-     * filter views, and pinned rows (both listed and unlisted placeholders) for [serverId].
-     */
-    fun applyChannelRenamed(
-        serverId: ServerId,
-        channelId: ChannelId,
-        newName: String,
-    ) = applyChannelMetadataUpdated(serverId = serverId, channelId = channelId, newName = newName)
 
     /** True when the realtime [event] means the current user lost access to the whole Server. */
     private fun RealtimeEvent.dropsServerAccess(current: SharedActivityState): Boolean =
@@ -14628,13 +14572,8 @@ sealed interface SharedActivityIntent {
      * Retained rows of those channels, their threads, or threads under them leave at once.
      */
     data class ChannelAccessLost(val channelIds: Set<String>) : SharedActivityIntent
-    /** A channel's name or visibility changed (live `channel:updated`, own settings write, or sync upsert). */
-    data class ChannelRenamed(
-        val serverId: ServerId,
-        val channelId: ChannelId,
-        val name: String? = null,
-        val channelType: String? = null,
-    ) : SharedActivityIntent
+    /** Canonical channel entities overlaid onto Activity rows from [SharedChannelEntityStore]. */
+    data class ChannelEntitiesOverlaid(val serverId: ServerId) : SharedActivityIntent
     /** Workspace Artifacts: undo an object row's Done (`POST /api/objects/activity/undone`). */
     data class UndoObjectDone(val item: InboxItem) : SharedActivityIntent
     /** Workspace Artifacts: stop following the row's object (sent after its Undo toast ends). */
@@ -14741,7 +14680,7 @@ private fun SharedActivityIntent.activitySummarySource(): String =
         is SharedActivityIntent.SurfaceActive -> "surface_active"
         is SharedActivityIntent.RowOpened -> "row_opened"
         is SharedActivityIntent.ChannelAccessLost -> "channel_access_lost"
-        is SharedActivityIntent.ChannelRenamed -> "channel_renamed"
+        is SharedActivityIntent.ChannelEntitiesOverlaid -> "channel_entities_overlaid"
         is SharedActivityIntent.UndoObjectDone -> "undo_object_done"
         is SharedActivityIntent.UnfollowObject -> "unfollow_object"
         is SharedActivityIntent.ProjectThreadUnfollow -> "project_thread_unfollow"
@@ -14781,7 +14720,7 @@ private fun SharedActivityIntent.defaultUnreadFlipSource(): ActivityUnreadFlipSo
         is SharedActivityIntent.ApplyRemoteDone,
         is SharedActivityIntent.ReconcileTaskWaiting,
         is SharedActivityIntent.ChannelAccessLost,
-        is SharedActivityIntent.ChannelRenamed -> ActivityUnreadFlipSource.RealtimeEvent
+        is SharedActivityIntent.ChannelEntitiesOverlaid -> ActivityUnreadFlipSource.RealtimeEvent
         SharedActivityIntent.LoadInitial,
         SharedActivityIntent.Refresh,
         SharedActivityIntent.PullRefresh,
@@ -14852,7 +14791,7 @@ private fun SharedActivityState.showsMessage(messageId: MessageId): Boolean =
         is SharedActivityIntent.ApplyLocalMessageWrite,
         is SharedActivityIntent.ReportDoneTrace,
         is SharedActivityIntent.ChannelAccessLost,
-        is SharedActivityIntent.ChannelRenamed -> false
+        is SharedActivityIntent.ChannelEntitiesOverlaid -> false
     }
 
 private fun RealtimeEvent.refreshesActivity(): Boolean = affectsActivityContent()

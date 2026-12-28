@@ -1785,6 +1785,71 @@ def check_no_middle_timeline_gap_rows(common_main_sources: dict[str, str]) -> No
         )
 
 
+CHANNEL_ENTITY_STORE_ANCHOR_FILES = (
+    "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/SharedChannelEntityStore.kt",
+    "compose/shared/src/commonMain/kotlin/build/raft/app/channel/ChannelEntityCompose.kt",
+)
+FORBIDDEN_LEGACY_CHANNEL_METADATA_FANOUT_TOKENS = re.compile(
+    r"\b("
+    r"applyChannelMetadataUpdated"
+    r"|applyChannelRenamed"
+    r"|applyChannelMetadataUpdatedInMemory"
+    r"|applyChannelRenamedInMemory"
+    r"|applyChannelMetadataUpdatedOnDisk"
+    r"|applyChannelRenamedOnDisk"
+    r"|patchChannelProfile"
+    r"|channelMetadataUpdatedEvents"
+    r"|channelRenamedEvents"
+    r"|ChannelMetadataUpdatedEvent"
+    r"|ChannelRenamedEvent"
+    r"|LocalRaftChannelKinds"
+    r"|RaftChannelKinds"
+    r"|currentRaftChannelKinds"
+    r"|rememberRaftChannelKindsState"
+    r"|raftChannelKindsOf"
+    r"|ChannelProfileUpdated"
+    r"|channelProfileUpdateSink"
+    r"|publishChannelProfileUpdate"
+    r"|onChannelMetadataUpdated"
+    r"|homeSearchChannelGlyph"
+    r"|homeSearchChannelIconGlyph"
+    r"|homeSearchEntityLeadingIconName"
+    r"|withChannelMetadataPatch"
+    r"|withChannelMetadata"
+    r"|withChannelRenamed"
+    r")\b"
+    r"|\bSharedActivityIntent\s*\.\s*ChannelRenamed\b"
+)
+
+
+def check_channel_entity_store_ssot_invariants(prod_kotlin_sources: dict[str, str]) -> None:
+    """Architectural ratchet (#proj-mobile:#778): channel metadata SSOT via SharedChannelEntityStore.
+
+    All channel metadata (name, description, channelType/visibility, visitorVisible, archived,
+    external/bridge flags, announcement) flows through `SharedChannelEntityStore` and narrow Compose
+    subscriptions (`LocalChannelEntityStore` / `rememberChannelDisplay` / `rememberChannelKindGlyph`).
+    Scans all production Kotlin source sets (commonMain + platform source sets + androidApp/desktopApp)
+    so retired per-store channel metadata fan-out methods, broadcast flows, or `LocalRaftChannelKinds`
+    cannot be reintroduced anywhere in production code.
+    """
+    for anchor in CHANNEL_ENTITY_STORE_ANCHOR_FILES:
+        if anchor not in prod_kotlin_sources:
+            raise Violation(
+                f"channel entity SSOT (#proj-mobile:#778): required anchor file missing (fail-closed): {anchor}"
+            )
+    for name in sorted(prod_kotlin_sources):
+        code = _kotlin_code_only(prod_kotlin_sources[name])
+        match = FORBIDDEN_LEGACY_CHANNEL_METADATA_FANOUT_TOKENS.search(code)
+        if match:
+            line = code.count("\n", 0, match.start()) + 1
+            token = match.group(1) or match.group(0)
+            raise Violation(
+                f"channel entity SSOT (#proj-mobile:#778): {name}:{line} reintroduces retired "
+                f"channel metadata fan-out / legacy kind-map symbol `{token}`; write patches to "
+                "SharedChannelEntityStore and read via narrow entity-store selectors/hooks instead"
+            )
+
+
 def check_no_alpha_zero_loading_row(common_main_sources: dict[str, str]) -> None:
     """Incident: Hands a7842ad1 / #proj-mobile:#386 P0-2 — transparent alpha(0f) loading row.
 
@@ -2340,6 +2405,7 @@ def run(root: Path) -> None:
         name: text for name, text in prod_kotlin.items() if "/src/commonMain/" in name
     }
     check_no_middle_timeline_gap_rows(common_main_kotlin)
+    check_channel_entity_store_ssot_invariants(prod_kotlin)
     check_no_alpha_zero_loading_row(common_main_kotlin)
     check_native_safe_test_names(_native_test_sources(root))
     check_no_top_level_or_object_snapshot_state(_top_level_snapshot_state_sources(root))
@@ -3689,6 +3755,111 @@ com.apple.SignInWithApple = {
                 f"self-test: Apple native completionHandler guard accepted {bad_native_sources!r}"
             )
 
+    good_channel_entity_sources = {
+        CHANNEL_ENTITY_STORE_ANCHOR_FILES[0]: (
+            "// Retired applyChannelMetadataUpdated / LocalRaftChannelKinds in comment is ignored.\n"
+            'val note = "patchChannelProfile channelRenamedEvents"\n'
+            "class SharedChannelEntityStore\n"
+        ),
+        CHANNEL_ENTITY_STORE_ANCHOR_FILES[1]: (
+            "val LocalChannelEntityStore = Unit\n"
+        ),
+    }
+    check_channel_entity_store_ssot_invariants(good_channel_entity_sources)
+    for bad_channel_entity_sources in (
+        # Fail-closed: missing anchor files / scan prefixes
+        {},
+        {CHANNEL_ENTITY_STORE_ANCHOR_FILES[0]: "class SharedChannelEntityStore\n"},
+        {CHANNEL_ENTITY_STORE_ANCHOR_FILES[1]: "val LocalChannelEntityStore = Unit\n"},
+        # Retired fan-out / broadcast / LocalRaftChannelKinds symbols
+        {
+            **good_channel_entity_sources,
+            "compose/shared/src/commonMain/kotlin/build/raft/app/BadFanout.kt": (
+                "fun f() { store.applyChannelMetadataUpdated() }\n"
+            ),
+        },
+        {
+            **good_channel_entity_sources,
+            "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/BadHub.kt": (
+                "fun f() { hub.patchChannelProfile() }\n"
+            ),
+        },
+        {
+            **good_channel_entity_sources,
+            "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/BadFlow.kt": (
+                "val x = channelRenamedEvents\n"
+            ),
+        },
+        {
+            **good_channel_entity_sources,
+            "compose/shared/src/commonMain/kotlin/build/raft/app/BadKinds.kt": (
+                "fun f() { val k = LocalRaftChannelKinds.current }\n"
+            ),
+        },
+        {
+            **good_channel_entity_sources,
+            "compose/shared/src/commonMain/kotlin/build/raft/app/BadKindsHelper.kt": (
+                "fun f() { val k = currentRaftChannelKinds() }\n"
+            ),
+        },
+        {
+            **good_channel_entity_sources,
+            "compose/shared/src/commonMain/kotlin/build/raft/app/BadKindsRemember.kt": (
+                "fun f() { val k = rememberRaftChannelKindsState(state) }\n"
+            ),
+        },
+        {
+            **good_channel_entity_sources,
+            "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/BadIntent.kt": (
+                "val i = SharedHomeIntent.ChannelProfileUpdated()\n"
+            ),
+        },
+        {
+            **good_channel_entity_sources,
+            "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/BadActivityIntent.kt": (
+                "val i = SharedActivityIntent.ChannelRenamed\n"
+            ),
+        },
+        {
+            **good_channel_entity_sources,
+            "compose/shared/src/commonMain/kotlin/build/raft/app/BadSink.kt": (
+                "val s = channelProfileUpdateSink\n"
+            ),
+        },
+        {
+            **good_channel_entity_sources,
+            "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/BadWithMeta.kt": (
+                "fun f() = row.withChannelMetadata()\n"
+            ),
+        },
+        {
+            **good_channel_entity_sources,
+            "compose/shared/src/iosMain/kotlin/build/raft/app/BadIosPlatformLeak.kt": (
+                "fun f() { val k = LocalRaftChannelKinds.current }\n"
+            ),
+        },
+        {
+            **good_channel_entity_sources,
+            "compose/shared/src/commonMain/kotlin/build/raft/app/BadSettingsCb.kt": (
+                "fun f(onChannelMetadataUpdated: () -> Unit) = onChannelMetadataUpdated()\n"
+            ),
+        },
+        {
+            **good_channel_entity_sources,
+            "compose/shared/src/commonMain/kotlin/build/raft/app/BadSearchGlyph.kt": (
+                "fun f() = homeSearchChannelGlyph()\n"
+            ),
+        },
+    ):
+        try:
+            check_channel_entity_store_ssot_invariants(bad_channel_entity_sources)
+        except Violation:
+            pass
+        else:
+            raise SystemExit(
+                f"self-test: channel entity SSOT guard accepted {bad_channel_entity_sources!r}"
+            )
+
     print("check_source_constraints self-test passed")
 
 
@@ -3715,7 +3886,8 @@ def main(argv: list[str]) -> int:
         "#wg-mobile-feedback:#308 iOS WebView media capture TCC guard, "
         "#proj-mobile:#388 no middle timeline gap rows, #proj-mobile:#386 no alpha-zero loading row & pull-refresh loading guards, "
         "#proj-mobile:#548 Compose perf guardrails (no new Modifier.composed / unkeyed Lazy items), "
-        "#proj-mobile:#672 iOS WebKit/Apple non-null completion handlers)"
+        "#proj-mobile:#672 iOS WebKit/Apple non-null completion handlers, "
+        "#proj-mobile:#778 channel entity store SSOT ratchet)"
     )
     return 0
 

@@ -285,80 +285,6 @@ private const val SearchDebounceMillis = 250L
         if (savedFollowed && serverId != null) loadSaved(refresh = true, pullRefresh = false)
     }
 
-    /**
-     * Patches a channel's display name and/or visibility (`channelType`) across loaded Saved items,
-     * current Search hit rows, and the durable Saved offline list for [serverId].
-     */
-    fun applyChannelMetadataUpdated(
-        serverId: ServerId,
-        channelId: ChannelId,
-        newName: String? = null,
-        channelType: String? = null,
-    ) {
-        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanName = newName?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanType = channelType?.trim()?.lowercase()?.takeIf { it == "channel" || it == "private" || it == "joint" }
-        if (cleanName == null && cleanType == null) return
-        val current = _state.value
-        val matchesSaved =
-            savedOwner?.serverId?.value == cleanServerId ||
-                savedSyncOwner?.serverId?.value == cleanServerId
-        var savedChanged = false
-        val nextSaved =
-            if (matchesSaved && current.saved.items.isNotEmpty()) {
-                val mapped =
-                    current.saved.items.map { item ->
-                        val patched = item.withChannelMetadata(channelId, newName = cleanName, channelType = cleanType)
-                        if (patched !== item) savedChanged = true
-                        patched
-                    }
-                if (savedChanged) current.saved.copy(items = mapped) else current.saved
-            } else {
-                current.saved
-            }
-        val matchesSearch =
-            searchServerOwner?.serverId?.value == cleanServerId ||
-                current.search.serverId == cleanServerId
-        var searchChanged = false
-        val nextSearch =
-            if (matchesSearch && current.search.items.isNotEmpty()) {
-                val mapped =
-                    current.search.items.map { item ->
-                        val patched = item.withChannelMetadata(channelId, newName = cleanName, channelType = cleanType)
-                        if (patched !== item) searchChanged = true
-                        patched
-                    }
-                if (searchChanged) current.search.copy(items = mapped) else current.search
-            } else {
-                current.search
-            }
-        if (savedChanged || searchChanged) {
-            _state.value = current.copy(saved = nextSaved, search = nextSearch)
-        }
-        val cache = savedStateCache
-        if (cache != null) {
-            cache.applyChannelMetadataUpdatedInMemory(cleanServerId, channelId, newName = cleanName, channelType = cleanType)
-            val userId = savedOwner?.userId ?: savedSyncOwner?.userId ?: searchServerOwner?.principalId
-            if (!userId.isNullOrBlank()) {
-                scope.launch {
-                    runCatchingPreservingCancellation {
-                        cache.applyChannelMetadataUpdatedOnDisk(cleanServerId, userId, channelId, newName = cleanName, channelType = cleanType)
-                    }
-                }
-            }
-        }
-    }
-
-    /**
-     * Patches the renamed channel's display name across loaded Saved items, current Search hit
-     * rows, and the durable Saved offline list for [serverId].
-     */
-    fun applyChannelRenamed(
-        serverId: ServerId,
-        channelId: ChannelId,
-        newName: String,
-    ) = applyChannelMetadataUpdated(serverId = serverId, channelId = channelId, newName = newName)
-
     /** Re-derives the loaded sender filters from the member directory after it changed. */
     private fun followMemberDirectory(owner: SenderFiltersOwner) {
         val members = serverMembersStore ?: return
@@ -2556,54 +2482,6 @@ class SharedHomeSavedStateCache @RaftCoreInternalApi constructor(
             clear()
         }
     }
-
-    /** Patches the in-memory cached Saved panel rows when a channel in [serverId] updates metadata. */
-    fun applyChannelMetadataUpdatedInMemory(
-        serverId: String,
-        channelId: ChannelId,
-        newName: String? = null,
-        channelType: String? = null,
-    ) {
-        val current = state ?: return
-        val key = ownerKey ?: return
-        if (!key.startsWith("${serverId.trim()}:")) return
-        var changed = false
-        val mapped =
-            current.items.map { item ->
-                val patched = item.withChannelMetadata(channelId, newName = newName, channelType = channelType)
-                if (patched !== item) changed = true
-                patched
-            }
-        if (changed) state = current.copy(items = mapped)
-    }
-
-    /** Patches the in-memory cached Saved panel rows when a channel in [serverId] is renamed. */
-    fun applyChannelRenamedInMemory(
-        serverId: String,
-        channelId: ChannelId,
-        newName: String,
-    ) = applyChannelMetadataUpdatedInMemory(serverId = serverId, channelId = channelId, newName = newName)
-
-    /** Patches the persisted [SavedListResourceSpec] offline record for ([serverId], [userId]). */
-    suspend fun applyChannelMetadataUpdatedOnDisk(
-        serverId: String,
-        userId: String,
-        channelId: ChannelId,
-        newName: String? = null,
-        channelType: String? = null,
-    ) {
-        val resource = savedList ?: return
-        val key = resource.key(accountId = userId, serverId = serverId, params = Unit) ?: return
-        resource.update(key) { record -> record.withChannelMetadata(channelId, newName = newName, channelType = channelType) }
-    }
-
-    /** Patches the persisted [SavedListResourceSpec] offline record for ([serverId], [userId]). */
-    suspend fun applyChannelRenamedOnDisk(
-        serverId: String,
-        userId: String,
-        channelId: ChannelId,
-        newName: String,
-    ) = applyChannelMetadataUpdatedOnDisk(serverId = serverId, userId = userId, channelId = channelId, newName = newName)
 }
 
 /** The stored Saved list: the first page as the panel showed it (`GET channels/saved`). */
@@ -2619,24 +2497,6 @@ class SharedHomeSavedStateCache @RaftCoreInternalApi constructor(
         if (remaining.size == items.size) return this
         return copy(items = remaining, totalCount = (totalCount - (items.size - remaining.size)).coerceAtLeast(0))
     }
-
-    fun withChannelMetadata(
-        channelId: ChannelId,
-        newName: String? = null,
-        channelType: String? = null,
-    ): SavedListRecord {
-        var changed = false
-        val mapped =
-            items.map { item ->
-                val patched = item.withChannelMetadata(channelId, newName = newName, channelType = channelType)
-                if (patched !== item) changed = true
-                patched
-            }
-        return if (changed) copy(items = mapped) else this
-    }
-
-    fun withChannelRenamed(channelId: ChannelId, newName: String): SavedListRecord =
-        withChannelMetadata(channelId = channelId, newName = newName)
 
     fun toSnapshot(serverId: ServerId): SavedSnapshot =
         SavedSnapshot(

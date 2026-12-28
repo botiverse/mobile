@@ -13,6 +13,7 @@ import build.raft.app.data.DataResult
 import build.raft.app.data.EmptyReason
 import build.raft.app.data.InMemoryRaftAuthSessionStore
 import build.raft.app.data.ScreenError
+import build.raft.app.data.SharedChannelEntityStore
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
@@ -179,18 +180,24 @@ class SharedThreadStoreProfileAndMessageStoreTest {
                     )
                 }
             )
-        val published = mutableListOf<ChannelProfileUpdateResult>()
+        val entityStore = SharedChannelEntityStore()
         val dataSource =
             testSharedThreadDataSource(
                 storeScope = backgroundScope,
-                networkApi = FakeThreadApi(),
+                networkApi = FakeThreadApi(bodyText = messagesResponse("hello")),
                 sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
                 cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
                 channelRepository = repository,
-                channelProfileUpdateSink = published::add
             )
         val initial = basePayload().copy(title = "general", subtitle = "Old description")
-        val store = SharedThreadStore(dataSource = dataSource, scope = scope, initialPayload = initial)
+        val store =
+            SharedThreadStore(
+                dataSource = dataSource,
+                scope = scope,
+                initialPayload = initial,
+                channelEntityStore = entityStore,
+            )
+        store.accept(SharedThreadIntent.Start(initial))
 
         store.accept(
             SharedThreadIntent.UpdateChannelProfile(
@@ -209,10 +216,10 @@ class SharedThreadStoreProfileAndMessageStoreTest {
         assertEquals("canonical-name", store.state.value.payload.title)
         assertEquals("Canonical description", store.state.value.payload.subtitle)
         assertEquals(ChannelProfileUpdateStatus.Succeeded, store.state.value.channelProfileUpdateStatus)
-        assertEquals(
-            listOf(ChannelProfileUpdateResult(ChannelId("channel-1"), "canonical-name", "Canonical description")),
-            published
-        )
+        val committedPatch = entityStore.pendingPatchOf("server-1", "channel-1")
+        assertEquals("canonical-name", committedPatch?.name)
+        assertEquals("Canonical description", committedPatch?.description)
+        store.clear()
         scope.cancel()
     }
     @Test
@@ -267,7 +274,7 @@ class SharedThreadStoreProfileAndMessageStoreTest {
                     DataResult.Content(ChannelProfileUpdateResult(ChannelId("channel-1"), "late-name", "Late"))
                 }
             )
-        val published = mutableListOf<ChannelProfileUpdateResult>()
+        val entityStore = SharedChannelEntityStore()
         val dataSource =
             testSharedThreadDataSource(
                 storeScope = backgroundScope,
@@ -275,9 +282,15 @@ class SharedThreadStoreProfileAndMessageStoreTest {
                 sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
                 cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
                 channelRepository = repository,
-                channelProfileUpdateSink = published::add
             )
-        val store = SharedThreadStore(dataSource = dataSource, scope = scope, initialPayload = basePayload())
+        val store =
+            SharedThreadStore(
+                dataSource = dataSource,
+                scope = scope,
+                initialPayload = basePayload(),
+                channelEntityStore = entityStore,
+            )
+        store.accept(SharedThreadIntent.Start(basePayload()))
         val updateJob =
             scope.launch {
                 store.accept(
@@ -306,7 +319,8 @@ class SharedThreadStoreProfileAndMessageStoreTest {
 
         assertEquals("channel-2", store.state.value.payload.resolveThreadRouteIdentity().timelineChannelId)
         assertFalse(store.state.value.payload.title == "late-name")
-        assertEquals(emptyList(), published)
+        assertNull(entityStore.pendingPatchOf("server-1", "channel-1"))
+        store.clear()
         scope.cancel()
     }
     @Test

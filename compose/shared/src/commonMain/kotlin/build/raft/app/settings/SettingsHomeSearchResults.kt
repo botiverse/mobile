@@ -180,7 +180,7 @@ private fun SharedHomeSearchEntityLeadingAvatar(
         SearchEntityType.Computer ->
             RaftIconTile(size = RaftIconTileSize.Sm) {
                 RaftLucideIcon(
-                    result.homeSearchEntityLeadingIconName() ?: RaftLucideIconName.Hash,
+                    RaftLucideIconName.Monitor,
                     color = raftArgbHex(RaftColor.TextMuted),
                     modifier = Modifier.size(RaftIconTileSize.Sm.icon)
                 )

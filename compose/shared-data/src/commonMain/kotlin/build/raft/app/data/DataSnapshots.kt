@@ -363,104 +363,6 @@ val InboxItem.isTaskConversation: Boolean
 }
 
 /**
- * Applies channel metadata changes (`newName`, `channelType`) to an [InboxItem] (Activity, Saved,
- * Search, or pinned row), updating `channelName` / `channelType` on matching non-DM channel /
- * mention-action rows and `parentChannelName` / `parentChannelType` on matching non-DM child
- * thread / task rows. Never modifies DM peer display names or DM types.
- */
-@RaftCoreInternalApi fun InboxItem.withChannelMetadata(
-    targetChannelId: ChannelId,
-    newName: String? = null,
-    channelType: String? = null,
-): InboxItem {
-    if (kind == InboxItemKind.DirectMessage) return this
-    val cleanId = targetChannelId.value.trim().takeIf { it.isNotEmpty() } ?: return this
-    val cleanName = newName?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
-    val cleanType = channelType?.trim()?.lowercase()?.takeIf { it == "channel" || it == "private" || it == "joint" }
-    if (cleanName == null && cleanType == null) return this
-    val isDmChannel = channelKind == ConversationKind.DirectMessage || this.channelType == "dm"
-    val matchesChannel =
-        !isDmChannel &&
-            channelId.value.trim() == cleanId &&
-            (kind == InboxItemKind.Channel ||
-                kind == InboxItemKind.MentionAction ||
-                kind == InboxItemKind.Thread)
-    val isDmParent = parentChannelKind == ConversationKind.DirectMessage || parentChannelType == "dm"
-    val matchesParent =
-        !isDmParent &&
-            parentChannelId?.value?.trim() == cleanId
-    val nextChannelName = if (matchesChannel && cleanName != null) cleanName else channelName
-    val nextChannelType =
-        if (matchesChannel && cleanType != null && kind != InboxItemKind.Thread) cleanType else this.channelType
-    val nextChannelKind =
-        if (matchesChannel && cleanType != null && kind != InboxItemKind.Thread) {
-            if (cleanType == "joint") ConversationKind.Joint else ConversationKind.Channel
-        } else {
-            channelKind
-        }
-    val nextParentChannelName = if (matchesParent && cleanName != null) cleanName else parentChannelName
-    val nextParentChannelType = if (matchesParent && cleanType != null) cleanType else parentChannelType
-    val nextParentChannelKind =
-        if (matchesParent && cleanType != null) {
-            if (cleanType == "joint") ConversationKind.Joint else ConversationKind.Channel
-        } else {
-            parentChannelKind
-        }
-    return if (
-        nextChannelName != channelName ||
-        nextChannelType != this.channelType ||
-        nextChannelKind != channelKind ||
-        nextParentChannelName != parentChannelName ||
-        nextParentChannelType != parentChannelType ||
-        nextParentChannelKind != parentChannelKind
-    ) {
-        copy(
-            channelName = nextChannelName,
-            channelType = nextChannelType,
-            channelKind = nextChannelKind,
-            parentChannelName = nextParentChannelName,
-            parentChannelType = nextParentChannelType,
-            parentChannelKind = nextParentChannelKind,
-        )
-    } else {
-        this
-    }
-}
-
-/**
- * Applies a channel rename to an [InboxItem] (Activity, Saved, Search, or pinned row), updating
- * `channelName` on matching non-DM channel / mention-action rows and `parentChannelName` on
- * matching non-DM child thread / task rows. Never modifies DM peer display names.
- */
-@RaftCoreInternalApi fun InboxItem.withChannelRenamed(
-    targetChannelId: ChannelId,
-    newName: String,
-): InboxItem = withChannelMetadata(targetChannelId = targetChannelId, newName = newName)
-
-/** Applies channel metadata changes to every matching non-DM item in this [InboxSnapshot]. */
-@RaftCoreInternalApi fun InboxSnapshot.withChannelMetadata(
-    targetChannelId: ChannelId,
-    newName: String? = null,
-    channelType: String? = null,
-): InboxSnapshot {
-    if (items.isEmpty()) return this
-    var changed = false
-    val nextItems =
-        items.map { item ->
-            val patched = item.withChannelMetadata(targetChannelId, newName = newName, channelType = channelType)
-            if (patched !== item) changed = true
-            patched
-        }
-    return if (changed) copy(items = nextItems) else this
-}
-
-/** Applies a channel rename to every matching non-DM item in this [InboxSnapshot]. */
-@RaftCoreInternalApi fun InboxSnapshot.withChannelRenamed(
-    targetChannelId: ChannelId,
-    newName: String,
-): InboxSnapshot = withChannelMetadata(targetChannelId = targetChannelId, newName = newName)
-
-/**
  * Overlays canonical non-DM channel metadata from [entityState] onto this [InboxItem] (Activity,
  * Saved, Search, or pinned row). Updates channel rows, non-DM mention actions, non-DM thread/task
  * parent channel fields, and channel-homed object rows while leaving DMs, DM threads, Agent
@@ -606,32 +508,6 @@ val InboxItem.isTaskConversation: Boolean
         }
     return if (changed) copy(items = nextItems) else this
 }
-
-/** Process-level channel rename event broadcast to mounted stores (Artifacts Home, Tasks filter). */
-@RaftCoreInternalApi data class ChannelRenamedEvent(
-    val serverId: ServerId,
-    val channelId: ChannelId,
-    val name: String,
-    val oldName: String? = null,
-    val description: String? = null,
-    val updateDescription: Boolean = false,
-)
-
-/**
- * Process-level channel metadata event broadcast to mounted stores (open conversations, Channel
- * Settings, Artifacts Home) whenever a channel's name, description, visibility (`channelType`),
- * or visitor visibility (`guestVisible`) changes from local action, realtime, or incremental sync.
- */
-@RaftCoreInternalApi data class ChannelMetadataUpdatedEvent(
-    val serverId: ServerId,
-    val channelId: ChannelId,
-    val name: String? = null,
-    val oldName: String? = null,
-    val description: String? = null,
-    val updateDescription: Boolean = false,
-    val channelType: String? = null,
-    val guestVisible: Boolean? = null,
-)
 
 /**
  * The frontier a Done request names, chosen exactly like web

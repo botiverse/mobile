@@ -256,23 +256,29 @@ class SharedHomeStoreTest {
     }
 
     @Test
-    fun channelProfileUpdatePatchesHomeAndConversationDirectoryWithoutDroppingRowState() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    fun channelProfileUpdatePatchesHomeAndConversationDirectoryWithoutDroppingRowState() = runTest {
+        val entityStore = SharedChannelEntityStore()
         val store = SharedHomeStore(
             authStore = InMemoryRaftAuthSessionStore(sampleSession()),
             dataSource = source(api = RecordingHomeApi()),
-            scope = scope
+            scope = backgroundScope,
+            channelEntityStore = entityStore,
         )
         store.accept(SharedHomeIntent.Start)
+        runCurrent()
         val before = store.snapshotFor(ServerId("server-1"))!!.channels.single { it.channelId == ChannelId("channel-1") }
 
-        store.accept(
-            SharedHomeIntent.ChannelProfileUpdated(
-                channelId = ChannelId("channel-1"),
-                name = "renamed",
-                description = "Updated description"
-            )
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("channel-1"),
+            patch =
+                ChannelEntityPatch(
+                    name = "renamed",
+                    description = "Updated description",
+                    updateDescription = true,
+                ),
         )
+        runCurrent()
 
         val after = store.snapshotFor(ServerId("server-1"))!!.channels.single { it.channelId == ChannelId("channel-1") }
         assertEquals("renamed", after.name)
@@ -281,27 +287,30 @@ class SharedHomeStoreTest {
         assertEquals(before.lastMessageId, after.lastMessageId)
         assertEquals("renamed", store.resolveProjection(ServerId("server-1"), "channel-1")?.title)
         assertEquals("Updated description", store.resolveProjection(ServerId("server-1"), "channel-1")?.subtitle)
-        scope.cancel()
+        store.clear()
     }
 
     @Test
-    fun channelVisibilityRealtimeUpdateAppliesWhileHomeIsHiddenAndUpdatesDirectory() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    fun channelVisibilityRealtimeUpdateAppliesWhileHomeIsHiddenAndUpdatesDirectory() = runTest {
+        val entityStore = SharedChannelEntityStore()
         val store = SharedHomeStore(
             authStore = InMemoryRaftAuthSessionStore(sampleSession()),
             dataSource = source(api = RecordingHomeApi()),
-            scope = scope
+            scope = backgroundScope,
+            channelEntityStore = entityStore,
         )
         store.accept(SharedHomeIntent.Start)
-        store.accept(
-            SharedHomeIntent.ChannelProfileUpdated(
-                channelId = ChannelId("channel-1"),
-                serverId = ServerId("server-1"),
-                updateDescription = false,
-                channelType = "private",
-                guestVisible = false,
-            )
+        runCurrent()
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("channel-1"),
+            patch =
+                ChannelEntityPatch(
+                    channelType = "private",
+                    visitorVisible = false,
+                ),
         )
+        runCurrent()
         assertEquals("private", store.snapshotFor(ServerId("server-1"))!!.channels.single { it.channelId == ChannelId("channel-1") }.channelType)
         assertEquals("private", store.resolveProjection(ServerId("server-1"), "channel-1")?.channelKind)
 
@@ -321,6 +330,7 @@ class SharedHomeStoreTest {
                     ),
             )
         )
+        runCurrent()
 
         val afterRow = store.snapshotFor(ServerId("server-1"))!!.channels.single { it.channelId == ChannelId("channel-1") }
         assertEquals("channel", afterRow.channelType)
@@ -330,26 +340,28 @@ class SharedHomeStoreTest {
         assertEquals(true, afterProjection?.guestVisible)
 
         // Immediate Refresh hitting a lagging read replica that still returns type="channel" must
-        // NOT revert the newly confirmed private visibility (HOME_REPLICA_LAG_GUARD).
+        // NOT revert the newly confirmed private visibility (SharedChannelEntityStore lag guard).
         store.accept(SharedHomeIntent.SetSurfaceVisible(true))
-        store.accept(
-            SharedHomeIntent.ChannelProfileUpdated(
-                channelId = ChannelId("channel-1"),
-                serverId = ServerId("server-1"),
-                updateDescription = false,
-                channelType = "private",
-                guestVisible = false,
-            )
+        entityStore.applyPatch(
+            serverId = ServerId("server-1"),
+            channelId = ChannelId("channel-1"),
+            patch =
+                ChannelEntityPatch(
+                    channelType = "private",
+                    visitorVisible = false,
+                ),
         )
+        runCurrent()
         assertEquals("private", store.snapshotFor(ServerId("server-1"))!!.channels.single { it.channelId == ChannelId("channel-1") }.channelType)
         // RecordingHomeApi returns type="channel" (simulating a replica lagging behind the public->private toggle).
         store.accept(SharedHomeIntent.Refresh)
+        runCurrent()
         assertEquals(
             "private",
             store.snapshotFor(ServerId("server-1"))!!.channels.single { it.channelId == ChannelId("channel-1") }.channelType,
         )
         assertEquals("private", store.resolveProjection(ServerId("server-1"), "channel-1")?.channelKind)
-        scope.cancel()
+        store.clear()
     }
 
     @Test
@@ -4901,7 +4913,7 @@ class SharedHomeStoreTest {
         val initialRow = store.snapshotFor(ServerId("server-1"))!!.channels.single { it.channelId == ChannelId("channel-1") }
         assertEquals("channel", entityStore.entityOf("server-1", "channel-1")?.channelType)
 
-        // Mutate directly via SharedChannelEntityStore (without dispatching SharedHomeIntent.ChannelProfileUpdated).
+        // Mutate directly via SharedChannelEntityStore (the single canonical channel metadata SSOT).
         entityStore.applyPatch(
             serverId = ServerId("server-1"),
             channelId = ChannelId("channel-1"),

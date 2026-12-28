@@ -3,31 +3,13 @@ package build.raft.app
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.State
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import build.raft.app.components.channelOnPublicPage
-import build.raft.app.data.CanonicalChannelEntity
-import build.raft.app.data.ChannelPendingPatchOverlay
 import build.raft.app.data.HomeChannelRow
-import build.raft.app.data.HomeSnapshot
-import build.raft.app.data.SharedHomeContentState
-import build.raft.app.data.SharedHomeState
-import build.raft.app.iconName
-import build.raft.app.members.iconName
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import build.raft.app.resources.*
-import build.raft.app.settings.iconName
 
 /**
  * A channel's kind glyph: who can read what is written there (botiverse/slock 6b0965841, #16060,
@@ -143,156 +125,6 @@ internal fun HomeChannelRow.raftChannelKindGlyph(serverPublicPageLive: Boolean):
         onPublicPage = channelOnPublicPage(serverPublicPageLive, type, guestVisible, archived),
         hasExternalRelation = hasExternalRelation,
         bridgeProvider = bridgeProvider,
-    )
-}
-
-/**
- * The glyph per channel id of one server's Home channels, for surfaces that know a channel only by
- * its id and type (search, forward targets, composer suggestions): web `ChannelIcon` looks the
- * channel up in the store and falls back to its type when it is not loaded. The fallback draws the
- * type alone (web `<ChannelKindIcon type={type} />`, no `external`): a joint channel that is not
- * loaded gets git-branch, never External.
- */
-@Immutable
-internal data class RaftChannelKinds(
-    val glyphsByChannelId: Map<String, RaftChannelKindGlyph> = emptyMap(),
-) {
-    fun glyph(channelId: String?, fallbackType: String?): RaftChannelKindGlyph =
-        channelId?.let { glyphsByChannelId[it] } ?: raftChannelKindGlyph(fallbackType)
-
-    companion object {
-        val Empty = RaftChannelKinds()
-
-        fun from(
-            snapshot: HomeSnapshot?,
-            canonicalEntities: Map<String, CanonicalChannelEntity> = emptyMap(),
-            pendingPatches: Map<String, ChannelPendingPatchOverlay> = emptyMap(),
-        ): RaftChannelKinds {
-            val serverPublicPageLive = snapshot?.server?.publicPageLive == true
-            if (snapshot == null && canonicalEntities.isEmpty() && pendingPatches.isEmpty()) {
-                return Empty
-            }
-            val glyphs = LinkedHashMap<String, RaftChannelKindGlyph>()
-            snapshot?.channels.orEmpty().forEach { channel ->
-                val id = channel.channelId.value
-                val canonical = canonicalEntities[id]
-                glyphs[id] =
-                    when {
-                        canonical != null -> canonical.raftChannelKindGlyph(serverPublicPageLive)
-                        else -> {
-                            val pending = pendingPatches[id]
-                            if (pending == null) {
-                                channel.raftChannelKindGlyph(serverPublicPageLive)
-                            } else {
-                                val resolvedName = pending.name ?: channel.name
-                                val resolvedType =
-                                    pending.channelType
-                                        ?: if (channel.kind == build.raft.app.model.ConversationKind.Joint) {
-                                            JointChannelKindWireValue
-                                        } else {
-                                            channel.channelType
-                                        }
-                                val resolvedGuestVisible =
-                                    pending.expectedVisitorVisibleFor(resolvedName) ?: channel.guestVisible
-                                val resolvedArchived = pending.archived ?: channel.archived
-                                raftChannelRecordKindGlyph(
-                                    channelType = resolvedType,
-                                    onPublicPage =
-                                        channelOnPublicPage(
-                                            serverPublicPageLive = serverPublicPageLive,
-                                            channelKind = resolvedType,
-                                            guestVisible = resolvedGuestVisible,
-                                            archived = resolvedArchived,
-                                        ),
-                                    hasExternalRelation = channel.hasExternalRelation,
-                                    bridgeProvider = channel.bridgeProvider,
-                                )
-                            }
-                        }
-                    }
-            }
-            canonicalEntities.forEach { (id, entity) ->
-                if (id !in glyphs) {
-                    glyphs[id] = entity.raftChannelKindGlyph(serverPublicPageLive)
-                }
-            }
-            return if (glyphs.isEmpty()) Empty else RaftChannelKinds(glyphsByChannelId = glyphs)
-        }
-    }
-}
-
-/**
- * The current server's [RaftChannelKinds], provided by the app shell and the conversation page as a
- * [State]: only the surfaces that read it ([currentRaftChannelKinds]) recompose when Home
- * changes, never the provider's whole page.
- */
-internal val LocalRaftChannelKinds = staticCompositionLocalOf<State<RaftChannelKinds>> { EmptyRaftChannelKindsState }
-
-/**
- * Constant non-snapshot [State] default for [LocalRaftChannelKinds]: top-level helpers in this file
- * (such as [raftChannelKindGlyph]) are called from background data projections, so initializing a
- * top-level `mutableStateOf` in `RaftChannelKindKt.<clinit>` off the main thread would risk
- * `SnapshotKt.readError`.
- */
-private object EmptyRaftChannelKindsState : State<RaftChannelKinds> {
-    override val value: RaftChannelKinds = RaftChannelKinds.Empty
-}
-
-@Composable
-internal fun currentRaftChannelKinds(): RaftChannelKinds = LocalRaftChannelKinds.current.value
-
-/**
- * [RaftChannelKinds] of the server [homeState]'s Home shows, overlaid with canonical channel
- * entities from [channelEntitySource] inside `derivedStateOf` so channel updates never trigger
- * provider-root recompositions.
- */
-@Composable
-internal fun rememberRaftChannelKindsState(
-    homeState: StateFlow<SharedHomeState>,
-    channelEntitySource: ChannelEntityComposeSource = LocalChannelEntityStore.current,
-): State<RaftChannelKinds> {
-    val snapshotFlow =
-        remember(homeState) {
-            homeState
-                .map { (it.content as? SharedHomeContentState.Content)?.snapshot }
-                .distinctUntilChanged()
-        }
-    val snapshotState =
-        snapshotFlow.collectAsState(
-            initial = remember(homeState) { (homeState.value.content as? SharedHomeContentState.Content)?.snapshot },
-        )
-    return remember(snapshotState, channelEntitySource) {
-        derivedStateOf {
-            raftChannelKindsOf(snapshotState.value, channelEntitySource)
-        }
-    }
-}
-
-/** [rememberRaftChannelKindsState] for a caller that already holds the Home state (the app shell). */
-@Composable
-internal fun rememberRaftChannelKindsState(
-    homeState: SharedHomeState,
-    channelEntitySource: ChannelEntityComposeSource = LocalChannelEntityStore.current,
-): State<RaftChannelKinds> {
-    val latestContent = rememberUpdatedState(homeState.content)
-    return remember(channelEntitySource) {
-        derivedStateOf {
-            val snapshot = (latestContent.value as? SharedHomeContentState.Content)?.snapshot
-            raftChannelKindsOf(snapshot, channelEntitySource)
-        }
-    }
-}
-
-private fun raftChannelKindsOf(
-    snapshot: HomeSnapshot?,
-    channelEntitySource: ChannelEntityComposeSource,
-): RaftChannelKinds {
-    if (snapshot == null) return RaftChannelKinds.Empty
-    val serverId = snapshot.server.id.value
-    return RaftChannelKinds.from(
-        snapshot = snapshot,
-        canonicalEntities = channelEntitySource.readServerEntities(serverId),
-        pendingPatches = channelEntitySource.readServerPendingPatches(serverId),
     )
 }
 

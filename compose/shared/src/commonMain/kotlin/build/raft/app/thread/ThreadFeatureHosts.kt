@@ -11,7 +11,6 @@ import build.raft.app.LocalRaftArtifactOpenConversation
 import build.raft.app.members.LocalRaftChannelJointServers
 import build.raft.app.LocalRaftBridgeSyncAudience
 import build.raft.app.LocalChannelEntityStore
-import build.raft.app.LocalRaftChannelKinds
 import build.raft.app.rememberChannelEntityComposeSourceOrAmbient
 import build.raft.app.rememberRaftBridgeSyncAudienceState
 import build.raft.app.members.LocalRaftJointActorSurface
@@ -92,7 +91,6 @@ import build.raft.app.parseConversationKindOrNull
 import build.raft.app.members.rememberRaftMemberModelLabelResolver
 import build.raft.app.members.raftOriginServerLogos
 import build.raft.app.raftPlatformMessageTextPointerSelectable
-import build.raft.app.rememberRaftChannelKindsState
 import build.raft.app.rememberThreadPendingMentionTargetMap
 import build.raft.app.resolveRaftArtifactActorSourceServerId
 import build.raft.app.members.rememberThreadProfileDescriptionArtifactHost
@@ -714,14 +712,9 @@ internal fun rememberThreadProvidedValues(
                 },
             LocalRaftViewerServerLogos provides viewerServerLogos,
             LocalRaftChannelJointServers provides channelJointServers,
-            // One channel-kind glyph per channel (forward targets, composer suggestions). Read
-            // from values this lambda already captures (see the JVM-limit note below).
+            // Canonical channel entity store for narrow leaf subscriptions (forward targets,
+            // composer suggestions, etc.). Read from values this lambda already captures.
             LocalChannelEntityStore provides channelEntitySource,
-            LocalRaftChannelKinds provides
-                rememberRaftChannelKindsState(
-                    homeState = sharedHomeStore.homeStateForPage(),
-                    channelEntitySource = channelEntitySource,
-                ),
             LocalRaftBridgeSyncAudience provides rememberRaftBridgeSyncAudienceState(sharedHomeStore.homeStateForPage()),
             LocalRaftMemberPreviewCardSource provides memberPreviewCardSource,
             LocalThreadAppLinkPreviewHost provides appLinkPreviewHost,

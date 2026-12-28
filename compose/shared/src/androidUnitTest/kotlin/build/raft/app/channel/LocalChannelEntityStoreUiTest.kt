@@ -21,7 +21,6 @@ import build.raft.app.data.ArtifactHome
 import build.raft.app.data.CanonicalChannelEntity
 import build.raft.app.data.ChannelEntityPatch
 import build.raft.app.data.HomeChannelRow
-import build.raft.app.data.HomeSnapshot
 import build.raft.app.data.InboxFilter
 import build.raft.app.data.InboxItem
 import build.raft.app.data.InboxTaskConversation
@@ -38,19 +37,11 @@ import build.raft.app.data.SharedAuthDataSource
 import build.raft.app.data.SharedChannelAuthorityStore
 import build.raft.app.data.SharedChannelEntityStore
 import build.raft.app.data.SharedConversationDirectoryProjection
-import build.raft.app.data.SharedHomeContentState
-import build.raft.app.data.SharedHomeState
 import build.raft.app.data.SharedServerFeatureFlags
-import build.raft.app.data.StoredAuthSession
-import build.raft.app.data.StoredAuthUser
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.InboxItemKind
-import build.raft.app.model.MemberId
-import build.raft.app.model.MemberKind
-import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
-import build.raft.app.model.ServerSummary
 import build.raft.app.model.TaskId
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
@@ -348,87 +339,6 @@ class LocalChannelEntityStoreUiTest {
             }
             waitForIdle()
             assertSame(assertNotNull(outerSource), assertNotNull(reusedSource))
-        }
-
-    @Test
-    fun rememberRaftChannelKindsStateOverlaysCanonicalEntityStoreWithoutRootRecomposition() =
-        runRobolectricComposeUiTest {
-            val entityStore = SharedChannelEntityStore()
-            val homeSnapshot =
-                HomeSnapshot(
-                    server = ServerSummary(id = ServerId("server-1"), name = "Raft", slug = "raft", publicPageLive = true),
-                    currentMember = MemberProfile(id = MemberId("u1"), displayName = "User", handle = "user", kind = MemberKind.Human),
-                    channels =
-                        listOf(
-                            HomeChannelRow(
-                                threadId = ThreadId("ch-1"),
-                                channelId = ChannelId("ch-1"),
-                                channelType = "private",
-                                name = "secret",
-                            ),
-                        ),
-                    directMessages = emptyList(),
-                    unreadTotal = 0,
-                )
-            val homeSession =
-                StoredAuthSession(
-                    user = StoredAuthUser(id = "u1", email = "u1@raft.build", displayName = "User"),
-                    accessToken = "tok",
-                    refreshToken = "ref",
-                    selectedServerId = "server-1",
-                )
-            val homeState =
-                SharedHomeState(
-                    content = SharedHomeContentState.Content(snapshot = homeSnapshot, session = homeSession),
-                )
-            val homeStateFlow = MutableStateFlow(homeState)
-
-            var rootRecompositions = 0
-            var directKinds: RaftChannelKinds? = null
-            var flowKinds: RaftChannelKinds? = null
-
-            setContent {
-                ProvideChannelEntityStore(entityStore) {
-                    val directKindsState = rememberRaftChannelKindsState(homeState)
-                    val flowKindsState = rememberRaftChannelKindsState(homeStateFlow)
-                    SideEffect { rootRecompositions += 1 }
-                    CompositionLocalProvider(LocalRaftChannelKinds provides directKindsState) {
-                        ChannelKindsLeaf(onKinds = { directKinds = it })
-                    }
-                    ChannelKindsStateLeaf(state = flowKindsState, onKinds = { flowKinds = it })
-                }
-            }
-            waitForIdle()
-
-            assertEquals(1, rootRecompositions)
-            assertEquals(RaftChannelKindGlyph.Lock, directKinds?.glyph("ch-1", "channel"))
-            assertEquals(RaftChannelKindGlyph.Lock, flowKinds?.glyph("ch-1", "channel"))
-
-            // Toggling visibility + public-page in SharedChannelEntityStore updates both overloads
-            // without recomposing the provider root.
-            entityStore.applyPatch(
-                serverId = ServerId("server-1"),
-                channelId = ChannelId("ch-1"),
-                patch = ChannelEntityPatch(channelType = "channel", visitorVisible = true),
-            )
-            val token = entityStore.beginRequest("server-1")
-            entityStore.ingestChannelDetail(
-                token,
-                CanonicalChannelEntity(
-                    serverId = ServerId("server-1"),
-                    channelId = ChannelId("ch-extra"),
-                    name = "slack-sync",
-                    channelType = "channel",
-                    bridgeProvider = "slack",
-                ),
-            )
-            waitForIdle()
-
-            assertEquals(1, rootRecompositions, "Provider root must NOT recompose on SharedChannelEntityStore updates")
-            assertEquals(RaftChannelKindGlyph.PublicPage, directKinds?.glyph("ch-1", "private"))
-            assertEquals(RaftChannelKindGlyph.PublicPage, flowKinds?.glyph("ch-1", "private"))
-            assertEquals(RaftChannelKindGlyph.Slack, directKinds?.glyph("ch-extra", "channel"))
-            assertEquals(RaftChannelKindGlyph.Slack, flowKinds?.glyph("ch-extra", "channel"))
         }
 
     @Test
@@ -903,21 +813,4 @@ private fun ChannelEntityLeafCh2(
 ) {
     val display = rememberChannelDisplay(serverId = "server-1", channelId = "ch-2")
     SideEffect { onUpdate(display) }
-}
-
-@Composable
-private fun ChannelKindsLeaf(
-    onKinds: (RaftChannelKinds) -> Unit,
-) {
-    val kinds = currentRaftChannelKinds()
-    SideEffect { onKinds(kinds) }
-}
-
-@Composable
-private fun ChannelKindsStateLeaf(
-    state: androidx.compose.runtime.State<RaftChannelKinds>,
-    onKinds: (RaftChannelKinds) -> Unit,
-) {
-    val kinds = state.value
-    SideEffect { onKinds(kinds) }
 }

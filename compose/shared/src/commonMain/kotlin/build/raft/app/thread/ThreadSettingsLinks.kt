@@ -137,8 +137,8 @@ internal fun rememberThreadSettingsLinks(
             hideMembersStrip =
                 channelSettingsHidesMembersStrip(panel.channel, homeServer?.role, homeServer?.hideHumansFromMembers == true),
             onProfileSaved = { name, description ->
-                // Profile save already propagates via ChannelSettingsStore -> SharedChannelEntityStore
-                // (and dual-write onProfileUpdated during migration); keep the thread view-model sync only.
+                // Profile save already propagates via ChannelSettingsStore -> SharedChannelEntityStore;
+                // keep the open thread view-model sync only.
                 channelId?.let { id ->
                     threadViewModel.dispatch(SharedThreadIntent.ApplyChannelProfile(id.value, name, description))
                 }

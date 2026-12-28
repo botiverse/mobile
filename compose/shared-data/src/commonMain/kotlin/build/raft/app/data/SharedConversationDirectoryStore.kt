@@ -4,7 +4,6 @@ import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.RaftTaskConversationChannelKind
 import build.raft.app.RaftThreadSurfaceKind
-import build.raft.app.normalizedNonDmChannelTypeOrNull
 import build.raft.app.MemberDetailIdentity
 import build.raft.app.MemberDetailIdentitySource
 import build.raft.app.memberDetailIdentityFromWire
@@ -337,113 +336,6 @@ import kotlinx.coroutines.flow.map
         touchServer(serverId)
         recompute(serverId)
         true
-    }
-
-    /**
-     * Patches a channel's display metadata (`name`, optional `description`, `channelType`,
-     * `guestVisible`) in canonical, candidate, and pending candidate projections for
-     * ([serverId], [channelId]), then recomputes the published directory state so open headers
-     * reflect renames and visibility changes immediately instead of being shadowed by a stale
-     * canonical entry.
-     */
-    fun patchChannelProfile(
-        serverId: ServerId,
-        channelId: ChannelId,
-        name: String? = null,
-        description: String? = null,
-        updateDescription: Boolean = false,
-        channelType: String? = null,
-        guestVisible: Boolean? = null,
-    ): Boolean = synchronized(lock) {
-        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return@synchronized false
-        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return@synchronized false
-        val cleanName = name?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanType = channelType.normalizedNonDmChannelTypeOrNull()
-        if (cleanName == null && !updateDescription && cleanType == null && guestVisible == null) {
-            return@synchronized false
-        }
-        var changed = false
-
-        fun SharedConversationDirectoryProjection.patched(): SharedConversationDirectoryProjection {
-            if (conversationKind == ConversationKind.DirectMessage || surfaceKind != RaftThreadSurfaceKind.Channel) return this
-            val nextTitle = cleanName ?: title
-            val nextSubtitle = if (updateDescription) cleanDescription else subtitle
-            val nextAvatarLabel = if (cleanName != null) cleanName.take(2).uppercase() else avatarLabel
-            val nextChannelKind = cleanType ?: channelKind
-            val nextConversationKind =
-                when (cleanType) {
-                    "joint" -> ConversationKind.Joint
-                    "channel",
-                    "private" -> ConversationKind.Channel
-                    else -> conversationKind
-                }
-            val nextGuestVisible =
-                when {
-                    guestVisible != null -> guestVisible
-                    cleanType == "private" && !nextTitle.removePrefix("#").equals("all", ignoreCase = true) -> false
-                    else -> this.guestVisible
-                }
-            if (
-                title == nextTitle &&
-                subtitle == nextSubtitle &&
-                avatarLabel == nextAvatarLabel &&
-                channelKind == nextChannelKind &&
-                conversationKind == nextConversationKind &&
-                this.guestVisible == nextGuestVisible
-            ) {
-                return this
-            }
-            changed = true
-            return copy(
-                title = nextTitle,
-                subtitle = nextSubtitle,
-                avatarLabel = nextAvatarLabel,
-                channelKind = nextChannelKind,
-                conversationKind = nextConversationKind,
-                guestVisible = nextGuestVisible,
-            )
-        }
-
-        canonicalByServer[cleanServerId]?.let { rows ->
-            val existing = rows[cleanChannelId]
-            if (existing != null) {
-                val updated = existing.projection.patched()
-                if (updated !== existing.projection) {
-                    rows[cleanChannelId] = existing.copy(projection = updated)
-                }
-            }
-        }
-        candidateByServer[cleanServerId]?.let { entry ->
-            val existing = entry.state.projectionsByCanonicalId[cleanChannelId]
-            if (existing != null) {
-                val updated = existing.patched()
-                if (updated !== existing) {
-                    val nextProjections =
-                        entry.state.projectionsByCanonicalId.values.map { row ->
-                            if (row.canonicalChannelId == cleanChannelId) updated else row
-                        }
-                    candidateByServer[cleanServerId] =
-                        entry.copy(state = nextProjections.toSharedConversationDirectoryState(logger = diagnosticsLogger))
-                }
-            }
-        }
-        pendingCandidateByServer[cleanServerId]?.let { pending ->
-            val existing = pending.state.projectionsByCanonicalId[cleanChannelId]
-            if (existing != null) {
-                val updated = existing.patched()
-                if (updated !== existing) {
-                    val nextProjections =
-                        pending.state.projectionsByCanonicalId.values.map { row ->
-                            if (row.canonicalChannelId == cleanChannelId) updated else row
-                        }
-                    pendingCandidateByServer[cleanServerId] =
-                        pending.copy(state = nextProjections.toSharedConversationDirectoryState(logger = diagnosticsLogger))
-                }
-            }
-        }
-        if (changed) recompute(cleanServerId)
-        changed
     }
 
     /**
