@@ -502,8 +502,10 @@ internal class ThreadAppLinkCardPress(
 
     /**
      * Confirming a form on a link card's button (RFC 076 §18 `checkLinkCardForm` + `keepOpen`):
-     * re-reads the link card, verifies revisions / action / seal target match what the dialog opened
-     * with, silently re-prepares if the handle or confirmation ran out (keeping inputs if the App's
+     * re-reads the link card, closes with `notCarriedOut` when the button itself is no longer
+     * available (`fresh == null || matchedButton == null || freshHandle == null`), closes with
+     * `sealStale` when the button is still present but revisions / action / seal target changed,
+     * silently re-prepares if the handle or confirmation ran out (keeping inputs if the App's
      * description changed or on transient network/429/5xx failure), then seals once and executes.
      */
     private suspend fun confirmLinkCardForm(
@@ -547,10 +549,12 @@ internal class ThreadAppLinkCardPress(
             val freshHandle = fresh?.handles?.get(pending.actionId)
             val freshSealTo = fresh?.sealsTo?.get(pending.actionId)
             val sealMatches = sameOptionalSealTarget(freshSealTo, pending.sealTo)
+            if (fresh == null || matchedButton == null || freshHandle == null) {
+                closeAndClear()
+                host.toastWithIntent(stateHintText("refused") ?: failedText, RaftToastIntent.Warning)
+                return
+            }
             if (
-                fresh == null ||
-                matchedButton == null ||
-                freshHandle == null ||
                 fresh.claimedRevision.isEmpty() ||
                 fresh.cardRevision != opened.card.cardRevision ||
                 fresh.claimedRevision != opened.card.claimedRevision ||
