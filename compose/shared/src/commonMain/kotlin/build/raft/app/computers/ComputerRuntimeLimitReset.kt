@@ -183,6 +183,13 @@ internal fun RuntimeLimitResetRefusal.limitResetError(): ComputerRuntimeLimitRes
         else -> ComputerRuntimeLimitResetError.Unknown
     }
 
+/** Web `limitResetRequestOutcomeUnknown`: a timeout, a server error, no answer (or one that could not be read). */
+internal val RuntimeLimitResetRefusal.outcomeUnknown: Boolean
+    get() {
+        val codeStatus = status
+        return codeStatus == null || codeStatus == 408 || codeStatus >= 500 || code == "malformed_response"
+    }
+
 /**
  * Scrubbed Tier 3 server refusal words for a definite 4xx limit-reset refusal without a Tier 2 code.
  * Always returns `null` when [outcomeUnknown] is true so the "may or may not have spent a reset"
