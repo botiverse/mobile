@@ -171,7 +171,6 @@ class SharedServerFeatureFlagsTest {
         assertFalse("mobile_inbox_inplace_v0" in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
         assertFalse("inbox_row_position_v1" in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
         assertFalse("inbox_row_position_v1" in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
-        assertFalse("agent_context_view_v0" in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
         assertFalse("mobile_raft_sign_in_v0" in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
         assertFalse("tab_bar_places_v0" in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
         assertFalse("tab_bar_apps_v1" in REGISTERED_SERVER_FEATURE_FLAG_KEYS)

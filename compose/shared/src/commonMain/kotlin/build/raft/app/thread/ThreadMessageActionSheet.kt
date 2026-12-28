@@ -52,7 +52,6 @@ import build.raft.app.ThreadComposerQuoteInsert
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.currentRaftDateTimeContext
-import build.raft.app.data.AgentContextViewMenuEntryState
 import build.raft.app.emoji.RaftEmojiCatalog
 import build.raft.app.resources.*
 import build.raft.designsystem.components.LocalRaftDrawerChrome
@@ -357,9 +356,6 @@ internal fun ThreadMessageActionSheet(
     onSelectTextOpened: () -> Unit = {},
     onEmojiPickerOpened: () -> Unit = {},
     link: ThreadMessageLinkMenuSection? = null,
-    viewContextState: AgentContextViewMenuEntryState = AgentContextViewMenuEntryState.Hidden,
-    onViewContext: () -> Unit = {},
-    onRetryViewContext: () -> Unit = {},
     followTarget: ThreadMessageMenuFollowTarget? = null,
     /** Edit / Delete of a sent message (`message_edit_delete_v0`); null hides each. */
     onEditMessage: (() -> Unit)? = null,
@@ -484,9 +480,6 @@ internal fun ThreadMessageActionSheet(
             quoteIntoComposer,
             onQuoteChosen,
             onDismiss,
-            viewContextState,
-            onViewContext,
-            onRetryViewContext,
             followTarget,
             onEditMessage != null,
             onDeleteMessage != null,
@@ -547,9 +540,6 @@ internal fun ThreadMessageActionSheet(
                         }
                     }
                 },
-                viewContextState = viewContextState,
-                onViewContext = onViewContext,
-                onRetryViewContext = onRetryViewContext,
                 followTarget = followTarget,
                 onEditMessage = onEditMessage,
                 onDeleteMessage = onDeleteMessage,

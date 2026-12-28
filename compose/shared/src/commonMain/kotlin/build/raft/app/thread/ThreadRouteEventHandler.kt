@@ -111,7 +111,6 @@ internal class ThreadRouteEventHandler(
     val pendingThreadFollowMessageIdsState: MutableState<Set<String>>,
     val markdownRefOpenStore: ThreadMarkdownRefOpenStore,
     val textSelectionMessageState: MutableState<RaftThreadMessageItem?>,
-    val viewContextMessageState: MutableState<RaftThreadMessageItem?>,
     val createAgentDialogStateHolder: MutableState<ThreadCreateAgentActionDialogState?>,
     val migrateAgentDialogStateHolder: MutableState<ThreadMigrateAgentActionDialogState?>,
     val channelActionDialogStates: ThreadChannelActionDialogStates = ThreadChannelActionDialogStates(),
@@ -145,7 +144,6 @@ internal class ThreadRouteEventHandler(
     /** The route's haptics (#proj-mobile #467); null plays none. */
     val haptics: RaftHaptics? = null,
     val threadLimitLocked: Boolean = false,
-    val onJointSurface: Boolean = false,
     /** #proj-mobile:#604: the page's last prefetch viewport report (kept across compositions). */
     val syncCorePrefetchMemory: ThreadSyncCorePrefetchViewportMemory? = null,
     /** #proj-mobile:#269: reply-open reads applied once the push over this page settles; null applies after a fixed wait. */
@@ -159,7 +157,6 @@ internal class ThreadRouteEventHandler(
     var pendingActionCardIds by pendingActionCardIdsState
     var pendingThreadFollowMessageIds by pendingThreadFollowMessageIdsState
     var textSelectionMessage by textSelectionMessageState
-    var viewContextMessage by viewContextMessageState
     var createAgentDialogState by createAgentDialogStateHolder
     var migrateAgentDialogState by migrateAgentDialogStateHolder
     val actionCardSuccessLabels = labels.actionCardSuccessLabels
@@ -469,9 +466,6 @@ internal class ThreadRouteEventHandler(
                 }
                 action == "openSelectMessageText" && !itemId.isNullOrBlank() -> {
                     handleOpenSelectMessageText(itemId)
-                }
-                action == "openViewContext" && !itemId.isNullOrBlank() -> {
-                    handleOpenViewContext(itemId)
                 }
                 action == "openMessageThread" && !itemId.isNullOrBlank() -> {
                     handleOpenMessageThread(itemId)
@@ -810,13 +804,6 @@ internal class ThreadRouteEventHandler(
                     }
     }
 
-    private fun handleOpenViewContext(itemId: String) {
-                    val message = renderedTimelineSlice.threadActionMessage(itemId, linkedTasksProjection)
-                    if (message != null && threadMessageSupportsContextView(message, onJointSurface = onJointSurface)) {
-                        viewContextMessage = message
-                    }
-    }
-
     private fun handleOpenMessageThread(itemId: String): Unit = run ThreadPageContent@{
                     if (threadMessageOpenIgnoredForSurface(renderedThread.surfaceKind, renderedThread.channelKind)) {
                         bridge.log(
@@ -1139,7 +1126,6 @@ private fun String.cancelsInFlightMarkdownRefOpen(): Boolean =
         "openAttachment",
         "openFileSource",
         "openSelectMessageText",
-        "openViewContext",
         "openMessageThread",
         "openParentMessage",
         "openChannelSearch",

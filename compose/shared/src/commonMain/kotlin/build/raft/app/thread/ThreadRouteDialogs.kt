@@ -14,8 +14,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextStyle
-import build.raft.app.AgentContextViewOverlay
-import build.raft.app.AgentContextViewRequest
 import build.raft.app.RaftFilePreviewAttachmentUrlCacheKey
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.raftFilePreviewAttachmentUrlCache
@@ -47,18 +45,12 @@ import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedHomeState
 import build.raft.app.data.SharedServerMembersEntry
 import build.raft.app.data.ThreadAttachmentCommentItem
-import build.raft.app.data.selectComputerServerSlice
-import build.raft.app.members.MembersAgentComputerKnownState
-import build.raft.app.members.membersAgentComputerKnownState
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ServerId
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
-import build.raft.app.openSettingsComputerPage
 import build.raft.app.settings.openRaftUpgradeDialog
 import build.raft.app.settings.openSettingsBillingPage
 import build.raft.app.openSettingsComputersPage
-import build.raft.app.settingsComputerRouteIdentity
-import build.raft.app.raftLocalizedShortDateTime
 import build.raft.app.rememberCreatedAgent
 import build.raft.app.resources.*
 import build.raft.app.thread.toRaftTimeCapabilities
@@ -73,7 +65,6 @@ import kotlinx.coroutines.launch
  */
 internal class ThreadRouteDialogStates(
     val textSelectionMessage: MutableState<RaftThreadMessageItem?>,
-    val viewContextMessage: MutableState<RaftThreadMessageItem?>,
     val attachmentCommentsDialogState: MutableState<ThreadAttachmentCommentsDialogState?>,
     val installAppDialogState: State<ThreadInstallAppActionDialogState?>,
     val createAgentDialogState: MutableState<ThreadCreateAgentActionDialogState?>,
@@ -143,7 +134,6 @@ internal fun ThreadRouteDialogs(
     val actionCardSuccessLabels = labels.actionCardSuccessLabels
     val genericActionCardSuccessLabel = labels.genericActionCardSuccessLabel
     var textSelectionMessage by states.textSelectionMessage
-    var viewContextMessage by states.viewContextMessage
     var attachmentCommentsDialogState by states.attachmentCommentsDialogState
     val installAppDialogState by states.installAppDialogState
     var createAgentDialogState by states.createAgentDialogState
@@ -204,65 +194,6 @@ internal fun ThreadRouteDialogs(
                     },
                 // A sent message's quote points at it (web MessageSelectTextDrawer `messageId`).
                 quoteMessageId = message.id.takeIf { message.canQuoteReply() }
-            )
-        }
-    }
-    viewContextMessage?.let { message ->
-        val sharedStores = remember(bridge) { RaftSharedStoreRegistry.get(bridge) }
-        val repository = remember(sharedStores, storeScope) { sharedStores.agentContextViewRepository(storeScope) }
-        val agentName = message.localizedAuthorName()
-        val createdAtLabel = raftLocalizedShortDateTime(message.timestampLabel)
-        val channelName =
-            payload.title
-                .trim()
-                .removePrefix("#")
-                .takeIf { it.isNotBlank() && payload.surfaceKind != RaftThreadSurfaceKind.DirectMessage }
-        val computersState = computersStore?.state?.collectAsState()?.value
-        val homeContent = sharedHomeState.content as? SharedHomeContentState.Content
-        val isGuest = homeContent?.session.threadViewerIsGuest(currentServerId)
-        val canViewMachines = !currentServerId.isNullOrBlank() && !isGuest
-        val computerSlice = computersState?.selectComputerServerSlice(currentServerId)
-        val onOpenContextComputer: ((String) -> Unit)? =
-            if (canViewMachines) {
-                { computerId ->
-                    settingsComputerRouteIdentity(currentServerId, computerId)?.let { target ->
-                        viewContextMessage = null
-                        pager.openSettingsComputerPage(storeScope, target)
-                    }
-                }
-            } else {
-                null
-            }
-        val canOpenContextComputer: (String) -> Boolean = { computerId ->
-            if (computerSlice == null) {
-                true
-            } else {
-                membersAgentComputerKnownState(
-                    machineId = computerId,
-                    machines = computerSlice.machines,
-                    loadStatus = computerSlice.status,
-                    hasSnapshot = computerSlice.hasSnapshot,
-                ) != MembersAgentComputerKnownState.Absent
-            }
-        }
-        key(message.id) {
-            AgentContextViewOverlay(
-                request =
-                    AgentContextViewRequest(
-                        agentId = message.authorId,
-                        messageId = message.id,
-                        agentName = agentName,
-                        agentAvatarWireValue = message.avatarWireValue,
-                        messageBody = message.body,
-                        createdAtLabel = createdAtLabel,
-                        channelName = channelName,
-                        serverId = currentServerId,
-                        viewerUserId = states.viewerUserId,
-                    ),
-                repository = repository,
-                onDismiss = { viewContextMessage = null },
-                onOpenComputer = onOpenContextComputer,
-                canOpenComputer = canOpenContextComputer,
             )
         }
     }

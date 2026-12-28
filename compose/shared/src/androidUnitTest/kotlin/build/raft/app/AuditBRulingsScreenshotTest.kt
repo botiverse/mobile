@@ -15,21 +15,6 @@ import build.raft.app.compat.pager.PageData
 import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
-import build.raft.app.data.AgentContextView
-import build.raft.app.data.AgentContextViewAnswer
-import build.raft.app.data.AgentContextViewCompaction
-import build.raft.app.data.AgentContextViewMessage
-import build.raft.app.data.AgentContextViewMessageRole
-import build.raft.app.data.AgentContextViewNamedRef
-import build.raft.app.data.AgentContextViewPart
-import build.raft.app.data.AgentContextViewSource
-import build.raft.app.data.AgentContextViewSourceKind
-import build.raft.app.data.AgentContextViewStatus
-import build.raft.app.data.AgentContextViewStatusEntry
-import build.raft.app.data.AgentContextViewStatusState
-import build.raft.app.data.AgentContextViewTokens
-import build.raft.app.data.AgentContextViewTrigger
-import build.raft.app.data.AgentContextViewVerification
 import build.raft.app.data.ArtifactKind
 import build.raft.app.data.SharedToAnswerState
 import build.raft.app.data.ToAnswerAddressee
@@ -53,11 +38,10 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * The rows Jasper's rulings on the #proj-mobile:#563 audit's B list changed (#proj-mobile:#566),
- * at a 412dp phone: the To-answer row's "Asks you" sticker (B3), the agent context's send step
- * (B7), the in-app browser head's tab count beside More (B8) and the mini window's head of window
- * buttons (B10). The image editor's text tool (B4) is in [ComposerImageEditorScreenshotTest], the
- * migration target pickers (B6) in [AgentMigrationTargetListScreenshotTest]. Verify / record as
- * [RaftRobolectricScreenshot].
+ * at a 412dp phone: the To-answer row's "Asks you" sticker (B3), the in-app browser head's tab
+ * count beside More (B8) and the mini window's head of window buttons (B10). The image editor's
+ * text tool (B4) is in [ComposerImageEditorScreenshotTest], the migration target pickers (B6) in
+ * [AgentMigrationTargetListScreenshotTest]. Verify / record as [RaftRobolectricScreenshot].
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -80,25 +64,6 @@ class AuditBRulingsScreenshotTest {
             )
         }
     }
-
-    @Test @Config(sdk = [34], qualifiers = "w412dp-h1600dp-xxhdpi")
-    fun contextSendStep() =
-        capture("audit.b.context-send-step") {
-            AgentContextViewPanelSurface(
-                request = contextRequest,
-                statusEntry = contextStatus,
-                answer = AgentContextViewAnswer.Ok(contextView, rawJson = "{}"),
-                viewedBy = null,
-                retrying = false,
-                isSidePanel = false,
-                onClose = {},
-                onRetry = {},
-                onCopyRaw = {},
-                onCopyText = {},
-                onCopyCallId = {},
-                timeContext = timeContext,
-            )
-        }
 
     @Test @Config(sdk = [34], qualifiers = "w412dp-h120dp-xxhdpi")
     fun browserTabCount() =
@@ -188,70 +153,5 @@ class AuditBRulingsScreenshotTest {
                 ),
             count = 2,
             status = ToAnswerStatus.Loaded,
-        )
-
-    private val contextRequest =
-        AgentContextViewRequest(
-            agentId = "agent-1",
-            messageId = "msg-1",
-            agentName = "Lagoon",
-            agentAvatarWireValue = null,
-            messageBody = "Shipped the View Context panel with web parity.",
-            createdAtLabel = "11:45",
-            channelName = "wg-mobile-sync",
-            serverId = "server-1",
-            viewerUserId = "user-me",
-        )
-
-    private val contextStatus =
-        AgentContextViewStatusEntry(
-            status =
-                AgentContextViewStatus(
-                    runtime = "claude-code",
-                    computer = AgentContextViewNamedRef("m-1", "Mac Studio"),
-                    computerOwner = AgentContextViewNamedRef("u-owner", "Artin"),
-                    retainedSince = "2026-11-01T00:00:00Z",
-                    retentionDays = 30,
-                    state = AgentContextViewStatusState.Available,
-                ),
-            atMillis = 1_000L,
-        )
-
-    private val contextView =
-        AgentContextView(
-            runtime = "claude-code",
-            model = "claude-opus-4-6",
-            sessionId = "sess-1",
-            requestAt = "2026-11-26T11:44:00Z",
-            messageId = "msg-1",
-            tokens = AgentContextViewTokens(input = 1000L, cacheRead = 500L, total = 1500L),
-            system = emptyList(),
-            tools = emptyList(),
-            messages =
-                listOf(
-                    AgentContextViewMessage(
-                        role = AgentContextViewMessageRole.User,
-                        parts = listOf(AgentContextViewPart.Text("Build View Context")),
-                    ),
-                    AgentContextViewMessage(
-                        role = AgentContextViewMessageRole.Assistant,
-                        parts =
-                            listOf(
-                                AgentContextViewPart.Text("Investigating the web contract."),
-                                AgentContextViewPart.ToolUse(
-                                    toolName = "Bash",
-                                    toolUseId = "call-send",
-                                    inputJson = "command: raft message send --target #wg-mobile-sync",
-                                    flatArguments = listOf("command" to "raft message send --target #wg-mobile-sync"),
-                                    summary = "raft message send",
-                                ),
-                            ),
-                    ),
-                ),
-            compaction = AgentContextViewCompaction.None,
-            trigger = AgentContextViewTrigger(messageIndex = 1, partIndex = 1, toolUseId = "call-send"),
-            redactions = emptyMap(),
-            source = AgentContextViewSource(kind = AgentContextViewSourceKind.Native, format = "anthropic", version = "1.25.15"),
-            verification = AgentContextViewVerification.Verified,
         )
 }

@@ -23,7 +23,6 @@ import build.raft.app.thread.resolveThreadJointSurface
 import build.raft.app.thread.threadInPlaceSelectionMenuAvailability
 import build.raft.app.thread.threadMessageMenuActions
 import build.raft.app.thread.threadMessageMenuCapabilities
-import build.raft.app.thread.threadMessageSupportsContextView
 import build.raft.app.thread.threadViewerIsGuest
 import build.raft.app.thread.toThreadNewMessageMenuActionAvailability
 import build.raft.app.thread.toThreadReplyMetadata
@@ -327,30 +326,7 @@ class ThreadMessageMenuParityTest {
     }
 
     @Test
-    fun contextViewIsHiddenOnJointSurfacesAndNonEligibleMessages() {
-        val agentMessage = message(authorKind = "agent")
-        assertTrue(threadMessageSupportsContextView(agentMessage))
-        assertTrue(threadMessageSupportsContextView(agentMessage, onJointSurface = false))
-        assertFalse(
-            threadMessageSupportsContextView(agentMessage, onJointSurface = true),
-            "joint channels, reply threads, and task conversations suppress View Context (web parity)"
-        )
-        assertFalse(threadMessageSupportsContextView(message(authorKind = "human")))
-        assertFalse(threadMessageSupportsContextView(message(authorKind = "agent", messageType = "System")))
-        assertFalse(
-            threadMessageSupportsContextView(
-                message(
-                    authorKind = "agent",
-                    externalAuthor = ExternalMessageAuthor(displayName = "Bridge Bot", provider = "slack", actorKind = "bot")
-                )
-            )
-        )
-        assertFalse(
-            threadMessageSupportsContextView(
-                message(authorKind = "agent", deliveryState = ThreadMessageDeliverySending)
-            )
-        )
-
+    fun resolveThreadJointSurfaceDetectsJointSurfaces() {
         assertFalse(
             resolveThreadJointSurface(
                 jointMessageSurface = false,

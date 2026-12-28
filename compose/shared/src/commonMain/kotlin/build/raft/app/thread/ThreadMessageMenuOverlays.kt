@@ -3,16 +3,12 @@ package build.raft.app.thread
 import build.raft.app.ThreadComposerQuoteInsert
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
 import build.raft.app.assistant.threadAssistantPanelWide
-import build.raft.app.members.LocalRaftJointActorSurface
 import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.app.RaftAgentStatusResolver
@@ -21,19 +17,16 @@ import build.raft.app.RaftTaskStatusMenuOverlay
 import build.raft.app.TaskBacklogReasonDialog
 import build.raft.app.TaskHandoffReasonDialog
 import build.raft.app.taskAssigneePickAsksHandoffReason
-import build.raft.app.data.AgentContextViewMenuEntryState
 import build.raft.app.data.RaftMessageAction
 import build.raft.app.data.RaftProductEvents
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.SharedMessageTranslationState
 import build.raft.app.data.SharedMessageTranslationStore
 import build.raft.app.data.TasksUnassignedAssigneeFilterId
-import build.raft.app.data.agentContextViewMenuEntryState
 import build.raft.app.data.taskStatusChoices
 import build.raft.app.data.taskStatusPickAsksBacklogReason
 import build.raft.app.data.tasksIdentityFilterId
 import build.raft.app.model.MemberProfile
-import build.raft.app.model.ServerId
 import build.raft.app.resources.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -326,42 +319,6 @@ internal fun ThreadMessageMenuOverlays(
                 inPlaceSelectionMenuHost?.contextMenuSelectionCopy = null
                 inPlaceSelectionMenuHost?.contextMenuLink = null
             }
-            val onJointSurface = LocalRaftJointActorSurface.current
-            val supportsContextView =
-                threadMessageSupportsContextView(message, onJointSurface = onJointSurface)
-            val contextViewServerId =
-                LocalThreadViewerServerId.current?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId)
-            val contextViewStatusStore = adaptiveSharedStores.agentContextViewStatusStore
-            LaunchedEffect(supportsContextView, contextViewStatusStore, message.authorId, contextViewServerId) {
-                if (supportsContextView) {
-                    contextViewStatusStore.loadStatus(
-                        agentId = message.authorId,
-                        serverId = contextViewServerId,
-                    )
-                }
-            }
-            val contextViewStatusEntries by contextViewStatusStore.entries.collectAsState()
-            val viewContextState =
-                if (supportsContextView) {
-                    agentContextViewMenuEntryState(
-                        contextViewStatusEntries[contextViewStatusStore.cacheKey(message.authorId, contextViewServerId)]
-                    )
-                } else {
-                    AgentContextViewMenuEntryState.Hidden
-                }
-            val onViewContext: () -> Unit = {
-                closeActionMenu()
-                onThreadEvent("openViewContext", message.id, null, null)
-            }
-            val onRetryViewContext: () -> Unit = {
-                coroutineScope.launch {
-                    contextViewStatusStore.loadStatus(
-                        agentId = message.authorId,
-                        serverId = contextViewServerId,
-                        force = true,
-                    )
-                }
-            }
             // A long press on a link in this message (artin, 1.24): the link's section leads the
             // menu, whichever menu shows (ThreadMessageLinkMenu.kt). Open is the link's own tap.
             val linkSection =
@@ -567,9 +524,6 @@ internal fun ThreadMessageMenuOverlays(
                     onSelectTextOpened = { trackLongPressMenuAction(message, RaftMessageAction.SelectText) },
                     onEmojiPickerOpened = { trackLongPressMenuAction(message, RaftMessageAction.OpenReactionPicker) },
                     link = linkSection,
-                    viewContextState = viewContextState,
-                    onViewContext = onViewContext,
-                    onRetryViewContext = onRetryViewContext,
                     followTarget = capabilities.followTarget,
                     onEditMessage = onEditMessage,
                     onDeleteMessage = onDeleteMessage,
@@ -621,9 +575,6 @@ internal fun ThreadMessageMenuOverlays(
                     onCopySelection = onCopySelection ?: {},
                     onQuote = actions.tools.onQuote,
                     link = linkSection,
-                    viewContextState = viewContextState,
-                    onViewContext = onViewContext,
-                    onRetryViewContext = onRetryViewContext,
                 )
             } else {
                 ThreadMessageActionMenu(
@@ -729,9 +680,6 @@ internal fun ThreadMessageMenuOverlays(
                     // botiverse/slock #16252: web MessageItem counts its menu's Quote too.
                     onQuoteChosen = { trackLongPressMenuAction(message, RaftMessageAction.Quote) },
                     link = linkSection,
-                    viewContextState = viewContextState,
-                    onViewContext = onViewContext,
-                    onRetryViewContext = onRetryViewContext,
                     followTarget = capabilities.followTarget,
                     diagnosticsLogger = diagnosticsLogger,
                     onEditMessage = onEditMessage,

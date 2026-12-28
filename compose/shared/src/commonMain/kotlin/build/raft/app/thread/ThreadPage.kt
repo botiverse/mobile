@@ -3244,7 +3244,6 @@ private fun SharedThreadRouteContentContent(
             markdownRefOpenStore.state.map { it.busyActionId }.distinctUntilChanged()
         }.collectAsState(markdownRefOpenStore.state.value.busyActionId)
     val textSelectionMessageState = remember(threadInstanceKey) { mutableStateOf<RaftThreadMessageItem?>(null) }
-    val viewContextMessageState = remember(threadInstanceKey) { mutableStateOf<RaftThreadMessageItem?>(null) }
     val createAgentDialogStateHolder = remember(threadInstanceKey) { mutableStateOf<ThreadCreateAgentActionDialogState?>(null) }
     val migrateAgentDialogStateHolder = remember(threadInstanceKey) { mutableStateOf<ThreadMigrateAgentActionDialogState?>(null) }
     val createAgentComputerServerIdState =
@@ -4835,7 +4834,6 @@ private fun SharedThreadRouteContentContent(
     val threadRouteDialogStates =
         ThreadRouteDialogStates(
             textSelectionMessage = textSelectionMessageState,
-            viewContextMessage = viewContextMessageState,
             attachmentCommentsDialogState = attachmentCommentsDialogStateHolder,
             installAppDialogState = installAppDialogStateHolder,
             createAgentDialogState = createAgentDialogStateHolder,
@@ -4900,7 +4898,6 @@ private fun SharedThreadRouteContentContent(
             pendingThreadFollowMessageIdsState = pendingThreadFollowMessageIdsState,
             markdownRefOpenStore = markdownRefOpenStore,
             textSelectionMessageState = textSelectionMessageState,
-            viewContextMessageState = viewContextMessageState,
             createAgentDialogStateHolder = createAgentDialogStateHolder,
             migrateAgentDialogStateHolder = migrateAgentDialogStateHolder,
             channelActionDialogStates = threadRouteActionCards.channelActionDialogStates,
@@ -4943,14 +4940,6 @@ private fun SharedThreadRouteContentContent(
             settingsPageLinkKey = settingsPageLinkKey,
             haptics = routeHaptics,
             threadLimitLocked = threadLimitLocked,
-            onJointSurface =
-                resolveThreadJointSurface(
-                    jointMessageSurface = jointMessageSurface,
-                    taskChannelType = taskConversation.task?.channelType,
-                    taskParentChannelId = taskConversation.parentChannelId,
-                    currentServerId = currentServerId,
-                    conversationIdentityProvider = data.conversationIdentityProvider,
-                ),
         )
     val threadRouteEventHandler = buildThreadRouteEventHandler()
     ThreadSyncCorePrefetchRefreshEffect(

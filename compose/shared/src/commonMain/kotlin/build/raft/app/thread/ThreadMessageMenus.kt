@@ -96,7 +96,6 @@ import build.raft.designsystem.components.RaftMessageItemToolbarDefaults
 import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.components.raftPointerHoverPosition
-import build.raft.app.data.AgentContextViewMenuEntryState
 import androidx.compose.ui.platform.testTag
 import build.raft.designsystem.theme.RaftPointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -170,20 +169,11 @@ internal fun ThreadNewMessageMenu(
     onQuote: () -> Unit = {},
     /** A long press on a link opened the menu: that link's section on top (ThreadMessageLinkMenu.kt). */
     link: ThreadMessageLinkMenuSection? = null,
-    viewContextState: AgentContextViewMenuEntryState = AgentContextViewMenuEntryState.Hidden,
-    onViewContext: () -> Unit = {},
-    onRetryViewContext: () -> Unit = {},
 ) {
     val density = LocalDensity.current
     val secondaryRowCount = if (availability.secondaryTools().isEmpty()) 0 else 1
     val linkSectionHeight =
         if (link == null) 0.dp else ThreadMessageLinkMenuUrlRowHeight + ThreadNewMessageMenuToolRowHeight + RaftAppStroke.Thin
-    val viewContextSectionHeight =
-        when (viewContextState) {
-            AgentContextViewMenuEntryState.Hidden -> 0.dp
-            AgentContextViewMenuEntryState.ShowOpen -> 40.dp + RaftAppStroke.Thin
-            is AgentContextViewMenuEntryState.ShowRetry -> 58.dp + RaftAppStroke.Thin
-        }
     val contentSize =
         with(density) {
             Size(
@@ -193,7 +183,6 @@ internal fun ThreadNewMessageMenu(
                         ThreadNewMessageMenuReactionRowHeight +
                             RaftAppStroke.Thin +
                             ThreadNewMessageMenuToolRowHeight * (1 + secondaryRowCount) +
-                            viewContextSectionHeight +
                             ThreadNewMessageMenuMoreOverlayHeight +
                             ThreadNewMessageMenuVerticalPadding * 2 +
                             linkSectionHeight
@@ -233,9 +222,6 @@ internal fun ThreadNewMessageMenu(
             onCopySelection = onCopySelection,
             onQuote = onQuote,
             link = link,
-            viewContextState = viewContextState,
-            onViewContext = onViewContext,
-            onRetryViewContext = onRetryViewContext,
         )
     }
 }
@@ -264,9 +250,6 @@ internal fun ThreadNewMessageMenuChrome(
     onQuote: () -> Unit = {},
     /** A long press on a link opened the menu: that link's section on top (ThreadMessageLinkMenu.kt). */
     link: ThreadMessageLinkMenuSection? = null,
-    viewContextState: AgentContextViewMenuEntryState = AgentContextViewMenuEntryState.Hidden,
-    onViewContext: () -> Unit = {},
-    onRetryViewContext: () -> Unit = {},
 ) {
     val callbacks =
         ThreadNewMessageMenuToolCallbacks(
@@ -333,44 +316,6 @@ internal fun ThreadNewMessageMenuChrome(
                     callbacks = callbacks,
                     availability = menuAvailability
                 )
-            }
-            // Trailing View Context group for agent messages (botiverse/slock #12980, #14072, #14560).
-            if (!menuAvailability.selectionContext && viewContextState != AgentContextViewMenuEntryState.Hidden) {
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp)
-                            .height(RaftAppStroke.Thin)
-                            .background(RaftColor.BorderHairline)
-                )
-                when (viewContextState) {
-                    AgentContextViewMenuEntryState.ShowOpen -> {
-                        RaftMenuItem(
-                            text = stringResource(Res.string.thread_action_view_context),
-                            onClick = onViewContext,
-                            modifier = Modifier.testTag(THREAD_MESSAGE_MENU_VIEW_CONTEXT_TAG),
-                            leadingIcon = { RaftSlotIcon(RaftLucideIconName.FileScan) },
-                        )
-                    }
-                    is AgentContextViewMenuEntryState.ShowRetry -> {
-                        RaftMenuItem(
-                            text = stringResource(Res.string.thread_action_view_context_retry),
-                            description = stringResource(Res.string.thread_action_view_context_check_failed),
-                            onClick = onRetryViewContext,
-                            modifier = Modifier.testTag(THREAD_MESSAGE_MENU_VIEW_CONTEXT_RETRY_TAG),
-                            enabled = !viewContextState.retrying,
-                            leadingIcon = { RaftSlotIcon(RaftLucideIconName.RefreshCw) },
-                            trailingIcon =
-                                if (viewContextState.retrying) {
-                                    { RaftSpinner(size = RaftSpinnerSize.Xs) }
-                                } else {
-                                    null
-                                },
-                        )
-                    }
-                    AgentContextViewMenuEntryState.Hidden -> Unit
-                }
             }
             // A selection menu has no "More": its message actions are all on the two rows.
             if (!menuAvailability.selectionContext) {
@@ -646,9 +591,6 @@ internal fun ThreadMessageActionMenu(
     onQuoteChosen: () -> Unit = {},
     /** A long press on a link opened the menu: that link's section on top (ThreadMessageLinkMenu.kt). */
     link: ThreadMessageLinkMenuSection? = null,
-    viewContextState: AgentContextViewMenuEntryState = AgentContextViewMenuEntryState.Hidden,
-    onViewContext: () -> Unit = {},
-    onRetryViewContext: () -> Unit = {},
     followTarget: ThreadMessageMenuFollowTarget? = null,
     diagnosticsLogger: (String) -> Unit = {},
     /** Edit / Delete of a sent message (`message_edit_delete_v0`); null hides each. */
@@ -711,9 +653,6 @@ internal fun ThreadMessageActionMenu(
             quoteIntoComposer,
             onQuoteChosen,
             onDismiss,
-            viewContextState,
-            onViewContext,
-            onRetryViewContext,
             followTarget,
             onEditMessage != null,
             onDeleteMessage != null,
@@ -770,9 +709,6 @@ internal fun ThreadMessageActionMenu(
                         }
                     }
                 },
-                viewContextState = viewContextState,
-                onViewContext = onViewContext,
-                onRetryViewContext = onRetryViewContext,
                 followTarget = followTarget,
                 onEditMessage = onEditMessage,
                 onDeleteMessage = onDeleteMessage,
@@ -822,10 +758,10 @@ internal fun ThreadMessageActionMenu(
         viewportGapPx = viewportGapPx,
         onDismiss = onDismiss,
         shellRequestId = { pageRootAnchor ->
-            "thread-message-${message.id}-${pageRootAnchor?.hashCode() ?: 0}-${actions.size}-${viewContextState.hashCode()}"
+            "thread-message-${message.id}-${pageRootAnchor?.hashCode() ?: 0}-${actions.size}"
         },
         shellItems = shellItems,
-        shellContentKey = listOf(showReactionActions, showAddReaction, link?.url, viewContextState),
+        shellContentKey = listOf(showReactionActions, showAddReaction, link?.url),
         keepsHostKeyboard = true,
         shellContent = { onSelected ->
             // The shell host composes this in its own page. Decode the reaction atlas
