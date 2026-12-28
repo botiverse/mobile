@@ -16,11 +16,13 @@ import build.raft.app.data.RaftMessageDisplayPrefsStore
 import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.StoredAuthUser
+import build.raft.app.data.ThreadSnapshot
 import build.raft.app.data.raftLongMessageCollapseOverrideKey
 import build.raft.app.data.raftLongMessageCollapseParseOverride
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.ConversationPermissions
+import build.raft.app.model.ConversationSummary
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
@@ -53,6 +55,8 @@ import build.raft.app.thread.raftLongMessageMayExceedCollapseThreshold
 import build.raft.app.thread.raftLongMessageSearchHitInBody
 import build.raft.app.thread.raftLongMessageToggleScrollPlan
 import build.raft.app.thread.selectStickyCollapseTarget
+import build.raft.app.thread.toRaftThreadPayload
+import build.raft.app.thread.withContentSliceFrom
 import build.raft.app.thread.threadQuoteReplyBlocksFromRenderSegments
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -639,6 +643,99 @@ class RaftLongMessageCollapseTest {
                 joined = true,
             ).longMessageCollapseConversationId(homeContent = null, knownLounges = knownLounges)
         )
+    }
+
+    @Test
+    fun syntheticThreadOrTaskLoadedOntoBareChannelSurfaceFailsClosedForDisplaySettings() {
+        val bareChannelBase =
+            RaftThreadScreenPayload(
+                status = "loading",
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                channelKind = RaftThreadSurfaceKind.Channel,
+                sourceThreadId = "thread-sub-1",
+                streamChannelId = "thread-sub-1",
+                joined = true,
+                canonicalAccessKnown = true,
+            )
+        val syntheticThreadSnapshot =
+            ThreadSnapshot(
+                conversation =
+                    ConversationSummary(
+                        threadId = ThreadId("thread-sub-1"),
+                        channelId = ChannelId("thread-sub-1"),
+                        channelType = RaftThreadSurfaceKind.ReplyThread,
+                        kind = ConversationKind.Thread,
+                        name = "thread-sub-1",
+                        joined = false,
+                        membershipKnown = false,
+                    ),
+                messages = emptyList(),
+            )
+        val mappedPatch = syntheticThreadSnapshot.toRaftThreadPayload(bareChannelBase, currentUserId = "u1")
+        assertEquals(RaftThreadSurfaceKind.ReplyThread, mappedPatch.channelKind)
+        assertFalse(mappedPatch.canonicalAccessKnown)
+
+        // Merging the loaded synthetic-thread patch onto the bare-channel base must adopt both
+        // `channelKind = "thread"` and `canonicalAccessKnown = false` so message-display-settings
+        // fails closed and nested reply actions stay disabled.
+        val mergedThread = bareChannelBase.withContentSliceFrom(mappedPatch)
+        assertEquals(RaftThreadSurfaceKind.ReplyThread, mergedThread.channelKind)
+        assertFalse(mergedThread.canonicalAccessKnown)
+        assertFalse(mergedThread.showReplyActions)
+        assertNull(mergedThread.longMessageCollapseConversationId())
+
+        // Even if `canonicalAccessKnown` were true, `channelKind == "thread"` still fails closed
+        // without a parent channel and never sends the thread's own id.
+        assertNull(
+            mergedThread.copy(canonicalAccessKnown = true, joined = true).longMessageCollapseConversationId()
+        )
+        assertEquals(
+            "parent-chan-1",
+            mergedThread.copy(
+                canonicalAccessKnown = true,
+                joined = true,
+                parentChannelId = "parent-chan-1",
+            ).longMessageCollapseConversationId()
+        )
+
+        // Same adoption guard when a task conversation loads onto a bare Channel base.
+        val bareTaskBase = bareChannelBase.copy(sourceThreadId = "task-sub-1", streamChannelId = "task-sub-1")
+        val taskPatch =
+            bareTaskBase.copy(
+                status = "content",
+                channelKind = RaftTaskConversationChannelKind,
+                canonicalAccessKnown = false,
+            )
+        val mergedTask = bareTaskBase.withContentSliceFrom(taskPatch)
+        assertEquals(RaftTaskConversationChannelKind, mergedTask.channelKind)
+        assertFalse(mergedTask.canonicalAccessKnown)
+        assertNull(mergedTask.longMessageCollapseConversationId())
+
+        // An already-typed, settled task conversation must NOT downgrade canonicalAccessKnown on
+        // a background content refresh whose parent detail fetch transiently failed.
+        val settledTask =
+            bareTaskBase.copy(
+                status = "content",
+                channelKind = RaftTaskConversationChannelKind,
+                canonicalAccessKnown = true,
+            )
+        val transientTaskRefresh = settledTask.withContentSliceFrom(taskPatch)
+        assertEquals(RaftTaskConversationChannelKind, transientTaskRefresh.channelKind)
+        assertTrue(transientTaskRefresh.canonicalAccessKnown)
+
+        // A durable stand-in jump island (`durableLastKnown = true`, default `canonicalAccessKnown = true`)
+        // must neither forge `canonicalAccessKnown = true` nor adopt sub-conversation channelKind.
+        val durableIslandPatch =
+            bareChannelBase.copy(
+                status = "content",
+                channelKind = RaftThreadSurfaceKind.ReplyThread,
+                durableLastKnown = true,
+                canonicalAccessKnown = true,
+            )
+        val withDurableOnUnsettled =
+            bareChannelBase.copy(canonicalAccessKnown = false).withContentSliceFrom(durableIslandPatch)
+        assertEquals(RaftThreadSurfaceKind.Channel, withDurableOnUnsettled.channelKind)
+        assertFalse(withDurableOnUnsettled.canonicalAccessKnown)
     }
 
     // --- forward bundle preview (kept from the old text preview) ---------------------------

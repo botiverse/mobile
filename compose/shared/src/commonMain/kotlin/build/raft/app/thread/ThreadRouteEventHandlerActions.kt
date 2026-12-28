@@ -571,7 +571,13 @@ internal fun ThreadRouteEventHandler.handleOpenCommentHost(itemId: String): Unit
 internal fun ThreadRouteEventHandler.handleOpenMarkdownUrl(itemId: String) {
                     val open = raftMarkdownUrlOpen(itemId, sharedStores.apiEnvironmentStore.current().webUrl)
                     val serverId = currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)
-                    if (open.target != null && open.opensOnThisPage { channelId -> serverId?.let { conversationIdentityProvider?.resolveProjection(it, channelId) } != null }) {
+                    if (
+                        open.target != null &&
+                        open.opensOnThisPage { channelId ->
+                            serverId?.let { conversationIdentityProvider?.resolveProjection(it, channelId) }
+                                .isTopLevelConversationProjection(expectedChannelId = channelId)
+                        }
+                    ) {
                         openThreadWebLinkTargetInApp(open.target)
                     } else {
                         // Any other Raft link (a conversation the shell resolves, a page without a

@@ -5,6 +5,7 @@ import build.raft.app.data.ThreadAttachmentCommentItem
 import build.raft.app.data.ThreadAttachmentCommentsPage
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.SharedConversationDirectoryState
+import build.raft.app.data.toSharedConversationDirectoryState
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.ExternalMentionSpan
 import build.raft.app.model.ExternalMessageAuthor
@@ -517,7 +518,8 @@ internal data class RaftThreadWebLinkTarget(
     val channelId: String,
     val messageId: String? = null,
     val routeKind: String = RaftThreadSurfaceKind.Channel,
-    val threadParentMessageId: String? = null
+    val threadParentMessageId: String? = null,
+    val threadChannelId: String? = null,
 )
 
 internal fun RaftThreadWebLinkTarget.resolveMarkdownOpenRequest(
@@ -525,29 +527,85 @@ internal fun RaftThreadWebLinkTarget.resolveMarkdownOpenRequest(
     conversationDirectory: SharedConversationDirectoryState
 ): HomeMessageOpenRequest? {
     val parentMessage = threadParentMessageId?.takeIf { it.isNotBlank() }
+    val streamChannelId = threadChannelId?.takeIf { it.isNotBlank() }
     val routeConversationKind =
         when (routeKind) {
             RaftThreadSurfaceKind.Channel -> ConversationKind.Channel
             RaftThreadSurfaceKind.DirectMessage -> ConversationKind.DirectMessage
             else -> null
         }
-    val kind =
-        ConversationKind.Thread.takeIf { parentMessage != null }
-            ?: routeConversationKind
+    val replyProjection =
+        if (parentMessage == null && channelId.isNotBlank()) {
+            conversationDirectory.resolve(channelId)
+                ?.takeIf { it.isReplyThreadProjectionFor(channelId) }
+        } else {
+            null
+        }
+    val effectiveDirectory =
+        if (replyProjection != null) {
+            val projectedParent =
+                replyProjection.parentChannelId
+                    ?.let(conversationDirectory::resolve)
+                    ?.takeIf { it.isTopLevelConversationProjection(expectedChannelId = replyProjection.parentChannelId) }
+            listOfNotNull(replyProjection, projectedParent).toSharedConversationDirectoryState()
+        } else if (parentMessage != null) {
+            val matchingReply =
+                streamChannelId
+                    ?.let(conversationDirectory::resolve)
+                    ?.takeIf {
+                        it.isReplyThreadProjectionFor(streamChannelId) &&
+                            it.parentChannelId == channelId &&
+                            it.parentMessageId == parentMessage
+                    }
+            val matchingParent =
+                channelId.takeIf { it.isNotBlank() }
+                    ?.let(conversationDirectory::resolve)
+                    ?.takeIf { it.isTopLevelConversationProjection(expectedChannelId = channelId) }
+            listOfNotNull(matchingReply, matchingParent).toSharedConversationDirectoryState()
+        } else {
+            val matchingTopLevel =
+                channelId.takeIf { it.isNotBlank() }
+                    ?.let(conversationDirectory::resolve)
+                    ?.takeIf { it.isTopLevelConversationProjection(expectedChannelId = channelId) }
+            listOfNotNull(matchingTopLevel).toSharedConversationDirectoryState()
+        }
     val sourceIdentity =
-        ConversationOpenSourceMessageIdentity(
-            source = ConversationOpenSource.Markdown,
-            messageId = messageId?.takeIf { it.isNotBlank() },
-            channelId = channelId.takeIf { it.isNotBlank() },
-            parentChannelId = channelId.takeIf { parentMessage != null && it.isNotBlank() },
-            parentMessageId = parentMessage,
-            conversationKind = kind,
-            // The canonical permalink path is typed identity, not a guessed fallback.
-            // Preserve its channel/dm kind so #855 can rebuild safely when the local
-            // conversation directory has not hydrated this target yet.
-            parentConversationKind = routeConversationKind.takeIf { parentMessage != null }
-        )
-    return (resolveOpenRequest(serverId, sourceIdentity, conversationDirectory)
+        if (replyProjection != null) {
+            val projectedParentChannelId = replyProjection.parentChannelId
+            val projectedParentKind =
+                projectedParentChannelId
+                    ?.let(effectiveDirectory::resolve)
+                    ?.takeIf { it.isTopLevelConversationProjection(expectedChannelId = projectedParentChannelId) }
+                    ?.conversationKind
+            ConversationOpenSourceMessageIdentity(
+                source = ConversationOpenSource.Markdown,
+                messageId = messageId?.takeIf { it.isNotBlank() },
+                channelId = replyProjection.canonicalChannelId.takeIf { it.isNotBlank() } ?: channelId,
+                threadChannelId = replyProjection.canonicalChannelId.takeIf { it.isNotBlank() } ?: channelId,
+                parentChannelId = projectedParentChannelId,
+                parentMessageId = replyProjection.parentMessageId,
+                conversationKind = ConversationKind.Thread,
+                parentConversationKind = projectedParentKind,
+            )
+        } else {
+            val kind =
+                ConversationKind.Thread.takeIf { parentMessage != null }
+                    ?: routeConversationKind
+            ConversationOpenSourceMessageIdentity(
+                source = ConversationOpenSource.Markdown,
+                messageId = messageId?.takeIf { it.isNotBlank() },
+                channelId = if (parentMessage != null) streamChannelId ?: channelId.takeIf { it.isNotBlank() } else channelId.takeIf { it.isNotBlank() },
+                threadChannelId = streamChannelId.takeIf { parentMessage != null },
+                parentChannelId = channelId.takeIf { parentMessage != null && it.isNotBlank() },
+                parentMessageId = parentMessage,
+                conversationKind = kind,
+                // The canonical permalink path is typed identity, not a guessed fallback.
+                // Preserve its channel/dm kind so #855 can rebuild safely when the local
+                // conversation directory has not hydrated this target yet.
+                parentConversationKind = routeConversationKind.takeIf { parentMessage != null }
+            )
+        }
+    return (resolveOpenRequest(serverId, sourceIdentity, effectiveDirectory)
         as? ConversationOpenResolution.Resolved)
         ?.request
 }

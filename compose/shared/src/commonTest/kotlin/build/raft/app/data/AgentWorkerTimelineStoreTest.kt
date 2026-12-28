@@ -465,6 +465,24 @@ class AgentWorkerTimelineStoreTest {
         assertEquals(AgentWorkerMessageTarget(channelId = "chan-9", messageId = "msg-111"), target.data)
         assertEquals(listOf("before" to "0", "after" to "0"), network.requests[4].query)
 
+        network.respond(
+            "GET",
+            "messages/context/msg-reply-1",
+            200,
+            """{"channelId":"thread-7","targetMessageId":"msg-reply-1","canonicalTarget":{"kind":"thread","channelId":"chan-9","messageId":"msg-reply-1","threadParentMessageId":"parent-1","threadChannelId":"thread-7"},"messages":[{"id":"msg-reply-1","seq":2,"channelId":"thread-7","senderType":"agent","senderId":"agent-1","senderName":"Bot","messageType":"chat","content":"done","createdAt":"2026-11-25T08:00:02.000Z"}]}""",
+        )
+        val threadTarget = assertIs<DataResult.Content<AgentWorkerMessageTarget>>(api.resolveMessageTarget("msg-reply-1"))
+        assertEquals(
+            AgentWorkerMessageTarget(
+                channelId = "thread-7",
+                messageId = "msg-reply-1",
+                threadParentChannelId = "chan-9",
+                threadParentMessageId = "parent-1",
+                threadChannelId = "thread-7",
+            ),
+            threadTarget.data,
+        )
+
         assertIs<DataResult.Empty>(api.resolveMessageTarget("msg-404"))
     }
 

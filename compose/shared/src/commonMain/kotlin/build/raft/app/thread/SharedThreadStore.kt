@@ -3785,10 +3785,15 @@ internal class SharedThreadStore(
                                                 if (
                                                     resolvingInitialAccess &&
                                                     result is DataResult.Content &&
-                                                    payload.surfaceKind != RaftThreadSurfaceKind.ReplyThread &&
-                                                    nextPayload.canonicalAccessKnown
+                                                    payload.surfaceKind != RaftThreadSurfaceKind.ReplyThread
                                                 ) {
-                                                    payload.withCanonicalConversationAccessFrom(nextPayload)
+                                                    if (nextPayload.canonicalAccessKnown) {
+                                                        payload.withCanonicalConversationAccessFrom(nextPayload)
+                                                    } else if (!currentState.canonicalAccessResolved) {
+                                                        payload.copy(canonicalAccessKnown = false)
+                                                    } else {
+                                                        payload
+                                                    }
                                                 } else {
                                                     payload
                                                 }

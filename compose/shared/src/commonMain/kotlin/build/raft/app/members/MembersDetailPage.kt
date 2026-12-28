@@ -28,6 +28,8 @@ import build.raft.app.thread.RaftThreadWebLinkTarget
 import build.raft.app.thread.THREAD_PAGE
 import build.raft.app.thread.dispatch
 import build.raft.app.thread.icon
+import build.raft.app.thread.isReplyThreadProjectionFor
+import build.raft.app.thread.isTopLevelConversationProjection
 import build.raft.app.thread.memberDetailIdentity
 import build.raft.app.thread.resolveMarkdownOpenRequest
 import build.raft.app.thread.toRaftThreadWebLinkTarget
@@ -60,11 +62,16 @@ import build.raft.app.data.AgentSubagentStopStore
 import build.raft.app.data.AgentTurnStopStore
 import build.raft.app.data.AgentWorkerTimelineIntent
 import build.raft.app.data.AgentWorkerTimelineStore
+import build.raft.app.data.AgentWorkerMessageTarget
 import build.raft.app.data.AgentScreenIntent
 import build.raft.app.data.AgentScreenStore
 import build.raft.app.data.AgentWorkersIntent
 import build.raft.app.data.AgentWorkersStore
 import build.raft.app.data.RaftAgentControlsApi
+import build.raft.app.data.RaftDraftChannelPlace
+import build.raft.app.data.RaftNetworkClient
+import build.raft.app.data.parseRaftDraftChannelPlace
+import build.raft.app.data.percentEncode
 import build.raft.app.data.AgentArchiveWorkspaceChoice
 import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.AgentIssueReportRepository
@@ -134,6 +141,7 @@ import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
+import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
 import build.raft.app.model.RaftTimeContext
@@ -178,6 +186,7 @@ import build.raft.app.compat.module.CodecModule
 import build.raft.app.compat.json.JSONArray
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.Pager
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import build.raft.app.data.map
 import kotlinx.coroutines.launch
@@ -185,6 +194,8 @@ import androidx.compose.ui.semantics.selected
 import build.raft.app.AgentMigrationComputerAgents
 import build.raft.app.AgentRuntimeErrorKind
 import build.raft.app.ComputerRuntimeAuthHost
+import build.raft.app.JointChannelKindWireValue
+import build.raft.app.normalizedThreadChannelKind
 import build.raft.app.LocalRaftArtifactOpenStoreScope
 import build.raft.app.LocalRaftTimeContextProvider
 import build.raft.app.MemberDetailAccessMode
@@ -197,6 +208,7 @@ import build.raft.app.RaftColor
 import build.raft.app.RaftContentLucideIcon
 import build.raft.app.RaftExternalAgentCreateHost
 import build.raft.app.RaftLucideIconName
+import build.raft.app.RaftTaskConversationChannelKind
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.RaftTimeCapabilities
 import build.raft.app.RaftTimeContextProvider
@@ -208,6 +220,11 @@ import build.raft.app.ThreadLaunchConversationIdentity
 import build.raft.app.WireThreadLaunchPayload
 import build.raft.app.agentMigrationAgentsByMachine
 import build.raft.app.agentTypedRuntimeErrorKind
+import build.raft.app.buildThreadLaunchConversationIdentity
+import build.raft.app.taskConversationLaunchIdentity
+import build.raft.app.threadChannelKindWireValue
+import build.raft.app.threadParentSurfaceKindOrNull
+import kotlinx.coroutines.CancellationException
 import build.raft.designsystem.components.RaftEmptyState
 import build.raft.designsystem.components.RaftEmptyStateDefaults
 
@@ -1970,32 +1987,29 @@ internal fun MemberDetailPageContent(
                                 provider.bridge.toast(removeFromSettings)
                             },
                             onOpenUrl = { linkNavigator.open(it) },
-                            onOpenReminderMessage = { permalink ->
-                                pager.openMembersReminderMessage(
-                                    permalink = permalink,
+                            onOpenReminderMessage =
+                                rememberMemberDetailReminderMessageOpener(
+                                    pager = pager,
+                                    provider = provider,
                                     server = current.viewerServer,
-                                    conversationIdentityProvider = provider.conversationIdentityProvider,
-                                    storeScope = provider.storeScope,
-                                    timeContext = timeContextProvider.current ?: timeContext,
+                                    timeContextProvider = timeContextProvider,
+                                    fallbackTimeContext = timeContext,
+                                    scope = routeScope,
                                     onOpenExternal = {
                                         linkNavigator.openMembersReminderForceExternalFallback(it)
                                     },
                                     unavailableMessage = reminderOpenError,
-                                    onUnavailableAction = { provider.bridge.toast(it) }
-                                )
-                            },
-                            onOpenActivityMessage = { channelId, messageId ->
-                                pager.openMembersMessageTarget(
-                                    target = RaftThreadWebLinkTarget(channelId = channelId, messageId = messageId),
-                                    messageId = messageId,
+                                ),
+                            onOpenActivityMessage =
+                                rememberMemberDetailActivityMessageOpener(
+                                    pager = pager,
+                                    provider = provider,
                                     server = current.viewerServer,
-                                    conversationIdentityProvider = provider.conversationIdentityProvider,
-                                    storeScope = provider.storeScope,
-                                    timeContext = timeContextProvider.current ?: timeContext,
+                                    timeContextProvider = timeContextProvider,
+                                    fallbackTimeContext = timeContext,
+                                    scope = routeScope,
                                     unavailableMessage = reminderOpenError,
-                                    onUnavailableAction = { provider.bridge.toast(it) }
-                                )
-                            },
+                                ),
                             onOpenWorkerTimelineMessage =
                                 rememberMemberDetailWorkerTimelineMessageOpener(
                                     pager = pager,
@@ -2335,20 +2349,19 @@ internal fun MemberDetailPageContent(
                         }) else null,
                         promotingGuest = promoting,
                         onOpenUrl = { linkNavigator.open(it) },
-                        onOpenReminderMessage = { permalink ->
-                            pager.openMembersReminderMessage(
-                                permalink = permalink,
+                        onOpenReminderMessage =
+                            rememberMemberDetailReminderMessageOpener(
+                                pager = pager,
+                                provider = provider,
                                 server = current.viewerServer,
-                                conversationIdentityProvider = provider.conversationIdentityProvider,
-                                storeScope = provider.storeScope,
-                                timeContext = timeContextProvider.current ?: timeContext,
+                                timeContextProvider = timeContextProvider,
+                                fallbackTimeContext = timeContext,
+                                scope = routeScope,
                                 onOpenExternal = {
                                     linkNavigator.openMembersReminderForceExternalFallback(it)
                                 },
                                 unavailableMessage = reminderOpenError,
-                                onUnavailableAction = { provider.bridge.toast(it) }
-                            )
-                        },
+                            ),
                         onUnavailableAction = { bridge.toast(it) },
                         onOpenCreatedAgent = { agent ->
                             val pageData =
@@ -2497,35 +2510,22 @@ internal fun RaftLinkNavigator.openMembersReminderForceExternalFallback(
 ): RaftLinkOpenDecision =
     open(rawUrl, RaftLinkOpenIntent.ForceExternal)
 
-private fun Pager.openMembersReminderMessage(
-    permalink: String,
+internal fun Pager.openMembersThreadLaunchPayload(
+    launchPayload: WireThreadLaunchPayload?,
     server: ServerSummary,
-    conversationIdentityProvider: build.raft.app.data.SharedConversationIdentityProvider?,
     storeScope: RaftShellStoreScope,
-    timeContext: RaftTimeContext,
-    onOpenExternal: (String) -> Unit,
     unavailableMessage: String,
-    onUnavailableAction: (String) -> Unit
+    onUnavailableAction: (String) -> Unit,
 ) {
-    val target = permalink.toRaftThreadWebLinkTarget()
-    if (target == null) {
-        onOpenExternal(permalink)
-        return
-    }
-    val messageId = target.messageId?.takeIf { it.isNotBlank() }
-    if (messageId == null) {
+    if (launchPayload == null) {
         onUnavailableAction(unavailableMessage)
         return
     }
-    openMembersMessageTarget(
-        target = target,
-        messageId = messageId,
-        server = server,
-        conversationIdentityProvider = conversationIdentityProvider,
-        storeScope = storeScope,
-        timeContext = timeContext,
-        unavailableMessage = unavailableMessage,
-        onUnavailableAction = onUnavailableAction
+    openRaftPage(
+        pageName = THREAD_PAGE,
+        pageData = launchPayload.toThreadPageData().withRaftConversationServer(server.id.value),
+        storeScopeOverride = storeScope,
+        onMissingScope = { onUnavailableAction(unavailableMessage) }
     )
 }
 
@@ -2547,15 +2547,12 @@ internal fun Pager.openMembersMessageTarget(
             server = server,
             conversationIdentityProvider = conversationIdentityProvider
         )
-            ?: run {
-                onUnavailableAction(unavailableMessage)
-                return
-            }
-    openRaftPage(
-        pageName = THREAD_PAGE,
-        pageData = launchPayload.toThreadPageData().withRaftConversationServer(server.id.value),
-        storeScopeOverride = storeScope,
-        onMissingScope = { onUnavailableAction(unavailableMessage) }
+    openMembersThreadLaunchPayload(
+        launchPayload = launchPayload,
+        server = server,
+        storeScope = storeScope,
+        unavailableMessage = unavailableMessage,
+        onUnavailableAction = onUnavailableAction,
     )
 }
 
@@ -2682,8 +2679,26 @@ internal fun RaftThreadWebLinkTarget.toMembersReminderThreadLaunchPayload(
 ): WireThreadLaunchPayload? {
     val instanceId = "members-reminder-${channelId}-${messageId}"
     val serverId = server.id.value.takeIf { it.isNotBlank() } ?: return null
+    val resolvedProjection =
+        conversationIdentityProvider?.resolveProjection(server.id, channelId)
+            ?.takeIf { projection ->
+                projection.isTopLevelConversationProjection(expectedChannelId = channelId) ||
+                    (
+                        threadParentMessageId.isNullOrBlank() &&
+                            projection.isReplyThreadProjectionFor(channelId)
+                        )
+            }
+    val parentProjection =
+        resolvedProjection
+            ?.takeIf { it.isReplyThreadProjectionFor(channelId) }
+            ?.parentChannelId
+            ?.takeIf { it.isNotBlank() }
+            ?.let { parentId ->
+                conversationIdentityProvider?.resolveProjection(server.id, parentId)
+                    ?.takeIf { it.isTopLevelConversationProjection(expectedChannelId = parentId) }
+            }
     val providerDirectory =
-        listOfNotNull(conversationIdentityProvider?.resolveProjection(server.id, channelId))
+        listOfNotNull(resolvedProjection, parentProjection)
             .toSharedConversationDirectoryState()
     val directory =
         listOf(conversationDirectory, providerDirectory).mergedSharedConversationDirectoryState()
@@ -2693,6 +2708,287 @@ internal fun RaftThreadWebLinkTarget.toMembersReminderThreadLaunchPayload(
         timeContext = timeContext,
         anchorMessageId = request.anchorMessageId ?: messageId,
         instanceIdOverride = instanceId
+    )
+}
+
+internal fun AgentWorkerMessageTarget.toMembersThreadWebLinkTarget(): RaftThreadWebLinkTarget {
+    val parentChannelId = threadParentChannelId?.trim()?.takeIf { it.isNotEmpty() }
+    val parentMessageId = threadParentMessageId?.trim()?.takeIf { it.isNotEmpty() }
+    return if (parentChannelId != null && parentMessageId != null) {
+        RaftThreadWebLinkTarget(
+            channelId = parentChannelId,
+            messageId = messageId,
+            routeKind = RaftThreadSurfaceKind.Channel,
+            threadParentMessageId = parentMessageId,
+            threadChannelId = threadChannelId?.trim()?.takeIf { it.isNotEmpty() } ?: channelId,
+        )
+    } else {
+        RaftThreadWebLinkTarget(channelId = channelId, messageId = messageId)
+    }
+}
+
+internal sealed interface MembersChannelPlaceProbe {
+    data class Found(val place: RaftDraftChannelPlace) : MembersChannelPlaceProbe
+    data object NotFound : MembersChannelPlaceProbe
+    data object Unavailable : MembersChannelPlaceProbe
+}
+
+private fun String.toMembersTopLevelConversationKindOrNull(): ConversationKind? =
+    when (trim().lowercase()) {
+        RaftThreadSurfaceKind.DirectMessage -> ConversationKind.DirectMessage
+        JointChannelKindWireValue -> ConversationKind.Joint
+        RaftThreadSurfaceKind.ReplyThread,
+        RaftTaskConversationChannelKind -> null
+        else -> ConversationKind.Channel
+    }
+
+private suspend fun RaftNetworkClient.fetchMembersChannelPlace(
+    serverId: String,
+    channelId: String,
+): MembersChannelPlaceProbe {
+    val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return MembersChannelPlaceProbe.Unavailable
+    val cleanChannelId = channelId.trim().takeIf { it.isNotEmpty() } ?: return MembersChannelPlaceProbe.Unavailable
+    val response =
+        try {
+            request(
+                priority = DataRequestPriority.Foreground,
+                path = "channels/${cleanChannelId.percentEncode()}",
+                serverIdOverride = ServerId(cleanServerId),
+            )
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            return MembersChannelPlaceProbe.Unavailable
+        }
+    if (response.isSuccessful) {
+        val parsed = parseRaftDraftChannelPlace(response.bodyText)
+        return if (parsed != null && parsed.id == cleanChannelId) {
+            MembersChannelPlaceProbe.Found(parsed)
+        } else {
+            MembersChannelPlaceProbe.Unavailable
+        }
+    }
+    return if (response.code == 403 || response.code == 404) {
+        MembersChannelPlaceProbe.NotFound
+    } else {
+        MembersChannelPlaceProbe.Unavailable
+    }
+}
+
+/**
+ * Resolves a message jump from an agent profile (Activity overview, Worker timeline, or Reminder)
+ * to its typed launch payload (web `useOpenMessage` / `resolveMessagePlace`): top-level channels,
+ * DMs, and directory-known reply threads open synchronously without extra network calls; unknown
+ * ids (reply threads outside Activity, task conversations, unloaded DMs/joints) probe
+ * `GET /channels/:id` so sub-conversations never open as bare channels.
+ */
+internal suspend fun resolveMembersMessageThreadLaunchPayload(
+    target: RaftThreadWebLinkTarget,
+    messageId: String,
+    timeContext: RaftTimeContext,
+    server: ServerSummary,
+    conversationIdentityProvider: build.raft.app.data.SharedConversationIdentityProvider?,
+    conversationDirectory: SharedConversationDirectoryState = SharedConversationDirectoryState(),
+    resolveParentKindFromPlace: Boolean = false,
+    loadChannelPlace: (suspend (serverId: String, channelId: String) -> MembersChannelPlaceProbe)? = null,
+): WireThreadLaunchPayload? {
+    val serverId = server.id.value.takeIf { it.isNotBlank() } ?: return null
+    fun resolveProjection(id: String) =
+        conversationIdentityProvider?.resolveProjection(server.id, id)
+            ?: conversationDirectory.resolve(id)
+
+    fun buildReplyLaunchPayload(
+        threadChannelId: String?,
+        parentChannelId: String,
+        parentMessageId: String,
+        parentKind: ConversationKind?,
+        jointChannelId: String?,
+    ): WireThreadLaunchPayload? {
+        val cleanThreadId = threadChannelId?.trim()?.takeIf { it.isNotEmpty() }
+        val instanceId = "members-reminder-${cleanThreadId ?: parentChannelId}-$messageId"
+        val identity =
+            buildThreadLaunchConversationIdentity(
+                kind = ConversationKind.Thread,
+                channelId = cleanThreadId?.let(::ChannelId) ?: ChannelId(parentChannelId),
+                threadChannelId = cleanThreadId?.let(::ChannelId),
+                parentChannelId = ChannelId(parentChannelId),
+                parentMessageId = MessageId(parentMessageId),
+                parentSurfaceKind = parentKind.threadParentSurfaceKindOrNull(),
+                parentChannelKind = parentKind.threadChannelKindWireValue(),
+                jointChannelId = if (parentKind == ConversationKind.DirectMessage) null else jointChannelId,
+            )
+        return buildStandaloneConversationThreadLaunchPayload(
+            conversation = identity,
+            timeContext = timeContext,
+            anchorMessageId = messageId,
+            instanceIdOverride = instanceId,
+        )
+    }
+
+    suspend fun resolveReplyPayloadWithParentLookup(
+        threadChannelId: String?,
+        parentChannelId: String,
+        parentMessageId: String,
+        fallbackJointChannelId: String? = null,
+    ): WireThreadLaunchPayload? {
+        val parentProjection =
+            resolveProjection(parentChannelId)
+                ?.takeIf { it.isTopLevelConversationProjection(expectedChannelId = parentChannelId) }
+        if (parentProjection != null) {
+            return buildReplyLaunchPayload(
+                threadChannelId = threadChannelId,
+                parentChannelId = parentChannelId,
+                parentMessageId = parentMessageId,
+                parentKind = parentProjection.conversationKind,
+                jointChannelId = fallbackJointChannelId ?: parentProjection.jointChannelId,
+            )
+        }
+        val probe = loadChannelPlace?.invoke(serverId, parentChannelId) ?: MembersChannelPlaceProbe.Unavailable
+        return when (probe) {
+            is MembersChannelPlaceProbe.Found -> {
+                val parentKind = probe.place.type.toMembersTopLevelConversationKindOrNull() ?: return null
+                buildReplyLaunchPayload(
+                    threadChannelId = threadChannelId,
+                    parentChannelId = parentChannelId,
+                    parentMessageId = parentMessageId,
+                    parentKind = parentKind,
+                    jointChannelId = fallbackJointChannelId ?: probe.place.jointChannelId,
+                )
+            }
+            MembersChannelPlaceProbe.NotFound -> null
+            MembersChannelPlaceProbe.Unavailable ->
+                buildReplyLaunchPayload(
+                    threadChannelId = threadChannelId,
+                    parentChannelId = parentChannelId,
+                    parentMessageId = parentMessageId,
+                    parentKind = null,
+                    jointChannelId = fallbackJointChannelId,
+                )
+        }
+    }
+
+    val explicitParentMessageId = target.threadParentMessageId?.trim()?.takeIf { it.isNotEmpty() }
+    if (explicitParentMessageId != null) {
+        val parentChannelId = target.channelId.trim().takeIf { it.isNotEmpty() } ?: return null
+        if (resolveParentKindFromPlace) {
+            return resolveReplyPayloadWithParentLookup(
+                threadChannelId = target.threadChannelId,
+                parentChannelId = parentChannelId,
+                parentMessageId = explicitParentMessageId,
+            )
+        }
+        val parentProjection =
+            resolveProjection(parentChannelId)
+                ?.takeIf { it.isTopLevelConversationProjection(expectedChannelId = parentChannelId) }
+        if (parentProjection != null) {
+            return buildReplyLaunchPayload(
+                threadChannelId = target.threadChannelId,
+                parentChannelId = parentChannelId,
+                parentMessageId = explicitParentMessageId,
+                parentKind = parentProjection.conversationKind,
+                jointChannelId = parentProjection.jointChannelId,
+            )
+        }
+        return target.toMembersReminderThreadLaunchPayload(
+            messageId = messageId,
+            timeContext = timeContext,
+            server = server,
+            conversationIdentityProvider = conversationIdentityProvider,
+            conversationDirectory = conversationDirectory,
+        )
+    }
+
+    val targetChannelId = target.channelId.trim().takeIf { it.isNotEmpty() } ?: return null
+    val resolvedProjection = resolveProjection(targetChannelId)
+    if (resolvedProjection.isTopLevelConversationProjection(expectedChannelId = targetChannelId)) {
+        return target.toMembersReminderThreadLaunchPayload(
+            messageId = messageId,
+            timeContext = timeContext,
+            server = server,
+            conversationIdentityProvider = conversationIdentityProvider,
+            conversationDirectory = conversationDirectory,
+        )
+    }
+    if (resolvedProjection.isReplyThreadProjectionFor(targetChannelId)) {
+        val replyProjection = resolvedProjection!!
+        return resolveReplyPayloadWithParentLookup(
+            threadChannelId = replyProjection.canonicalChannelId,
+            parentChannelId = replyProjection.parentChannelId!!,
+            parentMessageId = replyProjection.parentMessageId!!,
+        )
+    }
+
+    when (val probe = loadChannelPlace?.invoke(serverId, targetChannelId)) {
+        is MembersChannelPlaceProbe.Found -> {
+            val place = probe.place
+            return when (place.type) {
+                RaftTaskConversationChannelKind ->
+                    buildStandaloneConversationThreadLaunchPayload(
+                        conversation = taskConversationLaunchIdentity(ChannelId(place.id)),
+                        timeContext = timeContext,
+                        anchorMessageId = messageId,
+                        instanceIdOverride = "members-reminder-${place.id}-$messageId",
+                    )
+                RaftThreadSurfaceKind.ReplyThread -> {
+                    val parentChannelId = place.parentChannelId ?: return null
+                    val parentMessageId = place.parentMessageId ?: return null
+                    resolveReplyPayloadWithParentLookup(
+                        threadChannelId = place.id,
+                        parentChannelId = parentChannelId,
+                        parentMessageId = parentMessageId,
+                        fallbackJointChannelId = place.jointChannelId,
+                    )
+                }
+                RaftThreadSurfaceKind.DirectMessage ->
+                    buildStandaloneConversationThreadLaunchPayload(
+                        conversation =
+                            buildThreadLaunchConversationIdentity(
+                                kind = ConversationKind.DirectMessage,
+                                channelId = ChannelId(place.id),
+                                channelType = RaftThreadSurfaceKind.DirectMessage,
+                            ),
+                        timeContext = timeContext,
+                        anchorMessageId = messageId,
+                        instanceIdOverride = "members-reminder-${place.id}-$messageId",
+                    )
+                JointChannelKindWireValue ->
+                    buildStandaloneConversationThreadLaunchPayload(
+                        conversation =
+                            buildThreadLaunchConversationIdentity(
+                                kind = ConversationKind.Joint,
+                                channelId = ChannelId(place.id),
+                                channelType = JointChannelKindWireValue,
+                                jointChannelId = place.jointChannelId,
+                            ),
+                        timeContext = timeContext,
+                        anchorMessageId = messageId,
+                        instanceIdOverride = "members-reminder-${place.id}-$messageId",
+                    )
+                else ->
+                    buildStandaloneConversationThreadLaunchPayload(
+                        conversation =
+                            buildThreadLaunchConversationIdentity(
+                                kind = ConversationKind.Channel,
+                                channelId = ChannelId(place.id),
+                                channelType = place.type.normalizedThreadChannelKind() ?: RaftThreadSurfaceKind.Channel,
+                            ),
+                        timeContext = timeContext,
+                        anchorMessageId = messageId,
+                        instanceIdOverride = "members-reminder-${place.id}-$messageId",
+                    )
+            }
+        }
+        MembersChannelPlaceProbe.NotFound -> return null
+        MembersChannelPlaceProbe.Unavailable,
+        null -> Unit
+    }
+
+    return target.toMembersReminderThreadLaunchPayload(
+        messageId = messageId,
+        timeContext = timeContext,
+        server = server,
+        conversationIdentityProvider = conversationIdentityProvider,
+        conversationDirectory = conversationDirectory,
     )
 }
 
@@ -2869,6 +3165,237 @@ internal class MembersInviteHumanInputs(
 private const val MembersAgentErrorRecordRereadDelayMs = 1_500L
 
 /**
+ * Single-flight + server-switch fence for member-detail message jumps: cancels any superseded
+ * probe on a newer tap or server change and invalidates its nonce so an in-flight coroutine
+ * never navigates or toasts across servers.
+ */
+private class MembersMessageOpenFence {
+    var pressNonce: Long = 0L
+    var inFlightJob: Job? = null
+    var inFlightKey: String? = null
+
+    fun isDuplicateInFlight(key: String): Boolean =
+        inFlightJob?.isActive == true && inFlightKey == key
+
+    fun begin(key: String? = null): Long {
+        inFlightJob?.cancel()
+        inFlightJob = null
+        inFlightKey = key
+        pressNonce += 1L
+        return pressNonce
+    }
+
+    fun finish(nonce: Long) {
+        if (pressNonce == nonce) {
+            inFlightJob = null
+            inFlightKey = null
+        }
+    }
+
+    fun invalidate() {
+        inFlightJob?.cancel()
+        inFlightJob = null
+        inFlightKey = null
+        pressNonce += 1L
+    }
+}
+
+/**
+ * Opens an agent profile Activity overview message (trigger or sent reply), resolving threads
+ * and task conversations via `GET /channels/:id` when absent from the local directory so they
+ * never land as bare channels (web `useOpenMessage` / `resolveMessagePlace`).
+ */
+@Composable
+private fun rememberMemberDetailActivityMessageOpener(
+    pager: Pager,
+    provider: MemberDetailRouteProvider,
+    server: ServerSummary,
+    timeContextProvider: RaftTimeContextProvider,
+    fallbackTimeContext: RaftTimeContext,
+    scope: kotlinx.coroutines.CoroutineScope,
+    unavailableMessage: String,
+): (String, String) -> Unit {
+    val latestFallbackTimeContext by rememberUpdatedState(fallbackTimeContext)
+    val latestServerId by rememberUpdatedState(server.id)
+    val fence = remember { MembersMessageOpenFence() }
+    DisposableEffect(server.id) {
+        onDispose { fence.invalidate() }
+    }
+    return remember(pager, provider, server, timeContextProvider, scope, unavailableMessage, fence) {
+        { rawChannelId: String, rawMessageId: String ->
+            val channelId = rawChannelId.trim()
+            val messageId = rawMessageId.trim()
+            if (channelId.isNotEmpty() && messageId.isNotEmpty()) {
+                val target = RaftThreadWebLinkTarget(channelId = channelId, messageId = messageId)
+                val projection = provider.conversationIdentityProvider?.resolveProjection(server.id, channelId)
+                val replyParentChannelId =
+                    projection?.takeIf { it.isReplyThreadProjectionFor(channelId) }?.parentChannelId
+                val hasDirectRoute =
+                    projection.isTopLevelConversationProjection(expectedChannelId = channelId) ||
+                        (
+                            replyParentChannelId != null &&
+                                provider.conversationIdentityProvider
+                                    ?.resolveProjection(server.id, replyParentChannelId)
+                                    .isTopLevelConversationProjection(expectedChannelId = replyParentChannelId)
+                            )
+                val pressKey = "$channelId:$messageId"
+                if (hasDirectRoute) {
+                    fence.invalidate()
+                    val timeContext = timeContextProvider.current ?: latestFallbackTimeContext
+                    pager.openMembersMessageTarget(
+                        target = target,
+                        messageId = messageId,
+                        server = server,
+                        conversationIdentityProvider = provider.conversationIdentityProvider,
+                        storeScope = provider.storeScope,
+                        timeContext = timeContext,
+                        unavailableMessage = unavailableMessage,
+                        onUnavailableAction = { provider.bridge.toast(it) },
+                    )
+                } else if (!fence.isDuplicateInFlight(pressKey)) {
+                    val pressNonce = fence.begin(pressKey)
+                    val timeContext = timeContextProvider.current ?: latestFallbackTimeContext
+                    val job =
+                        scope.launch {
+                            try {
+                                val launchPayload =
+                                    resolveMembersMessageThreadLaunchPayload(
+                                        target = target,
+                                        messageId = messageId,
+                                        timeContext = timeContext,
+                                        server = server,
+                                        conversationIdentityProvider = provider.conversationIdentityProvider,
+                                        loadChannelPlace = { sid, cid ->
+                                            provider.networkClient?.fetchMembersChannelPlace(sid, cid)
+                                                ?: MembersChannelPlaceProbe.Unavailable
+                                        },
+                                    )
+                                if (fence.pressNonce != pressNonce || latestServerId != server.id) return@launch
+                                pager.openMembersThreadLaunchPayload(
+                                    launchPayload = launchPayload,
+                                    server = server,
+                                    storeScope = provider.storeScope,
+                                    unavailableMessage = unavailableMessage,
+                                    onUnavailableAction = { provider.bridge.toast(it) },
+                                )
+                            } finally {
+                                fence.finish(pressNonce)
+                            }
+                        }
+                    if (fence.pressNonce == pressNonce) {
+                        fence.inFlightJob = job
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Opens an agent reminder permalink: canonical `?thread=` links and known top-level conversations
+ * open synchronously, while `/channel/<id>?msg=<mid>` links whose id is absent from the directory
+ * probe `GET /channels/:id` so thread and task anchors keep their sub-conversation identity.
+ */
+@Composable
+private fun rememberMemberDetailReminderMessageOpener(
+    pager: Pager,
+    provider: MemberDetailRouteProvider,
+    server: ServerSummary,
+    timeContextProvider: RaftTimeContextProvider,
+    fallbackTimeContext: RaftTimeContext,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onOpenExternal: (String) -> Unit,
+    unavailableMessage: String,
+): (String) -> Unit {
+    val latestFallbackTimeContext by rememberUpdatedState(fallbackTimeContext)
+    val latestOnOpenExternal by rememberUpdatedState(onOpenExternal)
+    val latestServerId by rememberUpdatedState(server.id)
+    val fence = remember { MembersMessageOpenFence() }
+    DisposableEffect(server.id) {
+        onDispose { fence.invalidate() }
+    }
+    return remember(pager, provider, server, timeContextProvider, scope, unavailableMessage, fence) {
+        { permalink: String ->
+            val target =
+                permalink.toRaftThreadWebLinkTarget(
+                    configuredWebUrl = provider.apiEnvironmentStore.current().webUrl,
+                )
+            if (target == null) {
+                fence.invalidate()
+                latestOnOpenExternal(permalink)
+            } else {
+                val messageId = target.messageId?.takeIf { it.isNotBlank() }
+                if (messageId == null) {
+                    fence.invalidate()
+                    provider.bridge.toast(unavailableMessage)
+                } else {
+                    val projection = provider.conversationIdentityProvider?.resolveProjection(server.id, target.channelId)
+                    val replyParentChannelId =
+                        projection?.takeIf { it.isReplyThreadProjectionFor(target.channelId) }?.parentChannelId
+                    val hasDirectRoute =
+                        !target.threadParentMessageId.isNullOrBlank() ||
+                            projection.isTopLevelConversationProjection(expectedChannelId = target.channelId) ||
+                            (
+                                replyParentChannelId != null &&
+                                    provider.conversationIdentityProvider
+                                        ?.resolveProjection(server.id, replyParentChannelId)
+                                        .isTopLevelConversationProjection(expectedChannelId = replyParentChannelId)
+                                )
+                    val pressKey = "${target.channelId}:$messageId"
+                    if (hasDirectRoute) {
+                        fence.invalidate()
+                        val timeContext = timeContextProvider.current ?: latestFallbackTimeContext
+                        pager.openMembersMessageTarget(
+                            target = target,
+                            messageId = messageId,
+                            server = server,
+                            conversationIdentityProvider = provider.conversationIdentityProvider,
+                            storeScope = provider.storeScope,
+                            timeContext = timeContext,
+                            unavailableMessage = unavailableMessage,
+                            onUnavailableAction = { provider.bridge.toast(it) },
+                        )
+                    } else if (!fence.isDuplicateInFlight(pressKey)) {
+                        val pressNonce = fence.begin(pressKey)
+                        val timeContext = timeContextProvider.current ?: latestFallbackTimeContext
+                        val job =
+                            scope.launch {
+                                try {
+                                    val launchPayload =
+                                        resolveMembersMessageThreadLaunchPayload(
+                                            target = target,
+                                            messageId = messageId,
+                                            timeContext = timeContext,
+                                            server = server,
+                                            conversationIdentityProvider = provider.conversationIdentityProvider,
+                                            loadChannelPlace = { sid, cid ->
+                                                provider.networkClient?.fetchMembersChannelPlace(sid, cid)
+                                                    ?: MembersChannelPlaceProbe.Unavailable
+                                            },
+                                        )
+                                    if (fence.pressNonce != pressNonce || latestServerId != server.id) return@launch
+                                    pager.openMembersThreadLaunchPayload(
+                                        launchPayload = launchPayload,
+                                        server = server,
+                                        storeScope = provider.storeScope,
+                                        unavailableMessage = unavailableMessage,
+                                        onUnavailableAction = { provider.bridge.toast(it) },
+                                    )
+                                } finally {
+                                    fence.finish(pressNonce)
+                                }
+                            }
+                        if (fence.pressNonce == pressNonce) {
+                            fence.inFlightJob = job
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Web `ViewMessageLink` (`AgentWorkerTimeline.tsx`): resolves a timeline event's `messageId`
  * through `GET /api/messages/context/:id?before=0&after=0` under the viewer's own permissions,
  * then opens it in its conversation (or shows `"Message not found"` on 404/403/error).
@@ -2884,51 +3411,71 @@ private fun rememberMemberDetailWorkerTimelineMessageOpener(
     scope: kotlinx.coroutines.CoroutineScope,
 ): (String) -> Unit {
     val unavailableMessage = stringResource(Res.string.message_link_not_found_title)
-    var inFlightMessageId by remember(server.id) { mutableStateOf<String?>(null) }
     val latestFallbackTimeContext by rememberUpdatedState(fallbackTimeContext)
-    return remember(pager, provider, server, timeContextProvider, scope, unavailableMessage) {
+    val latestServerId by rememberUpdatedState(server.id)
+    val fence = remember { MembersMessageOpenFence() }
+    DisposableEffect(server.id) {
+        onDispose { fence.invalidate() }
+    }
+    return remember(pager, provider, server, timeContextProvider, scope, unavailableMessage, fence) {
         { rawMessageId: String ->
             val messageId = rawMessageId.trim()
             val api = provider.agentControlsApi
-            if (messageId.isNotEmpty() && inFlightMessageId == null) {
+            if (messageId.isNotEmpty() && !fence.isDuplicateInFlight(messageId)) {
                 if (api == null) {
+                    fence.invalidate()
                     provider.bridge.toast(unavailableMessage)
                 } else {
-                    inFlightMessageId = messageId
-                    scope.launch {
-                        try {
-                            when (
-                                val result =
-                                    api.resolveMessageTarget(
-                                        messageId = messageId,
-                                        serverId = server.id,
-                                        contextPageSink = provider.messageContextPageSink,
-                                    )
-                            ) {
-                                is DataResult.Content ->
-                                    pager.openMembersMessageTarget(
-                                        target =
-                                            RaftThreadWebLinkTarget(
-                                                channelId = result.data.channelId,
+                    val pressNonce = fence.begin(messageId)
+                    val job =
+                        scope.launch {
+                            try {
+                                when (
+                                    val result =
+                                        api.resolveMessageTarget(
+                                            messageId = messageId,
+                                            serverId = server.id,
+                                            contextPageSink = provider.messageContextPageSink,
+                                        )
+                                ) {
+                                    is DataResult.Content -> {
+                                        if (fence.pressNonce != pressNonce || latestServerId != server.id) return@launch
+                                        val resolvedTarget = result.data.toMembersThreadWebLinkTarget()
+                                        val launchPayload =
+                                            resolveMembersMessageThreadLaunchPayload(
+                                                target = resolvedTarget,
                                                 messageId = result.data.messageId,
-                                            ),
-                                        messageId = result.data.messageId,
-                                        server = server,
-                                        conversationIdentityProvider = provider.conversationIdentityProvider,
-                                        storeScope = provider.storeScope,
-                                        timeContext = timeContextProvider.current ?: latestFallbackTimeContext,
-                                        unavailableMessage = unavailableMessage,
-                                        onUnavailableAction = { provider.bridge.toast(it) },
-                                    )
-                                is DataResult.Empty,
-                                is DataResult.Error,
-                                is DataResult.NoPermission -> provider.bridge.toast(unavailableMessage)
-                            }
-                        } finally {
-                            if (inFlightMessageId == messageId) {
-                                inFlightMessageId = null
+                                                timeContext = timeContextProvider.current ?: latestFallbackTimeContext,
+                                                server = server,
+                                                conversationIdentityProvider = provider.conversationIdentityProvider,
+                                                resolveParentKindFromPlace = !result.data.threadParentChannelId.isNullOrBlank(),
+                                                loadChannelPlace = { sid, cid ->
+                                                    provider.networkClient?.fetchMembersChannelPlace(sid, cid)
+                                                        ?: MembersChannelPlaceProbe.Unavailable
+                                                },
+                                            )
+                                        if (fence.pressNonce != pressNonce || latestServerId != server.id) return@launch
+                                        pager.openMembersThreadLaunchPayload(
+                                            launchPayload = launchPayload,
+                                            server = server,
+                                            storeScope = provider.storeScope,
+                                            unavailableMessage = unavailableMessage,
+                                            onUnavailableAction = { provider.bridge.toast(it) },
+                                        )
+                                    }
+                                    is DataResult.Empty,
+                                    is DataResult.Error,
+                                    is DataResult.NoPermission -> {
+                                        if (fence.pressNonce != pressNonce || latestServerId != server.id) return@launch
+                                        provider.bridge.toast(unavailableMessage)
+                                    }
+                                }
+                            } finally {
+                                fence.finish(pressNonce)
                             }
                         }
+                    if (fence.pressNonce == pressNonce) {
+                        fence.inFlightJob = job
                     }
                 }
             }

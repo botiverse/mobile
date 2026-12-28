@@ -2754,25 +2754,35 @@ private fun ThreadSnapshot.withConversationDetail(
     val nextPreReadMaxReadSeq =
         if (serverMaxReadSeq != null) PreReadMaxReadSeqWitness(serverMaxReadSeq) else preReadMaxReadSeq
     if (detail == null) {
-        return if (serverMaxReadSeq != null) copy(preReadMaxReadSeq = nextPreReadMaxReadSeq) else this
+        val base =
+            if (canonicalReplyThread) {
+                copy(
+                    conversation =
+                        conversation.copy(
+                            kind = ConversationKind.Thread,
+                            channelType = conversation.channelType ?: RaftThreadSurfaceKind.ReplyThread,
+                            membershipKnown = false,
+                        )
+                )
+            } else {
+                this
+            }
+        return if (serverMaxReadSeq != null) base.copy(preReadMaxReadSeq = nextPreReadMaxReadSeq) else base
     }
     val snapshotChannelId = conversation.channelId?.value ?: return this
     val detailChannelId = detail.channelId?.value ?: return this
     if (snapshotChannelId != detailChannelId) return this
-    if (canonicalReplyThread ||
-        detail.channelType.equals("thread", ignoreCase = true) ||
-        detail.kind == ConversationKind.Thread
-    ) {
-        val threadDetail = detail.channelType.equals("thread", ignoreCase = true) || detail.kind == ConversationKind.Thread
+    val threadDetail = detail.channelType.equals("thread", ignoreCase = true) || detail.kind == ConversationKind.Thread
+    if (canonicalReplyThread || threadDetail) {
         return copy(
             canonicalConversationDetail = detail,
             preReadMaxReadSeq = nextPreReadMaxReadSeq,
             conversation =
                 conversation.copy(
-                    kind = if (!canonicalReplyThread && threadDetail) ConversationKind.Thread else conversation.kind,
+                    kind = if (threadDetail) ConversationKind.Thread else conversation.kind,
                     channelType =
-                        if (!canonicalReplyThread && threadDetail) {
-                            detail.channelType ?: conversation.channelType
+                        if (threadDetail) {
+                            detail.channelType ?: conversation.channelType ?: RaftThreadSurfaceKind.ReplyThread
                         } else {
                             conversation.channelType
                         },
@@ -2781,7 +2791,9 @@ private fun ThreadSnapshot.withConversationDetail(
                     // The parent channel's archive is the thread's (its replies are refused too).
                     archived = conversation.archived || detail.archived,
                     channelCapabilities = detail.channelCapabilities ?: conversation.channelCapabilities,
-                    membershipKnown = if (canonicalReplyThread) conversation.membershipKnown else false,
+                    // A synthetic `type = "thread"` channel row never attests membership, even when
+                    // `canonicalReplyThread` came from `messages/context` `canonicalTarget.kind == "thread"`.
+                    membershipKnown = if (canonicalReplyThread && !threadDetail) conversation.membershipKnown else false,
                 )
         )
     }

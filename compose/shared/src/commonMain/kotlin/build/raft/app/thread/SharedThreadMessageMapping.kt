@@ -120,6 +120,7 @@ internal fun ThreadSnapshot.toRaftThreadPayload(
             ConversationKind.Joint -> "joint"
             ConversationKind.DirectMessage -> RaftThreadSurfaceKind.DirectMessage
             ConversationKind.Task -> RaftTaskConversationChannelKind
+            ConversationKind.Thread -> RaftThreadSurfaceKind.ReplyThread
             else ->
                 conversation.channelType
                     .normalizedThreadChannelKind()
@@ -127,7 +128,8 @@ internal fun ThreadSnapshot.toRaftThreadPayload(
                         it == RaftThreadSurfaceKind.Channel ||
                             it == "private" ||
                             it == "joint" ||
-                            it == RaftTaskConversationChannelKind
+                            it == RaftTaskConversationChannelKind ||
+                            it == RaftThreadSurfaceKind.ReplyThread
                     }
         }
     val channelKind =
