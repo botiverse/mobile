@@ -522,18 +522,19 @@ class LocalChannelEntityStoreUiTest {
             setContent {
                 ProvideChannelEntityStore(entityStore) {
                     val source = LocalChannelEntityStore.current
-                    val headerDisplay by remember(source) {
-                        derivedStateOf {
-                            val entity = source.readEntity("server-1", "ch-1")
-                            val pending = if (entity == null) source.readPendingPatch("server-1", "ch-1") else null
-                            routePayload
-                                .threadHeaderProjectionRoutePayload()
-                                .threadHeaderProjectionInput()
-                                .displayModel(staleDirectory, routePayload)
-                                .withCanonicalChannelEntity(routePayload, entity, pending)
-                                .copy(serverPublicPageLive = true)
-                        }
-                    }
+                    val headerDisplay =
+                        remember(source) {
+                            derivedStateOf {
+                                val entity = source.readEntity("server-1", "ch-1")
+                                val pending = if (entity == null) source.readPendingPatch("server-1", "ch-1") else null
+                                routePayload
+                                    .threadHeaderProjectionRoutePayload()
+                                    .threadHeaderProjectionInput()
+                                    .displayModel(staleDirectory, routePayload)
+                                    .withCanonicalChannelEntity(routePayload, entity, pending)
+                                    .copy(serverPublicPageLive = true)
+                            }
+                        }.value
                     SideEffect {
                         bridge.publish(
                             entry,

@@ -923,6 +923,27 @@ class RaftNativeNavBarBridgeTest {
 
     @Test
     fun threadNativeNavBarPrefillOverridesStaleDirectoryWithCanonicalChannelEntity() {
+        val strings =
+            RaftNativeNavBarPrefillStrings(
+                replyThreadTitle = "Thread",
+                channelTitle = "Channel",
+                directMessageTitle = "Direct Message",
+                searchLabel = "Search",
+                searchInThreadLabel = "Search in thread",
+                searchInTaskLabel = "Search in task",
+                viewInChannelLabel = "View in Channel",
+                settingsLabel = "Settings",
+                openTasksLabel = "Open Tasks",
+                openFilesLabel = "Open files",
+                loungeLabel = "Lounge",
+                loungeTitleForAgent = { "$it's Lounge" },
+                channelDetailsTitle = "Details",
+                membersTitle = "Members",
+                searchChannelLabel = "Search this channel",
+                searchConversationLabel = "Search this conversation",
+                channelDetailsOpenLabel = "Channel settings",
+                conversationDetailsOpenLabel = "Details and settings",
+            )
         val stalePrivateProjection =
             SharedConversationDirectoryProjection(
                 serverId = "server-1",
@@ -960,6 +981,7 @@ class RaftNativeNavBarBridgeTest {
                 payload = channelPayload,
                 directoryProjection = stalePrivateProjection,
                 serverPublicPageLive = true,
+                strings = strings,
                 canonicalChannelEntity = canonicalPublic,
             )
         assertEquals("open-room", prefillHead.title)
@@ -974,6 +996,7 @@ class RaftNativeNavBarBridgeTest {
                 payload = channelPayload,
                 directoryProjection = stalePrivateProjection,
                 serverPublicPageLive = false,
+                strings = strings,
                 canonicalChannelPendingPatch =
                     ChannelPendingPatchOverlay(
                         name = "pending-public",
@@ -1000,6 +1023,7 @@ class RaftNativeNavBarBridgeTest {
         val dmHead =
             buildThreadNativeNavBarPrefillHead(
                 payload = dmPayload,
+                strings = strings,
                 canonicalChannelEntity = canonicalPublic,
             )
         assertEquals("Alice", dmHead.title)
@@ -1019,6 +1043,7 @@ class RaftNativeNavBarBridgeTest {
         val taskHead =
             buildThreadNativeNavBarPrefillHead(
                 payload = taskPayload,
+                strings = strings,
                 canonicalChannelEntity = canonicalPublic,
             )
         assertEquals("Task #778", taskHead.title)
