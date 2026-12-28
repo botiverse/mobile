@@ -65,10 +65,13 @@ class DictationEngineSubmitFlushTest {
     private class FakeAudioSource(
         private val startGate: CompletableDeferred<DictationAudioStartResult>? = null,
         private val onStopTailChunks: List<ByteArray> = emptyList(),
+        private val activeProfile: DictationCaptureProfile? = null,
         override val sampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ,
     ) : DictationAudioSource {
         private var handler: ((ByteArray, Float?) -> Unit)? = null
         var stopCalls = 0
+
+        override fun activeCaptureProfile(): DictationCaptureProfile? = activeProfile
 
         override suspend fun start(onChunk: (pcm16: ByteArray, level: Float?) -> Unit): DictationAudioStartResult {
             handler = onChunk
@@ -104,10 +107,12 @@ class DictationEngineSubmitFlushTest {
         httpFallback: Boolean = false,
         stopPostRollMs: Long = 300L,
         stopDrainTimeoutMs: Long = 10_500L,
+        fallbackUrl: String? = null,
     ): DictationPermit =
         DictationPermit(
             token = "hv2.k1.ws.sig",
             url = "wss://live.example.test/v1/stream",
+            fallbackUrl = fallbackUrl,
             expiresAtMs = 1_000_000L,
             maxDurationSeconds = 600,
             sessionId = "ws_submit_flush_1",
@@ -118,6 +123,7 @@ class DictationEngineSubmitFlushTest {
                         stopPostRollMs = stopPostRollMs,
                         stopDrainTimeoutMs = stopDrainTimeoutMs,
                     ),
+                    hasFallbackUrl = fallbackUrl != null,
                 ),
         )
 
@@ -489,5 +495,259 @@ class DictationEngineSubmitFlushTest {
         assertFalse(eUnmount.isAwaitingSubmitFlush())
         assertFalse(eUnmount.state.value.awaitingSubmitFlush)
         eUnmount.dispose()
+    }
+
+    @Test
+    fun submitFlushAbortAndFailedEventsCarryCaptureProfileAndUsedFallbackAfterSessionCleared() = runTest {
+        val fallbackUrl = "wss://fallback.example.test/v1/stream"
+
+        // 1. submitFlush 700 ms timeout carries VoiceProcessing + usedFallback=true on SessionAborted
+        //    even though engine session slots are cleared before emitting the event (#wg-live:#93).
+        run {
+            val sockets = mutableListOf<FakeSocket>()
+            var dialCount = 0
+            val abortedEvents = mutableListOf<DictationEvent.SessionAborted>()
+            val summaries = mutableListOf<DictationSessionSummary>()
+            var profileDuringCallback: DictationCaptureProfile? = DictationCaptureProfile.Raw
+            var fallbackDuringCallback = true
+            lateinit var engine: DictationEngine
+            engine =
+                DictationEngine(
+                    deps =
+                        DictationDeps(
+                            permitProvider = { DictationPermitResult.Issued(wsPermit(fallbackUrl = fallbackUrl)) },
+                            streamTransport = { _, _ ->
+                                dialCount += 1
+                                if (dialCount == 1) throw RuntimeException("primary connect failed")
+                                FakeSocket().also { sockets += it }
+                            },
+                            audioSourceProvider = { FakeAudioSource(activeProfile = DictationCaptureProfile.VoiceProcessing) },
+                            clock = { testScheduler.currentTime },
+                            encoderDispatcher = null,
+                            onEvent = { event ->
+                                when (event) {
+                                    is DictationEvent.SessionAborted -> {
+                                        abortedEvents += event
+                                        profileDuringCallback = engine.captureProfileFor(event.key)
+                                        fallbackDuringCallback = engine.usedFallbackFor(event.key)
+                                    }
+                                    is DictationEvent.SessionFinished -> summaries += event.summary
+                                    else -> Unit
+                                }
+                            },
+                        ),
+                    config = DictationConfig(enableHttpFallback = false, enableCodecProbe = false, minRecordingMs = 0L),
+                    scope = backgroundScope,
+                )
+
+            val key =
+                engine.start(
+                    DictationStartRequest(scopeKey = "srv-1", captureProfile = DictationCaptureProfile.VoiceProcessing),
+                    DictationTranscriptSink { DictationApplyResult.Applied },
+                )
+            runCurrent()
+            sockets.single().pushText("""{"deck":"ready"}""")
+            sockets.single().pushText("""{"deck":"text","text":"Tail words","stable_len":0}""")
+            runCurrent()
+
+            val flushJob = async { engine.awaitSubmitFlush() }
+            runCurrent()
+            advanceTimeBy(DICTATION_SUBMIT_FLUSH_MAX_WAIT_MS)
+            runCurrent()
+
+            assertTrue(flushJob.await())
+            assertNull(profileDuringCallback, "engine clears backgroundSession before emitting SessionAborted")
+            assertFalse(fallbackDuringCallback, "engine clears backgroundSession before emitting SessionAborted")
+            val aborted = abortedEvents.single()
+            assertEquals(key, aborted.key)
+            assertEquals(DICTATION_CLOSE_REASON_SUBMIT, aborted.closeReason)
+            assertEquals(DictationCaptureProfile.VoiceProcessing, aborted.captureProfile)
+            assertTrue(aborted.usedFallback)
+            assertEquals(DictationCaptureProfile.VoiceProcessing, summaries.single().captureProfile)
+            assertTrue(summaries.single().usedFallback)
+            engine.dispose()
+        }
+
+        // 2. submitFlush WS error carries Raw fallback profile + usedFallback=true on Failed.
+        run {
+            val sockets = mutableListOf<FakeSocket>()
+            var dialCount = 0
+            val failedEvents = mutableListOf<DictationEvent.Failed>()
+            val summaries = mutableListOf<DictationSessionSummary>()
+            val engine =
+                DictationEngine(
+                    deps =
+                        DictationDeps(
+                            permitProvider = { DictationPermitResult.Issued(wsPermit(fallbackUrl = fallbackUrl)) },
+                            streamTransport = { _, _ ->
+                                dialCount += 1
+                                if (dialCount == 1) throw RuntimeException("primary connect failed")
+                                FakeSocket().also { sockets += it }
+                            },
+                            audioSourceProvider = { FakeAudioSource(activeProfile = DictationCaptureProfile.Raw) },
+                            clock = { testScheduler.currentTime },
+                            encoderDispatcher = null,
+                            onEvent = { event ->
+                                when (event) {
+                                    is DictationEvent.Failed -> failedEvents += event
+                                    is DictationEvent.SessionFinished -> summaries += event.summary
+                                    else -> Unit
+                                }
+                            },
+                        ),
+                    config = DictationConfig(enableHttpFallback = false, enableCodecProbe = false, minRecordingMs = 0L),
+                    scope = backgroundScope,
+                )
+
+            val key =
+                engine.start(
+                    DictationStartRequest(scopeKey = "srv-1", captureProfile = DictationCaptureProfile.VoiceProcessing),
+                    DictationTranscriptSink { DictationApplyResult.Applied },
+                )
+            runCurrent()
+            sockets.single().pushText("""{"deck":"ready"}""")
+            sockets.single().pushText("""{"deck":"text","text":"Visible","stable_len":0}""")
+            runCurrent()
+
+            val flushJob = async { engine.awaitSubmitFlush() }
+            runCurrent()
+            sockets.single().pushText("""{"deck":"error","code":"unavailable","message":"boom"}""")
+            runCurrent()
+
+            assertTrue(flushJob.await())
+            val failed = failedEvents.single()
+            assertEquals(key, failed.key)
+            assertTrue(failed.fromBackground)
+            assertEquals(DictationCaptureProfile.Raw, failed.captureProfile)
+            assertTrue(failed.usedFallback)
+            assertEquals(DictationCaptureProfile.Raw, summaries.single().captureProfile)
+            assertTrue(summaries.single().usedFallback)
+            engine.dispose()
+        }
+
+        // 3. finishForSubmit() carries captureProfile + usedFallback on SessionAborted.
+        run {
+            val sockets = mutableListOf<FakeSocket>()
+            val abortedEvents = mutableListOf<DictationEvent.SessionAborted>()
+            val engine =
+                DictationEngine(
+                    deps =
+                        DictationDeps(
+                            permitProvider = { DictationPermitResult.Issued(wsPermit()) },
+                            streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
+                            audioSourceProvider = { FakeAudioSource(activeProfile = DictationCaptureProfile.VoiceProcessing) },
+                            clock = { testScheduler.currentTime },
+                            encoderDispatcher = null,
+                            onEvent = { event ->
+                                if (event is DictationEvent.SessionAborted) abortedEvents += event
+                            },
+                        ),
+                    config = DictationConfig(enableHttpFallback = false, enableCodecProbe = false, minRecordingMs = 0L),
+                    scope = backgroundScope,
+                )
+
+            val key =
+                engine.start(
+                    DictationStartRequest(scopeKey = "srv-1", captureProfile = DictationCaptureProfile.VoiceProcessing),
+                    DictationTranscriptSink { DictationApplyResult.Applied },
+                )
+            runCurrent()
+            sockets.single().pushText("""{"deck":"ready"}""")
+            runCurrent()
+            engine.finishForSubmit()
+            runCurrent()
+
+            val aborted = abortedEvents.single()
+            assertEquals(key, aborted.key)
+            assertEquals(DICTATION_CLOSE_REASON_SUBMIT, aborted.closeReason)
+            assertEquals(DictationCaptureProfile.VoiceProcessing, aborted.captureProfile)
+            assertFalse(aborted.usedFallback)
+            engine.dispose()
+        }
+    }
+
+    @Test
+    fun failedEventPreservesCaptureProfileAfterStartAndLeavesNullBeforeCaptureStarts() = runTest {
+        // 1. Pre-capture failure (mic permission denied) MUST leave captureProfile == null even if
+        //    the audio source would report a non-null profile if mistakenly queried (#wg-live:#93).
+        run {
+            val failedEvents = mutableListOf<DictationEvent.Failed>()
+            val summaries = mutableListOf<DictationSessionSummary>()
+            val engine =
+                DictationEngine(
+                    deps =
+                        DictationDeps(
+                            permitProvider = { DictationPermitResult.Issued(wsPermit()) },
+                            streamTransport = { _, _ -> FakeSocket() },
+                            audioSourceProvider = {
+                                FakeAudioSource(
+                                    startGate = CompletableDeferred(DictationAudioStartResult.PermissionDenied),
+                                    activeProfile = DictationCaptureProfile.VoiceProcessing,
+                                )
+                            },
+                            clock = { testScheduler.currentTime },
+                            encoderDispatcher = null,
+                            onEvent = { event ->
+                                when (event) {
+                                    is DictationEvent.Failed -> failedEvents += event
+                                    is DictationEvent.SessionFinished -> summaries += event.summary
+                                    else -> Unit
+                                }
+                            },
+                        ),
+                    config = DictationConfig(enableHttpFallback = false, enableCodecProbe = false, minRecordingMs = 0L),
+                    scope = backgroundScope,
+                )
+
+            engine.start(
+                DictationStartRequest(scopeKey = "srv-1", captureProfile = DictationCaptureProfile.VoiceProcessing),
+                DictationTranscriptSink { DictationApplyResult.Applied },
+            )
+            runCurrent()
+
+            val failed = failedEvents.single()
+            assertEquals(DictationErrorCode.MicPermission, failed.error.code)
+            assertNull(failed.captureProfile)
+            assertFalse(failed.usedFallback)
+            assertNull(summaries.single().captureProfile)
+            engine.dispose()
+        }
+
+        // 2. Post-capture failure while Listening carries captureProfile on DictationEvent.Failed.
+        run {
+            val sockets = mutableListOf<FakeSocket>()
+            val failedEvents = mutableListOf<DictationEvent.Failed>()
+            val engine =
+                DictationEngine(
+                    deps =
+                        DictationDeps(
+                            permitProvider = { DictationPermitResult.Issued(wsPermit()) },
+                            streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
+                            audioSourceProvider = { FakeAudioSource(activeProfile = DictationCaptureProfile.VoiceProcessing) },
+                            clock = { testScheduler.currentTime },
+                            encoderDispatcher = null,
+                            onEvent = { event ->
+                                if (event is DictationEvent.Failed) failedEvents += event
+                            },
+                        ),
+                    config = DictationConfig(enableHttpFallback = false, enableCodecProbe = false, minRecordingMs = 0L),
+                    scope = backgroundScope,
+                )
+
+            engine.start(
+                DictationStartRequest(scopeKey = "srv-1", captureProfile = DictationCaptureProfile.VoiceProcessing),
+                DictationTranscriptSink { DictationApplyResult.Applied },
+            )
+            runCurrent()
+            sockets.single().pushText("""{"deck":"ready"}""")
+            sockets.single().pushText("""{"deck":"error","code":"unavailable","message":"boom"}""")
+            runCurrent()
+
+            val failed = failedEvents.single()
+            assertFalse(failed.fromBackground)
+            assertEquals(DictationCaptureProfile.VoiceProcessing, failed.captureProfile)
+            assertFalse(failed.usedFallback)
+            engine.dispose()
+        }
     }
 }

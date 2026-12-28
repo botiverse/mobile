@@ -332,6 +332,8 @@ sealed interface DictationEvent {
         val fromBackground: Boolean = false,
         val fromFallback: Boolean = false,
         val hasBackgroundDrain: Boolean = false,
+        val usedFallback: Boolean = false,
+        val captureProfile: DictationCaptureProfile? = null,
     ) : DictationEvent
 
     /** Emitted when a session finishes cleanly (e.g. `done`, normal close, drain timeout, or fallback handoff). */
@@ -351,6 +353,8 @@ sealed interface DictationEvent {
     data class SessionAborted(
         override val key: DictationSessionKey,
         val closeReason: String,
+        val usedFallback: Boolean = false,
+        val captureProfile: DictationCaptureProfile? = null,
     ) : DictationEvent
 
     /** Emitted when a released utterance is registered as a pending HTTP fallback entry. */

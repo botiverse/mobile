@@ -1055,9 +1055,10 @@ class VoiceDictationV2Controller(
         if (tagToCapture != null) {
             val (key, tag) = tagToCapture
             if (tag != null) {
+                val eng = engine!!
                 synchronized(appLock) {
-                    tag.usedFallback = engine!!.usedFallbackFor(key)
-                    tag.activeCaptureProfile = engine.captureProfileFor(key)
+                    tag.usedFallback = tag.usedFallback || eng.usedFallbackFor(key)
+                    tag.activeCaptureProfile = eng.captureProfileFor(key) ?: tag.activeCaptureProfile
                 }
                 captureSessionOutcome(tag, sentBeforeRefineDone = true)
             }
@@ -1446,6 +1447,9 @@ class VoiceDictationV2Controller(
                             }
                         }
                         DictationPhase.Listening -> {
+                            sessionsByKey[event.key]?.let { tag ->
+                                engine?.captureProfileFor(event.key)?.let { tag.activeCaptureProfile = it }
+                            }
                             if (activeAppKey == event.key) {
                                 stateFlow.value = stateFlow.value.copy(phase = VoiceDictationV2Phase.Listening)
                             }
@@ -1492,6 +1496,8 @@ class VoiceDictationV2Controller(
                             tag.connectedAtMs = event.connectedAtMs
                         }
                         event.sessionId?.let { tag.sessionId = it }
+                        if (engine!!.usedFallbackFor(event.key)) tag.usedFallback = true
+                        engine.captureProfileFor(event.key)?.let { tag.activeCaptureProfile = it }
                     }
                 }
             }
@@ -1512,7 +1518,11 @@ class VoiceDictationV2Controller(
                             )
                     } else {
                         val tag = sessionsByKey[event.key]
-                        tag?.span?.markStopping()
+                        if (tag != null) {
+                            tag.span.markStopping()
+                            if (engine!!.usedFallbackFor(event.key)) tag.usedFallback = true
+                            engine.captureProfileFor(event.key)?.let { tag.activeCaptureProfile = it }
+                        }
                         activeAppKey = null
                         backgroundAppKey = event.key
                         submitFlushAppKey = if (event.forSubmitFlush) event.key else null
@@ -1604,10 +1614,14 @@ class VoiceDictationV2Controller(
                             if (backgroundAppKey == event.key) backgroundAppKey = null
                             if (wasSubmitFlush) submitFlushAppKey = null
                             val tag = if (event.key !in fallbackAppKeys) sessionsByKey.remove(event.key) else sessionsByKey[event.key]
+                            if (tag != null) {
+                                val eng = engine!!
+                                tag.usedFallback = tag.usedFallback || event.usedFallback || eng.usedFallbackFor(event.key)
+                                tag.activeCaptureProfile =
+                                    event.captureProfile ?: eng.captureProfileFor(event.key) ?: tag.activeCaptureProfile
+                            }
                             if (wasSubmitFlush) {
                                 if (tag != null) {
-                                    tag.usedFallback = engine!!.usedFallbackFor(event.key)
-                                    tag.activeCaptureProfile = engine.captureProfileFor(event.key)
                                     submitFlushFailedTag = tag
                                 }
                                 stateFlow.value =
@@ -1656,8 +1670,8 @@ class VoiceDictationV2Controller(
                     synchronized(appLock) {
                         val t = sessionsByKey[event.key]
                         if (t != null) {
-                            t.usedFallback = event.usedFallback
-                            t.activeCaptureProfile = event.captureProfile
+                            t.usedFallback = t.usedFallback || event.usedFallback
+                            t.activeCaptureProfile = event.captureProfile ?: t.activeCaptureProfile
                             if (event.sessionId != null) t.sessionId = event.sessionId
                             if (event.connectedAtMs != null) t.connectedAtMs = event.connectedAtMs
                             if (event.firstPartialAtMs != null) t.firstPartialAtMs = event.firstPartialAtMs
@@ -1706,8 +1720,10 @@ class VoiceDictationV2Controller(
                     if (wasSubmitFlush) submitFlushAppKey = null
                     val tag = if (event.key !in fallbackAppKeys) sessionsByKey.remove(event.key) else sessionsByKey[event.key]
                     if (wasSubmitFlush && event.closeReason == DICTATION_CLOSE_REASON_SUBMIT && tag != null) {
-                        tag.usedFallback = engine!!.usedFallbackFor(event.key)
-                        tag.activeCaptureProfile = engine.captureProfileFor(event.key)
+                        val eng = engine!!
+                        tag.usedFallback = tag.usedFallback || event.usedFallback || eng.usedFallbackFor(event.key)
+                        tag.activeCaptureProfile =
+                            event.captureProfile ?: eng.captureProfileFor(event.key) ?: tag.activeCaptureProfile
                         submitTimeoutOutcomeTag = tag
                     }
                     if (event.closeReason == DICTATION_CLOSE_REASON_USER_CANCEL) {
