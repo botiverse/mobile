@@ -962,7 +962,7 @@
     <string name="thread_composer_mention_add_hint">將對方加入 %1$s，之後提及時就能收到通知。</string>
     <string name="thread_composer_mention_notify_hint">不新增成員，僅傳送一次性通知。</string>
     <string name="thread_composer_mention_dismiss_hint">無須處理時可忽略此提醒。</string>
-    <string name="thread_composer_mention_not_in_channel">%1$s 不在 %2$s 中。%3$s</string>
+    <string name="thread_composer_mention_not_in_channel">%1$s 不在 %2$s 中，因此未收到通知</string>
     <string name="thread_composer_mention_added_chip">已新增</string>
     <string name="thread_composer_mention_adding_chip">增加中</string>
     <string name="thread_composer_mention_add_chip">新增</string>
@@ -2350,7 +2350,8 @@
     <string name="tasks_empty_in_review">沒有審核中的任務</string>
     <string name="tasks_empty_done">沒有已完成的任務</string>
     <string name="tasks_empty_closed">沒有已關閉的任務</string>
-    <string name="tasks_error_load">無法載入任務</string>
+    <string name="tasks_error_load">任務沒有載入</string>
+    <string name="tasks_error_retry">重試</string>
     <string name="tasks_error_action_unavailable">無法執行此操作</string>
     <string name="tasks_error_update_status">無法更新狀態</string>
     <string name="tasks_label_status">任務狀態</string>

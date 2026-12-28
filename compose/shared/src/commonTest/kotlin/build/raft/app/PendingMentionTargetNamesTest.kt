@@ -213,7 +213,7 @@ class PendingMentionTargetNamesTest {
     fun descriptionsAndDeliveredNoticesUseResolvedDisplayNameAcrossAllStates() {
         val kirby = action("user", "qa5537502fa9cb84b1", availableActions = listOf("add", "notify"))
         assertEquals(
-            "@WA kirby isn't in #general. Add them to #general or send a one-time notify.",
+            "@WA kirby was not notified because they are not in #general",
             kirby.pendingMentionActionDescription("#general", displayName = "WA kirby"),
         )
         assertEquals(

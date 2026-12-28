@@ -178,7 +178,7 @@ class PrivateMentionAddTest {
         )
         val addAndNotify = addOnly.copy(availableActions = listOf("add", "notify"))
         assertEquals(
-            "@Carol isn't in #secret. Add them to #secret or send a one-time notify.",
+            "@Carol was not notified because they are not in #secret",
             addAndNotify.pendingMentionActionDescription(channelLabel = "#secret"),
         )
     }

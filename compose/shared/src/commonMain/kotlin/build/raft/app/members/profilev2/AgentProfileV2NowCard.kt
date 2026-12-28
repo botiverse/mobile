@@ -37,11 +37,10 @@ import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftCard
-import build.raft.designsystem.components.RaftGlyph
-import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftOtterIndicator
 import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.RaftStepStatus
+import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -138,7 +137,7 @@ internal fun AgentProfileV2NowCard(
                 RaftOtterIndicator(otter)
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     status()
                     focus?.let { turn ->
@@ -179,25 +178,12 @@ internal fun AgentProfileV2NowCard(
             }
 
             if (onOpenActivity != null) {
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .testTag("agent-profile-now-show-all"),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RaftText(
-                        text = stringResource(Res.string.agent_profile_v2_now_show_all),
-                        style = typography.caption,
-                        color = colors.foregroundHint,
-                    )
-                    RaftGlyphIcon(
-                        glyph = RaftGlyph.ChevronRight,
-                        size = 14.dp,
-                        color = colors.foregroundHint,
-                    )
-                }
+                RaftTextLink(
+                    text = stringResource(Res.string.agent_profile_v2_now_show_all),
+                    onClick = onOpenActivity,
+                    style = typography.callout,
+                    modifier = Modifier.testTag("agent-profile-now-show-all"),
+                )
             }
 
             if (showStartButton) {

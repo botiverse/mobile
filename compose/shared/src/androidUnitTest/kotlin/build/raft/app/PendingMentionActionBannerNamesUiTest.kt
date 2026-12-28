@@ -123,7 +123,7 @@ class PendingMentionActionBannerNamesUiTest {
 
             onNodeWithTag(PendingMentionActionRowTargetTestTag, useUnmergedTree = true).assertTextEquals("@WA kirby")
             onNodeWithTag(PendingMentionActionRowStatusTestTag, useUnmergedTree = true)
-                .assertTextEquals("@WA kirby isn’t in #general. Add them to #general or send a one-time notification.")
+                .assertTextEquals("@WA kirby was not notified because they are not in #general")
             onNode(hasText("qa5537502fa9cb84b1", substring = true), useUnmergedTree = true).assertDoesNotExist()
         }
 
@@ -285,7 +285,7 @@ class PendingMentionActionBannerNamesUiTest {
             }
             onNodeWithTag(PendingMentionActionRowTargetTestTag, useUnmergedTree = true).assertTextEquals("@stranger")
             onNodeWithTag(PendingMentionActionRowStatusTestTag, useUnmergedTree = true)
-                .assertTextEquals("@stranger isn’t in #general. Add them to #general or send a one-time notification.")
+                .assertTextEquals("@stranger was not notified because they are not in #general")
         }
 
     @Test
@@ -326,7 +326,7 @@ class PendingMentionActionBannerNamesUiTest {
             }
             onNodeWithTag(PendingMentionActionRowTargetTestTag, useUnmergedTree = true).assertTextEquals("@Nova")
             onNodeWithTag(PendingMentionActionRowStatusTestTag, useUnmergedTree = true)
-                .assertTextEquals("@Nova isn’t in #general. Send a one-time notification without adding them.")
+                .assertTextEquals("@Nova was not notified because they are not in #general")
             onNode(hasText("Nova the Agent", substring = true), useUnmergedTree = true).assertDoesNotExist()
         }
 
@@ -485,7 +485,7 @@ class PendingMentionActionBannerNamesUiTest {
 
             onNodeWithTag(PendingMentionActionRowTargetTestTag, useUnmergedTree = true).assertTextEquals("@WA kirby")
             onNodeWithTag(PendingMentionActionRowStatusTestTag, useUnmergedTree = true)
-                .assertTextEquals("@WA kirby isn’t in #secret. Add them to #secret or send a one-time notification.")
+                .assertTextEquals("@WA kirby was not notified because they are not in #secret")
         }
 
     @Test

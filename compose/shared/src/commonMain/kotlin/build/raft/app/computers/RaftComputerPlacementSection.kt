@@ -481,8 +481,8 @@ internal fun RaftComputerPlacementSection(
                     } ?: stringResource(Res.string.settings_computers_placement_change_by_admin)
                 RaftText(
                     text = changeByText,
-                    style = typography.footnote,
-                    color = colors.foregroundHint,
+                    style = typography.callout,
+                    color = colors.foregroundMuted,
                     modifier = Modifier.testTag(RAFT_COMPUTER_PLACEMENT_CHANGE_BY_TAG),
                 )
             }

@@ -539,7 +539,7 @@ internal fun SharedTasksPanel(
                 SharedTasksStateBody(
                     title = stringResource(Res.string.tasks_error_load),
                     detail = null,
-                    actionLabel = stringResource(Res.string.common_retry),
+                    actionLabel = stringResource(Res.string.tasks_error_retry),
                     onAction = { onIntent(SharedTasksRouteIntent.Refresh) },
                     traceId = loadState.error.traceId,
                 )
@@ -556,7 +556,7 @@ internal fun SharedTasksPanel(
                 }
                 SharedTasksStateBody(
                     title = stringResource(Res.string.tasks_unavailable),
-                    detail = loadState.blocker.requiredCapability ?: loadState.blocker.code,
+                    detail = loadState.blocker.localizedUserFacingMessage(),
                     traceId = loadState.blocker.traceId,
                 )
             }
@@ -3208,7 +3208,6 @@ private fun SharedTasksStateBody(
                             RaftButton(
                                 text = actionLabel,
                                 onClick = onAction,
-                                leadingIcon = { RaftSlotIcon(RaftLucideIconName.RefreshCw) },
                                 size = RaftButtonSize.Md,
                             )
                         }
@@ -3527,7 +3526,7 @@ private fun SharedTasksQueryList(
             SharedTasksStateBody(
                 title = stringResource(Res.string.tasks_error_load),
                 detail = null,
-                actionLabel = stringResource(Res.string.common_retry),
+                actionLabel = stringResource(Res.string.tasks_error_retry),
                 onAction = onRetry
             )
         !anyRows && !allLoaded ->

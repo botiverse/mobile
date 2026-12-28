@@ -92,6 +92,8 @@ import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftDropdownMenu
 import build.raft.designsystem.components.RaftEmptyState
 import build.raft.designsystem.components.RaftEmptyStateDefaults
+import build.raft.designsystem.components.RaftGlyph
+import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftMenuItem
 import build.raft.designsystem.components.RaftMeter
 import build.raft.designsystem.components.RaftMeterSize
@@ -969,13 +971,26 @@ private fun AgentUsageModelsSection(figures: AgentUsageFigures) {
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    RaftText(
-                        text = model.runtime?.let { observeAgentRuntimeDisplayName(it) } ?: dash,
-                        style = typography.monoMeta,
-                        color = colors.foregroundHint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    val runtimeId = model.runtime?.takeIf { it.isNotBlank() }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (runtimeId != null) {
+                            RaftGlyphIcon(
+                                glyph = RaftGlyph.SquareTerminal,
+                                size = 12.dp,
+                                color = colors.foregroundHint,
+                            )
+                        }
+                        RaftText(
+                            text = runtimeId?.let { observeAgentRuntimeDisplayName(it) } ?: dash,
+                            style = typography.monoMeta,
+                            color = colors.foregroundHint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 RaftText(
                     text = model.tokens?.let(::formatAgentUsageTokens) ?: dash,

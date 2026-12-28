@@ -962,7 +962,7 @@
     <string name="thread_composer_mention_add_hint">Добавьте в %1$s, чтобы адресат получал уведомления о следующих упоминаниях.</string>
     <string name="thread_composer_mention_notify_hint">Отправьте разовое уведомление, не добавляя адресата.</string>
     <string name="thread_composer_mention_dismiss_hint">Если ничего делать не нужно, скройте это напоминание.</string>
-    <string name="thread_composer_mention_not_in_channel">Не добавлено в %2$s: %1$s. %3$s</string>
+    <string name="thread_composer_mention_not_in_channel">Уведомление не отправлено: %1$s не состоит в канале %2$s</string>
     <string name="thread_composer_mention_added_chip">Добавлено</string>
     <string name="thread_composer_mention_adding_chip">Добавление…</string>
     <string name="thread_composer_mention_add_chip">Добавить</string>
@@ -2351,6 +2351,7 @@
     <string name="tasks_empty_done">Нет задач со статусом «Готово»</string>
     <string name="tasks_empty_closed">Нет закрытых задач</string>
     <string name="tasks_error_load">Не удалось загрузить задачи</string>
+    <string name="tasks_error_retry">Повторить</string>
     <string name="tasks_error_action_unavailable">Действие недоступно</string>
     <string name="tasks_error_update_status">Не удалось обновить статус</string>
     <string name="tasks_label_status">Статус задачи</string>

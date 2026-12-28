@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.ScreenError
 import build.raft.app.data.TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY
@@ -40,13 +41,15 @@ import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
 import build.raft.app.resources.*
 import build.raft.app.thread.localizedLabel
 import build.raft.designsystem.components.RaftBadge
-import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftBadgeVariant
+import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftComboboxOption
 import build.raft.designsystem.components.RaftComboboxPicker
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftHoverTier
+import build.raft.designsystem.components.RaftIconButton
+import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftTaskStatusPixel
 import build.raft.designsystem.components.outlineColor
 import build.raft.designsystem.components.raftClickable
@@ -113,7 +116,7 @@ internal fun taskAfterStartHint(openAfter: List<Int>): String {
 }
 
 /**
- * Muted soft badge shown on task board cards and compact list rows while at least one prerequisite
+ * Muted solid badge shown on task board cards and compact list rows while at least one prerequisite
  * is not Done. Emits nothing when [openAfter] is empty.
  */
 @Composable
@@ -124,7 +127,6 @@ internal fun TaskAfterBadge(
     val label = taskAfterBadgeLabel(openAfter) ?: return
     RaftBadge(
         text = label,
-        appearance = RaftBadgeAppearance.Soft,
         variant = RaftBadgeVariant.Muted,
         modifier = modifier.testTag(TaskAfterTags.RowBadge),
     )
@@ -203,6 +205,7 @@ internal fun TaskAfterRefChip(
         } else {
             null
         }
+    val chipTextStyle = typography.caption.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
     Row(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -213,7 +216,7 @@ internal fun TaskAfterRefChip(
                     .heightIn(min = RaftTheme.controls.compactHeight)
                     .widthIn(max = 256.dp)
                     .background(raftStatus.softColor(colors), shape)
-                    .then(raftStatus.outlineColor(colors)?.let { Modifier.border(RaftStroke.Hairline, it, shape) } ?: Modifier)
+                    .then(raftStatus.outlineColor(colors)?.let { Modifier.border(1.dp, it, shape) } ?: Modifier)
                     .then(
                         if (openClick != null) {
                             Modifier.raftClickable(
@@ -226,16 +229,16 @@ internal fun TaskAfterRefChip(
                             Modifier.clip(shape)
                         }
                     )
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .padding(horizontal = 7.dp)
                     .semantics(mergeDescendants = true) { contentDescription = chipDescription }
                     .testTag("${TaskAfterTags.ItemChip}-${ref.taskNumber}"),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             RaftTaskStatusPixel(raftStatus)
             RaftText(
                 text = numberLabel,
-                style = typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                style = chipTextStyle,
                 color = colors.foreground,
                 maxLines = 1,
                 softWrap = false,
@@ -243,7 +246,7 @@ internal fun TaskAfterRefChip(
             RaftText(
                 text = title,
                 modifier = Modifier.weight(1f, fill = false),
-                style = typography.caption,
+                style = chipTextStyle,
                 color = colors.foreground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -251,24 +254,17 @@ internal fun TaskAfterRefChip(
         }
         if (onRemove != null) {
             val removeLabel = stringResource(Res.string.task_after_remove, ref.taskNumber)
-            val removeShape = RoundedCornerShape(RaftRadius.Control)
-            Box(
-                modifier =
-                    Modifier
-                        .size(22.dp)
-                        .raftClickable(
-                            onClick = onRemove,
-                            enabled = removeEnabled,
-                            role = Role.Button,
-                            shape = removeShape,
-                        )
-                        .semantics(mergeDescendants = true) { contentDescription = removeLabel }
-                        .testTag("${TaskAfterTags.RemoveButton}-${ref.taskNumber}"),
-                contentAlignment = Alignment.Center,
+            RaftIconButton(
+                onClick = onRemove,
+                tooltip = removeLabel,
+                modifier = Modifier.testTag("${TaskAfterTags.RemoveButton}-${ref.taskNumber}"),
+                variant = RaftButtonVariant.Ghost,
+                size = RaftIconButtonSize.Sm,
+                enabled = removeEnabled,
             ) {
                 RaftGlyphIcon(
                     RaftGlyph.X,
-                    size = 13.dp,
+                    size = 14.dp,
                     color = if (removeEnabled) colors.foregroundMuted else colors.foregroundDisabled,
                 )
             }
