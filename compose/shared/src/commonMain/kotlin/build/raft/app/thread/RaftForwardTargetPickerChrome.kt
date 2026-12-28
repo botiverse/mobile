@@ -267,12 +267,13 @@ internal fun <T> RaftForwardPickerTargetRow(
     val shape = RoundedCornerShape(RaftAppRadius.Control)
     val agentSide = target.agentSide
     val channelWireType = target.visualKind.channelType()
+    val baseLabel = target.forwardPickerLabel()
     val canonicalChannelDisplay =
         if (agentSide == null && channelWireType != null && !target.channelId.isNullOrBlank()) {
             rememberChannelDisplay(
                 serverId = target.cacheServerId,
                 channelId = target.channelId,
-                fallbackName = target.title,
+                fallbackName = baseLabel,
                 fallbackType = channelWireType,
             )
         } else {
@@ -359,8 +360,12 @@ internal fun <T> RaftForwardPickerTargetRow(
         // Bot (an open one, or a new DM to it) shows the Bot badge after the name, 6dp from it.
         val appBot = rememberRaftMemberAppBot(target.forwardAppBotLookupMemberId())
         val rowLabel =
-            canonicalChannelDisplay?.name?.takeIf { it.isNotBlank() && !isAgentLoungeSlug(it) }
-                ?: target.forwardPickerLabel()
+            canonicalChannelDisplay
+                ?.takeIf { it.isCanonicalLoaded }
+                ?.name
+                ?.takeIf { it.isNotBlank() && !isAgentLoungeSlug(it) }
+                ?.let { canonicalName -> if (baseLabel.startsWith("#")) "#$canonicalName" else canonicalName }
+                ?: baseLabel
         Row(
             modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
