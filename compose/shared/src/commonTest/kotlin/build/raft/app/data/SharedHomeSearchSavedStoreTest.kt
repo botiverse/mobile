@@ -1432,20 +1432,19 @@ class SharedHomeSearchSavedStoreTest {
 
     @Test
     fun revertingQueryToShownSearchCancelsInFlightAndClearsSearchingState() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val search = DeferredSearchRepository()
         val store =
             SharedHomeSearchSavedStore(
                 authStore = InMemoryRaftAuthSessionStore(sampleSession()),
                 savedRepository = FakeSavedRepository(),
                 searchRepository = search,
-                scope = this,
+                scope = scope,
                 searchDebounceMillis = 0L,
             )
 
         store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("plan"))
-        yield()
         search.complete("plan", "hit-1")
-        yield()
         assertEquals(listOf("hit-1"), store.state.value.search.items.map { it.key })
         assertFalse(store.state.value.search.loading)
         assertFalse(store.state.value.search.refreshing)
@@ -1453,20 +1452,23 @@ class SharedHomeSearchSavedStoreTest {
 
         // Start a second query that stays in flight.
         store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("plans"))
-        yield()
         assertEquals(listOf("plan", "plans"), search.calls.map { it.query })
         assertTrue(store.state.value.search.refreshing)
 
         // Backspace back to "plan" before "plans" finishes: "Searching…" clears and no new request is sent.
         store.dispatch(SharedHomeSearchSavedIntent.SearchQueryChanged("plan"))
-        yield()
         val reverted = store.state.value.search
         assertFalse(reverted.loading)
         assertFalse(reverted.refreshing)
         assertFalse(reverted.querySearchPending)
         assertEquals(listOf("hit-1"), reverted.items.map { it.key })
         assertEquals(listOf("plan", "plans"), search.calls.map { it.query })
+
+        // Even if the abandoned "plans" request completes late, it cannot overwrite the reverted results.
+        search.complete("plans", "hit-2")
+        assertEquals(listOf("hit-1"), store.state.value.search.items.map { it.key })
         store.clear()
+        scope.cancel()
     }
 }
 
