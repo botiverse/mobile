@@ -157,9 +157,16 @@ import build.raft.app.model.isInternalJointStorageIdentity
         sourceMessageIdentity.parentChannelId
             ?.let(conversationDirectory::resolve)
             ?.takeUnless { it.surfaceKind == RaftThreadSurfaceKind.ReplyThread }
+            ?.takeIf { serverId.isBlank() || it.serverId == serverId || it.serverId.isBlank() }
     val authoritativeParentKind =
-        sourceMessageIdentity.parentConversationKind
-            ?: parentProjection?.conversationKind
+        when {
+            sourceMessageIdentity.parentConversationKind == ConversationKind.Channel &&
+                parentProjection?.conversationKind == ConversationKind.Joint &&
+                parentProjection.canonicalChannelId == sourceMessageIdentity.parentChannelId &&
+                !isInternalJointStorageIdentity(parentProjection.canonicalChannelId) ->
+                ConversationKind.Joint
+            else -> sourceMessageIdentity.parentConversationKind ?: parentProjection?.conversationKind
+        }
     val authoritativeJointChannelId =
         sourceMessageIdentity.jointChannelId?.takeIf { it.isNotBlank() }
             ?: parentProjection?.jointChannelId?.takeIf { it.isNotBlank() }
@@ -264,7 +271,12 @@ private fun ConversationOpenSourceMessageIdentity.hasUnopenableInternalJointPare
                 InboxItemKind.MentionAction -> channelKind ?: ConversationKind.Channel
                 // Object rows open on the web, never as a conversation.
                 InboxItemKind.System, InboxItemKind.Object -> ConversationKind.System
-                InboxItemKind.Channel -> parentChannelKind ?: ConversationKind.Channel
+                InboxItemKind.Channel ->
+                    if (channelKind == ConversationKind.Joint || parentChannelKind == ConversationKind.Joint) {
+                        ConversationKind.Joint
+                    } else {
+                        channelKind ?: parentChannelKind ?: ConversationKind.Channel
+                    }
             },
         parentConversationKind = parentChannelKind,
         firstUnreadMessageId = firstUnreadMessageId?.value?.takeIf { it.isNotBlank() },
@@ -334,7 +346,7 @@ private fun ConversationOpenSourceMessageIdentity.toThreadLaunchConversationIden
     authoritativeJointChannelId: String? = null,
 ): ThreadLaunchConversationIdentity? {
     val kind = conversationKind ?: return null
-    val parentKind = parentConversationKind ?: authoritativeParentKind
+    val parentKind = authoritativeParentKind ?: parentConversationKind
     val resolvedJointChannelId =
         (jointChannelId ?: authoritativeJointChannelId)?.trim()?.takeIf { it.isNotBlank() }
     if (kind == ConversationKind.Thread) {

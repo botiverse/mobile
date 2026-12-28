@@ -448,14 +448,14 @@ internal class ThreadConversationAccessResolution(
                         lounge = true,
                     )
                 } else {
-                    if (detail.kind != parentKind) {
+                    if (!detail.kind.matchesReplyParentAccessKind(parentKind)) {
                         return ReplyParentAccessFallbackResult.Failed("parent_kind_mismatch")
                     }
                     ReplyParentAccessFallbackResult.Resolved(
                         candidate =
                             ConversationAccessCandidate(
                                 ids = setOf(parentId),
-                                conversationKind = parentKind,
+                                conversationKind = detail.kind,
                                 surfaceKind = "channel",
                                 // Membership only (web useThreadParentChannel `parentJoined =
                                 // parentChannel.joined`): an archived parent the viewer is a member of
@@ -498,7 +498,7 @@ internal class ThreadConversationAccessResolution(
             }
             .firstOrNull { projection ->
                 projection.canonicalChannelId == parentId &&
-                    projection.conversationKind == parentKind
+                    projection.conversationKind.matchesReplyParentAccessKind(parentKind)
             }
             ?.toConversationAccessCandidate()
             ?.takeIf(::acceptsInitialConversationAccessCandidate)

@@ -826,6 +826,32 @@ private fun sharedConversationDirectoryStateFromProjections(
         val existing = byCanonicalId[projection.canonicalChannelId]
         byCanonicalId[projection.canonicalChannelId] =
             if (existing != null) {
+                val mergeJointChannelIdentity =
+                    (existing.conversationKind == ConversationKind.Joint &&
+                        projection.conversationKind == ConversationKind.Channel) ||
+                        (existing.conversationKind == ConversationKind.Channel &&
+                            projection.conversationKind == ConversationKind.Joint)
+                val preserveJointMetadata =
+                    mergeJointChannelIdentity ||
+                        (existing.conversationKind == ConversationKind.Joint && projection.jointChannelId.isNullOrBlank())
+                val mergedConversationKind =
+                    if (mergeJointChannelIdentity) {
+                        ConversationKind.Joint
+                    } else {
+                        projection.conversationKind
+                    }
+                val mergedSurfaceKind =
+                    if (mergeJointChannelIdentity) {
+                        ConversationKind.Joint.toRaftSurfaceKind()
+                    } else {
+                        projection.surfaceKind
+                    }
+                val mergedChannelKind =
+                    if (mergeJointChannelIdentity) {
+                        "joint"
+                    } else {
+                        projection.channelKind
+                    }
                 val mergedJointServers =
                     if (projection.jointServers.isEmpty() && existing.jointServers.isNotEmpty()) {
                         existing.jointServers
@@ -840,17 +866,58 @@ private fun sharedConversationDirectoryStateFromProjections(
                         ?: existing.jointRole?.takeIf(String::isNotBlank)
                 val mergedChannelCapabilities =
                     projection.channelCapabilities ?: existing.channelCapabilities
+                val mergedJointBillingLocked =
+                    projection.jointBillingLocked ?: existing.jointBillingLocked
+                val mergedJointOverLimitGraceEndsAt =
+                    projection.jointOverLimitGraceEndsAt?.takeIf(String::isNotBlank)
+                        ?: existing.jointOverLimitGraceEndsAt?.takeIf(String::isNotBlank).takeIf { preserveJointMetadata }
+                val mergedExternalFreezeAt =
+                    projection.externalFreezeAt?.takeIf(String::isNotBlank)
+                        ?: existing.externalFreezeAt?.takeIf(String::isNotBlank).takeIf { preserveJointMetadata }
+                val mergedBridgeProvider =
+                    projection.bridgeProvider?.takeIf(String::isNotBlank)
+                        ?: existing.bridgeProvider?.takeIf(String::isNotBlank).takeIf { preserveJointMetadata }
+                val mergedBridgeSyncProblem =
+                    projection.bridgeSyncProblem ?: existing.bridgeSyncProblem.takeIf { preserveJointMetadata }
+                val mergedBridgeSyncReason =
+                    projection.bridgeSyncReason ?: existing.bridgeSyncReason.takeIf { preserveJointMetadata }
+                val mergedHasExternalRelation =
+                    projection.hasExternalRelation || (preserveJointMetadata && existing.hasExternalRelation)
+                val mergedHasAnnouncement =
+                    projection.hasAnnouncement || (preserveJointMetadata && existing.hasAnnouncement)
                 if (
+                    mergedConversationKind != projection.conversationKind ||
+                    mergedSurfaceKind != projection.surfaceKind ||
+                    mergedChannelKind != projection.channelKind ||
                     mergedJointServers !== projection.jointServers ||
                     mergedJointChannelId != projection.jointChannelId ||
                     mergedJointRole != projection.jointRole ||
-                    mergedChannelCapabilities != projection.channelCapabilities
+                    mergedChannelCapabilities != projection.channelCapabilities ||
+                    mergedJointBillingLocked != projection.jointBillingLocked ||
+                    mergedJointOverLimitGraceEndsAt != projection.jointOverLimitGraceEndsAt ||
+                    mergedExternalFreezeAt != projection.externalFreezeAt ||
+                    mergedBridgeProvider != projection.bridgeProvider ||
+                    mergedBridgeSyncProblem != projection.bridgeSyncProblem ||
+                    mergedBridgeSyncReason != projection.bridgeSyncReason ||
+                    mergedHasExternalRelation != projection.hasExternalRelation ||
+                    mergedHasAnnouncement != projection.hasAnnouncement
                 ) {
                     projection.copy(
+                        conversationKind = mergedConversationKind,
+                        surfaceKind = mergedSurfaceKind,
+                        channelKind = mergedChannelKind,
                         jointChannelId = mergedJointChannelId,
                         jointRole = mergedJointRole,
                         jointServers = mergedJointServers,
                         channelCapabilities = mergedChannelCapabilities,
+                        jointBillingLocked = mergedJointBillingLocked,
+                        jointOverLimitGraceEndsAt = mergedJointOverLimitGraceEndsAt,
+                        externalFreezeAt = mergedExternalFreezeAt,
+                        bridgeProvider = mergedBridgeProvider,
+                        bridgeSyncProblem = mergedBridgeSyncProblem,
+                        bridgeSyncReason = mergedBridgeSyncReason,
+                        hasExternalRelation = mergedHasExternalRelation,
+                        hasAnnouncement = mergedHasAnnouncement,
                     )
                 } else {
                     projection
