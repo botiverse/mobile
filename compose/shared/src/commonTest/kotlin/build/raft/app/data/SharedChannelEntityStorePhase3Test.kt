@@ -118,7 +118,7 @@ class SharedChannelEntityStorePhase3Test {
         hub.publishCanonical(authority = authority, projection = canonicalTask)
         hub.publishCanonical(authority = authority, projection = canonicalLounge)
 
-        // Mutate canonical entity store directly (without hub.patchChannelProfile):
+        // Mutate canonical entity store directly:
         // pending patch overlays immediately even before canonical entity ingestion.
         entityStore.applyPatch(
             serverId = serverOne,

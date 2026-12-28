@@ -1087,29 +1087,6 @@ private fun ThreadPageScreen(
                     sharedHomeStore?.let { store ->
                         { serverId -> store.snapshotLookupFor(serverId) }
                     },
-                channelProfileUpdateSink = { result ->
-                    val targetServerId =
-                        storeScope.conversationServerId
-                            ?: selectedServerStore.selectedServerId.value
-                            ?: sharedStores.authStore.readCommittedSessionSnapshot()?.currentServerId
-                    if (!targetServerId.isNullOrBlank()) {
-                        sharedStores.applyChannelRenamed(
-                            serverId = ServerId(targetServerId),
-                            channelId = result.channelId,
-                            name = result.name,
-                            description = result.description,
-                            updateDescription = true,
-                        )
-                    } else {
-                        sharedHomeStore?.dispatch(
-                            SharedHomeIntent.ChannelProfileUpdated(
-                                channelId = result.channelId,
-                                name = result.name,
-                                description = result.description
-                            )
-                        )
-                    }
-                },
                 messageStore = sharedStores.threadMessageStore,
                 cacheEnvironmentIdProvider = {
                     sharedStores.apiEnvironmentStore.current().apiBaseUrl

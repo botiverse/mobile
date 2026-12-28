@@ -8,7 +8,6 @@ import build.raft.app.data.MviStaleToken
 import build.raft.app.model.ChannelId
 import build.raft.app.resolveThreadRouteIdentity
 import build.raft.app.thread.resolveThreadRouteIdentity
-import kotlinx.coroutines.CancellationException
 
 /**
  * Channel profile (name / description) updates made from the thread page, and applying a profile
@@ -93,16 +92,6 @@ internal class ThreadChannelProfileUpdater(
                 onProfileCommitted?.invoke(canonical)
                 reducePayloadPatch(true) { payload ->
                     payload.copy(title = canonical.name, subtitle = canonical.description)
-                }
-                try {
-                    dataSource.publishChannelProfileUpdate(canonical)
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (exception: Exception) {
-                    diagnosticsLogger?.invoke(
-                        "thread_channel_profile_update_projection_failed channelId=${canonical.channelId.value} " +
-                            "exception=${exception::class.simpleName}"
-                    )
                 }
                 if (!channelProfileUpdateStillCurrent(staleToken, routeIdentity, intent.channelId, "after_projection")) {
                     return

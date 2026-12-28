@@ -1,8 +1,6 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
-import build.raft.app.model.ChannelId
-import build.raft.app.model.ServerId
 
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -368,52 +366,6 @@ class SharedArtifactSummaryStore @RaftCoreInternalApi constructor(
             }
         }
     }
-
-    /**
-     * Patches a channel's display name and/or visibility (`channelType`) into every cached summary
-     * for [serverId] whose conversation home matches [channelId], and marks it stale so the next
-     * view revalidates.
-     */
-    fun applyChannelMetadataUpdated(
-        serverId: ServerId,
-        channelId: ChannelId,
-        newName: String? = null,
-        channelType: String? = null,
-    ) {
-        val cleanServer = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanName = newName?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanType = channelType?.trim()?.lowercase()?.takeIf { it == "channel" || it == "private" || it == "joint" }
-        if (cleanName == null && cleanType == null) return
-        val prefix = "$cleanServer\u0000"
-        synchronized(lock) {
-            mutableState.update { state ->
-                var changed = false
-                val nextEntries =
-                    state.entries.mapValues { (key, entry) ->
-                        if (!key.startsWith(prefix)) return@mapValues entry
-                        val ok = entry.answer as? ArtifactSummaryAnswer.Ok ?: return@mapValues entry
-                        val patched = ok.summary.withChannelMetadata(channelId, newName = cleanName, channelType = cleanType)
-                        if (patched === ok.summary) return@mapValues entry
-                        changed = true
-                        entry.copy(
-                            answer = ArtifactSummaryAnswer.Ok(patched),
-                            expiresAtMillis = Long.MIN_VALUE,
-                        )
-                    }
-                if (changed) state.copy(entries = nextEntries) else state
-            }
-        }
-    }
-
-    /**
-     * Patches the renamed channel's display name into every cached summary for [serverId] whose
-     * conversation home matches [channelId], and marks it stale so the next view revalidates.
-     */
-    fun applyChannelRenamed(
-        serverId: ServerId,
-        channelId: ChannelId,
-        newName: String,
-    ) = applyChannelMetadataUpdated(serverId = serverId, channelId = channelId, newName = newName)
 
     /** Drops one server's kept summaries and fences any in-flight responses (server access lost). */
     fun dropServer(serverId: String) {

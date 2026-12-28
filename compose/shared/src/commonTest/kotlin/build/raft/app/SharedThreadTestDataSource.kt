@@ -1,6 +1,5 @@
 package build.raft.app
 
-import build.raft.app.data.ChannelProfileUpdateResult
 import build.raft.app.data.ChannelRepository
 import build.raft.app.data.ConversationRepository
 import build.raft.app.data.HomeSnapshot
@@ -50,7 +49,6 @@ internal fun testSharedThreadDataSource(
     homeSnapshotProvider: (suspend (ServerId) -> HomeSnapshot?)? = null,
     homeSnapshotLookupProvider: (suspend (ServerId) -> HomeSnapshotLookup?)? = null,
     immediateHomeSnapshotLookupProvider: ((ServerId) -> HomeSnapshotLookup?)? = null,
-    channelProfileUpdateSink: suspend (ChannelProfileUpdateResult) -> Unit = {},
     messageStore: SharedThreadMessageStore? = null,
     cacheEnvironmentIdProvider: () -> String,
     apiEnvironmentIdProvider: () -> String = cacheEnvironmentIdProvider,
@@ -104,7 +102,6 @@ internal fun testSharedThreadDataSource(
     homeSnapshotProvider = homeSnapshotProvider,
     homeSnapshotLookupProvider = homeSnapshotLookupProvider,
     immediateHomeSnapshotLookupProvider = immediateHomeSnapshotLookupProvider,
-    channelProfileUpdateSink = channelProfileUpdateSink,
     messageStore = messageStore ?: storeScope?.let { SharedThreadMessageStore(scope = it) },
     cacheEnvironmentIdProvider = cacheEnvironmentIdProvider,
     apiEnvironmentIdProvider = apiEnvironmentIdProvider,

@@ -140,12 +140,9 @@ import build.raft.app.network.sync.PartitionDenialReason
 import kotlin.concurrent.Volatile
 import kotlin.random.Random
 import kotlin.time.Duration
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -1431,17 +1428,6 @@ internal class RaftSharedStoreProvider private constructor(
     /** Owner/server/query-scoped LRU snapshot cache for Artifacts Home Frame-1 warm renders (#proj-mobile:#386). */
     internal val artifactsHomeSnapshotCache =
         ArtifactsHomeSnapshotCache(channelEntityStore = channelEntityStore)
-
-    /** Process-wide channel rename stream for mounted stores (e.g. Artifacts Home). */
-    private val _channelRenamedEvents =
-        MutableSharedFlow<ChannelRenamedEvent>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    internal val channelRenamedEvents: SharedFlow<ChannelRenamedEvent> = _channelRenamedEvents.asSharedFlow()
-
-    /** Process-wide channel metadata stream (name, description, visibility, visitor visibility). */
-    private val _channelMetadataUpdatedEvents =
-        MutableSharedFlow<ChannelMetadataUpdatedEvent>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    internal val channelMetadataUpdatedEvents: SharedFlow<ChannelMetadataUpdatedEvent> =
-        _channelMetadataUpdatedEvents.asSharedFlow()
 
     /**
      * #proj-mobile:#638: pre-seeds the [task] snapshot in [threadPayloadStore] before pushing a
@@ -2738,7 +2724,7 @@ internal class RaftSharedStoreProvider private constructor(
             ) {
                 val targetServerId = ServerId(serverId)
                 updates.forEach { update ->
-                    applyChannelMetadataUpdated(
+                    ingestChannelMetadataPatch(
                         serverId = targetServerId,
                         channelId = update.channelId,
                         name = update.name,
@@ -6127,17 +6113,11 @@ internal class RaftSharedStoreProvider private constructor(
     }
 
     /**
-     * Central process-level channel metadata SSOT applier invoked from all three authoritative
-     * sources:
-     * 1) live `channel:updated` realtime events carrying `name` / `description` / `type` / `visitorVisible`,
-     * 2) own mobile channel settings mutations (profile save, visibility change, visitor visibility toggle),
-     * 3) incremental sync `GET /api/sync/changes` `channel` upsert rows.
-     *
-     * Updates Home + server drawer, IdentityHub (canonical + candidate + pending) + StoredConversationDetails,
-     * cached & open Thread payloads, Activity + Activity Pins, Tasks + offline lists, Artifacts Home
-     * cache + summary cache, Saved/Search + offline list, and Channel Settings cache atomically.
+     * Ingests a remote or synced channel metadata patch (name, description, visibility, visitor
+     * visibility, archived, announcement) into the single canonical [channelEntityStore] and
+     * keeps the durable conversation-detail cache aligned for cold-start headers.
      */
-    internal fun applyChannelMetadataUpdated(
+    internal fun ingestChannelMetadataPatch(
         serverId: ServerId,
         channelId: ChannelId,
         name: String? = null,
@@ -6150,11 +6130,29 @@ internal class RaftSharedStoreProvider private constructor(
     ) {
         val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
         val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val rawType = channelType?.trim()?.lowercase()
+        if (rawType == "dm" || rawType == "thread" || rawType == "task") return
         val cleanName = name?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
         val cleanDescription = description?.trim()?.takeIf { it.isNotEmpty() }
         val cleanType = channelType.normalizedNonDmChannelTypeOrNull()
         val normalizedServerId = ServerId(cleanServerId)
         val normalizedChannelId = ChannelId(cleanChannelId)
+        val isKnownNonChannel =
+            homeStores.entries().any { (_, store) ->
+                store.snapshotFor(normalizedServerId)?.directMessages?.any { it.channelId == normalizedChannelId } == true
+            } ||
+                shellConversationIdentityHubs.entries().any { (_, hub) ->
+                    val projection = hub.resolveProjection(normalizedServerId, cleanChannelId)
+                    projection != null &&
+                        (
+                            projection.conversationKind == ConversationKind.DirectMessage ||
+                                projection.conversationKind == ConversationKind.Task ||
+                                projection.channelKind.equals("dm", ignoreCase = true) ||
+                                projection.channelKind.equals("thread", ignoreCase = true) ||
+                                projection.channelKind.equals("task", ignoreCase = true)
+                            )
+                }
+        if (isKnownNonChannel) return
         channelEntityStore.applyPatch(
             serverId = normalizedServerId,
             channelId = normalizedChannelId,
@@ -6169,99 +6167,16 @@ internal class RaftSharedStoreProvider private constructor(
                     hasAnnouncement = hasAnnouncement,
                 ),
         )
-        if (cleanName == null && !updateDescription && cleanType == null && guestVisible == null) return
-        val oldName =
-            if (cleanName != null) {
-                homeStores.entries().firstNotNullOfOrNull { (_, store) ->
-                    store.snapshotFor(normalizedServerId)?.channels?.firstOrNull { it.channelId == normalizedChannelId }?.name
-                } ?: shellConversationIdentityHubs.entries().firstNotNullOfOrNull { (_, hub) ->
-                    hub.resolveProjection(normalizedServerId, cleanChannelId)?.title
-                }
-            } else {
-                null
-            }
-        _channelMetadataUpdatedEvents.tryEmit(
-            ChannelMetadataUpdatedEvent(
-                serverId = normalizedServerId,
-                channelId = normalizedChannelId,
-                name = cleanName,
-                oldName = oldName,
-                description = cleanDescription,
-                updateDescription = updateDescription,
-                channelType = cleanType,
-                guestVisible = guestVisible,
-            )
-        )
-        if (cleanName != null) {
-            _channelRenamedEvents.tryEmit(
-                ChannelRenamedEvent(
-                    serverId = normalizedServerId,
-                    channelId = normalizedChannelId,
-                    name = cleanName,
-                    oldName = oldName,
-                    description = cleanDescription,
-                    updateDescription = updateDescription,
-                )
-            )
+        if (
+            cleanName == null &&
+            !updateDescription &&
+            cleanType == null &&
+            guestVisible == null &&
+            archived == null &&
+            hasAnnouncement == null
+        ) {
+            return
         }
-        val homeIntent =
-            SharedHomeIntent.ChannelProfileUpdated(
-                channelId = normalizedChannelId,
-                name = cleanName,
-                description = cleanDescription,
-                serverId = normalizedServerId,
-                updateDescription = updateDescription,
-                channelType = cleanType,
-                guestVisible = guestVisible,
-            )
-        homeStores.entries().forEach { (shellScope, store) ->
-            runOnStoreScope(homeStoreScopes.get(shellScope)) {
-                store.dispatch(homeIntent)
-            }
-        }
-        shellConversationIdentityHubs.entries().forEach { (_, hub) ->
-            hub.patchChannelProfile(
-                serverId = normalizedServerId,
-                channelId = normalizedChannelId,
-                name = cleanName,
-                description = cleanDescription,
-                updateDescription = updateDescription,
-                channelType = cleanType,
-                guestVisible = guestVisible,
-            )
-        }
-        threadPayloadStore.applyChannelMetadataUpdated(
-            serverId = cleanServerId,
-            channelId = cleanChannelId,
-            name = cleanName,
-            description = cleanDescription,
-            updateDescription = updateDescription,
-            channelType = cleanType,
-        )
-        if (cleanName != null || cleanType != null) {
-            homeActivityStores.entries().forEach { (_, store) ->
-                store.applyChannelMetadataUpdated(normalizedServerId, normalizedChannelId, newName = cleanName, channelType = cleanType)
-            }
-            activityPinsStore.applyChannelMetadataUpdated(normalizedServerId, normalizedChannelId, newName = cleanName, channelType = cleanType)
-            tasksDataStore.applyChannelMetadataUpdated(normalizedServerId, normalizedChannelId, newName = cleanName, channelType = cleanType)
-            artifactsHomeSnapshotCache.applyChannelMetadataUpdated(normalizedServerId, normalizedChannelId, newName = cleanName, channelType = cleanType)
-            if (artifactSummaryStoreLazy.isInitialized()) {
-                artifactSummaryStore.applyChannelMetadataUpdated(normalizedServerId, normalizedChannelId, newName = cleanName, channelType = cleanType)
-            }
-            syncHomeSearchSavedStores(cleanServerId).forEach { store ->
-                store.applyChannelMetadataUpdated(normalizedServerId, normalizedChannelId, newName = cleanName, channelType = cleanType)
-            }
-            homeSavedStateCache.applyChannelMetadataUpdatedInMemory(cleanServerId, normalizedChannelId, newName = cleanName, channelType = cleanType)
-        }
-        channelSettingsSnapshotCache.applyChannelMetadataUpdated(
-            serverId = normalizedServerId,
-            channelId = normalizedChannelId,
-            name = cleanName,
-            description = cleanDescription,
-            updateDescription = updateDescription,
-            channelType = cleanType,
-            guestVisible = guestVisible,
-        )
         val accountId = currentAccountBindingOrNull()?.second ?: authStore.readCommittedSessionSnapshot()?.user?.id
         val environmentId = apiEnvironmentStore.current().apiBaseUrl
         if (!accountId.isNullOrBlank()) {
@@ -6276,7 +6191,13 @@ internal class RaftSharedStoreProvider private constructor(
                             ),
                         channelId = cleanChannelId,
                     ) { summary ->
-                        if (summary.kind == ConversationKind.DirectMessage || summary.channelType == "dm") {
+                        if (
+                            summary.kind == ConversationKind.DirectMessage ||
+                            summary.kind == ConversationKind.Task ||
+                            summary.channelType.equals("dm", ignoreCase = true) ||
+                            summary.channelType.equals("thread", ignoreCase = true) ||
+                            summary.channelType.equals("task", ignoreCase = true)
+                        ) {
                             summary
                         } else {
                             val nextName = cleanName ?: summary.name
@@ -6295,12 +6216,16 @@ internal class RaftSharedStoreProvider private constructor(
                                     cleanType == "private" && !nextName.removePrefix("#").equals("all", ignoreCase = true) -> false
                                     else -> summary.guestVisible
                                 }
+                            val nextArchived = archived ?: summary.archived
+                            val nextHasAnnouncement = hasAnnouncement ?: summary.hasAnnouncement
                             if (
                                 summary.name == nextName &&
                                 summary.subtitle == nextSubtitle &&
                                 summary.channelType == nextType &&
                                 summary.kind == nextKind &&
-                                summary.guestVisible == nextGuestVisible
+                                summary.guestVisible == nextGuestVisible &&
+                                summary.archived == nextArchived &&
+                                summary.hasAnnouncement == nextHasAnnouncement
                             ) {
                                 summary
                             } else {
@@ -6310,54 +6235,16 @@ internal class RaftSharedStoreProvider private constructor(
                                     channelType = nextType,
                                     kind = nextKind,
                                     guestVisible = nextGuestVisible,
+                                    archived = nextArchived,
+                                    hasAnnouncement = nextHasAnnouncement,
                                 )
                             }
                         }
                     }
                 }
-                if (cleanName != null || cleanType != null) {
-                    runCatchingPreservingCancellation {
-                        homeSavedStateCache.applyChannelMetadataUpdatedOnDisk(
-                            cleanServerId,
-                            accountId,
-                            normalizedChannelId,
-                            newName = cleanName,
-                            channelType = cleanType,
-                        )
-                    }
-                }
-                runCatchingPreservingCancellation {
-                    channelSettingsSnapshotCache.applyChannelMetadataUpdatedOnDisk(
-                        accountId = accountId,
-                        serverId = normalizedServerId,
-                        channelId = normalizedChannelId,
-                        name = cleanName,
-                        description = cleanDescription,
-                        updateDescription = updateDescription,
-                        channelType = cleanType,
-                        guestVisible = guestVisible,
-                    )
-                }
             }
         }
     }
-
-    /**
-     * Central process-level channel rename applier delegating to [applyChannelMetadataUpdated].
-     */
-    internal fun applyChannelRenamed(
-        serverId: ServerId,
-        channelId: ChannelId,
-        name: String,
-        description: String? = null,
-        updateDescription: Boolean = false,
-    ) = applyChannelMetadataUpdated(
-        serverId = serverId,
-        channelId = channelId,
-        name = name,
-        description = description,
-        updateDescription = updateDescription,
-    )
 
     private fun onTaskUpdatedRealtimeEvent(serverId: String, previous: TaskSummary?, task: TaskSummary) {
         homeActivityStores.entries().forEach { (shellScope, store) ->
@@ -7793,7 +7680,7 @@ internal class RaftSharedStoreProvider private constructor(
                         }
                         owner.installChannelProfileUpdatedSink { serverId, event ->
                             val channelId = event.channelId ?: return@installChannelProfileUpdatedSink
-                            provider.applyChannelMetadataUpdated(
+                            provider.ingestChannelMetadataPatch(
                                 serverId = ServerId(serverId),
                                 channelId = channelId,
                                 name = event.channelName,

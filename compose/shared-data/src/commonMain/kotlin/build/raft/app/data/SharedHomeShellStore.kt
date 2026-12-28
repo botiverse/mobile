@@ -1008,7 +1008,7 @@ private fun SharedHomeIntent.toSharedHomeShellHomeIntentDiagnosticsLabel(): Stri
         is SharedHomeIntent.ChannelCreated -> "ensure:${channel.threadId.value}"
         is SharedHomeIntent.ChannelJoined -> "patch:joined:${channelId.value}"
         is SharedHomeIntent.ChannelMembershipEnded -> "remove:ended:${channelId.value}"
-        is SharedHomeIntent.ChannelProfileUpdated -> "patch:channel-profile:${channelId.value}"
+        SharedHomeIntent.ChannelEntitiesOverlaid -> "patch:channel-entities"
         is SharedHomeIntent.SetSurfaceVisible -> "patch:surface-visible:$visible"
         is SharedHomeIntent.TogglePinned -> "patch:pin:$conversationId"
         is SharedHomeIntent.CreateSidebarSection -> "patch:section-create:$name"

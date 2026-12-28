@@ -1541,8 +1541,7 @@ private data class HomeNotificationAuthority(
                 reduceState(_state.value.withCreatedChannel(intent.channel))
             is SharedHomeIntent.ChannelJoined -> applyChannelJoined(intent)
             is SharedHomeIntent.ChannelMembershipEnded -> applyChannelMembershipEnded(intent)
-            is SharedHomeIntent.ChannelProfileUpdated ->
-                applyChannelProfileUpdated(intent)
+            SharedHomeIntent.ChannelEntitiesOverlaid -> Unit
             is SharedHomeIntent.SelectServer -> {
                 selectServerAndLoad(intent.serverId)
             }
@@ -1770,93 +1769,6 @@ private data class HomeNotificationAuthority(
         }
     }
 
-    private fun applyChannelProfileUpdated(intent: SharedHomeIntent.ChannelProfileUpdated) {
-        val current = _state.value.content as? SharedHomeContentState.Content
-        val targetServerId = intent.serverId ?: current?.snapshot?.server?.id
-        if (targetServerId != null) {
-            effectiveChannelEntityStore.applyPatch(
-                serverId = targetServerId,
-                channelId = intent.channelId,
-                patch =
-                    ChannelEntityPatch(
-                        name = intent.name,
-                        description = intent.description,
-                        updateDescription = intent.updateDescription,
-                        channelType = intent.channelType,
-                        visitorVisible = intent.guestVisible,
-                    ),
-            )
-        }
-        if (current != null && (targetServerId == null || current.snapshot.server.id == targetServerId)) {
-            applyHomeSnapshotLocally(intentOverride = intent) { snapshot ->
-                snapshot.withChannelProfile(
-                    channelId = intent.channelId,
-                    name = intent.name,
-                    description = intent.description,
-                    updateDescription = intent.updateDescription,
-                    channelType = intent.channelType,
-                    guestVisible = intent.guestVisible,
-                )
-            }
-            val activeContent = _state.value.content as? SharedHomeContentState.Content
-            if (
-                activeContent != null &&
-                activeContent.snapshot.server.id in _state.value.serverDrawer.sections &&
-                _state.value.serverDrawer.sections[activeContent.snapshot.server.id]?.content?.snapshot != activeContent.snapshot
-            ) {
-                reduceState(
-                    _state.value.copy(
-                        serverDrawer =
-                            _state.value.serverDrawer.withServerContent(
-                                activeContent,
-                                HomeServerDrawerLoadStatus.Loaded,
-                            )
-                    ),
-                    reconcileLounges = false,
-                )
-            }
-            return
-        }
-        if (targetServerId != null) {
-            val cached = contentByServer[targetServerId] ?: return
-            val nextSnapshot =
-                cached.snapshot.withChannelProfile(
-                    channelId = intent.channelId,
-                    name = intent.name,
-                    description = intent.description,
-                    updateDescription = intent.updateDescription,
-                    channelType = intent.channelType,
-                    guestVisible = intent.guestVisible,
-                )
-            val nextBase =
-                cached.baseSnapshot.withChannelProfile(
-                    channelId = intent.channelId,
-                    name = intent.name,
-                    description = intent.description,
-                    updateDescription = intent.updateDescription,
-                    channelType = intent.channelType,
-                    guestVisible = intent.guestVisible,
-                )
-            if (nextSnapshot != cached.snapshot || nextBase != cached.baseSnapshot) {
-                updateConversationIdentity(nextBase)
-                val nextCached = cached.copy(snapshot = nextSnapshot, baseSnapshot = nextBase)
-                contentByServer[targetServerId] = nextCached
-                if (targetServerId in _state.value.serverDrawer.sections) {
-                    reduceState(
-                        _state.value.copy(
-                            serverDrawer =
-                                _state.value.serverDrawer.withServerContent(
-                                    nextCached,
-                                    HomeServerDrawerLoadStatus.Loaded,
-                                )
-                        ),
-                        reconcileLounges = false,
-                    )
-                }
-            }
-        }
-    }
-
     private suspend fun applyRealtimeEvent(serverId: ServerId, event: RealtimeEvent) {
         val current = _state.value.content
         val currentContent = current as? SharedHomeContentState.Content
@@ -1977,17 +1889,7 @@ private data class HomeNotificationAuthority(
                         ),
                 )
             }
-            val persistIntent =
-                SharedHomeIntent.ChannelProfileUpdated(
-                    channelId = targetChannelId,
-                    name = event.channelName,
-                    description = event.channelDescription,
-                    serverId = targetServerId,
-                    updateDescription = event.channelDescriptionPresent,
-                    channelType = event.channelType,
-                    guestVisible = event.channelGuestVisible,
-                )
-            applyHomeSnapshotLocally(intentOverride = persistIntent) { snapshot ->
+            applyHomeSnapshotLocally(intentOverride = SharedHomeIntent.ChannelEntitiesOverlaid) { snapshot ->
                 if (snapshot.server.id != targetServerId) {
                     snapshot
                 } else {
@@ -8195,7 +8097,9 @@ private data class HomeNotificationAuthority(
                     content = nextActiveContent ?: currentState.content,
                     serverDrawer = nextDrawer,
                 ),
+                intentOverride = SharedHomeIntent.ChannelEntitiesOverlaid,
                 reconcileLounges = false,
+                runPersistSlices = nextActiveContent != null,
             )
         }
     }
@@ -8405,12 +8309,13 @@ private data class HomeNotificationAuthority(
         nextState: SharedHomeState,
         intentOverride: SharedHomeIntent? = null,
         reconcileLounges: Boolean = true,
+        runPersistSlices: Boolean = true,
     ): Boolean {
         val previousState = _state.value
         val intent = intentOverride ?: stateDiagnosticsIntent
         val diagnosticsReason = intentOverride?.toSharedHomeIntentDiagnosticsLabel() ?: stateDiagnosticsReason
         val reducedState =
-            if (intent == null || persistSlices.isEmpty()) {
+            if (!runPersistSlices || intent == null || persistSlices.isEmpty()) {
                 nextState
             } else {
                 val suppressRestore =
@@ -8475,7 +8380,7 @@ private data class HomeNotificationAuthority(
             }
         }
         _state.value = finalState
-        if (intent != null) {
+        if (runPersistSlices && intent != null) {
             persistSlices.forEach { slice ->
                 slice.onTransition(previous = previousState, intent = intent, next = finalState)
             }
@@ -8839,8 +8744,7 @@ private fun SharedHomeIntent.toSharedHomeIntentDiagnosticsLabel(): String =
         is SharedHomeIntent.ChannelCreated -> "${SharedHomeChannelFoldEvent.Ensure.wireName}:${channel.threadId.value}"
         is SharedHomeIntent.ChannelJoined -> "${SharedHomeChannelFoldEvent.Patch.wireName}:joined:${channelId.value}"
         is SharedHomeIntent.ChannelMembershipEnded -> "${SharedHomeChannelFoldEvent.Remove.wireName}:ended:${channelId.value}"
-        is SharedHomeIntent.ChannelProfileUpdated ->
-            "${SharedHomeChannelFoldEvent.Patch.wireName}:channel-profile:${channelId.value}"
+        SharedHomeIntent.ChannelEntitiesOverlaid -> "${SharedHomeChannelFoldEvent.Patch.wireName}:channel-entities"
         is SharedHomeIntent.SetSurfaceVisible -> "${SharedHomeChannelFoldEvent.Patch.wireName}:surface-visible:$visible"
         is SharedHomeIntent.TogglePinned -> "${SharedHomeChannelFoldEvent.Patch.wireName}:pin:$conversationId"
         is SharedHomeIntent.SetPinnedSortMode -> "${SharedHomeChannelFoldEvent.Patch.wireName}:pinned-sort:$mode"
@@ -10184,15 +10088,8 @@ sealed interface SharedHomeIntent {
      * channel as not joined (as [LeaveChannel] does); otherwise the row and its selection go.
      */
     data class ChannelMembershipEnded(val channelId: ChannelId, val keepListed: Boolean) : SharedHomeIntent
-    data class ChannelProfileUpdated(
-        val channelId: ChannelId,
-        val name: String? = null,
-        val description: String? = null,
-        val serverId: ServerId? = null,
-        val updateDescription: Boolean = true,
-        val channelType: String? = null,
-        val guestVisible: Boolean? = null,
-    ) : SharedHomeIntent
+    /** Internal persistence trigger when canonical entities from [SharedChannelEntityStore] overlay Home. */
+    data object ChannelEntitiesOverlaid : SharedHomeIntent
     data class SetSurfaceVisible(val visible: Boolean) : SharedHomeIntent
     /**
      * #211: pin or unpin a conversation. The store applies an optimistic
@@ -10358,7 +10255,7 @@ private val SharedHomeIntent.loadsHome: Boolean
             is SharedHomeIntent.ChannelCreated,
             is SharedHomeIntent.ChannelJoined,
             is SharedHomeIntent.ChannelMembershipEnded,
-            is SharedHomeIntent.ChannelProfileUpdated,
+            SharedHomeIntent.ChannelEntitiesOverlaid,
             is SharedHomeIntent.SetSurfaceVisible,
             is SharedHomeIntent.TogglePinned,
             is SharedHomeIntent.SetPinnedSortMode,
@@ -10418,7 +10315,7 @@ private val SharedHomeIntent.cancelsBackgroundRefresh: Boolean
             is SharedHomeIntent.ChannelCreated,
             is SharedHomeIntent.ChannelJoined,
             is SharedHomeIntent.ChannelMembershipEnded,
-            is SharedHomeIntent.ChannelProfileUpdated,
+            SharedHomeIntent.ChannelEntitiesOverlaid,
             is SharedHomeIntent.SetSurfaceVisible,
             is SharedHomeIntent.TogglePinned,
             is SharedHomeIntent.SetPinnedSortMode,
@@ -10478,7 +10375,7 @@ private val SharedHomeIntent.debouncesInFlightHomeLoad: Boolean
             is SharedHomeIntent.ChannelCreated,
             is SharedHomeIntent.ChannelJoined,
             is SharedHomeIntent.ChannelMembershipEnded,
-            is SharedHomeIntent.ChannelProfileUpdated,
+            SharedHomeIntent.ChannelEntitiesOverlaid,
             is SharedHomeIntent.SetSurfaceVisible,
             is SharedHomeIntent.TogglePinned,
             is SharedHomeIntent.SetPinnedSortMode,
@@ -10925,8 +10822,7 @@ private fun HomeChannelRow.withPendingChannelPatch(pending: ChannelPendingPatchO
 /**
  * Updates `name`, optional `subtitle`, `channelType` (visibility), and `guestVisible` on the
  * matching channel row after a live `channel:updated` event or own channel settings mutation so
- * Home, `LocalRaftChannelKinds`, and persisted identity stay current even while Home reloads are
- * deferred.
+ * Home and persisted identity stay current even while Home reloads are deferred.
  */
 @RaftCoreInternalApi fun HomeSnapshot.withChannelProfile(
     channelId: ChannelId,

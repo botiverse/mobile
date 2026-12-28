@@ -199,7 +199,6 @@ import build.raft.app.rememberAuthRuntimeCapabilities
 import build.raft.app.rememberLiveRaftTimeContext
 import build.raft.app.shell.rememberRaftAppShellScope
 import build.raft.app.shell.rememberRaftBackgroundKillNoticeBannerSlot
-import build.raft.app.rememberRaftChannelKindsState
 import build.raft.app.shell.rememberRaftLinkNavigator
 import build.raft.app.shell.rememberRaftListPaneWidths
 import build.raft.app.shell.rememberRaftServerMenuMobilePlacesConfig
@@ -433,7 +432,6 @@ import build.raft.app.shell.LocalRaftDuoWideVerticalTabs
 import build.raft.app.LocalRaftArtifactOpenStoreScope
 import build.raft.app.LocalRaftBridgeSyncAudience
 import build.raft.app.LocalChannelEntityStore
-import build.raft.app.LocalRaftChannelKinds
 import build.raft.app.rememberChannelEntityComposeSourceOrAmbient
 import build.raft.app.rememberRaftBridgeSyncAudienceState
 import build.raft.app.members.LocalRaftProfileDescriptionArtifacts
@@ -10186,9 +10184,6 @@ private fun ProvideAppShellMainRouteLocals(
         LocalRaftAppShellTopBar provides appShellTopBar,
         LocalRaftDuoWideVerticalTabs provides duoWideVerticalTabs,
         LocalRaftWorkingNow provides workingNowSource,
-        // One channel-kind glyph per channel (search, drafts, pickers): this server's Home rows
-        // overlaid with canonical entities from SharedChannelEntityStore.
-        LocalRaftChannelKinds provides rememberRaftChannelKindsState(homeState, channelEntitySource),
         LocalChannelEntityStore provides channelEntitySource,
         LocalRaftBridgeSyncAudience provides rememberRaftBridgeSyncAudienceState(homeState),
         // App-shell inline surfaces (wide search, Artifacts rail page, split panes) share the shell's scope.

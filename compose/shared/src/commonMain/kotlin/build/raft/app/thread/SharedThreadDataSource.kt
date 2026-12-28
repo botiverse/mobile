@@ -142,7 +142,6 @@ internal class SharedThreadDataSource(
     private val homeSnapshotProvider: (suspend (ServerId) -> HomeSnapshot?)? = null,
     private val homeSnapshotLookupProvider: (suspend (ServerId) -> HomeSnapshotLookup?)? = null,
     private val immediateHomeSnapshotLookupProvider: ((ServerId) -> HomeSnapshotLookup?)? = null,
-    private val channelProfileUpdateSink: suspend (ChannelProfileUpdateResult) -> Unit = {},
     private val messageStore: SharedThreadMessageStore? = null,
     // REQUIRED: the cache environment is an identity dimension of every reply cache. There is no
     // blank default; a caller that cannot name its environment owns no cache (task #1121).
@@ -318,7 +317,6 @@ internal class SharedThreadDataSource(
         homeSnapshotProvider: (suspend (ServerId) -> HomeSnapshot?)? = null,
         homeSnapshotLookupProvider: (suspend (ServerId) -> HomeSnapshotLookup?)? = null,
         immediateHomeSnapshotLookupProvider: ((ServerId) -> HomeSnapshotLookup?)? = null,
-        channelProfileUpdateSink: suspend (ChannelProfileUpdateResult) -> Unit = {},
         messageStore: SharedThreadMessageStore? = null,
         cacheEnvironmentIdProvider: () -> String,
         apiEnvironmentIdProvider: () -> String = cacheEnvironmentIdProvider,
@@ -365,7 +363,6 @@ internal class SharedThreadDataSource(
         homeSnapshotProvider = homeSnapshotProvider,
         homeSnapshotLookupProvider = homeSnapshotLookupProvider,
         immediateHomeSnapshotLookupProvider = immediateHomeSnapshotLookupProvider,
-        channelProfileUpdateSink = channelProfileUpdateSink,
         messageStore = messageStore,
         cacheEnvironmentIdProvider = cacheEnvironmentIdProvider,
         apiEnvironmentIdProvider = apiEnvironmentIdProvider,
@@ -1554,10 +1551,6 @@ internal class SharedThreadDataSource(
         val context = captureReplyCacheProducerContext() ?: return null
         val serverId = context.provenance.serverId.takeIf { it.isNotBlank() } ?: return null
         return repository.getUnreadFollowedThreads(ServerId(serverId))
-    }
-
-    suspend fun publishChannelProfileUpdate(result: ChannelProfileUpdateResult) {
-        channelProfileUpdateSink(result)
     }
 
     suspend fun cacheCanonicalPayload(

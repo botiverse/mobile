@@ -1,7 +1,6 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
-import build.raft.app.model.ChannelId
 import build.raft.app.model.InboxItemKind
 import build.raft.app.model.ServerId
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -701,50 +700,6 @@ import kotlinx.coroutines.launch
         }
     }
 
-    /**
-     * Patches a channel's display name and/or visibility (`channelType`) on every matching pinned
-     * row (both live listed items and placeholder/unlisted `place` rows) for [serverId].
-     */
-    fun applyChannelMetadataUpdated(
-        serverId: ServerId,
-        channelId: ChannelId,
-        newName: String? = null,
-        channelType: String? = null,
-    ) {
-        val cleanServerId = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanChannelId = channelId.value.trim().takeIf { it.isNotEmpty() } ?: return
-        val cleanName = newName?.trim()?.removePrefix("#")?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanType = channelType?.trim()?.lowercase()?.takeIf { it == "channel" || it == "private" || it == "joint" }
-        if (cleanName == null && cleanType == null) return
-        synchronized(lock) {
-            val now = _state.value
-            if (now.serverId != cleanServerId || now.pins.isEmpty()) return@synchronized
-            var changed = false
-            val nextPins =
-                now.pins.map { pin ->
-                    val nextItem = pin.item.withChannelMetadata(channelId, newName = cleanName, channelType = cleanType)
-                    val nextPlace = pin.place?.withChannelMetadata(cleanChannelId, newName = cleanName, channelType = cleanType)
-                    if (nextItem === pin.item && nextPlace === pin.place) {
-                        pin
-                    } else {
-                        changed = true
-                        pin.copy(item = nextItem, place = nextPlace)
-                    }
-                }
-            if (changed) _state.value = now.copy(pins = nextPins)
-        }
-    }
-
-    /**
-     * Patches the renamed channel's display name on every matching pinned row (both live listed
-     * items and placeholder/unlisted `place` rows) for [serverId].
-     */
-    fun applyChannelRenamed(
-        serverId: ServerId,
-        channelId: ChannelId,
-        newName: String,
-    ) = applyChannelMetadataUpdated(serverId = serverId, channelId = channelId, newName = newName)
-
     /** Drops stored pins and queued writes for [serverId]. */
     fun resetServer(serverId: String) {
         val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return
@@ -973,40 +928,6 @@ private fun ActivityPinPlace.withCanonicalChannelEntities(
                 this
             }
         }
-        else -> this
-    }
-
-private fun ActivityPinPlace.withChannelMetadata(
-    channelId: String,
-    newName: String? = null,
-    channelType: String? = null,
-): ActivityPinPlace =
-    when (kind) {
-        "channel" ->
-            if (this.channelId?.trim() == channelId && this.channelType != "dm") {
-                val nextName = newName ?: channelName
-                val nextType = channelType ?: this.channelType
-                if (nextName != channelName || nextType != this.channelType) {
-                    copy(channelName = nextName, channelType = nextType)
-                } else {
-                    this
-                }
-            } else {
-                this
-            }
-        "thread",
-        "task" ->
-            if (parentChannelId?.trim() == channelId && parentChannelType != "dm") {
-                val nextName = newName ?: parentChannelName
-                val nextType = channelType ?: parentChannelType
-                if (nextName != parentChannelName || nextType != parentChannelType) {
-                    copy(parentChannelName = nextName, parentChannelType = nextType)
-                } else {
-                    this
-                }
-            } else {
-                this
-            }
         else -> this
     }
 
