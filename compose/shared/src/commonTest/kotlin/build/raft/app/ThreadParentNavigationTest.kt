@@ -55,6 +55,50 @@ class ThreadParentNavigationTest {
         )
     }
 
+    @Test
+    fun channelTypedReplyThreadOpenParentUpgradesToJointFromDirectoryProjectionAndRejectsDmMismatch() {
+        val jointProjection =
+            SharedConversationDirectoryProjection(
+                serverId = "server-source",
+                canonicalChannelId = "joint-parent",
+                aliases = setOf("joint-parent"),
+                conversationKind = ConversationKind.Joint,
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                channelKind = "joint",
+                title = "musee-x-raft",
+                jointChannelId = "jc-joint-parent",
+            )
+        val parentRequest =
+            assertNotNull(
+                replyPayload(parentChannelId = "joint-parent", parentChannelKind = "private")
+                    .resolveReplyParentConversationOpenRequest(
+                        serverId = "server-source",
+                        conversationIdentityProvider = emptyProvider(jointProjection),
+                    )
+            )
+        assertEquals(ConversationKind.Joint, parentRequest.conversationIdentity.kind)
+        assertEquals("joint-parent", parentRequest.conversationIdentity.channelId?.value)
+        assertEquals("jc-joint-parent", parentRequest.conversationIdentity.jointChannelId)
+
+        val dmProjection =
+            SharedConversationDirectoryProjection(
+                serverId = "server-source",
+                canonicalChannelId = "joint-parent",
+                aliases = setOf("joint-parent"),
+                conversationKind = ConversationKind.DirectMessage,
+                surfaceKind = RaftThreadSurfaceKind.DirectMessage,
+                channelKind = "dm",
+                title = "Cindy",
+            )
+        assertNull(
+            replyPayload(parentChannelId = "joint-parent", parentChannelKind = "private")
+                .resolveReplyParentConversationOpenRequest(
+                    serverId = "server-source",
+                    conversationIdentityProvider = emptyProvider(dmProjection),
+                )
+        )
+    }
+
     private fun replyPayload(
         parentChannelId: String,
         parentChannelKind: String?

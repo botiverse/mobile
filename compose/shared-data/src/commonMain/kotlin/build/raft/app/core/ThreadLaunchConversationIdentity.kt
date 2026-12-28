@@ -101,19 +101,33 @@ import build.raft.app.model.topLevelThreadId
         when (surfaceKind) {
             RaftThreadSurfaceKind.DirectMessage -> ConversationKind.DirectMessage
             RaftThreadSurfaceKind.ReplyThread -> ConversationKind.Thread
-            // Channel surface: Joint vs Channel comes from channelKind; an unparsable
-            // channelKind on a channel surface is genuinely a channel (product default,
+            // Channel surface: Joint vs Channel comes from conversationKind/channelKind; an
+            // unparsable channelKind on a channel surface is genuinely a channel (product default,
             // not a parent-kind fallback).
-            else -> parseConversationKindOrNull(channelKind) ?: ConversationKind.Channel
+            else ->
+                if (conversationKind == ConversationKind.Joint) {
+                    ConversationKind.Joint
+                } else {
+                    parseConversationKindOrNull(channelKind) ?: ConversationKind.Channel
+                }
         }
     val parentKind =
         parentProjection?.let {
-            parseConversationKindOrNull(it.channelKind) ?: parseConversationKindOrNull(it.surfaceKind)
+            if (it.conversationKind == ConversationKind.Joint) {
+                ConversationKind.Joint
+            } else {
+                parseConversationKindOrNull(it.channelKind) ?: parseConversationKindOrNull(it.surfaceKind)
+            }
         }
     return buildThreadLaunchConversationIdentity(
         kind = kind,
         channelId = ChannelId(canonicalChannelId),
-        channelType = channelKind.takeIf { it.isNotBlank() },
+        channelType =
+            if (kind == ConversationKind.Joint) {
+                "joint"
+            } else {
+                channelKind.takeIf { it.isNotBlank() }
+            },
         threadChannelId = canonicalChannelId.takeIf { it.isNotBlank() }?.let(::ChannelId),
         parentChannelId = parentChannelId?.takeIf { it.isNotBlank() }?.let(::ChannelId),
         parentMessageId = parentMessageId?.takeIf { it.isNotBlank() }?.let(::MessageId),

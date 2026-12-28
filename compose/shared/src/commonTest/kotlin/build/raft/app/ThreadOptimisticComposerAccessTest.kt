@@ -28,6 +28,7 @@ import build.raft.app.model.ConversationKind
 import build.raft.app.model.ConversationPermissions
 import build.raft.app.model.ServerId
 import build.raft.app.model.TaskId
+import build.raft.app.thread.ConversationAccessCandidate
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadPendingSendContext
 import build.raft.app.thread.RaftThreadScreenPayload
@@ -39,6 +40,7 @@ import build.raft.app.thread.ThreadAccessResolution
 import build.raft.app.thread.ThreadMessageDeliveryFailed
 import build.raft.app.thread.ThreadMessageDeliverySending
 import build.raft.app.thread.ThreadTransientLocalSendIdPrefix
+import build.raft.app.thread.acceptsInitialConversationAccessCandidate
 import build.raft.app.thread.allowsOptimisticSendWhileAccessLoading
 import build.raft.app.thread.canAdmitLocalSend
 import build.raft.app.thread.canDeferOptimisticSendWhileAccessLoading
@@ -1286,5 +1288,186 @@ class ThreadOptimisticComposerAccessTest {
             )
         assertNull(fromActivityStub.writable)
         assertFalse(fromActivityStub.archived)
+    }
+
+    @Test
+    fun replyThreadWithChannelParentKindMatchesJointParentInImmediateHomeAndChannelListWithoutComposerUnmount() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        // Activity reply row for a host-side joint channel can open with parentChannelKind = "private"
+        // (ConversationKind.Channel) while Home and GET /channels project the same parentId as Joint.
+        val route =
+            replyThreadInitialAccessPayload(
+                parentKind = ConversationKind.Channel,
+                parentChannelId = "ef5d13fb",
+                parentMessageId = "m1",
+                threadId = "thread-joint-1",
+            ).copy(parentChannelKind = "private")
+        val jointParentHome =
+            replyThreadAccessHomeSnapshot(
+                parentKind = ConversationKind.Joint,
+                parentChannelId = "ef5d13fb",
+                joined = true,
+                canSend = true,
+            )
+        val releaseCanonicalReply = CompletableDeferred<Unit>()
+        val channelRepository =
+            FakeChannelRepository(
+                channelsResult = {
+                    DataResult.Content(
+                        ChannelSnapshot(
+                            server = jointParentHome.server,
+                            channels = jointParentHome.channels,
+                        )
+                    )
+                },
+                homeResult = { DataResult.Content(jointParentHome) },
+            )
+        val dataSource =
+            testSharedThreadDataSource(
+                storeScope = backgroundScope,
+                networkApi = ReplyThreadAccessNetworkApi,
+                sessionStore = InMemoryRaftAuthSessionStore(authSessionFixture(userId = "u1")),
+                cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
+                conversationRepository =
+                    ReplyThreadAccessConversationRepositoryRecorder(
+                        replyResult =
+                            DataResult.Content(
+                                replyThreadAccessSnapshot(
+                                    body = "network joint reply",
+                                    parentKind = ConversationKind.Joint,
+                                    parentChannelIdValue = "ef5d13fb",
+                                    parentMessageIdValue = "m1",
+                                    streamChannelIdValue = "thread-joint-1",
+                                )
+                            ),
+                        releaseReply = releaseCanonicalReply,
+                    ),
+                homeSnapshotLookupProvider = { HomeSnapshotLookup(snapshot = jointParentHome, authoritative = true) },
+                immediateHomeSnapshotLookupProvider = { HomeSnapshotLookup(snapshot = jointParentHome, authoritative = false) },
+                channelRepository = channelRepository,
+            )
+        dataSource.cachePayloadForTest(
+            contentPayloadForRoute(route, "cached joint reply", channelId = "thread-joint-1").copy(
+                joined = true,
+                canSend = true,
+                composer = route.composer.copy(enabled = true),
+            )
+        )
+        val store = SharedThreadStore(dataSource = dataSource, scope = scope)
+        val observedWriteActions = mutableListOf<Boolean>()
+
+        store.dispatch(SharedThreadIntent.Start(route))
+        advanceTimeBy(100)
+        runCurrent()
+        observedWriteActions += store.state.value.writeActionsEnabled
+
+        val immediateState = store.state.value
+        assertEquals(ThreadAccessResolution.Resolved, immediateState.accessResolution, "state=$immediateState")
+        assertEquals(ReplyParentAuthorityStatus.Writable, immediateState.replyParentAuthority, "state=$immediateState")
+        assertTrue(immediateState.writeActionsEnabled, "must stay writable on initial Home Joint match; state=$immediateState")
+        assertTrue(immediateState.payload.joined, "state=$immediateState")
+        assertTrue(immediateState.payload.canSend, "state=$immediateState")
+        assertTrue(immediateState.payload.composer.enabled, "state=$immediateState")
+        assertEquals(0, channelRepository.channelsCalls, "immediate Joint parent row must resolve without GET /channels")
+
+        releaseCanonicalReply.complete(Unit)
+        advanceTimeBy(100)
+        runCurrent()
+        observedWriteActions += store.state.value.writeActionsEnabled
+        assertTrue(observedWriteActions.all { it }, "writeActionsEnabled must never dip to false: $observedWriteActions")
+
+        // Also verify GET /channels fallback matches a Joint parent row when Home snapshot is absent.
+        val coldChannelRepository =
+            FakeChannelRepository(
+                channelsResult = {
+                    DataResult.Content(
+                        ChannelSnapshot(
+                            server = jointParentHome.server,
+                            channels = jointParentHome.channels,
+                        )
+                    )
+                },
+            )
+        val coldDataSource =
+            testSharedThreadDataSource(
+                storeScope = backgroundScope,
+                networkApi = ReplyThreadAccessNetworkApi,
+                sessionStore = InMemoryRaftAuthSessionStore(authSessionFixture(userId = "u1")),
+                cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
+                conversationRepository =
+                    ReplyThreadAccessConversationRepositoryRecorder(
+                        replyResult =
+                            DataResult.Content(
+                                replyThreadAccessSnapshot(
+                                    body = "network joint reply",
+                                    parentKind = ConversationKind.Joint,
+                                    parentChannelIdValue = "ef5d13fb",
+                                    parentMessageIdValue = "m1",
+                                    streamChannelIdValue = "thread-joint-1",
+                                )
+                            ),
+                    ),
+                channelRepository = coldChannelRepository,
+            )
+        val coldStore = SharedThreadStore(dataSource = coldDataSource, scope = scope)
+        coldStore.dispatch(SharedThreadIntent.Start(route))
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals(1, coldChannelRepository.channelsCalls)
+        assertEquals(ThreadAccessResolution.Resolved, coldStore.state.value.accessResolution)
+        assertEquals(ReplyParentAuthorityStatus.Writable, coldStore.state.value.replyParentAuthority)
+        assertTrue(coldStore.state.value.writeActionsEnabled)
+        assertTrue(coldStore.state.value.payload.composer.enabled)
+        scope.cancel()
+    }
+
+    @Test
+    fun acceptsInitialConversationAccessCandidateMatchesChannelAndJointWhileIsolatingDirectMessage() {
+        val channelParentReply =
+            replyThreadInitialAccessPayload(
+                parentKind = ConversationKind.Channel,
+                parentChannelId = "ef5d13fb",
+                parentMessageId = "m1",
+                threadId = "thread-1",
+            ).copy(parentChannelKind = "private")
+        val jointParentReply =
+            replyThreadInitialAccessPayload(
+                parentKind = ConversationKind.Joint,
+                parentChannelId = "ef5d13fb",
+                parentMessageId = "m1",
+                threadId = "thread-1",
+            )
+        val dmParentReply =
+            replyThreadInitialAccessPayload(
+                parentKind = ConversationKind.DirectMessage,
+                parentChannelId = "dm-1",
+                parentMessageId = "m1",
+                threadId = "thread-dm-1",
+            )
+
+        fun candidate(id: String, kind: ConversationKind, surface: String): ConversationAccessCandidate =
+            ConversationAccessCandidate(
+                ids = setOf(id),
+                conversationKind = kind,
+                surfaceKind = surface,
+                joined = true,
+                archived = false,
+                permissions = ConversationPermissions(canRead = true, canSend = true),
+            )
+
+        val jointCandidate = candidate("ef5d13fb", ConversationKind.Joint, RaftThreadSurfaceKind.Channel)
+        val channelCandidate = candidate("ef5d13fb", ConversationKind.Channel, RaftThreadSurfaceKind.Channel)
+        val dmOnChannelIdCandidate = candidate("ef5d13fb", ConversationKind.DirectMessage, RaftThreadSurfaceKind.DirectMessage)
+        val wrongIdJointCandidate = candidate("other-parent", ConversationKind.Joint, RaftThreadSurfaceKind.Channel)
+
+        assertTrue(channelParentReply.acceptsInitialConversationAccessCandidate(jointCandidate))
+        assertTrue(jointParentReply.acceptsInitialConversationAccessCandidate(channelCandidate))
+        assertFalse(channelParentReply.acceptsInitialConversationAccessCandidate(dmOnChannelIdCandidate))
+        assertFalse(jointParentReply.acceptsInitialConversationAccessCandidate(dmOnChannelIdCandidate))
+        assertFalse(channelParentReply.acceptsInitialConversationAccessCandidate(wrongIdJointCandidate))
+
+        assertTrue(dmParentReply.acceptsInitialConversationAccessCandidate(candidate("dm-1", ConversationKind.DirectMessage, RaftThreadSurfaceKind.DirectMessage)))
+        assertFalse(dmParentReply.acceptsInitialConversationAccessCandidate(candidate("dm-1", ConversationKind.Channel, RaftThreadSurfaceKind.Channel)))
+        assertFalse(dmParentReply.acceptsInitialConversationAccessCandidate(candidate("dm-1", ConversationKind.Joint, RaftThreadSurfaceKind.Channel)))
     }
 }

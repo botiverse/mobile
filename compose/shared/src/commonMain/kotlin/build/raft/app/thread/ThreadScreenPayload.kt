@@ -752,14 +752,20 @@ internal fun RaftThreadScreenPayload.resolveReplyParentConversationOpenRequest(
         return null
     }
     if (
-        parentKind == ConversationKind.Joint &&
-        isInternalJointStorageIdentity(parentId)
+        parentProjection != null &&
+        !parentProjection.conversationKind.matchesReplyParentAccessKind(parentKind)
     ) {
         return null
     }
+    val effectiveParentKind =
+        if (parentProjection?.conversationKind == ConversationKind.Joint) {
+            ConversationKind.Joint
+        } else {
+            parentKind
+        }
     if (
-        parentProjection != null &&
-        parentProjection.conversationKind != parentKind
+        effectiveParentKind == ConversationKind.Joint &&
+        isInternalJointStorageIdentity(parentId)
     ) {
         return null
     }
@@ -771,7 +777,7 @@ internal fun RaftThreadScreenPayload.resolveReplyParentConversationOpenRequest(
             source = ConversationOpenSource.ParentConversation,
             messageId = null,
             channelId = parentId,
-            conversationKind = parentKind
+            conversationKind = effectiveParentKind
         )
     return (resolveOpenRequest(server.value, sourceIdentity, directory) as? ConversationOpenResolution.Resolved)
         ?.request

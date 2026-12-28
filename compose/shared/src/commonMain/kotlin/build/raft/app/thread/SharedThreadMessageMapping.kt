@@ -492,6 +492,17 @@ internal fun RaftThreadScreenPayload.conversationAccessFallbackIds(): List<Strin
             .distinct()
     }
 
+/**
+ * A host-side joint channel is projected as [ConversationKind.Joint] in Home / `GET /channels`,
+ * while an Activity reply row can still carry `parentChannelType = "private"` ->
+ * [ConversationKind.Channel] for the same parent id. Allow `Channel` <-> `Joint` to match for the
+ * exact parent id while keeping [ConversationKind.DirectMessage] strictly isolated.
+ */
+internal fun ConversationKind.matchesReplyParentAccessKind(expected: ConversationKind): Boolean =
+    this == expected ||
+        (this == ConversationKind.Channel && expected == ConversationKind.Joint) ||
+        (this == ConversationKind.Joint && expected == ConversationKind.Channel)
+
 internal fun RaftThreadScreenPayload.acceptsInitialConversationAccessCandidate(
     candidate: ConversationAccessCandidate
 ): Boolean {
@@ -500,7 +511,7 @@ internal fun RaftThreadScreenPayload.acceptsInitialConversationAccessCandidate(
     }
     val (parentId, parentKind) = replyParentAccessIdentityOrNull() ?: return false
     if (parentId !in candidate.ids) return false
-    return candidate.conversationKind == parentKind
+    return candidate.conversationKind.matchesReplyParentAccessKind(parentKind)
 }
 
 internal fun RaftThreadScreenPayload.replyParentAccessIdentityOrNull(): Pair<String, ConversationKind>? {

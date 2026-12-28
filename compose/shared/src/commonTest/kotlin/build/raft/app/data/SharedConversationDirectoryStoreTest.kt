@@ -10,6 +10,8 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.MemberServerRef
 import build.raft.app.model.MessageId
+import build.raft.app.model.RaftBridgeSyncProblem
+import build.raft.app.model.RaftBridgeSyncReason
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
 import build.raft.app.model.ThreadConversation
@@ -387,5 +389,145 @@ class SharedConversationDirectoryStoreTest {
 
         val homeThenRefreshed = listOf(homeState, refreshedHomeState).mergedSharedConversationDirectoryState()
         assertEquals(updatedCaps, homeThenRefreshed.resolve("joint-1")?.channelCapabilities)
+    }
+
+    @Test
+    fun mergedDirectoryPreservesJointIdentityAndMetadataAcrossActivityPrivateChannelOverlap() {
+        val peer = MemberServerRef(id = "server-peer", name = "Musee", slug = "musee", avatarUrl = "/musee.webp")
+        val caps = ChannelCapabilities(federateChannels = true, editChannelMetadata = true)
+        val homeState =
+            HomeSnapshot(
+                server = ServerSummary(ServerId("server-1"), "Raft"),
+                currentMember =
+                    MemberProfile(
+                        id = MemberId("user-1"),
+                        displayName = "Artin",
+                        handle = "artin",
+                        kind = MemberKind.Human,
+                    ),
+                channels =
+                    listOf(
+                        HomeChannelRow(
+                            threadId = ThreadId("ef5d13fb"),
+                            channelId = ChannelId("ef5d13fb"),
+                            channelType = "private",
+                            kind = ConversationKind.Joint,
+                            name = "musee-x-raft",
+                            jointChannelId = "jc-ef5d13fb",
+                            jointRole = "host",
+                            jointServers = listOf(peer),
+                            jointBillingLocked = true,
+                            jointOverLimitGraceEndsAt = "2027-01-15T00:00:00Z",
+                            externalFreezeAt = "2027-02-01T00:00:00Z",
+                            channelCapabilities = caps,
+                            bridgeProvider = "slack",
+                            bridgeSyncProblem = RaftBridgeSyncProblem.Paused,
+                            bridgeSyncReason = RaftBridgeSyncReason.FeishuManagerPaused,
+                            hasExternalRelation = true,
+                            hasAnnouncement = true,
+                        )
+                    ),
+                directMessages = emptyList(),
+                unreadTotal = 0,
+            ).toSharedConversationDirectoryState()
+        val activityReplyState =
+            InboxSnapshot(
+                server = ServerSummary(ServerId("server-1"), "Raft"),
+                items =
+                    listOf(
+                        InboxItem(
+                            key = "thread:reply-1",
+                            kind = InboxItemKind.Thread,
+                            channelId = ChannelId("reply-1"),
+                            channelName = "musee-x-raft",
+                            threadChannelId = ChannelId("reply-1"),
+                            parentChannelId = ChannelId("ef5d13fb"),
+                            parentChannelName = "musee-x-raft",
+                            parentChannelKind = ConversationKind.Channel,
+                            parentChannelType = "private",
+                            parentMessageId = MessageId("parent-msg-1"),
+                            latestActivityMessageId = MessageId("reply-msg-1"),
+                        )
+                    ),
+            ).toSharedConversationDirectoryState()
+        val activityChannelState =
+            InboxSnapshot(
+                server = ServerSummary(ServerId("server-1"), "Raft"),
+                items =
+                    listOf(
+                        InboxItem(
+                            key = "channel:ef5d13fb",
+                            kind = InboxItemKind.Channel,
+                            channelId = ChannelId("ef5d13fb"),
+                            channelName = "musee-x-raft",
+                            channelKind = ConversationKind.Channel,
+                            channelType = "private",
+                            latestActivityMessageId = MessageId("msg-1"),
+                        )
+                    ),
+            ).toSharedConversationDirectoryState()
+
+        listOf(
+            listOf(homeState, activityReplyState),
+            listOf(activityReplyState, homeState),
+            listOf(homeState, activityChannelState),
+            listOf(activityChannelState, homeState),
+        ).forEach { states ->
+            val resolved = assertNotNull(states.mergedSharedConversationDirectoryState().resolve("ef5d13fb"))
+            assertEquals(ConversationKind.Joint, resolved.conversationKind)
+            assertEquals(RaftThreadSurfaceKind.Channel, resolved.surfaceKind)
+            assertEquals("joint", resolved.channelKind)
+            assertEquals("jc-ef5d13fb", resolved.jointChannelId)
+            assertEquals("host", resolved.jointRole)
+            assertEquals(listOf(peer), resolved.jointServers)
+            assertEquals(true, resolved.jointBillingLocked)
+            assertEquals("2027-01-15T00:00:00Z", resolved.jointOverLimitGraceEndsAt)
+            assertEquals("2027-02-01T00:00:00Z", resolved.externalFreezeAt)
+            assertEquals(caps, resolved.channelCapabilities)
+            assertEquals("slack", resolved.bridgeProvider)
+            assertEquals(RaftBridgeSyncProblem.Paused, resolved.bridgeSyncProblem)
+            assertEquals(RaftBridgeSyncReason.FeishuManagerPaused, resolved.bridgeSyncReason)
+            assertEquals(true, resolved.hasExternalRelation)
+            assertEquals(true, resolved.hasAnnouncement)
+        }
+
+        // A refreshed canonical/Home Joint projection carrying jointChannelId can still clear transient flags.
+        val refreshedHomeState =
+            HomeSnapshot(
+                server = ServerSummary(ServerId("server-1"), "Raft"),
+                currentMember =
+                    MemberProfile(
+                        id = MemberId("user-1"),
+                        displayName = "Artin",
+                        handle = "artin",
+                        kind = MemberKind.Human,
+                    ),
+                channels =
+                    listOf(
+                        HomeChannelRow(
+                            threadId = ThreadId("ef5d13fb"),
+                            channelId = ChannelId("ef5d13fb"),
+                            channelType = "private",
+                            kind = ConversationKind.Joint,
+                            name = "musee-x-raft",
+                            jointChannelId = "jc-ef5d13fb",
+                            jointRole = "host",
+                            jointServers = listOf(peer),
+                            jointBillingLocked = false,
+                            jointOverLimitGraceEndsAt = null,
+                            externalFreezeAt = null,
+                            hasAnnouncement = false,
+                        )
+                    ),
+                directMessages = emptyList(),
+                unreadTotal = 0,
+            ).toSharedConversationDirectoryState()
+        val refreshed = assertNotNull(listOf(homeState, refreshedHomeState).mergedSharedConversationDirectoryState().resolve("ef5d13fb"))
+        assertEquals(ConversationKind.Joint, refreshed.conversationKind)
+        assertEquals("joint", refreshed.channelKind)
+        assertEquals(false, refreshed.jointBillingLocked)
+        assertNull(refreshed.jointOverLimitGraceEndsAt)
+        assertNull(refreshed.externalFreezeAt)
+        assertEquals(false, refreshed.hasAnnouncement)
     }
 }
