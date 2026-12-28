@@ -441,6 +441,48 @@ data class ArtifactSummary(
     newName: String,
 ): ArtifactSummary = withChannelMetadata(targetChannelId = targetChannelId, newName = newName)
 
+/**
+ * Overlays canonical channel metadata from [SharedChannelEntityStore] onto same-server, non-DM,
+ * non-Lounge [ArtifactHome.Conversation] homes. Strictly skips cross-server (`fromAnotherServer`),
+ * DM (`dm`), Agent Lounge (`loungeAgent != null` or lounge slug), and shared-without-copy homes.
+ */
+@RaftCoreInternalApi fun ArtifactSummary.withCanonicalChannelEntities(
+    serverId: String,
+    entityState: ChannelEntityStoreState,
+): ArtifactSummary {
+    if (fromAnotherServer) return this
+    val conversation = home as? ArtifactHome.Conversation ?: return this
+    if (conversation.dm || conversation.loungeAgent != null || conversation.sharedChannelWithoutCopy) return this
+    if (!conversation.joint && isAgentLoungeSlug(conversation.name)) return this
+    val cleanId = conversation.channelId?.trim()?.takeIf { it.isNotEmpty() } ?: return this
+    val entity = entityState.entityOf(serverId, cleanId)
+    val pending = if (entity == null) entityState.pendingPatchOf(serverId, cleanId) else null
+    if (entity == null && pending == null) return this
+    if (entity?.loungeAgentId != null) return this
+    val nextName = (entity?.name ?: pending?.name)?.takeIf { it.isNotBlank() && !isAgentLoungeSlug(it) } ?: conversation.name
+    val resolvedType = entity?.channelType ?: pending?.channelType
+    val nextPrivate = if (resolvedType != null) resolvedType == "private" else conversation.private
+    val nextJoint = if (resolvedType != null) resolvedType == "joint" else conversation.joint
+    val nextArchived = entity?.archived ?: pending?.archived ?: conversation.archived
+    if (
+        nextName == conversation.name &&
+        nextPrivate == conversation.private &&
+        nextJoint == conversation.joint &&
+        nextArchived == conversation.archived
+    ) {
+        return this
+    }
+    return copy(
+        home =
+            conversation.copy(
+                name = nextName,
+                private = nextPrivate,
+                joint = nextJoint,
+                archived = nextArchived,
+            ),
+    )
+}
+
 /** web `ArtifactSettled` as this client shows it: who settled it, when (ISO 8601) and at which version. */
 data class ArtifactSettled(
     val by: ArtifactsHomeActor,

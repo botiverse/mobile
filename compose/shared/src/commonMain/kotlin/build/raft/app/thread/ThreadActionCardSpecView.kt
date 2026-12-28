@@ -1542,6 +1542,7 @@ internal fun threadActionCardFormCandidates(
     loungesEnabled: Boolean = false,
     knownLounges: Collection<build.raft.app.data.RaftAgentLounge> = emptyList(),
     serverId: String? = null,
+    serverPublicPageLive: Boolean = false,
     formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
 ): ActionCardFormCandidates {
     val rows =
@@ -1565,6 +1566,9 @@ internal fun threadActionCardFormCandidates(
                             else -> RaftForwardTargetVisualKind.PublicChannel
                         },
                     payload = row.channelId.value,
+                    cacheServerId = serverId,
+                    channelId = row.channelId.value,
+                    serverPublicPageLive = serverPublicPageLive,
                 )
         }
     val loungeRows =

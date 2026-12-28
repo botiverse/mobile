@@ -1728,6 +1728,7 @@ private fun RaftAppShellReadyContent(
                 timeRangeBoundsProvider = { range -> currentHostThreadTimeContextProvider.value.current.toSearchIsoBounds(range) },
                 diagnosticsLogger = raftLogger("SlockHomeSearchSaved", "shared_home_search_saved"),
                 onStoreReady = { store -> sharedStores.registerHomeSearchSavedStore(storeScope, store) },
+                channelEntityStore = sharedStores.channelEntityStore,
             )
         }
     val homeShellStore =

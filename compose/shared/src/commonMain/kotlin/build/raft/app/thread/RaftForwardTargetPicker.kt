@@ -57,8 +57,10 @@ data class RaftForwardTargetPickerItem<T>(
     val cacheServerId: String? = null,
     /** The thread / task the picker was opened from: a trailing soft muted "Current" badge. */
     val current: Boolean = false,
-    /** A channel row's channel id: its glyph is the Home row's ([RaftChannelKinds], web `ChannelIcon`). */
+    /** A channel row's channel id: its glyph is resolved from [build.raft.app.LocalChannelEntityStore] (web `ChannelIcon`). */
     val channelId: String? = null,
+    /** Whether the target's server has public page live (used to resolve the PublicPage globe glyph). */
+    val serverPublicPageLive: Boolean = false,
     /**
      * An agent's DM (lock mark, "Direct message") or Lounge (sofa mark, "Visible to everyone"), set
      * only while the Lounge is available to the viewer; null: the row as before.

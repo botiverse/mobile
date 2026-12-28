@@ -2494,6 +2494,7 @@ internal fun TaskSummary.taskConversationHeaderChrome(
     viewerUserId: String? = null,
     dmPeerName: String? = null,
     channelNameOverride: String? = null,
+    isJointChannelOverride: Boolean? = null,
 ): TaskConversationHeaderChrome {
     val followed = state.followed(conversationFollowed)
     val normalizedViewerId = viewerUserId?.trim()?.takeIf { it.isNotEmpty() }
@@ -2521,7 +2522,7 @@ internal fun TaskSummary.taskConversationHeaderChrome(
                 assignee?.id?.value?.trim() == normalizedViewerId,
         assigneeDeletedAt = assignee?.agentDeletedAt?.takeIf { it.isNotBlank() },
         avatarServerId = serverId?.trim()?.takeIf { it.isNotEmpty() },
-        isJointChannel = parseConversationKindOrNull(channelType) == ConversationKind.Joint,
+        isJointChannel = isJointChannelOverride ?: (parseConversationKindOrNull(channelType) == ConversationKind.Joint),
         summarized = summarized,
         headFloatOpen = headFloatOpen && summarized,
         followed = followed,

@@ -155,6 +155,7 @@ internal fun activityStore(
     readAllLeftoverCheckMillis: Long = ActivityReadAllLeftoverCheckMillis,
     readAllLeftoverAfterHoldMillis: Long = ActivityReadAllLeftoverAfterHoldMillis,
     activityPinsStore: SharedActivityPinsStore? = null,
+    channelEntityStore: SharedChannelEntityStore? = null,
 ): SharedActivityStore =
     SharedActivityStore(
         authStore = authStore,
@@ -229,6 +230,7 @@ internal fun activityStore(
         readAllLeftoverCheckMillis = readAllLeftoverCheckMillis,
         readAllLeftoverAfterHoldMillis = readAllLeftoverAfterHoldMillis,
         activityPinsStore = activityPinsStore,
+        channelEntityStore = channelEntityStore,
     )
 
 internal class FakeInboxRepository(

@@ -1639,11 +1639,15 @@ internal data class RaftComposerMemberItem(
 internal data class RaftComposerChannelItem(
     val name: String,
     val subtitle: String? = null,
-    /** The channel's id and wire type: its glyph comes from the one chooser ([RaftChannelKinds]). */
+    /** The channel's id and wire type: its glyph comes from [LocalChannelEntityStore]. */
     val channelId: String? = null,
     val channelType: String? = null,
     /** Archived: offered like the web's `#` list, with its "Archived" badge. */
     val archived: Boolean = false,
+    /** Server owning this channel, used for narrow [rememberChannelDisplay] subscriptions. */
+    val serverId: String? = null,
+    /** Whether the owning server has public page live (for PublicPage globe glyph). */
+    val serverPublicPageLive: Boolean = false,
 )
 
 data class SharedThreadComposerSnapshot(
@@ -7795,6 +7799,18 @@ private fun ComposerChannelSuggestionRow(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val display =
+        rememberChannelDisplay(
+            serverId = channel.serverId,
+            channelId = channel.channelId,
+            fallbackName = channel.name,
+            fallbackType = channel.channelType,
+            fallbackDescription = channel.subtitle,
+            fallbackArchived = channel.archived,
+        )
+    val effectiveName = display.name.ifBlank { channel.name }
+    val effectiveSubtitle = if (display.isCanonicalLoaded) display.description else channel.subtitle
+    val effectiveArchived = if (display.isCanonicalLoaded) display.archived else channel.archived
     ComposerSuggestionInteractiveRow(
         selected = selected,
         muted = false,
@@ -7816,7 +7832,7 @@ private fun ComposerChannelSuggestionRow(
             ) {
                 // web MessageInput channel suggestion `ChannelIcon`: the channel's own kind glyph.
                 RaftChannelKindIcon(
-                    currentRaftChannelKinds().glyph(channel.channelId, channel.channelType),
+                    display.kindGlyph(channel.serverPublicPageLive),
                     size = ComposerChannelSuggestionGlyphSize,
                     color = raftArgbHex(RaftColor.TextMuted)
                 )
@@ -7828,13 +7844,13 @@ private fun ComposerChannelSuggestionRow(
                 horizontalArrangement = Arrangement.spacedBy(ComposerSuggestionContentGap)
             ) {
                 Text(
-                    text = channel.name,
+                    text = effectiveName,
                     style = ComposerSuggestionTitleStyle,
                     color = RaftColor.TextBlack,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                channel.subtitle?.takeIf { it.isNotBlank() }?.let { subtitle ->
+                effectiveSubtitle?.takeIf { it.isNotBlank() }?.let { subtitle ->
                     Text(
                         text = subtitle,
                         style = RaftType.Caption.copy(color = RaftColor.ForegroundHint),
@@ -7846,7 +7862,7 @@ private fun ComposerChannelSuggestionRow(
                 }
             }
             // web MessageInput `#` row: an archived channel's soft muted badge at the end.
-            if (channel.archived) {
+            if (effectiveArchived) {
                 Spacer(modifier = Modifier.width(ComposerSuggestionContentGap))
                 RaftBadge(
                     text = stringResource(Res.string.channel_settings_status_archived),

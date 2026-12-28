@@ -1190,6 +1190,7 @@ internal fun artifactsHomeConversationLabelNow(
 @Composable
 internal fun artifactsHomeConversationLabel(conversation: ArtifactsHomeConversation): String {
     val liveAgentNames = LocalArtifactsLiveAgentNames.current
+    val serverId = LocalArtifactsHomeServerId.current
     val knownLounges by build.raft.app.data.RaftAgentLounges.lounges.collectAsState()
     return when {
         conversation.loungeAgent != null ->
@@ -1202,6 +1203,27 @@ internal fun artifactsHomeConversationLabel(conversation: ArtifactsHomeConversat
                 },
             )
         isAgentLoungeSlug(conversation.name) -> agentLoungeTitle(null)
+        conversation.type != "dm" && conversation.id.isNotBlank() -> {
+            val display =
+                rememberChannelDisplay(
+                    serverId = serverId,
+                    channelId = conversation.id,
+                    fallbackName = conversation.name,
+                    fallbackType = conversation.type,
+                )
+            val effectiveName = display.name.takeIf { it.isNotBlank() && !isAgentLoungeSlug(it) } ?: conversation.name
+            val effectiveType =
+                if (display.isCanonicalLoaded || display.channelType != (conversation.type.ifBlank { "channel" })) {
+                    display.channelType
+                } else {
+                    conversation.type
+                }
+            if (effectiveName != conversation.name || effectiveType != conversation.type) {
+                conversation.copy(name = effectiveName, type = effectiveType).label
+            } else {
+                conversation.label
+            }
+        }
         else -> conversation.label
     }
 }
@@ -1234,8 +1256,12 @@ internal fun artifactHomeConversationLabelNow(
     }
 
 @Composable
-internal fun artifactHomeConversationLabel(home: ArtifactHome.Conversation): String? {
+internal fun artifactHomeConversationLabel(
+    home: ArtifactHome.Conversation,
+    fromAnotherServer: Boolean = false,
+): String? {
     val liveAgentNames = LocalArtifactsLiveAgentNames.current
+    val serverId = LocalArtifactsHomeServerId.current
     val knownLounges by build.raft.app.data.RaftAgentLounges.lounges.collectAsState()
     return when {
         home.loungeAgent != null ->
@@ -1250,8 +1276,23 @@ internal fun artifactHomeConversationLabel(home: ArtifactHome.Conversation): Str
         !home.dm && !home.joint && isAgentLoungeSlug(home.name) -> agentLoungeTitle(null)
         home.sharedChannelWithoutCopy -> stringResource(Res.string.artifacts_scope_shared_channel)
         home.dm -> (home.peerDisplayName ?: home.name).takeIf { it.isNotBlank() }
-        home.joint -> home.name
-        else -> home.name.takeIf { it.isNotBlank() }?.let { "#$it" }
+        else -> {
+            val display =
+                if (!fromAnotherServer && !home.channelId.isNullOrBlank()) {
+                    rememberChannelDisplay(
+                        serverId = serverId,
+                        channelId = home.channelId,
+                        fallbackName = home.name,
+                        fallbackType = if (home.joint) "joint" else if (home.private) "private" else "channel",
+                        fallbackArchived = home.archived,
+                    )
+                } else {
+                    null
+                }
+            val effectiveName = display?.name?.takeIf { it.isNotBlank() && !isAgentLoungeSlug(it) } ?: home.name
+            val effectiveJoint = if (display != null && (display.isCanonicalLoaded || display.isJoint)) display.isJoint else home.joint
+            if (effectiveJoint) effectiveName else effectiveName.takeIf { it.isNotBlank() }?.let { "#$it" }
+        }
     }
 }
 
@@ -1262,7 +1303,7 @@ internal fun artifactsHomePlaceWords(row: ArtifactsHomeRow, serverName: String?)
         is ArtifactHome.Conversation ->
             when {
                 home.dm -> stringResource(Res.string.artifacts_home_dm, home.peerDisplayName ?: home.name)
-                else -> artifactHomeConversationLabel(home) ?: "#"
+                else -> artifactHomeConversationLabel(home, fromAnotherServer = row.fromAnotherServer) ?: "#"
             }
         ArtifactHome.Server -> artifactsHomeScopeLabel(ArtifactsHomeScope.Server, serverName)
         ArtifactHome.Public ->

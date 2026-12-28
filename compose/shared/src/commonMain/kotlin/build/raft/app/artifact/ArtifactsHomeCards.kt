@@ -775,6 +775,9 @@ internal fun artifactHomeInlineIcon(home: ArtifactHome): RaftLucideIconName =
  */
 internal val LocalArtifactsLiveAgentNames = compositionLocalOf<Map<String, String>> { emptyMap() }
 
+/** Current server id for Artifact home rows/cards so [ArtifactHomeInline] can subscribe narrowly to [LocalChannelEntityStore]. */
+internal val LocalArtifactsHomeServerId = compositionLocalOf<String?> { null }
+
 @Composable
 internal fun ArtifactHomeInline(
     home: ArtifactHome,
@@ -783,12 +786,61 @@ internal fun ArtifactHomeInline(
     modifier: Modifier = Modifier,
     style: TextStyle = RaftTheme.typography.caption,
     color: Color = RaftTheme.colors.foregroundMuted,
+    serverId: String? = null,
 ) {
     val liveAgentNames = LocalArtifactsLiveAgentNames.current
+    val effectiveServerId = serverId ?: LocalArtifactsHomeServerId.current
     val knownLounges by RaftAgentLounges.lounges.collectAsState()
-    val icon = artifactHomeInlineIcon(home)
+    val effectiveHome =
+        if (
+            home is ArtifactHome.Conversation &&
+            !home.dm &&
+            home.loungeAgent == null &&
+            !home.sharedChannelWithoutCopy &&
+            !fromAnotherServer &&
+            !(!home.joint && isAgentLoungeSlug(home.name)) &&
+            !home.channelId.isNullOrBlank()
+        ) {
+            val fallbackType =
+                when {
+                    home.joint -> "joint"
+                    home.private -> "private"
+                    else -> "channel"
+                }
+            val display =
+                rememberChannelDisplay(
+                    serverId = effectiveServerId,
+                    channelId = home.channelId,
+                    fallbackName = home.name,
+                    fallbackType = fallbackType,
+                    fallbackArchived = home.archived,
+                )
+            val nextName = display.name.takeIf { it.isNotBlank() && !isAgentLoungeSlug(it) } ?: home.name
+            val typeChanged = display.isCanonicalLoaded || display.channelType != fallbackType
+            val nextPrivate = if (typeChanged) display.isPrivate else home.private
+            val nextJoint = if (typeChanged) display.isJoint else home.joint
+            val nextArchived = if (display.isCanonicalLoaded) display.archived else home.archived
+            if (
+                nextName != home.name ||
+                nextPrivate != home.private ||
+                nextJoint != home.joint ||
+                nextArchived != home.archived
+            ) {
+                home.copy(
+                    name = nextName,
+                    private = nextPrivate,
+                    joint = nextJoint,
+                    archived = nextArchived,
+                )
+            } else {
+                home
+            }
+        } else {
+            home
+        }
+    val icon = artifactHomeInlineIcon(effectiveHome)
     val text =
-        when (home) {
+        when (effectiveHome) {
             ArtifactHome.Server -> artifactsHomeScopeLabel(ArtifactsHomeScope.Server, serverName)
             ArtifactHome.Public ->
                 if (fromAnotherServer) {
@@ -798,19 +850,19 @@ internal fun ArtifactHomeInline(
                 }
             is ArtifactHome.Conversation ->
                 when {
-                    home.loungeAgent != null ->
+                    effectiveHome.loungeAgent != null ->
                         agentLoungeTitle(
-                            home.loungeAgent?.resolveLiveDisplayName { agentId ->
+                            effectiveHome.loungeAgent?.resolveLiveDisplayName { agentId ->
                                 liveAgentNames[agentId]
                                     ?: knownLounges.values.firstNotNullOfOrNull { byChannel ->
                                         byChannel.values.firstOrNull { it.agentId == agentId }?.displayAgentName
                                     }
                             },
                         )
-                    !home.dm && !home.joint && isAgentLoungeSlug(home.name) -> agentLoungeTitle(null)
-                    home.sharedChannelWithoutCopy -> stringResource(Res.string.artifacts_scope_shared_channel)
-                    home.dm -> (home.peerDisplayName ?: home.name).ifBlank { "#" }
-                    else -> home.name.ifBlank { "#" }
+                    !effectiveHome.dm && !effectiveHome.joint && isAgentLoungeSlug(effectiveHome.name) -> agentLoungeTitle(null)
+                    effectiveHome.sharedChannelWithoutCopy -> stringResource(Res.string.artifacts_scope_shared_channel)
+                    effectiveHome.dm -> (effectiveHome.peerDisplayName ?: effectiveHome.name).ifBlank { "#" }
+                    else -> effectiveHome.name.ifBlank { "#" }
                 }
         }
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

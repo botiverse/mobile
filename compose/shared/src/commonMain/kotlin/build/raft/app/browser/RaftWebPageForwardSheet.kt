@@ -346,8 +346,16 @@ internal fun RaftWebPageForwardHost(
         }
     }
 
-    val pickerItems = remember(targets) { targets.map { it.toRaftForwardTargetPickerItem() } }
-    val pickerConversationItems = remember(conversationTargets) { conversationTargets.map { it.toRaftForwardTargetPickerItem() } }
+    val publicPageLiveByServerId =
+        remember(servers) { servers.associate { it.id to it.publicPageLive } }
+    val pickerItems =
+        remember(targets, publicPageLiveByServerId) {
+            targets.map { it.toRaftForwardTargetPickerItem(serverPublicPageLive = publicPageLiveByServerId[it.serverId.value] == true) }
+        }
+    val pickerConversationItems =
+        remember(conversationTargets, publicPageLiveByServerId) {
+            conversationTargets.map { it.toRaftForwardTargetPickerItem(serverPublicPageLive = publicPageLiveByServerId[it.serverId.value] == true) }
+        }
     val serverSwitcherItems =
         remember(servers) {
             servers.map { srv ->

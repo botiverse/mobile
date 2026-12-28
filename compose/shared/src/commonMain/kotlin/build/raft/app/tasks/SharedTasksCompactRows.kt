@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.formatTaskConversationRef
+import build.raft.app.data.isAgentLoungeSlug
 import build.raft.app.data.needsConversationReplyCount
 import build.raft.app.data.tasksSourceLabel
 import build.raft.app.model.ChannelId
@@ -266,11 +267,44 @@ internal fun SharedTasksCompactRow(
             null
         }
     val stale = showTime && task.isTasksCompactStale(effectiveTimeContext)
-    val leadingRef = task.tasksCompactLeadingRef(showChannel = showChannel, narrow = narrow, dmPeerName = dmPeerName)
-    val channelTag = task.tasksCompactChannelTag(showChannel = showChannel, narrow = narrow, dmPeerName = dmPeerName)
+    val effectiveServerId = serverId ?: LocalSharedFollowedTaskUnread.current.serverId
+    val resolvedTaskChannelId = (task.channelId ?: fallbackChannelId)?.value
+    val isNonDmChannelTask =
+        parseConversationKindOrNull(task.channelType) != ConversationKind.DirectMessage &&
+            !isAgentLoungeSlug(task.channelName)
+    val canonicalChannelDisplay =
+        if (isNonDmChannelTask && resolvedTaskChannelId != null) {
+            rememberChannelDisplay(
+                serverId = effectiveServerId,
+                channelId = resolvedTaskChannelId,
+                fallbackName = task.channelName.orEmpty(),
+                fallbackType = task.channelType,
+            )
+        } else {
+            null
+        }
+    val effectiveTask =
+        if (canonicalChannelDisplay != null && !isAgentLoungeSlug(canonicalChannelDisplay.name)) {
+            val nextName = canonicalChannelDisplay.name.takeIf { it.isNotBlank() } ?: task.channelName
+            val nextType =
+                if (canonicalChannelDisplay.isCanonicalLoaded || task.channelType != null || canonicalChannelDisplay.channelType != "channel") {
+                    canonicalChannelDisplay.channelType
+                } else {
+                    task.channelType
+                }
+            if (nextName != task.channelName || nextType != task.channelType) {
+                task.copy(channelName = nextName, channelType = nextType)
+            } else {
+                task
+            }
+        } else {
+            task
+        }
+    val leadingRef = effectiveTask.tasksCompactLeadingRef(showChannel = showChannel, narrow = narrow, dmPeerName = dmPeerName)
+    val channelTag = effectiveTask.tasksCompactChannelTag(showChannel = showChannel, narrow = narrow, dmPeerName = dmPeerName)
     val replyCount = task.taskCardReplyCount() ?: 0
     RequestTaskReplyCountEffect(
-        serverId = serverId ?: LocalSharedFollowedTaskUnread.current.serverId,
+        serverId = effectiveServerId,
         channelId = task.channelId ?: fallbackChannelId,
         taskId = task.id,
         needed = task.needsConversationReplyCount(),
@@ -293,7 +327,7 @@ internal fun SharedTasksCompactRow(
             null
         }
     val onJointChannel =
-        parseConversationKindOrNull(task.channelType) == ConversationKind.Joint ||
+        parseConversationKindOrNull(effectiveTask.channelType) == ConversationKind.Joint ||
             (baseAvatarResolver?.jointSurface == true) ||
             LocalRaftJointActorSurface.current
     val assigneeAvatarResolver =

@@ -1094,8 +1094,14 @@ internal fun ThreadComposerContentWithSuggestions(
                     )
                 }
         }
+    val channelSuggestionPublicPageLive =
+        (effectiveHomeState?.content as? SharedHomeContentState.Content)
+            ?.snapshot
+            ?.takeIf { it.server.id.value.trim() == cleanServerId }
+            ?.server
+            ?.publicPageLive == true
     val loadedChannelSuggestions =
-        remember(channelSuggestionSlice.suggestions) {
+        remember(channelSuggestionSlice.suggestions, cleanServerId, channelSuggestionPublicPageLive) {
             channelSuggestionSlice.suggestions.map { suggestion ->
                 RaftComposerChannelItem(
                     name = suggestion.name,
@@ -1103,6 +1109,8 @@ internal fun ThreadComposerContentWithSuggestions(
                     channelId = suggestion.channelId,
                     channelType = suggestion.channelType,
                     archived = suggestion.archived,
+                    serverId = cleanServerId,
+                    serverPublicPageLive = channelSuggestionPublicPageLive,
                 )
             }
         }
@@ -1784,6 +1792,7 @@ internal fun buildThreadComposerLocalChannelSuggestions(
         (homeState?.content as? SharedHomeContentState.Content)
             ?.snapshot
             ?.takeIf { it.server.id.value.trim() == cleanServerId }
+    val serverPublicPageLive = homeSnapshot?.server?.publicPageLive == true
     homeSnapshot?.channels.orEmpty().forEach { row ->
         if (
             row.kind == ConversationKind.DirectMessage ||
@@ -1799,6 +1808,8 @@ internal fun buildThreadComposerLocalChannelSuggestions(
                 channelId = row.channelId.value.takeIf { it.isNotBlank() },
                 channelType = if (row.kind == ConversationKind.Joint) "joint" else row.channelType,
                 archived = row.archived,
+                serverId = cleanServerId,
+                serverPublicPageLive = serverPublicPageLive,
             )
         )
     }
@@ -1831,6 +1842,8 @@ internal fun buildThreadComposerLocalChannelSuggestions(
                         projection.channelKind.takeIf { it.isNotBlank() }
                     },
                 archived = projection.archived,
+                serverId = cleanServerId,
+                serverPublicPageLive = serverPublicPageLive,
             )
         )
     }

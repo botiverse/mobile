@@ -86,16 +86,39 @@ import kotlinx.coroutines.launch
  */
 @RaftCoreInternalApi class ArtifactsHomeSnapshotCache(
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
+    private val channelEntityStore: SharedChannelEntityStore? = null,
 ) {
     private val lock = SynchronizedObject()
     private val entries = LinkedHashMap<ArtifactsHomeSnapshotCacheKey, ArtifactsHomeCachedSnapshot>()
 
-    fun peek(key: ArtifactsHomeSnapshotCacheKey): ArtifactsHomeCachedSnapshot? =
-        synchronized(lock) {
-            val value = entries.remove(key) ?: return@synchronized null
-            entries[key] = value
-            value
+    fun peek(key: ArtifactsHomeSnapshotCacheKey): ArtifactsHomeCachedSnapshot? {
+        val value =
+            synchronized(lock) {
+                val found = entries.remove(key) ?: return@synchronized null
+                entries[key] = found
+                found
+            } ?: return null
+        val entityState = channelEntityStore?.state?.value ?: return value
+        if (value.rows.isEmpty() || entityState.isEmpty()) {
+            return value
         }
+        var changed = false
+        val overlaidRows =
+            value.rows.map { row ->
+                if (row.fromAnotherServer) {
+                    row
+                } else {
+                    val patched = row.summary.withCanonicalChannelEntities(key.serverId, entityState)
+                    if (patched !== row.summary) {
+                        changed = true
+                        row.copy(summary = patched)
+                    } else {
+                        row
+                    }
+                }
+            }
+        return if (changed) value.copy(rows = overlaidRows) else value
+    }
 
     fun put(key: ArtifactsHomeSnapshotCacheKey, snapshot: ArtifactsHomeCachedSnapshot) {
         synchronized(lock) {
@@ -192,6 +215,7 @@ import kotlinx.coroutines.launch
     private val freshness: Flow<RaftFreshnessEvent> = RaftFreshnessSignal.events,
     private val nowMillis: () -> Long = ::raftForegroundGateNowMillis,
     private val liveConnectionToken: (serverId: String) -> Long? = RaftRealtimeConnectionCauses::liveConnectionToken,
+    private val channelEntityStore: SharedChannelEntityStore? = null,
 ) {
     private val initialSeed =
         seedArtifactsHomeState(
@@ -219,6 +243,7 @@ import kotlinx.coroutines.launch
     private var ownFollowObserveJob: Job? = null
     private var channelRenamedObserveJob: Job? = null
     private var channelMetadataObserveJob: Job? = null
+    private var channelEntityObserveJob: Job? = null
     private var freshnessObserveJob: Job? = null
     private var pageVisible = true
     private val freshnessGate =
@@ -283,6 +308,14 @@ import kotlinx.coroutines.launch
                             newName = event.name,
                             channelType = event.channelType,
                         )
+                    }
+                }
+        }
+        if (channelEntityStore != null) {
+            channelEntityObserveJob =
+                scope.launch {
+                    channelEntityStore.state.collect { entityState ->
+                        applyCanonicalChannelEntities(entityState)
                     }
                 }
         }
@@ -368,6 +401,7 @@ import kotlinx.coroutines.launch
         ownFollowObserveJob?.cancel()
         channelRenamedObserveJob?.cancel()
         channelMetadataObserveJob?.cancel()
+        channelEntityObserveJob?.cancel()
         freshnessObserveJob?.cancel()
         freshnessCatchUpInFlight = false
         freshnessGate.reset()
@@ -379,6 +413,101 @@ import kotlinx.coroutines.launch
         val pendingFollow = followJobs.values.toList()
         followJobs.clear()
         pendingFollow.forEach { it.cancel() }
+    }
+
+    private fun List<ArtifactsHomeRow>.overlayCanonicalChannels(
+        serverId: String,
+        entityState: ChannelEntityStoreState? = channelEntityStore?.state?.value,
+    ): List<ArtifactsHomeRow> {
+        if (isEmpty() || entityState == null || entityState.isEmpty()) {
+            return this
+        }
+        var changed = false
+        val mapped =
+            map { row ->
+                if (row.fromAnotherServer) {
+                    row
+                } else {
+                    val patched = row.summary.withCanonicalChannelEntities(serverId, entityState)
+                    if (patched !== row.summary) {
+                        changed = true
+                        row.copy(summary = patched)
+                    } else {
+                        row
+                    }
+                }
+            }
+        return if (changed) mapped else this
+    }
+
+    private fun List<ArtifactsHomeConversation>.overlayCanonicalConversations(
+        serverId: String,
+        entityState: ChannelEntityStoreState? = channelEntityStore?.state?.value,
+    ): List<ArtifactsHomeConversation> {
+        if (isEmpty() || entityState == null || entityState.isEmpty()) {
+            return this
+        }
+        var changed = false
+        val mapped =
+            map { conv ->
+                if (conv.type == "dm" || conv.loungeAgent != null || isAgentLoungeSlug(conv.name)) {
+                    conv
+                } else {
+                    val cid = conv.id.trim().takeIf { it.isNotEmpty() } ?: return@map conv
+                    val entity = entityState.entityOf(serverId, cid)
+                    val pending = if (entity == null) entityState.pendingPatchOf(serverId, cid) else null
+                    if (entity == null && pending == null) {
+                        conv
+                    } else if (entity?.loungeAgentId != null) {
+                        conv
+                    } else {
+                        val nextName = (entity?.name ?: pending?.name)?.takeIf { it.isNotBlank() && !isAgentLoungeSlug(it) } ?: conv.name
+                        val nextType = entity?.channelType ?: pending?.channelType ?: conv.type
+                        if (nextName != conv.name || nextType != conv.type) {
+                            changed = true
+                            conv.copy(name = nextName, type = nextType)
+                        } else {
+                            conv
+                        }
+                    }
+                }
+            }
+        return if (changed) mapped else this
+    }
+
+    private fun applyCanonicalChannelEntities(entityState: ChannelEntityStoreState) {
+        if (entityState.isEmpty()) return
+        val current = mutableState.value
+        val serverId = current.serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val nextRows = current.rows?.overlayCanonicalChannels(serverId, entityState)
+        var changed = nextRows !== current.rows
+        if (retainedUnfollowed.isNotEmpty()) {
+            val entries = retainedUnfollowed.entries.toList()
+            for ((id, item) in entries) {
+                if (item.row.fromAnotherServer) continue
+                val patchedSummary = item.row.summary.withCanonicalChannelEntities(serverId, entityState)
+                if (patchedSummary !== item.row.summary) {
+                    retainedUnfollowed[id] = item.copy(row = item.row.copy(summary = patchedSummary))
+                }
+            }
+        }
+        val nextChoices =
+            current.conversationChoices.let { choices ->
+                val mappedConvs = choices.conversations.overlayCanonicalConversations(serverId, entityState)
+                val mappedBase = choices.baseConversations.overlayCanonicalConversations(serverId, entityState)
+                if (mappedConvs === choices.conversations && mappedBase === choices.baseConversations) {
+                    choices
+                } else {
+                    changed = true
+                    choices.copy(conversations = mappedConvs, baseConversations = mappedBase)
+                }
+            }
+        if (!changed) return
+        val nextState = current.copy(rows = nextRows, conversationChoices = nextChoices)
+        mutableState.value = nextState
+        if (!nextState.extended) {
+            shownQuery?.let { query -> persistSnapshotToCache(nextState, query) }
+        }
     }
 
     /**
@@ -764,7 +893,7 @@ import kotlinx.coroutines.launch
                             answeredSort = query.sort
                             val page = load.value
                             val mergedRows =
-                                if (latest.reloadGeneration == expectedReloadGeneration) {
+                                (if (latest.reloadGeneration == expectedReloadGeneration) {
                                     val withRetained =
                                         if (query.relevant && retainedUnfollowed.isNotEmpty()) {
                                             mergeRetainedUnfollowed(page.rows, retainedUnfollowed, ownFollows, latest.unfollowedIds)
@@ -774,7 +903,7 @@ import kotlinx.coroutines.launch
                                     withOwnFollows(withRetained, ownFollows)
                                 } else {
                                     page.rows
-                                }
+                                }).overlayCanonicalChannels(serverId)
                             val rowsLoaded = mergedRows.isNotEmpty()
                             val rowHasSettled = rowsLoaded && mergedRows.any { it.summary.settledShown }
                             val nextSettledEnabled =
@@ -1093,8 +1222,9 @@ import kotlinx.coroutines.launch
                     return@launch
                 }
                 val seen = latest.rows.mapTo(HashSet()) { it.summary.id }
-                val mergedRows = (latest.rows + load.value.rows.filter { it.summary.id !in seen }).distinctBy { it.summary.id }
-                val mergedKnown = mergeKnownAuthors(latest.knownAuthors, load.value.rows.map { it.author })
+                val overlaidPageRows = load.value.rows.overlayCanonicalChannels(serverId)
+                val mergedRows = (latest.rows + overlaidPageRows.filter { it.summary.id !in seen }).distinctBy { it.summary.id }
+                val mergedKnown = mergeKnownAuthors(latest.knownAuthors, overlaidPageRows.map { it.author })
                 mutableState.value =
                     latest.copy(
                         // Keyset paging may list one twice, even within a page (review L2).
@@ -1180,7 +1310,8 @@ import kotlinx.coroutines.launch
                     ArtifactsHomeChoiceKind.Conversation -> {
                         val load = api.conversations(serverId, q)
                         landChoices(kind, q, load) { choices, rows ->
-                            choices.copy(conversations = rows, baseConversations = if (q.isEmpty()) rows else choices.baseConversations)
+                            val overlaid = rows.overlayCanonicalConversations(serverId)
+                            choices.copy(conversations = overlaid, baseConversations = if (q.isEmpty()) overlaid else choices.baseConversations)
                         }
                     }
                 }

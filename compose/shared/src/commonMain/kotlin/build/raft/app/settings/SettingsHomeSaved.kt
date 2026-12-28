@@ -24,6 +24,7 @@ import build.raft.app.data.isRefreshing
 import build.raft.app.data.SharedHomeSavedPanelState
 import build.raft.app.data.SharedHomeSearchSavedIntent
 import build.raft.app.data.InboxItem
+import build.raft.app.data.isAgentLoungeSlug
 import build.raft.app.data.savedMessageIdOrNull
 import build.raft.app.fill
 import build.raft.app.inboxItemOpenGestureKey
@@ -653,17 +654,60 @@ private fun SharedHomeSavedResultCard(
     val gestureGeneration = remember(item.key) { mutableStateOf(0L) }
     val gestureLogger = remember { raftLogger("SlockHomeSaved", "home_saved_gesture") }
     val savedMessageId = item.savedMessageIdOrNull()?.value.orEmpty()
+    val isDmSaved =
+        item.kind == InboxItemKind.DirectMessage ||
+            item.channelType.equals("dm", ignoreCase = true) ||
+            ((item.isTaskConversation || item.kind == InboxItemKind.Thread) &&
+                (item.parentChannelKind == ConversationKind.DirectMessage ||
+                    item.parentChannelType.equals("dm", ignoreCase = true)))
+    val canonicalChannelTargetId =
+        when {
+            isDmSaved -> null
+            item.isTaskConversation || item.kind == InboxItemKind.Thread ->
+                item.parentChannelId?.value?.takeIf { it.isNotBlank() }
+            else -> item.channelId.value.takeIf { it.isNotBlank() }
+        }
+    val rawSavedChannelName =
+        if (item.isTaskConversation || item.kind == InboxItemKind.Thread) {
+            item.parentChannelName
+        } else {
+            item.channelName
+        }
+    val canonicalSavedChannel =
+        if (
+            canonicalChannelTargetId != null &&
+            item.loungeAgent == null &&
+            agentLoungeLabelOrNull(canonicalChannelTargetId) == null &&
+            !isAgentLoungeSlug(rawSavedChannelName)
+        ) {
+            build.raft.app.rememberChannelDisplay(
+                serverId = cacheServerId,
+                channelId = canonicalChannelTargetId,
+                fallbackName = rawSavedChannelName.orEmpty(),
+                fallbackType = if (item.isTaskConversation || item.kind == InboxItemKind.Thread) item.parentChannelType else item.channelType,
+            )
+        } else {
+            null
+        }
+    val effectiveSavedChannelName =
+        canonicalSavedChannel?.name?.takeIf { it.isNotBlank() && !isAgentLoungeSlug(it) } ?: rawSavedChannelName
+    val effectiveSavedParentKind =
+        if (canonicalSavedChannel != null && (canonicalSavedChannel.isCanonicalLoaded || canonicalSavedChannel.isJoint)) {
+            canonicalSavedChannel.conversationKind
+        } else {
+            item.parentChannelKind
+        }
     val source =
         when {
             item.kind == InboxItemKind.DirectMessage -> item.channelName.takeIf { it.isNotBlank() }?.let { "@$it" }
             // Task v2: a task conversation names its task by address (`#channel:#7`), as Activity does.
             item.isTaskConversation ->
-                item.taskNumber?.let { formatTaskConversationRef(it, item.parentChannelName, item.parentChannelKind) }
-                    ?: item.parentChannelName?.takeIf { it.isNotBlank() }?.let { "#$it" }
+                item.taskNumber?.let { formatTaskConversationRef(it, effectiveSavedChannelName, effectiveSavedParentKind) }
+                    ?: effectiveSavedChannelName?.takeIf { it.isNotBlank() }?.let { "#$it" }
             item.kind == InboxItemKind.Thread ->
                 agentLoungeLabelOrNull(item.parentChannelId?.value)
-                    ?: item.parentChannelName?.takeIf { it.isNotBlank() }?.let { "#$it" }
-            else -> agentLoungeLabelOrNull(item.channelId.value) ?: item.channelName.takeIf { it.isNotBlank() }?.let { "#$it" }
+                    ?: effectiveSavedChannelName?.takeIf { it.isNotBlank() }?.let { "#$it" }
+            else -> agentLoungeLabelOrNull(item.channelId.value) ?: effectiveSavedChannelName?.takeIf { it.isNotBlank() }?.let { "#$it" }
         }
     val contentAnchor = remember(openGestureKey) { RaftLiveRootAnchorRef(identity = openGestureKey) }
     fun dispatchSavedGesture(owner: SharedHomeSavedGestureOwner, source: String) {

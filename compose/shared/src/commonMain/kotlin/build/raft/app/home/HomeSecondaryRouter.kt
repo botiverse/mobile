@@ -87,6 +87,7 @@ import build.raft.app.data.RealChannelRepository
 import build.raft.app.data.RealSearchRepository
 import build.raft.app.data.SearchTimeRange
 import build.raft.app.data.SharedAdaptiveWorkspaceStore
+import build.raft.app.data.SharedChannelEntityStore
 import build.raft.app.data.SharedComputersIntent
 import build.raft.app.data.SharedComputersStore
 import build.raft.app.data.SharedConversationDirectoryState
@@ -184,6 +185,7 @@ private data class HomeSecondaryRouteEnvironment(
     val settingsCapabilities: BridgeSettingsPlatformCapabilities,
     val homeSavedStateCache: SharedHomeSavedStateCache,
     val registerHomeSearchSavedStore: (SharedHomeSearchSavedStore) -> () -> Unit = { {} },
+    val channelEntityStore: SharedChannelEntityStore? = null,
     val timeContextProvider: RaftTimeContextProvider,
     val timeContext: AppShellThreadTimeContext?,
     val alignOwnMessagesRight: Boolean,
@@ -345,6 +347,7 @@ private fun rememberHomeSecondaryRouteEnvironment(
             settingsCapabilities = settingsCapabilities,
             homeSavedStateCache = sharedStores.homeSavedStateCache,
             registerHomeSearchSavedStore = { store -> sharedStores.registerHomeSearchSavedStore(storeScope, store) },
+            channelEntityStore = sharedStores.channelEntityStore,
             timeContextProvider = timeContextProvider,
             timeContext = timeContext,
             alignOwnMessagesRight = myMessageAlignment == MyMessageAlignmentPreference.Right,
@@ -1892,6 +1895,7 @@ private fun rememberHomeSearchSavedViewModel(
             readReceiptOwnerFactory = environment.readReceiptOwnerFactory,
             timeRangeBoundsProvider = { range -> currentTimeContext.value.toSearchIsoBounds(range) },
             onStoreReady = environment.registerHomeSearchSavedStore,
+            channelEntityStore = environment.channelEntityStore,
         )
     }
 }

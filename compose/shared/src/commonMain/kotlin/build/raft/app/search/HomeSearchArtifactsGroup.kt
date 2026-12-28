@@ -89,6 +89,7 @@ internal class HomeSearchArtifactsContext(
     val serverName: String?,
     val timeContext: AppShellThreadTimeContext?,
     val liveAgentNames: Map<String, String> = emptyMap(),
+    val serverId: String? = null,
 )
 
 /** The page's (and the inline list's) section, between the destinations and the messages. */
@@ -235,9 +236,46 @@ internal fun HomeSearchArtifactHitRow(
 ) {
     val colors = RaftTheme.colors
     val row = hit.row
-    val place = ArtifactMetaPlace(row.summary.home, row.fromAnotherServer, context.serverName).takeIf { it.shown }
+    val homeConversation = row.summary.home as? ArtifactHome.Conversation
+    val canonicalHomeDisplay =
+        if (
+            homeConversation != null &&
+            !homeConversation.dm &&
+            homeConversation.loungeAgent == null &&
+            !homeConversation.sharedChannelWithoutCopy &&
+            !row.fromAnotherServer &&
+            !(!homeConversation.joint && build.raft.app.data.isAgentLoungeSlug(homeConversation.name)) &&
+            !homeConversation.channelId.isNullOrBlank()
+        ) {
+            rememberChannelDisplay(
+                serverId = context.serverId,
+                channelId = homeConversation.channelId,
+                fallbackName = homeConversation.name,
+                fallbackType =
+                    when {
+                        homeConversation.joint -> "joint"
+                        homeConversation.private -> "private"
+                        else -> "channel"
+                    },
+                fallbackArchived = homeConversation.archived,
+            )
+        } else {
+            null
+        }
+    val place =
+        ArtifactMetaPlace(
+            home = row.summary.home,
+            fromAnotherServer = row.fromAnotherServer,
+            serverName = context.serverName,
+            serverId = context.serverId,
+        ).takeIf { it.shown }
     // web ArtifactSearchHit: its home conversation is archived (`home.conversation.archived`).
-    val homeArchived = (row.summary.home as? ArtifactHome.Conversation)?.archived == true
+    val homeArchived =
+        if (canonicalHomeDisplay != null && canonicalHomeDisplay.isCanonicalLoaded) {
+            canonicalHomeDisplay.archived
+        } else {
+            homeConversation?.archived == true
+        }
     RaftSearchResultRow(
         onClick = onOpen,
         modifier = modifier.testTag(HomeSearchArtifactsTags.Hit),
@@ -273,6 +311,7 @@ internal fun HomeSearchArtifactHitRow(
                             modifier = Modifier.testTag(HomeSearchArtifactsTags.Place),
                             style = RaftTheme.typography.callout,
                             color = colors.foregroundMuted,
+                            serverId = place.serverId,
                         )
                     }
                 }

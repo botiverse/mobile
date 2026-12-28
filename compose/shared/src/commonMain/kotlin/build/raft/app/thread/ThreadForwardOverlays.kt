@@ -36,6 +36,7 @@ internal fun ThreadForwardOverlays(
     forwardMessageSelection: ThreadForwardMessageSelection,
     forwardTargetItems: List<RaftForwardTargetPickerItem<ForwardMessageTarget>>,
     forwardConversationItems: List<RaftForwardTargetPickerItem<ForwardMessageTarget>>,
+    forwardServerPublicPageLive: Boolean = false,
     shareExportScope: CoroutineScope,
     clearShareSelection: () -> Unit,
     onThreadEvent: ThreadEventHandler,
@@ -64,7 +65,10 @@ internal fun ThreadForwardOverlays(
                         query = shareState.forwardPickerFlow.query,
                         items = forwardTargetItems,
                         selectedKey = shareState.forwardPickerFlow.selectedKey,
-                        selectedItems = shareState.forwardSelectedReceipts.map { it.target.toRaftForwardTargetPickerItem() },
+                        selectedItems =
+                            shareState.forwardSelectedReceipts.map {
+                                it.target.toRaftForwardTargetPickerItem(serverPublicPageLive = forwardServerPublicPageLive)
+                            },
                         loadState = shareState.forwardPickerFlow.loadState,
                         errorCode = shareState.forwardPickerFlow.errorCode,
                         canLoadMore = shareState.forwardDirectoryNextCursor != null,

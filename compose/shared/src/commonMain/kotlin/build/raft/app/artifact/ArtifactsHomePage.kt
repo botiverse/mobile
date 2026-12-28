@@ -35,8 +35,6 @@ import build.raft.app.compat.pager.Page
 import build.raft.app.compat.pager.Pager
 import build.raft.app.data.ArtifactLinkTarget
 import build.raft.app.data.ArtifactOwnFollowEvent
-import build.raft.app.data.ChannelMetadataUpdatedEvent
-import build.raft.app.data.ChannelRenamedEvent
 import build.raft.app.data.ArtifactsHomeEvent
 import build.raft.app.data.ArtifactsHomeFilterRepository
 import build.raft.app.data.ArtifactsHomeIntent
@@ -54,6 +52,7 @@ import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.RealtimeGuardedActiveThreadSink
 import build.raft.app.data.SharedArtifactsHomeStore
+import build.raft.app.data.SharedChannelEntityStore
 import build.raft.app.data.WORKSPACE_ARTIFACTS_FEATURE_FLAG_KEY
 import build.raft.app.data.artifactWebUrl
 import build.raft.app.data.loungeAgentDisplayName
@@ -120,8 +119,7 @@ internal class ArtifactsHomeViewModel(
     filterRepository: ArtifactsHomeFilterRepository,
     settledSeenRepository: ArtifactsHomeSettledSeenRepository,
     ownFollowEvents: SharedFlow<ArtifactOwnFollowEvent>? = null,
-    channelRenamedEvents: SharedFlow<ChannelRenamedEvent>? = null,
-    channelMetadataUpdatedEvents: SharedFlow<ChannelMetadataUpdatedEvent>? = null,
+    channelEntityStore: SharedChannelEntityStore? = null,
     onOwnFollowCommitted: (serverId: String, artifactId: String, following: Boolean) -> Unit = { _, _, _ -> },
     snapshotCache: ArtifactsHomeSnapshotCache? = null,
     environmentIdProvider: () -> String = { "" },
@@ -138,8 +136,7 @@ internal class ArtifactsHomeViewModel(
             filterRepository = filterRepository,
             settledSeenRepository = settledSeenRepository,
             ownFollowEvents = ownFollowEvents,
-            channelRenamedEvents = channelRenamedEvents,
-            channelMetadataUpdatedEvents = channelMetadataUpdatedEvents,
+            channelEntityStore = channelEntityStore,
             onOwnFollowCommitted = onOwnFollowCommitted,
             snapshotCache = snapshotCache,
             environmentIdProvider = environmentIdProvider,
@@ -209,8 +206,7 @@ internal fun ArtifactsHomeRoute(pageVisibleResumeTick: Int = 0, pageVisible: Boo
                 filterRepository = sharedStores.artifactsHomeFilterRepository,
                 settledSeenRepository = sharedStores.artifactsHomeSettledSeenRepository,
                 ownFollowEvents = sharedStores.artifactFollowStore.events,
-                channelRenamedEvents = sharedStores.channelRenamedEvents,
-                channelMetadataUpdatedEvents = sharedStores.channelMetadataUpdatedEvents,
+                channelEntityStore = sharedStores.channelEntityStore,
                 onOwnFollowCommitted = { srv, id, following -> sharedStores.artifactFollowStore.reportOwnFollow(srv, id, following) },
                 snapshotCache = sharedStores.artifactsHomeSnapshotCache,
                 environmentIdProvider = { sharedStores.apiEnvironmentStore.current().apiBaseUrl },
@@ -375,6 +371,7 @@ internal fun ArtifactsHomeRoute(pageVisibleResumeTick: Int = 0, pageVisible: Boo
     CompositionLocalProvider(
         LocalArtifactScreenshotReader provides screenshots,
         LocalArtifactsLiveAgentNames provides liveAgentNames,
+        LocalArtifactsHomeServerId provides serverId,
         LocalArtifactPinHost provides artifactPinHost,
         LocalChannelEntityStore provides rememberChannelEntityComposeSourceOrAmbient(sharedStores.channelEntityStore),
     ) {

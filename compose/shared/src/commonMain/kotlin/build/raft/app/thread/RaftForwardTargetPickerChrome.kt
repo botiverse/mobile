@@ -38,6 +38,7 @@ import build.raft.app.AgentLoungeConversationSide
 import build.raft.app.RaftAgentConversationAvatar
 import build.raft.app.RaftLoungeAvatar
 import build.raft.app.data.ForwardAgentConversationSide
+import build.raft.app.data.isAgentLoungeSlug
 import build.raft.app.members.RaftAppBotBadge
 import build.raft.app.RaftAppRadius
 import build.raft.app.RaftChannelKindIcon
@@ -54,7 +55,7 @@ import build.raft.app.members.iconName
 import build.raft.app.RaftTopPageHeader
 import build.raft.app.shell.LocalRaftNativeNavBar
 import build.raft.app.shell.RaftNativeNavBarDecline
-import build.raft.app.currentRaftChannelKinds
+import build.raft.app.rememberChannelDisplay
 import build.raft.app.fill
 import build.raft.app.get
 import build.raft.app.iconName
@@ -264,6 +265,20 @@ internal fun <T> RaftForwardPickerTargetRow(
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val shape = RoundedCornerShape(RaftAppRadius.Control)
+    val agentSide = target.agentSide
+    val channelWireType = target.visualKind.channelType()
+    val baseLabel = target.forwardPickerLabel()
+    val canonicalChannelDisplay =
+        if (agentSide == null && channelWireType != null && !target.channelId.isNullOrBlank()) {
+            rememberChannelDisplay(
+                serverId = target.cacheServerId,
+                channelId = target.channelId,
+                fallbackName = baseLabel,
+                fallbackType = channelWireType,
+            )
+        } else {
+            null
+        }
     Row(
         modifier =
             Modifier
@@ -279,7 +294,6 @@ internal fun <T> RaftForwardPickerTargetRow(
         if (showCheckbox) {
             RaftCheckbox(checked = selected, onCheckedChange = null)
         }
-        val agentSide = target.agentSide
         if (agentSide != null) {
             // An agent's DM or Lounge while the Lounge is available: the agent's face with the
             // corner mark the conversation header uses (lock for the DM, sofa for the Lounge).
@@ -307,14 +321,15 @@ internal fun <T> RaftForwardPickerTargetRow(
                     avatarSize = ForwardPickerAvatarSize,
                     carriedAvatarWireValue = target.avatarWireValue,
                 )
-            // web ChannelPicker `ChannelIcon`: the channel's glyph from the one chooser.
+            // web ChannelPicker `ChannelIcon`: the channel's glyph from LocalChannelEntityStore.
             RaftForwardTargetVisualKind.PublicChannel,
             RaftForwardTargetVisualKind.PrivateChannel,
             RaftForwardTargetVisualKind.JointChannel ->
                 RaftIconTile(size = RaftIconTileSize.Sm) {
                     val ink = LocalRaftContentColor.current.takeIf { it.isSpecified } ?: RaftTheme.colors.foreground
                     RaftChannelKindIcon(
-                        currentRaftChannelKinds().glyph(target.channelId, target.visualKind.channelType()),
+                        canonicalChannelDisplay?.kindGlyph(target.serverPublicPageLive)
+                            ?: raftChannelKindGlyph(channelWireType),
                         size = RaftIconTileSize.Sm.icon,
                         color = raftArgbHex(ink),
                     )
@@ -344,13 +359,19 @@ internal fun <T> RaftForwardPickerTargetRow(
         // web `ForwardSearchTargetTitle` / `ChannelPicker` `ChannelRowContent`: a DM with an App
         // Bot (an open one, or a new DM to it) shows the Bot badge after the name, 6dp from it.
         val appBot = rememberRaftMemberAppBot(target.forwardAppBotLookupMemberId())
+        val rowLabel =
+            canonicalChannelDisplay
+                ?.name
+                ?.takeIf { it.isNotBlank() && !isAgentLoungeSlug(it) }
+                ?.let { canonicalName -> if (baseLabel.startsWith("#")) "#$canonicalName" else canonicalName }
+                ?: baseLabel
         Row(
             modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             RaftText(
-                text = target.forwardPickerLabel(),
+                text = rowLabel,
                 style = typography.subhead.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
                 color = colors.foreground,
                 maxLines = 1,
