@@ -158,11 +158,10 @@ internal val LocalThreadTaskTitlesByNumber = compositionLocalOf<Map<Int, String>
 
 /**
  * Live task context and write seam for one-tap hand-back answers on a task hand-off card
- * (web `TaskHandoffCardActions`, `slock#19242`, gated by `task_handback_answers_v0`).
+ * (web `TaskHandoffCardActions`, `slock#19242`).
  */
 @Stable
 internal data class ThreadTaskHandbackHost(
-    val enabled: Boolean = false,
     val task: TaskSummary? = null,
     val resolveTask: ((taskNumber: Int) -> TaskSummary?)? = null,
     val canWriteChannel: Boolean = true,
@@ -553,7 +552,7 @@ internal fun ThreadTaskHandoffCard(
         }
     val reason = notice.reason?.takeIf { it.isNotBlank() }
     val handbackHost = LocalThreadTaskHandbackHost.current
-    val handbackOn = handbackHost.enabled && !shareCaptureActive
+    val handbackOn = !shareCaptureActive
     val drawnAnswers = remember(notice.answers) { drawnTaskHandoffAnswers(notice.answers) }
     val handbackTask =
         handbackHost.task?.takeIf { it.taskNumber == notice.taskNumber }

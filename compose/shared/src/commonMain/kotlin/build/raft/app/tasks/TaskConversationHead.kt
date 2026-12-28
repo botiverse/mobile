@@ -1748,8 +1748,7 @@ internal fun TaskConversationHeadRoute(
     onAssignWithReason: ((MemberProfile?, String?) -> Unit)? = null,
     /**
      * Assign/reassign with an optional handoff reason and suggested one-tap hand-back answers
-     * (web `slock#19242`, gated by `task_handback_answers_v0`). Falls back to [onAssignWithReason]
-     * when null.
+     * (web `slock#19242`). Falls back to [onAssignWithReason] when null.
      */
     onAssignWithAnswers: ((MemberProfile?, String?, List<String>) -> Unit)? = null,
     /**

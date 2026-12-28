@@ -4637,12 +4637,6 @@ private fun SharedThreadRouteContentContent(
             } else {
                 SharedConversationDirectoryState()
             }
-        val taskOpenHandbackAnswersEnabled =
-            build.raft.app.rememberTaskHandbackAnswersEnabled(
-                flags = sharedStores.serverFeatureFlags,
-                serverId = server,
-            )
-        CompositionLocalProvider(build.raft.app.LocalTaskHandbackAnswersEnabled provides taskOpenHandbackAnswersEnabled) {
         TaskOpenSurfaceHost(
             flow = taskOpenSurfaceFlow,
             detailsRepository = taskConversation.detailsRepository,
@@ -4752,7 +4746,6 @@ private fun SharedThreadRouteContentContent(
                 }
             },
         )
-        }
     }
     ThreadTaskOpenSurfaceSection()
     // web TaskConversationDialog binds to a conversation created elsewhere (`task:updated`): the open
@@ -5101,11 +5094,6 @@ private fun SharedThreadRouteContentContent(
         val taskConversationBar = threadTaskConversationHead.taskConversationBar
         val taskConversationFloat = threadTaskConversationHead.taskConversationFloat
         val taskConversationHeadRow = threadTaskConversationHead.taskConversationHeadRow
-        val taskHandbackAnswersEnabled =
-            build.raft.app.rememberTaskHandbackAnswersEnabled(
-                flags = sharedStores.serverFeatureFlags,
-                serverId = headerProjectionServerId ?: currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId),
-            )
         val taskHandbackCanWriteChannel =
             threadTaskConversationHead.canWriteChannel &&
                 taskConversationTasksState?.standIn != true &&
@@ -5113,7 +5101,6 @@ private fun SharedThreadRouteContentContent(
                 !threadLimitLocked
         val threadTaskHandbackHost =
             remember(
-                taskHandbackAnswersEnabled,
                 taskConversationTask,
                 taskHandbackCanWriteChannel,
                 taskConversationTasksViewModel,
@@ -5125,7 +5112,6 @@ private fun SharedThreadRouteContentContent(
                 bridge,
             ) {
                 ThreadTaskHandbackHost(
-                    enabled = taskHandbackAnswersEnabled,
                     task = taskConversationTask,
                     resolveTask = { taskNumber ->
                         linkedTasksProjection.lookup.values.firstOrNull { it.taskNumber == taskNumber }

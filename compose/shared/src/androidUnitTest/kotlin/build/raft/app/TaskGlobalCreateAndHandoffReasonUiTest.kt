@@ -268,32 +268,30 @@ class TaskGlobalCreateAndHandoffReasonUiTest {
         }
 
     @Test
-    fun handoffDialogWithAnswersFlagRequiresReasonAndSubmitsNormalizedAnswers() =
+    fun handoffDialogWithAnswersRequiresReasonAndSubmitsNormalizedAnswers() =
         runRobolectricComposeUiTest {
             val dispatched = mutableListOf<SharedTasksRouteIntent>()
             setContent {
                 Host {
-                    CompositionLocalProvider(LocalTaskHandbackAnswersEnabled provides true) {
-                        val edits = remember { TaskHeadEdits { dispatched += it } }
-                        Box(Modifier.fillMaxSize()) {
-                            TaskConversationHeadRoute(
-                                task = task,
-                                state = TaskConversationHeaderState(ChannelId("conv-42")),
-                                details = TaskConversationDetailsState(),
-                                statusUpdating = false,
-                                assigneeCandidates = listOf(artin, reef),
-                                timeContext = null,
-                                onUpdateStatus = { edits.updateStatus(task, it) },
-                                onAssign = { edits.assign(task, it) },
-                                onAssignWithReason = { member, reason -> edits.assign(task, member, reason) },
-                                onAssignWithAnswers = { member, reason, answers -> edits.assign(task, member, reason, answers) },
-                                onOpenSource = {},
-                                onOpenEarlierDiscussion = {},
-                                scrollState = remember { TaskHeadScrollState() },
-                                placement = TaskHeadPlacement.FirstRow,
-                                viewerUserId = artin.id.value,
-                            )
-                        }
+                    val edits = remember { TaskHeadEdits { dispatched += it } }
+                    Box(Modifier.fillMaxSize()) {
+                        TaskConversationHeadRoute(
+                            task = task,
+                            state = TaskConversationHeaderState(ChannelId("conv-42")),
+                            details = TaskConversationDetailsState(),
+                            statusUpdating = false,
+                            assigneeCandidates = listOf(artin, reef),
+                            timeContext = null,
+                            onUpdateStatus = { edits.updateStatus(task, it) },
+                            onAssign = { edits.assign(task, it) },
+                            onAssignWithReason = { member, reason -> edits.assign(task, member, reason) },
+                            onAssignWithAnswers = { member, reason, answers -> edits.assign(task, member, reason, answers) },
+                            onOpenSource = {},
+                            onOpenEarlierDiscussion = {},
+                            scrollState = remember { TaskHeadScrollState() },
+                            placement = TaskHeadPlacement.FirstRow,
+                            viewerUserId = artin.id.value,
+                        )
                     }
                 }
             }
