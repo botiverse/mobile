@@ -171,9 +171,6 @@ class RuntimeLimitResetTest {
         private val redeem: () -> HomeNetworkResponse = { error("no redeem expected") },
         private val refresh: () -> HomeNetworkResponse = { error("no refresh expected") },
         private val logout: () -> HomeNetworkResponse = { error("no logout expected") },
-        private val readClaude: () -> HomeNetworkResponse = { error("no Claude read expected") },
-        /** Runs before each Claude read answers: a test holds it here to see the reading state. */
-        private val beforeReadClaude: suspend () -> Unit = {},
         /** `GET …/machine-operations/:id` answers, in order (MachineOperations.kt). */
         private val operation: () -> HomeNetworkResponse = { error("no machine-operation read expected") },
     ) : RaftComputersApi {
@@ -182,12 +179,6 @@ class RuntimeLimitResetTest {
         override suspend fun logoutRuntime(serverId: ServerId, machineId: String, runtime: String, body: String): HomeNetworkResponse {
             calls += "POST servers/${serverId.value}/machines/$machineId/runtime-auth/$runtime/logout $body"
             return logout()
-        }
-
-        override suspend fun readClaudeLimitResets(serverId: ServerId, machineId: String, body: String): HomeNetworkResponse {
-            calls += "POST servers/${serverId.value}/machines/$machineId/runtime-account-usage/claude/limit-resets/read $body"
-            beforeReadClaude()
-            return readClaude()
         }
 
         override suspend fun machineOperation(serverId: ServerId, operationId: String): HomeNetworkResponse {

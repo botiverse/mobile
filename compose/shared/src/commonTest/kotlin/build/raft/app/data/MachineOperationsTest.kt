@@ -20,7 +20,7 @@ import kotlin.test.assertTrue
  * ae2c99ce1aac7b495e8c0646aa67d41862a90572): it asks for `respondAsync`, gets 202 `{operationId}`
  * and reads `GET …/machine-operations/:operationId` until done. Cases follow web
  * `tests/runtimeAuthClientMachineOperation.test.ts`; payloads are the server's
- * (`runtimeClaudeLimitReset.api.test.ts`: `{state:"pending"}`, `{state:"done",status,body}`).
+ * (`{state:"pending"}`, `{state:"done",status,body}`).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MachineOperationsTest {
@@ -39,23 +39,23 @@ class MachineOperationsTest {
     }
 
     @Test
-    fun aClaudeReadAsksForRespondAsyncAndReadsTheOperationUntilDone() = runTest {
+    fun aRedeemAsksForRespondAsyncAndReadsTheOperationUntilDone() = runTest {
         val api =
             FakeLimitResetApi(
-                readClaude = { started() },
+                redeem = { started() },
                 operation =
                     answers(
                         { pending() },
                         { HomeNetworkResponse(code = 502, bodyText = null) },
                         { throw IllegalStateException("socket closed") },
-                        { done(200, READ_BODY) },
+                        { done(200, REDEEM_BODY) },
                     ),
             )
-        val result = RaftComputersApiClient(api).readClaudeLimitResets(ServerId("s1"), "m1", consent = false)
+        val result = RaftComputersApiClient(api).redeemRuntimeLimitReset(ServerId("s1"), "m1", RuntimeAccountUsageProvider.Codex, key())
 
-        assertEquals(RuntimeLimitResetsReadResult.Unsupported("consent_required"), assertIs<RuntimeLimitResetsReadLoad.Done>(result).result)
+        assertEquals(RuntimeLimitResetResult.Reset, assertIs<RuntimeLimitResetLoad.Done>(result).reply.result)
         assertEquals(
-            """POST servers/s1/machines/m1/runtime-account-usage/claude/limit-resets/read {"onboardingRequiredReason":true,"respondAsync":true}""",
+            """POST servers/s1/machines/m1/runtime-account-usage/codex/limit-reset {"idempotencyKey":"$KEY","respondAsync":true}""",
             api.calls.first(),
         )
         assertEquals(4, reads(api), "a pending read, a 502 and a dropped read are all read again")
@@ -64,12 +64,12 @@ class MachineOperationsTest {
 
     @Test
     fun anOlderServersDirectAnswerIsUsedAsIs() = runTest {
-        val api = FakeLimitResetApi(readClaude = { ok(READ_BODY) })
-        val result = RaftComputersApiClient(api).readClaudeLimitResets(ServerId("s1"), "m1", consent = true)
+        val api = FakeLimitResetApi(redeem = { ok(REDEEM_BODY) })
+        val result = RaftComputersApiClient(api).redeemRuntimeLimitReset(ServerId("s1"), "m1", RuntimeAccountUsageProvider.Codex, key())
 
-        assertIs<RuntimeLimitResetsReadLoad.Done>(result)
+        assertIs<RuntimeLimitResetLoad.Done>(result)
         assertEquals(
-            listOf("""POST servers/s1/machines/m1/runtime-account-usage/claude/limit-resets/read {"consent":true,"onboardingRequiredReason":true,"respondAsync":true}"""),
+            listOf("""POST servers/s1/machines/m1/runtime-account-usage/codex/limit-reset {"idempotencyKey":"$KEY","respondAsync":true}"""),
             api.calls,
             "no operation is read",
         )
@@ -106,27 +106,27 @@ class MachineOperationsTest {
             )
         val load =
             RaftComputersApiClient(api)
-                .redeemRuntimeLimitReset(ServerId("s1"), "m1", RuntimeAccountUsageProvider.Claude, key(), RuntimeLimitResetKind.Weekly)
+                .redeemRuntimeLimitReset(ServerId("s1"), "m1", RuntimeAccountUsageProvider.Codex, key())
 
         val refusal = assertIs<RuntimeLimitResetLoad.Failed>(load).refusal
         assertEquals(RuntimeLimitResetRefusal(504, "computer_timeout", TRACE, "late"), refusal)
-        assertTrue(api.calls.first().endsWith("""{"idempotencyKey":"$KEY","kind":"weekly","onboardingRequiredReason":true,"respondAsync":true}"""), api.calls.first())
+        assertTrue(api.calls.first().endsWith("""{"idempotencyKey":"$KEY","respondAsync":true}"""), api.calls.first())
     }
 
     @Test
     fun noAnswerInTimeOrAGoneOperationIsAnOutcomeNeverLearned() = runTest {
-        val late = FakeLimitResetApi(readClaude = { started() }, operation = { pending() })
-        val never = RaftComputersApiClient(late).readClaudeLimitResets(ServerId("s1"), "m1", consent = false)
-        val refusal = assertIs<RuntimeLimitResetsReadLoad.Failed>(never).refusal
+        val late = FakeLimitResetApi(redeem = { started() }, operation = { pending() })
+        val never = RaftComputersApiClient(late).redeemRuntimeLimitReset(ServerId("s1"), "m1", RuntimeAccountUsageProvider.Codex, key())
+        val refusal = assertIs<RuntimeLimitResetLoad.Failed>(never).refusal
         assertNull(refusal.status, "no status: the outcome was never learned")
         assertEquals(TRACE, refusal.traceId)
-        val deadline = RUNTIME_LIMIT_RESET_CLAUDE_RELAY_BUDGET_MILLIS + MACHINE_OPERATION_SLACK_MILLIS
-        assertEquals(deadline, currentTime, "the Claude relay budget plus 10 s")
+        val deadline = RUNTIME_LIMIT_RESET_RELAY_BUDGET_MILLIS + MACHINE_OPERATION_SLACK_MILLIS
+        assertEquals(deadline, currentTime, "the relay budget plus 10 s")
         assertEquals((deadline / MACHINE_OPERATION_POLL_MILLIS).toInt(), reads(late))
 
-        val gone = FakeLimitResetApi(readClaude = { started() }, operation = { HomeNetworkResponse(404, """{"code":"operation_not_found"}""") })
-        val read = RaftComputersApiClient(gone).readClaudeLimitResets(ServerId("s1"), "m1", consent = false)
-        assertNull(assertIs<RuntimeLimitResetsReadLoad.Failed>(read).refusal.status)
+        val gone = FakeLimitResetApi(redeem = { started() }, operation = { HomeNetworkResponse(404, """{"code":"operation_not_found"}""") })
+        val read = RaftComputersApiClient(gone).redeemRuntimeLimitReset(ServerId("s1"), "m1", RuntimeAccountUsageProvider.Codex, key())
+        assertNull(assertIs<RuntimeLimitResetLoad.Failed>(read).refusal.status)
         assertEquals(1, reads(gone), "a 404 is not read again")
     }
 
@@ -135,27 +135,27 @@ class MachineOperationsTest {
         for (status in listOf(400, 401, 403, 410, 422)) {
             val refused =
                 FakeLimitResetApi(
-                    readClaude = { started() },
+                    redeem = { started() },
                     operation = { HomeNetworkResponse(code = status, bodyText = null, errorBodyText = """{"code":"refused"}""") },
                 )
-            val result = RaftComputersApiClient(refused).readClaudeLimitResets(ServerId("s1"), "m1", consent = false)
-            val refusal = assertIs<RuntimeLimitResetsReadLoad.Failed>(result).refusal
+            val result = RaftComputersApiClient(refused).redeemRuntimeLimitReset(ServerId("s1"), "m1", RuntimeAccountUsageProvider.Codex, key())
+            val refusal = assertIs<RuntimeLimitResetLoad.Failed>(result).refusal
             assertNull(refusal.status, "outcome never learned after terminal poll status $status")
             assertEquals(1, reads(refused), "no second poll after $status")
         }
 
         val transient =
             FakeLimitResetApi(
-                readClaude = { started() },
+                redeem = { started() },
                 operation =
                     answers(
                         { HomeNetworkResponse(code = 408, bodyText = null) },
                         { HomeNetworkResponse(code = 429, bodyText = null) },
-                        { done(200, READ_BODY) },
+                        { done(200, REDEEM_BODY) },
                     ),
             )
-        val result = RaftComputersApiClient(transient).readClaudeLimitResets(ServerId("s1"), "m1", consent = false)
-        assertEquals(RuntimeLimitResetsReadResult.Unsupported("consent_required"), assertIs<RuntimeLimitResetsReadLoad.Done>(result).result)
+        val result = RaftComputersApiClient(transient).redeemRuntimeLimitReset(ServerId("s1"), "m1", RuntimeAccountUsageProvider.Codex, key())
+        assertEquals(RuntimeLimitResetResult.Reset, assertIs<RuntimeLimitResetLoad.Done>(result).reply.result)
         assertEquals(3, reads(transient), "408 and 429 continue polling until done")
     }
 
@@ -188,10 +188,6 @@ class MachineOperationsTest {
             RUNTIME_LIMIT_RESET_RELAY_BUDGET_MILLIS + MACHINE_OPERATION_SLACK_MILLIS,
             deadlineOf { it.redeemRuntimeLimitReset(ServerId("s1"), "m1", RuntimeAccountUsageProvider.Codex, key()) },
         )
-        assertEquals(
-            RUNTIME_LIMIT_RESET_CLAUDE_RELAY_BUDGET_MILLIS + MACHINE_OPERATION_SLACK_MILLIS,
-            deadlineOf { it.redeemRuntimeLimitReset(ServerId("s1"), "m1", RuntimeAccountUsageProvider.Claude, key(), RuntimeLimitResetKind.FiveHour) },
-        )
     }
 
     @Test
@@ -203,14 +199,14 @@ class MachineOperationsTest {
         assertEquals(minted, started(minted).machineOperationIdOrNull())
         assertNull(started(minted.uppercase()).machineOperationIdOrNull())
         assertNull(HomeNetworkResponse(409, """{"operationId":"$OP"}""").machineOperationIdOrNull(), "a refusal never started one")
-        assertNull(ok(READ_BODY).machineOperationIdOrNull())
+        assertNull(ok(REDEEM_BODY).machineOperationIdOrNull())
     }
 
     @Test
     fun theViewParsesPendingAndDoneAndReadsAnUnknownStateAsPendingWithATrace() {
         val logged = mutableListOf<String>()
         assertEquals(MachineOperationView.Pending, parseMachineOperationView("""{"state":"pending"}"""))
-        val done = assertIs<MachineOperationView.Done>(parseMachineOperationView("""{"state":"done","status":200,"body":$READ_BODY}"""))
+        val done = assertIs<MachineOperationView.Done>(parseMachineOperationView("""{"state":"done","status":200,"body":$REDEEM_BODY}"""))
         assertEquals(200, done.status)
         assertEquals(MachineOperationView.Pending, parseMachineOperationView("""{"state":"cancelled"}""") { logged += it })
         assertTrue(logged.single().startsWith("projection_value_unknown source=machine_operation field=state"), logged.toString())
@@ -226,7 +222,6 @@ class MachineOperationsTest {
         const val OP = "11111111-2222-4333-8444-555555555555"
         const val TRACE = "4bf92f3577b34da6a3ce929d0e0e4736"
 
-        /** slock runtimeClaudeLimitReset.api.test.ts: the done body of a read that needs consent. */
-        const val READ_BODY = """{"result":{"kind":"unsupported","reason":"consent_required"}}"""
+        const val REDEEM_BODY = """{"result":{"kind":"reset"},"snapshot":null}"""
     }
 }

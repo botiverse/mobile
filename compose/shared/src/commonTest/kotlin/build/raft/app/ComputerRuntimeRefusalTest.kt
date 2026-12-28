@@ -123,7 +123,6 @@ class ComputerRuntimeRefusalTest {
         // Known Tier 2 codes keep localized copy.
         assertNull(RuntimeLimitResetRefusal(409, "computer_offline", sampleTraceId, "Computer is offline.").limitResetServerMessageOrNull())
         assertNull(RuntimeLimitResetRefusal(429, "rate_limited", sampleTraceId, "Too many requests.").limitResetServerMessageOrNull())
-        assertNull(RuntimeLimitResetRefusal(403, "claude_limit_reset_disabled", sampleTraceId, "Disabled.").limitResetServerMessageOrNull())
 
         // Definite 4xx refusal without Tier 2 code surfaces scrubbed server words.
         assertEquals(

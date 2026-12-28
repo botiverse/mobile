@@ -259,13 +259,6 @@ import kotlinx.serialization.json.intOrNull
     val runtimes: List<RuntimeAuthRuntime>? = null,
     val logoutRuntimes: List<RuntimeAuthRuntime>? = null,
     /**
-     * Claude limit resets (slock #14336): sent only while the server's `claude_limit_reset_v2` is on (slock #15564), for a person
-     * who may act, on an online Computer; null otherwise (nothing is offered).
-     */
-    val claudeLimitResets: ClaudeLimitResetsAvailability? = null,
-    /** Who may spend them (slock #14375); null from a server that predates it (offered as usable). */
-    val claudeLimitResetAccess: ClaudeLimitResetAccess? = null,
-    /**
      * Upgrade (slock #15117, `runtimeUpgrade: true` + `upgradableRuntimes`): the runtimes this
      * Computer last reported it can upgrade, sent only while `runtime_upgrade_button` is on for a
      * viewer who may act on a Computer that runs a runtime's updater; null: no Upgrade here.
@@ -349,8 +342,6 @@ import kotlinx.serialization.json.intOrNull
         status = status,
         runtimes = envelope.runtimeList("runtimes"),
         logoutRuntimes = envelope.runtimeList("logoutRuntimes"),
-        claudeLimitResets = ClaudeLimitResetsAvailability.fromWire(envelope.plainString("claudeLimitResets")),
-        claudeLimitResetAccess = envelope["claudeLimitResetAccess"]?.toClaudeLimitResetAccess(),
         upgradableRuntimes = envelope.offeredRuntimeList("runtimeUpgrade", "upgradableRuntimes"),
         runtimeUpdates = envelope["runtimeUpdates"]?.toRuntimeUpdates(),
         installableRuntimes = envelope.offeredRuntimeList("runtimeInstall", "installableRuntimes"),

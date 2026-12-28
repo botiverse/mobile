@@ -211,17 +211,6 @@ const val SERVER_SSO_FEATURE_FLAG_KEY: String = "server_sso_v1"
 const val SERVER_LABS_UI_FEATURE_FLAG_KEY: String = "server_labs_ui_v0"
 
 /**
- * Claude limit resets on the Computer usage card (botiverse/slock `packages/shared/src/featureFlags.ts`
- * `CLAUDE_LIMIT_RESET_FEATURE_FLAG_KEY`, web `serverFeatureFlags.ts` `claudeLimitReset`; #15564): per server,
- * default off. On, and the server's `GET …/runtime-auth` saying the Computer runs them
- * (`claudeLimitResets: ok`, sent only while the server's evaluation of the same key is on), the card offers
- * "Use a limit reset" (ComputerRuntimeClaudeLimitReset.kt). Off, nothing about Claude resets is drawn and
- * the server refuses both routes (404 `claude_limit_reset_disabled`). The first key, `claude_limit_reset`,
- * was retired (artin, #proj-raft-computer:4e327d5c); the app never read it.
- */
-const val CLAUDE_LIMIT_RESET_FEATURE_FLAG_KEY: String = "claude_limit_reset_v2"
-
-/**
  * Standalone cross-platform Hybrid WebView Container (`compose/web-container`, `dm:@artin:#6`):
  * routes `RaftSandboxWebView` / `RaftWebView` surfaces through `WebContainerView` with the pure
  * Kotlin JSB runtime (`window.raftBridge`) and unified navigation/watchdog/isolation pipeline.
@@ -729,8 +718,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     // Settings search: who finds Public access and Single sign-on.
     PUBLIC_SERVER_FEATURE_FLAG_KEY,
     SERVER_SSO_FEATURE_FLAG_KEY,
-    // The Computer usage card's "Use a limit reset" for Claude Code.
-    CLAUDE_LIMIT_RESET_FEATURE_FLAG_KEY,
     // Standalone cross-platform Hybrid WebView Container (`compose/web-container`, default OFF).
     MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY,
     // Pull-to-refresh off on pages realtime keeps current (#proj-mobile:#501, default OFF).

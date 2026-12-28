@@ -23,9 +23,8 @@ import kotlinx.serialization.json.JsonElement
  *   carries `respondAsync: true` gets 202 `{operationId}` once its own checks pass (a refusal still
  *   answers at once); `GET /api/servers/:id/machine-operations/:operationId` answers the view, or
  *   404 `operation_not_found` (unknown, expired, another person's, another replica's).
- * - Used by runtime sign-out (`…/runtime-auth/:runtime/logout`), a limit-reset redeem
- *   (`…/runtime-account-usage/:provider/limit-reset`, Codex and Claude) and the Claude limit-reset
- *   read (`…/claude/limit-resets/read`).
+ * - Used by runtime sign-out (`…/runtime-auth/:runtime/logout`) and a limit-reset redeem
+ *   (`…/runtime-account-usage/:provider/limit-reset`).
  * - packages/web/src/utils/runtimeAuthClient.ts `postWaitingOnComputer`: always asks; an answer
  *   without a valid `operationId` is the direct answer (an older server ignores the flag and
  *   answers synchronously, as before); reads every 1.5 s until the route's relay budget plus 10 s;
@@ -44,9 +43,6 @@ import kotlinx.serialization.json.JsonElement
 
 /** slock `RUNTIME_LIMIT_RESET_RELAY_BUDGET_MS` (Codex). */
 @RaftCoreInternalApi const val RUNTIME_LIMIT_RESET_RELAY_BUDGET_MILLIS = 50_000L
-
-/** slock `RUNTIME_LIMIT_RESET_CLAUDE_RELAY_BUDGET_MS` (a Claude redeem or read). */
-@RaftCoreInternalApi const val RUNTIME_LIMIT_RESET_CLAUDE_RELAY_BUDGET_MILLIS = 120_000L
 
 private val machineOperationJson = Json { ignoreUnknownKeys = true }
 

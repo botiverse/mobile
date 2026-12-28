@@ -113,13 +113,6 @@ import build.raft.app.data.SettingsComputerAgentSnapshot
 import build.raft.app.data.RealtimeGuardedActiveThreadSink
 import build.raft.app.data.RuntimeLimitResetLoad
 import build.raft.app.data.RuntimeLimitResetResult
-import build.raft.app.data.RuntimeLimitResetKind
-import build.raft.app.data.RuntimeLimitResetsReadLoad
-import build.raft.app.data.RuntimeLimitResetsReadResult
-import build.raft.app.data.RuntimeLimitResetKindStatus
-import build.raft.app.data.CLAUDE_LIMIT_RESET_FEATURE_FLAG_KEY
-import build.raft.app.data.SharedServerFeatureFlags
-import build.raft.app.model.ServerId
 import build.raft.app.data.RuntimeAccountUsageSnapshot
 import build.raft.app.data.SharedRuntimeAccountUsageStore
 import build.raft.app.data.settlesAttempt
@@ -390,7 +383,6 @@ internal fun rememberShellRuntimeAccountUsageAccess(): MembersRuntimeAccountUsag
             log = { message -> bridge.log(message) },
             viewer = viewer,
             auth = authHost,
-            serverFeatureFlags = sharedStores.serverFeatureFlags,
             computersStateFlow = computersStore.state,
             computerUpgrade = computerUpgradeHost,
         )
@@ -481,48 +473,9 @@ internal class ComputerRuntimeUsageController(
     val limitResetOffer: ComputerRuntimeLimitResetOffer?
         get() = computerRuntimeLimitResetOffer(load, authView, key.provider)
 
-    /** What the last Claude limit reset did, said once in the status line until the next Refresh. */
-    var claudeLimitResetNote by mutableStateOf<ComputerRuntimeClaudeLimitResetText?>(null)
-        private set
-
-    /** The open "Use a limit reset" read (and the choice, if any), or null. */
-    var claudeLimitResetsDialog by mutableStateOf<ComputerRuntimeClaudeLimitResetsListState?>(null)
-        private set
-
-    /** The open "Use a {kind}?" confirm, or null; it takes the read's place. */
-    var claudeLimitResetConfirm by mutableStateOf<ComputerRuntimeClaudeLimitResetConfirmState?>(null)
-        private set
-
-    /**
-     * `claude_limit_reset_v2` for this server (web `useServerFeatureFlag`), bound from composition
-     * by [BindClaudeLimitResetFlag]; off (the default) offers nothing about Claude resets.
-     */
-    var claudeLimitResetFlagOn by mutableStateOf(false)
-
-    /** The server whose flags decide what this card offers. */
-    internal val serverId: String
-        get() = key.serverId
-
-    /** The Computer answered that Claude limit resets cannot run there (web `notSupportedSubject`). */
-    private var claudeNotSupportedHere by mutableStateOf(false)
-
-    private val claudeAccount: RuntimeAccountUsageAccount?
-        get() = ((load as? RuntimeAccountUsageLoad.Loaded)?.read as? RuntimeAccountUsageRead.Available)?.snapshot?.accounts?.firstOrNull()
-
-    private val claudeAccess: ComputerRuntimeClaudeLimitResetAccess?
-        get() = computerRuntimeClaudeLimitResetAccess(key.provider, claudeLimitResetFlagOn, authView, load.claudeAtFiveHourLimit(), claudeNotSupportedHere)
-
-    /** The card's one Claude entry (web `surfaceClaudeLimitReset`); null when nothing is offered. */
-    val claudeLimitResetOffer: ComputerRuntimeClaudeLimitResetOffer?
-        get() {
-            val access = claudeAccess ?: return null
-            val canUse = access == ComputerRuntimeClaudeLimitResetAccess.Use
-            return ComputerRuntimeClaudeLimitResetOffer(canUse = canUse, primary = canUse && load.claudeAtFiveHourLimit())
-        }
-
     /** Claude: link to the account's limit resets on claude.ai (slock #20103, web `claudeResetsLink`). */
     val claudeResetsLink: Boolean
-        get() = computerRuntimeClaudeResetsLinkOffered(load, authView, claudeLimitResetOffer)
+        get() = computerRuntimeClaudeResetsLinkOffered(load, authView)
 
     private var followUp: Job? = null
 
@@ -610,7 +563,6 @@ internal class ComputerRuntimeUsageController(
     fun refreshNow() {
         // Web `handleRefresh`: a check replaces what the last limit reset said.
         limitResetNote = null
-        claudeLimitResetNote = null
         startManualCheck()
     }
 
@@ -742,240 +694,6 @@ internal class ComputerRuntimeUsageController(
         }
     }
 
-    /**
-     * "Use a limit reset" (web `ClaudeLimitResetsDialog`, slock #15574): reads at once ("This takes
-     * a moment"), asking no one first (artin, #proj-raft-computer:4e327d5c). At the 5-hour limit
-     * (by the card's usage) someone who may use a reset reads with consent; below it a
-     * `consent_required` answer (the card's usage was stale) gets one more read with consent. A
-     * viewer who may not use resets never sends consent: at the limit nothing is sent at all.
-     */
-    fun openClaudeLimitReset() {
-        val offer = claudeLimitResetOffer ?: return
-        // One read per press: a tap while the read or its confirm is open does nothing.
-        if (claudeLimitResetsDialog != null || claudeLimitResetConfirm != null) return
-        val atLimit = load.claudeAtFiveHourLimit()
-        if (atLimit && !offer.canUse) {
-            claudeLimitResetsDialog =
-                ComputerRuntimeClaudeLimitResetsListState(
-                    phase = ComputerRuntimeClaudeLimitResetsPhase.Failed(ComputerRuntimeClaudeLimitResetText.Forbidden),
-                    canUse = false,
-                    atFiveHourLimit = true,
-                )
-            return
-        }
-        val opened =
-            ComputerRuntimeClaudeLimitResetsListState(
-                phase = ComputerRuntimeClaudeLimitResetsPhase.Reading(consent = atLimit),
-                canUse = offer.canUse,
-                atFiveHourLimit = atLimit,
-            )
-        claudeLimitResetsDialog = opened
-        readClaudeLimitResets(opened, consent = atLimit)
-    }
-
-    private fun readClaudeLimitResets(opened: ComputerRuntimeClaudeLimitResetsListState, consent: Boolean) {
-        scope.launch {
-            var current = opened
-            var withConsent = consent
-            var result = store.readClaudeLimitResets(key, withConsent)
-            log("computer_runtime_usage_claude_limit_resets_read consent=$withConsent result=${result.diagnosticsLabel()}")
-            val consentRequired =
-                ((result as? RuntimeLimitResetsReadLoad.Done)?.result as? RuntimeLimitResetsReadResult.Unsupported)?.reason == "consent_required"
-            if (consentRequired && !withConsent && current.canUse && claudeLimitResetsDialog === current) {
-                // The account reached the limit after the card's usage was read: read again, with consent, unasked.
-                withConsent = true
-                current = current.copy(phase = ComputerRuntimeClaudeLimitResetsPhase.Reading(consent = true))
-                claudeLimitResetsDialog = current
-                result = store.readClaudeLimitResets(key, withConsent)
-                log("computer_runtime_usage_claude_limit_resets_read consent=true result=${result.diagnosticsLabel()}")
-            }
-            applyClaudeLimitResetsRead(current, result, withConsent)
-        }
-    }
-
-    /**
-     * What a read leaves (web `ClaudeLimitResetsDialog.read` and `claudeLimitResetReadStep`). A
-     * read whose dialog was closed meanwhile shows nothing, except a read on Claude's older program
-     * that used the 5-hour reset: the card still says so and reads the usage again.
-     */
-    private fun applyClaudeLimitResetsRead(
-        opened: ComputerRuntimeClaudeLimitResetsListState,
-        result: RuntimeLimitResetsReadLoad,
-        consent: Boolean,
-    ) {
-        val open = claudeLimitResetsDialog === opened
-        val canUse = opened.canUse
-        fun fail(message: ComputerRuntimeClaudeLimitResetText, traceId: String? = null, serverMessage: String? = null) {
-            if (open) claudeLimitResetsDialog = opened.copy(phase = ComputerRuntimeClaudeLimitResetsPhase.Failed(message, traceId, serverMessage))
-        }
-        when (result) {
-            RuntimeLimitResetsReadLoad.Superseded -> {
-                if (open) claudeLimitResetsDialog = null
-                load = null
-                onIdentityChanged()
-            }
-            is RuntimeLimitResetsReadLoad.Failed ->
-                fail(
-                    if (result.refusal.outcomeUnknown) {
-                        ComputerRuntimeClaudeLimitResetText.ReadTimeout(viewOnly = !canUse)
-                    } else {
-                        result.refusal.claudeRequestError()
-                    },
-                    traceId = result.refusal.traceId,
-                    serverMessage = result.refusal.limitResetServerMessageOrNull(),
-                )
-            is RuntimeLimitResetsReadLoad.Done ->
-                when (val read = result.result) {
-                    is RuntimeLimitResetsReadResult.Read -> {
-                        // A read that used the 5-hour reset is said the same to anyone; otherwise a viewer who cannot use them gets the plain list.
-                        if (!canUse && !read.fiveHourSpent) {
-                            if (open) claudeLimitResetsDialog = opened.copy(phase = ComputerRuntimeClaudeLimitResetsPhase.Read(read))
-                            return
-                        }
-                        val atLimit = opened.atFiveHourLimit || consent
-                        when (val step = claudeLimitResetReadStep(read, atLimit)) {
-                            is ComputerRuntimeClaudeLimitResetReadStep.Note -> {
-                                if (open || step.usageChanged) claudeLimitResetNote = step.text
-                                if (open) claudeLimitResetsDialog = null
-                                // Never redeemed after it: the older program's read was the command. The usage says what is left.
-                                if (step.usageChanged) startManualCheck()
-                            }
-                            is ComputerRuntimeClaudeLimitResetReadStep.Confirm -> if (open) openClaudeLimitResetConfirm(step.status, atLimitOverride = atLimit)
-                            // Nothing chosen for the person: Use stays off until they pick a kind.
-                            is ComputerRuntimeClaudeLimitResetReadStep.Choose ->
-                                if (open) {
-                                    claudeLimitResetsDialog = opened.copy(
-                                        phase = ComputerRuntimeClaudeLimitResetsPhase.Choose(step.usable),
-                                        atFiveHourLimit = atLimit,
-                                        selected = null,
-                                    )
-                                }
-                        }
-                    }
-                    is RuntimeLimitResetsReadResult.Unsupported ->
-                        if (read.reason == "consent_required" && !consent) {
-                            // Someone who cannot give it is not asked: nothing more is sent.
-                            fail(ComputerRuntimeClaudeLimitResetText.Forbidden)
-                        } else {
-                            if (claudeLimitResetsNotSupportedHere(read.reason)) claudeNotSupportedHere = true
-                            fail(read.claudeReadFailure(canUse))
-                        }
-                    is RuntimeLimitResetsReadResult.ReauthRequired -> fail(ComputerRuntimeClaudeLimitResetText.Reauth)
-                    RuntimeLimitResetsReadResult.Unknown -> fail(ComputerRuntimeClaudeLimitResetText.ReadFailed(viewOnly = !canUse))
-                }
-        }
-    }
-
-    fun selectClaudeLimitResetKind(kind: RuntimeLimitResetKind) {
-        val dialog = claudeLimitResetsDialog ?: return
-        if (dialog.phase !is ComputerRuntimeClaudeLimitResetsPhase.Choose) return
-        claudeLimitResetsDialog = dialog.copy(selected = kind)
-    }
-
-    /** "Use this reset": the chosen kind's confirm takes the choice's place. */
-    fun useSelectedClaudeLimitReset() {
-        val chosen = claudeLimitResetsDialog?.chosen ?: return
-        openClaudeLimitResetConfirm(chosen)
-    }
-
-    /** Cancel (or Close) before anything was used: nothing is sent. */
-    fun dismissClaudeLimitResets() {
-        claudeLimitResetsDialog = null
-    }
-
-    private fun openClaudeLimitResetConfirm(
-        status: RuntimeLimitResetKindStatus.Available,
-        atLimitOverride: Boolean? = null,
-    ) {
-        val from = claudeLimitResetsDialog
-        val account = claudeAccount?.identityLabel
-        val atLimit = atLimitOverride ?: from?.atFiveHourLimit ?: load.claudeAtFiveHourLimit()
-        scope.launch {
-            val idempotencyKey = store.claudeLimitResetAttemptKey(key, status.kind)
-            // Closed meanwhile: nothing to confirm.
-            if (claudeLimitResetsDialog !== from) return@launch
-            claudeLimitResetsDialog = null
-            claudeLimitResetConfirm =
-                ComputerRuntimeClaudeLimitResetConfirmState(
-                    kind = status.kind,
-                    idempotencyKey = idempotencyKey,
-                    account = account,
-                    atFiveHourLimit = atLimit,
-                    status = status,
-                )
-        }
-    }
-
-    /** "No, keep it" (or ×) before anything was sent: the card says the reset was kept, as Claude Code does. */
-    fun dismissClaudeLimitResetConfirm() {
-        val dialog = claudeLimitResetConfirm ?: return
-        if (dialog.submitting) return
-        if (!dialog.sent) claudeLimitResetNote = ComputerRuntimeClaudeLimitResetText.Kept(dialog.kind, dialog.status?.expiresText)
-        claudeLimitResetConfirm = null
-    }
-
-    /**
-     * "Yes, use my …" (web `ClaudeLimitResetConfirmDialog.handleConfirm`): uses the kind with the
-     * dialog's key. An answer the card can say closes the confirm; otherwise it stays open with why
-     * nothing was used. A request with no answer keeps the key for a retry.
-     */
-    fun confirmClaudeLimitReset() {
-        val dialog = claudeLimitResetConfirm ?: return
-        if (dialog.submitting) return
-        claudeLimitResetConfirm = dialog.copy(submitting = true, sent = true, error = null, traceId = null, serverMessage = null)
-        scope.launch {
-            val result = store.redeemLimitReset(key, dialog.idempotencyKey, dialog.kind)
-            log("computer_runtime_usage_claude_limit_reset kind=${dialog.kind.wire} result=${result.diagnosticsLabel()}")
-            when (result) {
-                RuntimeLimitResetLoad.Superseded -> {
-                    claudeLimitResetConfirm = null
-                    load = null
-                    onIdentityChanged()
-                }
-                is RuntimeLimitResetLoad.Failed -> {
-                    val error =
-                        if (result.refusal.outcomeUnknown) ComputerRuntimeClaudeLimitResetText.Timeout else result.refusal.claudeRequestError()
-                    claudeLimitResetConfirm =
-                        dialog.copy(
-                            submitting = false,
-                            sent = true,
-                            error = error,
-                            traceId = result.refusal.traceId,
-                            serverMessage = result.refusal.limitResetServerMessageOrNull(),
-                        )
-                }
-                is RuntimeLimitResetLoad.Done -> {
-                    val answer = result.reply.result
-                    store.forgetClaudeLimitResetAttempt(key, dialog.kind)
-                    if (answer is RuntimeLimitResetResult.Unsupported && claudeLimitResetsNotSupportedHere(answer.reason)) claudeNotSupportedHere = true
-                    val note = claudeLimitResetNote(dialog.kind, answer)
-                    if (note != null) {
-                        claudeLimitResetNote = note
-                        claudeLimitResetConfirm = null
-                    } else {
-                        claudeLimitResetConfirm =
-                            dialog.copy(
-                                submitting = false,
-                                sent = true,
-                                error = claudeLimitResetRefusal(dialog.kind, answer, dialog.atFiveHourLimit),
-                                traceId = null,
-                                serverMessage = null,
-                            )
-                    }
-                    // Never assume the limits recovered: show the usage read right after it, or read again.
-                    val snapshot = result.reply.snapshot
-                    if (snapshot != null) {
-                        followUp?.cancel()
-                        load = RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Available(stale = false, snapshot = snapshot))
-                        checkState = ComputerRuntimeUsageCheckState.Idle
-                    } else {
-                        startManualCheck()
-                    }
-                }
-            }
-        }
-    }
-
     fun cancel() {
         followUp?.cancel()
         if (checkState == ComputerRuntimeUsageCheckState.Checking) {
@@ -1085,19 +803,6 @@ internal fun BindSignedInUsageRead(usage: ComputerRuntimeUsageController?, auth:
     }
 }
 
-private fun RuntimeLimitResetsReadLoad.diagnosticsLabel(): String =
-    when (this) {
-        is RuntimeLimitResetsReadLoad.Done ->
-            when (val read = result) {
-                is RuntimeLimitResetsReadResult.Read -> "read" + (if (read.legacy) ":legacy" else "") + (if (read.fiveHourSpent) ":spent" else "")
-                is RuntimeLimitResetsReadResult.ReauthRequired -> "reauth_required:${read.reason}"
-                is RuntimeLimitResetsReadResult.Unsupported -> "unsupported:${read.reason}"
-                RuntimeLimitResetsReadResult.Unknown -> "unknown"
-            }
-        is RuntimeLimitResetsReadLoad.Failed -> "failed:${refusal.status ?: "none"}:${refusal.code ?: "none"}"
-        RuntimeLimitResetsReadLoad.Superseded -> "superseded"
-    }
-
 private fun RuntimeLimitResetLoad.diagnosticsLabel(): String =
     when (this) {
         is RuntimeLimitResetLoad.Done -> reply.result.wire + if (reply.snapshot != null) ":snapshot" else ""
@@ -1168,7 +873,6 @@ private fun ComputerRuntimeUsageChip(
             }
         }
     DisposableEffect(controller) { onDispose { controller?.cancel() } }
-    BindClaudeLimitResetFlag(controller, access?.serverFeatureFlags)
     LaunchedEffect(controller) { controller?.start() }
     // Web: the card reads the Computer's sign-in state on mount, so a signed-out chip says so at rest.
     val auth = rememberComputerRuntimeAuthController(access, machineId, runtimeId, readNow = true)
@@ -1313,7 +1017,6 @@ internal fun ComputerRuntimeUsageSheetHost(
             )
         }
     DisposableEffect(controller) { onDispose { controller.cancel() } }
-    BindClaudeLimitResetFlag(controller, access.serverFeatureFlags)
     // The sheet reads the Computer's sign-in state as it opens (web: the card's own read).
     val auth = runtimeId?.let { rememberComputerRuntimeAuthController(access, key.machineId, it, readNow = true) }
     LaunchedEffect(controller) {
@@ -1340,9 +1043,7 @@ internal fun ComputerRuntimeUsageSheetHost(
     // windows never stack over the host Activity across an external browser return.
     val childDialogOpen =
         auth?.dialog != null ||
-            controller.limitResetDialog != null ||
-            controller.claudeLimitResetsDialog != null ||
-            controller.claudeLimitResetConfirm != null
+            controller.limitResetDialog != null
     if (!childDialogOpen) {
         ComputerRuntimeUsageSheet(
             runtimeLabel = runtimeLabel,
@@ -1353,7 +1054,6 @@ internal fun ComputerRuntimeUsageSheetHost(
             onUseLimitReset = controller::openLimitReset,
             onDismiss = onDismiss,
             auth = authState,
-            onClaudeLimitReset = controller::openClaudeLimitReset,
             authRuntimeName = runtimeName,
             onSignIn = { auth?.openSignIn() },
             onSignOut = { auth?.openSignOut() },
@@ -1366,22 +1066,6 @@ internal fun ComputerRuntimeUsageSheetHost(
     }
     ComputerRuntimeLimitResetDialogHost(runtimeLabel, controller)
     if (auth != null) ComputerRuntimeAuthDialogHost(auth, runtimeName, computerName, agents, access.auth?.openUrl ?: {})
-}
-
-/**
- * Binds `claude_limit_reset_v2` for the controller's server (web `useServerFeatureFlag`; not
- * latched, so turning it off hides the entry again). The server gates the same key on its side.
- */
-@Composable
-internal fun BindClaudeLimitResetFlag(controller: ComputerRuntimeUsageController?, flags: SharedServerFeatureFlags?) {
-    if (controller == null) return
-    val revision = flags?.snapshotRevision?.collectAsState()?.value
-    val on =
-        remember(flags, controller, revision) {
-            val serverId = controller.serverId.trim()
-            serverId.isNotEmpty() && flags?.isEnabled(ServerId(serverId), CLAUDE_LIMIT_RESET_FEATURE_FLAG_KEY) == true
-        }
-    SideEffect { if (controller.claudeLimitResetFlagOn != on) controller.claudeLimitResetFlagOn = on }
 }
 
 /** What the controller shows, for the sheet or the card. */
@@ -1401,8 +1085,6 @@ internal fun ComputerRuntimeUsageController.sheetState(
         runtimeVersion = runtimeVersion,
         limitReset = limitResetOffer,
         limitResetNote = limitResetNote,
-        claudeLimitReset = claudeLimitResetOffer,
-        claudeLimitResetNote = claudeLimitResetNote,
         claudeResetsLink = claudeResetsLink,
         provider = key.provider,
     )
@@ -1418,26 +1100,6 @@ private fun ComputerRuntimeLimitResetDialogHost(runtimeLabel: String, controller
                 state = dialog,
                 onConfirm = controller::confirmLimitReset,
                 onDismiss = controller::dismissLimitReset,
-            )
-        }
-    }
-    // Claude: the read (and the choice), then the confirm of one kind in its place.
-    controller.claudeLimitResetsDialog?.let { dialog ->
-        RaftComputersTheme {
-            ComputerRuntimeClaudeLimitResetsDialog(
-                state = dialog,
-                onSelect = controller::selectClaudeLimitResetKind,
-                onUse = controller::useSelectedClaudeLimitReset,
-                onDismiss = controller::dismissClaudeLimitResets,
-            )
-        }
-    }
-    controller.claudeLimitResetConfirm?.let { dialog ->
-        RaftComputersTheme {
-            ComputerRuntimeClaudeLimitResetConfirmDialog(
-                state = dialog,
-                onConfirm = controller::confirmClaudeLimitReset,
-                onDismiss = controller::dismissClaudeLimitResetConfirm,
             )
         }
     }
@@ -1469,10 +1131,6 @@ internal data class ComputerRuntimeUsageSheetState(
     val limitReset: ComputerRuntimeLimitResetOffer? = null,
     /** What the last limit reset did, in the status line. */
     val limitResetNote: ComputerRuntimeLimitResetNote? = null,
-    /** Claude limit resets on the card (slock #14336); null when nothing is offered. */
-    val claudeLimitReset: ComputerRuntimeClaudeLimitResetOffer? = null,
-    /** What the last Claude limit reset did, in the status line. */
-    val claudeLimitResetNote: ComputerRuntimeClaudeLimitResetText? = null,
     /** Claude: link to the account's limit resets on claude.ai (`claudeResetsLinkOffered`, slock #20103). */
     val claudeResetsLink: Boolean = false,
     /** The usage provider this state belongs to (web `provider`); null falls back to [RuntimeAccountUsageProvider.forRuntime]. */
@@ -1497,7 +1155,6 @@ private fun ComputerRuntimeUsageSheet(
     onSignIn: () -> Unit = {},
     onSignOut: () -> Unit = {},
     onSignOutProvider: (RuntimeAuthSignedInProvider) -> Unit = {},
-    onClaudeLimitReset: () -> Unit = {},
     runtimeReadiness: ComputerReadinessEntry? = null,
     runtimeId: String? = null,
     runtimeCatalog: ServerRuntimeCatalog = BundledRuntimeCatalog,
@@ -1529,7 +1186,6 @@ private fun ComputerRuntimeUsageSheet(
                 onRefresh = onRefresh,
                 onRetryRead = onRetryRead,
                 onUseLimitReset = onUseLimitReset,
-                onClaudeLimitReset = onClaudeLimitReset,
                 onSignIn = onSignIn,
                 onSignOut = onSignOut,
                 onSignOutProvider = onSignOutProvider,
@@ -1587,7 +1243,6 @@ internal fun ComputerRuntimeUsageSheetSurface(
                 onRefresh = onRefresh,
                 onRetryRead = onRefresh,
                 onUseLimitReset = {},
-                onClaudeLimitReset = {},
                 onSignIn = {},
                 onSignOut = {},
                 onSignOutProvider = {},
@@ -1612,11 +1267,7 @@ internal fun ComputerRuntimeUsageSheetSurface(
  */
 @Composable
 private fun computerRuntimeUsageStatusText(state: ComputerRuntimeUsageSheetState): String? =
-    when {
-        state.claudeLimitResetNote != null -> state.claudeLimitResetNote.text()
-        state.limitResetNote != null -> state.limitResetNote.text()
-        else -> null
-    }
+    state.limitResetNote?.text()
 
 /** Web `updatedLine`: the "Updated …" line combined with any check outcome or offline status. */
 @Composable
@@ -2248,10 +1899,6 @@ internal fun ComputerRuntimeUsagePreviewCard(
                         state.dismiss()
                         controller.openLimitReset()
                     },
-                    onClaudeLimitReset = {
-                        state.dismiss()
-                        controller.openClaudeLimitReset()
-                    },
                     auth = auth?.cardState,
                     authRuntimeName = auth?.runtimeName ?: runtimeLabel,
                     onSignIn = onSignIn,
@@ -2315,10 +1962,6 @@ internal fun ComputerRuntimeUsagePreviewCard(
                 onSignOutProvider = { provider ->
                     closeSheet()
                     authController?.openSignOut(provider)
-                },
-                onClaudeLimitReset = {
-                    closeSheet()
-                    controller.openClaudeLimitReset()
                 },
                 runtimeReadiness = runtimeReadiness,
                 runtimeId = runtimeId,
@@ -2634,7 +2277,6 @@ internal fun ComputerRuntimeUsageCard(
     onSignIn: () -> Unit = {},
     onSignOut: () -> Unit = {},
     onSignOutProvider: (RuntimeAuthSignedInProvider) -> Unit = {},
-    onClaudeLimitReset: () -> Unit = {},
     /** The account's "…" menu opened (a hover card pins). */
     onAccountMenuOpen: () -> Unit = {},
     runtimeReadiness: ComputerReadinessEntry? = null,
@@ -2680,7 +2322,6 @@ internal fun ComputerRuntimeUsageCard(
         onRefresh = onRefresh,
         onRetryRead = onRetryRead,
         onUseLimitReset = onUseLimitReset,
-        onClaudeLimitReset = onClaudeLimitReset,
         onSignIn = onSignIn,
         onSignOut = onSignOut,
         onSignOutProvider = onSignOutProvider,
@@ -2707,7 +2348,6 @@ private fun ComputerRuntimeUsageSurfaceContent(
     onRefresh: () -> Unit,
     onRetryRead: () -> Unit,
     onUseLimitReset: () -> Unit,
-    onClaudeLimitReset: () -> Unit,
     onSignIn: () -> Unit,
     onSignOut: () -> Unit,
     onSignOutProvider: (RuntimeAuthSignedInProvider) -> Unit,
@@ -2748,14 +2388,12 @@ private fun ComputerRuntimeUsageSurfaceContent(
     // The provider wants the Computer's own account signed in again: its chip says so, Sign in under it does it.
     val ownReauth = state.available?.snapshot?.accounts?.any { it.isDefaultAccount && it.health == RuntimeAccountUsageHealth.ReauthRequired } == true
     val reauthSignIn = ownReauth && auth?.canSignInHere == true
-    val hasAccountActions = reauthSignIn || state.limitReset != null || state.claudeLimitReset != null || state.claudeResetsLink
+    val hasAccountActions = reauthSignIn || state.limitReset != null || state.claudeResetsLink
     val accountActions: @Composable () -> Unit = {
         ComputerRuntimeUsageAccountActions(
             signIn = if (reauthSignIn && auth != null) ({ ComputerRuntimeSignInButton(auth, onSignIn) }) else null,
             limitReset = state.limitReset,
             onUseLimitReset = onUseLimitReset,
-            claudeLimitReset = state.claudeLimitReset,
-            onClaudeLimitReset = onClaudeLimitReset,
             claudeResetsLink = state.claudeResetsLink,
             onOpenClaudeResets = { onOpenReadinessUrl(CLAUDE_USAGE_SETTINGS_URL) },
         )
@@ -2822,20 +2460,17 @@ private fun ComputerRuntimeUsageAccountActions(
     signIn: (@Composable () -> Unit)?,
     limitReset: ComputerRuntimeLimitResetOffer?,
     onUseLimitReset: () -> Unit,
-    claudeLimitReset: ComputerRuntimeClaudeLimitResetOffer?,
-    onClaudeLimitReset: () -> Unit,
     claudeResetsLink: Boolean = false,
     onOpenClaudeResets: () -> Unit = {},
 ) {
-    val limitPrimary = limitReset?.primary == true || claudeLimitReset?.primary == true
+    val limitPrimary = limitReset?.primary == true
     val limitButtons: @Composable () -> Unit = {
         limitReset?.let { ComputerRuntimeLimitResetButton(it, onUseLimitReset) }
-        claudeLimitReset?.let { ComputerRuntimeClaudeLimitResetButton(it, onClaudeLimitReset) }
         if (claudeResetsLink) ComputerRuntimeClaudeResetsLink(onClick = onOpenClaudeResets)
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         signIn?.invoke()
-        if (limitReset != null || claudeLimitReset != null || claudeResetsLink) {
+        if (limitReset != null || claudeResetsLink) {
             if (limitPrimary && limitReset?.onCredits == true) {
                 // Raft DS Banner: only for what the "used up" chip can't say (it is spending credits).
                 RaftBanner(

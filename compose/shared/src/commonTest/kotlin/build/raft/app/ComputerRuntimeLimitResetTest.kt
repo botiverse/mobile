@@ -115,14 +115,6 @@ class ComputerRuntimeLimitResetTest {
         assertFalse(computerRuntimeClaudeResetsLinkOffered(codex95, claudeActor), "non-Claude provider does not trigger link")
         assertFalse(computerRuntimeClaudeResetsLinkOffered(at80, claudeActor.copy(canAct = false)), "viewer who cannot act sees no link")
         assertFalse(computerRuntimeClaudeResetsLinkOffered(at80, null), "missing authView shows no link")
-        assertFalse(
-            computerRuntimeClaudeResetsLinkOffered(
-                load = at80,
-                authView = claudeActor,
-                claudeLimitResetOffer = ComputerRuntimeClaudeLimitResetOffer(canUse = true, primary = false),
-            ),
-            "legacy in-card Claude reset offer suppresses duplicate external link",
-        )
     }
 
     @Test
