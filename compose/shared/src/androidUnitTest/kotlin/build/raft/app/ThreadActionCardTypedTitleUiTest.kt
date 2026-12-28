@@ -13,8 +13,16 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.ActionCardSpecCard
+import build.raft.app.data.ActionCardSpecDisplayElement
+import build.raft.app.data.ActionCardSpecElement
+import build.raft.app.data.ActionCardSpecMsg
+import build.raft.app.data.ActionCardSpecTree
 import build.raft.app.data.AppLocale
+import build.raft.app.data.CardStack
+import build.raft.app.data.CardStackDirection
 import build.raft.app.data.MarketplaceAppAgentAccessMode
 import build.raft.app.data.MarketplaceInstallRecord
 import build.raft.app.data.ThreadActionCard
@@ -24,6 +32,9 @@ import build.raft.app.data.ThreadActionCardMetadataItem
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.resources.StringDesc
 import build.raft.app.thread.LocalThreadActionCardNames
+import build.raft.app.thread.RaftActionCardFrameState
+import build.raft.app.thread.RaftActionCardStatus
+import build.raft.app.thread.RaftActionCardView
 import build.raft.app.thread.ThreadActionCardEntityKind
 import build.raft.app.thread.ThreadActionCardNameLookup
 import build.raft.app.thread.ThreadActionCardView
@@ -466,6 +477,91 @@ class ThreadActionCardTypedTitleUiTest {
         onAllNodes(hasText("Add Notion") and hasClickAction()).assertCountEquals(2)
         onAllNodes(hasText("Add Notion") and hasClickAction())[0].assertIsNotEnabled()
         onAllNodes(hasText("Add Notion") and hasClickAction())[1].assertIsNotEnabled()
+    }
+
+    @Test
+    fun installAppDialogRendersBotTasksAndDegradesRetiredAgentReminderWrite() = runRobolectricComposeUiTest {
+        val linearHash = raftSha256Hex("Linear".encodeToByteArray()).lowercase()
+        val card =
+            ThreadActionCard(
+                type = "integration:install_marketplace_app",
+                clientId = "app-linear",
+                clientKey = "linear",
+                clientName = "Linear",
+                clientNameSha256 = linearHash,
+                agentName = "scout",
+                installScopes = listOf("openid", "profile"),
+                installGroups = listOf("bot_tasks", "server_admins", "agent_reminder_write"),
+            )
+        val record =
+            MarketplaceInstallRecord(
+                id = "app-linear",
+                clientKey = "linear",
+                rawName = "Linear",
+                displayName = "Linear",
+                rawNameSha256 = linearHash,
+                scopes = listOf("openid", "profile"),
+                groups = listOf("bot_tasks", "server_admins", "agent_reminder_write"),
+            )
+        setContent {
+            RaftDesignSystemTheme {
+                ThreadInstallAppActionSheetSurfaceForFixture(
+                    state =
+                        ThreadInstallAppActionDialogState(
+                            messageId = "m-install-bot-tasks",
+                            card = card,
+                            recordLoad = ThreadInstallAppRecordLoad.Loaded(record),
+                        ),
+                )
+            }
+        }
+        waitForIdle()
+        onNodeWithText("Which people are the server’s owners and admins", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText(
+            "Tasks (it can create them in channels it has joined, and assign and update the ones it created)",
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        onNodeWithText("Another permission: agent_reminder_write", useUnmergedTree = true).assertIsDisplayed()
+        onAllNodesWithText("Agent reminders (it can set them)", useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun actionCardScopeListShowsBotTasksWithoutReadSuffixAndDegradesRetiredGroup() = runRobolectricComposeUiTest {
+        val card =
+            ActionCardSpecCard(
+                title = ActionCardSpecMsg(key = "actionCard.test.title", text = mapOf("en" to "Add Linear")),
+                spec =
+                    ActionCardSpecTree(
+                        root = "root",
+                        elements =
+                            mapOf<String, ActionCardSpecElement>(
+                                "root" to CardStack(direction = CardStackDirection.Column, children = listOf("scopes")),
+                                "scopes" to
+                                    ActionCardSpecDisplayElement.ScopeList(
+                                        scopes = listOf("profile"),
+                                        groups = listOf("server", "server_admins", "bot_tasks", "agent_reminder_write"),
+                                    ),
+                            ),
+                    ),
+            )
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                RaftActionCardView(
+                    card = card,
+                    state = RaftActionCardFrameState(status = RaftActionCardStatus.Prepared),
+                    entityName = { _, _ -> null },
+                    onAction = {},
+                    displayLocale = "en",
+                )
+            }
+        }
+        waitForIdle()
+        onNodeWithText("Server · read", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Owners and admins · read", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        onNodeWithText("Tasks", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        onAllNodesWithText("Tasks · read", useUnmergedTree = true).assertCountEquals(0)
+        onNodeWithText("agent_reminder_write", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        onAllNodesWithText("Agent reminders", useUnmergedTree = true).assertCountEquals(0)
     }
 
     private val names = ThreadActionCardNameLookup { kind, id -> if (kind == ThreadActionCardEntityKind.Agent && id == SCOUT_ID) "Kai" else null }

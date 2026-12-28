@@ -521,7 +521,7 @@ sealed interface ActionCardSpecDisplayElement : ActionCardSpecElement {
 
     /**
      * `ScopeList`: 1-64 unique scope ids and, when set, 1-32 unique permission group ids ([groups]:
-     * `server`, `agent`, `channel`, `computer`, `agent_reminder_write`, `server_admins` today, see
+     * `server`, `agent`, `channel`, `computer`, `server_admins`, `bot_tasks` today, see
      * [actionCardScopeGroupLabel]); the client names each itself.
      */
     data class ScopeList(
@@ -539,8 +539,9 @@ sealed interface ActionCardSpecDisplayElement : ActionCardSpecElement {
 
 /**
  * The App's own name for a `ScopeList` permission group id (`APP_NOTIFICATION_GROUPS`), worded as
- * the web's `permissionGroupLabel`: "<resource> · read", except `agent_reminder_write`, which is
- * written as is. Null for a group this App does not know.
+ * the web's `permissionGroupLabel`: "<resource> · read", except `bot_tasks` (a write grant), which
+ * is written as is. Null for a group this App does not know (including retired groups such as
+ * `agent_reminder_write`).
  */
 fun actionCardScopeGroupLabel(group: String): StringResource? =
     when (group) {
@@ -548,8 +549,8 @@ fun actionCardScopeGroupLabel(group: String): StringResource? =
         "agent" -> Res.string.thread_action_card_scope_group_agent
         "channel" -> Res.string.thread_action_card_scope_group_channel
         "computer" -> Res.string.thread_action_card_scope_group_computer
-        "agent_reminder_write" -> Res.string.thread_action_card_scope_group_agent_reminder_write
         "server_admins" -> Res.string.thread_action_card_scope_group_server_admins
+        "bot_tasks" -> Res.string.thread_action_card_scope_group_bot_tasks
         else -> null
     }
 

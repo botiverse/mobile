@@ -900,8 +900,8 @@ private fun localizedAppPrivacyLine(line: AppPrivacyLine): String =
                 AppPrivacyGroupLineKind.Agent -> stringResource(Res.string.apps_detail_privacy_group_agent)
                 AppPrivacyGroupLineKind.Channel -> stringResource(Res.string.apps_detail_privacy_group_channel)
                 AppPrivacyGroupLineKind.Computer -> stringResource(Res.string.apps_detail_privacy_group_computer)
-                AppPrivacyGroupLineKind.AgentReminderWrite -> stringResource(Res.string.apps_detail_privacy_group_agent_reminder_write)
                 AppPrivacyGroupLineKind.ServerAdmins -> stringResource(Res.string.apps_detail_privacy_group_server_admins)
+                AppPrivacyGroupLineKind.BotTasks -> stringResource(Res.string.apps_detail_privacy_group_bot_tasks)
             }
         is AppPrivacyLine.Unknown -> stringResource(Res.string.apps_detail_privacy_other, line.rawName)
     }
