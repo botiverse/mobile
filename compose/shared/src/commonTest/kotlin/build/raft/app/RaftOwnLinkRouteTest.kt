@@ -2,6 +2,8 @@ package build.raft.app
 
 import build.raft.app.agents.RaftAgentDmLink
 import build.raft.app.data.ArtifactLinkTarget
+import build.raft.app.data.SharedConversationDirectoryProjection
+import build.raft.app.data.toSharedConversationDirectoryState
 import build.raft.app.links.raftMessageBareLinks
 import build.raft.app.model.ConversationKind
 import build.raft.app.shell.RaftOwnLinkRoute
@@ -10,8 +12,12 @@ import build.raft.app.shell.raftOwnLinkIsWebPage
 import build.raft.app.shell.raftOwnLinkRoute
 import build.raft.app.thread.RaftMarkdownUrlOpen
 import build.raft.app.thread.RaftMessageLink
+import build.raft.app.thread.RaftThreadWebLinkTarget
+import build.raft.app.thread.isReplyThreadProjectionFor
+import build.raft.app.thread.isTopLevelConversationProjection
 import build.raft.app.thread.opensOnThisPage
 import build.raft.app.thread.raftMarkdownUrlOpen
+import build.raft.app.thread.resolveMarkdownOpenRequest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -133,5 +139,102 @@ class RaftOwnLinkRouteTest {
         // Non-task-conversation `?task=` links still fall back to the web page.
         val taskPanel = raftMarkdownUrlOpen("$prod/s/$slug/channel/$cid?task=$cid%3A$mid", null, noHosts)
         assertEquals(RaftMarkdownUrlOpen("$prod/s/$slug/channel/$cid?task=$cid%3A$mid", target = null), taskPanel)
+    }
+
+    @Test
+    fun replyThreadAndTaskDirectoryProjectionsNeverOpenOnThisPageAsBareChannels() {
+        val threadChannelId = "7c7c7c7c-1111-4222-8333-444455556666"
+        val topLevelChannel =
+            SharedConversationDirectoryProjection(
+                serverId = "server-1",
+                canonicalChannelId = cid,
+                aliases = setOf(cid),
+                conversationKind = ConversationKind.Channel,
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                channelKind = RaftThreadSurfaceKind.Channel,
+                title = "general",
+            )
+        val replyThread =
+            SharedConversationDirectoryProjection(
+                serverId = "server-1",
+                canonicalChannelId = threadChannelId,
+                // Matches SharedConversationDirectoryStore: reply-thread rows register parentChannelId
+                // and parentMessageId in aliases.
+                aliases = setOf(threadChannelId, cid, pid),
+                conversationKind = ConversationKind.Thread,
+                surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                channelKind = RaftThreadSurfaceKind.ReplyThread,
+                title = "general",
+                parentChannelId = cid,
+                parentMessageId = pid,
+            )
+        val taskProjection =
+            SharedConversationDirectoryProjection(
+                serverId = "server-1",
+                canonicalChannelId = tid,
+                aliases = setOf(tid),
+                conversationKind = ConversationKind.Task,
+                surfaceKind = RaftThreadSurfaceKind.Channel,
+                channelKind = RaftTaskConversationChannelKind,
+                title = "task",
+            )
+        val directory = listOf(topLevelChannel, replyThread, taskProjection).toSharedConversationDirectoryState()
+
+        assertTrue(directory.resolve(cid).isTopLevelConversationProjection(expectedChannelId = cid))
+        assertFalse(directory.resolve(threadChannelId).isTopLevelConversationProjection(expectedChannelId = threadChannelId))
+        assertFalse(directory.resolve(tid).isTopLevelConversationProjection(expectedChannelId = tid))
+        assertFalse((null as SharedConversationDirectoryProjection?).isTopLevelConversationProjection(expectedChannelId = cid))
+
+        // A `/channel/<threadId>?msg=<mid>` link whose thread lives in Activity must fall through
+        // to the shell link resolver rather than opening as a bare channel on this page.
+        val threadLink = raftMarkdownUrlOpen("$prod/s/$slug/channel/$threadChannelId?msg=$mid", null, noHosts)
+        assertFalse(threadLink.opensOnThisPage { directory.resolve(it).isTopLevelConversationProjection(expectedChannelId = it) })
+        // A canonical `?thread=` link still names the top-level parent channel and opens locally.
+        val canonicalThreadLink = raftMarkdownUrlOpen("$prod/s/$slug/channel/$cid?msg=$mid&thread=$cid:$pid", null, noHosts)
+        assertTrue(canonicalThreadLink.opensOnThisPage { directory.resolve(it).isTopLevelConversationProjection(expectedChannelId = it) })
+
+        // Even when a bare target hits `resolveMarkdownOpenRequest` with a ReplyThread projection
+        // in the directory (with or without its parent projection), it resolves as ReplyThread.
+        val resolvedWithParent =
+            RaftThreadWebLinkTarget(channelId = threadChannelId, messageId = mid)
+                .resolveMarkdownOpenRequest("server-1", directory)
+        assertEquals(ConversationKind.Thread, resolvedWithParent?.conversationIdentity?.kind)
+        assertEquals(cid, resolvedWithParent?.conversationIdentity?.thread?.parentChannelId?.value)
+        assertEquals(pid, resolvedWithParent?.conversationIdentity?.thread?.parentMessageId?.value)
+        assertEquals(threadChannelId, resolvedWithParent?.conversationIdentity?.thread?.streamChannelId?.value)
+
+        val threadOnlyDirectory = listOf(replyThread).toSharedConversationDirectoryState()
+        val resolvedWithoutParent =
+            RaftThreadWebLinkTarget(channelId = threadChannelId, messageId = mid)
+                .resolveMarkdownOpenRequest("server-1", threadOnlyDirectory)
+        assertEquals(ConversationKind.Thread, resolvedWithoutParent?.conversationIdentity?.kind)
+        assertEquals(cid, resolvedWithoutParent?.conversationIdentity?.thread?.parentChannelId?.value)
+        assertEquals(pid, resolvedWithoutParent?.conversationIdentity?.thread?.parentMessageId?.value)
+        assertEquals(threadChannelId, resolvedWithoutParent?.conversationIdentity?.thread?.streamChannelId?.value)
+
+        // Alias-hijack regression: when top-level channel `cid` is absent from canonical entries
+        // and only `replyThread` (carrying `cid` in `aliases`) is in the directory, opening `cid`
+        // or a sibling thread under `cid` must NOT be hijacked into `replyThread`.
+        assertFalse(threadOnlyDirectory.resolve(cid).isTopLevelConversationProjection(expectedChannelId = cid))
+        assertFalse(threadOnlyDirectory.resolve(cid).isReplyThreadProjectionFor(cid))
+        val uncachedParentChannelOpen =
+            RaftThreadWebLinkTarget(channelId = cid, messageId = mid)
+                .resolveMarkdownOpenRequest("server-1", threadOnlyDirectory)
+        assertEquals(ConversationKind.Channel, uncachedParentChannelOpen?.conversationIdentity?.kind)
+        assertEquals(cid, uncachedParentChannelOpen?.conversationIdentity?.channelId?.value)
+        assertNull(uncachedParentChannelOpen?.conversationIdentity?.thread)
+
+        val siblingRootId = "22222222-3333-4444-8555-666666666666"
+        val siblingThreadOpen =
+            RaftThreadWebLinkTarget(
+                channelId = cid,
+                messageId = mid,
+                routeKind = RaftThreadSurfaceKind.Channel,
+                threadParentMessageId = siblingRootId,
+            ).resolveMarkdownOpenRequest("server-1", threadOnlyDirectory)
+        assertEquals(ConversationKind.Thread, siblingThreadOpen?.conversationIdentity?.kind)
+        assertEquals(cid, siblingThreadOpen?.conversationIdentity?.thread?.parentChannelId?.value)
+        assertEquals(siblingRootId, siblingThreadOpen?.conversationIdentity?.thread?.parentMessageId?.value)
+        assertNull(siblingThreadOpen?.conversationIdentity?.thread?.streamChannelId)
     }
 }

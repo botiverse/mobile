@@ -387,8 +387,25 @@ private val agentControlsRequestJson = Json { explicitNulls = false }
                 ?: return DataResult.Empty(EmptyReason.NoMessages)
             val channelId = (message.channelId ?: payload.channelId)?.value?.trim()?.takeIf { it.isNotEmpty() }
                 ?: return DataResult.Empty(EmptyReason.NoMessages)
+            val replyTarget =
+                payload.canonicalTarget?.takeIf {
+                    it.kind.equals(build.raft.app.RaftThreadSurfaceKind.ReplyThread, ignoreCase = true)
+                }
+            val threadParentChannelId = replyTarget?.channelId?.value?.trim()?.takeIf { it.isNotEmpty() }
+            val threadParentMessageId = replyTarget?.threadParentMessageId?.value?.trim()?.takeIf { it.isNotEmpty() }
+            val threadChannelId =
+                replyTarget?.threadChannelId?.value?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: channelId.takeIf { replyTarget != null }
             pendingContextPage?.offer(body)
-            DataResult.Content(AgentWorkerMessageTarget(channelId = channelId, messageId = message.id.value))
+            DataResult.Content(
+                AgentWorkerMessageTarget(
+                    channelId = channelId,
+                    messageId = message.id.value,
+                    threadParentChannelId = threadParentChannelId,
+                    threadParentMessageId = threadParentMessageId,
+                    threadChannelId = threadChannelId,
+                )
+            )
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: Exception) {

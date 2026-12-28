@@ -18,7 +18,8 @@ import build.raft.app.model.ConversationKind
      */
     fun allowsReplyInThread(surfaceKind: String, channelKind: String? = null): Boolean =
         surfaceKind != ReplyThread &&
-            channelKind.normalizedThreadChannelKind() != RaftTaskConversationChannelKind
+            channelKind.normalizedThreadChannelKind() != RaftTaskConversationChannelKind &&
+            channelKind.normalizedThreadChannelKind() != ReplyThread
 }
 
 /** Wire value for a joint channel's kind (not a surface — joints render on the channel surface). */

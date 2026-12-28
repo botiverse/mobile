@@ -641,6 +641,9 @@ private data class AgentWorkerStopResponseDto(
 @RaftCoreInternalApi data class AgentWorkerMessageTarget(
     val channelId: String,
     val messageId: String,
+    val threadParentChannelId: String? = null,
+    val threadParentMessageId: String? = null,
+    val threadChannelId: String? = null,
 )
 
 /** Typed payload of each `WorkerEventKind` on `GET /api/agents/:id/workers/:launchId/timeline`. */

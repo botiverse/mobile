@@ -280,10 +280,26 @@ internal class ThreadRouteEventHandler(
                 // An in-app open of a Raft web link target (a permalink, a spec card's channel).
                 fun openThreadWebLinkTargetInApp(target: RaftThreadWebLinkTarget) {
                     val serverId = currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)
+                    val resolvedProjection =
+                        serverId?.let { conversationIdentityProvider?.resolveProjection(it, target.channelId) }
+                            ?.takeIf { projection ->
+                                projection.isTopLevelConversationProjection(expectedChannelId = target.channelId) ||
+                                    (
+                                        target.threadParentMessageId.isNullOrBlank() &&
+                                            projection.isReplyThreadProjectionFor(target.channelId)
+                                        )
+                            }
+                    val parentProjection =
+                        resolvedProjection
+                            ?.takeIf { it.isReplyThreadProjectionFor(target.channelId) }
+                            ?.parentChannelId
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { parentId ->
+                                serverId?.let { conversationIdentityProvider?.resolveProjection(it, parentId) }
+                                    ?.takeIf { it.isTopLevelConversationProjection(expectedChannelId = parentId) }
+                            }
                     val directory =
-                        listOfNotNull(
-                            serverId?.let { conversationIdentityProvider?.resolveProjection(it, target.channelId) }
-                        ).toSharedConversationDirectoryState()
+                        listOfNotNull(resolvedProjection, parentProjection).toSharedConversationDirectoryState()
                     val request =
                         target.resolveMarkdownOpenRequest(
                             serverId = serverId?.value.orEmpty(),

@@ -28,6 +28,7 @@ import build.raft.app.data.SharedCreateAgentFormStore
 import build.raft.app.data.ComposeLocalDataStore
 import build.raft.app.data.PendingMentionAction
 import build.raft.app.data.PendingMentionActionExecuteResult
+import build.raft.app.data.SharedConversationDirectoryProjection
 import build.raft.app.data.SharedMembersChannelSuggestionSlice
 import build.raft.app.data.SharedMembersMemberSuggestionSlice
 import build.raft.app.data.SharedServerMembersStore
@@ -97,6 +98,7 @@ import build.raft.app.shell.RaftPaneGrid
 import build.raft.app.shell.RaftPaneGridColumn
 import build.raft.app.RaftPendingAttachmentItem
 import build.raft.app.RaftPendingMentionActionItem
+import build.raft.app.RaftTaskConversationChannelKind
 import build.raft.app.RaftThreadComposerPayload
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.SharedCreateAgentDialog
@@ -605,6 +607,50 @@ internal fun RaftMarkdownUrlOpen.opensOnThisPage(knownHere: (channelId: String) 
     if (conversationLink?.isTask == true) return false
     val local = target ?: return false
     return conversationLink == null || knownHere(local.channelId)
+}
+
+/**
+ * Whether [this] directory projection names a top-level conversation (channel, joint channel,
+ * or DM) that may open on this page's fast path without probing `GET /channels/:id`.
+ * Uses an explicit allowlist and verifies [expectedChannelId] against [canonicalChannelId] so
+ * neither sub-conversation projections (`thread` / `task`) nor alias-matched rows (such as a
+ * reply thread carrying its parent channel id in `aliases`) can hijack a top-level lookup.
+ */
+internal fun SharedConversationDirectoryProjection?.isTopLevelConversationProjection(
+    expectedChannelId: String? = null,
+): Boolean {
+    val projection = this ?: return false
+    val cleanExpected = expectedChannelId?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanExpected != null && projection.canonicalChannelId != cleanExpected) return false
+    if (projection.surfaceKind == RaftThreadSurfaceKind.ReplyThread) return false
+    val isTopLevelKind =
+        projection.conversationKind == ConversationKind.Channel ||
+            projection.conversationKind == ConversationKind.Joint ||
+            projection.conversationKind == ConversationKind.DirectMessage
+    if (!isTopLevelKind) return false
+    val normalizedChannelKind = projection.channelKind.normalizedThreadChannelKind()
+    if (
+        normalizedChannelKind == RaftThreadSurfaceKind.ReplyThread ||
+        normalizedChannelKind == RaftTaskConversationChannelKind
+    ) {
+        return false
+    }
+    return true
+}
+
+/**
+ * Whether [this] directory projection is the exact reply-thread row for [channelId] (matching
+ * [canonicalChannelId] rather than a parent-channel or message-id alias).
+ */
+internal fun SharedConversationDirectoryProjection?.isReplyThreadProjectionFor(
+    channelId: String,
+): Boolean {
+    val projection = this ?: return false
+    val cleanChannelId = channelId.trim().takeIf { it.isNotEmpty() } ?: return false
+    return projection.canonicalChannelId == cleanChannelId &&
+        projection.surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
+        !projection.parentChannelId.isNullOrBlank() &&
+        !projection.parentMessageId.isNullOrBlank()
 }
 
 internal fun String.toRaftThreadWebLinkTarget(

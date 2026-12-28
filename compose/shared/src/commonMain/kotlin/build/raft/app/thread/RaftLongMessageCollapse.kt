@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.available
+import build.raft.app.normalizedThreadChannelKind
 import build.raft.app.data.RaftLongMessageCollapseConversationPreference
 import build.raft.app.data.RaftLongMessageCollapsePreferenceRevision
 import build.raft.app.data.RaftLongMessageCollapsePreferenceStore
@@ -1576,7 +1577,11 @@ internal fun RaftThreadScreenPayload.longMessageCollapseConversationId(
 ): String? {
     if (status == "no_permission" || status == "error") return null
     val membershipUnsettled = status == "loading" || durableLastKnown || !canonicalAccessKnown
-    if (surfaceKind == RaftThreadSurfaceKind.ReplyThread || isTaskConversationSurface()) {
+    val isSubConversation =
+        surfaceKind == RaftThreadSurfaceKind.ReplyThread ||
+            isTaskConversationSurface() ||
+            channelKind.normalizedThreadChannelKind() == RaftThreadSurfaceKind.ReplyThread
+    if (isSubConversation) {
         val parentId =
             parentChannelId?.trim()?.takeIf { it.isNotEmpty() }
                 ?: resolvedParentChannelId?.trim()?.takeIf { it.isNotEmpty() }

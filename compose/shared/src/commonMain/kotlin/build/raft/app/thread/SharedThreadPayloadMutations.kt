@@ -1,8 +1,10 @@
 package build.raft.app.thread
 
+import build.raft.app.RaftTaskConversationChannelKind
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.canRetainThreadPageFor
 import build.raft.app.normalizedNonDmChannelTypeOrNull
+import build.raft.app.normalizedThreadChannelKind
 import build.raft.app.parsedThreadParentSurfaceKindOrNull
 import build.raft.app.data.CanonicalChannelEntity
 import build.raft.app.data.ChannelPendingPatchOverlay
@@ -29,8 +31,29 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
 internal fun RaftThreadScreenPayload.withContentSliceFrom(patch: RaftThreadScreenPayload): RaftThreadScreenPayload {
+    val currentIdentity = resolveThreadRouteIdentity()
+    val patchIdentity = patch.resolveThreadRouteIdentity()
     val acceptsPatchHeader =
-        resolveThreadRouteIdentity().canRetainThreadPageFor(patch.resolveThreadRouteIdentity())
+        currentIdentity.canRetainThreadPageFor(patchIdentity)
+    val currentChannelKind = channelKind.normalizedThreadChannelKind()
+    val patchChannelKind = patch.channelKind.normalizedThreadChannelKind()
+    // If a sub-conversation (`thread` / `task`) was misopened on a bare Channel surface, adopt
+    // the live server-confirmed sub-conversation kind (and its unattested access flag) for the
+    // same timeline channel so downstream guards (message-display-settings, reply-in-thread) fail
+    // closed. Durable stand-ins and already-typed task/thread surfaces keep access ownership in
+    // SharedThreadStore so background refreshes never downgrade settled access.
+    val adoptsSubConversationChannelKind =
+        patch.isLoadedContentFrame() &&
+            !patch.durableLastKnown &&
+            surfaceKind == RaftThreadSurfaceKind.Channel &&
+            currentChannelKind != RaftThreadSurfaceKind.ReplyThread &&
+            currentChannelKind != RaftTaskConversationChannelKind &&
+            (
+                patchChannelKind == RaftThreadSurfaceKind.ReplyThread ||
+                    patchChannelKind == RaftTaskConversationChannelKind
+                ) &&
+            currentIdentity.timelineChannelId != null &&
+            currentIdentity.timelineChannelId == patchIdentity.timelineChannelId
     val patchTitle =
         if (acceptsPatchHeader) {
             threadHeaderSafeTitleOrNull(
@@ -66,7 +89,11 @@ internal fun RaftThreadScreenPayload.withContentSliceFrom(patch: RaftThreadScree
         // its current visibility (`channelKind` / `parentChannelKind` / `memberScopedMentions`); a
         // loading or failed patch keeps what the page knew.
         channelKind =
-            if (acceptsPatchHeader && patch.isLoadedContentFrame() && surfaceKind == RaftThreadSurfaceKind.Channel) {
+            if (
+                (acceptsPatchHeader || adoptsSubConversationChannelKind) &&
+                patch.isLoadedContentFrame() &&
+                surfaceKind == RaftThreadSurfaceKind.Channel
+            ) {
                 patch.channelKind
             } else {
                 channelKind
@@ -116,6 +143,12 @@ internal fun RaftThreadScreenPayload.withContentSliceFrom(patch: RaftThreadScree
         emptyTitle = patch.emptyTitle,
         emptyDetail = patch.emptyDetail,
         replySummariesAuthority = patch.replySummariesAuthority,
+        canonicalAccessKnown =
+            if (adoptsSubConversationChannelKind) {
+                patch.canonicalAccessKnown
+            } else {
+                canonicalAccessKnown
+            },
         dmPeerName = patchDmPeerName ?: dmPeerName,
         dmPeerAvatarUrl =
             if (acceptsPatchHeader) {
@@ -147,6 +180,7 @@ internal fun RaftThreadScreenPayload.withChannelLeft(channelId: String): RaftThr
         copy(
             joined = false,
             canSend = false,
+            canonicalAccessKnown = true,
             composer = composer.copy(enabled = false)
         )
     }
@@ -396,6 +430,7 @@ internal fun RaftThreadScreenPayload.withCanonicalConversationAccessFrom(
     copy(
         joined = patch.joined,
         canSend = patch.canSend,
+        canonicalAccessKnown = patch.canonicalAccessKnown,
         composer = composer.copy(enabled = patch.composer.enabled)
     )
 

@@ -838,11 +838,14 @@ private fun ChannelSettingsPageScreen() {
             pinned = homeSidebarOrder?.let { order -> channelSettingsSidebarPinned(order, route.channelId.value) } ?: pinned,
             joint = channel?.let(::channelSettingsIsJoint) == true,
         )
+    val normalizedChannelType = channel?.channelType.normalizedThreadChannelKind()
     val longMessageCollapseConversationId =
         route.channelId.value.takeIf {
             channel?.joined == true &&
                 channel.kind != ConversationKind.Task &&
-                channel.kind != ConversationKind.Thread
+                channel.kind != ConversationKind.Thread &&
+                normalizedChannelType != RaftTaskConversationChannelKind &&
+                normalizedChannelType != RaftThreadSurfaceKind.ReplyThread
         }
     val longMessageCollapseSetting =
         rememberRaftLongMessageCollapseConversationSetting(

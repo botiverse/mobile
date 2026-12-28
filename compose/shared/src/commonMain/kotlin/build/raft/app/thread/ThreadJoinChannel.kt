@@ -71,6 +71,7 @@ internal fun RaftThreadScreenPayload.withChannelJoined(channelId: String): RaftT
         copy(
             joined = true,
             canSend = true,
+            canonicalAccessKnown = true,
             composer = composer.copy(enabled = true)
         )
     }
