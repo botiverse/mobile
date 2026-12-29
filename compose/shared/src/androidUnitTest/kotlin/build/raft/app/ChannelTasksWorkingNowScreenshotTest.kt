@@ -133,16 +133,14 @@ class ChannelTasksWorkingNowScreenshotTest {
                 }
             val workingAgentStatusResolver: RaftAgentStatusResolver =
                 remember {
-                    { _ ->
-                        flowOf(
-                            RaftAgentStatusIndicatorState(
-                                status = AgentStatus.Working,
-                                color = raftAgentManagedStatusColor(AgentStatus.Working, Presence.Active),
-                                label = "Working",
-                                external = false,
-                            ),
+                    val workingIndicator =
+                        RaftAgentStatusIndicatorState(
+                            status = AgentStatus.Working,
+                            color = raftAgentManagedStatusColor(AgentStatus.Working, Presence.Active),
+                            label = "Working",
+                            external = false,
                         )
-                    }
+                    { _ -> RaftAgentStatusFlow(initial = workingIndicator, upstream = flowOf(workingIndicator)) }
                 }
 
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {

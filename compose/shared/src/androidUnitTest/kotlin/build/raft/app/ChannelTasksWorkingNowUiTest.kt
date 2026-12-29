@@ -10,11 +10,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -49,6 +52,7 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.Presence
 import build.raft.app.model.RaftTimeContext
+import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.model.raftEpochDayForDate
 import build.raft.app.resources.StringDesc
@@ -273,8 +277,16 @@ class ChannelTasksWorkingNowUiTest {
         waitForIdle()
 
         // Starts in Board view with the Board / List switch visible.
+        // `iconsOnly` segments place the testTag on the outer tooltip wrapper and `.selectable(...)`
+        // on the inner sticker node, so assert selection on the selectable descendant as well as
+        // verifying the rendered Board column itself.
+        val boardOption = hasAnyAncestor(hasTestTag("${SharedTasksToolbarTags.View}-board")) and isSelectable()
+        val listOption = hasAnyAncestor(hasTestTag("${SharedTasksToolbarTags.View}-list")) and isSelectable()
+
         onNodeWithTag(SharedTasksToolbarTags.View).assertIsDisplayed()
-        onNodeWithTag("${SharedTasksToolbarTags.View}-board").assertIsSelected()
+        onNode(boardOption).assertIsSelected()
+        onNode(listOption).assertIsNotSelected()
+        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertIsDisplayed()
 
         // Selecting Working hides the Board / List switch and shows the flat Working list.
         onNodeWithTag(ChannelTasksFilterTags.ScopeWorking).performClick()
@@ -282,6 +294,7 @@ class ChannelTasksWorkingNowUiTest {
 
         onNodeWithTag(SharedTasksToolbarTags.View).assertDoesNotExist()
         onNodeWithTag(SharedTasksToolbarTags.NewTask).assertIsDisplayed()
+        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertDoesNotExist()
         onNodeWithTag(ChannelWorkingNowTags.List).assertIsDisplayed()
 
         // Returning to All restores the Board / List switch with Board still selected.
@@ -289,17 +302,22 @@ class ChannelTasksWorkingNowUiTest {
         waitForIdle()
 
         onNodeWithTag(SharedTasksToolbarTags.View).assertIsDisplayed()
-        onNodeWithTag("${SharedTasksToolbarTags.View}-board").assertIsSelected()
+        onNode(boardOption).assertIsSelected()
+        onNode(listOption).assertIsNotSelected()
+        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertIsDisplayed()
 
         // Round-tripping through Working to For me also preserves Board.
         onNodeWithTag(ChannelTasksFilterTags.ScopeWorking).performClick()
         waitForIdle()
         onNodeWithTag(SharedTasksToolbarTags.View).assertDoesNotExist()
+        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertDoesNotExist()
 
         onNodeWithTag(ChannelTasksFilterTags.ScopeForMe).performClick()
         waitForIdle()
         onNodeWithTag(SharedTasksToolbarTags.View).assertIsDisplayed()
-        onNodeWithTag("${SharedTasksToolbarTags.View}-board").assertIsSelected()
+        onNode(boardOption).assertIsSelected()
+        onNode(listOption).assertIsNotSelected()
+        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertIsDisplayed()
     }
 
     @Composable
