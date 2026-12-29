@@ -36,6 +36,7 @@ import build.raft.app.data.ChannelTasksScope
 import build.raft.app.data.ChannelWorkingNowChannelState
 import build.raft.app.data.ChannelWorkingPlace
 import build.raft.app.data.ChannelWorkingRow
+import build.raft.app.data.EmptyReason
 import build.raft.app.data.InMemoryRaftKeyValueStore
 import build.raft.app.data.RaftLocalPreferenceStore
 import build.raft.app.data.RaftSharedKeyValueStoreProvider
@@ -325,7 +326,7 @@ class ChannelTasksWorkingNowUiTest {
 
     @Test
     fun emptyToContentTransitionPreservesWorkingScope() = runRobolectricComposeUiTest {
-        var loadState by mutableStateOf<ScreenLoadState<TasksContent>>(ScreenLoadState.Empty)
+        var loadState by mutableStateOf<ScreenLoadState<TasksContent>>(ScreenLoadState.Empty(EmptyReason.NoTasks))
         setContent {
             WorkingCoverHost(
                 workingEnabled = true,
