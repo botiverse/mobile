@@ -33,22 +33,31 @@ private suspend fun RaftNetworkClient.inbox(
     filter: InboxFilter,
     limit: Int,
     offset: Int,
-    serverId: ServerId
-): HomeNetworkResponse =
+    serverId: ServerId,
+    readAllPosition: String? = null,
+): HomeNetworkResponse {
     // First-page reads (offset == 0) carry the caller's reason; every offset > 0 page
     // (LoadMore and loadCanonicalDepth continuation pages) sends `page` (slock #16583 / #triage:#618, web parity).
-    requestWithHeaders(
+    val baseHeaders =
+        if (offset == 0) {
+            currentInboxFetchReasonHeaders() + RaftStaleMaxAgeRequestHeaders
+        } else {
+            mapOf(RaftFetchReasonHeader to InboxFetchReason.Page.wireValue)
+        }
+    val headers =
+        if (readAllPosition != null) {
+            baseHeaders + (RaftReadAllPositionHeader to readAllPosition)
+        } else {
+            baseHeaders
+        }
+    return requestWithHeaders(
         priority,
         "channels/inbox",
-        headers =
-            if (offset == 0) {
-                currentInboxFetchReasonHeaders() + RaftStaleMaxAgeRequestHeaders
-            } else {
-                mapOf(RaftFetchReasonHeader to InboxFetchReason.Page.wireValue)
-            },
+        headers = headers,
         query = inboxRequestQuery(filter, limit, offset),
         serverIdOverride = serverId
     )
+}
 
 /**
  * `GET /channels/inbox?ids=` (botiverse/slock routes/channels.ts `parseInboxRowIdsParam`): only these
@@ -58,15 +67,24 @@ private suspend fun RaftNetworkClient.inbox(
 private suspend fun RaftNetworkClient.inboxRows(
     priority: DataRequestPriority,
     rowIds: List<String>,
-    serverId: ServerId
-): HomeNetworkResponse =
-    requestWithHeaders(
+    serverId: ServerId,
+    readAllPosition: String? = null,
+): HomeNetworkResponse {
+    val baseHeaders = currentInboxFetchReasonHeaders()
+    val headers =
+        if (readAllPosition != null) {
+            baseHeaders + (RaftReadAllPositionHeader to readAllPosition)
+        } else {
+            baseHeaders
+        }
+    return requestWithHeaders(
         priority,
         "channels/inbox",
-        headers = currentInboxFetchReasonHeaders(),
+        headers = headers,
         query = inboxRowsRequestQuery(rowIds),
         serverIdOverride = serverId
     )
+}
 
 /** `X-Raft-Inbox-Backend` (shared `INBOX_BACKEND_HEADER`): which read source answered, unchanged; null when absent. */
 @RaftCoreInternalApi const val RaftInboxBackendHeader = "X-Raft-Inbox-Backend"
@@ -106,12 +124,13 @@ private suspend fun RaftNetworkClient.inboxWithRwOverloadRetry(
     filter: InboxFilter,
     limit: Int,
     offset: Int,
-    serverId: ServerId
+    serverId: ServerId,
+    readAllPosition: String? = null,
 ): HomeNetworkResponse {
-    val first = inbox(priority, filter, limit, offset, serverId)
+    val first = inbox(priority, filter, limit, offset, serverId, readAllPosition)
     val retryDelayMillis = first.rwOverloadRetryDelayMillis() ?: return first
     delay(retryDelayMillis)
-    return inbox(priority, filter, limit, offset, serverId)
+    return inbox(priority, filter, limit, offset, serverId, readAllPosition)
 }
 
 private const val RwOverloadDefaultRetryAfterMillis = 2_000L
@@ -274,7 +293,8 @@ class RealInboxRepository(
      * Where inbox response bodies are decoded. Production keeps them off the store/caller thread on
      * [RaftJsonParseDispatcher]; virtual-time tests may pass an inline test dispatcher.
      */
-    private val parseDispatcher: CoroutineDispatcher = RaftJsonParseDispatcher
+    private val parseDispatcher: CoroutineDispatcher = RaftJsonParseDispatcher,
+    private val readAllPositionRegistry: ActivityReadAllPositionRegistry = ProcessActivityReadAllPositionRegistry,
 ) : InboxRepository {
     override suspend fun loadInitial(
         serverId: ServerId,
@@ -324,13 +344,20 @@ class RealInboxRepository(
 
     override suspend fun loadRows(serverId: ServerId, rowIds: List<String>): DataResult<InboxSnapshot> {
         val context = sessionStore.serverContext(serverId) ?: return authRequired()
+        val readAllToken = readAllPositionRegistry.currentToken(context.accountId, serverId.value)
         return executeInboxLike(
             emptyReason = EmptyReason.NoInboxItems,
-            block = { networkClient.inboxRows(DataRequestPriority.Visible, rowIds, serverId) },
+            block = { networkClient.inboxRows(DataRequestPriority.Visible, rowIds, serverId, readAllPosition = readAllToken) },
             errorTextDecoder = HomeNetworkResponse::inboxRouteErrorTextOrNull,
             source = "inbox_rows",
             parseDispatcher = parseDispatcher,
-            annotate = { snapshot, response -> snapshot.copy(inboxBackend = response.raftInboxBackend()) },
+            annotate = { snapshot, response ->
+                snapshot.copy(
+                    inboxBackend = response.raftInboxBackend(),
+                    readAllIncluded = response.raftReadAllIncluded(),
+                    readAllPositionSent = readAllToken,
+                )
+            },
             diagnosticsLogger = logger,
             warningLogger = warningLogger,
             mapper = { bodyText ->
@@ -349,14 +376,27 @@ class RealInboxRepository(
         offset: Int
     ): DataResult<InboxSnapshot> {
         val context = sessionStore.serverContext(serverId) ?: return authRequired()
+        val readAllToken = readAllPositionRegistry.currentToken(context.accountId, serverId.value)
         return executeInboxLike(
             emptyReason = EmptyReason.NoInboxItems,
-            block = { networkClient.inboxWithRwOverloadRetry(DataRequestPriority.Visible, filter, limit, offset, serverId) },
+            block = {
+                networkClient.inboxWithRwOverloadRetry(
+                    DataRequestPriority.Visible,
+                    filter,
+                    limit,
+                    offset,
+                    serverId,
+                    readAllPosition = readAllToken,
+                )
+            },
             // A defensive attention-filter projection may remove every row in
             // a malformed/lagging page while later pages still exist. Keep
             // that page Content so the Activity store can advance the raw
-            // offset instead of terminating pagination early.
-            emptyWhen = { it.items.isEmpty() && !it.hasMore },
+            // offset instead of terminating pagination early. Likewise, keep
+            // empty pages carrying `X-Raft-Read-All-Included` (e.g. an Unread
+            // catch-up response after Mark all as read) as Content so the store
+            // observes the verdict and settles `serverPending`.
+            emptyWhen = { it.items.isEmpty() && !it.hasMore && it.readAllIncluded == null },
             errorTextDecoder = HomeNetworkResponse::inboxRouteErrorTextOrNull,
             source = "inbox",
             parseDispatcher = parseDispatcher,
@@ -369,7 +409,13 @@ class RealInboxRepository(
                     staleAgeMillis = ageMillis,
                 )
             },
-            annotate = { snapshot, response -> snapshot.copy(inboxBackend = response.raftInboxBackend()) },
+            annotate = { snapshot, response ->
+                snapshot.copy(
+                    inboxBackend = response.raftInboxBackend(),
+                    readAllIncluded = response.raftReadAllIncluded(),
+                    readAllPositionSent = readAllToken,
+                )
+            },
             mapper = { bodyText ->
                 val parsed = parseSharedInboxSnapshot(bodyText)
                     ?: throw IllegalStateException("Inbox response missing items")
@@ -407,7 +453,8 @@ class RealInboxRepository(
     private val networkClient: RaftNetworkClient,
     private val logger: (String) -> Unit = {},
     private val warningLogger: (String) -> Unit = {},
-    private val parseDispatcher: CoroutineDispatcher = RaftJsonParseDispatcher
+    private val parseDispatcher: CoroutineDispatcher = RaftJsonParseDispatcher,
+    private val readAllPositionRegistry: ActivityReadAllPositionRegistry = ProcessActivityReadAllPositionRegistry,
 ) {
     suspend fun load(
         owner: ProcessActivityUnreadOwner,
@@ -417,6 +464,7 @@ class RealInboxRepository(
         val session = sessionStore.readSession() ?: return authRequired()
         if (session.user.id.trim() != owner.accountId.trim()) return authRequired()
         if (session.servers.none { server -> server.id == owner.serverId }) return authRequired()
+        val readAllToken = readAllPositionRegistry.currentToken(owner.accountId, owner.serverId)
         return executeInboxLike(
             emptyReason = EmptyReason.NoInboxItems,
             block = {
@@ -425,7 +473,8 @@ class RealInboxRepository(
                     filter = InboxFilter.All,
                     limit = 1,
                     offset = 0,
-                    serverId = serverId
+                    serverId = serverId,
+                    readAllPosition = readAllToken,
                 )
             },
             errorTextDecoder = HomeNetworkResponse::inboxRouteErrorTextOrNull,
@@ -434,14 +483,24 @@ class RealInboxRepository(
             diagnosticsLogger = logger,
             warningLogger = warningLogger,
             markStale = { snapshot, reason, _, _ -> snapshot.copy(staleReason = reason) },
+            annotate = { snapshot, response ->
+                snapshot.copy(
+                    readAllIncluded = response.raftReadAllIncluded(),
+                    readAllPositionSent = readAllToken,
+                )
+            },
             mapper = { bodyText ->
                 val parsed = parseSharedInboxSnapshot(bodyText)
                     ?: throw IllegalStateException("Activity unread response missing summary")
                 // The badge adds the object rows' unread itself (activityObjectsContract.ts): the
                 // conversation counts never include them.
+                val objectUnread = parsed.objectCounts?.objectUnreadCount ?: 0
+                val objectTotal = parsed.objectCounts?.objectCount ?: 0
                 ActivityUnreadSummarySnapshot(
-                    totalUnreadCount = parsed.totalUnreadCount + (parsed.objectCounts?.objectUnreadCount ?: 0),
-                    totalCount = parsed.totalCount + (parsed.objectCounts?.objectCount ?: 0)
+                    totalUnreadCount = parsed.totalUnreadCount + objectUnread,
+                    totalCount = parsed.totalCount + objectTotal,
+                    objectUnreadCount = objectUnread,
+                    objectCount = objectTotal,
                 )
             }
         )
@@ -737,13 +796,13 @@ data class SaveMessageRequestBody(val messageId: String)
 fun buildSharedSaveMessageBody(messageId: MessageId): String =
     inboxSavedSearchRepositoryJson.encodeToString(SaveMessageRequestBody(messageId.value))
 
-private data class InboxLikeServerContext(val server: ServerSummary)
+private data class InboxLikeServerContext(val server: ServerSummary, val accountId: String)
 
 private suspend fun RaftAuthSessionStore.serverContext(serverId: ServerId): InboxLikeServerContext? {
     val session = readSession() ?: return null
     val requestedId = serverId.value.trim().takeIf { it.isNotBlank() } ?: return null
     val server = session.servers.firstOrNull { it.id == requestedId }?.toServerSummary() ?: return null
-    return InboxLikeServerContext(server)
+    return InboxLikeServerContext(server, accountId = session.user.id.trim())
 }
 
 private suspend fun <T> executeInboxLike(

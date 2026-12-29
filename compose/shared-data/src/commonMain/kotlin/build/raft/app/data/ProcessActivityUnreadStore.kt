@@ -45,7 +45,14 @@ import kotlinx.coroutines.sync.withLock
     val totalUnreadCount: Int,
     val totalCount: Int,
     /** Task #164: the server answered from its remembered inbox body (`X-Raft-Stale`). */
-    val staleReason: RaftStaleReason? = null
+    val staleReason: RaftStaleReason? = null,
+    /** Authoritative primary-served object counts included in [totalUnreadCount] / [totalCount]. */
+    val objectUnreadCount: Int = 0,
+    val objectCount: Int = 0,
+    /** `#triage:#1019`: server `X-Raft-Read-All-Included` verdict (`included` / `pending` / `unknown`). */
+    val readAllIncluded: ReadAllIncludedAnswer? = null,
+    /** Exact `X-Raft-Read-All-Position` token sent with the summary request. */
+    val readAllPositionSent: String? = null,
 )
 
 @RaftCoreInternalApi data class ProcessActivityUnreadOwner(
@@ -90,7 +97,12 @@ import kotlinx.coroutines.sync.withLock
     val totalUnreadCount: Int,
     val totalCount: Int,
     val authoritative: Boolean,
-    val source: String
+    val source: String,
+    /**
+     * When true (e.g. Mark all as read pressed while viewing a non-`All` filter such as `Unread`),
+     * updates [totalUnreadCount] without replacing the stored `All` [totalCount] when one is known.
+     */
+    val preserveTotalCount: Boolean = false,
 )
 
 @RaftCoreInternalApi data class ActivityUnreadSummaryInvalidation(
@@ -155,6 +167,8 @@ import kotlinx.coroutines.sync.withLock
     /** Delay calculator for `429` / `503 rw_overloaded` stale recovery retries (injectable for tests). */
     private val staleRetryDelayMillis: (attempt: Int, retryAfterMillis: Long?) -> Long =
         { attempt, retryAfter -> raftStaleRecoveryDelayMillis(attempt, retryAfter) },
+    /** `#triage:#1019`: shared process-scoped `X-Raft-Read-All-Position` token registry. */
+    private val readAllPositionRegistry: ActivityReadAllPositionRegistry = ProcessActivityReadAllPositionRegistry,
 ) {
     private val mutex = Mutex()
     private val entries = linkedMapOf<ProcessActivityUnreadOwner, Entry>()
@@ -434,6 +448,7 @@ import kotlinx.coroutines.sync.withLock
                     entry.staleRetryJob?.cancel()
                     entry.staleRetryJob = null
                     entry.staleRetryAttempt = 0
+                    clearReadAllPendingRetryLocked(entry)
                     entry.latestFactUnread = null
                     entry.latestFactTotal = null
                     entry.factBaselineServerUnread = null
@@ -441,15 +456,30 @@ import kotlinx.coroutines.sync.withLock
                     entry.lastServerUnread = null
                     entry.lastServerTotal = null
                 } else {
+                    // Seed the server baseline from the current known projection when the last
+                    // update was an authoritative All-list fact (which cleared `lastServerUnread`),
+                    // so a lagging `channels/inbox?limit=1` answer still deducts the suppressed delta.
+                    val baselineUnread =
+                        entry.lastServerUnread ?: entry.projection.totalUnreadCount.takeIf { entry.projection.hasValue }
                     entry.latestFactUnread = fact.totalUnreadCount.coerceAtLeast(0)
-                    entry.latestFactTotal = fact.totalCount.coerceAtLeast(0)
-                    entry.factBaselineServerUnread = entry.lastServerUnread
-                    entry.factBaselineServerTotal = entry.lastServerTotal
+                    entry.factBaselineServerUnread = baselineUnread
+                    if (!fact.preserveTotalCount) {
+                        val baselineTotal =
+                            entry.lastServerTotal ?: entry.projection.totalCount.takeIf { entry.projection.hasValue }
+                        entry.latestFactTotal = fact.totalCount.coerceAtLeast(0)
+                        entry.factBaselineServerTotal = baselineTotal
+                    }
                 }
+                val nextTotalCount =
+                    if (fact.preserveTotalCount && entry.projection.hasValue) {
+                        entry.projection.totalCount
+                    } else {
+                        fact.totalCount.coerceAtLeast(0)
+                    }
                 entry.projection =
                     entry.projection.copy(
                         totalUnreadCount = fact.totalUnreadCount.coerceAtLeast(0),
-                        totalCount = fact.totalCount.coerceAtLeast(0),
+                        totalCount = nextTotalCount,
                         hasValue = true,
                         freshness =
                             if (fact.authoritative) {
@@ -502,6 +532,7 @@ import kotlinx.coroutines.sync.withLock
                 entry.staleRetryJob?.cancel()
                 entry.staleRetryJob = null
                 entry.staleRetryAttempt = 0
+                clearReadAllPendingRetryLocked(entry)
             }
             entries.clear()
             _projections.value = emptyMap()
@@ -795,85 +826,165 @@ import kotlinx.coroutines.sync.withLock
                         publish(owner, entry)
                     } else if (!factChanged) {
                         if (result is DataResult.Content) {
-                            // Raw aggregates include suppressed rows; reuse the latest
-                            // non-authoritative fact (suppression-aware) to deduct the
-                            // suppressed delta so the badge stays consistent with the tab.
+                            val currentReadAllToken =
+                                readAllPositionRegistry.currentToken(owner.accountId, owner.serverId)
+                            val answerPredatesReadAllToken =
+                                currentReadAllToken != null &&
+                                    result.data.readAllPositionSent != currentReadAllToken
+                            val readAllVerdict =
+                                if (!answerPredatesReadAllToken && currentReadAllToken != null) {
+                                    result.data.readAllIncluded
+                                } else {
+                                    null
+                                }
                             val rawUnread = result.data.totalUnreadCount.coerceAtLeast(0)
                             val rawTotal = result.data.totalCount.coerceAtLeast(0)
                             val isFreshSummary = result.data.staleReason == null
-                            // Delta is only meaningful while a non-authoritative
-                            // suppression fact is measured against the server
-                            // baseline known when that fact was recorded; without
-                            // one, raw aggregates pass through. As fresh summaries
-                            // catch up downward toward the fact, clamp the baseline
-                            // down monotonically and retire the lock once
-                            // `raw <= latestFact` so catch-up never under-counts.
-                            val factUnread = entry.latestFactUnread
-                            val baselineUnread = entry.factBaselineServerUnread
-                            val suppressedUnread =
-                                if (factUnread == null || baselineUnread == null) {
-                                    0
-                                } else if (isFreshSummary && rawUnread <= factUnread) {
+                            if (answerPredatesReadAllToken && currentReadAllToken != null) {
+                                // `#triage:#1019`: this `limit=1` fetch started before the newest
+                                // read-all token was recorded (e.g. during a 202 frontier poll) or
+                                // carried an older press's token. Ignore its pre-token count and
+                                // schedule a re-read carrying the current token.
+                                if (entry.readAllPendingToken != currentReadAllToken) {
+                                    entry.readAllPendingToken = currentReadAllToken
+                                    entry.readAllPendingRetryAttempt = 0
+                                }
+                                scheduleReadAllPendingRetryLocked(owner, entry, currentReadAllToken)
+                            } else if (readAllVerdict == ReadAllIncludedAnswer.Pending && currentReadAllToken != null) {
+                                // `#triage:#1019`: the server explicitly says this read-model
+                                // snapshot does not include the Mark all as read press yet. Keep
+                                // our held conversation unread + authoritative primary object
+                                // unread (allowing downward object-unread updates), and keep
+                                // re-reading until `included` or token expiry.
+                                val isNewPress = entry.readAllPendingToken != currentReadAllToken
+                                if (isNewPress) {
+                                    entry.readAllPendingToken = currentReadAllToken
+                                    entry.readAllPendingRetryAttempt = 0
+                                }
+                                val objectUnread = result.data.objectUnreadCount.coerceAtLeast(0)
+                                val heldConversationUnread = (entry.latestFactUnread ?: 0).coerceAtLeast(0)
+                                val heldUnread = maxOf(heldConversationUnread, objectUnread)
+                                entry.projection =
+                                    entry.projection.copy(
+                                        totalUnreadCount = heldUnread,
+                                        totalCount = rawTotal,
+                                        hasValue = true,
+                                        freshness =
+                                            if (result.data.staleReason != null) {
+                                                ActivityUnreadSummaryFreshness.Stale
+                                            } else {
+                                                ActivityUnreadSummaryFreshness.Fresh
+                                            },
+                                        revision = nextProjectionRevision(),
+                                        errorCode = null,
+                                        source = attempt.reason
+                                    )
+                                scheduleReadAllPendingRetryLocked(owner, entry, currentReadAllToken)
+                            } else {
+                                if (readAllVerdict == ReadAllIncludedAnswer.Included) {
+                                    clearReadAllPendingRetryLocked(entry)
                                     entry.latestFactUnread = null
-                                    entry.factBaselineServerUnread = null
-                                    0
-                                } else {
-                                    val effectiveBaseline =
-                                        if (isFreshSummary) minOf(baselineUnread, rawUnread) else baselineUnread
-                                    if (isFreshSummary) {
-                                        entry.factBaselineServerUnread = effectiveBaseline
-                                    }
-                                    (effectiveBaseline - factUnread).coerceAtLeast(0)
-                                }
-                            val factTotal = entry.latestFactTotal
-                            val baselineTotal = entry.factBaselineServerTotal
-                            val suppressedTotal =
-                                if (factTotal == null || baselineTotal == null) {
-                                    0
-                                } else if (isFreshSummary && rawTotal <= factTotal) {
                                     entry.latestFactTotal = null
+                                    entry.factBaselineServerUnread = null
                                     entry.factBaselineServerTotal = null
-                                    0
                                 } else {
-                                    val effectiveBaseline =
-                                        if (isFreshSummary) minOf(baselineTotal, rawTotal) else baselineTotal
-                                    if (isFreshSummary) {
-                                        entry.factBaselineServerTotal = effectiveBaseline
-                                    }
-                                    (effectiveBaseline - factTotal).coerceAtLeast(0)
+                                    clearReadAllPendingRetryLocked(entry)
                                 }
-                            entry.lastServerUnread = rawUnread
-                            entry.lastServerTotal = rawTotal
-                            entry.projection =
-                                entry.projection.copy(
-                                    totalUnreadCount = (rawUnread - suppressedUnread).coerceAtLeast(0),
-                                    totalCount = (rawTotal - suppressedTotal).coerceAtLeast(0),
-                                    hasValue = true,
-                                    freshness =
-                                        if (result.data.staleReason != null) {
-                                            ActivityUnreadSummaryFreshness.Stale
-                                        } else {
-                                            ActivityUnreadSummaryFreshness.Fresh
-                                        },
-                                    revision = nextProjectionRevision(),
-                                    errorCode = null,
-                                    source = attempt.reason
-                                )
+                                // Raw aggregates include suppressed rows; reuse the latest
+                                // non-authoritative fact (suppression-aware) to deduct the
+                                // suppressed delta so the badge stays consistent with the tab.
+                                val factUnread = entry.latestFactUnread
+                                val baselineUnread = entry.factBaselineServerUnread
+                                val suppressedUnread =
+                                    if (factUnread == null || baselineUnread == null) {
+                                        0
+                                    } else if (isFreshSummary && rawUnread <= factUnread) {
+                                        entry.latestFactUnread = null
+                                        entry.factBaselineServerUnread = null
+                                        0
+                                    } else {
+                                        val effectiveBaseline =
+                                            if (isFreshSummary) minOf(baselineUnread, rawUnread) else baselineUnread
+                                        if (isFreshSummary) {
+                                            entry.factBaselineServerUnread = effectiveBaseline
+                                        }
+                                        (effectiveBaseline - factUnread).coerceAtLeast(0)
+                                    }
+                                val factTotal = entry.latestFactTotal
+                                val baselineTotal = entry.factBaselineServerTotal
+                                val suppressedTotal =
+                                    if (factTotal == null || baselineTotal == null) {
+                                        0
+                                    } else if (isFreshSummary && rawTotal <= factTotal) {
+                                        entry.latestFactTotal = null
+                                        entry.factBaselineServerTotal = null
+                                        0
+                                    } else {
+                                        val effectiveBaseline =
+                                            if (isFreshSummary) minOf(baselineTotal, rawTotal) else baselineTotal
+                                        if (isFreshSummary) {
+                                            entry.factBaselineServerTotal = effectiveBaseline
+                                        }
+                                        (effectiveBaseline - factTotal).coerceAtLeast(0)
+                                    }
+                                entry.lastServerUnread = rawUnread
+                                entry.lastServerTotal = rawTotal
+                                entry.projection =
+                                    entry.projection.copy(
+                                        totalUnreadCount = (rawUnread - suppressedUnread).coerceAtLeast(0),
+                                        totalCount = (rawTotal - suppressedTotal).coerceAtLeast(0),
+                                        hasValue = true,
+                                        freshness =
+                                            if (result.data.staleReason != null) {
+                                                ActivityUnreadSummaryFreshness.Stale
+                                            } else {
+                                                ActivityUnreadSummaryFreshness.Fresh
+                                            },
+                                        revision = nextProjectionRevision(),
+                                        errorCode = null,
+                                        source = attempt.reason
+                                    )
+                            }
                         } else {
                             entry.projection = result.toProjection(entry.projection, nextProjectionRevision(), attempt.reason)
                             if (result is DataResult.Empty) {
+                                clearReadAllPendingRetryLocked(entry)
                                 entry.latestFactUnread = null
                                 entry.latestFactTotal = null
                                 entry.factBaselineServerUnread = null
                                 entry.factBaselineServerTotal = null
                                 entry.lastServerUnread = 0
                                 entry.lastServerTotal = 0
+                            } else if (result is DataResult.Error) {
+                                val pendingToken = entry.readAllPendingToken
+                                if (
+                                    pendingToken != null &&
+                                    readAllPositionRegistry.currentToken(owner.accountId, owner.serverId) == pendingToken
+                                ) {
+                                    scheduleReadAllPendingRetryLocked(owner, entry, pendingToken)
+                                } else {
+                                    clearReadAllPendingRetryLocked(entry)
+                                }
+                            } else if (result is DataResult.NoPermission) {
+                                clearReadAllPendingRetryLocked(entry)
                             }
                         }
                         publish(owner, entry)
                         // `#wg-rbac:#146`: never persist a cold-start `X-Raft-Stale` summary to disk,
                         // or restarting the app would hydrate stale counts without a stale flag.
-                        if ((result is DataResult.Content && result.data.staleReason == null) || result is DataResult.Empty) {
+                        val currentReadAllTokenForPersist =
+                            readAllPositionRegistry.currentToken(owner.accountId, owner.serverId)
+                        val isPreTokenSummary =
+                            result is DataResult.Content &&
+                                currentReadAllTokenForPersist != null &&
+                                result.data.readAllPositionSent != currentReadAllTokenForPersist
+                        if (
+                            (result is DataResult.Content &&
+                                result.data.staleReason == null &&
+                                !isPreTokenSummary &&
+                                result.data.readAllIncluded != ReadAllIncludedAnswer.Pending) ||
+                            result is DataResult.Empty
+                        ) {
                             persist(owner, entry.projection)
                         }
                     } else {
@@ -1049,6 +1160,62 @@ import kotlinx.coroutines.sync.withLock
             }
     }
 
+    private fun clearReadAllPendingRetryLocked(entry: Entry) {
+        entry.readAllPendingRetryJob?.cancel()
+        entry.readAllPendingRetryJob = null
+        entry.readAllPendingRetryAttempt = 0
+        entry.readAllPendingToken = null
+    }
+
+    private fun scheduleReadAllPendingRetryLocked(
+        owner: ProcessActivityUnreadOwner,
+        entry: Entry,
+        token: String,
+    ) {
+        if (entry.readAllPendingRetryJob?.isActive == true && entry.readAllPendingToken == token) return
+        entry.readAllPendingRetryJob?.cancel()
+        val attemptIndex = entry.readAllPendingRetryAttempt
+        val waitMillis = nextReadAllPendingRereadDelayMillis(attemptIndex)
+        entry.readAllPendingRetryAttempt = attemptIndex + 1
+        entry.readAllPendingToken = token
+        val expectedProcessGeneration = processGeneration
+        logger(
+            "process_activity_unread_read_all_pending_retry_scheduled ${owner.diagnosticsKey} " +
+                "attempt=$attemptIndex delayMs=$waitMillis"
+        )
+        entry.readAllPendingRetryJob =
+            scope.launch {
+                if (waitMillis > 0L) delay(waitMillis)
+                val shouldRequest =
+                    mutex.withLock {
+                        val currentEntry = entries[owner]
+                        if (
+                            currentEntry !== entry ||
+                            processGeneration != expectedProcessGeneration ||
+                            entry.readAllPendingToken != token
+                        ) {
+                            return@withLock false
+                        }
+                        entry.readAllPendingRetryJob = null
+                        val activeToken = readAllPositionRegistry.currentToken(owner.accountId, owner.serverId)
+                        if (activeToken != token) {
+                            clearReadAllPendingRetryLocked(entry)
+                            return@withLock false
+                        }
+                        appForeground.value && ownerResolver(owner.serverId) == owner
+                    }
+                if (shouldRequest) {
+                    request(
+                        serverId = ServerId(owner.serverId),
+                        foregroundEpoch = null,
+                        force = true,
+                        reason = "read_all_pending_retry",
+                        expectedOwner = owner,
+                    )
+                }
+            }
+    }
+
     private data class Attempt(
         val processGeneration: Long,
         val generation: Long,
@@ -1087,7 +1254,10 @@ import kotlinx.coroutines.sync.withLock
         var lastServerTotal: Int? = null,
         var deferredForegroundOnSocketDown: Boolean = false,
         var staleRetryJob: Job? = null,
-        var staleRetryAttempt: Int = 0
+        var staleRetryAttempt: Int = 0,
+        var readAllPendingRetryJob: Job? = null,
+        var readAllPendingRetryAttempt: Int = 0,
+        var readAllPendingToken: String? = null,
     )
 }
 

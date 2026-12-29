@@ -868,6 +868,19 @@ interface ReadReceiptRepository {
         mutationId: String,
         authoritySeq: Long,
     ): Boolean? = null
+
+    /**
+     * Same frontier poll as [checkReadMutationTerminal], also surfacing the server's
+     * `X-Raft-Read-All-Position` header once the mutation is terminal (`#triage:#1019`).
+     */
+    suspend fun checkReadMutationFrontier(
+        serverId: ServerId,
+        mutationId: String,
+        authoritySeq: Long,
+    ): ReadMutationFrontierResult? =
+        checkReadMutationTerminal(serverId, mutationId, authoritySeq)?.let { terminal ->
+            ReadMutationFrontierResult(terminal = terminal, readAllPosition = null)
+        }
 }
 
 interface InboxRepository {

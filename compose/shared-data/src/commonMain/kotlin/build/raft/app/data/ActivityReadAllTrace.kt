@@ -40,18 +40,33 @@ import kotlinx.serialization.json.put
     WriteFailed("write_failed"),
 }
 
+/** Fixed closed-set reason emitted on `outcome = not_judged` (`#triage:#1019`, `#triage:#1055`). */
+@RaftCoreInternalApi enum class ActivityReadAllNotJudgedReason(val wireValue: String) {
+    FilteredView("filtered_view"),
+    NoRows("no_rows"),
+    PressedAgain("pressed_again"),
+    ServerChanged("server_changed"),
+    ScreenUnloaded("screen_unloaded"),
+}
+
+/** Both `All` and `Unread` expose the full conversation unread total (matching web). */
+@RaftCoreInternalApi fun InboxFilter.isReadAllWholeListView(): Boolean =
+    this == InboxFilter.All || this == InboxFilter.Unread
+
 @RaftCoreInternalApi data class ActivityReadAllSettledEvent(
     val outcome: ActivityReadAllOutcome,
     val wasPending: Boolean,
     /** With [ActivityReadAllOutcome.Judged] only; capped at [ActivityReadAllLeftoverCap]. */
     val screenLeftover: Int? = null,
     /**
-     * With [ActivityReadAllOutcome.Judged] only; omitted when no first-page `All` answer was
-     * requested after the write was applied. Capped at [ActivityReadAllLeftoverCap].
+     * With [ActivityReadAllOutcome.Judged] only; omitted when no first-page `All` or `Unread`
+     * answer was requested after the write was applied. Capped at [ActivityReadAllLeftoverCap].
      */
     val serverLeftover: Int? = null,
     /** With [ActivityReadAllOutcome.Judged] only: waited for the read-all total hold to expire. */
     val holdExpired: Boolean? = null,
+    /** With [ActivityReadAllOutcome.NotJudged] only: fixed closed-set reason why the press was not judged. */
+    val notJudgedReason: ActivityReadAllNotJudgedReason? = null,
 ) {
     fun toTraceAttrs(): JsonObject =
         buildJsonObject {
@@ -63,6 +78,8 @@ import kotlinx.serialization.json.put
                     put("server_leftover", serverLeftover.coerceIn(0, ActivityReadAllLeftoverCap))
                 }
                 put("hold_expired", holdExpired == true)
+            } else if (outcome == ActivityReadAllOutcome.NotJudged && notJudgedReason != null) {
+                put("not_judged_reason", notJudgedReason.wireValue)
             }
         }
 }
@@ -128,7 +145,7 @@ import kotlinx.serialization.json.put
         internal val serverId: String,
         internal val owner: ActivityOverlayOwner?,
         internal val throughSeq: String?,
-        internal val judgeable: Boolean,
+        internal val startFilter: InboxFilter,
         internal val holdGeneration: Long,
     ) {
         internal var saved: Boolean = false
@@ -136,6 +153,7 @@ import kotlinx.serialization.json.put
         internal var serverLeftover: Int? = null
         internal val markedUnreadScopeIds: MutableSet<String> = HashSet()
         internal var timerJob: Job? = null
+        internal var waitingForHoldExpiry: Boolean = false
         internal var reported: Boolean = false
     }
 
@@ -155,7 +173,7 @@ import kotlinx.serialization.json.put
                 serverId = serverId,
                 owner = owner,
                 throughSeq = throughSeq,
-                judgeable = throughSeq != null && selectedFilter == InboxFilter.All,
+                startFilter = selectedFilter,
                 holdGeneration = holdGeneration,
             )
         var supersededJob: Job? = null
@@ -171,6 +189,7 @@ import kotlinx.serialization.json.put
                         ActivityReadAllSettledEvent(
                             outcome = ActivityReadAllOutcome.NotJudged,
                             wasPending = previous.wasPending,
+                            notJudgedReason = ActivityReadAllNotJudgedReason.PressedAgain,
                         )
             }
             latest = next
@@ -203,11 +222,33 @@ import kotlinx.serialization.json.put
     }
 
     fun onWriteFailed(press: Press?) {
-        settleEarly(press, ActivityReadAllOutcome.WriteFailed)
+        settleEarly(press, ActivityReadAllOutcome.WriteFailed, notJudgedReason = null)
     }
 
     fun onWriteAbandoned(press: Press?) {
-        settleEarly(press, ActivityReadAllOutcome.NotJudged)
+        settleEarly(press, ActivityReadAllOutcome.NotJudged, notJudgedReason = ActivityReadAllNotJudgedReason.ServerChanged)
+    }
+
+    /**
+     * `#triage:#1019`: when the 20 s check deferred because `serverPending` was still active (up to
+     * the 10-minute token TTL) and the server subsequently confirms `included`, wake and settle
+     * promptly with `holdExpired = false` instead of sleeping until token expiry.
+     */
+    fun onHoldSettled(owner: ActivityOverlayOwner?, holdGeneration: Long) {
+        var cancelledJob: Job? = null
+        var settlePress: Press? = null
+        synchronized(lock) {
+            val current = latest ?: return
+            if (current.reported || !current.waitingForHoldExpiry) return
+            if (current.holdGeneration != holdGeneration) return
+            if (owner != null && current.owner != null && current.owner != owner) return
+            current.waitingForHoldExpiry = false
+            cancelledJob = current.timerJob
+            current.timerJob = null
+            settlePress = current
+        }
+        cancelledJob?.cancel()
+        settlePress?.let { press -> onTimerFired(press, holdExpired = false, bypassHoldWait = true) }
     }
 
     /**
@@ -266,6 +307,7 @@ import kotlinx.serialization.json.put
                         ActivityReadAllSettledEvent(
                             outcome = ActivityReadAllOutcome.NotJudged,
                             wasPending = current.wasPending,
+                            notJudgedReason = ActivityReadAllNotJudgedReason.ServerChanged,
                         )
             }
         }
@@ -273,7 +315,11 @@ import kotlinx.serialization.json.put
         emission?.let { (sid, event) -> emitSafe(sid, event) }
     }
 
-    private fun settleEarly(press: Press?, outcome: ActivityReadAllOutcome) {
+    private fun settleEarly(
+        press: Press?,
+        outcome: ActivityReadAllOutcome,
+        notJudgedReason: ActivityReadAllNotJudgedReason?,
+    ) {
         if (press == null) return
         var cancelledJob: Job? = null
         var emission: Pair<String, ActivityReadAllSettledEvent>? = null
@@ -288,6 +334,7 @@ import kotlinx.serialization.json.put
                     ActivityReadAllSettledEvent(
                         outcome = outcome,
                         wasPending = press.wasPending,
+                        notJudgedReason = notJudgedReason,
                     )
         }
         cancelledJob?.cancel()
@@ -300,16 +347,17 @@ import kotlinx.serialization.json.put
             onTimerFired(press, holdExpired)
         }
 
-    private fun onTimerFired(press: Press, holdExpired: Boolean) {
+    private fun onTimerFired(press: Press, holdExpired: Boolean, bypassHoldWait: Boolean = false) {
         val stillActive = synchronized(lock) { !press.reported && latest === press }
         if (!stillActive) return
 
-        if (!holdExpired) {
+        if (!holdExpired && !bypassHoldWait) {
             val holdExpiresAt = activeHoldExpiryToWaitMillis(press.owner, press.holdGeneration)
             if (holdExpiresAt != null) {
                 val waitMillis = (holdExpiresAt - nowMillis()).coerceAtLeast(0L) + afterHoldDelayMillis
                 synchronized(lock) {
                     if (!press.reported && latest === press) {
+                        press.waitingForHoldExpiry = true
                         press.timerJob = launchCheckTimer(press, waitMillis, holdExpired = true)
                     }
                 }
@@ -327,8 +375,17 @@ import kotlinx.serialization.json.put
                 val sameOwner =
                     screen.ownerServerId == press.serverId &&
                         (press.owner?.userId == null || screen.ownerUserId == null || screen.ownerUserId == press.owner.userId)
+                val notJudgedReason =
+                    when {
+                        !sameOwner -> ActivityReadAllNotJudgedReason.ServerChanged
+                        !press.startFilter.isReadAllWholeListView() || !screen.selectedFilter.isReadAllWholeListView() ->
+                            ActivityReadAllNotJudgedReason.FilteredView
+                        press.throughSeq == null -> ActivityReadAllNotJudgedReason.NoRows
+                        screen.snapshot == null -> ActivityReadAllNotJudgedReason.ScreenUnloaded
+                        else -> null
+                    }
                 val event =
-                    if (press.judgeable && sameOwner && screen.selectedFilter == InboxFilter.All) {
+                    if (notJudgedReason == null) {
                         ActivityReadAllSettledEvent(
                             outcome = ActivityReadAllOutcome.Judged,
                             wasPending = press.wasPending,
@@ -346,6 +403,7 @@ import kotlinx.serialization.json.put
                         ActivityReadAllSettledEvent(
                             outcome = ActivityReadAllOutcome.NotJudged,
                             wasPending = press.wasPending,
+                            notJudgedReason = notJudgedReason,
                         )
                     }
                 press.serverId to event

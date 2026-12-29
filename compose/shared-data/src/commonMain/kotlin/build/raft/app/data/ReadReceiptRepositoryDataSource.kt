@@ -256,7 +256,10 @@ class RealReadReceiptRepository(
             source = "read_inbox_all",
             mapper = { bodyText, response ->
                 parseInboxReadAllResult(bodyText, statusCode = response.code)
-                    ?.copy(readSeq = response.raftReadSeq())
+                    ?.copy(
+                        readSeq = response.raftReadSeq(),
+                        readAllPosition = response.raftReadAllPosition(),
+                    )
                     ?: throw IllegalStateException("Inbox read-all response missing ok or pending receipt")
             }
         )
@@ -266,7 +269,13 @@ class RealReadReceiptRepository(
         serverId: ServerId,
         mutationId: String,
         authoritySeq: Long,
-    ): Boolean? {
+    ): Boolean? = checkReadMutationFrontier(serverId, mutationId, authoritySeq)?.terminal
+
+    override suspend fun checkReadMutationFrontier(
+        serverId: ServerId,
+        mutationId: String,
+        authoritySeq: Long,
+    ): ReadMutationFrontierResult? {
         serverContext(serverId) ?: return null
         val cleanMutationId = mutationId.trim().takeIf { it.isNotEmpty() } ?: return null
         val response =
@@ -285,7 +294,11 @@ class RealReadReceiptRepository(
             }
         if (!response.isSuccessful) return null
         val body = response.bodyText?.takeIf { it.isNotBlank() } ?: return null
-        return parseReadMutationFrontierTerminal(body, cleanMutationId, authoritySeq)
+        val terminal = parseReadMutationFrontierTerminal(body, cleanMutationId, authoritySeq) ?: return null
+        return ReadMutationFrontierResult(
+            terminal = terminal,
+            readAllPosition = if (terminal) response.raftReadAllPosition() else null,
+        )
     }
 
     private suspend fun serverContext(serverId: ServerId): ReadReceiptServerContext? {
