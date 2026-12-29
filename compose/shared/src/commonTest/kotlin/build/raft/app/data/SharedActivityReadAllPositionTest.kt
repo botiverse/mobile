@@ -735,7 +735,9 @@ class SharedActivityReadAllPositionTest {
                     if (loadIndex > 1) postPressTimes += testScheduler.currentTime
                     return when (loadIndex) {
                         1 -> DataResult.Content(snapshot(listOf(row), totalCount = 1, totalUnreadCount = 5))
-                        7 -> DataResult.Error(ScreenError(code = "http_500", httpStatus = 500, retryable = true))
+                        // Non-transient error so `staleRecovery` stays idle and only `settleReadAllPending`'s
+                        // own 20 s backoff step fires (transient 5xx recovery is covered in the 90 s+ test).
+                        7 -> DataResult.Error(ScreenError(code = "network_parse_failed", retryable = false))
                         9 ->
                             DataResult.Content(
                                 snapshot(listOf(row.copy(unreadCount = 0)), totalCount = 1, totalUnreadCount = 0)
