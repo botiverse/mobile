@@ -153,6 +153,7 @@ import kotlinx.serialization.json.put
         internal var serverLeftover: Int? = null
         internal val markedUnreadScopeIds: MutableSet<String> = HashSet()
         internal var timerJob: Job? = null
+        internal var waitingForHoldExpiry: Boolean = false
         internal var reported: Boolean = false
     }
 
@@ -226,6 +227,28 @@ import kotlinx.serialization.json.put
 
     fun onWriteAbandoned(press: Press?) {
         settleEarly(press, ActivityReadAllOutcome.NotJudged, notJudgedReason = ActivityReadAllNotJudgedReason.ServerChanged)
+    }
+
+    /**
+     * `#triage:#1019`: when the 20 s check deferred because `serverPending` was still active (up to
+     * the 10-minute token TTL) and the server subsequently confirms `included`, wake and settle
+     * promptly with `holdExpired = false` instead of sleeping until token expiry.
+     */
+    fun onHoldSettled(owner: ActivityOverlayOwner?, holdGeneration: Long) {
+        var cancelledJob: Job? = null
+        var settlePress: Press? = null
+        synchronized(lock) {
+            val current = latest ?: return
+            if (current.reported || !current.waitingForHoldExpiry) return
+            if (current.holdGeneration != holdGeneration) return
+            if (owner != null && current.owner != null && current.owner != owner) return
+            current.waitingForHoldExpiry = false
+            cancelledJob = current.timerJob
+            current.timerJob = null
+            settlePress = current
+        }
+        cancelledJob?.cancel()
+        settlePress?.let { press -> onTimerFired(press, holdExpired = false, bypassHoldWait = true) }
     }
 
     /**
@@ -324,16 +347,17 @@ import kotlinx.serialization.json.put
             onTimerFired(press, holdExpired)
         }
 
-    private fun onTimerFired(press: Press, holdExpired: Boolean) {
+    private fun onTimerFired(press: Press, holdExpired: Boolean, bypassHoldWait: Boolean = false) {
         val stillActive = synchronized(lock) { !press.reported && latest === press }
         if (!stillActive) return
 
-        if (!holdExpired) {
+        if (!holdExpired && !bypassHoldWait) {
             val holdExpiresAt = activeHoldExpiryToWaitMillis(press.owner, press.holdGeneration)
             if (holdExpiresAt != null) {
                 val waitMillis = (holdExpiresAt - nowMillis()).coerceAtLeast(0L) + afterHoldDelayMillis
                 synchronized(lock) {
                     if (!press.reported && latest === press) {
+                        press.waitingForHoldExpiry = true
                         press.timerJob = launchCheckTimer(press, waitMillis, holdExpired = true)
                     }
                 }

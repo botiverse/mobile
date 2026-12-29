@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.model.ChannelId
 import build.raft.app.model.InboxItemKind
+import build.raft.app.model.ServerId
 import build.raft.app.network.sync.SyncCoreLocalWriteOwner
 import build.raft.app.network.sync.SyncCoreViewerStateWrite
 import build.raft.app.network.sync.SyncCoreViewerWriteSource
@@ -590,5 +591,81 @@ class SharedActivityReadAllSettledTraceTest {
                 captured[1].event,
             )
         }
+    }
+
+    @Test
+    fun pendingLagPast20sSettlesPromptlyWithHoldExpiredFalseWhenIncludedArrives() = runTest {
+        val registry = ActivityReadAllPositionRegistry(nowMillis = { testScheduler.currentTime })
+        val row = activityItem("channel-1", unreadCount = 2).copy(latestActivitySeq = "100")
+        val captured = mutableListOf<CapturedSettled>()
+        var loadIndex = 0
+        val inbox =
+            object : InboxRepository {
+                override suspend fun loadInitial(serverId: ServerId, filter: InboxFilter, limit: Int): DataResult<InboxSnapshot> {
+                    loadIndex += 1
+                    return when {
+                        loadIndex == 1 ->
+                            DataResult.Content(snapshot(listOf(row), totalCount = 1, totalUnreadCount = 2))
+                        // Post-press + 3 immediate (t=0) + 5 s + 10 s (t=15 s): still pending past 20 s check.
+                        loadIndex <= 7 ->
+                            DataResult.Content(
+                                snapshot(listOf(row.copy(readAllCovered = true)), totalCount = 1, totalUnreadCount = 2)
+                                    .copy(readAllIncluded = ReadAllIncludedAnswer.Pending, readAllPositionSent = "r1.444")
+                            )
+                        // 20 s backoff step fires at t=35 s -> server confirms `included`!
+                        else ->
+                            DataResult.Content(
+                                snapshot(listOf(row.copy(unreadCount = 0)), totalCount = 1, totalUnreadCount = 0)
+                                    .copy(readAllIncluded = ReadAllIncludedAnswer.Included, readAllPositionSent = "r1.444")
+                            )
+                    }
+                }
+                override suspend fun loadMore(serverId: ServerId, filter: InboxFilter, offset: Int, limit: Int) =
+                    DataResult.Empty(EmptyReason.NoInboxItems)
+                override suspend fun markDone(channelId: ChannelId, frontier: InboxDoneFrontier) =
+                    DataResult.Content(InboxDoneResult(channelId))
+            }
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                readReceiptRepository = FakeReadReceiptRepository(inboxReadAllPosition = "r1.444"),
+                nowMillis = { testScheduler.currentTime },
+                realtimeBackgroundRefreshIntervalMillis = 0L,
+                activityReadAllTraceSink = { sid, event -> captured += CapturedSettled(sid, event) },
+                readAllPositionRegistry = registry,
+            )
+
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        store.dispatch(SharedActivityIntent.MarkAllRead)
+        runCurrent()
+
+        // Past the 20 s check while server is still `pending`: trace defers instead of firing early.
+        advanceTimeBy(25_000L)
+        runCurrent()
+        assertTrue(captured.isEmpty(), "trace must defer while serverPending is active past 20 s")
+
+        // At t=35 s, `included` arrives: trace must settle promptly with `holdExpired = false`
+        // (NOT sleep until the 10-minute token TTL and NOT report `holdExpired = true`).
+        advanceTimeBy(11_000L)
+        runCurrent()
+        assertEquals(
+            listOf(
+                ActivityReadAllSettledEvent(
+                    outcome = ActivityReadAllOutcome.Judged,
+                    wasPending = false,
+                    screenLeftover = 0,
+                    serverLeftover = 0,
+                    holdExpired = false,
+                )
+            ),
+            captured.map { it.event },
+        )
+
+        // Advancing past the 10-minute token TTL must not emit a duplicate event.
+        advanceTimeBy(620_000L)
+        runCurrent()
+        assertEquals(1, captured.size)
     }
 }

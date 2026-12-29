@@ -655,4 +655,264 @@ class SharedActivityReadAllPositionTest {
         runCurrent()
         assertEquals(1, store.state.value.totalUnreadCount)
     }
+
+    @Test
+    fun primaryOnlyPinnedIncludedDoesNotRetireWholeListPendingHold() = runTest {
+        val registry = ActivityReadAllPositionRegistry(nowMillis = { testScheduler.currentTime })
+        val quiet = activityItem("ch-quiet", unreadCount = 5).copy(latestActivitySeq = "100")
+        val busy = activityItem("ch-busy", unreadCount = 2).copy(latestActivitySeq = "101")
+        var allPhase = 0
+        val inbox =
+            object : InboxRepository {
+                override suspend fun loadInitial(serverId: ServerId, filter: InboxFilter, limit: Int): DataResult<InboxSnapshot> {
+                    if (filter == InboxFilter.Pinned) {
+                        // Primary-only scope answers `included` immediately while RW still lags for All.
+                        return DataResult.Content(
+                            snapshot(emptyList(), totalCount = 0, totalUnreadCount = 0)
+                                .copy(readAllIncluded = ReadAllIncludedAnswer.Included, readAllPositionSent = "r1.601")
+                        )
+                    }
+                    allPhase += 1
+                    return when {
+                        allPhase == 1 ->
+                            DataResult.Content(snapshot(listOf(quiet), totalCount = 1, totalUnreadCount = 40))
+                        allPhase <= 6 ->
+                            DataResult.Content(
+                                snapshot(listOf(quiet.copy(readAllCovered = true)), totalCount = 1, totalUnreadCount = 40)
+                                    .copy(readAllIncluded = ReadAllIncludedAnswer.Pending, readAllPositionSent = "r1.601")
+                            )
+                        else ->
+                            DataResult.Content(
+                                snapshot(listOf(quiet.copy(unreadCount = 0), busy), totalCount = 2, totalUnreadCount = 2)
+                                    .copy(readAllIncluded = ReadAllIncludedAnswer.Included, readAllPositionSent = "r1.601")
+                            )
+                    }
+                }
+                override suspend fun loadMore(serverId: ServerId, filter: InboxFilter, offset: Int, limit: Int) =
+                    DataResult.Empty(EmptyReason.NoInboxItems)
+                override suspend fun markDone(channelId: ChannelId, frontier: InboxDoneFrontier) =
+                    DataResult.Content(InboxDoneResult(channelId))
+            }
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                readReceiptRepository = FakeReadReceiptRepository(inboxReadAllPosition = "r1.601"),
+                nowMillis = { testScheduler.currentTime },
+                realtimeBackgroundRefreshIntervalMillis = 0L,
+                readAllPositionRegistry = registry,
+            )
+
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        store.dispatch(SharedActivityIntent.MarkAllRead)
+        runCurrent()
+        assertEquals(0, store.state.value.totalUnreadCount)
+
+        // Visit primary-only Pinned (answers `included`) then return to All (still `pending`, stale 40).
+        store.dispatch(SharedActivityIntent.SetFilter(InboxFilter.Pinned))
+        runCurrent()
+        store.dispatch(SharedActivityIntent.SetFilter(InboxFilter.All))
+        runCurrent()
+        assertEquals(0, store.state.value.totalUnreadCount, "Pinned `included` must not retire All's pending hold")
+
+        // Retry loop resumes on All and settles cleanly when `included` arrives.
+        advanceTimeBy(15_000L)
+        runCurrent()
+        assertEquals(2, store.state.value.totalUnreadCount)
+    }
+
+    @Test
+    fun pendingBackoffScheduleFollowsExactThreeImmediateThen5s10s20s30sCadence() = runTest {
+        val registry = ActivityReadAllPositionRegistry(nowMillis = { testScheduler.currentTime })
+        val row = activityItem("ch-1", unreadCount = 5).copy(latestActivitySeq = "100")
+        val postPressTimes = mutableListOf<Long>()
+        var loadIndex = 0
+        val inbox =
+            object : InboxRepository {
+                override suspend fun loadInitial(serverId: ServerId, filter: InboxFilter, limit: Int): DataResult<InboxSnapshot> {
+                    loadIndex += 1
+                    if (loadIndex > 1) postPressTimes += testScheduler.currentTime
+                    return when (loadIndex) {
+                        1 -> DataResult.Content(snapshot(listOf(row), totalCount = 1, totalUnreadCount = 5))
+                        7 -> DataResult.Error(ScreenError(code = "http_500", httpStatus = 500, retryable = true))
+                        9 ->
+                            DataResult.Content(
+                                snapshot(listOf(row.copy(unreadCount = 0)), totalCount = 1, totalUnreadCount = 0)
+                                    .copy(readAllIncluded = ReadAllIncludedAnswer.Included, readAllPositionSent = "r1.702")
+                            )
+                        else ->
+                            DataResult.Content(
+                                snapshot(listOf(row.copy(readAllCovered = true)), totalCount = 1, totalUnreadCount = 5)
+                                    .copy(readAllIncluded = ReadAllIncludedAnswer.Pending, readAllPositionSent = "r1.702")
+                            )
+                    }
+                }
+                override suspend fun loadMore(serverId: ServerId, filter: InboxFilter, offset: Int, limit: Int) =
+                    DataResult.Empty(EmptyReason.NoInboxItems)
+                override suspend fun markDone(channelId: ChannelId, frontier: InboxDoneFrontier) =
+                    DataResult.Content(InboxDoneResult(channelId))
+            }
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                readReceiptRepository = FakeReadReceiptRepository(inboxReadAllPosition = "r1.702"),
+                nowMillis = { testScheduler.currentTime },
+                realtimeBackgroundRefreshIntervalMillis = 0L,
+                readAllPositionRegistry = registry,
+            )
+
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        store.dispatch(SharedActivityIntent.MarkAllRead)
+        runCurrent()
+        advanceTimeBy(70_000L)
+        runCurrent()
+
+        assertEquals(
+            listOf(0L, 0L, 0L, 0L, 5_000L, 15_000L, 35_000L, 65_000L),
+            postPressTimes,
+            "expected post-press + 3 immediate then exact 5s -> 10s -> 20s -> 30s backoff cadence",
+        )
+        assertEquals(0, store.state.value.totalUnreadCount)
+    }
+
+    @Test
+    fun markAllReadSupersedingInFlightForegroundPullClearsSpinnerFlagsEvenIfPostWriteLoadFails() = runTest {
+        val row = activityItem("ch-1", unreadCount = 5).copy(latestActivitySeq = "100")
+        val pullGate = CompletableDeferred<Unit>()
+        var loadCall = 0
+        val inbox =
+            object : InboxRepository {
+                override suspend fun loadInitial(serverId: ServerId, filter: InboxFilter, limit: Int): DataResult<InboxSnapshot> {
+                    loadCall += 1
+                    return when (loadCall) {
+                        1 -> DataResult.Content(snapshot(listOf(row), totalCount = 1, totalUnreadCount = 5))
+                        2 -> {
+                            pullGate.await()
+                            DataResult.Content(snapshot(listOf(row), totalCount = 1, totalUnreadCount = 5))
+                        }
+                        else -> DataResult.Error(ScreenError(code = "http_500", httpStatus = 500, retryable = true))
+                    }
+                }
+                override suspend fun loadMore(serverId: ServerId, filter: InboxFilter, offset: Int, limit: Int) =
+                    DataResult.Empty(EmptyReason.NoInboxItems)
+                override suspend fun markDone(channelId: ChannelId, frontier: InboxDoneFrontier) =
+                    DataResult.Content(InboxDoneResult(channelId))
+            }
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                readReceiptRepository = FakeReadReceiptRepository(inboxReadAllPosition = "r1.803"),
+                nowMillis = { testScheduler.currentTime },
+                realtimeBackgroundRefreshIntervalMillis = 0L,
+            )
+
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertTrue(store.state.value.pullRefreshing)
+        assertTrue(store.state.value.refreshing)
+
+        store.dispatch(SharedActivityIntent.MarkAllRead)
+        runCurrent()
+        assertFalse(store.state.value.loading)
+        assertFalse(store.state.value.refreshing)
+        assertFalse(store.state.value.pullRefreshing)
+        assertFalse(store.state.value.loadingMore)
+        assertEquals(0, store.state.value.totalUnreadCount)
+    }
+
+    @Test
+    fun processActivityUnreadStoreIgnoresPreTokenAnswerAndReflectsDownwardObjectUnreadWhilePending() = runTest {
+        val registry = ActivityReadAllPositionRegistry(nowMillis = { testScheduler.currentTime })
+        val owner = ProcessActivityUnreadOwner("https://api.raft.build/api", "user-1", "server-1")
+        registry.record(owner.accountId, owner.serverId, "r1.888")
+
+        val answers =
+            ArrayDeque<DataResult<ActivityUnreadSummarySnapshot>>(
+                listOf(
+                    // 1. Pre-token response (no token sent) arriving after r1.888 was recorded -> must be ignored!
+                    DataResult.Content(
+                        ActivityUnreadSummarySnapshot(
+                            totalUnreadCount = 40,
+                            totalCount = 50,
+                            objectUnreadCount = 0,
+                            objectCount = 0,
+                            readAllIncluded = null,
+                            readAllPositionSent = null,
+                        )
+                    ),
+                    // 2. Retry with r1.888 -> pending with 2 primary object unreads
+                    DataResult.Content(
+                        ActivityUnreadSummarySnapshot(
+                            totalUnreadCount = 42,
+                            totalCount = 52,
+                            objectUnreadCount = 2,
+                            objectCount = 2,
+                            readAllIncluded = ReadAllIncludedAnswer.Pending,
+                            readAllPositionSent = "r1.888",
+                        )
+                    ),
+                    // 3. Next pending retry -> object unread drops 2 -> 1 (must reflect downward change immediately)
+                    DataResult.Content(
+                        ActivityUnreadSummarySnapshot(
+                            totalUnreadCount = 41,
+                            totalCount = 52,
+                            objectUnreadCount = 1,
+                            objectCount = 2,
+                            readAllIncluded = ReadAllIncludedAnswer.Pending,
+                            readAllPositionSent = "r1.888",
+                        )
+                    ),
+                    // 4. Server catches up -> included with 1
+                    DataResult.Content(
+                        ActivityUnreadSummarySnapshot(
+                            totalUnreadCount = 1,
+                            totalCount = 52,
+                            objectUnreadCount = 1,
+                            objectCount = 2,
+                            readAllIncluded = ReadAllIncludedAnswer.Included,
+                            readAllPositionSent = "r1.888",
+                        )
+                    ),
+                )
+            )
+        var fetchCalls = 0
+        val store =
+            ProcessActivityUnreadStore(
+                fetchSummary = { _, _ ->
+                    fetchCalls += 1
+                    if (answers.size > 1) answers.removeFirst() else answers.first()
+                },
+                ownerResolver = { if (it == "server-1") owner else null },
+                scope = backgroundScope,
+                throttleMillis = 0L,
+                nowMillis = { testScheduler.currentTime },
+                readAllPositionRegistry = registry,
+            )
+
+        store.refresh(ServerId("server-1"), reason = "test")
+        runCurrent()
+        assertEquals(1, fetchCalls)
+        assertEquals(0, store.currentProjection(ServerId("server-1")).totalUnreadCount, "pre-token response must not overwrite 0 with stale 40")
+
+        advanceTimeBy(5_000L)
+        runCurrent()
+        assertEquals(2, fetchCalls)
+        assertEquals(2, store.currentProjection(ServerId("server-1")).totalUnreadCount)
+
+        advanceTimeBy(10_000L)
+        runCurrent()
+        assertEquals(3, fetchCalls)
+        assertEquals(1, store.currentProjection(ServerId("server-1")).totalUnreadCount, "downward objectUnreadCount must apply while pending")
+
+        advanceTimeBy(20_000L)
+        runCurrent()
+        assertEquals(4, fetchCalls)
+        assertEquals(1, store.currentProjection(ServerId("server-1")).totalUnreadCount)
+    }
 }

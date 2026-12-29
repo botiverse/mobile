@@ -392,8 +392,11 @@ class RealInboxRepository(
             // A defensive attention-filter projection may remove every row in
             // a malformed/lagging page while later pages still exist. Keep
             // that page Content so the Activity store can advance the raw
-            // offset instead of terminating pagination early.
-            emptyWhen = { it.items.isEmpty() && !it.hasMore },
+            // offset instead of terminating pagination early. Likewise, keep
+            // empty pages carrying `X-Raft-Read-All-Included` (e.g. an Unread
+            // catch-up response after Mark all as read) as Content so the store
+            // observes the verdict and settles `serverPending`.
+            emptyWhen = { it.items.isEmpty() && !it.hasMore && it.readAllIncluded == null },
             errorTextDecoder = HomeNetworkResponse::inboxRouteErrorTextOrNull,
             source = "inbox",
             parseDispatcher = parseDispatcher,

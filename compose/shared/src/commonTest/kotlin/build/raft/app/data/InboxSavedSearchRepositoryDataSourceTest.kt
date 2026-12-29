@@ -1,5 +1,6 @@
 package build.raft.app.data
 
+import build.raft.app.RaftCoreInternalApi
 import build.raft.app.resolveInboxAnchorMessageId
 import build.raft.app.settings.sharedHomeSavedPermalink
 import build.raft.app.thread.toConversationOpenSourceMessageIdentity
@@ -399,6 +400,32 @@ class InboxSavedSearchRepositoryDataSourceTest {
             is DataResult.Error,
             is DataResult.NoPermission -> error("attention filter should not fail: $result")
         }
+    }
+
+    @OptIn(RaftCoreInternalApi::class)
+    @Test
+    fun emptyUnreadPageWithReadAllIncludedHeaderStaysContentAndEchoesPositionToken() = runBlocking {
+        val registry = ActivityReadAllPositionRegistry(nowMillis = { 1_000L })
+        registry.record(accountId = "user-1", serverId = "server-1", position = "r1.500")
+        val network =
+            FakeInboxNetworkClient(
+                inboxJson = """{"items":[],"hasMore":false,"totalCount":0,"totalUnreadCount":0}""",
+                inboxResponseHeaders = mapOf(RaftReadAllIncludedHeader to listOf("included")),
+            )
+        val repository =
+            RealInboxRepository(
+                sessionStore = sampleStore(),
+                networkClient = network,
+                readAllPositionRegistry = registry,
+            )
+
+        val result = repository.loadInitial(ServerId("server-1"), InboxFilter.Unread)
+
+        assertTrue(result is DataResult.Content, "empty page carrying X-Raft-Read-All-Included must stay Content, got $result")
+        assertTrue(result.data.items.isEmpty())
+        assertEquals(ReadAllIncludedAnswer.Included, result.data.readAllIncluded)
+        assertEquals("r1.500", result.data.readAllPositionSent)
+        assertEquals("r1.500", network.inboxHeaders.single()[RaftReadAllPositionHeader])
     }
 
     @Test
@@ -1151,12 +1178,14 @@ class InboxSavedSearchRepositoryDataSourceTest {
 
     private class FakeInboxNetworkClient(
         var inboxJson: String = """{"items":[]}""",
+        var inboxResponseHeaders: Map<String, List<String>> = emptyMap(),
         var savedJson: String = """{"saved":[]}""",
         var searchJson: String = """{"results":[]}""",
         var savedCheckJson: String = """{"savedIds":[]}""",
         var savedCheckResponder: ((String?) -> HomeNetworkResponse)? = null
     ) : RaftNetworkClient {
         val inboxCalls = mutableListOf<InboxCall>()
+        val inboxHeaders = mutableListOf<Map<String, String>>()
         val searchCalls = mutableListOf<SearchCall>()
         val searchHeaders = mutableListOf<Map<String, String>>()
         val saveBodies = mutableListOf<String>()
@@ -1173,7 +1202,9 @@ class InboxSavedSearchRepositoryDataSourceTest {
             serverIdOverride: ServerId?,
             bodyText: String?
         ): HomeNetworkResponse {
-            if (path.trim('/') == "messages/search") searchHeaders += headers
+            val normalized = path.trim('/')
+            if (normalized == "channels/inbox") inboxHeaders += headers
+            if (normalized == "messages/search") searchHeaders += headers
             return request(priority, path, method, query, serverIdOverride, bodyText)
         }
 
@@ -1197,7 +1228,7 @@ class InboxSavedSearchRepositoryDataSourceTest {
                             serverId = serverIdOverride?.value,
                             scope = query.firstValue("scope")
                         )
-                    ok(inboxJson)
+                    HomeNetworkResponse(code = 200, bodyText = inboxJson, responseHeaders = inboxResponseHeaders)
                 }
                 normalized == "channels/saved" && method == "GET" ->
                     ok(savedJson)

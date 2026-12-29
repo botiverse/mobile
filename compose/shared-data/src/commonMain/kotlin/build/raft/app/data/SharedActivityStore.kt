@@ -8668,7 +8668,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 foregroundResetLoadStartedAtMillis = startedAtMillis.takeIf { refresh && !effectiveBackgroundRefresh }
                 inFlightResetLoadStartedAtMillis = startedAtMillis.takeIf { refresh }
                 if (
-                    silentPullSupersededInFlight &&
+                    (silentPullSupersededInFlight || (supersedeInFlight && inFlightLoad != null)) &&
                     effectiveBackgroundRefresh &&
                     (current.loading || current.refreshing || current.headerRefreshAllowed || current.pullRefreshing || current.loadingMore)
                 ) {
@@ -9018,7 +9018,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         }
                         loadSucceeded = result is DataResult.Content || result is DataResult.Empty
                         if (result is DataResult.Content && result.data.items.isNotEmpty() && result.data.staleReason == null) {
-                            onIngestActivityPreviews?.invoke(serverId.value, userId, result.data.items)
+                            onIngestActivityPreviews?.invoke(
+                                serverId.value,
+                                userId,
+                                result.data.items.map(InboxItem::applyReadAllCoveredMark),
+                            )
                         }
                         if (readySenderProfiles == null) {
                             applyLateSenderProfiles(intent, serverId, userId, senderProfilesLoad)
@@ -9903,6 +9907,34 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             cancelReadAllPendingRetry()
             return
         }
+        // `#triage:#1019`: primary-only / subset scopes (Pinned, Saved, Artifacts, Mentions, etc.)
+        // answer for themselves only and never retire or alter the whole-list (`All`/`Unread`) hold
+        // or its pending retry loop.
+        if (!nextState.selectedFilter.isReadAllWholeListView()) {
+            return
+        }
+        val settledIncludedGeneration: Long? =
+            if (result is DataResult.Content && result.data.readAllIncluded == ReadAllIncludedAnswer.Included) {
+                synchronized(readAllTotalHoldLock) {
+                    val hold = readAllTotalHolds[owner]
+                    if (
+                        hold != null &&
+                        !hold.serverPending &&
+                        hold.position != null &&
+                        result.data.readAllPositionSent == hold.position &&
+                        (hold.resumed || readAllHoldGenerationAtRequest == hold.generation)
+                    ) {
+                        hold.generation
+                    } else {
+                        null
+                    }
+                }
+            } else {
+                null
+            }
+        if (settledIncludedGeneration != null) {
+            readAllSettledTrace.onHoldSettled(owner, settledIncludedGeneration)
+        }
         val now = nowMillis()
         val plan: Pair<Boolean, Long>? =
             synchronized(readAllTotalHoldLock) {
@@ -9924,7 +9956,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         val asksNow = hold.immediateRereads < ReadAllPendingImmediateRereads
                         if (asksNow) {
                             readAllTotalHolds[owner] = hold.copy(immediateRereads = hold.immediateRereads + 1)
-                            true to nextReadAllPendingRereadDelayMillis(0)
+                            true to nextReadAllPendingRereadDelayMillis(hold.pendingBackoffAttempt)
                         } else {
                             val delayMs = nextReadAllPendingRereadDelayMillis(hold.pendingBackoffAttempt)
                             readAllTotalHolds[owner] = hold.copy(pendingBackoffAttempt = hold.pendingBackoffAttempt + 1)
@@ -9958,12 +9990,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
         val (asksNow, fallbackDelayMillis) = plan
         armReadAllPendingTimer(owner, fallbackDelayMillis)
-        if (asksNow && !activitySurfaceHidden && overlayOwner(_state.value) == owner) {
+        if (asksNow && overlayOwner(_state.value) == owner) {
             val reconcileJob =
                 synchronized(realtimeOwnerLock) {
-                    scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
+                    if (surfaceHiddenLocked()) null else scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
                 }
-            reconcileJob.start()
+            reconcileJob?.start()
         }
     }
 
@@ -9975,7 +10007,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     scope.launch {
                         if (delayMillis > 0L) delay(delayMillis)
                         val self = currentCoroutineContext()[Job]
-                        val nextDelay =
+                        // Single writer: `settleReadAllPending` advances `pendingBackoffAttempt`;
+                        // the timer only peeks the current backoff step for its watchdog re-arm.
+                        val nextWatchdogDelay =
                             synchronized(readAllTotalHoldLock) {
                                 if (readAllPendingRetryJob !== self) return@synchronized null
                                 val hold = readAllTotalHolds[owner]
@@ -9988,24 +10022,27 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                     readAllPendingRetryJob = null
                                     return@synchronized null
                                 }
-                                val wait = nextReadAllPendingRereadDelayMillis(hold.pendingBackoffAttempt)
-                                readAllTotalHolds[owner] = hold.copy(pendingBackoffAttempt = hold.pendingBackoffAttempt + 1)
-                                wait
+                                nextReadAllPendingRereadDelayMillis(hold.pendingBackoffAttempt)
                             } ?: return@launch
-                        if (overlayOwner(_state.value) != owner) {
+                        val currentState = _state.value
+                        if (overlayOwner(currentState) != owner || !currentState.selectedFilter.isReadAllWholeListView()) {
                             cancelReadAllPendingRetry()
                             return@launch
                         }
-                        // Re-arm the next backoff step before launching so a dropped/failed
-                        // background read still wakes again while `serverPending` stays true.
-                        armReadAllPendingTimer(owner, nextDelay, callerJob = self)
-                        if (!activitySurfaceHidden) {
-                            val reconcileJob =
-                                synchronized(realtimeOwnerLock) {
-                                    scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
-                                }
-                            reconcileJob.start()
+                        val reconcileJob =
+                            synchronized(realtimeOwnerLock) {
+                                if (surfaceHiddenLocked()) null else scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
+                            }
+                        if (reconcileJob == null) {
+                            // Surface is hidden: pause retries without burning backoff steps; the
+                            // visibility refresh on return carries the live token and resumes if needed.
+                            cancelReadAllPendingRetry()
+                            return@launch
                         }
+                        // Re-arm a watchdog before starting so a skipped/dropped reconcile still
+                        // wakes again while `serverPending` stays true.
+                        armReadAllPendingTimer(owner, nextWatchdogDelay, callerJob = self)
+                        reconcileJob.start()
                     }
                 old
             }
@@ -10211,6 +10248,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         readAllHold != null &&
                             !readAllHold.resumed &&
                             nowMillis() < readAllHold.expiresAtMillis
+                    val wholeListView = current.selectedFilter.isReadAllWholeListView()
                     val canonicalUnreadCount =
                         when {
                             append && readAllHold != null &&
@@ -10228,11 +10266,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 current.totalUnreadCount
                             }
                             !append && serverReadAllVerdict == ReadAllIncludedAnswer.Included && readAllHold != null -> {
-                                // `#triage:#1019`: the server confirms this answer includes the
-                                // Mark all as read press; retire the current hold (keeping the
-                                // token for its 10-minute TTL in case a later read hits lag) and
-                                // take served totals verbatim.
-                                markReadAllTotalHoldIncluded(owner, readAllHold.generation)
+                                // `#triage:#1019`: only a whole-list view (`All` / `Unread`) retires
+                                // the whole-list hold; primary-only / subset scopes (`Pinned`,
+                                // `Saved`, `Artifacts`, etc.) speak for their own answer only.
+                                if (wholeListView) {
+                                    markReadAllTotalHoldIncluded(owner, readAllHold.generation)
+                                }
                                 if (realtimeReconcile.preserveTotalUnreadFloor) {
                                     maxOf(current.totalUnreadCount, adjustedCanonicalUnreadCount)
                                 } else {
@@ -10244,23 +10283,27 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 // the press yet. Hold past 90 s (up to the 10-minute token TTL),
                                 // keeping any uncovered post-press rows on top of held totals.
                                 val ownBase = if (readAllHold.resumed) 0 else current.totalUnreadCount
-                                markReadAllTotalHoldServerPending(
-                                    owner = owner,
-                                    generation = readAllHold.generation,
-                                    positionExpiresAtMillis = readAllHold.positionExpiresAtMillis,
-                                )
+                                if (wholeListView) {
+                                    markReadAllTotalHoldServerPending(
+                                        owner = owner,
+                                        generation = readAllHold.generation,
+                                        positionExpiresAtMillis = readAllHold.positionExpiresAtMillis,
+                                    )
+                                }
                                 maxOf(ownBase, listedConversationUnread)
                             }
                             !append && legacyHoldActive &&
                                 (readAllHold!!.pending || pageItems.suppressedUnreadCount > 0) -> {
                                 // Fallback when server flag is off / verdict is `unknown` / older server:
                                 // keep the 90 s time-limited hold until the write catches up.
-                                clearReadAllTotalHoldServerPending(owner, readAllHold.generation)
+                                if (wholeListView) {
+                                    clearReadAllTotalHoldServerPending(owner, readAllHold.generation)
+                                }
                                 markReadAllTotalHoldKeptServerAnswer(owner, readAllHold.generation)
                                 current.totalUnreadCount
                             }
                             else -> {
-                                if (!append && readAllHold != null && !answerPredatesNewestPress) {
+                                if (!append && wholeListView && readAllHold != null && !answerPredatesNewestPress) {
                                     clearReadAllTotalHoldServerPending(owner, readAllHold.generation)
                                     if (!readAllHold.pending && pageItems.suppressedUnreadCount == 0 && !readAllHold.resumed) {
                                         clearReadAllTotalHold(owner, readAllHold.generation)

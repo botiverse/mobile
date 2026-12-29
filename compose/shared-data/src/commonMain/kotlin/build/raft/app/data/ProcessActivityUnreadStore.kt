@@ -828,12 +828,11 @@ import kotlinx.coroutines.sync.withLock
                         if (result is DataResult.Content) {
                             val currentReadAllToken =
                                 readAllPositionRegistry.currentToken(owner.accountId, owner.serverId)
+                            val answerPredatesReadAllToken =
+                                currentReadAllToken != null &&
+                                    result.data.readAllPositionSent != currentReadAllToken
                             val readAllVerdict =
-                                if (
-                                    result.data.readAllPositionSent != null &&
-                                    currentReadAllToken != null &&
-                                    result.data.readAllPositionSent == currentReadAllToken
-                                ) {
+                                if (!answerPredatesReadAllToken && currentReadAllToken != null) {
                                     result.data.readAllIncluded
                                 } else {
                                     null
@@ -841,24 +840,30 @@ import kotlinx.coroutines.sync.withLock
                             val rawUnread = result.data.totalUnreadCount.coerceAtLeast(0)
                             val rawTotal = result.data.totalCount.coerceAtLeast(0)
                             val isFreshSummary = result.data.staleReason == null
-                            if (readAllVerdict == ReadAllIncludedAnswer.Pending && currentReadAllToken != null) {
+                            if (answerPredatesReadAllToken && currentReadAllToken != null) {
+                                // `#triage:#1019`: this `limit=1` fetch started before the newest
+                                // read-all token was recorded (e.g. during a 202 frontier poll) or
+                                // carried an older press's token. Ignore its pre-token count and
+                                // schedule a re-read carrying the current token.
+                                if (entry.readAllPendingToken != currentReadAllToken) {
+                                    entry.readAllPendingToken = currentReadAllToken
+                                    entry.readAllPendingRetryAttempt = 0
+                                }
+                                scheduleReadAllPendingRetryLocked(owner, entry, currentReadAllToken)
+                            } else if (readAllVerdict == ReadAllIncludedAnswer.Pending && currentReadAllToken != null) {
                                 // `#triage:#1019`: the server explicitly says this read-model
                                 // snapshot does not include the Mark all as read press yet. Keep
                                 // our held conversation unread + authoritative primary object
-                                // unread, and keep re-reading until `included` or token expiry.
+                                // unread (allowing downward object-unread updates), and keep
+                                // re-reading until `included` or token expiry.
                                 val isNewPress = entry.readAllPendingToken != currentReadAllToken
                                 if (isNewPress) {
                                     entry.readAllPendingToken = currentReadAllToken
                                     entry.readAllPendingRetryAttempt = 0
                                 }
                                 val objectUnread = result.data.objectUnreadCount.coerceAtLeast(0)
-                                val heldUnread =
-                                    when {
-                                        isNewPress && entry.latestFactUnread == null -> objectUnread
-                                        entry.projection.hasValue ->
-                                            maxOf(entry.projection.totalUnreadCount.coerceAtLeast(0), objectUnread)
-                                        else -> objectUnread
-                                    }
+                                val heldConversationUnread = (entry.latestFactUnread ?: 0).coerceAtLeast(0)
+                                val heldUnread = maxOf(heldConversationUnread, objectUnread)
                                 entry.projection =
                                     entry.projection.copy(
                                         totalUnreadCount = heldUnread,
@@ -967,9 +972,16 @@ import kotlinx.coroutines.sync.withLock
                         publish(owner, entry)
                         // `#wg-rbac:#146`: never persist a cold-start `X-Raft-Stale` summary to disk,
                         // or restarting the app would hydrate stale counts without a stale flag.
+                        val currentReadAllTokenForPersist =
+                            readAllPositionRegistry.currentToken(owner.accountId, owner.serverId)
+                        val isPreTokenSummary =
+                            result is DataResult.Content &&
+                                currentReadAllTokenForPersist != null &&
+                                result.data.readAllPositionSent != currentReadAllTokenForPersist
                         if (
                             (result is DataResult.Content &&
                                 result.data.staleReason == null &&
+                                !isPreTokenSummary &&
                                 result.data.readAllIncluded != ReadAllIncludedAnswer.Pending) ||
                             result is DataResult.Empty
                         ) {
