@@ -680,6 +680,15 @@ const val COMPUTER_ALLOWED_USERS_FEATURE_FLAG_KEY: String = "computer_allowed_us
  */
 const val TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY: String = "task_dependencies_write"
 
+/**
+ * Working tab in a channel's Tasks panel (`#wg-task-v2:#47`, botiverse/slock `#20276`,
+ * `CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or missing
+ * evaluates false; non-last-known; not client-default-on). When OFF, the channel Tasks panel
+ * omits the Working segment, coerces any selected Working scope to All, and sends zero
+ * `GET /api/conversations/working-now` requests.
+ */
+const val CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY: String = "channel_working_now_v0"
+
 val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY,
     MOBILE_THREAD_PAGE_SIZE_FEATURE_FLAG_KEY,
@@ -793,6 +802,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     COMPUTER_ALLOWED_USERS_FEATURE_FLAG_KEY,
     // Task dependencies add gate (#wg-mobile-sync:#615, slock #19962/#19969, default OFF).
     TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY,
+    // Working tab in a channel's Tasks panel (#wg-task-v2:#47, slock #20276, default OFF).
+    CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY,
 )
 
 /**
@@ -1596,6 +1607,15 @@ class SharedServerFeatureFlags(
      */
     fun isTaskDependenciesWriteEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY)
+
+    /**
+     * Working tab in a channel's Tasks panel (`#wg-task-v2:#47`, botiverse/slock `#20276`,
+     * `CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or missing
+     * evaluates false). When OFF, the channel Tasks panel shows no Working segment and sends zero
+     * `GET /api/conversations/working-now` requests.
+     */
+    fun isChannelWorkingNowEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY)
 
     /**
      * Activity 1-line latest reply preview under channel/DM rows (`#wg-mobile-sync:#556`,

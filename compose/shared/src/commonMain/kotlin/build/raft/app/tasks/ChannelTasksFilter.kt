@@ -118,6 +118,7 @@ internal object ChannelTasksFilterTags {
     const val Scope = "channel-tasks-scope"
     const val ScopeAll = "channel-tasks-filter-all"
     const val ScopeForMe = "channel-tasks-filter-mine"
+    const val ScopeWorking = "channel-tasks-filter-working"
     const val FilterButton = "channel-tasks-filter"
     const val ChipsRow = "channel-tasks-filter-chips"
     const val ChipAssignee = "channel-tasks-filter-chip-assignee"
@@ -290,6 +291,8 @@ internal fun ChannelTasksToolbarAndChips(
     viewerIdentityId: String?,
     serverId: String?,
     horizontalPadding: Dp,
+    workingEnabled: Boolean = false,
+    workingCount: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
@@ -303,8 +306,16 @@ internal fun ChannelTasksToolbarAndChips(
         } else {
             filterButtonLabel
         }
-    val scopeAriaLabel = stringResource(Res.string.tasks_side_panel_scope_label)
+    val scopeAriaLabel =
+        stringResource(
+            if (workingEnabled) {
+                Res.string.tasks_side_panel_scope_label_with_working
+            } else {
+                Res.string.tasks_side_panel_scope_label
+            },
+        )
     val inPlacePopover = raftComboboxPickerInPlace()
+    val isWorkingScope = workingEnabled && scope == ChannelTasksScope.Working
 
     Column(
         modifier =
@@ -347,40 +358,52 @@ internal fun ChannelTasksToolbarAndChips(
                         onClick = { onSelectScope(ChannelTasksScope.ForMe) },
                         modifier = Modifier.testTag(ChannelTasksFilterTags.ScopeForMe),
                     )
+                    if (workingEnabled) {
+                        RaftSegment(
+                            text = stringResource(Res.string.tasks_side_panel_working),
+                            count = workingCount.takeIf { it > 0 }?.toString(),
+                            selected = scope == ChannelTasksScope.Working,
+                            onClick = { onSelectScope(ChannelTasksScope.Working) },
+                            modifier = Modifier.testTag(ChannelTasksFilterTags.ScopeWorking),
+                        )
+                    }
                 }
             }
-            Box {
-                RaftPickerTriggerButton(
-                    text = filterButtonLabel,
-                    onClick = { onFilterOpenChange(!filterOpen) },
-                    hasValue = false,
-                    leadingIcon = { RaftContentLucideIcon(RaftLucideIconName.ListFilter, size = 14.dp) },
-                    modifier =
-                        Modifier
-                            .testTag(ChannelTasksFilterTags.FilterButton)
-                            .semantics { contentDescription = filterButtonA11y },
-                )
-                if (inPlacePopover) {
-                    ChannelTasksFilterPopover(
-                        expanded = filterOpen,
-                        onDismiss = { onFilterOpenChange(false) },
-                        assigneeOptions = assigneeOptions,
-                        creatorOptions = creatorOptions,
-                        selectedAssigneeIds = selectedAssigneeIds,
-                        selectedCreatorIds = selectedCreatorIds,
-                        onToggleAssignee = onToggleAssignee,
-                        onClearAssignees = onClearAssignees,
-                        onToggleCreator = onToggleCreator,
-                        onClearCreators = onClearCreators,
-                        membersByIdentityId = membersByIdentityId,
-                        viewerIdentityId = viewerIdentityId,
-                        serverId = serverId,
+            if (!isWorkingScope) {
+                Box {
+                    RaftPickerTriggerButton(
+                        text = filterButtonLabel,
+                        onClick = { onFilterOpenChange(!filterOpen) },
+                        hasValue = false,
+                        leadingIcon = { RaftContentLucideIcon(RaftLucideIconName.ListFilter, size = 14.dp) },
+                        modifier =
+                            Modifier
+                                .testTag(ChannelTasksFilterTags.FilterButton)
+                                .semantics { contentDescription = filterButtonA11y },
                     )
+                    if (inPlacePopover) {
+                        ChannelTasksFilterPopover(
+                            expanded = filterOpen,
+                            onDismiss = { onFilterOpenChange(false) },
+                            assigneeOptions = assigneeOptions,
+                            creatorOptions = creatorOptions,
+                            selectedAssigneeIds = selectedAssigneeIds,
+                            selectedCreatorIds = selectedCreatorIds,
+                            onToggleAssignee = onToggleAssignee,
+                            onClearAssignees = onClearAssignees,
+                            onToggleCreator = onToggleCreator,
+                            onClearCreators = onClearCreators,
+                            membersByIdentityId = membersByIdentityId,
+                            viewerIdentityId = viewerIdentityId,
+                            serverId = serverId,
+                        )
+                    }
                 }
             }
         }
 
-        if (appliedFieldCount > 0) {
+        // Assignee and Creator are a task's: Working lists agents (threads as well as tasks), so neither narrows it.
+        if (!isWorkingScope && appliedFieldCount > 0) {
             ChannelTasksFilterChipsRow(
                 assigneeOptions = assigneeOptions,
                 creatorOptions = creatorOptions,
@@ -394,7 +417,7 @@ internal fun ChannelTasksToolbarAndChips(
         }
     }
 
-    if (!inPlacePopover && filterOpen) {
+    if (!inPlacePopover && filterOpen && !isWorkingScope) {
         ChannelTasksFilterSheet(
             onDismiss = { onFilterOpenChange(false) },
             assigneeOptions = assigneeOptions,

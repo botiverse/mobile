@@ -30,6 +30,8 @@ import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
+import build.raft.app.model.TaskId
+import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.settings.openRaftUpgradeDialog
 import build.raft.app.settings.openSettingsBillingPage
@@ -486,6 +488,12 @@ internal class ThreadRouteEventHandler(
                 action == "openMessageThread" && !itemId.isNullOrBlank() -> {
                     handleOpenMessageThread(itemId)
                 }
+                action == "openWorkingThread" && !itemId.isNullOrBlank() -> {
+                    handleOpenWorkingThread(itemId)
+                }
+                action == "openWorkingTask" && !itemId.isNullOrBlank() -> {
+                    handleOpenWorkingTask(itemId)
+                }
                 action == "followMessageThread" && !itemId.isNullOrBlank() -> {
                     handleFollowMessageThread(itemId)
                 }
@@ -820,6 +828,67 @@ internal class ThreadRouteEventHandler(
                     }
     }
 
+    private fun handleOpenWorkingThread(itemId: String): Unit = run ThreadPageContent@{
+        if (threadMessageOpenIgnoredForSurface(renderedThread.surfaceKind, renderedThread.channelKind)) {
+            bridge.log(
+                "thread_reply_open result=ignored_already_in_reply_thread " +
+                    "messageId=$itemId instance=${renderedThread.instanceId}"
+            )
+            return@ThreadPageContent
+        }
+        val parentMessage = renderedTimelineSlice.threadActionMessage(itemId, linkedTasksProjection)
+        if (parentMessage != null) {
+            handleOpenMessageThread(itemId)
+            return@ThreadPageContent
+        }
+        val parentChannelId = renderedThread.replyParentChannelIdForNestedOpen()
+        val knownThreadChannelId = replyMetadataByParentId[itemId]?.threadChannelId
+        val loadingPayload =
+            renderedThread.replyThreadLoadingPayload(
+                parentMessageId = itemId,
+                parentChannelId = parentChannelId,
+                threadChannelId = knownThreadChannelId,
+            )
+        bridge.log(
+            "thread_reply_open action=working_now parentChannelId=${loadingPayload.parentChannelId.orEmpty()} " +
+                "parentMessageId=$itemId knownThreadChannelId=${knownThreadChannelId.orEmpty()} " +
+                "loadingInstance=${loadingPayload.resolveThreadRouteIdentity().instanceKey}"
+        )
+        onOpenThreadPayload(loadingPayload)
+    }
+
+    private fun handleOpenWorkingTask(itemId: String) {
+        val loaded = linkedTasksProjection.taskById(itemId)
+        if (loaded != null) {
+            openCanonicalTask(loaded, "working_now")
+            return
+        }
+        val server = currentServerId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId)
+        if (server == null) {
+            bridge.toast(unableToOpenTaskLabel)
+            return
+        }
+        coroutineScope.launch {
+            when (val result = tasksDataSource.openTaskConversation(server, TaskId(itemId))) {
+                is DataResult.Content -> {
+                    val stub =
+                        TaskSummary(
+                            id = TaskId(itemId),
+                            title = "",
+                            status = TaskStatus.InProgress,
+                            channelId = taskChannelId,
+                            channelType = renderedThread.channelKind,
+                            updatedAtLabel = "",
+                            conversationChannelId = result.data.conversationChannelId,
+                            conversationAnchored = true,
+                        )
+                    openCanonicalTask(stub, "working_now")
+                }
+                else -> bridge.toast(unableToOpenTaskLabel)
+            }
+        }
+    }
+
     private fun handleOpenMessageThread(itemId: String): Unit = run ThreadPageContent@{
                     if (threadMessageOpenIgnoredForSurface(renderedThread.surfaceKind, renderedThread.channelKind)) {
                         bridge.log(
@@ -1143,6 +1212,8 @@ private fun String.cancelsInFlightMarkdownRefOpen(): Boolean =
         "openFileSource",
         "openSelectMessageText",
         "openMessageThread",
+        "openWorkingThread",
+        "openWorkingTask",
         "openParentMessage",
         "openChannelSearch",
         "openCommentHost",

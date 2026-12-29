@@ -2397,6 +2397,11 @@
     <string name="tasks_filter_assigned_to_me">Assigned to me</string>
     <string name="tasks_side_panel_for_me">For me</string>
     <string name="tasks_side_panel_scope_label">Show all tasks or only tasks assigned to you</string>
+    <string name="tasks_side_panel_scope_label_with_working">Show all tasks, only tasks assigned to you, or what agents are working on now</string>
+    <string name="tasks_side_panel_working">Working</string>
+    <string name="tasks_side_panel_working_task">Task</string>
+    <string name="tasks_side_panel_empty_working">No agent is working here right now</string>
+    <string name="tasks_side_panel_working_failed">Couldn't load what agents are working on</string>
     <string name="tasks_side_panel_empty_mine">Nothing is waiting on you</string>
     <string name="tasks_filter_menu_button">Filter</string>
     <string name="tasks_filter_menu_button_applied">Filter, %1$d applied</string>

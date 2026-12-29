@@ -48,9 +48,18 @@ import build.raft.app.SharedThreadComposerDraftProjection
 import build.raft.app.components.RaftAnchoredMetaChip
 import build.raft.app.base.Utils
 import build.raft.app.data.ArtifactLinkTarget
+import build.raft.app.data.CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY
+import build.raft.app.data.ChannelWorkingNowChannelState
 import build.raft.app.data.WORKSPACE_ARTIFACTS_FEATURE_FLAG_KEY
 import build.raft.app.data.artifactWebUrl
+import build.raft.app.data.channelWorkingBusyKey
+import build.raft.app.data.channelWorkingHasMissingTask
 import build.raft.app.data.rememberServerFeatureLatched
+import build.raft.app.model.MemberKind
+import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
+import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map as flowMap
 import build.raft.app.data.ScreenLoadState
 import build.raft.app.data.RaftEventBus
 import build.raft.app.data.map
@@ -882,7 +891,14 @@ internal fun ThreadTasksTab(
     taskWritesEnabled: Boolean = true,
     draftProjection: SharedThreadComposerDraftProjection = SharedThreadComposerDraftProjection.Empty,
     timeContext: RaftTimeContext? = null,
+    routeActive: Boolean = true,
+    hostForeground: Boolean = true,
+    storeScope: RaftShellStoreScope? = null,
+    memberAvatarResolver: RaftMemberAvatarResolver? = null,
+    agentStatusResolver: RaftAgentStatusResolver? = null,
     onOpenTask: (TaskSummary) -> Unit,
+    onOpenWorkingTaskId: ((String) -> Unit)? = null,
+    onOpenWorkingThread: ((String) -> Unit)? = null,
     onIntent: (SharedTasksRouteIntent) -> Unit
 ) {
     val pendingTasksState = remember { TasksUiState(ScreenLoadState.Loading) }
@@ -909,6 +925,118 @@ internal fun ThreadTasksTab(
             tasksViewModel?.dispatch(SharedTasksRouteIntent.StopObservingFreshness(tasksFreshnessToken))
         }
     }
+    // Working tab (channel_working_now_v0, #wg-task-v2:#47): flag-gated, foreground & visible only.
+    val sharedStores = RaftSharedStoreRegistry.currentOrNull()
+    val workingFlagRevision by
+        remember(sharedStores) {
+            sharedStores?.serverFeatureFlags?.snapshotRevision
+        }?.collectAsState() ?: remember { mutableStateOf(0L) }
+    val workingOverrideRevision by
+        ProcessDiagnosticFeatureFlagOverrides.registry
+            .revisionFor(CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY)
+            .collectAsState()
+    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+    val channelWorkingNowEnabled =
+        remember(sharedStores, cleanServerId, workingFlagRevision, workingOverrideRevision) {
+            cleanServerId != null && sharedStores?.serverFeatureFlags?.isChannelWorkingNowEnabled(ServerId(cleanServerId)) == true
+        }
+    val workingStore =
+        remember(sharedStores, storeScope) {
+            if (sharedStores != null && storeScope != null) {
+                sharedStores.channelWorkingNowStore(storeScope)
+            } else {
+                null
+            }
+        }
+    val serverMembersStore =
+        remember(sharedStores, storeScope) {
+            if (sharedStores != null && storeScope != null) {
+                sharedStores.serverMembersStore(storeScope)
+            } else {
+                sharedStores?.serverMembersStore
+            }
+        }
+    val workingVisible = active && routeActive && hostForeground
+    val workingToken = remember { Any() }
+    val latestTasksState by rememberUpdatedState(state)
+    val latestOnIntent by rememberUpdatedState(onIntent)
+    val channelAgentIds =
+        remember(identityOptions) {
+            identityOptions
+                .asSequence()
+                .filter { it.kind == MemberKind.Agent }
+                .map { it.id.value }
+                .distinct()
+                .toList()
+        }
+    val latestChannelAgentIds by rememberUpdatedState(channelAgentIds)
+    DisposableEffect(workingStore, workingToken, cleanServerId, channelId, channelWorkingNowEnabled) {
+        if (channelWorkingNowEnabled && workingStore != null && cleanServerId != null) {
+            val initialBusyKey =
+                serverMembersStore?.let { store ->
+                    val sid = ServerId(cleanServerId)
+                    channelWorkingBusyKey(latestChannelAgentIds) { id ->
+                        store.currentMemberStatus(sid, id)?.status
+                    }
+                }
+            workingStore.acquire(
+                token = workingToken,
+                serverId = cleanServerId,
+                channelId = channelId.value,
+                visible = workingVisible,
+                initialBusyKey = initialBusyKey,
+                onRowsLoaded = { rows ->
+                    val loadedTaskIds =
+                        when (val loadState = latestTasksState.loadState) {
+                            is ScreenLoadState.Content -> loadState.data.tasks.mapTo(HashSet()) { it.id.value }
+                            is ScreenLoadState.Empty -> emptySet()
+                            else -> null
+                        }
+                    if (loadedTaskIds != null && channelWorkingHasMissingTask(rows, loadedTaskIds)) {
+                        latestOnIntent(SharedTasksRouteIntent.CatchUp)
+                    }
+                },
+            )
+        }
+        onDispose {
+            workingStore?.release(workingToken)
+        }
+    }
+    LaunchedEffect(workingStore, workingToken, workingVisible, channelWorkingNowEnabled) {
+        if (channelWorkingNowEnabled) {
+            workingStore?.setVisible(workingToken, workingVisible)
+        }
+    }
+    LaunchedEffect(workingStore, serverMembersStore, cleanServerId, channelId, channelAgentIds, channelWorkingNowEnabled, workingVisible) {
+        if (!channelWorkingNowEnabled || !workingVisible || workingStore == null || serverMembersStore == null || cleanServerId == null || channelAgentIds.isEmpty()) {
+            return@LaunchedEffect
+        }
+        val sid = ServerId(cleanServerId)
+        serverMembersStore
+            .serverMemberStatusSnapshotFlow(sid)
+            .flowMap {
+                channelWorkingBusyKey(channelAgentIds) { id ->
+                    serverMembersStore.currentMemberStatus(sid, id)?.status
+                }
+            }
+            .distinctUntilChanged()
+            .collect { busyKey ->
+                workingStore.onBusyKeyChanged(cleanServerId, channelId.value, busyKey)
+            }
+    }
+    val workingState =
+        if (channelWorkingNowEnabled && workingStore != null && cleanServerId != null) {
+            key(workingStore, cleanServerId, channelId.value) {
+                val initial = remember { workingStore.state.value.forChannel(cleanServerId, channelId.value) }
+                remember {
+                    workingStore.state
+                        .flowMap { it.forChannel(cleanServerId, channelId.value) }
+                        .distinctUntilChanged()
+                }.collectAsState(initial).value
+            }
+        } else {
+            ChannelWorkingNowChannelState()
+        }
     // Every task here is this channel's: one answer for all of them.
     val canWriteTaskChannel: (ChannelId?) -> Boolean = remember(taskWritesEnabled) { { taskWritesEnabled } }
     val viewerUserId = LocalThreadActionCardSpecHost.current.viewerUserId
@@ -928,6 +1056,23 @@ internal fun ThreadTasksTab(
         } else {
             null
         },
+        channelWorkingNowEnabled = channelWorkingNowEnabled,
+        channelWorkingNowState = workingState,
+        onOpenWorkingTask =
+            if (openTaskEnabled) {
+                { taskId, task ->
+                    if (task != null) {
+                        onOpenTask(task)
+                    } else {
+                        onOpenWorkingTaskId?.invoke(taskId)
+                    }
+                }
+            } else {
+                null
+            },
+        onOpenWorkingThread = onOpenWorkingThread,
+        memberAvatarResolver = memberAvatarResolver,
+        agentStatusResolver = agentStatusResolver,
         onIntent = onIntent
     )
     }

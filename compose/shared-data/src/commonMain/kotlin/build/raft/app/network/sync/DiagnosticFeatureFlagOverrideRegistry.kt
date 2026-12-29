@@ -3,6 +3,7 @@ package build.raft.app.network.sync
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.data.ACTIVITY_PINS_FEATURE_FLAG_KEY
+import build.raft.app.data.CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY
 import build.raft.app.data.MENTION_NICKNAMES_FEATURE_FLAG_KEY
 import build.raft.app.data.TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY
 import build.raft.app.data.ACTIVITY_REPLY_LINE_FEATURE_FLAG_KEY
@@ -535,6 +536,12 @@ class DiagnosticFeatureFlagOverrideRegistry(
                 nowMillis = nowMillis,
                 expiryScheduler = expiryScheduler,
                 onChanged = { bumpRevision(TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY) },
+            ),
+            ServerExactDiagnosticFeatureFlagConsumer(
+                key = CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY,
+                nowMillis = nowMillis,
+                expiryScheduler = expiryScheduler,
+                onChanged = { bumpRevision(CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY) },
             ),
         ).associateBy { it.key }
 
