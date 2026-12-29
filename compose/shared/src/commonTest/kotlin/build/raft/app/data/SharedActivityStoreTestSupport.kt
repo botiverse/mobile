@@ -156,6 +156,7 @@ internal fun activityStore(
     readAllLeftoverAfterHoldMillis: Long = ActivityReadAllLeftoverAfterHoldMillis,
     activityPinsStore: SharedActivityPinsStore? = null,
     channelEntityStore: SharedChannelEntityStore? = null,
+    readAllPositionRegistry: ActivityReadAllPositionRegistry = ActivityReadAllPositionRegistry(nowMillis = nowMillis),
 ): SharedActivityStore =
     SharedActivityStore(
         authStore = authStore,
@@ -231,6 +232,7 @@ internal fun activityStore(
         readAllLeftoverAfterHoldMillis = readAllLeftoverAfterHoldMillis,
         activityPinsStore = activityPinsStore,
         channelEntityStore = channelEntityStore,
+        readAllPositionRegistry = readAllPositionRegistry,
     )
 
 internal class FakeInboxRepository(
@@ -291,6 +293,7 @@ internal class FakeReadReceiptRepository(
         ReadReceiptResult(channelId = channelId, unreadCount = 1)
     },
     private val onInboxReadAll: suspend (serverId: ServerId, clientRequestId: String?) -> Unit = { _, _ -> },
+    private val inboxReadAllPosition: String? = null,
 ) : ReadReceiptRepository {
     val readAllChannelIds = mutableListOf<ChannelId>()
     val unreadChannelIds = mutableListOf<ChannelId>()
@@ -324,10 +327,11 @@ internal class FakeReadReceiptRepository(
         inboxReadAllRequestIds += serverId to clientRequestId
         onInboxReadAll(serverId, clientRequestId)
         pendingInboxReadAllResult?.let { return it.await() }
-        return DataResult.Content(ReadReceiptResult())
+        return DataResult.Content(ReadReceiptResult(readAllPosition = inboxReadAllPosition))
     }
 
     var frontierPollResponder: (suspend (ServerId, String, Long) -> Boolean?)? = null
+    var frontierResultResponder: (suspend (ServerId, String, Long) -> ReadMutationFrontierResult?)? = null
     val frontierPollCalls = mutableListOf<Triple<ServerId, String, Long>>()
 
     override suspend fun checkReadMutationTerminal(
@@ -337,6 +341,20 @@ internal class FakeReadReceiptRepository(
     ): Boolean? {
         frontierPollCalls += Triple(serverId, mutationId, authoritySeq)
         return frontierPollResponder?.invoke(serverId, mutationId, authoritySeq)
+    }
+
+    override suspend fun checkReadMutationFrontier(
+        serverId: ServerId,
+        mutationId: String,
+        authoritySeq: Long,
+    ): ReadMutationFrontierResult? {
+        frontierResultResponder?.let { responder ->
+            frontierPollCalls += Triple(serverId, mutationId, authoritySeq)
+            return responder(serverId, mutationId, authoritySeq)
+        }
+        return checkReadMutationTerminal(serverId, mutationId, authoritySeq)?.let { terminal ->
+            ReadMutationFrontierResult(terminal = terminal, readAllPosition = null)
+        }
     }
 }
 

@@ -66,10 +66,12 @@ class SharedActivityReadAllSettledTraceTest {
             ActivityReadAllSettledEvent(
                 outcome = ActivityReadAllOutcome.NotJudged,
                 wasPending = false,
+                notJudgedReason = ActivityReadAllNotJudgedReason.FilteredView,
             ).toTraceAttrs()
-        assertEquals(setOf("outcome", "was_pending"), notJudged.keys)
+        assertEquals(setOf("outcome", "was_pending", "not_judged_reason"), notJudged.keys)
         assertEquals("not_judged", notJudged["outcome"]?.jsonPrimitive?.content)
         assertEquals(false, notJudged["was_pending"]?.jsonPrimitive?.boolean)
+        assertEquals("filtered_view", notJudged["not_judged_reason"]?.jsonPrimitive?.content)
 
         val writeFailed =
             ActivityReadAllSettledEvent(
@@ -412,13 +414,62 @@ class SharedActivityReadAllSettledTraceTest {
             advanceTimeBy(30_000L)
             runCurrent()
             assertEquals(
-                listOf(ActivityReadAllSettledEvent(outcome = ActivityReadAllOutcome.NotJudged, wasPending = false)),
+                listOf(
+                    ActivityReadAllSettledEvent(
+                        outcome = ActivityReadAllOutcome.NotJudged,
+                        wasPending = false,
+                        notJudgedReason = ActivityReadAllNotJudgedReason.ServerChanged,
+                    )
+                ),
                 captured.map { it.event },
             )
             assertEquals("server-1", captured.single().serverId)
         }
 
-        // 3. Press on non-All filter (Unread) -> not_judged.
+        // 3a. Press on Unread filter (including switching back to All within 20 s) -> judged (#triage:#1019 / #triage:#1055).
+        run {
+            val captured = mutableListOf<CapturedSettled>()
+            val store =
+                activityStore(
+                    scope = backgroundScope,
+                    inboxRepository =
+                        FakeInboxRepository(
+                            listOf(
+                                snapshot(listOf(row), totalCount = 1, totalUnreadCount = 2),
+                                snapshot(listOf(row), totalCount = 1, totalUnreadCount = 2),
+                                snapshot(emptyList(), totalCount = 0, totalUnreadCount = 0),
+                                snapshot(listOf(row.copy(unreadCount = 0)), totalCount = 1, totalUnreadCount = 0),
+                            )
+                        ),
+                    readReceiptRepository = FakeReadReceiptRepository(),
+                    nowMillis = { testScheduler.currentTime },
+                    activityReadAllTraceSink = { sid, event -> captured += CapturedSettled(sid, event) },
+                )
+            store.dispatch(SharedActivityIntent.LoadInitial)
+            runCurrent()
+            store.dispatch(SharedActivityIntent.SetFilter(InboxFilter.Unread))
+            runCurrent()
+            store.dispatch(SharedActivityIntent.MarkAllRead)
+            runCurrent()
+            store.dispatch(SharedActivityIntent.SetFilter(InboxFilter.All))
+            runCurrent()
+            advanceTimeBy(25_000L)
+            runCurrent()
+            assertEquals(
+                listOf(
+                    ActivityReadAllSettledEvent(
+                        outcome = ActivityReadAllOutcome.Judged,
+                        wasPending = false,
+                        screenLeftover = 0,
+                        serverLeftover = 0,
+                        holdExpired = false,
+                    )
+                ),
+                captured.map { it.event },
+            )
+        }
+
+        // 3b. Press on filtered view (Mentions) -> not_judged with filtered_view reason.
         run {
             val captured = mutableListOf<CapturedSettled>()
             val store =
@@ -438,14 +489,20 @@ class SharedActivityReadAllSettledTraceTest {
                 )
             store.dispatch(SharedActivityIntent.LoadInitial)
             runCurrent()
-            store.dispatch(SharedActivityIntent.SetFilter(InboxFilter.Unread))
+            store.dispatch(SharedActivityIntent.SetFilter(InboxFilter.Mentions))
             runCurrent()
             store.dispatch(SharedActivityIntent.MarkAllRead)
             runCurrent()
             advanceTimeBy(25_000L)
             runCurrent()
             assertEquals(
-                listOf(ActivityReadAllSettledEvent(outcome = ActivityReadAllOutcome.NotJudged, wasPending = false)),
+                listOf(
+                    ActivityReadAllSettledEvent(
+                        outcome = ActivityReadAllOutcome.NotJudged,
+                        wasPending = false,
+                        notJudgedReason = ActivityReadAllNotJudgedReason.FilteredView,
+                    )
+                ),
                 captured.map { it.event },
             )
         }
@@ -510,7 +567,13 @@ class SharedActivityReadAllSettledTraceTest {
             store.dispatch(SharedActivityIntent.MarkAllRead)
             runCurrent()
             assertEquals(
-                listOf(ActivityReadAllSettledEvent(outcome = ActivityReadAllOutcome.NotJudged, wasPending = false)),
+                listOf(
+                    ActivityReadAllSettledEvent(
+                        outcome = ActivityReadAllOutcome.NotJudged,
+                        wasPending = false,
+                        notJudgedReason = ActivityReadAllNotJudgedReason.PressedAgain,
+                    )
+                ),
                 captured.map { it.event },
             )
             advanceTimeBy(20_000L)

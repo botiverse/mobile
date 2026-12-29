@@ -138,6 +138,9 @@ private data class WireInboxItem(
     // Activity reply line (botiverse/slock#19378): optional replies summary under lastMessageId on
     // channel and DM rows. Kept as raw JSON and validated per row so malformed payloads fail closed.
     val latestMessageReplies: JsonElement? = null,
+    // `#triage:#1019` (`readAllPosition.ts`): present only on conversation rows in a `pending`
+    // answer to a `GET /channels/inbox` carrying `X-Raft-Read-All-Position`.
+    val readAllCovered: Boolean? = null,
 )
 
 /**
@@ -627,6 +630,7 @@ private fun WireInboxItem.toChannelOrDmDomain(diagnostics: (String) -> Unit): In
         latestHiddenForMe = latestHiddenForMe,
         loungeAgent = if (itemKind == InboxItemKind.DirectMessage) null else loungeAgent?.normalized(),
         latestMessageReplies = parseLatestMessageReplies(latestMessageReplies),
+        readAllCovered = readAllCovered,
     )
 }
 
@@ -700,6 +704,7 @@ private fun WireInboxItem.toThreadDomain(diagnostics: (String) -> Unit): InboxIt
             } else {
                 loungeAgent?.normalized()
             },
+        readAllCovered = readAllCovered,
     )
 }
 

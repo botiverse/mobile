@@ -209,6 +209,14 @@ data class InboxItem(
      * matches [lastMessageId]. Null when absent, malformed, or on older servers.
      */
     val latestMessageReplies: LatestMessageReplies? = null,
+    /**
+     * `#triage:#1019` (`packages/shared/src/readAllPosition.ts`): optional server mark present only on
+     * conversation rows of a `X-Raft-Read-All-Included: pending` answer to a request carrying
+     * `X-Raft-Read-All-Position`. `true` means Mark all as read covers the row; `false` means newer
+     * activity or a later mark-unread sits past it. Stripped on ingest; never persisted.
+     */
+    @Transient
+    val readAllCovered: Boolean? = null,
 )
 
 /** How a task ended up waiting on the viewer (wire `waiting.via`). */
@@ -2219,6 +2227,19 @@ data class InboxSnapshot(
     @Transient
     val inboxBackend: String? = null,
     /**
+     * `#triage:#1019` (`X-Raft-Read-All-Included`): server verdict on whether this Activity answer
+     * reflects the `X-Raft-Read-All-Position` token sent with the request (`included` / `pending` /
+     * `unknown`). Null when absent or no token was sent. Never persisted.
+     */
+    @Transient
+    val readAllIncluded: ReadAllIncludedAnswer? = null,
+    /**
+     * Exact `X-Raft-Read-All-Position` token sent with the request that produced this snapshot, so
+     * stores only act on verdicts for the current press. Never persisted.
+     */
+    @Transient
+    val readAllPositionSent: String? = null,
+    /**
      * Workspace Artifacts (slock `activityObjectsContract.ts` `ObjectInboxFields`): the object rows'
      * own counts, apart from [totalCount] / [totalUnreadCount], which count no object rows. Null when
      * the server sent none (every object app off).
@@ -2390,6 +2411,17 @@ data class ReadReceiptResult(
      * header, or non-read writes such as mark-unread).
      */
     val readSeq: Long? = null,
+    /**
+     * `X-Raft-Read-All-Position` response header (`#triage:#1019`, `readAllPosition.ts`): opaque
+     * server token naming this "Mark all as read" write when `read_all_position_v0` is enabled.
+     * Echoed back on subsequent `GET /channels/inbox` reads; null when absent or flag is off.
+     */
+    val readAllPosition: String? = null,
+)
+
+data class ReadMutationFrontierResult(
+    val terminal: Boolean,
+    val readAllPosition: String? = null,
 )
 
 @Serializable
