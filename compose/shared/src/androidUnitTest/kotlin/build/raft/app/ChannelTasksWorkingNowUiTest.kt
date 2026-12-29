@@ -290,7 +290,7 @@ class ChannelTasksWorkingNowUiTest {
         onNodeWithTag(SharedTasksToolbarTags.View).assertIsDisplayed()
         onNode(boardOption).assertIsSelected()
         onNode(listOption).assertIsNotSelected()
-        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertExists()
+        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.Backlog)).assertIsDisplayed()
 
         // Selecting Working hides the Board / List switch and shows the flat Working list.
         onNodeWithTag(ChannelTasksFilterTags.ScopeWorking).performClick()
@@ -298,7 +298,7 @@ class ChannelTasksWorkingNowUiTest {
 
         onNodeWithTag(SharedTasksToolbarTags.View).assertDoesNotExist()
         onNodeWithTag(SharedTasksToolbarTags.NewTask).assertIsDisplayed()
-        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertDoesNotExist()
+        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.Backlog)).assertDoesNotExist()
         onNodeWithTag(ChannelWorkingNowTags.List).assertIsDisplayed()
 
         // Returning to All restores the Board / List switch with Board still selected.
@@ -308,20 +308,20 @@ class ChannelTasksWorkingNowUiTest {
         onNodeWithTag(SharedTasksToolbarTags.View).assertIsDisplayed()
         onNode(boardOption).assertIsSelected()
         onNode(listOption).assertIsNotSelected()
-        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertExists()
+        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.Backlog)).assertIsDisplayed()
 
         // Round-tripping through Working to For me also preserves Board.
         onNodeWithTag(ChannelTasksFilterTags.ScopeWorking).performClick()
         waitForIdle()
         onNodeWithTag(SharedTasksToolbarTags.View).assertDoesNotExist()
-        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertDoesNotExist()
+        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.Backlog)).assertDoesNotExist()
 
         onNodeWithTag(ChannelTasksFilterTags.ScopeForMe).performClick()
         waitForIdle()
         onNodeWithTag(SharedTasksToolbarTags.View).assertIsDisplayed()
         onNode(boardOption).assertIsSelected()
         onNode(listOption).assertIsNotSelected()
-        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertExists()
+        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.Backlog)).assertIsDisplayed()
     }
 
     @Test
