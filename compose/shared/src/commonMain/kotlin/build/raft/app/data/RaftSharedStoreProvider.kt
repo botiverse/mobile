@@ -556,6 +556,7 @@ internal val SERVER_FEATURE_FLAG_CENTRAL_DIAGNOSTIC_OVERRIDE_KEYS: Set<String> =
         ACTIVITY_PINS_FEATURE_FLAG_KEY,
         MENTION_NICKNAMES_FEATURE_FLAG_KEY,
         TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY,
+        CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY,
     )
 
 internal fun createServerFeatureFlagDiagnosticOverride(
@@ -1855,6 +1856,8 @@ internal class RaftSharedStoreProvider private constructor(
         RaftShellScopedStoreCache<SharedAgentTypingStore>()
     private val shellConversationWorkerStateStores =
         RaftShellScopedStoreCache<SharedConversationWorkerStateStore>()
+    private val shellChannelWorkingNowStores =
+        RaftShellScopedStoreCache<SharedChannelWorkingNowStore>()
     private val shellConversationFailedTurnStores =
         RaftShellScopedStoreCache<SharedConversationFailedTurnStore>()
     private val processReadReceiptLock = SynchronizedObject()
@@ -5669,6 +5672,25 @@ internal class RaftSharedStoreProvider private constructor(
         }
 
     /**
+     * Channel Tasks **Working** tab (`channel_working_now_v0`, `#wg-task-v2:#47`): tracks what
+     * agents are working on in open channels via `GET /conversations/working-now`, only while
+     * `channel_working_now_v0` is ON for the server and the panel is foreground & visible.
+     */
+    fun channelWorkingNowStore(scope: RaftShellStoreScope): SharedChannelWorkingNowStore =
+        shellChannelWorkingNowStores.getOrPut(scope) {
+            SharedChannelWorkingNowStore(
+                scope = threadSendScope,
+                fetchRows = { serverId, channelId ->
+                    fetchChannelWorkingNow(windowNetworkClient(scope), serverId, channelId)
+                },
+                isEnabledForServer = { serverId ->
+                    serverFeatureFlags.isChannelWorkingNowEnabled(ServerId(serverId))
+                },
+                now = ::defaultNowMillis,
+            )
+        }
+
+    /**
      * Agent failed-turn notice & Retry (`failed_turn_notice`): tracks active failed turns for
      * open conversations, hydrated via `GET /channels/:id/failed-turns`, updated live via
      * `agent:turn_failed` / `agent:turn_failed_cleared`, with manual Retry and manager-only
@@ -6560,6 +6582,7 @@ internal class RaftSharedStoreProvider private constructor(
         shellPeerReadReceiptStores.remove(scope)?.dispatch(PeerReadReceiptIntent.BindOwner(null))
         shellAgentTypingStores.remove(scope)?.close()
         shellConversationWorkerStateStores.remove(scope)?.close()
+        shellChannelWorkingNowStores.remove(scope)?.close()
         shellConversationFailedTurnStores.remove(scope)?.close()
         shellAgentDetailStores.remove(scope)
         shellComputersStores.remove(scope)?.dispatch(SharedComputersIntent.Clear)

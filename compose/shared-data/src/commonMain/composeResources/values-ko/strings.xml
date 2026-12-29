@@ -2393,6 +2393,11 @@
     <string name="tasks_filter_assigned_to_me">나에게 할당된 작업</string>
     <string name="tasks_side_panel_for_me">내게 할당됨</string>
     <string name="tasks_side_panel_scope_label">모든 작업 또는 나에게 할당된 작업만 표시</string>
+    <string name="tasks_side_panel_scope_label_with_working">모든 작업, 나에게 할당된 작업 또는 에이전트가 지금 하고 있는 작업 표시</string>
+    <string name="tasks_side_panel_working">작업 중</string>
+    <string name="tasks_side_panel_working_task">작업</string>
+    <string name="tasks_side_panel_empty_working">지금 여기서 작업 중인 에이전트가 없어요</string>
+    <string name="tasks_side_panel_working_failed">에이전트가 하고 있는 작업을 불러오지 못했어요</string>
     <string name="tasks_side_panel_empty_mine">대기 중인 작업이 없습니다</string>
     <string name="tasks_filter_menu_button">필터</string>
     <string name="tasks_filter_menu_button_applied">필터, %1$d개 적용됨</string>

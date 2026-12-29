@@ -354,7 +354,14 @@ internal fun ThreadTabContent(
                     taskWritesEnabled = payload.channelTaskWritesShown(),
                     draftProjection = draftProjection,
                     timeContext = payload.toRaftTimeCapabilities().staticContext(),
+                    routeActive = routeActive,
+                    hostForeground = hostForeground,
+                    storeScope = adaptiveStoreScope,
+                    memberAvatarResolver = memberAvatarResolver,
+                    agentStatusResolver = agentStatusResolver,
                     onOpenTask = { task -> onOpenTaskSummary(task, "tasks_panel") },
+                    onOpenWorkingTaskId = { taskId -> onThreadEvent("openWorkingTask", taskId, null, null) },
+                    onOpenWorkingThread = { parentMessageId -> onThreadEvent("openWorkingThread", parentMessageId, null, null) },
                     onIntent = onTasksIntent
                 )
             RaftThreadTab.Files ->

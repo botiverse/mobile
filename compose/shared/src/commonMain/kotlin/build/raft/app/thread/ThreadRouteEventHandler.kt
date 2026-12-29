@@ -30,6 +30,8 @@ import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MessageId
+import build.raft.app.model.TaskId
+import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.settings.openRaftUpgradeDialog
 import build.raft.app.settings.openSettingsBillingPage
@@ -54,6 +56,7 @@ import build.raft.app.settings.RaftUpgradeExternalContext
 import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.ReplyCacheProvenance
 import build.raft.app.TaskCreateFromMessageFlow
+import build.raft.app.TaskOpenGate
 import build.raft.app.agentLoungeLookupChannelId
 import build.raft.app.settings.buildAppShellThreadPayload
 import build.raft.app.data.SharedAdaptiveWorkspaceStore
@@ -139,6 +142,8 @@ internal class ThreadRouteEventHandler(
     val sendPendingLocalMessageFn: (localMessageId: String, context: RaftThreadPendingSendContext, startedFromComposer: Boolean, authority: ThreadLocalSendAuthority) -> Unit,
     val openCanonicalTask: (TaskSummary, String) -> Unit,
     val openCanonicalTaskWithAction: ((TaskSummary, String, String?, ThreadMarkdownReferencePendingToken?) -> Unit)? = null,
+    val openCanonicalTaskWith: ((TaskSummary, String, ChannelId?) -> Unit)? = null,
+    val taskOpenGate: TaskOpenGate = TaskOpenGate(),
     val isHostVisibleNow: () -> Boolean = { true },
     val settingsPageLinkKey: String,
     /** The route's haptics (#proj-mobile #467); null plays none. */
@@ -486,6 +491,12 @@ internal class ThreadRouteEventHandler(
                 action == "openMessageThread" && !itemId.isNullOrBlank() -> {
                     handleOpenMessageThread(itemId)
                 }
+                action == "openWorkingThread" && !itemId.isNullOrBlank() -> {
+                    handleOpenWorkingThread(itemId)
+                }
+                action == "openWorkingTask" && !itemId.isNullOrBlank() -> {
+                    handleOpenWorkingTask(itemId)
+                }
                 action == "followMessageThread" && !itemId.isNullOrBlank() -> {
                     handleFollowMessageThread(itemId)
                 }
@@ -820,6 +831,87 @@ internal class ThreadRouteEventHandler(
                     }
     }
 
+    private fun handleOpenWorkingThread(itemId: String): Unit = run ThreadPageContent@{
+        if (threadMessageOpenIgnoredForSurface(renderedThread.surfaceKind, renderedThread.channelKind)) {
+            bridge.log(
+                "thread_reply_open result=ignored_already_in_reply_thread " +
+                    "messageId=$itemId instance=${renderedThread.instanceId}"
+            )
+            return@ThreadPageContent
+        }
+        val parentMessage = renderedTimelineSlice.threadActionMessage(itemId, linkedTasksProjection)
+        if (parentMessage != null) {
+            handleOpenMessageThread(itemId)
+            return@ThreadPageContent
+        }
+        val parentChannelId = renderedThread.replyParentChannelIdForNestedOpen()
+        val knownThreadChannelId = replyMetadataByParentId[itemId]?.threadChannelId
+        val loadingPayload =
+            renderedThread.replyThreadLoadingPayload(
+                parentMessageId = itemId,
+                parentChannelId = parentChannelId,
+                threadChannelId = knownThreadChannelId,
+            )
+        bridge.log(
+            "thread_reply_open action=working_now parentChannelId=${loadingPayload.parentChannelId.orEmpty()} " +
+                "parentMessageId=$itemId knownThreadChannelId=${knownThreadChannelId.orEmpty()} " +
+                "loadingInstance=${loadingPayload.resolveThreadRouteIdentity().instanceKey}"
+        )
+        onOpenThreadPayload(loadingPayload)
+    }
+
+    private fun handleOpenWorkingTask(itemId: String) {
+        val loaded = linkedTasksProjection.taskById(itemId)
+        if (loaded != null) {
+            openCanonicalTask(loaded, "working_now")
+            return
+        }
+        val server = currentServerId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId)
+        if (server == null) {
+            bridge.toast(unableToOpenTaskLabel)
+            return
+        }
+        if (!taskOpenGate.tryBegin(itemId)) {
+            bridge.log("thread_task_open result=ignored reason=in_flight source=working_now taskId=$itemId")
+            return
+        }
+        coroutineScope.launch {
+            try {
+                when (val result = tasksDataSource.openTaskConversation(server, TaskId(itemId))) {
+                    is DataResult.Content -> {
+                        if (!isHostVisibleNow()) {
+                            bridge.log("thread_task_open result=cancelled_inactive reason=background source=working_now taskId=$itemId")
+                            return@launch
+                        }
+                        val resolvedConversationChannelId = result.data.conversationChannelId
+                        val stub =
+                            TaskSummary(
+                                id = TaskId(itemId),
+                                title = "",
+                                status = TaskStatus.InProgress,
+                                channelId = taskChannelId,
+                                channelType = renderedThread.channelKind,
+                                updatedAtLabel = "",
+                                conversationChannelId = resolvedConversationChannelId,
+                                conversationAnchored = true,
+                            )
+                        val directOpener = openCanonicalTaskWith
+                        if (directOpener != null) {
+                            // `openTaskConversation` already resolved this server's local conversation
+                            // channel id (even on joint channels), so open directly without a second POST.
+                            directOpener(stub, "working_now", resolvedConversationChannelId)
+                        } else {
+                            openCanonicalTask(stub.copy(channelType = null), "working_now")
+                        }
+                    }
+                    else -> bridge.toast(unableToOpenTaskLabel)
+                }
+            } finally {
+                taskOpenGate.finish(itemId)
+            }
+        }
+    }
+
     private fun handleOpenMessageThread(itemId: String): Unit = run ThreadPageContent@{
                     if (threadMessageOpenIgnoredForSurface(renderedThread.surfaceKind, renderedThread.channelKind)) {
                         bridge.log(
@@ -1143,6 +1235,8 @@ private fun String.cancelsInFlightMarkdownRefOpen(): Boolean =
         "openFileSource",
         "openSelectMessageText",
         "openMessageThread",
+        "openWorkingThread",
+        "openWorkingTask",
         "openParentMessage",
         "openChannelSearch",
         "openCommentHost",

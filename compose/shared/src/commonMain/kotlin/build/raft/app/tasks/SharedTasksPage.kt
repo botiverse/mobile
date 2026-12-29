@@ -55,6 +55,7 @@ import build.raft.app.markdown.RaftTaskStatusPixel
 import build.raft.app.markdown.RaftTaskStatusPixelStyle
 import build.raft.app.markdown.raftTaskStatusColor
 import build.raft.app.markdown.raftTaskStatusSoft
+import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.iconName
 import build.raft.app.members.localizedLabel
 import build.raft.app.markdown.raftTaskStatusOutline
@@ -78,7 +79,9 @@ import build.raft.app.data.taskStatusPickAsksBacklogReason
 import build.raft.app.data.currentTaskSummary
 import build.raft.app.data.ChannelTasksScope
 import build.raft.app.data.ChannelTasksScopeCounts
+import build.raft.app.data.ChannelWorkingNowChannelState
 import build.raft.app.data.DefaultTaskCreateStatus
+import build.raft.app.data.effectiveFor
 import build.raft.app.data.TasksContent
 import build.raft.app.data.TasksPageFolds
 import build.raft.app.data.TasksPresentationIntent
@@ -379,6 +382,13 @@ internal fun SharedTasksPanel(
     onGlobalNewTask: (() -> Unit)? = null,
     conversationDirectory: SharedConversationDirectoryState = SharedConversationDirectoryState(),
     loungesEnabled: Boolean = false,
+    channelWorkingNowEnabled: Boolean = false,
+    channelWorkingNowState: ChannelWorkingNowChannelState = ChannelWorkingNowChannelState(),
+    onOpenWorkingTask: ((taskId: String, task: TaskSummary?) -> Unit)? = null,
+    onOpenWorkingThread: ((parentMessageId: String) -> Unit)? = null,
+    onRefreshWorkingNow: (() -> Unit)? = null,
+    memberAvatarResolver: RaftMemberAvatarResolver? = null,
+    agentStatusResolver: RaftAgentStatusResolver? = null,
 ) {
     val resolvedServerId = serverId ?: folds?.serverId
     var lastContent by remember { mutableStateOf<TasksContent?>(null) }
@@ -427,61 +437,38 @@ internal fun SharedTasksPanel(
                 onGlobalNewTask = onGlobalNewTask,
                 conversationDirectory = conversationDirectory,
                 loungesEnabled = loungesEnabled,
+                channelWorkingNowEnabled = channelWorkingNowEnabled,
+                channelWorkingNowState = channelWorkingNowState,
+                onOpenWorkingTask = onOpenWorkingTask,
+                onOpenWorkingThread = onOpenWorkingThread,
+                onRefreshWorkingNow = onRefreshWorkingNow,
+                memberAvatarResolver = memberAvatarResolver,
+                agentStatusResolver = agentStatusResolver,
             )
-        } else when (val loadState = displayState) {
-            ScreenLoadState.Loading -> {
-                if (showHeader) {
-                    SharedTasksHeader(
-                        refreshing =
-                            sharedTasksHeaderRefreshIndicatorVisible(
-                                refreshing = state.refreshing,
-                                coldLoading = true,
-                            )
-                    )
-                }
-                SharedTasksStateBody(
-                    title = stringResource(Res.string.common_loading),
-                    detail = "",
-                    loading = true
-                )
-            }
-            is ScreenLoadState.Content ->
-                SharedTasksLoadedBody(
-                    state = state,
-                    content = loadState.data,
-                    showHeader = showHeader,
-                    showChannelFilter = showChannelFilter,
-                    createTasksChannelId = createTasksChannelId,
-                    onOpenTask = onOpenTask,
-                    onIntent = onIntent,
-                    scrollToTopRequest = scrollToTopRequest,
-                    bottomContentPadding = bottomContentPadding,
-                    draftProjection = draftProjection,
-                    initialListPosition = initialListPosition,
-                    onListPositionSnapshot = onListPositionSnapshot,
-                    initialPresentationOverride = initialPresentationOverride,
-                    identityOptions = identityOptions,
-                    timeContext = timeContext,
-                    folds = folds,
-                    serverId = resolvedServerId,
-                    viewerUserId = viewerUserId,
-                    serverRole = serverRole,
-                    onBatchAction = onBatchAction,
-                    selectionBarBottomSafeArea = selectionBarBottomSafeArea,
-                    selectionHostActive = selectionHostActive,
-                    onGlobalNewTask = onGlobalNewTask,
-                    conversationDirectory = conversationDirectory,
-                    loungesEnabled = loungesEnabled,
-                )
-            is ScreenLoadState.Empty -> {
-                val showEmptyToolbar = sharedTasksEmptyToolbarVisible(createTasksChannelId) || (onGlobalNewTask != null && !state.standIn)
-                if (showEmptyToolbar) {
-                    // Reuse the loaded body instead of maintaining a second toolbar
-                    // implementation: empty channel mode keeps the same live identity
-                    // popovers, whole-chip hit targets, create dialog, and prune rules.
+        } else {
+            val loadState = displayState
+            val emptyToolbarMode =
+                loadState is ScreenLoadState.Empty &&
+                    (sharedTasksEmptyToolbarVisible(createTasksChannelId) || (onGlobalNewTask != null && !state.standIn))
+            when {
+                loadState is ScreenLoadState.Content || emptyToolbarMode -> {
+                    // Unify Content and empty-toolbar Empty into a single SharedTasksLoadedBody call
+                    // site so Empty -> Content transitions (e.g. a zero-task channel where Working
+                    // catches up a newly created task) preserve presentationState instead of
+                    // resetting channelScope back to All.
+                    val loadedContent =
+                        (loadState as? ScreenLoadState.Content)?.data
+                            ?: TasksContent(summaryCounts = emptyMap(), tasks = emptyList())
+                    val loadedInitialPresentation =
+                        initialPresentationOverride
+                            ?: if (emptyToolbarMode) {
+                                TasksPresentationState.Default.copy(selectedMode = TasksViewMode.List)
+                            } else {
+                                null
+                            }
                     SharedTasksLoadedBody(
                         state = state,
-                        content = TasksContent(summaryCounts = emptyMap(), tasks = emptyList()),
+                        content = loadedContent,
                         showHeader = showHeader,
                         showChannelFilter = showChannelFilter,
                         createTasksChannelId = createTasksChannelId,
@@ -492,9 +479,7 @@ internal fun SharedTasksPanel(
                         draftProjection = draftProjection,
                         initialListPosition = initialListPosition,
                         onListPositionSnapshot = onListPositionSnapshot,
-                        initialPresentationOverride =
-                            initialPresentationOverride
-                                ?: TasksPresentationState.Default.copy(selectedMode = TasksViewMode.List),
+                        initialPresentationOverride = loadedInitialPresentation,
                         identityOptions = identityOptions,
                         timeContext = timeContext,
                         folds = folds,
@@ -507,8 +492,32 @@ internal fun SharedTasksPanel(
                         onGlobalNewTask = onGlobalNewTask,
                         conversationDirectory = conversationDirectory,
                         loungesEnabled = loungesEnabled,
+                        channelWorkingNowEnabled = channelWorkingNowEnabled,
+                        channelWorkingNowState = channelWorkingNowState,
+                        onOpenWorkingTask = onOpenWorkingTask,
+                        onOpenWorkingThread = onOpenWorkingThread,
+                        onRefreshWorkingNow = onRefreshWorkingNow,
+                        memberAvatarResolver = memberAvatarResolver,
+                        agentStatusResolver = agentStatusResolver,
                     )
-                } else {
+                }
+                loadState is ScreenLoadState.Loading -> {
+                    if (showHeader) {
+                        SharedTasksHeader(
+                            refreshing =
+                                sharedTasksHeaderRefreshIndicatorVisible(
+                                    refreshing = state.refreshing,
+                                    coldLoading = true,
+                                )
+                        )
+                    }
+                    SharedTasksStateBody(
+                        title = stringResource(Res.string.common_loading),
+                        detail = "",
+                        loading = true
+                    )
+                }
+                loadState is ScreenLoadState.Empty -> {
                     if (showHeader) {
                         SharedTasksHeader(
                             refreshing =
@@ -529,36 +538,36 @@ internal fun SharedTasksPanel(
                         iconName = RaftLucideIconName.ListTodo
                     )
                 }
-            }
-            is ScreenLoadState.Error -> {
-                if (showHeader) {
-                    SharedTasksHeader(
-                        refreshing = sharedTasksHeaderRefreshIndicatorVisible(refreshing = state.refreshing)
+                loadState is ScreenLoadState.Error -> {
+                    if (showHeader) {
+                        SharedTasksHeader(
+                            refreshing = sharedTasksHeaderRefreshIndicatorVisible(refreshing = state.refreshing)
+                        )
+                    }
+                    SharedTasksStateBody(
+                        title = stringResource(Res.string.tasks_error_load),
+                        detail = null,
+                        actionLabel = stringResource(Res.string.tasks_error_retry),
+                        onAction = { onIntent(SharedTasksRouteIntent.Refresh) },
+                        traceId = loadState.error.traceId,
                     )
                 }
-                SharedTasksStateBody(
-                    title = stringResource(Res.string.tasks_error_load),
-                    detail = null,
-                    actionLabel = stringResource(Res.string.tasks_error_retry),
-                    onAction = { onIntent(SharedTasksRouteIntent.Refresh) },
-                    traceId = loadState.error.traceId,
-                )
-            }
-            is ScreenLoadState.NoPermission -> {
-                if (showHeader) {
-                    SharedTasksHeader(
-                        refreshing =
-                            sharedTasksHeaderRefreshIndicatorVisible(
-                                refreshing = state.refreshing,
-                                hasDisplayedContent = true,
-                            )
+                loadState is ScreenLoadState.NoPermission -> {
+                    if (showHeader) {
+                        SharedTasksHeader(
+                            refreshing =
+                                sharedTasksHeaderRefreshIndicatorVisible(
+                                    refreshing = state.refreshing,
+                                    hasDisplayedContent = true,
+                                )
+                        )
+                    }
+                    SharedTasksStateBody(
+                        title = stringResource(Res.string.tasks_unavailable),
+                        detail = loadState.blocker.localizedUserFacingMessage(),
+                        traceId = loadState.blocker.traceId,
                     )
                 }
-                SharedTasksStateBody(
-                    title = stringResource(Res.string.tasks_unavailable),
-                    detail = loadState.blocker.localizedUserFacingMessage(),
-                    traceId = loadState.blocker.traceId,
-                )
             }
         }
     }
@@ -684,6 +693,13 @@ private fun SharedTasksLoadedBody(
     onGlobalNewTask: (() -> Unit)? = null,
     conversationDirectory: SharedConversationDirectoryState = SharedConversationDirectoryState(),
     loungesEnabled: Boolean = false,
+    channelWorkingNowEnabled: Boolean = false,
+    channelWorkingNowState: ChannelWorkingNowChannelState = ChannelWorkingNowChannelState(),
+    onOpenWorkingTask: ((taskId: String, task: TaskSummary?) -> Unit)? = null,
+    onOpenWorkingThread: ((parentMessageId: String) -> Unit)? = null,
+    onRefreshWorkingNow: (() -> Unit)? = null,
+    memberAvatarResolver: RaftMemberAvatarResolver? = null,
+    agentStatusResolver: RaftAgentStatusResolver? = null,
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         SharedTasksLoadedBodyContent(
@@ -715,6 +731,13 @@ private fun SharedTasksLoadedBody(
             onGlobalNewTask = onGlobalNewTask,
             conversationDirectory = conversationDirectory,
             loungesEnabled = loungesEnabled,
+            channelWorkingNowEnabled = channelWorkingNowEnabled,
+            channelWorkingNowState = channelWorkingNowState,
+            onOpenWorkingTask = onOpenWorkingTask,
+            onOpenWorkingThread = onOpenWorkingThread,
+            onRefreshWorkingNow = onRefreshWorkingNow,
+            memberAvatarResolver = memberAvatarResolver,
+            agentStatusResolver = agentStatusResolver,
         )
     }
 }
@@ -771,6 +794,13 @@ private fun SharedTasksLoadedBodyContent(
     onGlobalNewTask: (() -> Unit)?,
     conversationDirectory: SharedConversationDirectoryState,
     loungesEnabled: Boolean,
+    channelWorkingNowEnabled: Boolean = false,
+    channelWorkingNowState: ChannelWorkingNowChannelState = ChannelWorkingNowChannelState(),
+    onOpenWorkingTask: ((taskId: String, task: TaskSummary?) -> Unit)? = null,
+    onOpenWorkingThread: ((parentMessageId: String) -> Unit)? = null,
+    onRefreshWorkingNow: (() -> Unit)? = null,
+    memberAvatarResolver: RaftMemberAvatarResolver? = null,
+    agentStatusResolver: RaftAgentStatusResolver? = null,
 ) {
     val narrowContainer = availableWidth < SharedTasksCompactNarrowBreakpoint
     val surfaceInset = sharedTasksSurfaceInset(availableWidth)
@@ -794,6 +824,13 @@ private fun SharedTasksLoadedBodyContent(
     val canWriteTaskChannel = LocalTaskChannelWriteCheck.current
     val useServerQuery = query != null
     val channelMode = !showChannelFilter
+    val effectiveChannelScope = presentationState.channelScope.effectiveFor(workingEnabled = channelWorkingNowEnabled)
+    val effectivePresentationState =
+        if (effectiveChannelScope == presentationState.channelScope) {
+            presentationState
+        } else {
+            presentationState.copy(channelScope = effectiveChannelScope)
+        }
     val resolvedViewerUserId = viewerUserId ?: query?.state?.viewerId
     val resolvedViewerIdentityId = resolvedViewerUserId?.trim()?.takeIf { it.isNotBlank() }?.let { "user:$it" }
     val sharedIdentityOptions =
@@ -812,7 +849,7 @@ private fun SharedTasksLoadedBodyContent(
             if (channelMode) sortedContent.tasks.channelTasksScopeCounts(resolvedViewerUserId) else null
         }
     val visibleContent =
-        remember(sortedContent, state.selectedFilter, presentationState, sharedIdentityOptions, showChannelFilter, useServerQuery, resolvedViewerUserId) {
+        remember(sortedContent, state.selectedFilter, effectivePresentationState, sharedIdentityOptions, showChannelFilter, useServerQuery, resolvedViewerUserId) {
             if (useServerQuery) {
                 TasksVisibleContent(
                     channelOptions = emptyList(),
@@ -828,7 +865,7 @@ private fun SharedTasksLoadedBodyContent(
             } else {
                 sortedContent.visibleContent(
                     selectedFilter = state.selectedFilter,
-                    presentationState = presentationState,
+                    presentationState = effectivePresentationState,
                     showChannelFilter = showChannelFilter,
                     identityOptions = sharedIdentityOptions,
                     viewerUserId = resolvedViewerUserId,
@@ -1514,11 +1551,13 @@ private fun SharedTasksLoadedBodyContent(
                         createDialogOpen = true
                     }
                 }
+                val showChannelViewModeSwitch = effectiveChannelScope != ChannelTasksScope.Working
                 val channelHeadController = LocalChannelTasksHeadController.current
                 if (query == null && channelMode && channelHeadController != null) {
                     SideEffect {
                         channelHeadController.selectedMode = presentationState.selectedMode
                         channelHeadController.onSelectMode = handleToolbarModeSelected
+                        channelHeadController.showViewModeSwitch = showChannelViewModeSwitch
                         channelHeadController.showCreateButton = showToolbarCreateButton
                         channelHeadController.onCreateClick = handleToolbarCreateClick
                         channelHeadController.registered = true
@@ -1526,6 +1565,7 @@ private fun SharedTasksLoadedBodyContent(
                     DisposableEffect(channelHeadController) {
                         onDispose {
                             channelHeadController.registered = false
+                            channelHeadController.showViewModeSwitch = true
                             channelHeadController.onSelectMode = null
                             channelHeadController.onCreateClick = null
                         }
@@ -1580,10 +1620,11 @@ private fun SharedTasksLoadedBodyContent(
                             onSelectMode = handleToolbarModeSelected,
                             showCreateButton = showToolbarCreateButton,
                             onCreateClick = handleToolbarCreateClick,
+                            showViewModeSwitch = showChannelViewModeSwitch,
                         )
                     }
                     ChannelTasksToolbarAndChips(
-                        scope = presentationState.channelScope,
+                        scope = effectiveChannelScope,
                         scopeCounts = channelScopeCounts ?: ChannelTasksScopeCounts(0, 0),
                         onSelectScope = { scope ->
                             presentationState = presentationState.reduce(TasksPresentationIntent.SelectChannelScope(scope))
@@ -1618,6 +1659,8 @@ private fun SharedTasksLoadedBodyContent(
                         viewerIdentityId = resolvedViewerIdentityId,
                         serverId = serverId,
                         horizontalPadding = surfaceInset,
+                        workingEnabled = channelWorkingNowEnabled,
+                        workingCount = channelWorkingNowState.rows?.size ?: 0,
                     )
                 } else SharedTasksToolbar(
                     channelMode = false,
@@ -1696,14 +1739,76 @@ private fun SharedTasksLoadedBodyContent(
                 val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = !queryInitialLoading)
                 RaftStorePullToRefreshBox(
                     refreshing = state.refreshing,
-                    onRefresh = { onIntent(SharedTasksRouteIntent.Refresh) },
+                    onRefresh = {
+                        if (channelMode && effectiveChannelScope == ChannelTasksScope.Working) {
+                            onRefreshWorkingNow?.invoke()
+                        } else {
+                            onIntent(SharedTasksRouteIntent.Refresh)
+                        }
+                    },
                     enabled = pullMode.enabled,
                     silent = pullMode.silent,
-                    onSilentRefresh = { onIntent(SharedTasksRouteIntent.SilentPull) },
+                    onSilentRefresh = {
+                        if (channelMode && effectiveChannelScope == ChannelTasksScope.Working) {
+                            onRefreshWorkingNow?.invoke()
+                        } else {
+                            onIntent(SharedTasksRouteIntent.SilentPull)
+                        }
+                    },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     pullState = tasksPullState,
                 ) {
-                when (presentationState.selectedMode) {
+                if (channelMode && effectiveChannelScope == ChannelTasksScope.Working) {
+                    val workingRows = channelWorkingNowState.rows
+                    val workingTasksById =
+                        remember(sortedContent.tasks) {
+                            sortedContent.tasks.associateBy { it.id.value }
+                        }
+                    val workingMembersById =
+                        remember(sharedIdentityOptions) {
+                            sharedIdentityOptions.associateBy { it.id.value }
+                        }
+                    when {
+                        !workingRows.isNullOrEmpty() ->
+                            ChannelWorkingNowList(
+                                rows = workingRows,
+                                tasksById = workingTasksById,
+                                membersById = workingMembersById,
+                                narrow = narrowContainer,
+                                surfaceInset = surfaceInset,
+                                bottomContentPadding = bottomContentPadding,
+                                serverId = serverId,
+                                timeContext = timeContext,
+                                memberAvatarResolver = memberAvatarResolver,
+                                agentStatusResolver = agentStatusResolver,
+                                onOpenTask = { taskId, task ->
+                                    if (onOpenWorkingTask != null) {
+                                        onOpenWorkingTask(taskId, task)
+                                    } else if (task != null) {
+                                        onOpenTask?.invoke(task)
+                                    }
+                                },
+                                onOpenThread = { parentMessageId ->
+                                    onOpenWorkingThread?.invoke(parentMessageId)
+                                },
+                            )
+                        workingRows != null ->
+                            SharedTasksStateBody(
+                                title = stringResource(Res.string.tasks_side_panel_empty_working),
+                                detail = null,
+                                iconName = RaftLucideIconName.ListTodo,
+                                modifier = Modifier.testTag(ChannelWorkingNowTags.Empty),
+                            )
+                        channelWorkingNowState.showsFailure ->
+                            SharedTasksStateBody(
+                                title = stringResource(Res.string.tasks_side_panel_working_failed),
+                                detail = null,
+                                iconName = RaftLucideIconName.ListTodo,
+                                modifier = Modifier.testTag(ChannelWorkingNowTags.Error),
+                            )
+                        else -> Box(Modifier.fillMaxSize())
+                    }
+                } else when (presentationState.selectedMode) {
                     TasksViewMode.Board -> {
                         // Horizontal board: each TaskStatus is a fixed-width column the user can
                         // scroll between left/right. Mirrors the React `overflow-x-auto` panel.
@@ -1996,6 +2101,7 @@ private fun SharedTasksLoadedBodyContent(
                                                 viewerId = resolvedViewerUserId,
                                                 serverId = serverId,
                                                 fallbackChannelId = createTasksChannelId,
+                                                agentStatusResolver = agentStatusResolver,
                                                 captureLongPressAnchor = !listModeListState.isScrollInProgress,
                                                 dmPeerName = dmPeerNameOf(task.channelId),
                                                 onClick = { onOpenTask?.invoke(task) },
@@ -3186,6 +3292,7 @@ private fun SharedTasksStateBody(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
     traceId: String? = null,
+    modifier: Modifier = Modifier,
 ) {
     if (loading) {
         RaftCenteredLoading(message = title)
@@ -3193,7 +3300,7 @@ private fun SharedTasksStateBody(
     }
     RaftEmptyState(
         title = title,
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize(),
         description = detail,
         icon = { RaftContentLucideIcon(iconName, size = RaftEmptyStateDefaults.IconSize) },
         actions =

@@ -98,6 +98,7 @@ import build.raft.designsystem.tokens.RaftStroke
 internal class ChannelTasksHeadController {
     var selectedMode: TasksViewMode by mutableStateOf(TasksViewMode.List)
     var onSelectMode: ((TasksViewMode) -> Unit)? by mutableStateOf(null)
+    var showViewModeSwitch: Boolean by mutableStateOf(true)
     var showCreateButton: Boolean by mutableStateOf(false)
     var onCreateClick: (() -> Unit)? by mutableStateOf(null)
     var registered: Boolean by mutableStateOf(false)
@@ -118,6 +119,7 @@ internal object ChannelTasksFilterTags {
     const val Scope = "channel-tasks-scope"
     const val ScopeAll = "channel-tasks-filter-all"
     const val ScopeForMe = "channel-tasks-filter-mine"
+    const val ScopeWorking = "channel-tasks-filter-working"
     const val FilterButton = "channel-tasks-filter"
     const val ChipsRow = "channel-tasks-filter-chips"
     const val ChipAssignee = "channel-tasks-filter-chip-assignee"
@@ -172,20 +174,23 @@ internal fun ChannelTasksViewModeSwitch(
     }
 }
 
-/** Trailing actions on the phone `Tasks` title line: icon-only `[Board | List]` switch, then `+`. */
+/** Trailing actions on the phone `Tasks` title line: optional `[Board | List]` switch, then `+`. */
 @Composable
 internal fun RowScope.ChannelTasksPhoneHeaderActions(
     selectedMode: TasksViewMode,
     onSelectMode: (TasksViewMode) -> Unit,
     showCreateButton: Boolean,
     onCreateClick: () -> Unit,
+    showViewModeSwitch: Boolean = true,
 ) {
-    ChannelTasksViewModeSwitch(
-        selectedMode = selectedMode,
-        onSelectMode = onSelectMode,
-        // Without a trailing 44dp ghost icon button, align the segmented control's end to the 16dp edge.
-        modifier = Modifier.padding(end = if (showCreateButton) 0.dp else 11.dp),
-    )
+    if (showViewModeSwitch) {
+        ChannelTasksViewModeSwitch(
+            selectedMode = selectedMode,
+            onSelectMode = onSelectMode,
+            // Without a trailing 44dp ghost icon button, align the segmented control's end to the 16dp edge.
+            modifier = Modifier.padding(end = if (showCreateButton) 0.dp else 11.dp),
+        )
+    }
     if (showCreateButton) {
         RaftIconButton(
             onClick = onCreateClick,
@@ -202,7 +207,7 @@ internal fun RowScope.ChannelTasksPhoneHeaderActions(
 /**
  * Standalone channel Tasks title line used when [SharedTasksPanel] is composed in channel mode
  * without an enclosing card header (`LocalChannelTasksHeadController.current == null`):
- * `Tasks`, then the icon-only Board / List switch, then `+` for New task.
+ * `Tasks`, then the optional icon-only Board / List switch, then `+` for New task.
  */
 @Composable
 internal fun ChannelTasksTitleLine(
@@ -211,6 +216,7 @@ internal fun ChannelTasksTitleLine(
     showCreateButton: Boolean,
     onCreateClick: () -> Unit,
     modifier: Modifier = Modifier,
+    showViewModeSwitch: Boolean = true,
 ) {
     val colors = RaftTheme.colors
     val headHeight = RaftTheme.controls.headHeight
@@ -246,6 +252,7 @@ internal fun ChannelTasksTitleLine(
                     onSelectMode = onSelectMode,
                     showCreateButton = showCreateButton,
                     onCreateClick = onCreateClick,
+                    showViewModeSwitch = showViewModeSwitch,
                 )
             }
         }
@@ -290,6 +297,8 @@ internal fun ChannelTasksToolbarAndChips(
     viewerIdentityId: String?,
     serverId: String?,
     horizontalPadding: Dp,
+    workingEnabled: Boolean = false,
+    workingCount: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
@@ -303,8 +312,16 @@ internal fun ChannelTasksToolbarAndChips(
         } else {
             filterButtonLabel
         }
-    val scopeAriaLabel = stringResource(Res.string.tasks_side_panel_scope_label)
+    val scopeAriaLabel =
+        stringResource(
+            if (workingEnabled) {
+                Res.string.tasks_side_panel_scope_label_with_working
+            } else {
+                Res.string.tasks_side_panel_scope_label
+            },
+        )
     val inPlacePopover = raftComboboxPickerInPlace()
+    val isWorkingScope = workingEnabled && scope == ChannelTasksScope.Working
 
     Column(
         modifier =
@@ -347,40 +364,52 @@ internal fun ChannelTasksToolbarAndChips(
                         onClick = { onSelectScope(ChannelTasksScope.ForMe) },
                         modifier = Modifier.testTag(ChannelTasksFilterTags.ScopeForMe),
                     )
+                    if (workingEnabled) {
+                        RaftSegment(
+                            text = stringResource(Res.string.tasks_side_panel_working),
+                            count = workingCount.takeIf { it > 0 }?.toString(),
+                            selected = scope == ChannelTasksScope.Working,
+                            onClick = { onSelectScope(ChannelTasksScope.Working) },
+                            modifier = Modifier.testTag(ChannelTasksFilterTags.ScopeWorking),
+                        )
+                    }
                 }
             }
-            Box {
-                RaftPickerTriggerButton(
-                    text = filterButtonLabel,
-                    onClick = { onFilterOpenChange(!filterOpen) },
-                    hasValue = false,
-                    leadingIcon = { RaftContentLucideIcon(RaftLucideIconName.ListFilter, size = 14.dp) },
-                    modifier =
-                        Modifier
-                            .testTag(ChannelTasksFilterTags.FilterButton)
-                            .semantics { contentDescription = filterButtonA11y },
-                )
-                if (inPlacePopover) {
-                    ChannelTasksFilterPopover(
-                        expanded = filterOpen,
-                        onDismiss = { onFilterOpenChange(false) },
-                        assigneeOptions = assigneeOptions,
-                        creatorOptions = creatorOptions,
-                        selectedAssigneeIds = selectedAssigneeIds,
-                        selectedCreatorIds = selectedCreatorIds,
-                        onToggleAssignee = onToggleAssignee,
-                        onClearAssignees = onClearAssignees,
-                        onToggleCreator = onToggleCreator,
-                        onClearCreators = onClearCreators,
-                        membersByIdentityId = membersByIdentityId,
-                        viewerIdentityId = viewerIdentityId,
-                        serverId = serverId,
+            if (!isWorkingScope) {
+                Box {
+                    RaftPickerTriggerButton(
+                        text = filterButtonLabel,
+                        onClick = { onFilterOpenChange(!filterOpen) },
+                        hasValue = false,
+                        leadingIcon = { RaftContentLucideIcon(RaftLucideIconName.ListFilter, size = 14.dp) },
+                        modifier =
+                            Modifier
+                                .testTag(ChannelTasksFilterTags.FilterButton)
+                                .semantics { contentDescription = filterButtonA11y },
                     )
+                    if (inPlacePopover) {
+                        ChannelTasksFilterPopover(
+                            expanded = filterOpen,
+                            onDismiss = { onFilterOpenChange(false) },
+                            assigneeOptions = assigneeOptions,
+                            creatorOptions = creatorOptions,
+                            selectedAssigneeIds = selectedAssigneeIds,
+                            selectedCreatorIds = selectedCreatorIds,
+                            onToggleAssignee = onToggleAssignee,
+                            onClearAssignees = onClearAssignees,
+                            onToggleCreator = onToggleCreator,
+                            onClearCreators = onClearCreators,
+                            membersByIdentityId = membersByIdentityId,
+                            viewerIdentityId = viewerIdentityId,
+                            serverId = serverId,
+                        )
+                    }
                 }
             }
         }
 
-        if (appliedFieldCount > 0) {
+        // Assignee and Creator are a task's: Working lists agents (threads as well as tasks), so neither narrows it.
+        if (!isWorkingScope && appliedFieldCount > 0) {
             ChannelTasksFilterChipsRow(
                 assigneeOptions = assigneeOptions,
                 creatorOptions = creatorOptions,
@@ -394,7 +423,7 @@ internal fun ChannelTasksToolbarAndChips(
         }
     }
 
-    if (!inPlacePopover && filterOpen) {
+    if (!inPlacePopover && filterOpen && !isWorkingScope) {
         ChannelTasksFilterSheet(
             onDismiss = { onFilterOpenChange(false) },
             assigneeOptions = assigneeOptions,

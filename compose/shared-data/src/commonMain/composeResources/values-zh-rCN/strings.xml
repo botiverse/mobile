@@ -2393,6 +2393,11 @@
     <string name="tasks_filter_assigned_to_me">分配给我的</string>
     <string name="tasks_side_panel_for_me">我的</string>
     <string name="tasks_side_panel_scope_label">显示全部任务或只显示分配给你的任务</string>
+    <string name="tasks_side_panel_scope_label_with_working">显示全部任务、只显示分配给你的任务，或显示 Agent 正在做的事</string>
+    <string name="tasks_side_panel_working">工作中</string>
+    <string name="tasks_side_panel_working_task">任务</string>
+    <string name="tasks_side_panel_empty_working">现在没有 Agent 在这里工作</string>
+    <string name="tasks_side_panel_working_failed">没能加载 Agent 正在做的事</string>
     <string name="tasks_side_panel_empty_mine">没有等你处理的任务</string>
     <string name="tasks_filter_menu_button">筛选</string>
     <string name="tasks_filter_menu_button_applied">筛选，已用 %1$d 项</string>

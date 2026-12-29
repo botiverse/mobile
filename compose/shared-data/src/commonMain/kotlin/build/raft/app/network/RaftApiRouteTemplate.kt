@@ -53,7 +53,7 @@ import build.raft.app.RaftCoreInternalApi
     "transcript", "translation-settings", "unarchive", "unclaim", "undone", "unfollow", "unfollowed", "unread", "unread-summary", "upgrade",
     "upgrade-requests", "upload", "upload-capabilities", "upload-sessions", "url", "urls", "usage", "use", "user",
     "username-available", "v2", "vapid-key", "verify", "verify-email", "version", "video-info", "voice", "voice-questions", "voice-settings",
-    "web-traces", "webhook", "wechat", "withdraw", "withdraw-publish", "worker-runtimes", "worker-state", "workers", "workspace", "workspace-files", "workspaces",
+    "web-traces", "webhook", "wechat", "withdraw", "withdraw-publish", "worker-runtimes", "worker-state", "workers", "working-now", "workspace", "workspace-files", "workspaces",
 )
 
 private val AbsoluteUrlSchemePattern = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")

@@ -2393,6 +2393,11 @@
     <string name="tasks_filter_assigned_to_me">Asignadas a mí</string>
     <string name="tasks_side_panel_for_me">Para mí</string>
     <string name="tasks_side_panel_scope_label">Mostrar todas las tareas o solo las asignadas a ti</string>
+    <string name="tasks_side_panel_scope_label_with_working">Mostrar todas las tareas, solo las asignadas a ti o en qué trabajan los agentes ahora</string>
+    <string name="tasks_side_panel_working">Trabajando</string>
+    <string name="tasks_side_panel_working_task">Tarea</string>
+    <string name="tasks_side_panel_empty_working">Ningún agente está trabajando aquí ahora</string>
+    <string name="tasks_side_panel_working_failed">No se pudo cargar en qué trabajan los agentes</string>
     <string name="tasks_side_panel_empty_mine">No tienes tareas pendientes</string>
     <string name="tasks_filter_menu_button">Filtrar</string>
     <string name="tasks_filter_menu_button_applied">Filtrar, %1$d aplicado(s)</string>

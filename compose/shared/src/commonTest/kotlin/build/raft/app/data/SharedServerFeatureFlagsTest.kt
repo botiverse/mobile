@@ -1610,6 +1610,7 @@ class SharedServerFeatureFlagsTest {
                 ACTIVITY_PINS_FEATURE_FLAG_KEY,
                 MENTION_NICKNAMES_FEATURE_FLAG_KEY,
                 TASK_DEPENDENCIES_WRITE_FEATURE_FLAG_KEY,
+                CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY,
             ),
             SERVER_FEATURE_FLAG_CENTRAL_DIAGNOSTIC_OVERRIDE_KEYS,
         )
@@ -2081,5 +2082,67 @@ class SharedServerFeatureFlagsTest {
             registry.setMode(ACTIVITY_PINS_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff),
         )
         assertFalse(registry.decide(ACTIVITY_PINS_FEATURE_FLAG_KEY, true, scope).finalEffective)
+    }
+
+    @Test
+    fun channelWorkingNowFlagDefaultsOffAndSupportsServerAndDiagnosticOverrides() = runTest {
+        assertEquals("channel_working_now_v0", CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY)
+        assertTrue(CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertFalse(CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
+        assertFalse(CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
+        assertTrue(CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CENTRAL_DIAGNOSTIC_OVERRIDE_KEYS)
+
+        var now = 1_000L
+        val registry =
+            DiagnosticFeatureFlagOverrideRegistry(
+                nowMillis = { now },
+                readStateController = ReadStateV1DiagnosticOverrideController { now },
+            )
+        assertTrue(CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY in registry.supportedKeys)
+
+        var serverEnabled = false
+        val api =
+            object : RaftFeatureFlagsApi {
+                override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse =
+                    ok("""{"evaluations":[{"key":"$CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY","enabled":$serverEnabled,"reason":"server_rule"}]}""")
+            }
+        val flags =
+            SharedServerFeatureFlags(
+                api = api,
+                diagnosticOverride =
+                    createServerFeatureFlagDiagnosticOverride(
+                        registry = registry,
+                        currentEnvironmentId = { "https://api-aws-staging.botiverse.dev/api/" },
+                        currentAccountId = { "acct-1" },
+                    ),
+            )
+
+        // Fail-closed before prefetch and when server returns false.
+        assertFalse(flags.isChannelWorkingNowEnabled(server))
+        assertFalse(flags.isChannelWorkingNowEnabled(null))
+        flags.prefetch(server)
+        assertFalse(flags.isChannelWorkingNowEnabled(server))
+
+        // Server turning the flag ON enables it.
+        serverEnabled = true
+        flags.prefetch(server)
+        assertTrue(flags.isChannelWorkingNowEnabled(server))
+
+        // Entitled Diagnostics override can force OFF or force ON locally.
+        registry.configureEntitlement(true)
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOff),
+        )
+        assertFalse(flags.isChannelWorkingNowEnabled(server))
+        serverEnabled = false
+        flags.prefetch(server)
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.ForceOn),
+        )
+        assertTrue(flags.isChannelWorkingNowEnabled(server))
+        assertIs<DiagnosticFeatureFlagOverrideMutationResult.Applied>(
+            registry.setMode(CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY, DiagnosticFeatureFlagOverrideMode.Server),
+        )
+        assertFalse(flags.isChannelWorkingNowEnabled(server))
     }
 }

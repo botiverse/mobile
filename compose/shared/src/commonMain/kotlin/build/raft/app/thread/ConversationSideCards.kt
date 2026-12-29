@@ -315,6 +315,7 @@ internal fun ConversationSideCardsCover(
                                 onSelectMode = { mode -> tasksHead.onSelectMode?.invoke(mode) },
                                 showCreateButton = tasksHead.showCreateButton,
                                 onCreateClick = { tasksHead.onCreateClick?.invoke() },
+                                showViewModeSwitch = tasksHead.showViewModeSwitch,
                             )
                         }
                     } else {

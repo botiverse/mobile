@@ -143,21 +143,31 @@ enum class TasksViewMode {
 }
 
 /**
- * Scope of a channel's Tasks panel (web `ChannelTasksFilter`, `botiverse/slock#20100`):
- * [All] shows every task in the channel; [ForMe] shows tasks assigned to the signed-in viewer.
- * Choosing an assignee filter switches back to [All], and picking [ForMe] clears chosen assignees;
- * a creator filter stays with either.
+ * Scope of a channel's Tasks panel (web `ChannelTasksFilter`, `botiverse/slock#20100`, `#20276`):
+ * [All] shows every task in the channel; [ForMe] shows tasks assigned to the signed-in viewer;
+ * [Working] lists what agents are actively working on in this channel right now (gated by
+ * [CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY]). Choosing an assignee filter switches back to [All], and
+ * picking [ForMe] clears chosen assignees; a creator filter stays with either.
  */
 @RaftCoreInternalApi
 enum class ChannelTasksScope(val storageKey: String) {
     All("all"),
-    ForMe("mine");
+    ForMe("mine"),
+    Working("working");
 
     companion object {
         fun fromStorageKey(key: String): ChannelTasksScope? =
             entries.firstOrNull { it.storageKey == key }
     }
 }
+
+/**
+ * Coerces [this] scope when [CHANNEL_WORKING_NOW_FEATURE_FLAG_KEY] is off: if [ChannelTasksScope.Working]
+ * was selected, falls back to [ChannelTasksScope.All] (web `ChannelTasksPanel.tsx`).
+ */
+@RaftCoreInternalApi
+fun ChannelTasksScope.effectiveFor(workingEnabled: Boolean): ChannelTasksScope =
+    if (this == ChannelTasksScope.Working && !workingEnabled) ChannelTasksScope.All else this
 
 /**
  * Open work counted on a channel Tasks panel's `All` and `For me` badges (`botiverse/slock#20100`
@@ -2779,6 +2789,13 @@ fun TasksPresentationState.reduce(intent: TasksPresentationIntent): TasksPresent
                 channelScope = intent.scope,
                 // Mutual exclusion: switching to For me clears chosen assignees while keeping creators.
                 selectedAssigneeIds = if (intent.scope == ChannelTasksScope.ForMe) emptySet() else selectedAssigneeIds,
+                // Working hides the Filter control, so close any open channel filter popover/sheet.
+                openFilterId =
+                    if (intent.scope == ChannelTasksScope.Working && openFilterId == "channel-filter") {
+                        null
+                    } else {
+                        openFilterId
+                    },
             )
         is TasksPresentationIntent.SetOpenFilter ->
             copy(

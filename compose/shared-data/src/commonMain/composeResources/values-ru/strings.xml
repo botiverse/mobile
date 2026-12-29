@@ -2393,6 +2393,11 @@
     <string name="tasks_filter_assigned_to_me">Назначенные мне</string>
     <string name="tasks_side_panel_for_me">Для меня</string>
     <string name="tasks_side_panel_scope_label">Показать все задачи или только назначенные вам</string>
+    <string name="tasks_side_panel_scope_label_with_working">Показать все задачи, только назначенные вам или то, над чем агенты работают сейчас</string>
+    <string name="tasks_side_panel_working">Работает</string>
+    <string name="tasks_side_panel_working_task">Задача</string>
+    <string name="tasks_side_panel_empty_working">Сейчас здесь не работает ни один агент</string>
+    <string name="tasks_side_panel_working_failed">Не удалось загрузить, над чем работают агенты</string>
     <string name="tasks_side_panel_empty_mine">Нет задач, ожидающих вас</string>
     <string name="tasks_filter_menu_button">Фильтр</string>
     <string name="tasks_filter_menu_button_applied">Фильтр, применено: %1$d</string>

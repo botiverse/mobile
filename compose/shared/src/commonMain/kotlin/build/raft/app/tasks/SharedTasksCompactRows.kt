@@ -854,7 +854,7 @@ internal fun SharedTasksCompactChannelSectionHeader(
  * Draws the grouped `COMPACT_LIST_PAGE` rounded border and full-bleed hairlines across virtualized
  * `LazyColumn` rows (or the inset top hairline for `COMPACT_LIST_BLEED` plain rows).
  */
-private fun Modifier.sharedTasksCompactRowBorders(
+internal fun Modifier.sharedTasksCompactRowBorders(
     variant: SharedTasksCompactRowVariant,
     firstInGroup: Boolean,
     lastInGroup: Boolean,
@@ -928,7 +928,7 @@ private fun Modifier.sharedTasksCompactRowBorders(
  * Never reads `[FirstBaseline]` of composite children during measure.
  */
 @Composable
-private fun SharedTasksCompactRowLayout(
+internal fun SharedTasksCompactRowLayout(
     modifier: Modifier,
     narrow: Boolean,
     wrapTitle: Boolean,
@@ -1056,7 +1056,7 @@ private fun SharedTasksCompactRowLayout(
  * exceeds the remaining row budget.
  */
 @Composable
-private fun SharedTasksCompactMetaRow(
+internal fun SharedTasksCompactMetaRow(
     modifier: Modifier = Modifier,
     channel: (@Composable () -> Unit)? = null,
     assignee: (@Composable () -> Unit)? = null,
