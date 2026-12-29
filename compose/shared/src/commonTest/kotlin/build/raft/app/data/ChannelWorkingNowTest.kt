@@ -449,4 +449,77 @@ class ChannelWorkingNowTest {
         assertNull(store.state.value.forChannel(server, channel).rows)
         assertFalse(store.state.value.forChannel(server, channel).showsFailure)
     }
+
+    @Test
+    fun parseResponseDeduplicatesRepeatedAgentIdKeepingLongestRunningFirst() {
+        val raw =
+            """
+            {
+              "rows": [
+                {
+                  "agentId": "cindy",
+                  "since": "2026-12-29T09:40:00.000Z",
+                  "place": { "kind": "task", "taskId": "task-first" }
+                },
+                {
+                  "agentId": "builder",
+                  "since": "2026-12-29T09:50:00.000Z",
+                  "place": { "kind": "thread", "parentMessageId": "msg-1", "title": "First thread" }
+                },
+                {
+                  "agentId": "cindy",
+                  "since": "2026-12-29T09:55:00.000Z",
+                  "place": { "kind": "task", "taskId": "task-duplicate" }
+                }
+              ]
+            }
+            """.trimIndent()
+
+        val rows = parseChannelWorkingNowResponseOrNull(raw)
+        assertEquals(
+            listOf(
+                ChannelWorkingRow("cindy", "2026-12-29T09:40:00.000Z", ChannelWorkingPlace.Task("task-first")),
+                ChannelWorkingRow("builder", "2026-12-29T09:50:00.000Z", ChannelWorkingPlace.Thread("msg-1", "First thread")),
+            ),
+            rows,
+        )
+    }
+
+    @Test
+    fun refreshNowTriggersImmediateReadWhenVisibleAndSkipsWhenHidden() = runTest {
+        val foreground = MutableStateFlow(true)
+        val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 4)
+        var calls = 0
+        val store =
+            SharedChannelWorkingNowStore(
+                scope = backgroundScope,
+                fetchRows = { _, _ ->
+                    calls += 1
+                    listOf(ChannelWorkingRow("cindy", "2026-12-29T09:48:00Z", ChannelWorkingPlace.Task("task-$calls")))
+                },
+                isEnabledForServer = { true },
+                foreground = foreground,
+                freshness = freshness,
+                now = { testScheduler.currentTime },
+            )
+        val token = Any()
+        store.acquire(token, server, channel, visible = true)
+        runCurrent()
+        assertEquals(1, calls)
+
+        store.refreshNow(server, channel)
+        runCurrent()
+        assertEquals(2, calls)
+        assertEquals(
+            listOf(ChannelWorkingRow("cindy", "2026-12-29T09:48:00Z", ChannelWorkingPlace.Task("task-2"))),
+            store.state.value.forChannel(server, channel).rows,
+        )
+
+        store.setVisible(token, visible = false)
+        store.refreshNow(server, channel)
+        runCurrent()
+        assertEquals(2, calls)
+
+        store.release(token)
+    }
 }

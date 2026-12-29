@@ -2,7 +2,9 @@
 type: added
 area: tasks
 platforms: [android, ios, desktop]
-rollout: flag:channel_working_now_v0
+rollout: flag
+flag: channel_working_now_v0
+pull_request: 7279
 ---
 
 ## zh-CN

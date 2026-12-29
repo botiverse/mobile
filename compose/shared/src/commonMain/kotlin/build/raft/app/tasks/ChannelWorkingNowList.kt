@@ -104,6 +104,7 @@ internal fun ChannelWorkingNowList(
             raftScopedAgentStatusResolver(membersStore, cleanServerId)
         }
 
+    val distinctRows = remember(rows) { rows.distinctBy { it.agentId } }
     LazyColumn(
         modifier =
             modifier
@@ -114,10 +115,10 @@ internal fun ChannelWorkingNowList(
         contentPadding = PaddingValues(top = 4.dp, bottom = bottomContentPadding),
     ) {
         items(
-            count = rows.size,
-            key = { index -> "working-now-${rows[index].agentId}" },
+            count = distinctRows.size,
+            key = { index -> "working-now-${distinctRows[index].agentId}" },
         ) { index ->
-            val row = rows[index]
+            val row = distinctRows[index]
             val task = (row.place as? ChannelWorkingPlace.Task)?.let { tasksById[it.taskId] }
             val member =
                 membersById[row.agentId]
@@ -130,7 +131,7 @@ internal fun ChannelWorkingNowList(
                 member = member,
                 narrow = narrow,
                 firstInGroup = index == 0,
-                lastInGroup = index == rows.lastIndex,
+                lastInGroup = index == distinctRows.lastIndex,
                 surfaceInset = surfaceInset,
                 serverId = cleanServerId,
                 timeContext = timeContext,

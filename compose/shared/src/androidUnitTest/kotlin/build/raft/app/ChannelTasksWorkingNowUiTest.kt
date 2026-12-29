@@ -5,7 +5,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
@@ -320,6 +323,36 @@ class ChannelTasksWorkingNowUiTest {
         onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertExists()
     }
 
+    @Test
+    fun emptyToContentTransitionPreservesWorkingScope() = runRobolectricComposeUiTest {
+        var loadState by mutableStateOf<ScreenLoadState<TasksContent>>(ScreenLoadState.Empty)
+        setContent {
+            WorkingCoverHost(
+                workingEnabled = true,
+                workingState = ChannelWorkingNowChannelState(rows = sampleWorkingRows()),
+                initialScope = ChannelTasksScope.All,
+                loadStateOverride = loadState,
+            )
+        }
+        waitForIdle()
+
+        // Start in a zero-task channel, switch to Working.
+        onNodeWithTag(ChannelTasksFilterTags.ScopeWorking).performClick()
+        waitForIdle()
+        onNodeWithTag(ChannelTasksFilterTags.ScopeWorking).assertIsSelected()
+        onNodeWithTag(ChannelWorkingNowTags.List).assertIsDisplayed()
+
+        // CatchUp populates the channel's first tasks (Empty -> Content): Working must remain selected.
+        val tasks = billingTasks()
+        loadState = ScreenLoadState.Content(TasksContent(summaryCounts = tasks.summaryCounts(), tasks = tasks))
+        waitForIdle()
+
+        onNodeWithTag(ChannelTasksFilterTags.ScopeWorking).assertIsSelected()
+        onNodeWithTag(ChannelWorkingNowTags.List).assertIsDisplayed()
+        onNodeWithTag(ChannelTasksFilterTags.FilterButton).assertDoesNotExist()
+        onNodeWithTag(SharedTasksToolbarTags.View).assertDoesNotExist()
+    }
+
     @Composable
     private fun WorkingCoverHost(
         workingEnabled: Boolean,
@@ -327,6 +360,7 @@ class ChannelTasksWorkingNowUiTest {
         initialScope: ChannelTasksScope,
         initialMode: TasksViewMode = TasksViewMode.List,
         selectedAssignees: Set<String> = emptySet(),
+        loadStateOverride: ScreenLoadState<TasksContent>? = null,
         onOpenWorkingTask: ((String, TaskSummary?) -> Unit)? = null,
         onOpenWorkingThread: ((String) -> Unit)? = null,
     ) {
@@ -359,7 +393,9 @@ class ChannelTasksWorkingNowUiTest {
                             SharedTasksPanel(
                                 state =
                                     TasksUiState(
-                                        loadState = ScreenLoadState.Content(TasksContent(summaryCounts = tasks.summaryCounts(), tasks = tasks)),
+                                        loadState =
+                                            loadStateOverride
+                                                ?: ScreenLoadState.Content(TasksContent(summaryCounts = tasks.summaryCounts(), tasks = tasks)),
                                     ),
                                 showHeader = false,
                                 showChannelFilter = false,

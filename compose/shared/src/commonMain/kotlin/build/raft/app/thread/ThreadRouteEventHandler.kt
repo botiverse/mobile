@@ -56,6 +56,7 @@ import build.raft.app.settings.RaftUpgradeExternalContext
 import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.ReplyCacheProvenance
 import build.raft.app.TaskCreateFromMessageFlow
+import build.raft.app.TaskOpenGate
 import build.raft.app.agentLoungeLookupChannelId
 import build.raft.app.settings.buildAppShellThreadPayload
 import build.raft.app.data.SharedAdaptiveWorkspaceStore
@@ -141,6 +142,8 @@ internal class ThreadRouteEventHandler(
     val sendPendingLocalMessageFn: (localMessageId: String, context: RaftThreadPendingSendContext, startedFromComposer: Boolean, authority: ThreadLocalSendAuthority) -> Unit,
     val openCanonicalTask: (TaskSummary, String) -> Unit,
     val openCanonicalTaskWithAction: ((TaskSummary, String, String?, ThreadMarkdownReferencePendingToken?) -> Unit)? = null,
+    val openCanonicalTaskWith: ((TaskSummary, String, ChannelId?) -> Unit)? = null,
+    val taskOpenGate: TaskOpenGate = TaskOpenGate(),
     val isHostVisibleNow: () -> Boolean = { true },
     val settingsPageLinkKey: String,
     /** The route's haptics (#proj-mobile #467); null plays none. */
@@ -868,23 +871,43 @@ internal class ThreadRouteEventHandler(
             bridge.toast(unableToOpenTaskLabel)
             return
         }
+        if (!taskOpenGate.tryBegin(itemId)) {
+            bridge.log("thread_task_open result=ignored reason=in_flight source=working_now taskId=$itemId")
+            return
+        }
         coroutineScope.launch {
-            when (val result = tasksDataSource.openTaskConversation(server, TaskId(itemId))) {
-                is DataResult.Content -> {
-                    val stub =
-                        TaskSummary(
-                            id = TaskId(itemId),
-                            title = "",
-                            status = TaskStatus.InProgress,
-                            channelId = taskChannelId,
-                            channelType = renderedThread.channelKind,
-                            updatedAtLabel = "",
-                            conversationChannelId = result.data.conversationChannelId,
-                            conversationAnchored = true,
-                        )
-                    openCanonicalTask(stub, "working_now")
+            try {
+                when (val result = tasksDataSource.openTaskConversation(server, TaskId(itemId))) {
+                    is DataResult.Content -> {
+                        if (!isHostVisibleNow()) {
+                            bridge.log("thread_task_open result=cancelled_inactive reason=background source=working_now taskId=$itemId")
+                            return@launch
+                        }
+                        val resolvedConversationChannelId = result.data.conversationChannelId
+                        val stub =
+                            TaskSummary(
+                                id = TaskId(itemId),
+                                title = "",
+                                status = TaskStatus.InProgress,
+                                channelId = taskChannelId,
+                                channelType = renderedThread.channelKind,
+                                updatedAtLabel = "",
+                                conversationChannelId = resolvedConversationChannelId,
+                                conversationAnchored = true,
+                            )
+                        val directOpener = openCanonicalTaskWith
+                        if (directOpener != null) {
+                            // `openTaskConversation` already resolved this server's local conversation
+                            // channel id (even on joint channels), so open directly without a second POST.
+                            directOpener(stub, "working_now", resolvedConversationChannelId)
+                        } else {
+                            openCanonicalTask(stub.copy(channelType = null), "working_now")
+                        }
+                    }
+                    else -> bridge.toast(unableToOpenTaskLabel)
                 }
-                else -> bridge.toast(unableToOpenTaskLabel)
+            } finally {
+                taskOpenGate.finish(itemId)
             }
         }
     }

@@ -1071,6 +1071,11 @@ internal fun ThreadTasksTab(
                 null
             },
         onOpenWorkingThread = onOpenWorkingThread,
+        onRefreshWorkingNow = {
+            if (channelWorkingNowEnabled && cleanServerId != null) {
+                workingStore?.refreshNow(cleanServerId, channelId.value)
+            }
+        },
         memberAvatarResolver = memberAvatarResolver,
         agentStatusResolver = agentStatusResolver,
         onIntent = onIntent

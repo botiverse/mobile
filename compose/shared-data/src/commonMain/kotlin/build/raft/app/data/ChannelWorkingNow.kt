@@ -189,7 +189,15 @@ fun parseChannelWorkingNowResponseOrNull(bodyText: String?): List<ChannelWorking
             null
         } ?: return null
     val rows = root["rows"] as? JsonArray ?: return null
-    return rows.mapNotNull(::parseChannelWorkingRowJson)
+    val seenAgentIds = HashSet<String>(rows.size)
+    val parsed = ArrayList<ChannelWorkingRow>(rows.size)
+    for (element in rows) {
+        val row = parseChannelWorkingRowJson(element) ?: continue
+        if (seenAgentIds.add(row.agentId)) {
+            parsed.add(row)
+        }
+    }
+    return parsed
 }
 
 private fun JsonObject.requiredWorkingString(key: String): String? {
@@ -368,6 +376,20 @@ class SharedChannelWorkingNowStore @RaftCoreInternalApi constructor(
             scheduleSettleReadLocked(key, entry, jobsToStart)
         }
         jobsToStart.forEach { it.start() }
+    }
+
+    /** Triggers an immediate re-read for an actively visible channel (e.g. pull-to-refresh on Working). */
+    fun refreshNow(serverId: String, channelId: String) {
+        val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return
+        val cleanChannel = channelId.trim().takeIf { it.isNotEmpty() } ?: return
+        if (!isEnabledForServer(cleanServer)) return
+        val key = ChannelWorkingNowKey(cleanServer, cleanChannel)
+        val readJob =
+            synchronized(lock) {
+                val entry = entries[key] ?: return
+                prepareReadLocked(key, entry)
+            }
+        readJob?.start()
     }
 
     /** Unregisters [token]. When the last panel for a channel releases, forgets that channel's state. */

@@ -4893,6 +4893,10 @@ private fun SharedThreadRouteContentContent(
             },
             openCanonicalTask = openCanonicalTask,
             openCanonicalTaskWithAction = openCanonicalTaskWithAction,
+            openCanonicalTaskWith = { resolvedTask, resolvedSource, resolvedConversationChannelId ->
+                openCanonicalTaskWith(resolvedTask, resolvedSource, resolvedConversationChannelId)
+            },
+            taskOpenGate = taskOpenGate,
             isHostVisibleNow = { isRaftHostVisible(storeScope.shellInstanceId) },
             settingsPageLinkKey = settingsPageLinkKey,
             haptics = routeHaptics,
