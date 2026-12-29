@@ -140,7 +140,10 @@ class ChannelTasksWorkingNowScreenshotTest {
                             label = "Working",
                             external = false,
                         )
-                    { _ -> RaftAgentStatusFlow(initial = workingIndicator, upstream = flowOf(workingIndicator)) }
+                    val resolver: RaftAgentStatusResolver = { _ ->
+                        RaftAgentStatusFlow(initial = workingIndicator, upstream = flowOf(workingIndicator))
+                    }
+                    resolver
                 }
 
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
