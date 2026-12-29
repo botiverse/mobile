@@ -32,7 +32,6 @@ import build.raft.app.data.RuntimeAccountUsageProvider
 import build.raft.app.data.RuntimeAccountUsageRead
 import build.raft.app.data.RuntimeAccountUsageWindow
 import build.raft.app.data.RuntimeAccountUsageWindowStatus
-import build.raft.app.data.canViewMachineRuntimeAccountUsage
 import build.raft.app.data.isPlausibleUsageResetAt
 import build.raft.app.data.observeRuntimeCatalogIsDeprecated
 import build.raft.app.localized
@@ -46,6 +45,7 @@ import build.raft.app.members.MembersMachineRunLabel
 import build.raft.app.members.MembersMachineStatusRow
 import build.raft.app.members.membersAgentComputerVersionText
 import build.raft.app.members.membersAgentRuntimeModelDisplayLabel
+import build.raft.app.members.membersAgentRuntimeUsageCanViewMachine
 import build.raft.app.members.membersComputerName
 import build.raft.app.members.membersInfoValueStyle
 import build.raft.app.members.membersReasoningEffortDisplayLabel
@@ -82,7 +82,7 @@ import build.raft.designsystem.theme.RaftTheme
  * Reads account usage for the agent's runtime on its Computer (web `useAgentAccountUsage.ts`,
  * slock #19389), sharing [LocalMembersRuntimeAccountUsageAccess]'s store. Only reads when
  * [enabled] is true, the agent is non-external, its Computer is online, and the viewer satisfies
- * [canViewMachineRuntimeAccountUsage].
+ * [membersAgentRuntimeUsageCanViewMachine].
  */
 @Composable
 internal fun rememberAgentProfileV2AccountUsage(
@@ -100,29 +100,13 @@ internal fun rememberAgentProfileV2AccountUsage(
     val cleanServerId = access?.serverId?.trim()?.takeIf { it.isNotEmpty() }
     val owner = access?.owner
     val computersState = access?.computersStateFlow?.collectAsState()?.value
-    val resolvedMachine =
-        computer
-            ?: cleanMachineId?.let { id ->
-                cleanServerId?.let { sid ->
-                    computersState?.serverSlices?.get(sid)?.machines?.firstOrNull { it.id == id }
-                }
-            }
     val canView =
-        if (access == null || cleanServerId == null || cleanMachineId == null) {
-            false
-        } else {
-            access.canViewMachine?.invoke(cleanServerId, cleanMachineId)
-                ?: run {
-                    val viewer = access.viewer ?: return@run false
-                    val machine = resolvedMachine ?: return@run false
-                    canViewMachineRuntimeAccountUsage(
-                        attachedByCurrentUser = machine.attachedByCurrentUser,
-                        creatorId = machine.creatorUserId,
-                        currentUserId = viewer.currentUserId,
-                        canEditMachines = viewer.canEditMachines,
-                    )
-                }
-        }
+        membersAgentRuntimeUsageCanViewMachine(
+            access = access,
+            machineId = cleanMachineId,
+            computersState = computersState,
+            computer = computer,
+        )
     val canRead = enabled && !isExternalAgent && computerOnline && canView && provider != null && owner != null && cleanServerId != null && cleanMachineId != null
     val key =
         if (canRead) {
