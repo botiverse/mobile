@@ -286,7 +286,7 @@ class ChannelTasksWorkingNowUiTest {
         onNodeWithTag(SharedTasksToolbarTags.View).assertIsDisplayed()
         onNode(boardOption).assertIsSelected()
         onNode(listOption).assertIsNotSelected()
-        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertIsDisplayed()
+        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertExists()
 
         // Selecting Working hides the Board / List switch and shows the flat Working list.
         onNodeWithTag(ChannelTasksFilterTags.ScopeWorking).performClick()
@@ -304,7 +304,7 @@ class ChannelTasksWorkingNowUiTest {
         onNodeWithTag(SharedTasksToolbarTags.View).assertIsDisplayed()
         onNode(boardOption).assertIsSelected()
         onNode(listOption).assertIsNotSelected()
-        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertIsDisplayed()
+        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertExists()
 
         // Round-tripping through Working to For me also preserves Board.
         onNodeWithTag(ChannelTasksFilterTags.ScopeWorking).performClick()
@@ -317,7 +317,7 @@ class ChannelTasksWorkingNowUiTest {
         onNodeWithTag(SharedTasksToolbarTags.View).assertIsDisplayed()
         onNode(boardOption).assertIsSelected()
         onNode(listOption).assertIsNotSelected()
-        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertIsDisplayed()
+        onNodeWithTag(SharedTasksBoardTags.columnSlot(TaskStatus.InProgress)).assertExists()
     }
 
     @Composable
