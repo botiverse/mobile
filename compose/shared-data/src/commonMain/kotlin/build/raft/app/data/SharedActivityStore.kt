@@ -9968,7 +9968,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             synchronized(readAllTotalHoldLock) {
                 val old = readAllPendingRetryJob
                 readAllPendingRetryJob =
-                    scope.launch(localReadAckHoldContext) {
+                    scope.launch {
                         if (delayMillis > 0L) delay(delayMillis)
                         val self = currentCoroutineContext()[Job]
                         val nextDelay =
@@ -10966,7 +10966,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                     onSummaryInvalidated(
                                         ActivityUnreadSummaryInvalidation(
                                             accountId = accountId,
-                                            serverId = serverId,
+                                            serverId = serverId.value,
                                             source = "activity:mark_all_read_failed",
                                             trigger = null,
                                         )
