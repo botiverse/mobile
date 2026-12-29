@@ -180,7 +180,7 @@ class ChannelWorkingNowTest {
         assertEquals("Why did two refunds fail?", channelWorkingThreadPreviewText("Why did **two** refunds fail?"))
         assertEquals(
             "Checking the billing webhook now",
-            channelWorkingThreadPreviewText("> msg=12345678\n> Old quote\n\nChecking the `billing` webhook now"),
+            channelWorkingThreadPreviewText("> Old quote\n> msg=12345678\n\nChecking the `billing` webhook now"),
         )
         assertNull(channelWorkingThreadPreviewText(null))
         assertNull(channelWorkingThreadPreviewText("   "))

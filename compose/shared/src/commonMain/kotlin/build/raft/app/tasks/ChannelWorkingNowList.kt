@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.data.ChannelWorkingPlace
 import build.raft.app.data.ChannelWorkingRow
 import build.raft.app.data.RaftSharedStoreRegistry
-import build.raft.app.markdown.markdownToPreviewText
+import build.raft.app.markdown.markdownToUnformattedPreviewTextOrNull
 import build.raft.app.members.RaftMemberAvatar
 import build.raft.app.members.RaftMemberAvatarIdentity
 import build.raft.app.members.RaftMemberAvatarResolver
@@ -58,14 +58,15 @@ internal object ChannelWorkingNowTags {
 
 /**
  * Normalizes a working thread's raw first-message text to a single-line plain preview:
- * strips quote-reply prefixes (`extractQuoteReplyPreviewText`) and inline Markdown formatting via
- * [markdownToPreviewText], returning `null` when nothing readable remains so callers fall back to
- * localized `"Thread"`.
+ * applies card fallback (`messageNotificationText`), strips quote-reply prefixes
+ * (`extractQuoteReplyPreviewText`), and renders unformatted inline Markdown via
+ * [markdownToUnformattedPreviewTextOrNull] (matching web
+ * `<InlineMarkdownPreview markdown={extractQuoteReplyPreviewText(messageCardFallbackText(title))} unformatted />`),
+ * returning `null` when no visible characters remain so callers fall back to localized `"Thread"`.
  */
 internal fun channelWorkingThreadPreviewText(rawTitle: String?): String? {
     val trimmed = rawTitle?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val cleaned = markdownToPreviewText(trimmed).trim()
-    return cleaned.takeIf { it.isNotEmpty() }
+    return markdownToUnformattedPreviewTextOrNull(trimmed)?.trim()?.takeIf { it.isNotEmpty() }
 }
 
 /**
